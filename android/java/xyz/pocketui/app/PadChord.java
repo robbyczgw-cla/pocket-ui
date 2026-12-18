@@ -13,12 +13,23 @@ package xyz.pocketui.app;
  *   device (`dev`), so a second pad's keys are its own.
  */
 final class PadChord {
-    static final int HOME = 3, BACK = 4, DPAD_UP = 19, DPAD_DOWN = 20, DPAD_CENTER = 23, ENTER = 66;
-    static final int BUTTON_A = 96, BUTTON_B = 97, START = 108, SELECT = 109, MODE = 110;
+    static final int HOME = 3, BACK = 4, DPAD_UP = 19, DPAD_DOWN = 20, DPAD_CENTER = 23, ENTER = 66, MENU = 82;
+    static final int BUTTON_A = 96, BUTTON_B = 97, START = 108, SELECT = 109, MODE = 110, FUNCTION = 119, ASSIST = 219;
     static final int ACTION_DOWN = 0, ACTION_UP = 1;
 
     /** What the filter does with a key. */
     static final int PASS = 0, KEEP = 1, OPEN = 2;
+
+    /** Dedicated hardware centre key acts as a pause hotkey (Retroid Pocket Classic, Anbernic RG Rotate). */
+    private final boolean centrePause;
+
+    PadChord() {
+        this(false);
+    }
+
+    PadChord(boolean centrePause) {
+        this.centrePause = centrePause;
+    }
 
     /** SELECT is held on these devices. */
     private final java.util.HashSet<Integer> selectHeld = new java.util.HashSet<>();
@@ -41,7 +52,8 @@ final class PadChord {
         }
         if (action != ACTION_DOWN) return PASS;
         if (kept.contains(k)) return KEEP; // a held key repeats
-        boolean opens = code == HOME || code == MODE || (code == START && selectHeld.contains(dev));
+        boolean centre = centrePause && (code == MENU || code == FUNCTION || code == ASSIST);
+        boolean opens = code == HOME || code == MODE || centre || (code == START && selectHeld.contains(dev));
         if (!opens) {
             passed.add(k);
             return PASS;

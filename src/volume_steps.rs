@@ -1,8 +1,204 @@
-//! The steps of Android's media volume (`AudioManager`, STREAM_MUSIC), shared by the handheld view's Quick settings row
-//! (`android_controls`) and the device's volume keys in the Android player: Android has few steps (15 is usual, some
-//! devices 25 or 7), so a 5 % press must still move at least one of them (`index_for`). With START or HOME held the
-//! player's keys move the brightness instead (`key_moves`, `brightness_key_step`), as on Linux. Pure rounding, so a host
-//! test covers it; who asks Android is the caller's.
+//! The steps of Android's media volume (`AudioManager`, STREAM_MUSIC) and the shared sub-floor night volume steps,
+//! shared by the handheld view's Quick settings row (`android_controls`, `quick`), Linux/Brick controls, and the
+//! device's volume keys in the Android player: Android has few steps (15 is usual, some devices 25 or 7), so a 5 %
+//! press must still move at least one of them (`index_for`). Below the lowest audible hardware step (step 1 on
+//! Android, 5 % on Linux/Brick), three fine software-attenuation night steps (`NIGHT_GAINS`: 50 %, 25 %, 10 %) keep
+//! late-night play gentle before reaching silence (0 / Muted); they apply to pocket-ui's own player (`audio`) and
+//! UI sounds (`ui_sound`), while external Android standalone emulators manage their own mixers. With START or HOME
+//! held the player's keys move the brightness instead (`key_moves`, `brightness_key_step`), as on Linux. Pure rounding
+//! and step math, so host tests cover it; who asks Android is the caller's.
+
+use std::path::{Path, PathBuf};
+
+/// Sub-floor software attenuation steps below the lowest audible hardware volume step.
+pub const NIGHT_STEPS: u8 = 3;
+/// Linear PCM gain for each night step: 0 = full hardware step (100 %), 1 = 50 %, 2 = 25 %, 3 = 10 %.
+pub const NIGHT_GAINS: [f32; NIGHT_STEPS as usize + 1] = [1.0, 0.50, 0.25, 0.10];
+/// Display percentages shown for each night step (step 0 = normal).
+pub const NIGHT_PERCENTS: [u8; NIGHT_STEPS as usize + 1] = [100, 50, 25, 10];
+/// Lowest audible hardware volume percent on Linux and Brick (matches `system_ctl::STEP`).
+pub const LINUX_FLOOR: u8 = 5;
+/// Small file persisting the active night volume step across shelf and player processes.
+pub const NIGHT_VOLUME_FILE: &str = "night-volume";
+
+/// Linear PCM gain (0.0..=1.0) for night volume step `step` (0 = 1.0, 1 = 0.50, 2 = 0.25, 3 = 0.10).
+pub fn night_gain(step: u8) -> f32 {
+    NIGHT_GAINS[step.min(NIGHT_STEPS) as usize]
+}
+
+/// Level label shown on the OSD and volume rows while in sub-floor night steps (e.g. "Night 50%"), or `None` at step 0.
+pub fn night_label(step: u8) -> Option<String> {
+    (step > 0).then(|| format!("Night {}%", NIGHT_PERCENTS[step.min(NIGHT_STEPS) as usize]))
+}
+
+/// Bar fill fraction (strictly > 0.0, below normal 5 %) for night steps so the level bar stays distinct from Muted (0.0).
+pub fn night_frac(step: u8) -> f32 {
+    if step == 0 { 0.0 } else { 0.05 * night_gain(step) }
+}
+
+/// Shared directory for `NIGHT_VOLUME_FILE`: on Android's handheld view (`<files>/handheld`), use `<files>` so the
+/// shelf process and the `:player` process share one file; everywhere else `data_dir` itself is shared.
+pub fn night_volume_dir(data_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if data_dir.file_name().is_some_and(|n| n == "handheld") {
+        if let Some(parent) = data_dir.parent() {
+            return parent.to_path_buf();
+        }
+    }
+    data_dir.to_path_buf()
+}
+
+/// Parses a persisted night volume step; missing, empty, invalid, or out-of-range contents fall back to 0 (normal).
+pub fn parse_night_step(text: &str) -> u8 {
+    text.trim().parse::<u8>().ok().filter(|&s| s <= NIGHT_STEPS).unwrap_or(0)
+}
+
+/// Loads the persisted night volume step from `dir` (0 when absent or unreadable).
+pub fn load_night_step(dir: &Path) -> u8 {
+    let path = dir.join(NIGHT_VOLUME_FILE);
+    std::fs::read_to_string(&path).ok().map_or(0, |s| parse_night_step(&s))
+}
+
+/// Persists the active night volume step in `dir` (removes the file when 0 so normal volume leaves no extra file).
+pub fn save_night_step(dir: &Path, step: u8) {
+    let step = step.min(NIGHT_STEPS);
+    let path = dir.join(NIGHT_VOLUME_FILE);
+    if step == 0 {
+        if path.exists() && std::fs::remove_file(&path).is_err() {
+            let _ = crate::fsutil::write_atomic(&path, b"0");
+        }
+        return;
+    }
+    let _ = crate::fsutil::write_atomic(&path, step.to_string().as_bytes());
+}
+
+/// Whether sub-floor software night volume steps (50 %, 25 %, 10 % below the lowest hardware step) are allowed on
+/// `model` over audio output `route`.
+///
+/// On Anbernic H700 handhelds, the built-in speaker amplifier's noise floor sits above the sub-5 % software steps,
+/// leaving only hiss; built-in speaker playback therefore steps directly between 5 % and 0 % (Muted) so the amplifier
+/// powers down cleanly. Headphones (wired 3.5 mm, Bluetooth, USB), external HDMI displays, and all non-H700 handhelds
+/// keep all three night steps unchanged.
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub fn allow_subfloor_night_steps(
+    model: Option<crate::device::Model>,
+    route: crate::audio_route::RouteKind,
+) -> bool {
+    if model.is_some_and(crate::device::Model::is_h700) {
+        !matches!(route, crate::audio_route::RouteKind::Speaker | crate::audio_route::RouteKind::Unknown)
+    } else {
+        true
+    }
+}
+
+/// Loads the persisted night volume step from `dir` and clears it to 0 (removing the file) if `model` + `route`
+/// disallows sub-floor night steps (such as an H700 booting or returning to its built-in speaker after headphones).
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub fn reconcile_night_volume(
+    dir: &Path,
+    model: Option<crate::device::Model>,
+    route: crate::audio_route::RouteKind,
+) -> u8 {
+    let saved = load_night_step(dir);
+    if saved > 0 && !allow_subfloor_night_steps(model, route) {
+        save_night_step(dir, 0);
+        0
+    } else {
+        saved
+    }
+}
+
+/// Reconciles a stored night step against Android's live hardware levels: active only on unmuted hardware step 1.
+pub fn reconcile_android_night(now: Levels, night: u8) -> u8 {
+    if !now.muted && now.index == 1 { night.min(NIGHT_STEPS) } else { 0 }
+}
+
+/// Reconciles a stored night step against a Linux/Brick percentage: active only when sub-floor night steps are
+/// allowed (`allow_subfloor_night_steps`) and the sink is unmuted at `1..=LINUX_FLOOR`.
+pub fn reconcile_percent_night(pct: u8, muted: bool, night: u8, allow_night: bool) -> u8 {
+    if allow_night && !muted && (1..=LINUX_FLOOR).contains(&pct) { night.min(NIGHT_STEPS) } else { 0 }
+}
+
+/// One press of Vol+/Vol- on Android with seamless sub-floor night steps between hardware step 1 and silence (0):
+/// down: `2 -> 1 (100%) -> 1 (Night 50%) -> 1 (Night 25%) -> 1 (Night 10%) -> 0 (Muted)`,
+/// up:   `0 (Muted) -> 1 (Night 10%) -> 1 (Night 25%) -> 1 (Night 50%) -> 1 (100%) -> 2`.
+pub fn step_android_with_night(now: Levels, night: u8, up: bool) -> (Levels, u8) {
+    let night = reconcile_android_night(now, night);
+    if up {
+        if now.muted || now.index == 0 {
+            let index = 1u32.min(now.max);
+            return (Levels { index, max: now.max, muted: false }, if index == 1 { NIGHT_STEPS } else { 0 });
+        }
+        if now.index == 1 && night > 0 {
+            return (Levels { index: 1, max: now.max, muted: false }, night - 1);
+        }
+        return (key_step(now, true), 0);
+    }
+    if now.muted || now.index == 0 {
+        return (Levels { index: 0, max: now.max, muted: now.muted }, 0);
+    }
+    if now.index == 1 {
+        if night < NIGHT_STEPS {
+            return (Levels { index: 1, max: now.max, muted: false }, night + 1);
+        }
+        return (Levels { index: 0, max: now.max, muted: false }, 0);
+    }
+    (key_step(now, false), 0)
+}
+
+/// One step of a Linux/Brick percentage volume (`dir` +1 louder, -1 quieter) with seamless sub-floor night steps
+/// between `LINUX_FLOOR` (5 %) and silence (0 %); respects Kids mode `cap`, `fine` stepping, and `allow_night`
+/// (`allow_subfloor_night_steps`). When `allow_night` is `false` (H700 built-in speaker), stepping down from 5 %
+/// goes directly to 0 % (Muted) and stepping up from 0 % goes directly to 5 % with night step 0.
+pub fn step_percent_with_night(
+    pct: u8,
+    night: u8,
+    dir: i32,
+    fine: bool,
+    cap: u8,
+    allow_night: bool,
+    step_fn: fn(u8, i32, bool) -> u8,
+) -> (u8, u8) {
+    let pct = pct.min(100);
+    let cap = cap.min(100);
+    if !allow_night {
+        let next = match dir.signum() {
+            1 => if cap == 0 { 0 } else { step_fn(pct, 1, fine).min(cap) },
+            -1 => if pct == 0 { 0 } else { step_fn(pct, -1, fine).min(cap) },
+            _ => pct.min(cap),
+        };
+        return (next, 0);
+    }
+    let floor = LINUX_FLOOR.min(cap);
+    let night = if (1..=LINUX_FLOOR).contains(&pct) && pct <= cap { night.min(NIGHT_STEPS) } else { 0 };
+    match dir.signum() {
+        1 => {
+            if cap == 0 {
+                return (0, 0);
+            }
+            if pct == 0 {
+                return (floor, if floor > 0 { NIGHT_STEPS } else { 0 });
+            }
+            if pct <= LINUX_FLOOR && night > 0 {
+                return (pct, night - 1);
+            }
+            (step_fn(pct, 1, fine).min(cap), 0)
+        }
+        -1 => {
+            if pct == 0 {
+                return (0, 0);
+            }
+            if pct <= LINUX_FLOOR && floor > 0 {
+                if night < NIGHT_STEPS {
+                    return (pct, night + 1);
+                }
+                return (0, 0);
+            }
+            (step_fn(pct, -1, fine).min(cap), 0)
+        }
+        _ => (pct.min(cap), night),
+    }
+}
 
 /// What the Activity said for the media volume: "index,max,muted", for example "7,15,false".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -188,5 +384,185 @@ mod tests {
             real = at(index_for(shown as u8, real), 15);
         }
         assert!((i64::from(real.percent()) - i64::from(shown)).abs() <= 4, "row {shown} %, Android {} %", real.percent());
+    }
+
+    #[test]
+    fn night_volume_steps_smoothly_below_android_step_1_and_wakes_gently() {
+        for max in [7u32, 15, 25] {
+            // Down from step 2 -> step 1 full -> Night 50% -> Night 25% -> Night 10% -> Muted (step 0).
+            let (lv, n) = step_android_with_night(at(2, max), 0, false);
+            assert_eq!((lv.index, n), (1, 0), "max {max}: 2 -> 1 full");
+            let (lv, n) = step_android_with_night(lv, n, false);
+            assert_eq!((lv.index, n), (1, 1), "max {max}: 1 full -> Night 50%");
+            assert_eq!((night_gain(n), night_label(n).as_deref()), (0.50, Some("Night 50%")));
+            let (lv, n) = step_android_with_night(lv, n, false);
+            assert_eq!((lv.index, n), (1, 2), "max {max}: Night 50% -> Night 25%");
+            assert_eq!((night_gain(n), night_label(n).as_deref()), (0.25, Some("Night 25%")));
+            let (lv, n) = step_android_with_night(lv, n, false);
+            assert_eq!((lv.index, n), (1, 3), "max {max}: Night 25% -> Night 10%");
+            assert_eq!((night_gain(n), night_label(n).as_deref()), (0.10, Some("Night 10%")));
+            let (lv, n) = step_android_with_night(lv, n, false);
+            assert_eq!((lv.index, n), (0, 0), "max {max}: Night 10% -> Muted");
+            assert_eq!(step_android_with_night(lv, n, false), (lv, 0), "max {max}: muted stays muted");
+
+            // Up from Muted -> wakes gently at Night 10% -> 25% -> 50% -> step 1 full -> step 2.
+            let (lv, n) = step_android_with_night(at(0, max), 0, true);
+            assert_eq!((lv.index, n), (1, 3), "max {max}: wake gently into Night 10%");
+            let (lv, n) = step_android_with_night(lv, n, true);
+            assert_eq!((lv.index, n), (1, 2), "max {max}: Night 10% -> Night 25%");
+            let (lv, n) = step_android_with_night(lv, n, true);
+            assert_eq!((lv.index, n), (1, 1), "max {max}: Night 25% -> Night 50%");
+            let (lv, n) = step_android_with_night(lv, n, true);
+            assert_eq!((lv.index, n), (1, 0), "max {max}: Night 50% -> step 1 full");
+            let (lv, n) = step_android_with_night(lv, n, true);
+            assert_eq!((lv.index, n), (2, 0), "max {max}: step 1 full -> step 2");
+
+            // External move off step 1 or mute clears any stale night step.
+            assert_eq!(reconcile_android_night(at(1, max), 2), 2);
+            assert_eq!(reconcile_android_night(Levels { index: 1, max, muted: true }, 2), 0);
+            assert_eq!(reconcile_android_night(at(0, max), 2), 0);
+            assert_eq!(reconcile_android_night(at(2, max), 2), 0);
+        }
+    }
+
+    #[test]
+    fn night_volume_steps_smoothly_below_linux_floor_and_respects_kids_cap() {
+        let step_fn = |cur: u8, dir: i32, fine: bool| -> u8 {
+            let delta = if fine { 1 } else { 5 };
+            if dir >= 0 { cur.saturating_add(delta).min(100) } else { cur.saturating_sub(delta) }
+        };
+        let (p, n) = step_percent_with_night(10, 0, -1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 0));
+        let (p, n) = step_percent_with_night(p, n, -1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 1));
+        let (p, n) = step_percent_with_night(p, n, -1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 2));
+        let (p, n) = step_percent_with_night(p, n, -1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 3));
+        let (p, n) = step_percent_with_night(p, n, -1, false, 100, true, step_fn);
+        assert_eq!((p, n), (0, 0));
+        // Gentle wake from 0% -> 5% at Night 10%, then 25%, 50%, 5% full, 10%.
+        let (p, n) = step_percent_with_night(0, 0, 1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 3));
+        let (p, n) = step_percent_with_night(p, n, 1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 2));
+        let (p, n) = step_percent_with_night(p, n, 1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 1));
+        let (p, n) = step_percent_with_night(p, n, 1, false, 100, true, step_fn);
+        assert_eq!((p, n), (5, 0));
+        let (p, n) = step_percent_with_night(p, n, 1, false, 100, true, step_fn);
+        assert_eq!((p, n), (10, 0));
+        // Kids cap of 0 keeps audio muted.
+        assert_eq!(step_percent_with_night(0, 0, 1, false, 0, true, step_fn), (0, 0));
+        // External volume > floor or muted clears stale night step.
+        assert_eq!(reconcile_percent_night(5, false, 2, true), 2);
+        assert_eq!(reconcile_percent_night(5, true, 2, true), 0);
+        assert_eq!(reconcile_percent_night(0, false, 2, true), 0);
+        assert_eq!(reconcile_percent_night(15, false, 2, true), 0);
+        // Night bar fractions stay strictly positive and decreasing, distinct from muted 0.0.
+        assert!(night_frac(1) > night_frac(2) && night_frac(2) > night_frac(3) && night_frac(3) > 0.0);
+        assert_eq!(night_frac(0), 0.0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+    #[test]
+    fn h700_speaker_disables_subfloor_night_steps_while_headphones_and_other_devices_keep_them() {
+        use crate::audio_route::RouteKind;
+        use crate::device::{Model, H700_BOARDS, RK3566_BOARDS};
+
+        let step_fn = |cur: u8, dir: i32, fine: bool| -> u8 {
+            let delta = if fine { 1 } else { 5 };
+            if dir >= 0 { cur.saturating_add(delta).min(100) } else { cur.saturating_sub(delta) }
+        };
+
+        // Every H700 board (including RG40XX V) skips sub-floor night steps on built-in speaker and unknown route,
+        // while keeping all three night steps on wired, Bluetooth, USB headphones and HDMI.
+        let rg40xxv = H700_BOARDS.iter().find(|b| b.key == "rg40xx-v").expect("RG40XX V board row");
+        for board in H700_BOARDS.iter() {
+            let model = Some(Model::H700(board));
+            assert!(!allow_subfloor_night_steps(model, RouteKind::Speaker), "{}: built-in speaker", board.key);
+            assert!(!allow_subfloor_night_steps(model, RouteKind::Unknown), "{}: unknown route", board.key);
+            for route in [
+                RouteKind::WiredHeadphones,
+                RouteKind::BluetoothHeadphones,
+                RouteKind::UsbHeadphones,
+                RouteKind::ExternalDisplay,
+            ] {
+                assert!(allow_subfloor_night_steps(model, route), "{}: {route:?} keeps night steps", board.key);
+            }
+        }
+
+        // H700 Speaker: 5% -> down -> 0% (night=0), 0% -> up -> 5% (night=0), stale night=2 cleared to 0.
+        let allow_speaker = allow_subfloor_night_steps(Some(Model::H700(rg40xxv)), RouteKind::Speaker);
+        assert!(!allow_speaker);
+        assert_eq!(step_percent_with_night(5, 0, -1, false, 100, allow_speaker, step_fn), (0, 0));
+        assert_eq!(step_percent_with_night(0, 0, 1, false, 100, allow_speaker, step_fn), (5, 0));
+        assert_eq!(step_percent_with_night(5, 2, -1, false, 100, allow_speaker, step_fn), (0, 0));
+        assert_eq!(step_percent_with_night(5, 2, 1, false, 100, allow_speaker, step_fn), (10, 0));
+        assert_eq!(step_percent_with_night(0, 0, 1, false, 0, allow_speaker, step_fn), (0, 0));
+        assert_eq!(reconcile_percent_night(5, false, 2, allow_speaker), 0);
+        assert_eq!(reconcile_percent_night(5, false, 3, allow_speaker), 0);
+
+        // H700 Headphones (wired, Bluetooth, USB): all 3 night steps remain active.
+        for route in [RouteKind::WiredHeadphones, RouteKind::BluetoothHeadphones, RouteKind::UsbHeadphones] {
+            let allow = allow_subfloor_night_steps(Some(Model::H700(rg40xxv)), route);
+            assert!(allow, "H700 {route:?} must allow night steps");
+            assert_eq!(step_percent_with_night(5, 0, -1, false, 100, allow, step_fn), (5, 1));
+            assert_eq!(step_percent_with_night(5, 1, -1, false, 100, allow, step_fn), (5, 2));
+            assert_eq!(step_percent_with_night(5, 2, -1, false, 100, allow, step_fn), (5, 3));
+            assert_eq!(step_percent_with_night(5, 3, -1, false, 100, allow, step_fn), (0, 0));
+            assert_eq!(step_percent_with_night(0, 0, 1, false, 100, allow, step_fn), (5, 3));
+            assert_eq!(reconcile_percent_night(5, false, 2, allow), 2);
+        }
+
+        // Non-H700 handhelds (Mini V2, Odin 2, RK3566, Brick, generic/Android) keep all 3 night steps on Speaker.
+        #[allow(unused_mut)]
+        let mut non_h700 = vec![
+            None,
+            Some(Model::MiniV2),
+            Some(Model::Odin2),
+            Some(Model::Rk3566(&RK3566_BOARDS[0])),
+        ];
+        #[cfg(feature = "brick")]
+        non_h700.push(Some(Model::Brick(crate::brick_profile::Board::Brick)));
+        for model in non_h700 {
+            let allow = allow_subfloor_night_steps(model, RouteKind::Speaker);
+            assert!(allow, "{model:?} speaker must keep night volume steps");
+            assert_eq!(step_percent_with_night(5, 0, -1, false, 100, allow, step_fn), (5, 1));
+            assert_eq!(step_percent_with_night(0, 0, 1, false, 100, allow, step_fn), (5, 3));
+            assert_eq!(reconcile_percent_night(5, false, 2, allow), 2);
+        }
+
+        // Persisted night-volume file is cleared on H700 Speaker, preserved on H700 Headphones and Mini V2 Speaker.
+        let dir = crate::testutil::TestDir::new("night-vol-h700");
+        save_night_step(&dir, 2);
+        assert_eq!(reconcile_night_volume(&dir, Some(Model::H700(rg40xxv)), RouteKind::WiredHeadphones), 2);
+        assert_eq!(load_night_step(&dir), 2);
+        assert_eq!(reconcile_night_volume(&dir, Some(Model::MiniV2), RouteKind::Speaker), 2);
+        assert_eq!(load_night_step(&dir), 2);
+        assert_eq!(reconcile_night_volume(&dir, Some(Model::H700(rg40xxv)), RouteKind::Speaker), 0);
+        assert_eq!(load_night_step(&dir), 0);
+        assert!(!dir.join(NIGHT_VOLUME_FILE).exists());
+    }
+
+    #[test]
+    fn night_volume_file_faults_and_roundtrip() {
+        let dir = crate::testutil::TestDir::new("night-vol");
+        let path = dir.join(NIGHT_VOLUME_FILE);
+        // Missing file -> 0.
+        assert_eq!(load_night_step(&dir), 0);
+        // Empty, truncated, out-of-range, and invalid UTF-8 bytes -> 0 (never panics).
+        for bad in [&b""[..], b"   \n", b"4\n", b"99", b"-1", b"abc", &[0xff, 0xfe, 0x00]] {
+            std::fs::write(&path, bad).unwrap();
+            assert_eq!(load_night_step(&dir), 0, "bad input {bad:?} must default to 0");
+        }
+        // Valid steps roundtrip cleanly, and step 0 removes the file.
+        for step in 1..=NIGHT_STEPS {
+            save_night_step(&dir, step);
+            assert_eq!(load_night_step(&dir), step);
+        }
+        save_night_step(&dir, 0);
+        assert!(!path.exists(), "step 0 removes the night-volume file");
+        assert_eq!(load_night_step(&dir), 0);
     }
 }

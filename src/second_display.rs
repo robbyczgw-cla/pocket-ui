@@ -147,12 +147,7 @@ fn dpi_of(f: &[&str]) -> Option<(u32, u32, u32)> {
 
 /// A handheld whose two panels are both its own (Android may not say `TYPE_INTERNAL` for the second one).
 pub fn known_dual(device: &Device) -> bool {
-    let (make, model) = (device.manufacturer.to_lowercase(), device.model.to_lowercase());
-    (make.contains("ayn") && model.contains("thor"))
-        || ((make.contains("retroid") || make.contains("moorechip") || model.contains("retroid")) && model.contains("duo"))
-        || (make.contains("ayaneo") && model.contains("ds"))
-        || (make.contains("anbernic") && (model.contains("rg ds") || model.contains("rgds") || model.contains("dds")))
-        || (make.contains("onexsugar") || model.contains("sugar 1"))
+    crate::handheld_profile::HandheldCaps::from_android(&device.manufacturer, &device.model, "", (0, 0)).dual_screen
 }
 
 /// A panel of the device itself: Android says so (`TYPE_INTERNAL`), or doesn't say and names it "Built-in Screen" as it
@@ -461,6 +456,67 @@ impl<W> SurfaceSlot<W> {
 impl<W> Default for SurfaceSlot<W> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Single-pointer gate for touches delivered from Android's lower `Presentation` (`SecondDisplay.java`): tracks the
+/// active primary pointer id across down/move/up/cancel so lifting the first finger while a second finger stays down
+/// never lets the second finger take over a box drag or tap an unintended key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TouchGate {
+    active: Option<i32>,
+}
+
+/// Touch phase emitted by [`TouchGate::step`] (independent of `crate::touch` so `android/player` builds with
+/// `--no-default-features`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+}
+
+/// Event emitted by [`TouchGate::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchOut {
+    Touch { phase: TouchPhase, x: f32, y: f32 },
+    Cancel,
+}
+
+impl TouchGate {
+    pub const fn new() -> Self {
+        Self { active: None }
+    }
+
+    pub fn reset(&mut self) {
+        self.active = None;
+    }
+
+    /// Filters a raw Android `MotionEvent` action (`0` DOWN, `1` UP, `2` MOVE, `3` CANCEL, `5` POINTER_DOWN,
+    /// `6` POINTER_UP) tagged with `pointer_id` and normalized `(x, y)` coordinates.
+    pub fn step(&mut self, action: i32, pointer_id: i32, x: f32, y: f32) -> Option<TouchOut> {
+        match action {
+            0 => {
+                self.active = Some(pointer_id);
+                Some(TouchOut::Touch { phase: TouchPhase::Down, x, y })
+            }
+            5 => None,
+            2 => (self.active == Some(pointer_id)).then_some(TouchOut::Touch { phase: TouchPhase::Move, x, y }),
+            6 => {
+                if self.active == Some(pointer_id) {
+                    self.active = None;
+                    Some(TouchOut::Touch { phase: TouchPhase::Up, x, y })
+                } else {
+                    None
+                }
+            }
+            1 => {
+                let expected = self.active.take();
+                (expected == Some(pointer_id)).then_some(TouchOut::Touch { phase: TouchPhase::Up, x, y })
+            }
+            3 => self.active.take().map(|_| TouchOut::Cancel),
+            _ => None,
+        }
     }
 }
 
@@ -1401,5 +1457,32 @@ mod tests {
         assert!(!deck_replaces_console(true, Some(false)), "the Presentation has no surface yet (or was refused)");
         assert!(deck_replaces_console(true, Some(true)));
         assert!(deck_replaces_console(true, None), "a deck with a window of its own (Linux)");
+    }
+
+    #[test]
+    fn touch_gate_ignores_second_finger_after_primary_lifts() {
+        let mut gate = TouchGate::new();
+        assert_eq!(gate.step(0, 1, 0.2, 0.5), Some(TouchOut::Touch { phase: TouchPhase::Down, x: 0.2, y: 0.5 }));
+        assert_eq!(gate.step(5, 2, 0.8, 0.5), None, "second finger down is ignored");
+        assert_eq!(gate.step(2, 2, 0.85, 0.5), None, "second finger move is ignored");
+        assert_eq!(gate.step(2, 1, 0.35, 0.5), Some(TouchOut::Touch { phase: TouchPhase::Move, x: 0.35, y: 0.5 }));
+        assert_eq!(gate.step(6, 1, 0.35, 0.5), Some(TouchOut::Touch { phase: TouchPhase::Up, x: 0.35, y: 0.5 }), "primary pointer up finishes cleanly");
+        assert_eq!(gate.step(2, 2, 0.9, 0.5), None, "remaining second finger cannot drag after primary lifts");
+        assert_eq!(gate.step(1, 2, 0.9, 0.5), None, "remaining second finger lift cannot tap a key");
+
+        // Second finger lifting first leaves the primary finger uninterrupted.
+        assert_eq!(gate.step(0, 3, 0.4, 0.4), Some(TouchOut::Touch { phase: TouchPhase::Down, x: 0.4, y: 0.4 }));
+        assert_eq!(gate.step(5, 4, 0.7, 0.4), None);
+        assert_eq!(gate.step(6, 4, 0.7, 0.4), None);
+        assert_eq!(gate.step(1, 3, 0.5, 0.4), Some(TouchOut::Touch { phase: TouchPhase::Up, x: 0.5, y: 0.4 }));
+
+        // Cancel and surface reset drop stale pointers cleanly.
+        assert!(gate.step(0, 5, 0.1, 0.1).is_some());
+        assert_eq!(gate.step(3, 5, 0.0, 0.0), Some(TouchOut::Cancel));
+        assert_eq!(gate.step(1, 5, 0.1, 0.1), None);
+        assert!(gate.step(0, 6, 0.1, 0.1).is_some());
+        gate.reset();
+        assert_eq!(gate.step(2, 6, 0.2, 0.2), None);
+        assert_eq!(gate.step(1, 6, 0.2, 0.2), None);
     }
 }

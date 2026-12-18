@@ -622,7 +622,7 @@ impl Face {
 /// same rule as the box art (`covers::cover_path`) and the libretro pictures (`game_pictures::path`).
 pub fn path(data_dir: &Path, face: Face, system: &str, rom: &Path) -> PathBuf {
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
-    data_dir.join(face.folder()).join(system).join(format!("{stem}.png"))
+    crate::media_place::dir(data_dir).join(face.folder()).join(system).join(format!("{stem}.png"))
 }
 
 /// A picture of the game that is on the card (from here, the libretro collection or the player), for the renderer's
@@ -2011,6 +2011,11 @@ pub fn run_until(
 ) -> Run {
     let stop = &|| stop() || crate::background_io::paused();
     let mut run = Run { asked: 0, found: 0, pictures: 0, no_checksum: 0, held: 0, ended: Ended::Done };
+    // Settings → Games → RomM → Box art from RomM first: a game the paired RomM has a cover for gets that one, and
+    // ScreenScraper is asked only for the box art RomM couldn't give (`romm::covers_first`; off, nothing is asked).
+    if want.contains(&Face::Cover) {
+        crate::romm::covers_first(data_dir, games, stop);
+    }
     // This quota's day on this handheld (a guest's and an account's apart): what earlier runs used counts.
     client.keep_day(data_dir);
     // A day's end ScreenScraper said is already in the day's file (`Client::answered`, under the lane); one the counts

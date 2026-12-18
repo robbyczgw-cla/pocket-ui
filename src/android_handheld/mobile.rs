@@ -39,7 +39,7 @@ pub struct Carried {
 }
 
 /// The choices that have the same names and shapes in both views' files, as they are copied.
-const SAME: [&str; 13] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "theme", "boot_screen", "mono_audio", "game_buttons"];
+const SAME: [&str; 14] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "theme", "boot_screen", "mono_audio", "headphone_pause_off", "game_buttons"];
 
 /// Carries what the Mobile view kept (`files`: the app's folder with launcher.json) into the handheld view (`view_data`), as
 /// far as it isn't carried yet. `es_systems`: the view's system list, to place each game. Nothing to carry without a

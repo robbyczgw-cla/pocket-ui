@@ -515,10 +515,16 @@ mod watch {
     use std::io::{self, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::audio_route::RouteRepairResult;
     use crate::control::{self, ipc};
+
+    /// Generation counter for panel-return audio recovery threads: bumped on every display transition so a
+    /// newer TV plug-in or panel return supersedes an older thread waiting for ROCKNIX's `output_monitor`.
+    static RECOVERY_GEN: AtomicU64 = AtomicU64::new(0);
 
     /// Listens to sway's output events on a thread of its own, for as long as pocket-ui runs; `send` gets the TV
     /// (or `None`) each time that changes, and once at the start only if a TV is there already. Does nothing where
@@ -573,7 +579,8 @@ mod watch {
         /// Between two of those looks.
         pub(super) retry_every: Duration,
         /// Hook run off-thread when returning from an external display to the built-in panel.
-        pub(super) on_panel_return: fn(),
+        /// Receives whether the external display carried audio (`Tv::sound`).
+        pub(super) on_panel_return: fn(bool),
     }
 
     impl State {
@@ -590,42 +597,101 @@ mod watch {
                 retries: 0,
                 panel_owed: false,
                 retry_every: RETRY_EVERY,
-                on_panel_return: || {},
+                on_panel_return: |_| {},
             }
         }
     }
 
-    /// Applies post-recovery actions after PipeWire services were restarted on panel return.
-    /// Never calls `restore_quantum` while a game is running so PipeWire's graph quantum stays
-    /// consistent with the active game router's ALSA ring sizing.
-    pub(super) fn finish_audio_recovery(
-        recover: impl FnOnce() -> bool,
-        game_running: impl FnOnce() -> bool,
-        restore_quantum: impl FnOnce(),
-        repair_volume: impl FnOnce(),
-    ) -> bool {
-        if !recover() {
-            return false;
-        }
-        if !game_running() {
-            restore_quantum();
-        }
-        repair_volume();
-        true
+    /// Outcome of one panel-return audio recovery pass.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct AudioRecoveryOutcome {
+        pub(super) pipewire_restarted: bool,
+        pub(super) route_repaired: bool,
     }
 
-    /// ROCKNIX's `pipewire-pulse` can crash right after HDMI disconnect (~0.2 s after switching back to
-    /// the panel). Check and recover dead PipeWire services on a short-lived background thread after a
-    /// brief settle delay so neither sway IPC nor the UI thread ever blocks.
-    fn schedule_audio_recovery() {
-        let _ = std::thread::Builder::new().name("audio-recover".into()).spawn(|| {
+    /// Runs panel-return audio recovery off the UI thread.
+    ///
+    /// - When the external display had an HDMI/DisplayPort sound device (`had_tv_sound`), checks for dead
+    ///   PipeWire services first (ROCKNIX's `pipewire-pulse` can crash right after HDMI disconnect), then
+    ///   repairs any stuck internal headphone profile, sink, or port with the jack unplugged.
+    /// - When the handheld had no HDMI sound device (`!had_tv_sound`, such as Allwinner H700), leaves
+    ///   systemd alone while PipeWire answers: repairs any stuck internal headphone route directly, and
+    ///   only falls back to dead-service recovery if `pactl` itself could not reach PipeWire.
+    /// - Never calls `restore_quantum` while a game is running so PipeWire's graph quantum stays
+    ///   consistent with the active game router's ALSA ring sizing.
+    pub(super) fn finish_audio_recovery(
+        had_tv_sound: bool,
+        mut repair_route: impl FnMut() -> RouteRepairResult,
+        mut recover_dead_pipewire: impl FnMut() -> bool,
+        game_running: impl FnOnce() -> bool,
+        restore_quantum: impl FnOnce(),
+        repair_volume: impl FnOnce(bool),
+    ) -> AudioRecoveryOutcome {
+        let mut pipewire_restarted = false;
+        let mut route_repaired = false;
+
+        if had_tv_sound {
+            pipewire_restarted = recover_dead_pipewire();
+            route_repaired = repair_route() == RouteRepairResult::Repaired;
+        } else {
+            match repair_route() {
+                RouteRepairResult::Repaired => route_repaired = true,
+                RouteRepairResult::Healthy => {}
+                RouteRepairResult::Unreachable => {
+                    pipewire_restarted = recover_dead_pipewire();
+                    if pipewire_restarted {
+                        route_repaired = repair_route() == RouteRepairResult::Repaired;
+                    }
+                }
+            }
+        }
+
+        if pipewire_restarted && !game_running() {
+            restore_quantum();
+        }
+        if pipewire_restarted || route_repaired {
+            repair_volume(route_repaired);
+        }
+
+        AudioRecoveryOutcome { pipewire_restarted, route_repaired }
+    }
+
+    /// ROCKNIX's `output_monitor` waits 0.3 s after a sway output event, runs `wlr-randr`, and then selects a
+    /// `HiFi` profile via `wpctl set-profile` (which can pick `HiFi (Headphones)` on split-UCM cards such as
+    /// Allwinner H700 even with the headphone jack unplugged), while `pipewire-pulse` can crash on HDMI audio
+    /// disconnect. Run recovery on a short-lived background thread with follow-up route checks so neither sway
+    /// IPC nor the UI thread ever blocks.
+    fn schedule_audio_recovery(had_tv_sound: bool) {
+        let gen = RECOVERY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = std::thread::Builder::new().name("audio-recover".into()).spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
+            if RECOVERY_GEN.load(Ordering::Acquire) != gen {
+                return;
+            }
             finish_audio_recovery(
+                had_tv_sound,
+                || crate::audio_route::repair_stuck_headphones_route("display-panel-return"),
                 || crate::audio_route::recover_pipewire_if_dead("display-panel-return"),
                 || crate::background_io::game_on() || crate::h700_volume::is_game_running(),
                 crate::audio::restore_quantum,
-                crate::h700_volume::repair,
+                |route_repaired| {
+                    if route_repaired {
+                        crate::h700_volume::speaker_route_repaired();
+                    } else {
+                        crate::h700_volume::repair();
+                    }
+                },
             );
+            // Catch late `output_monitor` / `hdmi_sense` profile switches after the initial 500 ms window.
+            for delay in [Duration::from_millis(1500), Duration::from_millis(2000)] {
+                std::thread::sleep(delay);
+                if RECOVERY_GEN.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                if crate::audio_route::repair_stuck_headphones_route("display-panel-return-settle") == RouteRepairResult::Repaired {
+                    crate::h700_volume::speaker_route_repaired();
+                }
+            }
         });
     }
 
@@ -703,20 +769,24 @@ mod watch {
         // The first look tells the UI only about a TV: a panel-only start sends nothing.
         if tv != state.told || (!state.started && tv.is_some()) {
             match (&tv, now.tv.as_ref()) {
-                (Some(t), Some(o)) => println!(
-                    "display: on {} {}x{} {:.2} Hz ({} {}), sound {}; it lists {}",
-                    t.name,
-                    t.w,
-                    t.h,
-                    t.mhz as f32 / 1000.0,
-                    o.make,
-                    o.model,
-                    if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" },
-                    mode_list(&o.modes)
-                ),
+                (Some(t), Some(o)) => {
+                    RECOVERY_GEN.fetch_add(1, Ordering::AcqRel);
+                    println!(
+                        "display: on {} {}x{} {:.2} Hz ({} {}), sound {}; it lists {}",
+                        t.name,
+                        t.w,
+                        t.h,
+                        t.mhz as f32 / 1000.0,
+                        o.make,
+                        o.model,
+                        if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" },
+                        mode_list(&o.modes)
+                    );
+                }
                 _ => {
+                    let had_tv_sound = state.told.as_ref().is_some_and(|t| t.sound);
                     println!("display: back on the panel");
-                    (state.on_panel_return)();
+                    (state.on_panel_return)(had_tv_sound);
                 }
             }
             if !send(tv.clone()) {
@@ -1600,12 +1670,15 @@ mod tests {
 
         #[test]
         fn returning_to_panel_triggers_audio_recovery_callback() {
-            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
             static RETURNED: AtomicUsize = AtomicUsize::new(0);
-            fn bump() {
+            static LAST_SOUND: AtomicIsize = AtomicIsize::new(-1);
+            fn bump(had_tv_sound: bool) {
                 RETURNED.fetch_add(1, Ordering::SeqCst);
+                LAST_SOUND.store(if had_tv_sound { 1 } else { 0 }, Ordering::SeqCst);
             }
             RETURNED.store(0, Ordering::SeqCst);
+            LAST_SOUND.store(-1, Ordering::SeqCst);
             let (_dir, path, sway) = fake_sway("panel-return-audio", TV_SET_UP);
             let (tx, rx) = channel();
             let p = path.clone();
@@ -1619,44 +1692,153 @@ mod tests {
             change(&sway, UNPLUGGED_DARK);
             assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap(), None);
             assert_eq!(RETURNED.load(Ordering::SeqCst), 1, "returning to panel must trigger audio recovery hook");
+            assert_eq!(LAST_SOUND.load(Ordering::SeqCst), 1, "TV with sound passes had_tv_sound = true");
             let _ = std::fs::remove_file(&path);
         }
 
         #[test]
         fn panel_return_recovery_skips_restore_quantum_while_a_game_is_running() {
+            use crate::audio_route::RouteRepairResult;
             use std::cell::Cell;
 
             // While a game is running: HDMI recovery repairs H700 volume but must NOT call restore_quantum(),
             // which would raise PipeWire's quantum underneath a running pocket-core with Ring::Short.
             let restored = Cell::new(0usize);
             let repaired = Cell::new(0usize);
-            assert!(watch::finish_audio_recovery(
+            let out = watch::finish_audio_recovery(
+                true,
+                || RouteRepairResult::Healthy,
                 || true,
                 || true,
                 || restored.set(restored.get() + 1),
-                || repaired.set(repaired.get() + 1),
-            ));
+                |_| repaired.set(repaired.get() + 1),
+            );
+            assert!(out.pipewire_restarted && !out.route_repaired);
             assert_eq!(restored.get(), 0, "restore_quantum must not run while a game is active");
             assert_eq!(repaired.get(), 1, "volume repair still runs during a game");
 
             // On the shelf (no game running): restore_quantum and volume repair both run.
-            assert!(watch::finish_audio_recovery(
+            let out = watch::finish_audio_recovery(
+                true,
+                || RouteRepairResult::Healthy,
                 || true,
                 || false,
                 || restored.set(restored.get() + 1),
-                || repaired.set(repaired.get() + 1),
-            ));
+                |_| repaired.set(repaired.get() + 1),
+            );
+            assert!(out.pipewire_restarted && !out.route_repaired);
             assert_eq!(restored.get(), 1, "restore_quantum must run on the shelf");
             assert_eq!(repaired.get(), 2);
 
-            // When recovery did not restart any unit: neither hook runs.
-            assert!(!watch::finish_audio_recovery(
+            // When recovery neither restarted any unit nor repaired the route: neither hook runs.
+            let out = watch::finish_audio_recovery(
+                true,
+                || RouteRepairResult::Healthy,
                 || false,
                 || false,
                 || restored.set(restored.get() + 1),
-                || repaired.set(repaired.get() + 1),
-            ));
+                |_| repaired.set(repaired.get() + 1),
+            );
+            assert!(!out.pipewire_restarted && !out.route_repaired);
             assert_eq!((restored.get(), repaired.get()), (1, 2));
+        }
+
+        #[test]
+        fn h700_panel_return_without_hdmi_sound_repairs_stuck_headphones_without_restarting_pipewire() {
+            use crate::audio_route::RouteRepairResult;
+            use std::cell::Cell;
+            use std::sync::atomic::{AtomicIsize, Ordering};
+
+            // 1. Live watcher on H700 (no HDMI sound device): unplugging HDMI passes had_tv_sound = false.
+            static H700_RETURN_SOUND: AtomicIsize = AtomicIsize::new(-1);
+            fn record_sound(had_tv_sound: bool) {
+                H700_RETURN_SOUND.store(if had_tv_sound { 1 } else { 0 }, Ordering::SeqCst);
+            }
+            H700_RETURN_SOUND.store(-1, Ordering::SeqCst);
+            let (_dir, path, sway) = fake_sway("h700-panel-return", H700_TV_AT_BOOT);
+            sway.lock().unwrap().workspaces = r#"[{"focused":true,"output":"HDMI-A-1"}]"#.into();
+            let (tx, rx) = channel();
+            let p = path.clone();
+            std::thread::spawn(move || {
+                let mut state = State::new(Duration::from_millis(30));
+                state.lines = 720;
+                state.sound = || false;
+                state.on_panel_return = record_sound;
+                let _ = listen(&p, &mut state, &move |tv: Option<Tv>| tx.send(tv).is_ok());
+            });
+            let tv = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().unwrap();
+            assert!(!tv.sound, "H700 has no HDMI audio device");
+            change(&sway, UNPLUGGED_DARK);
+            assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap(), None);
+            assert_eq!(H700_RETURN_SOUND.load(Ordering::SeqCst), 0, "panel return on H700 passes had_tv_sound = false");
+            let _ = std::fs::remove_file(&path);
+
+            // 2. H700 panel return with healthy PipeWire stuck on codec headphones: repairs route and volume
+            //    without probing or restarting PipeWire/WirePlumber services.
+            let systemd_calls = Cell::new(0usize);
+            let quantum_restores = Cell::new(0usize);
+            let volume_route_repairs = Cell::new(0usize);
+            let out = watch::finish_audio_recovery(
+                false,
+                || RouteRepairResult::Repaired,
+                || {
+                    systemd_calls.set(systemd_calls.get() + 1);
+                    true
+                },
+                || false,
+                || quantum_restores.set(quantum_restores.get() + 1),
+                |route_repaired| {
+                    assert!(route_repaired);
+                    volume_route_repairs.set(volume_route_repairs.get() + 1);
+                },
+            );
+            assert!(!out.pipewire_restarted && out.route_repaired);
+            assert_eq!(systemd_calls.get(), 0, "healthy H700 PipeWire must not be restarted on HDMI unplug");
+            assert_eq!(quantum_restores.get(), 0, "quantum stays untouched when PipeWire did not restart");
+            assert_eq!(volume_route_repairs.get(), 1, "H700 volume worker must be notified of the repaired route");
+
+            // 3. H700 panel return when pipewire-pulse actually crashed (Unreachable): falls back to dead-unit
+            //    recovery, then re-checks the route after restart and repairs stuck headphones if needed.
+            let probes = Cell::new(0usize);
+            let systemd_calls = Cell::new(0usize);
+            let quantum_restores = Cell::new(0usize);
+            let volume_calls = Cell::new(0usize);
+            let out = watch::finish_audio_recovery(
+                false,
+                || {
+                    let n = probes.get();
+                    probes.set(n + 1);
+                    if n == 0 { RouteRepairResult::Unreachable } else { RouteRepairResult::Repaired }
+                },
+                || {
+                    systemd_calls.set(systemd_calls.get() + 1);
+                    true
+                },
+                || false,
+                || quantum_restores.set(quantum_restores.get() + 1),
+                |route_repaired| {
+                    assert!(route_repaired);
+                    volume_calls.set(volume_calls.get() + 1);
+                },
+            );
+            assert!(out.pipewire_restarted && out.route_repaired);
+            assert_eq!((probes.get(), systemd_calls.get(), quantum_restores.get(), volume_calls.get()), (2, 1, 1, 1));
+
+            // 4. Device WITH HDMI sound whose PipeWire stayed alive, but hdmi_sense/output_monitor left the
+            //    codec stuck on headphones: still repairs the speaker route even though recover() returned false.
+            let volume_calls = Cell::new(0usize);
+            let out = watch::finish_audio_recovery(
+                true,
+                || RouteRepairResult::Repaired,
+                || false,
+                || false,
+                || panic!("restore_quantum must not run when PipeWire did not restart"),
+                |route_repaired| {
+                    assert!(route_repaired);
+                    volume_calls.set(volume_calls.get() + 1);
+                },
+            );
+            assert!(!out.pipewire_restarted && out.route_repaired && volume_calls.get() == 1);
         }
     }
 }

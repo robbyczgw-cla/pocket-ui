@@ -111,16 +111,29 @@ impl Prefs {
 
     /// Adds a shelf (pinned) with a name not taken yet ("Racing", "Racing 2"); returns its index.
     pub fn add_shelf(&mut self, name: &str, lens: Lens) -> usize {
+        let name = self.unique_shelf_name(name, None);
+        self.shelves.push(SmartShelf { name, lens, pinned: true, order: Order::Name });
+        self.shelves.len() - 1
+    }
+
+    /// Whether a shelf other than `except` has this name (case ignored): every shelf's name is its own, so a browser
+    /// that names a shelf by its place and name never meets another one.
+    pub fn shelf_name_taken(&self, name: &str, except: Option<usize>) -> bool {
+        self.shelves.iter().enumerate().any(|(i, s)| Some(i) != except && s.name.eq_ignore_ascii_case(name))
+    }
+
+    /// `name` tidied (spaces, [`SHELF_NAME_MAX`], "Shelf" for nothing) and made a name no other shelf than `except`
+    /// has: "Racing 2" beside "Racing". For a new shelf and for every rename on the Pocket.
+    pub fn unique_shelf_name(&self, name: &str, except: Option<usize>) -> String {
         let base: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(SHELF_NAME_MAX).collect();
         let base = if base.is_empty() { "Shelf".to_string() } else { base };
         let mut name = base.clone();
         let mut n = 2;
-        while self.shelves.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+        while self.shelf_name_taken(&name, except) {
             name = format!("{base} {n}");
             n += 1;
         }
-        self.shelves.push(SmartShelf { name, lens, pinned: true, order: Order::Name });
-        self.shelves.len() - 1
+        name
     }
 }
 

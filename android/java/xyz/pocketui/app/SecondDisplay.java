@@ -30,7 +30,7 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
      *  never replaces or empties the surface of the one shown now (`second_display::SurfaceSlot`). */
     static native void nativeSurface(android.view.Surface surface, int w, int h, int presentation);
     static native void nativeSurfaceGone(int presentation);
-    static native void nativeTouch(int action, float x, float y);
+    static native void nativeTouch(int action, int pointerId, float x, float y);
     static native void nativeFocusLost(boolean resumed, boolean deck);
 
     /** App-internal, unexported Messenger protocol between `PlayerActivity` (`:player`) and `SecondDisplay` (`:handheld`). */
@@ -503,6 +503,8 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     private static final class Deck extends android.app.Presentation implements SurfaceHolder.Callback, View.OnTouchListener {
         /** This window's number among the deck windows (`nativeSurface`). */
         private final int presentation;
+        /** Tracks the active primary pointer so multi-touch never lets a second finger hijack drags or tap keys. */
+        private final DisplayGuard.PrimaryTouch primaryTouch = new DisplayGuard.PrimaryTouch();
 
         Deck(android.content.Context outer, Display display, int presentation) {
             super(outer, display);
@@ -540,13 +542,37 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
             try { nativeSurface(holder.getSurface(), w, h, presentation); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface", e); }
         }
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
+            primaryTouch.reset();
             // Returns once a frame being painted into it has ended: nothing paints into it afterwards.
             try { nativeSurfaceGone(presentation); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface gone", e); }
         }
 
         @Override public boolean onTouch(View v, MotionEvent e) {
             int w = Math.max(1, v.getWidth()), h = Math.max(1, v.getHeight());
-            try { nativeTouch(e.getActionMasked(), e.getX() / w, e.getY() / h); } catch (Throwable t) { android.util.Log.w(TAG, "second display: touch", t); }
+            int action = e.getActionMasked();
+            DisplayGuard.PrimaryTouch.Event out = null;
+            if (action == MotionEvent.ACTION_DOWN) {
+                int idx = e.getActionIndex();
+                out = primaryTouch.onDown(e.getPointerId(idx), e.getX(idx) / w, e.getY(idx) / h);
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                int idx = e.getActionIndex();
+                out = primaryTouch.onPointerDown(e.getPointerId(idx), e.getX(idx) / w, e.getY(idx) / h);
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                int id = primaryTouch.activePointerId();
+                int idx = id >= 0 ? e.findPointerIndex(id) : -1;
+                if (idx >= 0) out = primaryTouch.onMove(id, e.getX(idx) / w, e.getY(idx) / h);
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                int idx = e.getActionIndex();
+                out = primaryTouch.onPointerUp(e.getPointerId(idx), e.getX(idx) / w, e.getY(idx) / h);
+            } else if (action == MotionEvent.ACTION_UP) {
+                int idx = e.getActionIndex();
+                out = primaryTouch.onUp(e.getPointerId(idx), e.getX(idx) / w, e.getY(idx) / h);
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                out = primaryTouch.onCancel();
+            }
+            if (out != null) {
+                try { nativeTouch(out.action, out.pointerId, out.x, out.y); } catch (Throwable t) { android.util.Log.w(TAG, "second display: touch", t); }
+            }
             return true;
         }
     }

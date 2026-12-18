@@ -4,19 +4,17 @@
 //! - Playing: black. On the OLED panels of these handhelds black pixels are off: nothing to look at, nothing to wear in,
 //!   no light from a launcher Android would put there otherwise. A DS game split over two displays shows its other
 //!   screen there instead (`ds_dual`).
-//! - The pause menu open above: the paused deck the handheld view painted when the game started (`Picture`): the game
-//!   in its console, its name, and while the menu's main page is in front its controls (`Controls`): a large Continue
-//!   card, the first four save slots (each empty slot says Save here and saves into it on tap; each filled slot says
-//!   Load and opens a preview with confirmation before loading or overwriting) and, for a DS game split over two
-//!   displays, Swap screens. The player puts the slots' saved pictures and filled labels in as they are when the pause
-//!   opens. Over a split DS game the deck's controls lie over that display's DS screen, dimmed, so where the game
-//!   stands stays in sight.
+//! - The pause menu open above: for a single-screen game the lower screen stays calm without flashing a redundant
+//!   second pause menu. `Console desk` (`Shows::PlayDeck`) keeps the dark companion deck softly dimmed and tap-locked;
+//!   `Manual & notes` (`Shows::PlayManual`) keeps the open manual/notes calmly readable; `Off` (`Mode::PauseDeck`) and
+//!   `Dark` (`Mode::Dark`) stay pure OLED black (`Shows::Black`). Over a split DS game (`ds_split`), the lower DS
+//!   screen dims with the dark controls (`Controls`: Continue, the first four save slots, Swap screens) from the paused
+//!   deck the handheld view painted when the game started (`Picture`, always in the active theme's dark palette).
 //! - Settings › Screen & sound › Lower screen Off: black the whole game.
 //! - Settings › Screen & sound › While playing (`LowerPlayMode`, a one-screen game only): Off keeps the panel black while
-//!   playing (above); Console desk keeps the calm deck lit while playing, dimmed and without controls (`Shows::PlayDeck`);
-//!   Manual & notes shows the game's manual, box back, note, controls, description and achievements there
-//!   (`Shows::PlayManual`, the reading handed over with the start: `Reading`), the calm deck when it has none. The pause
-//!   is the paused deck in every mode, and the game goes back to what it showed on Continue.
+//!   playing and while paused; Console desk keeps the companion deck lit while playing and softly dimmed while paused
+//!   (`Shows::PlayDeck`); Manual & notes shows the game's manual, box back, note, controls, description and achievements
+//!   there (`Shows::PlayManual`, the reading handed over with the start: `Reading`), and keeps it readable while paused.
 //!
 //! The view and the player are two processes: the view paints the paused deck into a file once (`PICTURE`), the player
 //! shows it (`PlayerSecond.java`) and asks `LowerDeck` what to show after each frame and what a tap there hit.
@@ -144,17 +142,29 @@ impl Shows {
 /// `LowerDeck::state`'s bit for "the slots changed since the player last told Java about them": Java asks for them again
 /// (`slot_lines`) and puts their pictures in.
 pub const SLOTS_CHANGED: i32 = 0x10;
+/// `LowerDeck::state`'s bit for "the pause menu is open above": Java softly dims and tap-locks the companion deck while
+/// keeping it visible (never flashing a redundant second pause menu) and leaves Manual & notes calmly readable.
+pub const PAUSED: i32 = 0x40;
 
 /// What the lower display shows: `paused` the pause menu is open above, `main_page` it shows its first page (where
-/// Continue is), `picture` the view's paused deck could be read.
-/// Under the pause every mode but `Dark` shows the paused deck alike; while playing `PlayDeck` the calm deck (black
-/// without its picture), `PlayManual` the reading (Java falls back to the calm deck, then black), the others black.
-pub fn shows(mode: Mode, picture: bool, paused: bool, main_page: bool) -> Shows {
+/// Continue is), `picture` the view's paused deck could be read, `ds_split` a DS/3DS/GBA-DS game is split over both
+/// displays.
+/// Single-screen games never replace the lower screen with a redundant second pause menu: `PlayDeck` stays on
+/// `Shows::PlayDeck` (dimmed and tap-locked while paused), `PlayManual` stays on `Shows::PlayManual` (readable), and
+/// `PauseDeck` / `Dark` stay pure OLED black (`Shows::Black`). Split DS games keep the dark dimmed Continue/Swap overlay
+/// over their lower DS screen under pause.
+pub fn shows(mode: Mode, picture: bool, paused: bool, main_page: bool, ds_split: bool) -> Shows {
     match mode {
         Mode::Dark => Shows::Black,
-        _ if paused && !picture => Shows::Black,
-        _ if paused && main_page => Shows::DeckWithContinue,
-        _ if paused => Shows::Deck,
+        _ if ds_split => {
+            if !paused || !picture {
+                Shows::Black
+            } else if main_page {
+                Shows::DeckWithContinue
+            } else {
+                Shows::Deck
+            }
+        }
         Mode::PauseDeck => Shows::Black,
         Mode::PlayDeck if picture => Shows::PlayDeck,
         Mode::PlayDeck => Shows::Black,
@@ -766,6 +776,7 @@ pub struct LowerDeck {
     mode: Mode,
     picture: Option<Header>,
     shown: Option<Shows>,
+    paused_told: Option<bool>,
     slots_told: Option<u64>,
 }
 
@@ -773,7 +784,7 @@ impl LowerDeck {
     /// For a game started in `mode`, with the view's paused deck (`picture`: the header of the file, None when it could
     /// not be read: then black under the pause as well).
     pub fn new(mode: Mode, picture: Option<Header>) -> LowerDeck {
-        LowerDeck { mode, picture, shown: None, slots_told: None }
+        LowerDeck { mode, picture, shown: None, paused_told: None, slots_told: None }
     }
 
     /// For a game the player starts with the launch's `mode` (`Mode::name`) and the path of the view's paused deck
@@ -798,8 +809,8 @@ impl LowerDeck {
     }
 
     /// After a frame: what the display shows now, when that changed since the last answer (Java is told only then).
-    pub fn update(&mut self, paused: bool, main_page: bool) -> Option<Shows> {
-        let now = shows(self.mode, self.picture.is_some(), paused, main_page);
+    pub fn update(&mut self, paused: bool, main_page: bool, ds_split: bool) -> Option<Shows> {
+        let now = shows(self.mode, self.picture.is_some(), paused, main_page, ds_split);
         (self.shown != Some(now)).then(|| {
             self.shown = Some(now);
             now
@@ -807,10 +818,12 @@ impl LowerDeck {
     }
 
     /// After a frame: the code Java gets (`Shows::code`, with `SLOTS_CHANGED` when the slots it shows are not as they
-    /// are now: `slots` is their fingerprint, `slot_fingerprint`), or -1 when nothing changed. The slots are only looked
-    /// at while the controls show.
-    pub fn state(&mut self, paused: bool, main_page: bool, slots: impl FnOnce() -> u64) -> i32 {
-        let changed = self.update(paused, main_page);
+    /// are now and `PAUSED` while the pause menu is open above), or -1 when nothing changed. The slots are only looked
+    /// at while the split DS pause controls show.
+    pub fn state(&mut self, paused: bool, main_page: bool, ds_split: bool, slots: impl FnOnce() -> u64) -> i32 {
+        let changed = self.update(paused, main_page, ds_split);
+        let pause_changed = self.paused_told != Some(paused);
+        self.paused_told = Some(paused);
         let now = self.shown.unwrap_or(Shows::Black);
         let slots_new = now == Shows::DeckWithContinue && self.picture.is_some_and(|h| h.controls.slots.is_some()) && {
             let print = slots();
@@ -818,9 +831,9 @@ impl LowerDeck {
             self.slots_told = Some(print);
             new
         };
-        match (changed, slots_new) {
-            (None, false) => -1,
-            _ => now.code() | if slots_new { SLOTS_CHANGED } else { 0 },
+        match (changed, slots_new, pause_changed) {
+            (None, false, false) => -1,
+            _ => now.code() | if slots_new { SLOTS_CHANGED } else { 0 } | if paused { PAUSED } else { 0 },
         }
     }
 
@@ -952,33 +965,39 @@ mod tests {
     }
 
     #[test]
-    fn playing_is_black_and_the_pause_shows_the_deck_with_continue_on_its_main_page() {
-        let mut lower = deck(false);
-        // The game starts: black, told once.
-        assert_eq!(lower.update(false, true), Some(Shows::Black));
-        assert_eq!(lower.update(false, true), None, "nothing new while playing on");
-        // HOME: the menu's main page.
-        assert_eq!(lower.update(true, true), Some(Shows::DeckWithContinue));
-        // Options: the controls go, the deck stays.
-        assert_eq!(lower.update(true, false), Some(Shows::Deck));
+    fn ds_split_playing_is_black_and_pause_shows_the_deck_with_continue_on_its_main_page() {
+        let mut lower = deck(true);
+        // The split DS game starts: live DS surface (Shows::Black tells Deck to hide), told once.
+        assert_eq!(lower.update(false, true, true), Some(Shows::Black));
+        assert_eq!(lower.update(false, true, true), None, "nothing new while playing on");
+        // HOME: the menu's main page shows the dark Continue/Swap/slots overlay over the dimmed DS screen.
+        assert_eq!(lower.update(true, true, true), Some(Shows::DeckWithContinue));
+        // Options: the controls go, the dimmed DS screen stays.
+        assert_eq!(lower.update(true, false, true), Some(Shows::Deck));
         assert!(!lower.continue_at(0.75, 0.23), "no controls shown, no Continue");
         // Back on the main page, then on with the game.
-        assert_eq!(lower.update(true, true), Some(Shows::DeckWithContinue));
-        assert_eq!(lower.update(false, true), Some(Shows::Black));
+        assert_eq!(lower.update(true, true, true), Some(Shows::DeckWithContinue));
+        assert_eq!(lower.update(false, true, true), Some(Shows::Black));
     }
 
     #[test]
     fn lower_screen_off_or_a_lost_picture_stays_black_under_the_pause_too() {
         let mut off = LowerDeck::new(Mode::Dark, None);
-        assert_eq!(off.update(false, true), Some(Shows::Black));
-        assert_eq!(off.update(true, true), None);
+        assert_eq!(off.update(false, true, false), Some(Shows::Black));
+        assert_eq!(off.update(true, true, false), None);
+        assert_eq!(off.update(true, true, true), None, "Lower screen Off stays black for DS split too");
         let (a, b, _, f, controls) = pictures();
         let mut dark = LowerDeck::new(Mode::Dark, Picture::header(&Picture::encode(40, 30, &a, &b, None, Some(&f[..]), controls)));
-        dark.update(true, true);
+        dark.update(true, true, true);
         assert_eq!(dark.tap_at(0.77, 0.23, true), None);
-        // The view's file couldn't be read: no half deck, black.
+        // Single-screen While playing: Off stays pure OLED black under pause too (no redundant second pause menu).
+        let mut single_off = deck(false);
+        assert_eq!(single_off.update(false, true, false), Some(Shows::Black));
+        assert_eq!(single_off.update(true, true, false), None);
+        assert_eq!(single_off.tap_at(0.77, 0.23, false), None);
+        // The view's file couldn't be read: no half deck, black even for DS split.
         let mut lost = LowerDeck::new(Mode::PauseDeck, Picture::header(b"PUILOW04 cut"));
-        assert_eq!(lost.update(true, true), Some(Shows::Black));
+        assert_eq!(lost.update(true, true, true), Some(Shows::Black));
         // Older deck formats from an older view: not read as this one.
         for magic in [b"PUILOW01", b"PUILOW02", b"PUILOW03"] {
             let mut old = magic.to_vec();
@@ -992,9 +1011,9 @@ mod tests {
     #[test]
     fn a_tap_hits_continue_each_slot_or_swap_and_nowhere_else() {
         let mut lower = deck(true);
-        lower.update(false, true);
+        lower.update(false, true, true);
         assert_eq!(lower.tap_at(31.0 / 40.0, 7.0 / 30.0, true), None, "playing: nothing is there");
-        lower.update(true, true);
+        lower.update(true, true, true);
         // Continue: x 26..36 of 40, y 4..10 of 30.
         assert_eq!(lower.tap_at(31.0 / 40.0, 7.0 / 30.0, true), Some(Tap::Continue));
         assert!(lower.continue_at(31.0 / 40.0, 7.0 / 30.0));
@@ -1009,7 +1028,7 @@ mod tests {
         assert_eq!(lower.tap_at(20.0 / 40.0, 14.0 / 30.0, true), None, "the console above the slots");
         assert_eq!(lower.tap_at(1.3, 0.23, true), None, "outside the picture");
         // A page of the menu other than its main one: nothing answers.
-        lower.update(true, false);
+        lower.update(true, false, true);
         assert_eq!(lower.tap_at(7.0 / 40.0, 23.0 / 30.0, true), None);
     }
 
@@ -1062,18 +1081,18 @@ mod tests {
         assert_eq!(Picture::decode(&bytes[..bytes.len() - 4]), None, "cut in the desk");
     }
 
-    /// Java is told about the slots when the controls come up and again only when a slot changed (a save from the menu
-    /// above), never while playing.
+    /// Java is told about the slots when the DS split controls come up and again only when a slot changed (a save from
+    /// the menu above), never while playing.
     #[test]
     fn the_slots_are_told_when_the_controls_show_and_when_they_change() {
-        let mut lower = deck(false);
+        let mut lower = deck(true);
         let mut asked = 0;
-        assert_eq!(lower.state(false, true, || { asked += 1; 1 }), Shows::Black.code());
+        assert_eq!(lower.state(false, true, true, || { asked += 1; 1 }), Shows::Black.code());
         assert_eq!(asked, 0, "playing: the slots aren't looked at");
-        assert_eq!(lower.state(true, true, || 1), Shows::DeckWithContinue.code() | SLOTS_CHANGED);
-        assert_eq!(lower.state(true, true, || 1), -1, "nothing new");
-        assert_eq!(lower.state(true, true, || 2), Shows::DeckWithContinue.code() | SLOTS_CHANGED, "a slot was saved");
-        assert_eq!(lower.state(true, false, || 3), Shows::Deck.code(), "another page: the slots don't show");
+        assert_eq!(lower.state(true, true, true, || 1), Shows::DeckWithContinue.code() | SLOTS_CHANGED | PAUSED);
+        assert_eq!(lower.state(true, true, true, || 1), -1, "nothing new");
+        assert_eq!(lower.state(true, true, true, || 2), Shows::DeckWithContinue.code() | SLOTS_CHANGED | PAUSED, "a slot was saved");
+        assert_eq!(lower.state(true, false, true, || 3), Shows::Deck.code() | PAUSED, "another page: the slots don't show");
     }
 
     #[test]
@@ -1175,8 +1194,8 @@ mod tests {
         assert!(HEADER_LEN > 64, "the format's header is longer than the first deck's");
 
         let mut lower = LowerDeck::open(Mode::PauseDeck.name(), &file).expect("our mode");
-        assert_eq!(lower.state(false, true, || 0), Shows::Black.code(), "black while playing");
-        assert_eq!(lower.state(true, true, || 0), Shows::DeckWithContinue.code() | SLOTS_CHANGED, "the deck and its controls under the pause");
+        assert_eq!(lower.state(false, true, true, || 0), Shows::Black.code(), "black/DS surface while playing");
+        assert_eq!(lower.state(true, true, true, || 0), Shows::DeckWithContinue.code() | SLOTS_CHANGED | PAUSED, "DS split shows controls under pause");
         let centre = |r: Rect| ((r.0 as f32 + r.2 as f32 / 2.0) / w as f32, (r.1 as f32 + r.3 as f32 / 2.0) / h as f32);
         let (x, y) = centre(cont);
         assert_eq!(lower.tap_at(x, y, true), Some(Tap::Continue));
@@ -1189,12 +1208,12 @@ mod tests {
 
         // A file that isn't there, or the first deck's format: black under the pause, nothing answers.
         let mut gone = LowerDeck::open("deck", &dir.path().join("none")).unwrap();
-        assert_eq!(gone.state(true, true, || 0), Shows::Black.code());
+        assert_eq!(gone.state(true, true, true, || 0), Shows::Black.code() | PAUSED);
         assert_eq!(gone.tap_at(x, y, true), None);
         assert!(LowerDeck::open("other", &file).is_none());
         // Lower screen Off reads nothing: black all game.
         let mut off = LowerDeck::open("dark", &file).unwrap();
-        assert_eq!(off.state(true, true, || 0), Shows::Black.code());
+        assert_eq!(off.state(true, true, true, || 0), Shows::Black.code() | PAUSED);
     }
 
     /// Java shows the slots as one snapshot with their fingerprint and hands it back with a tap: a tap on slots that
@@ -1238,58 +1257,71 @@ mod tests {
         assert_ne!(slot_fingerprint(&base), before, "a picture that comes after its save is news for the deck");
     }
 
-    /// Every mode × pause × main page × picture: the pause shows the paused deck alike in every mode but Dark; while
-    /// playing Console desk shows the calm deck (black without its picture), Manual & notes its reading (even without
-    /// the picture: Java falls back), Off and Dark black.
+    /// Every mode x pause x main page x picture x ds_split:
+    /// - Single-screen games (`ds_split == false`) never switch to a redundant second pause menu: `PlayDeck` stays on
+    ///   `Shows::PlayDeck` (when `picture` is present), `PlayManual` stays on `Shows::PlayManual`, and `PauseDeck` /
+    ///   `Dark` stay pure black (`Shows::Black`).
+    /// - Split DS games (`ds_split == true`, when not `Dark`) keep the dark dimmed Continue/Swap overlay under pause
+    ///   (`DeckWithContinue` on main page, `Deck` on subpages, `Black` while playing or without picture).
     #[test]
     fn what_each_mode_shows_playing_and_paused() {
         for mode in Mode::ALL {
             for picture in [true, false] {
                 for main_page in [true, false] {
-                    let paused = shows(mode, picture, true, main_page);
-                    let want = match (mode, picture, main_page) {
-                        (Mode::Dark, _, _) | (_, false, _) => Shows::Black,
-                        (_, true, true) => Shows::DeckWithContinue,
-                        (_, true, false) => Shows::Deck,
-                    };
-                    assert_eq!(paused, want, "{mode:?} picture {picture} main {main_page}: paused");
-                    let playing = shows(mode, picture, false, main_page);
-                    let want = match (mode, picture) {
+                    // Single-screen game: calm continuity under pause, zero redundant pause deck.
+                    let single_playing = shows(mode, picture, false, main_page, false);
+                    let single_paused = shows(mode, picture, true, main_page, false);
+                    let want_single = match (mode, picture) {
                         (Mode::PlayDeck, true) => Shows::PlayDeck,
                         (Mode::PlayManual, _) => Shows::PlayManual,
                         _ => Shows::Black,
                     };
-                    assert_eq!(playing, want, "{mode:?} picture {picture} main {main_page}: playing");
-                    assert!(playing.while_playing() && !matches!(paused, Shows::PlayDeck | Shows::PlayManual));
+                    assert_eq!(single_playing, want_single, "{mode:?} pic={picture} main={main_page}: single playing");
+                    assert_eq!(single_paused, want_single, "{mode:?} pic={picture} main={main_page}: single paused keeps lower view calm");
+                    assert!(!matches!(single_paused, Shows::Deck | Shows::DeckWithContinue), "single-screen pause must never show a redundant second pause deck");
+
+                    // DS-Split game: live DS surface while playing (Shows::Black hides Deck view), dark overlay under pause.
+                    let ds_playing = shows(mode, picture, false, main_page, true);
+                    let ds_paused = shows(mode, picture, true, main_page, true);
+                    assert_eq!(ds_playing, Shows::Black, "{mode:?} pic={picture} main={main_page}: DS split playing");
+                    let want_ds_paused = match (mode, picture, main_page) {
+                        (Mode::Dark, _, _) | (_, false, _) => Shows::Black,
+                        (_, true, true) => Shows::DeckWithContinue,
+                        (_, true, false) => Shows::Deck,
+                    };
+                    assert_eq!(ds_paused, want_ds_paused, "{mode:?} pic={picture} main={main_page}: DS split paused");
                 }
             }
         }
         let codes: Vec<i32> = [Shows::Black, Shows::Deck, Shows::DeckWithContinue, Shows::PlayDeck, Shows::PlayManual].iter().map(|s| s.code()).collect();
         assert_eq!(codes, [0, 1, 2, 3, 4], "PlayerSecond.java's codes");
-        assert!(codes.iter().all(|c| c & SLOTS_CHANGED == 0));
+        assert!(codes.iter().all(|c| c & (SLOTS_CHANGED | PAUSED) == 0));
     }
 
-    /// While playing the desk or the reading is shown, but nothing there is a control: a tap anywhere hits neither
-    /// Continue nor a slot nor Swap, and the slots are not even looked at. Under the pause the controls answer as before,
-    /// and Continue goes back to the play view.
+    /// Single-screen companion modes (`PlayDeck`, `PlayManual`) stay on their companion view under pause and toggle
+    /// `PAUSED` via `LowerDeck::state` so Java softly dims/locks Console desk and keeps Manual & notes readable without
+    /// ever showing or accepting taps for the redundant pause deck.
     #[test]
-    fn taps_while_playing_never_continue_save_or_load() {
+    fn single_screen_companion_stays_visible_and_signals_paused_bit_without_second_pause_menu() {
         let (a, b, c, f, controls) = pictures();
         for mode in [Mode::PlayDeck, Mode::PlayManual] {
             let mut lower = LowerDeck::new(mode, Picture::header(&Picture::encode(40, 30, &a, &b, Some(&c[..]), Some(&f[..]), controls)));
             assert!(!lower.missing_picture());
             let playing = if mode == Mode::PlayDeck { Shows::PlayDeck } else { Shows::PlayManual };
             let mut looked = false;
-            assert_eq!(lower.state(false, true, || { looked = true; 1 }), playing.code());
-            assert!(!looked, "{mode:?}: no slots read while playing");
+            assert_eq!(lower.state(false, true, false, || { looked = true; 1 }), playing.code());
+            assert_eq!(lower.state(false, true, false, || { looked = true; 1 }), -1, "steady while playing");
+            // Pause: same Shows code + PAUSED bit (never DeckWithContinue!), and lower pause deck taps never match.
+            assert_eq!(lower.state(true, true, false, || { looked = true; 1 }), playing.code() | PAUSED);
+            assert_eq!(lower.state(true, true, false, || { looked = true; 1 }), -1, "steady while paused");
+            assert!(!looked, "{mode:?}: no pause-deck slots read for single-screen companion");
             for y in 0..=20 {
                 for x in 0..=20 {
-                    assert_eq!(lower.tap_at(x as f32 / 20.0, y as f32 / 20.0, true), None, "{mode:?}: ({x}, {y})");
+                    assert_eq!(lower.tap_at(x as f32 / 20.0, y as f32 / 20.0, false), None, "{mode:?}: ({x}, {y})");
                 }
             }
-            assert_eq!(lower.update(true, true), Some(Shows::DeckWithContinue));
-            assert_eq!(lower.tap_at(0.75, 0.23, false), Some(Tap::Continue), "{mode:?}: the pause's Continue as before");
-            assert_eq!(lower.update(false, true), Some(playing), "{mode:?}: back to the play view");
+            // Resume: same Shows code without PAUSED bit.
+            assert_eq!(lower.state(false, true, false, || { looked = true; 1 }), playing.code());
             assert_eq!(lower.tap_at(0.75, 0.23, false), None);
         }
     }

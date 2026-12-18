@@ -54,3 +54,4 @@ symbols, motion, Cozy extras), favourites, case stickers, play history, saves an
 1. [Quick manual](quick-manual.md): games, buttons, saving, box art, updates and the TV remote in two minutes.
 2. [Playing](playing.md): starting games, emulator app setup cards, the pause menu, saving, Continue (including launcher widgets) and which systems play where.
 3. [Settings](settings.md): what each Settings category offers on Android, plus Save backup and RetroAchievements.
+4. [Your handheld](your-handheld.md): quiet defaults and tips for RG Rotate, Retroid Pocket Duo, Retroid Pocket Classic, RG556, TrimUI Brick and RG35XX.

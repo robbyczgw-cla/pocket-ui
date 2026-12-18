@@ -47,6 +47,11 @@ import java.util.concurrent.RejectedExecutionException;
  *  bar: back to the desk, the tabs, page turning on the manual and Next to go round them all. Without one, Desk in
  *  the bar hands over to the caller's own desk (`onShowDesk`).
  *
+ *  With a companion deck ({@link #setCompanionDeck}, our player's lower display) the desk's place is the deck the
+ *  player paints (`src/companion_deck.rs`): the save slots, Fast forward, Screenshot, Mute, Pause menu, Screen off and
+ *  the game's live achievements. Its taps go to the player; its tab for the game's reading opens the tabs here, and
+ *  the achievements are the deck's own (the Trophies tab here stays away).
+ *
  *  Nothing here ever takes the focus: the pad stays with the game on the other screen. PDF opening, page rendering and
  *  picture decoding run on one serial worker thread, never on the UI or GL thread; the PdfRenderer is touched only
  *  there, and {@link #close} closes it there too, after any render already running. Tab, page, zoom and scroll stay as
@@ -77,7 +82,7 @@ final class LowerManualView extends FrameLayout {
     /** The desk picture (owned by the caller, never recycled here) and what Screen off tells the caller. */
     private Bitmap deskPicture;
     private Runnable onScreenOff;
-    private boolean startOnDesk, screenOff;
+    private boolean startOnDesk, screenOff, paused;
     /** Size unit: density, held down on small panels (a 640x480 lower screen) so the bar still fits. */
     private final float u;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -130,6 +135,30 @@ final class LowerManualView extends FrameLayout {
     };
     private final LinearLayout pageRow, column, deskPanel;
     private final DeskView deskView;
+    /** The player's companion deck (null without one), its picture (owned here) and where it is shown. */
+    private CompanionDeck companionDeck;
+    private Bitmap companionPicture;
+    /** The picture's generation (the player numbers them as it paints; a tap hands back the one drawn). */
+    private long companionGen;
+    private final CompanionView companionView;
+    /** The first reading tab the deck was last told of, and the size it was told: told again when either changes. */
+    private int companionReading = Integer.MIN_VALUE, companionW, companionH;
+    /** No picture of the told size came yet: the deck is told again after this long (doubling up to the most), so a
+     *  telling the player could not take (its GL context not ready yet) or a picture lost on the way never leaves the
+     *  deck black without a place to tap. */
+    private static final long COMPANION_RETRY_MS = 500, COMPANION_RETRY_MAX_MS = 4000;
+    private long companionRetryMs = COMPANION_RETRY_MS;
+    private final Runnable companionRetry = this::retryCompanion;
+
+    /** The companion deck the player paints (`player_lower.rs`). Both are called on the UI thread. */
+    interface CompanionDeck {
+        /** The deck's place is `w` x `h` pixels, and the game's first reading tab is `reading` ({@link LowerManualPager}
+         *  MANUAL, MAP, BOX or GUIDE; NONE without one). */
+        void place(int w, int h, int reading);
+        /** A finger lifted without a drag at (x, y), in the deck picture's own pixels, on the picture of `generation`
+         *  (the one drawn on the panel then). */
+        void tap(long generation, float x, float y);
+    }
     private final View offCover;
 
     LowerManualView(
@@ -251,12 +280,16 @@ final class LowerManualView extends FrameLayout {
             final boolean off = t == LowerManualPager.TABS;
             final int which = t;
             tiles[t] = tile(context, off ? "Screen off" : LowerManualPager.TAB_NAMES[t], off);
-            tiles[t].setOnClickListener(v -> { if (off) screenOff(); else show(which); });
+            tiles[t].setOnClickListener(v -> { if (paused) return; if (off) screenOff(); else show(which); });
             LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
             at.leftMargin = px(LowerManualPager.TILE_MARGIN);
             at.rightMargin = px(LowerManualPager.TILE_MARGIN);
             tileRow.addView(tiles[t], at);
         }
+
+        companionView = new CompanionView(context);
+        companionView.setVisibility(GONE);
+        addView(companionView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         offCover = new View(context);
         offCover.setBackgroundColor(Color.BLACK);
@@ -349,6 +382,15 @@ final class LowerManualView extends FrameLayout {
         return LowerManualPager.count(has()) > 0;
     }
 
+    /** Pauses or unpauses the companion deck when the upper pause menu opens/closes: Console desk dims gently and locks
+     *  taps while Screen off stays pure black; Manual & notes reading tabs remain bright and calmly readable. */
+    void setPaused(boolean paused) {
+        if (closed || this.paused == paused) return;
+        this.paused = paused;
+        companionView.invalidate();
+        deskView.invalidate();
+    }
+
     /** Switches cleanly when the view becomes visible again after pause (keeps exact page & zoom/tab state!). */
     void onShown() {
         if (closed) return;
@@ -377,6 +419,9 @@ final class LowerManualView extends FrameLayout {
         map.drop();
         box.drop();
         pending.clear();
+        companionDeck = null;
+        recycle(companionPicture);
+        companionPicture = null;
     }
 
     // ---- tabs
@@ -387,11 +432,77 @@ final class LowerManualView extends FrameLayout {
         has[LowerManualPager.MAP] = map.available();
         has[LowerManualPager.BOX] = box.available();
         has[LowerManualPager.GUIDE] = !LowerManualPager.guideSections(controlsText, noteText, infoText).isEmpty();
-        has[LowerManualPager.TROPHIES] = LowerManualPager.hasText(achievementsText);
+        // With the companion deck, the achievements are its own page (live from the player's session).
+        has[LowerManualPager.TROPHIES] = companionDeck == null && LowerManualPager.hasText(achievementsText);
         return has;
     }
 
-    private boolean hasDesk() { return deskPicture != null && !deskPicture.isRecycled(); }
+    private boolean hasDesk() { return companionDeck != null || (deskPicture != null && !deskPicture.isRecycled()); }
+
+    /** Makes the player's companion deck the desk's place (null: back to the desk picture and its tiles). */
+    void setCompanionDeck(CompanionDeck deck) {
+        if (closed) return;
+        companionDeck = deck;
+        companionReading = Integer.MIN_VALUE;
+        if (deck == null) {
+            setCompanionPicture(null, 0);
+            main.removeCallbacks(companionRetry);
+        }
+        refresh();
+    }
+
+    /** The deck's newest picture and its generation (it becomes this view's; null: none). UI thread. */
+    void setCompanionPicture(Bitmap picture, long generation) {
+        Bitmap old = companionPicture;
+        companionPicture = closed ? null : picture;
+        companionGen = closed ? 0 : generation;
+        if (closed) recycle(picture);
+        if (old != null && old != companionPicture) recycle(old);
+        if (companionPicture != null && companionPicture.getWidth() == companionW && companionPicture.getHeight() == companionH) {
+            main.removeCallbacks(companionRetry);
+            companionRetryMs = COMPANION_RETRY_MS;
+        }
+        companionView.invalidate();
+    }
+
+    /** No picture of the told size came: tell the deck again (it paints anew), and wait a little longer next time. */
+    private void retryCompanion() {
+        if (closed || companionDeck == null) return;
+        Bitmap b = companionPicture;
+        if (b != null && b.getWidth() == companionW && b.getHeight() == companionH) return;
+        android.util.Log.i(TAG, "lower manual: no companion picture yet, telling the deck again");
+        companionRetryMs = Math.min(companionRetryMs * 2, COMPANION_RETRY_MAX_MS);
+        companionReading = Integer.MIN_VALUE;
+        tellCompanion();
+    }
+
+    /** What the deck asked this view to do after a tap: 2 the game's reading, 3 Screen off. UI thread. */
+    void companionAnswer(int answer) {
+        if (closed) return;
+        if (answer == 2) show(LowerManualPager.MANUAL);
+        else if (answer == 3) screenOff();
+    }
+
+    /** Tells the deck its size and the game's first reading tab when either changed. */
+    private void tellCompanion() {
+        CompanionDeck deck = companionDeck;
+        int w = companionView.getWidth(), h = companionView.getHeight();
+        if (deck == null || w <= 0 || h <= 0) return;
+        int reading = LowerManualPager.settle(LowerManualPager.MANUAL, has());
+        if (reading == companionReading && w == companionW && h == companionH) return;
+        companionReading = reading;
+        companionW = w;
+        companionH = h;
+        try {
+            deck.place(w, h, reading);
+        } catch (RuntimeException failed) {
+            android.util.Log.w(TAG, "lower manual: companion deck not told: " + failed);
+        }
+        // Until its picture of this size is here (setCompanionPicture), the deck is told again now and then.
+        main.removeCallbacks(companionRetry);
+        Bitmap b = companionPicture;
+        if (b == null || b.getWidth() != w || b.getHeight() != h) main.postDelayed(companionRetry, companionRetryMs);
+    }
 
     private void show(int wanted) {
         if (closed) return;
@@ -447,7 +558,7 @@ final class LowerManualView extends FrameLayout {
     }
 
     private void wake() {
-        if (closed || !screenOff) return;
+        if (closed || !screenOff || paused) return;
         screenOff = false;
         show(LowerManualPager.DESK);
     }
@@ -457,7 +568,10 @@ final class LowerManualView extends FrameLayout {
         boolean[] has = has();
         offCover.setVisibility(screenOff ? VISIBLE : GONE);
         boolean onDesk = tab == LowerManualPager.DESK && hasDesk();
-        deskPanel.setVisibility(onDesk && !screenOff ? VISIBLE : GONE);
+        boolean deck = companionDeck != null;
+        deskPanel.setVisibility(onDesk && !deck && !screenOff ? VISIBLE : GONE);
+        companionView.setVisibility(onDesk && deck && !screenOff ? VISIBLE : GONE);
+        tellCompanion();
         column.setVisibility(onDesk || screenOff ? GONE : VISIBLE);
         for (int t = 0; t < LowerManualPager.TABS; t++) tiles[t].setVisibility(has[t] ? VISIBLE : GONE);
         desk.setVisibility(hasDesk() || onShowDesk != null ? VISIBLE : GONE);
@@ -1084,6 +1198,81 @@ final class LowerManualView extends FrameLayout {
 
     /** The desk picture fitted whole (centre inside) with a thin frame, a little darker than drawn: calm on an OLED panel
      *  next to the game. */
+    /** The companion deck's picture, drawn 1:1 (it is painted at this view's size; an older size is fitted whole); a
+     *  lift that wasn't a drag goes to the deck as a tap in the picture's pixels. Never focusable. */
+    private final class CompanionView extends View {
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF dst = new RectF();
+        private final float slop;
+        private float downX, downY;
+        private boolean tracking;
+        /** The picture last drawn on the panel and its generation: a tap goes with these, never with a newer picture
+         *  not drawn yet. */
+        private Bitmap drawn;
+        private long drawnGen;
+
+        CompanionView(Context context) {
+            super(context);
+            setBackgroundColor(Color.BLACK);
+            setFocusable(false);
+            setFocusableInTouchMode(false);
+            slop = ViewConfiguration.get(context).getScaledTouchSlop() * 2f;
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            super.onSizeChanged(w, h, oldW, oldH);
+            tellCompanion();
+        }
+
+        /** Where the picture stands in the view: whole, centred. */
+        private boolean place(Bitmap b) {
+            float k = LowerManualPager.fitScale(b.getWidth(), b.getHeight(), getWidth(), getHeight());
+            if (k <= 0f) return false;
+            float dw = b.getWidth() * k, dh = b.getHeight() * k;
+            dst.set((getWidth() - dw) / 2f, (getHeight() - dh) / 2f, (getWidth() + dw) / 2f, (getHeight() + dh) / 2f);
+            return true;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            Bitmap b = companionPicture;
+            drawn = null;
+            if (b == null || b.isRecycled() || !place(b)) return;
+            canvas.drawBitmap(b, null, dst, paint);
+            if (paused) {
+                canvas.drawColor(Color.argb(0x78, 0, 0, 0));
+            }
+            drawn = b;
+            drawnGen = companionGen;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (paused) return true;
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = e.getX();
+                downY = e.getY();
+                tracking = true;
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) tracking = false;
+            if (action != MotionEvent.ACTION_UP || !tracking) return true;
+            tracking = false;
+            if (Math.abs(e.getX() - downX) > slop || Math.abs(e.getY() - downY) > slop) return true;
+            // The picture the finger saw: the one last drawn (a newer one not drawn yet is not what was tapped).
+            Bitmap b = drawn;
+            long generation = drawnGen;
+            CompanionDeck deck = companionDeck;
+            if (b == null || b.isRecycled() || deck == null || !place(b)) return true;
+            float k = b.getWidth() / dst.width();
+            try {
+                deck.tap(generation, (e.getX() - dst.left) * k, (e.getY() - dst.top) * k);
+            } catch (RuntimeException failed) {
+                android.util.Log.w(TAG, "lower manual: companion tap failed: " + failed);
+            }
+            return true;
+        }
+    }
+
     private final class DeskView extends View {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1122,6 +1311,9 @@ final class LowerManualView extends FrameLayout {
             canvas.restore();
             dst.intersect(pad, pad, pad + w, pad + h);
             canvas.drawRect(dst, frame);
+            if (paused) {
+                canvas.drawColor(Color.argb(0x78, 0, 0, 0));
+            }
         }
     }
 

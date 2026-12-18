@@ -244,6 +244,7 @@ public final class DisplayGuardTest {
 
         earlyPlayerDeathEndsTheSessionOnce();
         displayLossNeverConfirmsBeforeACoreThatIsBeingCreated();
+        primaryTouchTracksActivePointerAcrossMultiTouch();
 
         System.out.println("DisplayGuardTest ok");
     }
@@ -313,5 +314,50 @@ public final class DisplayGuardTest {
         require(noCore.confirmTeardown(false, false, false, null) && noCore.tryClaimEndAck(), "no core: the end may be acknowledged");
         DisplayGuard.PlayerExitGuard withCore = new DisplayGuard.PlayerExitGuard();
         require(!withCore.confirmTeardown(false, true, false, null) && !withCore.tryClaimEndAck(), "a core without confirmed teardown withholds the end");
+    }
+
+    /** Multi-touch on the lower Presentation: lifting finger 1 never lets finger 2 hijack a drag or tap a key. */
+    private static void primaryTouchTracksActivePointerAcrossMultiTouch() {
+        DisplayGuard.PrimaryTouch touch = new DisplayGuard.PrimaryTouch();
+        require(touch.activePointerId() == -1, "starts idle");
+
+        // Finger 0 goes down and drags; finger 1 touches down alongside it and is ignored.
+        DisplayGuard.PrimaryTouch.Event down = touch.onDown(10, 0.2f, 0.5f);
+        require(down != null && down.action == DisplayGuard.PrimaryTouch.ACTION_DOWN && down.pointerId == 10, "primary down");
+        require(touch.onPointerDown(11, 0.8f, 0.5f) == null, "second finger down is ignored");
+        require(touch.activePointerId() == 10, "primary stays finger 10");
+
+        // Moves for finger 11 are ignored; moves for finger 10 continue cleanly.
+        require(touch.onMove(11, 0.85f, 0.5f) == null, "second finger move is ignored");
+        DisplayGuard.PrimaryTouch.Event move = touch.onMove(10, 0.35f, 0.5f);
+        require(move != null && move.action == DisplayGuard.PrimaryTouch.ACTION_MOVE && move.x == 0.35f, "primary move passes");
+
+        // Finger 10 lifts via ACTION_POINTER_UP while finger 11 stays down: emits UP at finger 10 and clears active pointer.
+        DisplayGuard.PrimaryTouch.Event lift = touch.onPointerUp(10, 0.35f, 0.5f);
+        require(lift != null && lift.action == DisplayGuard.PrimaryTouch.ACTION_UP && lift.pointerId == 10 && lift.x == 0.35f, "primary pointer up ends gesture");
+        require(touch.activePointerId() == -1, "no active pointer remains after primary lifts");
+
+        // Finger 11 moving and lifting afterwards MUST emit nothing (no drag takeover, no unintended key tap).
+        require(touch.onMove(11, 0.9f, 0.5f) == null, "remaining finger move cannot hijack drag");
+        require(touch.onUp(11, 0.9f, 0.5f) == null, "remaining finger up cannot tap a key");
+
+        // Next gesture with finger 20 down, finger 21 down, then finger 21 lifts first: finger 20 keeps control.
+        require(touch.onDown(20, 0.4f, 0.6f) != null, "fresh gesture starts cleanly");
+        require(touch.onPointerDown(21, 0.7f, 0.6f) == null, "second finger ignored");
+        require(touch.onPointerUp(21, 0.7f, 0.6f) == null, "lifting non-primary finger ignored");
+        require(touch.activePointerId() == 20, "primary keeps control");
+        DisplayGuard.PrimaryTouch.Event m20 = touch.onMove(20, 0.5f, 0.6f);
+        require(m20 != null && m20.action == DisplayGuard.PrimaryTouch.ACTION_MOVE, "primary still moves");
+        DisplayGuard.PrimaryTouch.Event u20 = touch.onUp(20, 0.5f, 0.6f);
+        require(u20 != null && u20.action == DisplayGuard.PrimaryTouch.ACTION_UP && u20.pointerId == 20, "primary up finishes");
+
+        // Surface loss (`reset`) and ACTION_CANCEL clear active state and drop stray subsequent events.
+        require(touch.onDown(30, 0.1f, 0.1f) != null, "down before cancel");
+        DisplayGuard.PrimaryTouch.Event cancel = touch.onCancel();
+        require(cancel != null && cancel.action == DisplayGuard.PrimaryTouch.ACTION_CANCEL, "cancel emitted once");
+        require(touch.onCancel() == null && touch.onUp(30, 0.1f, 0.1f) == null, "post-cancel events ignored");
+        require(touch.onDown(31, 0.1f, 0.1f) != null, "down before surface loss");
+        touch.reset();
+        require(touch.activePointerId() == -1 && touch.onMove(31, 0.2f, 0.2f) == null && touch.onUp(31, 0.2f, 0.2f) == null, "reset drops stray events after surface loss");
     }
 }

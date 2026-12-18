@@ -311,6 +311,10 @@ fn x_opens_the_normal_game_card() {
     for part in ["Gran Turismo 4", "Developer", "Publisher", "Genre", "Series", "Played", "Rating", "Status", "Back"] {
         assert!(record.contains(part), "record {part}: {record}");
     }
+    // Each action has one place: Game options in Play & options (and START, the hint bar's one), Artwork & match in
+    // Manual & media, not as rows of the record too.
+    assert!(!record.contains("Artwork & match"), "record repeats Artwork & match: {record}");
+    assert!(record.matches("Game options").count() <= 1, "record repeats Game options beside START's hint: {record}");
 }
 
 #[test]

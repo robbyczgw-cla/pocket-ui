@@ -832,4 +832,109 @@ echo 'ok a changed source is always rebuilt after the caller stamped it (scripts
 python3 -I "$ROOT/scripts/test-gate-select.py" "$ROOT" >"$T/select.out" 2>&1 || { echo 'FAIL gate-select real-tree self-test'; cat "$T/select.out"; exit 1; }
 pass=$((pass + 1))
 echo 'ok gate-select real-tree and fail-closed self-test passed (scripts/test-gate-select.py)'
+# GATE_FAIL_FAST and fast1/fast2 merge-gate nextest partitioning (isolated fixture with nextest stand-in).
+mkdir -p "$T/ff/scripts" "$T/ff/src" "$T/ff/tests" "$T/ff/.config" "$T/ffbin" "$T/fflogs"
+cp -R "$T/tree/deploy" "$T/ff/deploy"
+for s in scripts/test-verify-device.sh scripts/test-check-core-licences.sh scripts/image/test-grub-checks.sh scripts/image/test-bios-checks.sh scripts/test-check-release-tree.sh scripts/image/test-rocknix-source.sh scripts/image/test-h700-pins.sh scripts/image/test-storage-budget.sh scripts/image/test-first-boot-sim.sh; do
+    mkdir -p "$T/ff/$(dirname "$s")"; printf '#!/bin/sh\nexit 0\n' >"$T/ff/$s"
+done
+for s in scripts/image/test-receipts.py scripts/test-device-portability.py scripts/test-device-transfer.py scripts/android/test-release-check.py scripts/test-package-complete.py; do
+    mkdir -p "$T/ff/$(dirname "$s")"; printf 'import sys\nsys.exit(0)\n' >"$T/ff/$s"
+done
+sed -e "s|/tmp/gate-|$T/fflogs/gate-|g" -e 's|^export PATH=.*|export PATH="$GATE_FIXTURE_BIN:$PATH"|' "$ROOT/scripts/gate.sh" >"$T/ff/scripts/gate.sh"
+sed "s|/tmp/gate-|$T/fflogs/gate-|g" "$ROOT/scripts/gate-shell.sh" >"$T/ff/scripts/gate-shell.sh"
+for f in check-compile.sh test-timing.sh gate-select.py gate-parts.py gate-cpus.py gate-comments.py; do
+    cp "$ROOT/scripts/$f" "$T/ff/scripts/$f"
+done
+printf '[profile.default]\ntest-threads = 4\n' >"$T/ff/.config/nextest.toml"
+printf '[features]\nbrick = []\n' >"$T/ff/Cargo.toml"
+: >"$T/ff/src/input_corpus_tests.rs"; : >"$T/ff/src/sleep.rs"; : >"$T/ff/src/brick_hw.rs"
+for s in user_journeys text_size brick_settings_walk; do : >"$T/ff/tests/$s.rs"; done
+cat >"$T/ffbin/cargo" <<'FFCARGO'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FF_CARGO_LOG"
+case " $* " in
+    *" nextest --version "*) echo "cargo-nextest 0.9.150"; exit 0 ;;
+    *" nextest run "*)
+        printf 'QUICK=%s ALL=%s %s\n' "${POCKETUI_TEST_QUICK:-}" "${POCKETUI_TEST_ALL_LANGS:-}" "$*" >>"$FF_NEXTEST_LOG"
+        if [ "${FF_NEXTEST_FAIL:-0}" = 1 ]; then
+            echo '        FAIL [   0.010s] (1/2) pocket-ui::user_journeys simulated_red_test'
+            echo '     Summary [   0.020s] 1 tests run: 0 passed, 1 failed'
+            exit 1
+        fi
+        echo '     Summary [   0.100s] 12 tests run: 12 passed, 0 skipped'
+        exit 0 ;;
+    *"test "*" --features brick "*)
+        if [ "${FF_SLOW_BRICK:-0}" = 1 ]; then sleep 20; fi ;;
+esac
+echo 'test result: ok. 1 passed'
+FFCARGO
+printf '#!/bin/sh\necho 8\n' >"$T/ffbin/nproc"
+chmod +x "$T/ffbin/cargo" "$T/ffbin/nproc"
+printf 'src/sleep.rs\n' >"$T/ff/.gate-changed"
+# 1. Default nextest uses --no-fail-fast; GATE_FAIL_FAST=1 uses --fail-fast; GATE_FULL=1 ignores GATE_FAIL_FAST=1.
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" \
+    GATE_PARALLEL=0 GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || { cat "$T/ff.out"; exit 1; }
+grep -q -- '--no-fail-fast' "$T/ff.nextest" && ! grep -q -- '--fail-fast' "$T/ff.nextest" \
+    || { echo 'FAIL default nextest did not keep --no-fail-fast'; cat "$T/ff.nextest"; exit 1; }
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" \
+    GATE_FAIL_FAST=1 GATE_PARALLEL=0 GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || { cat "$T/ff.out"; exit 1; }
+grep -q -- '--fail-fast' "$T/ff.nextest" && ! grep -q -- '--no-fail-fast' "$T/ff.nextest" \
+    || { echo 'FAIL GATE_FAIL_FAST=1 did not pass --fail-fast'; cat "$T/ff.nextest"; exit 1; }
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" \
+    GATE_FULL=1 GATE_FAIL_FAST=1 GATE_PARALLEL=0 GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || { cat "$T/ff.out"; exit 1; }
+grep -q -- '--no-fail-fast' "$T/ff.nextest" && ! grep -q -- '--fail-fast' "$T/ff.nextest" \
+    || { echo 'FAIL GATE_FULL=1 did not override GATE_FAIL_FAST=1 back to --no-fail-fast'; cat "$T/ff.nextest"; exit 1; }
+pass=$((pass + 1))
+echo 'ok GATE_FAIL_FAST=1 switches merge-gate nextest to --fail-fast while default and GATE_FULL=1 keep --no-fail-fast'
+# 2. GATE_FAIL_FAST=1 red nextest stops early: skips doctests and cancels a slow parallel Brick lane in < 5 s.
+printf 'src/brick_hw.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+ff_t0=$(date +%s); rc=0
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" FF_NEXTEST_FAIL=1 FF_SLOW_BRICK=1 \
+    GATE_EXCLUSIVE=1 GATE_PARALLEL=1 GATE_BRICK_PARALLEL=1 GATE_FAIL_FAST=1 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || rc=$?
+ff_took=$(( $(date +%s) - ff_t0 ))
+[ "$rc" = 1 ] && [ "$ff_took" -lt 8 ] && grep -q 'gate: fail-fast: nextest failed' "$T/ff.out" \
+    && grep -q 'GATE: tests FAILED' "$T/ff.out" && grep -q 'simulated_red_test' "$T/ff.out" \
+    && ! grep -q -- '--doc' "$T/ff.cargo" \
+    || { echo "FAIL GATE_FAIL_FAST=1 early stop (rc=$rc took=${ff_took}s)"; cat "$T/ff.out"; cat "$T/ff.cargo"; exit 1; }
+pass=$((pass + 1))
+echo "ok GATE_FAIL_FAST=1 red nextest cancels slow parallel Brick lane and skips doctests (${ff_took} s)"
+# 3. fast1 + fast2 merge-gate nextest partitioning: identical targets/filters/quick env, disjoint 1/2 vs 2/2.
+printf 'src/sleep.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo1"; : >"$T/ff.nt1"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo1" FF_NEXTEST_LOG="$T/ff.nt1" \
+    GATE_SHARD=fast1 GATE_NEXTEST_PART=1/2 GATE_FAIL_FAST=1 GATE_SKIP_TESTS='flaky_case_a' GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out1" 2>&1 || { echo 'FAIL fast1'; cat "$T/ff.out1"; exit 1; }
+: >"$T/ff.cargo2"; : >"$T/ff.nt2"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo2" FF_NEXTEST_LOG="$T/ff.nt2" \
+    GATE_SHARD=fast2 GATE_NEXTEST_PART=2/2 GATE_FAIL_FAST=1 GATE_SKIP_TESTS='flaky_case_a' GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out2" 2>&1 || { echo 'FAIL fast2'; cat "$T/ff.out2"; exit 1; }
+nt1_norm=$(sed 's/count:1\/2/count:X\/2/' "$T/ff.nt1")
+nt2_norm=$(sed 's/count:2\/2/count:X\/2/' "$T/ff.nt2")
+[ -n "$nt1_norm" ] && [ "$nt1_norm" = "$nt2_norm" ] \
+    || { echo 'FAIL fast1 and fast2 nextest invocations differed beyond partition index'; echo "fast1: $nt1_norm"; echo "fast2: $nt2_norm"; exit 1; }
+grep -q -- 'count:1/2' "$T/ff.nt1" && grep -q -- 'count:2/2' "$T/ff.nt2" \
+    && grep -q 'QUICK=1' "$T/ff.nt2" && grep -q 'flaky_case_a' "$T/ff.nt2" && grep -q 'android_player_tests' "$T/ff.nt2" \
+    && ! grep -q -- '^check ' "$T/ff.cargo2" && ! grep -q -- '--doc' "$T/ff.cargo2" \
+    || { echo 'FAIL fast2 ran wrong commands or missed filters'; cat "$T/ff.cargo2"; cat "$T/ff.nt2"; exit 1; }
+# fast1/fast2 must be refused with GATE_FULL=1 (never pollute full-suite receipts).
+for bad_fast in "GATE_SHARD=fast1 GATE_FULL=1" "GATE_SHARD=fast2 GATE_FULL=1" "GATE_FAIL_FAST=2"; do
+    rc=0; env GATE_FIXTURE_BIN="$T/ffbin" $bad_fast GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.bad" 2>&1 || rc=$?
+    [ "$rc" = 2 ] || { echo "FAIL $bad_fast not refused (exit $rc)"; cat "$T/ff.bad"; exit 1; }
+done
+# fast2 skips cleanly on docs-only trees without invoking cargo nextest run.
+printf 'docs/DEVELOPING.md\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo2"; : >"$T/ff.nt2"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo2" FF_NEXTEST_LOG="$T/ff.nt2" \
+    GATE_SHARD=fast2 GATE_NEXTEST_PART=2/2 GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out2" 2>&1 || { echo 'FAIL fast2 docs-only'; cat "$T/ff.out2"; exit 1; }
+[ ! -s "$T/ff.nt2" ] && grep -q '^GATE: ok (0 passed)' "$T/ff.out2" \
+    || { echo 'FAIL fast2 did not skip docs-only cleanly'; cat "$T/ff.out2"; cat "$T/ff.nt2"; exit 1; }
+pass=$((pass + 1))
+echo 'ok GATE_SHARD fast1/fast2 split merge-gate nextest identically, refuse GATE_FULL=1 and skip docs-only'
 echo "$pass gate path-selection checks passed"

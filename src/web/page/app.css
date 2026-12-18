@@ -74,6 +74,18 @@ p { margin: 8px 0; }
 .spine .tile { display: grid; place-items: center; background: var(--stripe, #444); color: #fff; font-family: "Barlow Condensed", sans-serif; font-size: 20px; opacity: .85; }
 .spine:hover, .spine:focus-visible { outline: 2px solid var(--dust); outline-offset: -2px; }
 .star { color: var(--star); }
+.fav-toggle { flex: none; min-width: 48px; min-height: 48px; padding: 0; font-size: 22px; line-height: 1; color: var(--dust); }
+.fav-toggle.on { color: var(--star); }
+.shelf > li > .row > .fav-toggle { min-height: 48px; padding: 0; font-size: 22px; }
+/* A game's spine and its star on one line, also at 390 px: the name gives way ("…"), never the star. */
+.shelf > li > .row.game-row { flex-wrap: nowrap; margin: 0; }
+.shelf > li > .row.game-row > .spine { flex: 1 1 auto; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 14px; }
+.filters input[type="search"] { flex: 1 1 220px; width: auto; min-width: 0; min-height: 44px; }
+.filters select { min-height: 44px; flex: 0 1 auto; }
+.filters .check { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; white-space: nowrap; }
+.filters .check input { width: 22px; height: 22px; margin: 0; accent-color: var(--amber); }
+@media (max-width: 520px) { .filters select, .filters .check { flex: 1 1 45%; } }
 
 /* Status marks, drawn as on the device: dot, two bars, tick, dash */
 .mark { width: 14px; height: 14px; display: inline-block; position: relative; flex: none; }

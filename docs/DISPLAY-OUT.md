@@ -234,11 +234,15 @@ TCON TV, the HDMI PHY, mixer 1). ROCKNIX's patch `0155-sun4i-set-rgb-connector-a
 patch names the panel `DPI-1`, which `is_panel` takes too (ROCKNIX's `output_monitor` would then leave it lit; the
 watcher's `PanelOff` covers that).
 
-**What ROCKNIX does on plug-in, with pocket-ui running:** `output_monitor` disables `DSI-1`, sets `HDMI-A-1` to
+**What ROCKNIX does on plug-in and unplug, with pocket-ui running:** `output_monitor` disables `DSI-1`, sets `HDMI-A-1` to
 1920x1080 at 60 Hz and asks for the sound card's "HDMI" profile. The H700 has no such profile, so it restarts
-WirePlumber and waits up to 10 s for one (nothing comes). `hdmi_sense` (udev) looks for a PipeWire sink with `hdmi` in
-its name, finds none and keeps the codec as the default sink. `handle-hdmi-hotplug` (`hdmi-hotplug.path`, enabled only
-on H700) acts only while EmulationStation runs. A TV plugged in at boot: `111-sway-init` writes
+WirePlumber and waits up to 10 s for one (nothing comes). On unplug, `output_monitor` switches the sound card back to
+`"HiFi"`, matching the first profile starting with `HiFi` (`HiFi (Headphones)` on H616 UCM), and `hdmi_sense` (udev)
+sets the default sink to the first non-HDMI sink. That leaves the codec stuck on `HiFi (Headphones)` with `Speaker Switch`
+off even while `Headphone Jack` is unplugged. On panel return, `display_out` repairs a stuck internal headphone profile,
+sink, or port back to Speaker without restarting a healthy PipeWire (`audio_route::repair_stuck_headphones_route`), and
+`h700_volume::Keeper` also self-heals a sustained `HiFi__Headphones__sink` mismatch when `Headphone Jack` is out.
+`handle-hdmi-hotplug` (`hdmi-hotplug.path`, enabled only on H700) acts only while EmulationStation runs. A TV plugged in at boot: `111-sway-init` writes
 `output DSI-1 disable` and `output HDMI-A-1 mode 1920x1080@60Hz`. There is no `workspace 1 output` rule for
 `HDMI-A-1` (only for `DP-1`); the watcher's `WorkspaceTo` covers that.
 

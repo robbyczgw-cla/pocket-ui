@@ -21,7 +21,7 @@ const MAX_PAGES_FILE: u64 = 64 << 10;
 /// A game's own folder: `<data>/manuals/<system>/<rom stem>/`, a folder per region of the manual in it.
 pub fn game_dir(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
-    data_dir.join(FOLDER).join(system).join(stem)
+    crate::media_place::dir(data_dir).join(FOLDER).join(system).join(stem)
 }
 
 /// A region as a folder name: two or three lowercase letters as ScreenScraper writes them ("us", "de", "wor"), anything
@@ -37,15 +37,58 @@ pub fn dir_of(data_dir: &Path, system: &str, rom: &Path, region: &str) -> PathBu
     game_dir(data_dir, system, rom).join(region_id(region))
 }
 
-/// Removes the folder `path` only when it lies inside the manuals' folder of `data_dir` (both made canonical first);
-/// anything else is refused, never removed.
-fn remove_inside(data_dir: &Path, path: &Path) -> std::io::Result<()> {
-    let root = std::fs::canonicalize(data_dir.join(FOLDER))?;
-    let at = std::fs::canonicalize(path)?;
-    if at == root || !at.starts_with(&root) {
-        return Err(std::io::Error::other("not inside the manuals' folder"));
+/// The folders from the artwork's place of `data_dir` (`media_place::dir`, trusted as it is) down to `path`, which must lie
+/// below its manuals' folder: (each folder, whether it is there). Refused when `path` is not below it as written, or when
+/// one of them is a link or no folder: the manuals' folder itself or a game's folder made a link (to the saves, to
+/// another card) never lets a write or a removal reach what it points to.
+fn chain_inside(data_dir: &Path, path: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    let refused = |why: &str| std::io::Error::other(format!("{}: {why}", path.display()));
+    let media = crate::media_place::dir(data_dir);
+    let rel = path.strip_prefix(&media).map_err(|_| refused("not inside the manuals' folder"))?;
+    let mut parts = rel.components();
+    if parts.next() != Some(std::path::Component::Normal(FOLDER.as_ref())) || parts.next().is_none() {
+        return Err(refused("not inside the manuals' folder"));
     }
-    std::fs::remove_dir_all(at)
+    let mut at = media;
+    let mut chain = Vec::new();
+    for c in rel.components() {
+        let std::path::Component::Normal(name) = c else { return Err(refused("not a plain path")) };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_dir() => chain.push((at.clone(), true)),
+            // A link or a file on the way.
+            Ok(_) => return Err(refused("not a plain path")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => chain.push((at.clone(), false)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(chain)
+}
+
+/// Makes the folder `path` below the manuals' folder of `data_dir`, folder by folder, never through a link
+/// ([`chain_inside`]).
+fn make_inside(data_dir: &Path, path: &Path) -> std::io::Result<()> {
+    let chain = chain_inside(data_dir, path)?;
+    // The place itself as it always was (below the missing card's plain file no folder can be made).
+    std::fs::create_dir_all(crate::media_place::dir(data_dir))?;
+    for (dir, there) in chain {
+        if !there {
+            match std::fs::create_dir(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) => {}
+                other => other?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes the folder `path` only when it lies inside the manuals' folder of `data_dir` and no folder from the artwork's
+/// place down to it is a link ([`chain_inside`]); anything else is refused, never removed.
+fn remove_inside(data_dir: &Path, path: &Path) -> std::io::Result<()> {
+    if let Some((_, false)) = chain_inside(data_dir, path)?.last() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    std::fs::remove_dir_all(path)
 }
 
 /// The data folder a manual's folder `dir` (`<data>/manuals/<system>/<stem>/<region>`) belongs to.
@@ -140,12 +183,13 @@ pub fn available(data_dir: &Path, system: &str, rom: &Path, lang: &str) -> Optio
 /// The games of `system` ScreenScraper lists a manual for that is not marked unreadable, by ROM stem (the index,
 /// `<data>/screenscraper/<system>.tsv`): for the Details row, read on a thread of its own.
 pub fn listed(data_dir: &Path, system: &str) -> std::collections::HashSet<String> {
+    let media = crate::media_place::dir(data_dir);
     Index::load(data_dir, system)
         .files
         .into_iter()
         .filter(|(stem, (_, _, e))| {
             // The stem as it is (a file name's stem may have dots of its own: "Game.v1").
-            let game = data_dir.join(FOLDER).join(system).join(stem);
+            let game = media.join(FOLDER).join(system).join(stem);
             matches!(e, Entry::Found { medias, .. } if medias.iter().any(|m| m.kind == "manuel" && !crate::background_io::exists(game.join(format!("{}.unreadable", region_id(&m.region))))))
         })
         .map(|(stem, _)| stem)
@@ -190,7 +234,7 @@ pub fn save_pages(bytes: &[u8], dir: &Path) -> std::io::Result<Option<usize>> {
         return Ok(None);
     }
     let (Some(game), Some(data)) = (dir.parent(), data_of(dir)) else { return Ok(None) };
-    std::fs::create_dir_all(game)?;
+    make_inside(data, game)?;
     let part = staging(game, "part");
     let written = write_part(data, bytes, &pages, &part, dir);
     if written.is_err() {
@@ -203,7 +247,7 @@ pub fn save_pages(bytes: &[u8], dir: &Path) -> std::io::Result<Option<usize>> {
             let p = e.path();
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if p != dir && region_id(&name) == name && p.is_dir() {
+            if p != dir && region_id(&name) == name && e.file_type().is_ok_and(|t| t.is_dir()) {
                 let _ = remove_inside(data, &p);
             }
         }
@@ -212,7 +256,8 @@ pub fn save_pages(bytes: &[u8], dir: &Path) -> std::io::Result<Option<usize>> {
 }
 
 fn write_part(data: &Path, bytes: &[u8], pages: &[crate::manual_pdf::Page], part: &Path, dir: &Path) -> std::io::Result<Option<usize>> {
-    std::fs::create_dir_all(part)?;
+    // A name of its own in the game's folder ([`staging`]), checked above: made here, never found.
+    std::fs::create_dir(part)?;
     let mut list = String::new();
     for (i, p) in pages.iter().enumerate() {
         match *p {
@@ -224,7 +269,7 @@ fn write_part(data: &Path, bytes: &[u8], pages: &[crate::manual_pdf::Page], part
         }
     }
     std::fs::write(part.join(PAGES_FILE), list)?;
-    if dir.exists() {
+    if std::fs::symlink_metadata(dir).is_ok() {
         remove_inside(data, dir)?;
     }
     std::fs::rename(part, dir)?;
@@ -238,8 +283,11 @@ impl<'a> Client<'a> {
     pub fn manual(&mut self, system_id: u32, game: u64, media: &Media, dir: &Path, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(u64) + Sync)) -> Result<Fetched, Refusal> {
         let params = [("systemeid", system_id.to_string()), ("jeuid", game.to_string()), ("media", format!("{}({})", media.kind, media.region))];
         let url = self.url("mediaManuelJeu.php", &params);
-        let Some(game_dir) = dir.parent() else { return Ok(Fetched::NoAnswer) };
-        let _ = std::fs::create_dir_all(game_dir);
+        let (Some(game_dir), Some(data)) = (dir.parent(), data_of(dir)) else { return Ok(Fetched::NoAnswer) };
+        // The PDF is fetched into the game's folder: never one behind a link.
+        if make_inside(data, game_dir).is_err() {
+            return Ok(Fetched::NoAnswer);
+        }
         let pdf = staging(game_dir, "pdf");
         let mut busy = 0;
         loop {

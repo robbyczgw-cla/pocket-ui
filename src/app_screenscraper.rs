@@ -261,7 +261,7 @@ impl App {
         if !self.screenscraper.row.on || self.screenscraper.running || self.art_off || !screenscraper::available() {
             return;
         }
-        if self.running.is_some() || pocket_ui::background_io::paused() || pocket_ui::wifi::ip().is_none() {
+        if self.running.is_some() || pocket_ui::background_io::paused() || pocket_ui::wifi::ip().is_none() || !pocket_ui::media_place::writable(&self.data_dir) {
             return;
         }
         let Some(dev) = screenscraper::dev() else { return };

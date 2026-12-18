@@ -30,6 +30,9 @@ public class HandheldActivity extends PocketBase {
      *  never took the view over (Home pressed while the player was opening), `app_android.rs` `android_view_in_front`.
      *  `handOffs`: the starts handed to Android so far, so a call made before this start's hand-over never ends it. */
     private native void nativeViewInFront(long handOffs);
+    /** The view is in front (`onResume`) or not (`onPause`: Home, another app, the screen off): the web companion
+     *  listens only while it is in front (src/app_web.rs `web_in_front`). */
+    private native void nativeWebInFront(boolean front);
     /** Every start handed to Android (`startGame`), counted for the process (the native loop outlives a new Activity):
      *  the route and the view in front carry it, so the loop tells a view in front after this start from one before it. */
     private static final java.util.concurrent.atomic.AtomicLong HAND_OFFS = new java.util.concurrent.atomic.AtomicLong();
@@ -159,6 +162,11 @@ public class HandheldActivity extends PocketBase {
         // Home (or the Continue widget) while our player was still opening: Android ends the player above this view in its
         // task, and the view may never have lost its window, so no native `resumed` follows.
         viewInFront();
+    }
+    private void webInFront(boolean front) {
+        if (!ownsNative) return;
+        try { nativeWebInFront(front); }
+        catch (Throwable t) { android.util.Log.w("PocketHandheld", "web in front", t); }
     }
     private void viewInFront() {
         if (!ownsNative) return;
@@ -555,6 +563,7 @@ public class HandheldActivity extends PocketBase {
     @Override protected void onResume() {
         super.onResume();
         if (second != null) second.resumed(true);
+        webInFront(true);
         viewInFront();
         // A game in another emulator app ended (Android extras: our pause menu is only over our games, PadWatch).
         Extras.gameEnded(this);
@@ -562,6 +571,7 @@ public class HandheldActivity extends PocketBase {
 
     @Override protected void onPause() {
         if (second != null) second.resumed(false);
+        webInFront(false);
         super.onPause();
     }
 

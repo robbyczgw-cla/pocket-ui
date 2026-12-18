@@ -447,7 +447,14 @@ pub fn curation(core: &str) -> Curation {
         "beetle_pce_fast" | "mednafen_pce_fast" => Curation {
             defaults: &[("pce_fast_nospritelimit", "enabled")],
             hidden: &[],
-            only: &["pce_fast_palette", "pce_fast_nospritelimit", "pce_fast_default_joypad_type_p1", "pce_fast_cdbios", "pce_fast_hoverscan"],
+            only: &[
+                "pce_fast_palette",
+                "pce_fast_nospritelimit",
+                "pce_fast_default_joypad_type_p1",
+                "pce_fast_cdbios",
+                "pce_fast_hoverscan",
+                "pce_fast_aspect_ratio",
+            ],
         },
         // PlayStation: only what changes the picture or the sound; the rest are CPU tricks and gun calibration.
         "pcsx_rearmed" => Curation {
@@ -791,6 +798,7 @@ pub fn core_id(core_path: &Path) -> String {
 /// 0. Core-declared default (`SET_CORE_OPTIONS*`)
 /// 1. `underlay`: filtered RetroArch underlay (Linux 3D cores only), strictly below curation and profiles
 /// 2. `curation`: core curation (`curation` / `android_curation`)
+/// 2b. handheld capability defaults (`OptionSet::with_profile_defaults`, `handheld_profile`): above curation, below device tier
 /// 3. `recommended`: system/device-tier defaults (console-wide, applies to every game on this console)
 /// 4. `game_profile`: matched per-game compatibility profile (`game_profiles`, applies to this game only)
 /// 5. `saved`: explicit pocket-ui comfort rows and manual user `opt.*` choices (always wins, except `BINDING`)
@@ -817,6 +825,9 @@ pub struct OptionSet {
     underlay: HashMap<String, String>,
     /// Layer 2: core curation defaults.
     curated: HashMap<String, String>,
+    /// Layer 2b: handheld capability defaults `(key, candidate_values)` (`handheld_profile::HandheldCaps::core_option_defaults`):
+    /// above curation and the RetroArch underlay, below device-tier, game profile and saved values.
+    profile_defaults: Vec<(&'static str, &'static [&'static str])>,
     /// Layer 3: console-wide system/device-tier defaults (without per-game profile).
     recommended: HashMap<String, String>,
     /// Layer 4: matched per-game compatibility profile (this game only; overlaid onto `OptionDef.default`).
@@ -861,9 +872,33 @@ impl OptionSet {
         }
     }
 
-    /// True when Layer 2 (curation) or Layer 3 (system/device-tier defaults) supplies a valid default for `def`.
+    /// Attaches handheld profile default candidates (`handheld_profile::HandheldCaps::core_option_defaults`).
+    pub fn with_profile_defaults(mut self, defaults: &[(&'static str, &'static [&'static str])]) -> Self {
+        self.profile_defaults = defaults.to_vec();
+        self
+    }
+
+    /// True when the core declared at least one of `keys`.
+    pub fn has_any_option(&self, keys: &[&str]) -> bool {
+        self.options.iter().any(|o| keys.contains(&o.key.as_str()))
+    }
+
+    /// True when the player explicitly saved at least one of `keys`.
+    pub fn has_any_saved(&self, keys: &[&str]) -> bool {
+        keys.iter().any(|k| self.saved.contains_key(*k))
+    }
+
+    /// The first handheld profile candidate (Layer 2b) the core offers for `def`.
+    fn handheld_default(&self, def: &OptionDef) -> Option<&'static str> {
+        let (_, candidates) = self.profile_defaults.iter().find(|(k, _)| *k == def.key)?;
+        candidates.iter().copied().find(|v| def.has_value(v))
+    }
+
+    /// True when Layer 2 (curation), Layer 2b (handheld profile) or Layer 3 (system/device-tier defaults) supplies a
+    /// valid default for `def`.
     fn has_system_recommended_or_curated(&self, def: &OptionDef) -> bool {
         self.recommended.get(&def.key).is_some_and(|v| def.has_value(v))
+            || self.handheld_default(def).is_some()
             || self.curated.get(&def.key).is_some_and(|v| def.has_value(v))
     }
 
@@ -895,6 +930,9 @@ impl OptionSet {
             }
             if let Some(c) = self.curated.get(&def.key).filter(|c| def.has_value(c)) {
                 def.default = c.clone();
+            }
+            if let Some(h) = self.handheld_default(&def) {
+                def.default = h.to_string();
             }
             if let Some(r) = self.recommended.get(&def.key).filter(|r| def.has_value(r)) {
                 def.default = r.clone();
@@ -1992,5 +2030,67 @@ mod tests {
         o.reload(&[]);
         assert_eq!(o.get("ppsspp_backend"), Some("opengl"));
         assert_eq!(o.get("ppsspp_skip_gpu_readbacks"), Some("enabled"), "Restore defaults keeps Wild Arms XF / Crisis Core fix");
+    }
+
+    #[test]
+    fn handheld_profile_sets_8_7_defaults_on_square_and_classic_and_yields_to_user_override() {
+        use crate::handheld_profile::HandheldCaps;
+
+        let rotate = HandheldCaps::from_android("Anbernic", "RG Rotate", "rgrotate", (720, 720));
+        let classic = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic", "rp_classic", (1240, 1080));
+        let classic6 = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic 6", "", (1240, 1080));
+        let duo = HandheldCaps::from_android("Retroid", "Retroid Pocket Duo", "", (1920, 1080));
+        let unknown = HandheldCaps::from_android("Google", "Pixel 9", "", (2424, 1080));
+
+        let cases: &[(&str, &str, &[&str], &str, &str)] = &[
+            ("nestopia", "nestopia_aspect", &["auto", "ntsc", "pal", "4:3", "uncorrected"], "uncorrected", "4:3"),
+            ("snes9x", "snes9x_aspect", &["4:3", "uncorrected", "auto", "ntsc", "pal"], "uncorrected", "4:3"),
+            ("bsnes", "bsnes_aspect_ratio", &["Auto", "4:3", "8:7", "1:1", "NTSC", "PAL"], "8:7", "4:3"),
+            ("mednafen_pce_fast", "pce_aspect_ratio", &["auto", "6:5", "4:3", "uncorrected"], "uncorrected", "4:3"),
+            ("beetle_pce_fast", "pce_fast_aspect_ratio", &["auto", "6:5", "4:3", "uncorrected"], "uncorrected", "4:3"),
+        ];
+
+        for (core, key, values, want_8_7, user_choice) in cases {
+            for (label, caps) in [("RG Rotate", rotate), ("Retroid Classic", classic), ("Retroid Classic 6", classic6)] {
+                let mut opts = OptionSet::new(android_curation(core), &[]).with_profile_defaults(caps.core_option_defaults(core));
+                opts.declare(vec![], vec![def(key, values)]);
+                assert_eq!(opts.get(key), Some(*want_8_7), "{label} {core} {key} default");
+                assert_eq!(opts.def(key).unwrap().default, *want_8_7, "{label} {core} effective default reflects profile");
+                assert!(opts.has_any_option(crate::handheld_profile::ASPECT_OPTION_KEYS));
+                assert!(!opts.has_any_saved(crate::handheld_profile::ASPECT_OPTION_KEYS));
+
+                // Explicit user override (even back to 4:3) always beats the profile default and persists distinct from default.
+                let mut overridden = OptionSet::new(android_curation(core), &[(key.to_string(), user_choice.to_string())])
+                    .with_profile_defaults(caps.core_option_defaults(core));
+                overridden.declare(vec![], vec![def(key, values)]);
+                assert_eq!(overridden.get(key), Some(*user_choice), "{label} {core} user override wins");
+                assert_ne!(overridden.def(key).unwrap().default, *user_choice, "override stays saved rather than stripped as default");
+                assert!(overridden.has_any_saved(crate::handheld_profile::ASPECT_OPTION_KEYS));
+
+                // Restore defaults returns to the handheld's 8:7 default.
+                assert!(overridden.reload(&[]));
+                assert_eq!(overridden.get(key), Some(*want_8_7), "{label} {core} Restore defaults restores 8:7");
+            }
+
+            // Standard and dual-screen widescreen handhelds keep the core's own default untouched.
+            for (label, caps) in [("Retroid Duo", duo), ("Unknown", unknown)] {
+                let mut opts = OptionSet::new(android_curation(core), &[]).with_profile_defaults(caps.core_option_defaults(core));
+                opts.declare(vec![], vec![def(key, values)]);
+                assert_eq!(opts.get(key), Some(values[0]), "{label} {core} keeps core default");
+            }
+        }
+
+        // 6-button handheld defaults PicoDrive to 6 button pad while respecting explicit 3-button override.
+        let mut pico6 = OptionSet::new(curation("picodrive"), &[]).with_profile_defaults(classic6.core_option_defaults("picodrive"));
+        pico6.declare(vec![], vec![def("picodrive_input1", &["3 button pad", "6 button pad"])]);
+        assert_eq!(pico6.get("picodrive_input1"), Some("6 button pad"));
+        let mut pico6_user = OptionSet::new(curation("picodrive"), &[("picodrive_input1".into(), "3 button pad".into())])
+            .with_profile_defaults(classic6.core_option_defaults("picodrive"));
+        pico6_user.declare(vec![], vec![def("picodrive_input1", &["3 button pad", "6 button pad"])]);
+        assert_eq!(pico6_user.get("picodrive_input1"), Some("3 button pad"), "user override beats 6-button profile default");
+
+        let mut pico_std = OptionSet::new(curation("picodrive"), &[]).with_profile_defaults(unknown.core_option_defaults("picodrive"));
+        pico_std.declare(vec![], vec![def("picodrive_input1", &["3 button pad", "6 button pad"])]);
+        assert_eq!(pico_std.get("picodrive_input1"), Some("3 button pad"), "unknown handheld keeps core default");
     }
 }

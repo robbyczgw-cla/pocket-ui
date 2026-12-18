@@ -5,7 +5,7 @@
 # SOURCE-OFFER-<family>.txt.in, firmware-licences-<family>/) and its boot checks in scripts/image/check-h700.sh.
 #
 #   scripts/make-image-family.sh --family H700|SM8550|SM4450|RK3566|RK3566A|RK3326|RK3576 [--version V] [--bin-dir DIR] [--models "m1 m2"] [--source TEXT]
-#                              [--release-url URL] [--out DIR] [--keep-work] [--no-check] [--authorized-keys FILE]
+#                              [--release-url URL] [--out DIR] [--keep-work] [--no-check] [--storage-once] [--authorized-keys FILE]
 #     --family       the block of pins (pins.sh <FAMILY>_*)
 #     --version      pocket-ui version (default: Cargo.toml); the binaries are built with POCKETUI_VERSION=V
 #     --bin-dir      take pocket-ui, pocket-core and pocket-splash from DIR instead of building them (must answer --version V)
@@ -19,6 +19,7 @@
 #     --out          output directory (default build/image-<family>, gitignored)
 #     --keep-work    keep the unpacked images in OUT/work
 #     --no-check     skip scripts/check-image-family.sh at the end
+#     --storage-once run full grow-check on the first model and reuse it only for siblings with identical canonical STORAGE
 #     --authorized-keys  public SSH keys (one per line) for the RK3326 device-test card (pins.sh is_devtest); needed for it, refused
 #                    for any other card, never stored in the repository
 #
@@ -57,6 +58,7 @@ MODELS=
 OUT=
 KEEP=0
 CHECK=1
+STORAGE_ONCE=0
 KEYS=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -74,8 +76,9 @@ while [ $# -gt 0 ]; do
     --out) OUT=$2; shift ;;
     --keep-work) KEEP=1 ;;
     --no-check) CHECK=0 ;;
+    --storage-once) STORAGE_ONCE=1 ;;
     --authorized-keys) KEYS=$2; shift ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -290,6 +293,14 @@ for m in $MODELS; do
   break
 done
 
+FP_DIR=
+if [ "$STORAGE_ONCE" = 1 ] && [ "$CHECK" = 1 ] && [ "${FORCE_PER_MODEL_GROW:-0}" != 1 ]; then
+  FP_DIR=$OUT/.storage-once-fp
+  rm -rf "$FP_DIR"
+  mkdir -p "$FP_DIR"
+  trap 'rm -rf "$FP_DIR"' EXIT
+fi
+
 NAMES=
 for MODEL in $MODELS; do
   NAME=pocket-ui-$VERSION-$MODEL
@@ -349,6 +360,21 @@ for MODEL in $MODELS; do
 
   cp "$W/base.img" "$W/image.img"
   in_tools sh /repo/scripts/image/build.sh assemble "$VERSION" "$EPOCH"
+  if [ -n "$FP_DIR" ]; then
+    rm -f "$W/storage-fp-$MODEL.json" "$W/storage-fp-$MODEL.err"
+    if in_tools python3 -I /repo/scripts/image/storage-fingerprint.py fingerprint \
+         --img /w/image.img --family "$FAMILY" --version "$VERSION" --model "$MODEL" \
+         --out "/w/storage-fp-$MODEL.json" >/dev/null 2>"$W/storage-fp-$MODEL.err"; then
+      in_tools chown "$(id -u):$(id -g)" "/w/storage-fp-$MODEL.json" 2>/dev/null || true
+      mv "$W/storage-fp-$MODEL.json" "$FP_DIR/$MODEL.json"
+    else
+      fp_why=$(head -n 1 "$W/storage-fp-$MODEL.err" 2>/dev/null || true)
+      [ -n "$fp_why" ] || fp_why="fingerprint failed"
+      echo "storage-once: canonical fingerprint unavailable for $MODEL ($fp_why) -> will run full grow-check"
+      rm -f "$W/storage-fp-$MODEL.json"
+    fi
+    rm -f "$W/storage-fp-$MODEL.err"
+  fi
   say "compressing $NAME"
   rm -f "$OUT/$NAME.img.xz"
   in_tools sh -c 'nice -n 19 xz -T"$1" -1 -c /w/image.img >/w/out.img.xz' _ "${XZ_THREADS:-4}"
@@ -368,9 +394,64 @@ done
 
 if [ $CHECK = 1 ]; then
   bad=0
-  for n in $NAMES; do
+  REF_MODEL=
+  REF_SHA256=
+  REF_RECEIPT=
+  FIRST=1
+  for MODEL in $MODELS; do
+    n=pocket-ui-$VERSION-$MODEL
     say "checking $n (scripts/check-image-family.sh)"
-    CHECK_WORK=$OUT/check sh "$ROOT/scripts/check-image-family.sh" "$OUT/$n.img.xz" || bad=1
+    if [ "$FIRST" = 1 ]; then
+      FIRST=0
+      if CHECK_WORK=$OUT/check POCKET_GROW_CHECK_REF_SHA256= POCKET_GROW_CHECK_REF_MODEL= POCKET_GROW_CHECK_REF_RECEIPT= \
+           sh "$ROOT/scripts/check-image-family.sh" "$OUT/$n.img.xz"; then
+        if [ "$STORAGE_ONCE" = 1 ] && [ "${FORCE_PER_MODEL_GROW:-0}" != 1 ]; then
+          if [ -n "$FP_DIR" ] && [ -f "$FP_DIR/$MODEL.json" ] \
+             && got_sha=$(python3 -I "$ROOT/scripts/image/storage-fingerprint.py" verify-ref \
+                  --receipt "$OUT/$n.img.xz.receipt.json" --version "$VERSION" --model "$MODEL" \
+                  --expected-json "$FP_DIR/$MODEL.json" --print-sha256 2>"$FP_DIR/verify-ref.err"); then
+            REF_MODEL=$MODEL
+            REF_SHA256=$got_sha
+            REF_RECEIPT=$OUT/$n.img.xz.receipt.json
+            echo "storage-once: reference $REF_MODEL verified (canonical STORAGE sha256 $REF_SHA256)"
+          else
+            why=
+            [ -z "$FP_DIR" ] || why=$(head -n 1 "$FP_DIR/verify-ref.err" 2>/dev/null || true)
+            [ -n "$why" ] || why="missing canonical STORAGE fingerprint"
+            echo "storage-once: reference $MODEL not eligible for reuse ($why) -> siblings will run full grow-check"
+          fi
+        fi
+      else
+        bad=1
+      fi
+      continue
+    fi
+    if [ "$STORAGE_ONCE" = 1 ] && [ "${FORCE_PER_MODEL_GROW:-0}" != 1 ] \
+       && [ -n "$REF_SHA256" ] && [ -n "$REF_MODEL" ] && [ -n "$REF_RECEIPT" ] \
+       && [ -n "$FP_DIR" ] && [ -f "$FP_DIR/$REF_MODEL.json" ] && [ -f "$FP_DIR/$MODEL.json" ]; then
+      if python3 -I "$ROOT/scripts/image/storage-fingerprint.py" compare-json \
+           "$FP_DIR/$REF_MODEL.json" "$FP_DIR/$MODEL.json" >/dev/null 2>"$FP_DIR/compare-$MODEL.err"; then
+        echo "storage-once: $MODEL STORAGE matches $REF_MODEL (canonical sha256 $REF_SHA256) -> reusing verified grow-check"
+        CHECK_WORK=$OUT/check \
+          POCKET_GROW_CHECK_REF_SHA256=$REF_SHA256 \
+          POCKET_GROW_CHECK_REF_MODEL=$REF_MODEL \
+          POCKET_GROW_CHECK_REF_RECEIPT=$REF_RECEIPT \
+          sh "$ROOT/scripts/check-image-family.sh" "$OUT/$n.img.xz" || bad=1
+      else
+        diff_msg=$(head -n 1 "$FP_DIR/compare-$MODEL.err" 2>/dev/null || true)
+        [ -n "$diff_msg" ] || diff_msg="canonical STORAGE differs"
+        echo "storage-once: $MODEL STORAGE differs from $REF_MODEL ($diff_msg) -> falling back to full per-model grow-check"
+        CHECK_WORK=$OUT/check POCKET_GROW_CHECK_REF_SHA256= POCKET_GROW_CHECK_REF_MODEL= POCKET_GROW_CHECK_REF_RECEIPT= \
+          sh "$ROOT/scripts/check-image-family.sh" "$OUT/$n.img.xz" || bad=1
+      fi
+    else
+      if [ "$STORAGE_ONCE" = 1 ] && [ "${FORCE_PER_MODEL_GROW:-0}" != 1 ]; then
+        echo "storage-once: $MODEL falling back to full per-model grow-check (no verified reference proof)"
+      fi
+      CHECK_WORK=$OUT/check POCKET_GROW_CHECK_REF_SHA256= POCKET_GROW_CHECK_REF_MODEL= POCKET_GROW_CHECK_REF_RECEIPT= \
+        sh "$ROOT/scripts/check-image-family.sh" "$OUT/$n.img.xz" || bad=1
+    fi
   done
+  [ -z "$FP_DIR" ] || rm -rf "$FP_DIR"
   [ $bad = 0 ] || exit 1
 fi

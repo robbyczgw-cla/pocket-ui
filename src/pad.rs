@@ -995,8 +995,12 @@ pub mod android {
         Some(match key {
             96 => if nintendo { 8 } else { 0 },
             97 => if nintendo { 0 } else { 8 },
+            // 6-button handhelds (such as Retroid Pocket Classic 6-button): map C and Z into the
+            // L3/R3 slots so Mega Drive profile defaults and user remaps can bind them cleanly.
+            98 => 14,
             99 => if nintendo { 9 } else { 1 },
             100 => if nintendo { 1 } else { 9 },
+            101 => 15,
             19 => 4,
             20 => 5,
             21 => 6,

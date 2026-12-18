@@ -135,7 +135,13 @@ pub fn reply_busy(mut stream: std::net::TcpStream) {
 
 /// Why a listening socket could not be opened, as Settings > Connections > Web companion says it (the next try is 30 s later).
 pub fn why_not(e: &std::io::Error) -> String {
+    why_not_in(e, crate::device::android_profile())
+}
+
+/// [`why_not`] with the platform given: Android's handheld view names the port another app holds, not "the Pocket".
+pub fn why_not_in(e: &std::io::Error, android: bool) -> String {
     match e.kind() {
+        std::io::ErrorKind::AddrInUse if android => format!("Another app is using port {}.", super::port_for(true)),
         std::io::ErrorKind::AddrInUse => "Something else on the Pocket is using the address.".to_string(),
         std::io::ErrorKind::PermissionDenied => format!("The system did not allow port {PORT}."),
         _ => format!("It could not listen: {e}."),

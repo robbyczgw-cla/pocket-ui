@@ -32,7 +32,8 @@ public class PadWatch extends AccessibilityService {
     static final boolean PRESS_KEYS = true;
     /** Android 13: the first with a key press for one app (`TargetKey`: bound on 14+, focus-checked on 13). */
     static final int TARGETED_SDK = TargetKey.SDK;
-    private final PadChord chord = new PadChord();
+    private final PadChord chord = new PadChord(HandheldProfile.hasCentrePauseKey(
+        android.os.Build.MANUFACTURER, android.os.Build.MODEL, android.os.Build.DEVICE));
     private volatile PadMenu menu;
     private EmulatorKeys keys;
     private MenuView view;

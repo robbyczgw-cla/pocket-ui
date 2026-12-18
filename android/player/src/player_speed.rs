@@ -17,14 +17,31 @@ use pocket_ui::rewind::Rewind;
 pub const HOME_KEY: i32 = 110;
 /// Android's key code of Back (KEYCODE_BACK): the pause key on handhelds without BUTTON_MODE.
 pub const BACK_KEY: i32 = 4;
+/// Dedicated hardware centre/menu key codes used on handhelds with a front centre key
+/// (such as Retroid Pocket Classic and Anbernic RG Rotate): KEYCODE_MENU (82), KEYCODE_FUNCTION (119),
+/// KEYCODE_ASSIST (219).
+pub const MENU_KEY: i32 = 82;
+pub const FUNCTION_KEY: i32 = 119;
+pub const ASSIST_KEY: i32 = 219;
 /// Window (ms) in which one trailing `OnBackInvokedCallback` after a handled `KEYCODE_BACK` is suppressed.
 pub const BACK_DEDUPE_WINDOW_MS: u64 = 300;
+
+/// True for the dedicated hardware centre/menu keys enabled by `HandheldCaps::centre_pause_key`.
+pub fn is_centre_pause_key(key: i32) -> bool {
+    matches!(key, MENU_KEY | FUNCTION_KEY | ASSIST_KEY)
+}
 
 /// Whether `(device, key)` acts as a physical pause/chord key in gameplay: `KEYCODE_BUTTON_MODE` (110), or a physical
 /// `KEYCODE_BACK` (4) with `device >= 0` (which delivers `ACTION_DOWN` and `ACTION_UP`). System back / edge-swipe events
 /// (`device < 0`, no `ACTION_UP`) are not chord keys and open the pause menu immediately on press.
+#[allow(dead_code)]
 pub fn is_chord_key(device: i32, key: i32) -> bool {
-    key == HOME_KEY || (key == BACK_KEY && device >= 0)
+    is_chord_key_for(device, key, false)
+}
+
+/// [`is_chord_key`] with `centre_pause` enabled for handhelds that expose a dedicated hardware centre key.
+pub fn is_chord_key_for(device: i32, key: i32, centre_pause: bool) -> bool {
+    key == HOME_KEY || (key == BACK_KEY && device >= 0) || (centre_pause && device >= 0 && is_centre_pause_key(key))
 }
 
 /// What an in-game key event does to the pause menu (`player.rs::key` when `!self.paused`).
@@ -70,10 +87,14 @@ pub fn button_of(key: i32) -> Option<Button> {
 pub struct Speed {
     /// Active configurable hotkey bindings (defaults to Menu + R2 toggle FF and Menu + L2 hold rewind).
     config: HotkeyConfig,
+    /// Dedicated hardware centre key acts as a pause/chord key on handhelds with `centre_pause_key`.
+    centre_pause: bool,
     /// `HOME_KEY` (`KEYCODE_BUTTON_MODE`) is currently held down.
     home_down: bool,
     /// Physical `BACK_KEY` (`KEYCODE_BACK`, `device >= 0`) is currently held down.
     back_down: bool,
+    /// Physical hardware centre pause key (`MENU_KEY` / `FUNCTION_KEY` / `ASSIST_KEY`) is currently held down.
+    centre_down: bool,
     /// `Select` (`KEYCODE_BUTTON_SELECT`, 109) is currently held down.
     select_down: bool,
     /// Digital L2 (`104`) and analog L2 axis states, combined so dual-reporting controllers never double-toggle.
@@ -116,10 +137,19 @@ pub struct Speed {
 
 impl Default for Speed {
     fn default() -> Self {
+        Self::with_centre_pause(false)
+    }
+}
+
+impl Speed {
+    /// Creates speed/pause hotkey state, enabling dedicated hardware centre keys when `centre_pause` is true.
+    pub fn with_centre_pause(centre_pause: bool) -> Self {
         Speed {
             config: HotkeyConfig::default(),
+            centre_pause,
             home_down: false,
             back_down: false,
+            centre_down: false,
             select_down: false,
             l2_key_down: false,
             l2_axis_down: false,
@@ -143,9 +173,7 @@ impl Default for Speed {
             nominal_samples: 0,
         }
     }
-}
 
-impl Speed {
     /// Returns the active hotkey configuration.
     #[allow(dead_code)]
     pub fn config(&self) -> HotkeyConfig {
@@ -171,8 +199,13 @@ impl Speed {
         }
     }
 
+    /// True when this handheld profile routes dedicated hardware centre keys to pause/chords.
+    pub fn centre_pause_enabled(&self) -> bool {
+        self.centre_pause
+    }
+
     fn menu_held(&self) -> bool {
-        self.home_down || self.back_down
+        self.home_down || self.back_down || self.centre_down
     }
 
     fn l2_down(&self) -> bool {
@@ -203,13 +236,20 @@ impl Speed {
         (if self.trigger_consumed(false) { 1 << 12 } else { 0 })
             | (if self.trigger_consumed(true) { 1 << 13 } else { 0 })
     }
+
     /// A key event while the game runs (`!paused`), with Android's input device id (`device >= 0` for a physical key,
     /// `< 0` for system back / edge-swipe) and monotonic Java `uptimeMs`.
     pub fn in_game_key(&mut self, device: i32, key: i32, down: bool, now_ms: u64) -> Outcome {
-        if is_chord_key(device, key) {
+        if is_chord_key_for(device, key, self.centre_pause) {
             let is_physical_back = key == BACK_KEY;
             let was_held = self.menu_held();
-            let slot = if key == HOME_KEY { &mut self.home_down } else { &mut self.back_down };
+            let slot = if key == HOME_KEY {
+                &mut self.home_down
+            } else if is_physical_back {
+                &mut self.back_down
+            } else {
+                &mut self.centre_down
+            };
             let was_this = std::mem::replace(slot, down);
             let now_held = self.menu_held();
             if down {
@@ -319,7 +359,7 @@ impl Speed {
     pub fn system_back(&mut self, now_ms: u64) -> Outcome {
         if self.back_down {
             // Android 16 can invoke OnBackInvokedCallback without delivering ACTION_UP first (or before a late UP).
-            let was_tap = self.tap && !self.home_down;
+            let was_tap = self.tap && !self.home_down && !self.centre_down;
             self.release_all();
             self.suppress_system_back_at = None;
             return if was_tap { Outcome::Pause } else { Outcome::Consumed };
@@ -525,6 +565,7 @@ impl Speed {
         self.r2_axis_suppressed |= self.r2_axis_down;
         self.home_down = false;
         self.back_down = false;
+        self.centre_down = false;
         self.select_down = false;
         self.l2_key_down = false;
         self.l2_axis_down = false;
@@ -550,6 +591,16 @@ impl Speed {
         self.history.clear();
     }
 
+    /// Fast-forward on or off from a button of its own (the lower display's companion deck), as the hotkey's toggle: a
+    /// hold that was running ends with it.
+    pub fn toggle_fast_forward(&mut self) {
+        self.ff_hold_active = false;
+        self.ff_on = !self.ff_on;
+        if !self.ff_on {
+            self.badge.clear();
+        }
+    }
+
     /// Fast-forward while it is on, at the chosen speed.
     pub fn fast_forward(&self, speed: FastForward) -> Option<FastForward> {
         self.ff_on.then_some(speed)
@@ -559,6 +610,19 @@ impl Speed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_companion_decks_button_toggles_fast_forward_and_ends_a_hold() {
+        let mut s = Speed::default();
+        s.toggle_fast_forward();
+        assert!(s.ff_on, "on");
+        s.toggle_fast_forward();
+        assert!(!s.ff_on, "off again");
+        s.ff_hold_active = true;
+        s.ff_on = true;
+        s.toggle_fast_forward();
+        assert!(!s.ff_on && !s.ff_hold_active, "a running hold ends with the button");
+    }
 
     #[test]
     fn home_tap_opens_on_release_and_a_shortcut_does_not() {

@@ -787,6 +787,13 @@ impl BoxView {
         (self.painted, self.cost) = (Some(t0), t0.elapsed());
     }
 
+    /// The back alone, laid out into the whole of `c` without its scroll bar: the box's back at the case's own size, for
+    /// the box a finger turns on the lower screen (`box_spin`).
+    pub fn paint_back_only(&mut self, c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs) {
+        let rect = (0, 0, c.w, c.h);
+        self.paint_back(c, text, d, pictures, inp, rect, false);
+    }
+
     fn paint_box(&mut self, c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs) {
         let now = crate::frame_clock::now();
         let dur = crate::motion::span(crate::motion::Kind::Move, FLIP);
@@ -1505,12 +1512,18 @@ fn paint_shot(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32
             c.blit_scaled(img, x + (w - fw) / 2, y + (h - fh) / 2, fw, fh);
         }
         None => {
-            if let Some(s) = console {
-                let s = s.fitted(w * 3 / 5, h / 2);
-                c.blit_sprite(&s, x + (w - s.w as i32) / 2, y + h / 2 - s.h as i32 / 2 - 14, 40);
-            }
             let lines = text.wrap_at_most(Face::Body, 24, none, w - 16, 2);
             let step = type_scale::line(24, 6);
+            // The console above the words, never behind them: on a short place (a small back) it is smaller and higher.
+            let words_top = y + h - 16 - (lines.len() as i32 - 1).max(0) * step - type_scale::px(24) as i32;
+            if let Some(s) = console {
+                let room = words_top - 6 - (y + 4);
+                if room >= 12 {
+                    let s = s.fitted(w * 3 / 5, (h / 2).min(room));
+                    let top = (y + h / 2 - s.h as i32 / 2 - 14).min(words_top - 6 - s.h as i32).max(y + 4);
+                    c.blit_sprite(&s, x + (w - s.w as i32) / 2, top, 40);
+                }
+            }
             for (i, l) in lines.iter().enumerate() {
                 let ww = text.width(Face::Body, 24, l);
                 text.draw(c, Face::Body, 24, x + (w - ww) / 2, y + h - 16 - (lines.len() - 1 - i) as i32 * step, 0x8a8f99, l);
@@ -1522,6 +1535,35 @@ fn paint_shot(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A back without screenshots shows the console and a line under it: on a small back (the H700's Spin the box, a
+    /// short picture place) the console sat behind the line. It stays above the words at every size.
+    #[test]
+    fn the_console_in_an_empty_picture_place_stays_above_its_words() {
+        let mut text = Text::builtin();
+        let console = crate::system_art::get("snes").expect("the SNES art");
+        let line = "No pictures yet. HOME + A in the game takes one.";
+        for (w, h) in [(250, 80), (260, 90), (300, 120), (420, 220), (600, 300)] {
+            let (cw, ch) = (w + 40, h + 40);
+            let mut shot = |console: Option<&Sprite>, words: &str| {
+                let mut px = vec![0u32; (cw * ch) as usize];
+                let mut c = Canvas::new(&mut px, cw as u32, ch as u32);
+                paint_shot(&mut c, &mut text, (20, 20, w, h), None, console, 0x806040, words);
+                px
+            };
+            let (base, words, both) = (shot(None, ""), shot(None, line), shot(Some(console), line));
+            let rows = |a: &[u32], under: &[u32]| (0..ch).filter(|&y| (0..cw).any(|x| a[(y * cw + x) as usize] != under[(y * cw + x) as usize])).collect::<Vec<_>>();
+            // The words against the empty place; the console against the words alone.
+            let (said, drawn) = (rows(&words, &base), rows(&both, &words));
+            let words_top = *said.first().expect("the line is painted");
+            if let Some(&art_bottom) = drawn.last() {
+                assert!(art_bottom < words_top, "{w}x{h}: the console reaches row {art_bottom}, the words start at {words_top}");
+            }
+            if h >= 120 {
+                assert!(drawn.len() as i32 > h / 5, "{w}x{h}: the console is there and not tiny ({} rows)", drawn.len());
+            }
+        }
+    }
 
     #[test]
     fn a_turning_face_is_never_taller_than_its_room() {

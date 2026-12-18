@@ -191,6 +191,15 @@ impl VideoSettings {
         true
     }
 
+    /// Whether the picture gets the GBA screen's colours: an LCD-colour-capable look with LCD colours on, on the GBA,
+    /// and the emulator not correcting colours already. Shared by Linux (`pocket-core`) and Android (`android/player`).
+    pub fn lcd_colours(&self, system: &str) -> bool {
+        self.effect.supports_lcd_colour()
+            && self.lcd_colour
+            && !self.core_colour
+            && crate::option_table::applies_in("lcd_colour", system, crate::device::android_profile())
+    }
+
     /// The frame shows only when the picture leaves room around it: Fullscreen fills the screen, so it never
     /// gets one. A picture turned by Screen orientation keeps only the frames that have no up and down (Ambient,
     /// Glow): the others are drawn for a Pocket held as usual and would stand on their side.
@@ -258,6 +267,17 @@ impl VideoSettings {
         self.frame = FrameMode::None;
         self
     }
+}
+
+/// Whether the core's own colour correction is on (mGBA's or gambatte's "Color Correction"): the LCD shader's GBA
+/// colours would do it a second time, so they step back (`VideoSettings::core_colour`).
+pub fn core_corrects_colour(options: &[crate::core_options::FileOption]) -> bool {
+    const OFF: [&str; 6] = ["disabled", "off", "none", "false", "0", ""];
+    options.iter().any(|o| {
+        let key = o.key.to_ascii_lowercase();
+        (key.ends_with("color_correction") || key.ends_with("colour_correction"))
+            && !OFF.contains(&o.current.to_ascii_lowercase().as_str())
+    })
 }
 
 #[cfg(test)]

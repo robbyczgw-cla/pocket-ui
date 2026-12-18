@@ -25,7 +25,7 @@ use crate::text::{Face, Text};
 use crate::touch::Area;
 
 /// The feature shown large on the first page when it is among the new ones, in priority order.
-pub const SHOWPIECE: &[&str] = &["companion", "lower_screen", "tv_played", "seasons"];
+pub const SHOWPIECE: &[&str] = &["while_playing", "headphone_pause", "companion", "lower_screen", "tv_played", "seasons"];
 
 /// Choices of the registry the tour names as a line only: ScreenScraper is switched on with what it sends in view, on its
 /// own page (Settings › Games › Box art & downloads, the first start's Your games).
@@ -37,8 +37,33 @@ pub const LINE_ONLY: &[&str] = &["screenscraper"];
 /// cabinet for Off, Lights only and On alike). Without the App's picture (a look Seasons doesn't decorate) the registry's.
 pub const LIVE: &[&str] = &["seasons"];
 
-/// Choices whose picture shows the value chosen, painted here (`value_picture`): Room companion's pet, or its empty place.
-pub const BY_VALUE: &[&str] = &["companion"];
+/// Choices whose picture shows the value chosen, painted here (`value_picture` / direct adaptive painter): Room
+/// companion's pet, While playing's three lower-screen modes, and Headphone pause's On/Off state.
+pub const BY_VALUE: &[&str] = &["companion", "while_playing", "headphone_pause"];
+
+/// Choices painted directly into the available preview rectangle at native pixels (proportional to every screen
+/// aspect ratio instead of fixed to 620x540).
+pub fn adaptive_preview(id: &str) -> bool {
+    matches!(id, "while_playing" | "headphone_pause")
+}
+
+/// What a dual-screen handheld's lower display shows live while the update tour is open above.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LowerTourPreview {
+    /// Focused on "While playing": live lower-screen preview matching the currently chosen `LowerPlayMode`.
+    WhilePlaying(crate::lower_deck::LowerPlayMode),
+    /// Focused on another update-tour card (e.g. "Headphone pause", "Also new", "Lower screen"): a calm matching
+    /// companion view so the lower panel never shows a stale shelf game underneath.
+    Companion {
+        version: String,
+        feature_id: Option<&'static str>,
+        title: &'static str,
+        detail: Option<&'static str>,
+        enabled: Option<bool>,
+        step: usize,
+        total: usize,
+    },
+}
 
 /// At most this many choices (one large, two as rows).
 pub const MAX_CHOICES: usize = 3;
@@ -47,7 +72,7 @@ pub const MAX_ALSO: usize = 6;
 
 /// What each value of a choice does, one short line under its pills, by feature id (the values' order).
 pub const VALUE_LINES: &[(&str, &[&str])] = &[
-    ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens.", "Shows the selected game's achievements."]),
+    ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens.", "Shows the selected game's box below, to turn with your finger.", "Shows the selected game's achievements."]),
     ("tv_played", &["Shows your saved screenshot on the cabinet TV.", "Shows gameplay previews on the cabinet TV, like unplayed games."]),
     ("seasons", &["Your room stays as it is.", "Only the warm lights, no decorations.", "Lights, a wreath and candles for the season."]),
     ("text_size", &["The size the menus were made for.", "Bigger menus and game info, easier to read."]),
@@ -62,6 +87,15 @@ pub const VALUE_LINES: &[(&str, &[&str])] = &[
     ),
     ("firefly", &["Your theme stays as it is.", "Cherry wood shelves by a lake full of fireflies."]),
     ("desk_charge_mode", &["Your shelf stays as it is while charging.", "While charging idle on the shelf, shows a dark desk clock with battery and your last game."]),
+    (
+        "while_playing",
+        &[
+            "The lower screen stays dark while you play.",
+            "Four save slots with pictures, Fast-forward, Screenshot, Mute and Screen off.",
+            "Read the game's manual, map, box back and notes while you play.",
+        ],
+    ),
+    ("headphone_pause", &["Your game keeps playing if headphones disconnect.", "Mutes and pauses right away when headphones disconnect."]),
 ];
 
 /// The picture of choice `f` with value `v` (`BY_VALUE`) at the design size, or None to show the registry's.
@@ -69,14 +103,61 @@ pub fn value_picture(f: &Feature, v: usize, light: bool) -> Option<Image> {
     if !BY_VALUE.contains(&f.id) {
         return None;
     }
-    let pet = crate::room_props::Pet::CHOICES.get(v)?.animal();
     let (w, h) = features::SCREEN;
     let mut px = vec![0u32; (w * h) as usize];
-    crate::palette::scoped(if light { 255 } else { 0 }, || {
-        let mut c = Canvas::new(&mut px, w, h);
-        crate::feature_previews::companion_with(&mut c, pet);
-    });
+    match f.id {
+        "companion" => {
+            let pet = crate::room_props::Pet::CHOICES.get(v)?.animal();
+            crate::palette::scoped(if light { 255 } else { 0 }, || {
+                let mut c = Canvas::new(&mut px, w, h);
+                crate::feature_previews::companion_with(&mut c, pet);
+            });
+        }
+        "while_playing" => {
+            let mode = *crate::lower_deck::LowerPlayMode::ALL.get(v)?;
+            let mut text = Text::builtin();
+            crate::palette::scoped(if light { 255 } else { 0 }, || {
+                let mut c = Canvas::new(&mut px, w, h);
+                crate::feature_previews::while_playing_in(&mut c, &mut text, (0, 0, w as i32, h as i32), mode);
+            });
+        }
+        "headphone_pause" => {
+            let mut text = Text::builtin();
+            crate::palette::scoped(if light { 255 } else { 0 }, || {
+                let mut c = Canvas::new(&mut px, w, h);
+                crate::feature_previews::headphone_pause_in(&mut c, &mut text, (0, 0, w as i32, h as i32), v != 0);
+            });
+        }
+        _ => return None,
+    }
     Some(Image { w, h, px })
+}
+
+/// Computes the preview rectangle `(x, y, w, h)` for `paint_big` inside a `cw`-wide canvas between `top` and
+/// `limit - under`. Adaptive previews (`while_playing`, `headphone_pause`) expand proportionally to fill wide
+/// screens (1920x1080, 1280x720) cleanly instead of shrinking into a 620:540 postage stamp.
+pub fn big_preview_rect(cw: i32, top: i32, limit: i32, under: i32, id: &str) -> (i32, i32, i32, i32) {
+    let w = cw - 2 * MARGIN;
+    let room_h = limit - under - top;
+    if room_h < 120 || w < 120 {
+        return (0, 0, 0, 0);
+    }
+    let (pw, ph) = if adaptive_preview(id) {
+        let ph = room_h.min(w * 3 / 4);
+        let pw = w.min((ph as f32 * 3.15).round() as i32);
+        (pw, ph)
+    } else {
+        let (pw, ph) = if w * 540 > room_h * 620 { (room_h * 620 / 540, room_h) } else { (w, w * 540 / 620) };
+        if id == "text_size" && ph > 0 {
+            (w.min(pw * 3 / 2), ph.min(w * 2 / 5).max(120))
+        } else {
+            (pw, ph)
+        }
+    };
+    let spare = (limit - under - top - ph).max(0);
+    let py = top + spare / 3;
+    let px = MARGIN + (w - pw) / 2;
+    (px, py, pw, ph)
 }
 
 /// One page of the tour.
@@ -143,6 +224,9 @@ pub fn names(f: &Feature) -> Vec<&'static str> {
 
 /// Label the static preview only when it shows a different value from the selected one.
 fn preview_label(f: &Feature, selected: usize) -> Option<&'static str> {
+    if BY_VALUE.contains(&f.id) {
+        return None;
+    }
     match (f.values, f.switch) {
         (Some(v), _) => {
             let shown = v.preview_value?;
@@ -224,6 +308,38 @@ impl UpdateTour {
     /// The switches after a change, once.
     pub fn take_switches(&mut self) -> Option<Switches> {
         std::mem::take(&mut self.changed).then(|| self.switches.clone())
+    }
+
+    /// What a dual-screen handheld's lower display should show live for the currently focused tour page and choice.
+    pub fn lower_preview(&self) -> LowerTourPreview {
+        let total = self.pages.len();
+        let step = self.at.min(total.saturating_sub(1));
+        if let Some(i) = self.focus() {
+            let f = &FEATURES[i];
+            if f.id == "while_playing" {
+                return LowerTourPreview::WhilePlaying(self.switches.lower_play);
+            }
+            let now = value(f, &self.switches);
+            let enabled = (f.id == "headphone_pause").then_some(now != 0);
+            return LowerTourPreview::Companion {
+                version: self.version.clone(),
+                feature_id: Some(f.id),
+                title: f.title,
+                detail: value_line(f, now),
+                enabled,
+                step,
+                total,
+            };
+        }
+        LowerTourPreview::Companion {
+            version: self.version.clone(),
+            feature_id: None,
+            title: "Also new",
+            detail: None,
+            enabled: None,
+            step,
+            total,
+        }
     }
 
     /// What the screen shows, for the App's redraw check.
@@ -345,9 +461,11 @@ impl UpdateTour {
         c.clear(pal().void);
         let mut hits = Hits::default();
         let Some(page) = self.pages.get(self.at).cloned() else { return hits };
-        text.draw(c, Face::Body, 28, MARGIN, 72, pal().dust, &format!("New in pocket-ui {}", self.version));
+        let short_big = c.h <= 768 && matches!(page, Page::Big(_));
+        let header_y = if short_big { 54 } else { 72 };
+        text.draw(c, Face::Body, 28, MARGIN, header_y, pal().dust, &format!("New in pocket-ui {}", self.version));
         if self.pages.len() > 1 {
-            text.draw_right(c, Face::Body, 28, c.w - MARGIN, 72, pal().dust, &format!("{} of {}", self.at + 1, self.pages.len()));
+            text.draw_right(c, Face::Body, 28, c.w - MARGIN, header_y, pal().dust, &format!("{} of {}", self.at + 1, self.pages.len()));
         }
         let last = self.at + 1 >= self.pages.len();
         let a = if last { "Done" } else { "Next" };
@@ -382,39 +500,44 @@ impl UpdateTour {
     fn paint_big(&mut self, c: &mut Canvas, text: &mut Text, i: usize, limit: i32, hits: &mut Hits) {
         let f = &FEATURES[i];
         let w = c.w - 2 * MARGIN;
-        let tpx = title_px(text, Face::Title, f.title, w, &[67, 56, 48]);
+        let short = c.h <= 768;
+        let title_y = if short { 136 } else { 160 };
+        let title_sizes: &[u32] = if short { &[56, 48, 42] } else { &[67, 56, 48] };
+        let tpx = title_px(text, Face::Title, f.title, w, title_sizes);
         let title = text.fit(Face::Title, tpx, f.title, w);
-        text.draw(c, Face::Title, tpx, MARGIN, 160, pal().chalk, &title);
-        let step = crate::type_scale::line(28, 12);
+        text.draw(c, Face::Title, tpx, MARGIN, title_y, pal().chalk, &title);
+        let step = crate::type_scale::line(28, if short { 8 } else { 12 });
         let lines = text.wrap_prose_at_most(Face::Body, 28, features::line_in(f, crate::device::android_profile()), w, 2);
-        let mut y = 160 + 18 + crate::type_scale::px(28) as i32;
+        let mut y = title_y + if short { 12 } else { 18 } + crate::type_scale::px(28) as i32;
         for l in &lines {
             text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, l);
             y += step;
         }
-        let top = y - crate::type_scale::px(28) as i32 + 20;
+        let top = y - crate::type_scale::px(28) as i32 + if short { 14 } else { 20 };
         // Under the picture: the pills, the value's line (it can wrap), the way to the setting.
         let now = value(f, &self.switches);
         let note_px = 26;
-        let note_step = crate::type_scale::line(note_px, 10);
+        let note_step = crate::type_scale::line(note_px, if short { 6 } else { 10 });
         let note = value_line(f, now).map(|l| text.wrap_prose_at_most(Face::Body, note_px, l, w, 2)).unwrap_or_default();
         let place = format!("Change it later in {}.", f.place_here());
         let place_lines = text.wrap_prose_at_most(Face::Body, 22, &place, w, 2);
-        let pill_h = crate::type_scale::row(48, 26);
-        let under = 20 + pill_h + 14 + note.len() as i32 * note_step + 8 + place_lines.len() as i32 * crate::type_scale::line(22, 8);
-        // The picture keeps the screen's shape (the preview is a whole screen), as large as the room leaves.
-        // Too little room for a picture that says anything (Large text on 720 lines): none, the words and pills stay.
-        let room_h = limit - under - top;
-        let (pw, ph) = if room_h < 120 { (0, 0) } else if w * 540 > room_h * 620 { (room_h * 620 / 540, room_h) } else { (w, w * 540 / 620) };
-        // Text size's two sizes need no screen's shape: as wide as the page allows, as tall as the type in it.
-        let (pw, ph) = if f.id == "text_size" && ph > 0 { (w.min(pw * 3 / 2), ph.min(w * 2 / 5).max(120)) } else { (pw, ph) };
-        // A tall screen has room to spare: the picture and its pills stand together, a third of it above them.
-        let spare = (limit - under - top - ph).max(0);
-        let py = top + spare / 3;
-        let px = MARGIN + (w - pw) / 2;
+        let pill_h = crate::type_scale::row(if short { 44 } else { 48 }, 26);
+        let gap_below = if short { 14 } else { 20 };
+        let under = gap_below + pill_h + if short { 10 } else { 14 } + note.len() as i32 * note_step + if short { 6 } else { 8 } + place_lines.len() as i32 * crate::type_scale::line(22, if short { 6 } else { 8 });
+        let room_h = (limit - under - top).max(0);
+        let (px, py, pw, ph) = big_preview_rect(c.w, top, limit, under, f.id);
+        crate::shares::mark("tour-preview-room", MARGIN, top, w, room_h);
+        if ph > 0 {
+            crate::shares::mark("tour-preview", px, py, pw, ph);
+        }
         if ph > 0 && f.id == "text_size" {
             // The two sizes themselves, the one chosen bright (a scaled screen shows type too small to judge).
             paint_sizes(c, text, (px, py, pw, ph), now);
+        } else if ph > 0 && f.id == "while_playing" {
+            let mode = crate::lower_deck::LowerPlayMode::ALL.get(now).copied().unwrap_or_default();
+            crate::feature_previews::while_playing_in(c, text, (px, py, pw, ph), mode);
+        } else if ph > 0 && f.id == "headphone_pause" {
+            crate::feature_previews::headphone_pause_in(c, text, (px, py, pw, ph), now != 0);
         } else if ph > 0 {
             let img = self.preview(i, text, pw, ph, false).clone();
             c.blit_scaled(&img, px, py, pw, ph);
@@ -426,19 +549,19 @@ impl UpdateTour {
             crate::retro::pill(c, px + 14, py + 14, bw, bh, bh / 2, pal().void);
             text.draw(c, Face::Body, 22, px + 28, py + 14 + bh / 2 + crate::type_scale::mid(22), pal().soft, &badge);
         }
-        let mut y = if ph > 0 { py + ph + 20 } else { top + 10 };
+        let mut y = if ph > 0 { py + ph + gap_below } else { top + 10 };
         let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h, w);
         push_pill_buttons(hits, &areas, now);
         crate::nav_probe::row(c, (MARGIN, y, w, pill_h));
-        y += pill_h + 14 + crate::type_scale::px(note_px) as i32;
+        y += pill_h + if short { 10 } else { 14 } + crate::type_scale::px(note_px) as i32;
         for l in &note {
             text.draw(c, Face::Body, note_px, MARGIN, y, pal().soft, l);
             y += note_step;
         }
-        y += 8 + crate::type_scale::px(22) as i32 - crate::type_scale::px(note_px) as i32;
+        y += if short { 6 } else { 8 } + crate::type_scale::px(22) as i32 - crate::type_scale::px(note_px) as i32;
         for l in &place_lines {
             text.draw(c, Face::Body, 22, MARGIN, y, pal().quiet, l);
-            y += crate::type_scale::line(22, 8);
+            y += crate::type_scale::line(22, if short { 6 } else { 8 });
         }
     }
 
@@ -470,6 +593,11 @@ impl UpdateTour {
             let (bx, by) = (c.w - MARGIN - bw, y0);
             if f.id == "text_size" {
                 paint_sizes(c, text, (bx, by, bw, ph), now);
+            } else if f.id == "while_playing" {
+                let mode = crate::lower_deck::LowerPlayMode::ALL.get(now).copied().unwrap_or_default();
+                crate::feature_previews::while_playing_in(c, text, (bx, by, pw, ph), mode);
+            } else if f.id == "headphone_pause" {
+                crate::feature_previews::headphone_pause_in(c, text, (bx, by, pw, ph), now != 0);
             } else {
                 let img = self.preview(i, text, pw, ph, !single).clone();
                 c.blit_scaled(&img, bx, by, pw, ph);
@@ -1028,13 +1156,215 @@ mod tests {
         let lower = &FEATURES[idx("lower_screen")];
         let selected = |s: &Switches| names(lower)[value(lower, s)];
         assert_eq!(selected(&dual_tour.switches), "Game info");
-        for (button, label) in [(Button::Left, "Off"), (Button::Right, "Game info"), (Button::Right, "Achievements")] {
+        for (button, label) in [(Button::Left, "Off"), (Button::Right, "Game info"), (Button::Right, "Game box"), (Button::Right, "Achievements")] {
             dual_tour.press(button);
             let saved = dual_tour.take_switches().expect("lower screen changed");
             assert_eq!(selected(&saved), label);
             let reopened = UpdateTour::new("0.10.0", &android_dual, saved).unwrap();
             assert_eq!(selected(&reopened.switches), label);
         }
+    }
+
+    #[test]
+    fn upgrade_from_0_11_2_to_0_12_0_pages_and_choices_per_platform() {
+        use crate::lower_deck::LowerPlayMode;
+        use crate::update::newer;
+
+        let due_for = |android: bool, android_second: bool, lower_play: bool, two_screens_linux: bool, has_bt: bool| -> Vec<usize> {
+            features::available_in(true, false, android)
+                .filter(|(_, f)| {
+                    newer(f.since, "0.11.2")
+                        && !newer(f.since, "0.12.0")
+                        && features::in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+
+        // Single-screen Linux (with Bluetooth): Headphone pause leads, then 6 Linux "Also new" lines.
+        let linux_due = due_for(false, false, false, false, true);
+        assert_eq!(
+            pages(&linux_due),
+            vec![
+                Page::Big(idx("headphone_pause")),
+                Page::Also(
+                    ["spin_the_box_012", "game_details_pages_012", "pick_several_012", "bluetooth", "card_import", "night_volume_012"]
+                        .map(idx)
+                        .to_vec()
+                ),
+            ]
+        );
+
+        // Single-screen Linux without Bluetooth: 5 lines, Bluetooth omitted.
+        let linux_no_bt = due_for(false, false, false, false, false);
+        assert_eq!(
+            pages(&linux_no_bt),
+            vec![
+                Page::Big(idx("headphone_pause")),
+                Page::Also(
+                    ["spin_the_box_012", "game_details_pages_012", "pick_several_012", "card_import", "night_volume_012"]
+                        .map(idx)
+                        .to_vec()
+                ),
+            ]
+        );
+
+        // Single-screen Android: Headphone pause leads, then 6 Android "Also new" lines (no Linux-only items).
+        let android_single = due_for(true, false, false, false, false);
+        assert_eq!(
+            pages(&android_single),
+            vec![
+                Page::Big(idx("headphone_pause")),
+                Page::Also(
+                    ["web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012", "night_volume_012"]
+                        .map(idx)
+                        .to_vec()
+                ),
+            ]
+        );
+
+        // Dual-screen Android: While playing leads, Pair holds Headphone pause, Also holds 6 dual+Android lines.
+        let android_dual = due_for(true, true, true, false, false);
+        assert_eq!(
+            pages(&android_dual),
+            vec![
+                Page::Big(idx("while_playing")),
+                Page::Pair(vec![idx("headphone_pause")]),
+                Page::Also(
+                    ["lower_box_and_keys_012", "web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012"]
+                        .map(idx)
+                        .to_vec()
+                ),
+            ]
+        );
+
+        // Dual-screen Android walkthrough: clicking A through every page keeps defaults unchanged.
+        // Both While playing and Headphone pause paint value-reactive previews (no static "Preview: ..." badge).
+        let start = Switches::default();
+        let mut t = UpdateTour::new("0.12.0", &android_dual, start.clone()).expect("0.12 dual-screen tour");
+        assert_eq!([shown(&t, "while_playing"), shown(&t, "headphone_pause")], ["Off", "On"]);
+        for v in 0..3 {
+            assert_eq!(preview_label(&FEATURES[idx("while_playing")], v), None);
+        }
+        for v in 0..2 {
+            assert_eq!(preview_label(&FEATURES[idx("headphone_pause")], v), None);
+        }
+        assert_eq!(vec![t.press(Button::East), t.press(Button::East), t.press(Button::East)], vec![Out::Stay, Out::Stay, Out::Done]);
+        assert!(t.take_switches().is_none(), "A through every page must change nothing");
+        assert_eq!(t.switches, start);
+
+        // Choosing on While playing and Headphone pause persists cleanly with no wrap at the ends, and live
+        // lower-screen preview state follows every step immediately.
+        let mut t = UpdateTour::new("0.12.0", &android_dual, Switches::default()).unwrap();
+        assert_eq!(t.lower_preview(), LowerTourPreview::WhilePlaying(LowerPlayMode::Off));
+        t.press(Button::Left);
+        assert!(t.take_switches().is_none(), "Off is the first value of While playing");
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| s.lower_play), Some(LowerPlayMode::ConsoleDesk));
+        assert_eq!(t.lower_preview(), LowerTourPreview::WhilePlaying(LowerPlayMode::ConsoleDesk));
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| s.lower_play), Some(LowerPlayMode::ManualNotes));
+        assert_eq!(t.lower_preview(), LowerTourPreview::WhilePlaying(LowerPlayMode::ManualNotes));
+        t.press(Button::Right);
+        assert!(t.take_switches().is_none(), "Manual & notes is the last value of While playing");
+        t.press(Button::East); // to Pair(headphone_pause)
+        assert!(matches!(
+            t.lower_preview(),
+            LowerTourPreview::Companion { feature_id: Some("headphone_pause"), enabled: Some(true), step: 1, total: 3, .. }
+        ));
+        t.press(Button::Right);
+        assert!(t.take_switches().is_none(), "On is the last value of Headphone pause");
+        t.press(Button::Left);
+        assert_eq!(t.take_switches().map(|s| s.headphone_pause), Some(false));
+        assert!(matches!(
+            t.lower_preview(),
+            LowerTourPreview::Companion { feature_id: Some("headphone_pause"), enabled: Some(false), step: 1, total: 3, .. }
+        ));
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| s.headphone_pause), Some(true));
+        t.press(Button::East); // to Also new
+        assert!(matches!(
+            t.lower_preview(),
+            LowerTourPreview::Companion { feature_id: None, title: "Also new", step: 2, total: 3, .. }
+        ));
+    }
+
+    /// Geometry & pixel guard: on 1920x1080 and 1280x720, the adaptive previews for `while_playing` and
+    /// `headphone_pause` fill a generous share of the preview zone (never a tiny 620:540 postage stamp), render
+    /// visibly distinct images for every selectable option, and paint no "Preview: ..." overlap badge.
+    #[test]
+    fn adaptive_tour_previews_fill_wide_screens_and_react_to_every_option() {
+        // 1920x1080 normal preview room: w=1800, room_h=560 -> must cover >= 70% of the preview room area.
+        let (x, _y, pw, ph) = big_preview_rect(1920, 240, 984, 184, "while_playing");
+        let room_w = 1920 - 2 * MARGIN;
+        let room_h = 984 - 184 - 240;
+        let area_pct = (pw as u64 * ph as u64 * 100) / (room_w as u64 * room_h as u64);
+        assert!(pw >= room_w * 75 / 100 && ph >= room_h * 90 / 100 && area_pct >= 75, "1080p while_playing too small: {pw}x{ph} in {room_w}x{room_h} ({area_pct}%)");
+        assert!(x >= MARGIN && x + pw <= 1920 - MARGIN);
+
+        let (_hx, _hy, hpw, hph) = big_preview_rect(1920, 240, 984, 184, "headphone_pause");
+        let h_area_pct = (hpw as u64 * hph as u64 * 100) / (room_w as u64 * room_h as u64);
+        assert!(hpw >= room_w * 75 / 100 && h_area_pct >= 75, "1080p headphone_pause too small: {hpw}x{hph} ({h_area_pct}%)");
+
+        // 1280x720 large preview room: w=1160, room_h=245 -> must cover >= 55% of width (was ~15% before!).
+        let (_x7, _y7, pw7, ph7) = big_preview_rect(1280, 200, 624, 179, "while_playing");
+        assert!(pw7 >= (1280 - 2 * MARGIN) * 55 / 100 && ph7 >= 220, "720p while_playing too small: {pw7}x{ph7}");
+
+        // Value-reactive rendering: Off, Console desk, and Manual & notes each produce distinct previews.
+        let mut text = Text::builtin();
+        let render_wp = |mode: crate::lower_deck::LowerPlayMode, t: &mut Text| {
+            let mut px = vec![0u32; 1200 * 440];
+            let mut c = Canvas::new(&mut px, 1200, 440);
+            crate::feature_previews::while_playing_in(&mut c, t, (0, 0, 1200, 440), mode);
+            px
+        };
+        let off = render_wp(crate::lower_deck::LowerPlayMode::Off, &mut text);
+        let desk = render_wp(crate::lower_deck::LowerPlayMode::ConsoleDesk, &mut text);
+        let manual = render_wp(crate::lower_deck::LowerPlayMode::ManualNotes, &mut text);
+        let diff = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(p, q)| p != q).count();
+        assert!(diff(&off, &desk) > 50_000, "Off vs Console desk must look unmistakably different");
+        assert!(diff(&desk, &manual) > 50_000, "Console desk vs Manual & notes must look unmistakably different");
+        assert!(diff(&off, &manual) > 50_000, "Off vs Manual & notes must look unmistakably different");
+
+        // Headphone pause On vs Off must produce visibly distinct previews (dimmed paused vs bright playing).
+        let render_hp = |on: bool, t: &mut Text| {
+            let mut px = vec![0u32; 1200 * 440];
+            let mut c = Canvas::new(&mut px, 1200, 440);
+            crate::feature_previews::headphone_pause_in(&mut c, t, (0, 0, 1200, 440), on);
+            px
+        };
+        let hp_on = render_hp(true, &mut text);
+        let hp_off = render_hp(false, &mut text);
+        assert!(diff(&hp_on, &hp_off) > 50_000, "Headphone pause On vs Off must differ clearly");
+
+        // Live lower-screen tour preview renders distinct images for Off, Console desk, Manual & notes, and Companion.
+        let render_lower = |p: &LowerTourPreview, t: &mut Text| {
+            let mut px = vec![0u32; 640 * 480];
+            let mut c = Canvas::new(&mut px, 640, 480);
+            crate::feature_previews::paint_lower_tour_preview(&mut c, t, p);
+            px
+        };
+        let l_off = render_lower(&LowerTourPreview::WhilePlaying(crate::lower_deck::LowerPlayMode::Off), &mut text);
+        let l_desk = render_lower(&LowerTourPreview::WhilePlaying(crate::lower_deck::LowerPlayMode::ConsoleDesk), &mut text);
+        let l_manual = render_lower(&LowerTourPreview::WhilePlaying(crate::lower_deck::LowerPlayMode::ManualNotes), &mut text);
+        let l_comp = render_lower(
+            &LowerTourPreview::Companion {
+                version: "0.12.0".into(),
+                feature_id: None,
+                title: "Also new",
+                detail: None,
+                enabled: None,
+                step: 2,
+                total: 3,
+            },
+            &mut text,
+        );
+        assert!(diff(&l_off, &l_desk) > 50_000);
+        assert!(diff(&l_desk, &l_manual) > 50_000);
+        assert!(diff(&l_manual, &l_comp) > 50_000);
+        // Lower-screen Off preview must be predominantly pure OLED black (>75% pure black pixels).
+        let pure_black = l_off.iter().filter(|&&p| (p & 0x00ff_ffff) == 0).count();
+        assert!(pure_black * 100 >= l_off.len() * 75, "lower Off preview must stay dark OLED black ({pure_black}/{})", l_off.len());
     }
 }
 

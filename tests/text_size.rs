@@ -1102,7 +1102,7 @@ fn romm_page_with_every_row_fits_small_and_short_pages() {
     fake_library(tmp.path());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
-    let states = ["romm:free", "romm:paired", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
+    let states = ["romm:free", "romm:paired", "romm:artfirst", "romm:artfirston", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
     let mut found = Vec::new();
     for (picture, device) in [("1280x960", Some("rg35xx-plus")), ("640x480", None), ("1280x720", None)] {
         let mut jobs = Vec::new();

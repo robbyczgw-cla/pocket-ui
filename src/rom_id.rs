@@ -545,9 +545,9 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
 /// The three `.missing` lists a game can be on: box art, screenshot, title screen.
 fn missing_lists(data_dir: &Path, system: &str) -> [PathBuf; 3] {
     [
-        data_dir.join("covers").join(system).join(".missing"),
-        data_dir.join(crate::game_pictures::Kind::Snap.folder()).join(system).join(".missing"),
-        data_dir.join(crate::game_pictures::Kind::Title.folder()).join(system).join(".missing"),
+        crate::media_place::dir(data_dir).join("covers").join(system).join(".missing"),
+        crate::media_place::dir(data_dir).join(crate::game_pictures::Kind::Snap.folder()).join(system).join(".missing"),
+        crate::media_place::dir(data_dir).join(crate::game_pictures::Kind::Title.folder()).join(system).join(".missing"),
     ]
 }
 

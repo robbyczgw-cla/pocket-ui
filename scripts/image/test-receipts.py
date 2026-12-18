@@ -298,6 +298,106 @@ sys.exit(0)
         manifest.write_text(manifest.read_text()*2)
         self.cli('release',self.root,'--tag','v'+VERSION,ok=False)
 
+    def test_verified_storage_once_ref_passes_and_invalid_refs_are_refused(self):
+        ref_sha = 'a' * 64
+        other_sha = 'b' * 64
+        ref = self.root/f'pocket-ui-{VERSION}-rg35xx-plus.img.xz'
+        sib = self.root/f'pocket-ui-{VERSION}-rg35xx-sp.img.xz'
+        self.image.unlink()
+        self.notes(self.image).unlink()
+        for img, text in ((ref, b'ref image'), (sib, b'sibling image')):
+            img.write_bytes(text)
+            self.notes(img).write_text('fixture notes\n')
+        self.sums([ref, sib])
+
+        ref_block = self.block(ref).replace(
+            'ok   SHA256SUMS matches\n',
+            f'ok   SHA256SUMS matches\nSTORAGE canonical sha256: {ref_sha}\n',
+        )
+        sib_block = self.block(sib).replace(
+            'ok   SHA256SUMS matches\n',
+            f'ok   SHA256SUMS matches\nSTORAGE canonical sha256: {ref_sha}\n',
+        ).replace(
+            "ok   STORAGE survives the first boot's resize on any card, 8 GB to 2 TB (grow-check.sh)",
+            f"ok   STORAGE survives the first boot's resize on any card, verified via rg35xx-plus canonical sha256 {ref_sha} (grow-check.sh)",
+        )
+        self.checked(ref, self.sums([ref, sib]) + ref_block + 'rc=0\n')
+        self.checked(sib, self.sums([ref, sib]) + sib_block + 'rc=0\n')
+        ref_rcpt = json.loads(self.sidecar(ref).read_text())
+        sib_rcpt = json.loads(self.sidecar(sib).read_text())
+        self.assertEqual(ref_rcpt['check']['storage']['canonical_sha256'], ref_sha)
+        self.assertNotIn('grow_check_ref', ref_rcpt['check'])
+        self.assertEqual(sib_rcpt['check']['grow_check'], True)
+        self.assertEqual(sib_rcpt['check']['grow_check_ref'], {'model': 'rg35xx-plus', 'storage_sha256': ref_sha})
+        self.release()
+        self.cli('verify', self.root, '--tag', 'v'+VERSION)
+
+        # Bad logs must be refused: mismatched hash, missing canonical line, self-ref, malformed verified-via line.
+        bad_logs = [
+            sib_block.replace(f'STORAGE canonical sha256: {ref_sha}', f'STORAGE canonical sha256: {other_sha}'),
+            sib_block.replace(f'STORAGE canonical sha256: {ref_sha}\n', ''),
+            sib_block.replace('verified via rg35xx-plus ', 'verified via rg35xx-sp '),
+            sib_block.replace(f'verified via rg35xx-plus canonical sha256 {ref_sha}', 'verified via rg35xx-plus bogus'),
+        ]
+        for bad_block in bad_logs:
+            with self.subTest(bad_block=bad_block[:120]):
+                self.cli('import-log', sib, '--version', VERSION,
+                         '--log', self.log(sib, self.sums([ref, sib]) + bad_block + 'rc=0\n'),
+                         '--sums', self.root/'SHA256SUMS', ok=False)
+
+        # Transitive or missing ref model in release must be refused.
+        third = self.root/f'pocket-ui-{VERSION}-rg40xx-h.img.xz'
+        third.write_bytes(b'third image')
+        self.notes(third).write_text('fixture notes\n')
+        self.sums([ref, sib, third])
+        self.checked(ref, self.sums([ref, sib, third]) + ref_block + 'rc=0\n')
+        self.checked(sib, self.sums([ref, sib, third]) + sib_block + 'rc=0\n')
+        third_block = sib_block.replace(sib.name, third.name).replace('verified via rg35xx-plus ', 'verified via rg35xx-sp ')
+        self.checked(third, self.sums([ref, sib, third]) + third_block + 'rc=0\n')
+        self.cli('release', self.root, '--tag', 'v'+VERSION, ok=False)
+
+        # Orphaned sibling without its reference model in the release must be refused.
+        ref.unlink(); self.notes(ref).unlink(); self.sidecar(ref).unlink()
+        third.unlink(); self.notes(third).unlink(); self.sidecar(third).unlink()
+        self.sums([sib])
+        self.checked(sib, self.sums([sib]) + sib_block + 'rc=0\n')
+        self.cli('release', self.root, '--tag', 'v'+VERSION, ok=False)
+
+        # Stripping grow_check_ref from the sibling receipt JSON must NEVER bypass reference
+        # verification: verify_image binds the receipt to its check.log via log_sha256!
+        tampered = json.loads(self.sidecar(sib).read_text())
+        del tampered['check']['grow_check_ref']
+        self.sidecar(sib).write_text(json.dumps(tampered, indent=2, sort_keys=True) + '\n')
+        res_strip = self.cli('release', self.root, '--tag', 'v'+VERSION, ok=False)
+        self.assertIn('check log evidence does not match receipt', res_strip.stderr)
+
+        # Even if check.log is deleted or altered after creating a valid receipt, release & verify refuse.
+        sib_log = Path(str(sib) + '.check.log')
+        self.assertTrue(sib_log.is_file())
+        orig_log = sib_log.read_bytes()
+        # Restore valid pair with ref first so we can test valid release -> tamper check.log -> verify refuses.
+        ref.write_bytes(b'ref image')
+        self.notes(ref).write_text('fixture notes\n')
+        self.sums([ref, sib])
+        self.checked(ref, self.sums([ref, sib]) + ref_block + 'rc=0\n')
+        self.checked(sib, self.sums([ref, sib]) + sib_block + 'rc=0\n')
+        self.release()
+        self.cli('verify', self.root, '--tag', 'v'+VERSION)
+        # Tampering ref's check.log breaks log_sha256 binding.
+        ref_log = Path(str(ref) + '.check.log')
+        ref_log.write_bytes(ref_log.read_bytes() + b'\n')
+        self.cli('verify', self.root, '--tag', 'v'+VERSION, ok=False)
+        # Deleting ref's check.log is also refused.
+        ref_log.unlink()
+        self.cli('verify', self.root, '--tag', 'v'+VERSION, ok=False)
+        # Deleting grow_check_ref on sib even when ref is present must be refused.
+        self.checked(ref, self.sums([ref, sib]) + ref_block + 'rc=0\n')
+        sib_rcpt2 = json.loads(self.sidecar(sib).read_text())
+        del sib_rcpt2['check']['grow_check_ref']
+        self.sidecar(sib).write_text(json.dumps(sib_rcpt2, indent=2, sort_keys=True) + '\n')
+        self.cli('release', self.root, '--tag', 'v'+VERSION, ok=False)
+        _ = orig_log
+
 
 if __name__ == '__main__':
     unittest.main()

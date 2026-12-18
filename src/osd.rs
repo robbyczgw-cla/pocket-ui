@@ -55,6 +55,15 @@ impl Data {
         )
     }
 
+    /// Volume OSD pill for a sub-floor night volume step (`1..=volume_steps::NIGHT_STEPS`):
+    /// shows e.g. `"Night 50%"` with a small lit bar fraction distinct from `"Muted"` (`0.0`).
+    pub fn volume_night(step: u8) -> Self {
+        match crate::volume_steps::night_label(step) {
+            Some(label) => Data::new("Volume", label, crate::volume_steps::night_frac(step), false),
+            None => Data::percent("Volume", 0),
+        }
+    }
+
     /// Text for pocket-core's command FIFO: `Name|value|0.60|0`.
     pub fn to_wire(&self) -> String {
         format!("{}|{}|{:.3}|{}", self.label, self.value, self.frac, self.centered as u8)
@@ -217,6 +226,12 @@ mod tests {
     fn volume_zero_reads_muted_and_levels_are_clamped() {
         assert_eq!(Data::percent("Volume", 0).value, "Muted");
         assert_eq!(Data::percent("Brightness", 0).value, "0%");
+        let n1 = Data::volume_night(1);
+        let n3 = Data::volume_night(3);
+        assert_eq!((n1.label.as_str(), n1.value.as_str()), ("Volume", "Night 50%"));
+        assert_eq!((n3.label.as_str(), n3.value.as_str()), ("Volume", "Night 10%"));
+        assert!(n1.frac > n3.frac && n3.frac > 0.0, "night steps stay visually distinct from Muted (0.0)");
+        assert_eq!(Data::from_wire(&n1.to_wire()), Some(n1));
         assert_eq!(Data::new("x", "y", 3.0, false).frac, 1.0);
         assert_eq!(Data::new("x", "y", -1.0, false).frac, 0.0);
     }
@@ -272,7 +287,7 @@ mod tests {
         clear_of_header(&mut text, brick, 1024, 768).unwrap();
         assert!(clear_of_header(&mut text, ((1024 - W) / 2, TOP, W, H), 1024, 768).is_err(), "the audit's pill: the check sees it");
         // The label, the value and a bar still fit in the narrower pill.
-        for (label, value) in [("Volume", "Muted"), ("Brightness", "100%"), ("Helligkeit", "Extra dunkel 3"), ("Colour", "Warmer 4")] {
+        for (label, value) in [("Volume", "Muted"), ("Volume", "Night 50%"), ("Lautstärke", "Nacht 50 %"), ("Brightness", "100%"), ("Helligkeit", "Extra dunkel 3"), ("Colour", "Warmer 4")] {
             let (_, label_col, value_col) = layout(&mut text, &Data::new(label, value, 0.5, false), brick.2);
             assert!(brick.2 - 2 * part(PAD, brick.2) - label_col - value_col >= part(MIN_BAR, brick.2), "{label} {value}");
         }

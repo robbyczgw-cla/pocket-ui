@@ -262,7 +262,9 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
     let linux = whole(false);
     let menu = card.screen_default("curator:card:snes:chrono:artwork", false);
     assert!(sees(&menu, "Wrong game? Choose another") && !sees(&menu, "Choose cover"), "{menu}");
-    assert!(sees(&linux, "Hide from the shelf"), "the card's end: {linux}");
+    // Hide from the shelf has its one place on Cozy extras' page.
+    let extras = card.screen_default("details:snes:chrono:ua", false);
+    assert!(sees(&extras, "Hide from the shelf"), "Cozy extras: {extras}");
     assert!(!sees(&linux, "Choose cover"), "Linux chooses covers in the web companion: {linux}");
 
     let android = card.screen_default("curator:card:snes:chrono:artwork", true);
@@ -381,11 +383,72 @@ fn android_help_has_licences_and_its_page_is_never_empty() {
     let card = Card::new();
     let help = (0..9).map(|i| card.screen(&format!("settings:{i}"), true)).find(|p| sees(p, "First-start setup")).expect("Help & tools");
     assert!(sees(&help, "Licences"), "{help}");
-    let page = card.screen("manual:4", true);
+    let page = card.screen("manual:5", true);
     assert!(sees(&page, "Licences") && sees(&page, "GPL"), "{page}");
     // The page's words come one a line: the sentence over all of them.
     let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("could not be read"), "{page}");
     let linux = (0..9).map(|i| card.screen(&format!("settings:{i}"), false)).find(|p| sees(p, "First-start setup")).expect("Help & tools on Linux");
     assert!(!sees(&linux, "Licences"), "{linux}");
+}
+
+/// Settings › System › Save backup on Android shows the visible save mirror, standalone emulator
+/// save protection, and folder restore rows in both English and German, with zero Linux-only words.
+#[test]
+fn android_save_backup_shows_visible_save_mirror_and_emulator_protection() {
+    let card = Card::new();
+    let en = card.screen("save-backup:mirror", true);
+    for want in [
+        "Save backup",
+        "Save mirror",
+        "Internal storage",
+        "Emulator app saves",
+        "Mirror now",
+        "Restore from folder",
+        "Export saves",
+        "Import saves",
+    ] {
+        assert!(sees(&en, want), "{want} is missing on Android Save backup: {en}");
+    }
+    for gone in ["SD card", "ROCKNIX", "pocket-core"] {
+        assert!(!sees(&en, gone), "{gone} on Android Save backup: {en}");
+    }
+    let de = card.screen_in("save-backup:mirror", true, "de");
+    for want in [
+        "Speicherdaten sichern",
+        "Speicher-Spiegel",
+        "Interner Speicher",
+        "Emulator-App-Saves",
+        "Jetzt spiegeln",
+        "Aus Ordner wiederherstellen",
+    ] {
+        assert!(sees(&de, want), "{want} is missing in German Android Save backup: {de}");
+    }
+    assert!(!sees(&de, "SD-Karte"), "SD-Karte on Android Save backup (de): {de}");
+}
+
+/// Settings › System › Artwork storage on Android: where the artwork is, what A does, and that saves stay inside, in
+/// English and German. With no card, or the card taken out, the page says so in words, never an empty space.
+#[test]
+fn android_artwork_storage_says_where_the_artwork_is_and_what_a_move_does() {
+    let card = Card::new();
+    let rest = card.screen("media-place", true);
+    for want in ["Artwork storage", "Keep artwork on", "Internal storage", "Free on internal storage", "Saves and settings always stay"] {
+        assert!(sees(&rest, want), "{want} is missing: {rest}");
+    }
+    let ask = card.screen("media-place:ask", true);
+    assert!(sees(&ask, "microSD card") && sees(&ask, "Press A to move your artwork"), "{ask}");
+    let none = card.screen("media-place:nocard", true);
+    assert!(sees(&none, "No microSD card found."), "{none}");
+    let out = card.screen("media-place:out", true);
+    assert!(sees(&out, "is not inserted."), "{out}");
+    let moving = card.screen("media-place:moving", true);
+    assert!(sees(&moving, "Moving your artwork:") && sees(&moving, "B stops"), "{moving}");
+    let de = card.screen_in("media-place:card", true, "de");
+    for want in ["Cover-Speicherort", "microSD-Karte", "Speicherdaten und Einstellungen"] {
+        assert!(sees(&de, want), "{want} is missing in German: {de}");
+    }
+    for gone in ["ROCKNIX", "pocket-core", "Storage card"] {
+        assert!(!sees(&rest, gone) && !sees(&de, gone), "{gone} on Artwork storage");
+    }
 }

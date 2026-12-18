@@ -16,6 +16,10 @@ pub enum Row {
 
 pub const ROWS: [Row; 4] = [Row::Switch, Row::Pair, Row::Browsers, Row::Tailnet];
 
+/// Android's rows: no Tailscale devices row. The Tailscale app's daemon answers no app, so the companion can't tell an
+/// owner's device there and listens on the Wi-Fi only (`web::net::plan_android`): every browser pairs with the code.
+pub const ROWS_ANDROID: [Row; 3] = [Row::Switch, Row::Pair, Row::Browsers];
+
 /// A paired browser as the page lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paired {
@@ -64,6 +68,8 @@ pub struct WebPage {
     pub addresses: Vec<String>,
     /// Why it does not listen although it is on (port 80 taken).
     pub problem: Option<String>,
+    /// The rows this platform shows: [`ROWS`], or [`ROWS_ANDROID`] in Android's handheld view.
+    pub rows: &'static [Row],
 }
 
 /// The current file below the address. Fit the filename separately from
@@ -120,11 +126,17 @@ pub fn on_off(on: bool) -> &'static str {
 
 impl WebPage {
     pub fn new(prefs: Prefs) -> WebPage {
-        WebPage { transfer: None, transfer_wake: None, sel: 0, view: View::List, prefs, browsers: Vec::new(), code: None, code_left: 0, address: None, addresses: Vec::new(), problem: None }
+        Self::new_in(prefs, crate::device::android_profile())
+    }
+
+    /// [`WebPage::new`] with the platform given (tests).
+    pub fn new_in(prefs: Prefs, android: bool) -> WebPage {
+        let rows: &'static [Row] = if android { &ROWS_ANDROID } else { &ROWS };
+        WebPage { transfer: None, transfer_wake: None, sel: 0, view: View::List, prefs, browsers: Vec::new(), code: None, code_left: 0, address: None, addresses: Vec::new(), problem: None, rows }
     }
 
     pub fn row(&self) -> Row {
-        ROWS[self.sel.min(ROWS.len() - 1)]
+        self.rows[self.sel.min(self.rows.len() - 1)]
     }
 
     pub fn press(&mut self, b: Button, confirm: Button, cancel: Button) -> Action {
@@ -171,7 +183,7 @@ impl WebPage {
     }
 
     fn press_list(&mut self, b: Button, confirm: Button, cancel: Button) -> Action {
-        let n = ROWS.len();
+        let n = self.rows.len();
         match b {
             Button::Up => self.sel = (self.sel + n - 1) % n,
             Button::Down => self.sel = (self.sel + 1) % n,
@@ -253,7 +265,28 @@ mod tests {
     const B: Button = Button::South;
 
     fn page() -> WebPage {
-        WebPage::new(Prefs::default())
+        WebPage::new_in(Prefs::default(), false)
+    }
+
+    /// Android's page has no Tailscale devices row: Up from the switch comes round to Paired browsers, and no press there
+    /// changes who skips the code (nobody does on Android).
+    #[test]
+    fn android_has_no_tailscale_row_and_wraps_over_three() {
+        let mut p = WebPage::new_in(Prefs::default(), true);
+        assert!(!p.rows.contains(&Row::Tailnet));
+        let labels: Vec<&str> = p.rows.iter().map(|r| p.label(*r)).collect();
+        assert_eq!(labels, ["Web companion", "Pair a browser", "Paired browsers"]);
+        p.press(Button::Up, A, B);
+        assert_eq!(p.row(), Row::Browsers, "Up from the first row goes round to the last of three");
+        for _ in 0..6 {
+            p.press(Button::Down, A, B);
+            assert_ne!(p.row(), Row::Tailnet);
+            let was = p.prefs.trust_tailnet;
+            p.press(Button::Right, A, B);
+            assert_eq!(p.prefs.trust_tailnet, was);
+        }
+        let linux = page();
+        assert_eq!(linux.rows.last(), Some(&Row::Tailnet), "Linux keeps the Tailscale devices row");
     }
 
     #[test]

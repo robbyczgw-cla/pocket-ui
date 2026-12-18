@@ -422,8 +422,13 @@ impl App {
     /// A game left the list (hidden or deleted): the list on screen without it goes in at once (or as soon as nothing
     /// holds a game by its place, `library_apply_pending`), the cache follows, the web companion reads its list again.
     pub(crate) fn game_left_the_list(&mut self, path: &Path) {
+        self.games_left_the_list(&std::iter::once(path.to_path_buf()).collect());
+    }
+
+    /// `game_left_the_list` for several games at once (hidden together, `app_pick`): one new list, one cache write.
+    pub(crate) fn games_left_the_list(&mut self, paths: &std::collections::HashSet<PathBuf>) {
         let mut fresh = self.library_ui_pending_or_shown();
-        pocket_ui::library::without_hidden(&mut fresh, &std::iter::once(path.to_path_buf()).collect());
+        pocket_ui::library::without_hidden(&mut fresh, paths);
         pocket_ui::library_cache::store_soon(&self.data_dir, &self.es_systems, fresh.clone());
         let key = self.library_ui.key.clone();
         self.library_rescanned(fresh, key);

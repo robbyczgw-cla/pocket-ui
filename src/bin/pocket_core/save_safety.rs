@@ -82,6 +82,8 @@ pub(super) fn app(root: &Path) -> App {
         paused_at: None,
         freeze: Default::default(),
         prev_kept: false,
+        headphones_disconnected: Arc::new(AtomicBool::new(false)),
+        _disconnect_watch: None,
     }
 }
 

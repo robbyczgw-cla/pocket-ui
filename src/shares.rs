@@ -18,6 +18,22 @@ pub fn mark(name: &'static str, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
+/// How many marks this frame holds so far (`shift_x`'s `first`).
+pub fn count() -> usize {
+    record().map_or(0, |rec| rec.lock().unwrap_or_else(|e| e.into_inner()).len())
+}
+
+/// The marks from the `first`-th on moved `dx` pixels to the right: a page painted into a narrower column and copied into
+/// the middle of a wide screen (`App::in_page_column`) marks its pictures where the screen shows them.
+pub fn shift_x(first: usize, dx: i32) {
+    if let Some(rec) = record() {
+        let mut v = rec.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, r) in v.iter_mut().skip(first) {
+            r[0] += dx;
+        }
+    }
+}
+
 /// The marks as lines for a canvas `w` by `h` (none when off), and forgets them.
 pub fn take(w: u32, h: u32) -> Vec<String> {
     let Some(rec) = record() else { return Vec::new() };

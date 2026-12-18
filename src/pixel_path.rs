@@ -69,7 +69,7 @@ pub struct Picture {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Look {
-    /// "none", "grid", "simpletex", "scanlines", "crt", "trinitron", "softglow", "smooth".
+    /// "none", "grid", "simpletex", "pixeltrans", "scanlines", "crt", "trinitron", "softglow", "smooth".
     pub effect: String,
     /// "none", "auto", "ambient", "shell", "crt", "arcade", "glow", or one of the handheld/TV frames of
     /// `frames_more.rs`/`frames_tv.rs` ("brick", "pocket", …, "woodgrain"; the values of the Frame option).
@@ -280,15 +280,9 @@ pub fn colour_options(options: &[crate::core_options::FileOption]) -> Vec<String
         .collect()
 }
 
-/// Whether the core's own colour correction is on (mGBA's or gambatte's "Color Correction"): the LCD grid's GBA colours
-/// would do it a second time, so they step back (`VideoSettings::core_colour`).
-pub fn corrects_colour(options: &[crate::core_options::FileOption]) -> bool {
-    const OFF: [&str; 6] = ["disabled", "off", "none", "false", "0", ""];
-    options.iter().any(|o| {
-        let key = o.key.to_ascii_lowercase();
-        (key.ends_with("color_correction") || key.ends_with("colour_correction")) && !OFF.contains(&o.current.to_ascii_lowercase().as_str())
-    })
-}
+/// Whether the core's own colour correction is on (mGBA's or gambatte's "Color Correction"): the LCD shader's GBA
+/// colours would do it a second time, so they step back (`VideoSettings::core_colour`).
+pub use crate::video_settings::core_corrects_colour as corrects_colour;
 
 /// The Picture settings' values as `options.rs` writes them.
 pub fn scaling_value(s: Scaling) -> &'static str {
@@ -319,6 +313,7 @@ pub fn effect_value(e: crate::video::Effect) -> &'static str {
         Effect::Smooth => "smooth",
         Effect::SimpleTex => "simpletex",
         Effect::Trinitron => "trinitron",
+        Effect::PixelTransparency => "pixeltrans",
     }
 }
 
@@ -863,6 +858,7 @@ fn effect_name(effect: &str) -> Option<&'static str> {
     match effect {
         "grid" => Some("LCD grid"),
         "simpletex" => Some("SimpleTex"),
+        "pixeltrans" => Some("Pixel Transparency"),
         "scanlines" => Some("Scanlines"),
         "crt" => Some("Old TV"),
         "trinitron" => Some("Trinitron"),
@@ -877,6 +873,7 @@ fn effect_about(effect: &str) -> &'static str {
     match effect {
         "grid" => "A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.",
         "simpletex" => "A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.",
+        "pixeltrans" => "A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.",
         "scanlines" => "Each line of the picture is drawn as a TV's beam: thin with dark gaps in dark parts, closed in bright ones, and every line keeps its light. It looks like a TV, not like the console's own pixels.",
         "trinitron" => "A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.",
         "softglow" => "A soft halo around the bright parts of the picture; the rest stays as clear as without the effect. No lines, no mask.",
@@ -908,7 +905,7 @@ fn look_stage(r: &Report) -> Stage {
     let mut line = "Nothing over the picture.".to_string();
     if let Some(e) = effect_name(&l.effect) {
         grade = Grade::Enhanced;
-        let lcd_colour = matches!(l.effect.as_str(), "grid" | "simpletex") && l.lcd_colour;
+        let lcd_colour = matches!(l.effect.as_str(), "grid" | "simpletex" | "pixeltrans") && l.lcd_colour;
         parts.push(if lcd_colour { format!("{e}, GBA colours") } else { e.into() });
         line = format!("{e} drawn over the picture.");
         about.push(effect_about(&l.effect).into());
@@ -1792,6 +1789,14 @@ mod tests {
         r.look.lcd_colour = false;
         let s = path(&r, &k).stages[3].clone();
         assert_eq!((s.grade, s.value.as_str()), (Grade::Enhanced, "SimpleTex · Handheld shell around"));
+        r.look.effect = "pixeltrans".into();
+        r.look.lcd_colour = true;
+        let s = path(&r, &k).stages[3].clone();
+        assert_eq!((s.grade, s.value.as_str(), s.line.as_str()), (Grade::Enhanced, "Pixel Transparency, GBA colours · Handheld shell around", "Pixel Transparency drawn over the picture."));
+        assert!(s.about.contains("reflective LCD backing") && s.about.contains("Game Boy Advance screen's"), "{}", s.about);
+        r.look.lcd_colour = false;
+        let s = path(&r, &k).stages[3].clone();
+        assert_eq!((s.grade, s.value.as_str()), (Grade::Enhanced, "Pixel Transparency · Handheld shell around"));
         r.look.effect = "none".into();
         r.look.colour = vec!["Color correction: Game Boy Advance".into()];
         assert_eq!(path(&r, &k).stages[3].grade, Grade::Faithful);

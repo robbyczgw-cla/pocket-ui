@@ -90,10 +90,12 @@ pub enum Extra {
     /// The player's own PNG props from a `shelf-props` folder standing on the shelves (`shelf_props`). On, but nothing
     /// shows until the player puts a picture there: pocket-ui brings none.
     ShelfProps,
+    /// Record-store letter dividers between alphabetical groups on large shelves with 40 or more games (`shelf_tabs`).
+    LetterTabs,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 20] = [
+    pub const ALL: [Extra; 21] = [
         Extra::CaseSounds,
         Extra::CrtOn,
         Extra::CabinetTv,
@@ -114,11 +116,12 @@ impl Extra {
         Extra::Trophies,
         Extra::DeskCharge,
         Extra::ShelfProps,
+        Extra::LetterTabs,
     ];
 
     /// The page's rows, in its order: the things you see on the shelf, the cabinet, the case, the disc, a game
     /// starting and the game card. (`ALL`'s order is the bits' and stays.)
-    pub const PAGE_ROWS: [Extra; 19] = [
+    pub const PAGE_ROWS: [Extra; 20] = [
         Extra::CabinetTv,
         Extra::TvPlaysGame,
         Extra::Stickers,
@@ -137,8 +140,9 @@ impl Extra {
         Extra::ProgressFromSaves,
         Extra::Connections,
         Extra::Rediscover,
-        // Last, so the rows above keep their places (tests walk the page by row).
+        // Keep rows above in their places (tests walk the page by row).
         Extra::DeskCharge,
+        Extra::LetterTabs,
     ];
 
     /// Where its switch is in Settings: one place each.
@@ -172,6 +176,7 @@ impl Extra {
             Extra::Trophies => "trophies",
             Extra::DeskCharge => "desk_charge_mode",
             Extra::ShelfProps => "shelf_props",
+            Extra::LetterTabs => "letter_tabs",
         }
     }
 
@@ -198,6 +203,7 @@ impl Extra {
             Extra::Trophies => "Trophies",
             Extra::DeskCharge => "Desk charge mode",
             Extra::ShelfProps => "Shelf props",
+            Extra::LetterTabs => "Letter tabs",
         }
     }
 
@@ -224,6 +230,7 @@ impl Extra {
             Extra::Trophies => "Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.",
             Extra::DeskCharge => "While charging idle on the shelf, shows a dark desk clock with battery and your last game.",
             Extra::ShelfProps => "Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.",
+            Extra::LetterTabs => "Letter dividers between alphabetical groups on large shelves (40+ games).",
         }
     }
 
@@ -234,6 +241,7 @@ impl Extra {
                 Some("Shelf and Cabinet looks only.")
             }
             Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow => Some("Cabinet look only."),
+            Extra::LetterTabs => Some("Shelf look only."),
             Extra::Connections | Extra::Rediscover | Extra::ShrinkWrap | Extra::ProgressFromSaves | Extra::PowerLights | Extra::DeskCharge => None,
         }
     }
@@ -391,6 +399,9 @@ pub struct Extras {
     /// On: nothing shows until the player puts a picture into a `shelf-props` folder.
     #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
     pub shelf_props: bool,
+    /// On: letter divider tabs appear on alphabetical shelves with 40 or more games (`shelf_tabs`).
+    #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
+    pub letter_tabs: bool,
     /// None until the player switches it: then on with Cozy, off with Quick (`Extra::default_on`); written once chosen.
     #[serde(default, deserialize_with = "lenient_choice", skip_serializing_if = "Option::is_none")]
     pub playful_animations: Option<bool>,
@@ -425,6 +436,7 @@ impl Extras {
             Extra::Trophies => &mut self.trophies,
             Extra::DeskCharge => &mut self.desk_charge_mode,
             Extra::ShelfProps => &mut self.shelf_props,
+            Extra::LetterTabs => &mut self.letter_tabs,
             Extra::Playful => return None,
         })
     }
@@ -479,6 +491,7 @@ impl Extras {
             trophies: false,
             desk_charge_mode: false,
             shelf_props: false,
+            letter_tabs: false,
             playful_animations: None,
         };
         for e in Extra::ALL.into_iter().filter(|e| *e != Extra::Playful) {
@@ -577,9 +590,25 @@ mod tests {
         }
         let mut seen = std::collections::BTreeSet::new();
         assert!(Extra::PAGE_ROWS.iter().all(|e| seen.insert(e.key())), "no row twice");
-        assert!(Extra::PAGE_ROWS.len() < 20);
+        assert!(Extra::PAGE_ROWS.len() <= 20);
         // What needs another switch says which (`Needs::note`), wherever its row is.
         assert!(Extra::ALL.iter().filter_map(|e| e.needs()).all(|n| !n.note().is_empty()));
+    }
+
+    #[test]
+    fn letter_tabs_defaults_on_and_persists_when_switched_off() {
+        assert!(Extra::LetterTabs.default_on());
+        assert!(Extra::LetterTabs.built_in(false) && Extra::LetterTabs.built_in(true));
+        assert_eq!(Extra::LetterTabs.only(), Some("Shelf look only."));
+        let mut x = Extras::default();
+        assert!(x.get(Extra::LetterTabs));
+        assert_eq!(serde_json::to_value(x).unwrap(), serde_json::json!({}));
+        x.set(Extra::LetterTabs, false);
+        assert!(!x.get(Extra::LetterTabs));
+        assert_eq!(serde_json::to_value(x).unwrap(), serde_json::json!({ "letter_tabs": false }));
+        let loaded: Extras = serde_json::from_str(r#"{"letter_tabs": false}"#).unwrap();
+        assert!(!loaded.get(Extra::LetterTabs));
+        assert_eq!(Extras::from_bits(loaded.bits()), loaded);
     }
 
 

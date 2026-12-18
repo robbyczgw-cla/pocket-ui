@@ -27,7 +27,10 @@ fn android_downloads_use_the_app_s_own_network_through_one_rule() {
     let files = java_files();
     assert!(files.iter().any(|(n, _)| n == "NetworkRule.java"), "the shared rule is there");
     for (name, text) in &files {
-        assert!(!text.contains("getAllNetworks"), "{name}: picks a network beside the app's own (a VPN forbids that)");
+        // The one list of networks is the web companion's place to listen (`NetworkRule.lanLinks`), never a download's.
+        let listing = if name == "NetworkRule.java" { text.matches("getAllNetworks").count() } else { 0 };
+        assert!(listing <= 1, "{name}: lists networks beyond the companion's one place to listen");
+        assert!(text.matches("getAllNetworks").count() == listing, "{name}: picks a network beside the app's own (a VPN forbids that)");
         assert!(!text.contains("TRANSPORT_VPN"), "{name}: turns a VPN away; a VPN over Wi-Fi is the app's own network");
         if name != "NetworkRule.java" {
             assert!(!text.contains("getActiveNetwork") && !text.contains("NET_CAPABILITY_NOT_METERED"), "{name}: decides about the network itself instead of NetworkRule");

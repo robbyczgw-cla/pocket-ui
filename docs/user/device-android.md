@@ -49,5 +49,5 @@ recent 64-bit boxes). It is in the TV's apps row with its own banner and opens o
 
 ## More
 
-[Playing](android-playing.md.inc) · [Settings](android-settings.md.inc) · [Android, every detail](android-mvp.md) ·
+[Playing](android-playing.md.inc) · [Settings](android-settings.md.inc) · [Android preview, every detail](android-mvp.md) ·
 [Image or app?](https://pocketui.xyz/install.html#card-or-app)

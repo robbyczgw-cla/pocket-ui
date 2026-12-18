@@ -276,6 +276,10 @@ Label	Nhãn
 
 # --- My rating, sort orders, Surprise me (Curator)
 Status and rating	Trạng thái và đánh giá
+Completed!	Đã hoàn thành!
+Finished	Hoàn thành
+Well played!	Chơi hay lắm!
+Keepsake	Kỷ niệm
 My rating	Đánh giá của tôi
 Rating	Đánh giá
 None. Press Y	Chưa có. Nhấn Y
@@ -800,6 +804,21 @@ Pairing did not work. Put the device in pairing mode first, then try again.	Ghé
 Paired, but it could not be set to reconnect by itself. Forget it and pair it again.	Đã ghép đôi, nhưng không thể đặt tự kết nối lại. Hãy quên thiết bị và ghép đôi lại.
 Paired, but it did not connect. Switch the device on and press A again.	Đã ghép đôi nhưng chưa kết nối. Hãy bật thiết bị lên và nhấn A lần nữa.
 It did not disconnect. Switch the device off instead.	Không thể ngắt kết nối. Hãy tắt nguồn thiết bị thay thế.
+Options › Bluetooth	Tùy chọn › Bluetooth
+Connect or disconnect paired headphones and controllers without leaving the game.	Kết nối hoặc ngắt kết nối tai nghe và tay cầm đã ghép đôi mà không cần thoát trò chơi.
+Looking for paired devices	Đang tìm thiết bị đã ghép đôi
+It did not answer. Switch the device off instead.	Thiết bị không phản hồi. Hãy tắt nguồn thiết bị.
+A disconnects it. The sound goes back to the speaker.	A để ngắt kết nối. Âm thanh quay lại loa.
+A connects it. The game's sound moves to it.	A để kết nối. Âm thanh trò chơi chuyển sang thiết bị này.
+A disconnects it.	A để ngắt kết nối.
+A connects it. Turn it on first.	A để kết nối. Hãy bật thiết bị trước.
+Bluetooth is off. A turns it on.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	Bluetooth đang tắt. A để bật.\nGhép đôi tai nghe hoặc tay cầm mới trong Cài đặt › Kết nối › Bluetooth.
+Pair headphones or a controller in Settings › Connections › Bluetooth first.	Hãy ghép đôi tai nghe hoặc tay cầm trước trong Cài đặt › Kết nối › Bluetooth.
+A turns Bluetooth off.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	A để tắt Bluetooth.\nGhép đôi tai nghe hoặc tay cầm mới trong Cài đặt › Kết nối › Bluetooth.
+Bluetooth did not start	Bluetooth chưa khởi động được
+Bluetooth is starting	Bluetooth đang khởi động
+No paired devices yet	Chưa có thiết bị nào được ghép đôi
+Bluetooth is not available	Không có Bluetooth
 It could not be forgotten. Switch Bluetooth off and on, then try again.	Không thể quên thiết bị. Hãy tắt rồi bật lại Bluetooth và thử lại.
 Connected	Đã kết nối
 Trusted	Đã tin cậy
@@ -3293,6 +3312,10 @@ Not listening	Không nhận kết nối
 {t} It tries again every 30 seconds.	{t} Sẽ thử lại mỗi 30 giây.
 Waiting for Wi-Fi	Đang chờ Wi-Fi
 It listens on your Wi-Fi and on Tailscale. Connect to Wi-Fi (Settings › Connections › Wi-Fi) or switch Tailscale on.	Hoạt động qua Wi-Fi và Tailscale. Hãy kết nối Wi-Fi (Cài đặt › Kết nối › Wi-Fi) hoặc bật Tailscale.
+Turn on to browse your library in any browser on your home network. The URL appears here.	Bật để xem thư viện trong mọi trình duyệt trên mạng gia đình của bạn. Địa chỉ sẽ hiện ở đây.
+It listens on your home network. Connect to a network in Android's settings.	Lắng nghe trên mạng gia đình của bạn. Hãy kết nối mạng trong phần cài đặt Android.
+Every browser needs a code. Unencrypted, so use it on your home network only. Pauses while gaming.	Mọi trình duyệt đều cần mã. Không mã hóa, nên chỉ dùng trong mạng gia đình. Tạm dừng khi đang chơi.
+Another app is using port {n}.	Một ứng dụng khác đang dùng cổng {n}.
 Pair a browser	Ghép đôi trình duyệt
 No code: the Pocket gave no random numbers.	Không có mã: Pocket không tạo được số ngẫu nhiên.
 1.  Scan this with your phone's camera,	1.  Quét mã này bằng camera điện thoại,
@@ -4884,6 +4907,11 @@ Brighten Solar Sensor	Tăng nắng
 Darken Solar Sensor	Giảm nắng
 # Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
 Game info	Thông tin game
+Game box	Hộp game
+Shows the selected game's box below, to turn with your finger.	Hiện hộp của game đã chọn ở màn hình dưới, xoay bằng ngón tay.
+Front	Mặt trước
+Spine	Gáy
+Back​	Mặt sau
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Tay cầm Android / Điều khiển cảm ứng: Hệ máy
@@ -5662,6 +5690,9 @@ Search all RomM games	Tìm mọi game RomM
 Every game here and on RomM is searched, {n} in all. Small typos are fine.	Tìm trong toàn bộ {n} game ở đây và trên RomM. Gõ sai vài ký tự vẫn tìm được.
 Box art comes only for games on this Pocket.	Chỉ game có trên Pocket này mới có ảnh bìa.
 Box art for every RomM game. Takes SD card space.	Ảnh bìa cho mọi game RomM. Tốn dung lượng thẻ SD.
+Box art from RomM first	Ưu tiên ảnh bìa từ RomM
+Your RomM covers come first, then the usual sources.	Ảnh bìa RomM của bạn trước, rồi đến nguồn thông thường.
+Off: box art from the usual sources first.	Tắt: lấy ảnh bìa từ nguồn thông thường trước.
 Deletes pictures of RomM games not on this Pocket.	Xóa ảnh của các game RomM không có trên Pocket này.
 Delete {s} of pictures?	Xóa {s} hình ảnh?
 Delete {s} of pictures? Press A again; B keeps them.	Xóa {s} hình ảnh? Bấm A lần nữa; bấm B để giữ.
@@ -5782,6 +5813,10 @@ New save from {s}	Dữ liệu lưu mới từ {s}
 Save given to {s}	Đã gửi dữ liệu lưu tới {s}
 Not synced with {s}: pair again	Chưa đồng bộ với {s}: hãy ghép đôi lại
 Not synced with {s}: it did not answer right	Chưa đồng bộ với {s}: máy phản hồi không đúng
+Not synced with {s}: update both handhelds	Chưa đồng bộ với {s}: hãy cập nhật cả hai máy
+Update needed	Cần cập nhật
+Update pocket-ui on both handhelds to sync.	Hãy cập nhật pocket-ui trên cả hai máy để đồng bộ.
+Pair again to sync with this handheld.	Hãy ghép đôi lại để đồng bộ với máy này.
 1 save not synced with {s}	1 dữ liệu lưu chưa đồng bộ với {s}
 {n} saves not synced with {s}	{n} dữ liệu lưu chưa đồng bộ với {s}
 A: sync status and recent saves. X: unpair.	A: trạng thái đồng bộ và dữ liệu lưu gần đây. X: hủy ghép đôi.
@@ -6813,6 +6848,12 @@ Wii U games play in Cemu's Android build, which isn't installed. Get it from git
 Custom LEDs	Đèn LED tùy chỉnh
 Set each light's colour, effect and brightness on its own under Custom LEDs.	Chỉnh màu, hiệu ứng và độ sáng riêng cho từng đèn trong Đèn LED tùy chỉnh.
 The essential buttons at a glance, on one page.	Xem nhanh các nút thiết yếu trên một trang.
+Discord & feedback	Discord & góp ý
+Join our community on Discord: scan a code with your phone.	Tham gia cộng đồng của chúng tôi trên Discord: quét mã bằng điện thoại.
+Come say hi on Discord	Ghé Discord chào mọi người nhé
+Ask questions, share your feedback and ideas, and meet other players.	Đặt câu hỏi, chia sẻ góp ý và ý tưởng, và gặp gỡ những người chơi khác.
+Scan the code with your phone's camera, or type:	Quét mã bằng camera điện thoại, hoặc gõ:
+Found a bug? Report a problem in Help & tools gathers the details for a bug report.	Gặp lỗi? Báo lỗi trong Trợ giúp & công cụ sẽ gom các chi tiết cho một báo cáo lỗi.
 Quick settings on the shelf; pause menu in a game.	Cài đặt nhanh trên kệ; menu tạm dừng trong game.
 Quick settings on the shelf; pause menu in a game (Back too).	Cài đặt nhanh trên kệ; menu tạm dừng trong game (hoặc nút Quay lại).
 Quick settings on Home; back in menus; pause menu in a game.	Cài đặt nhanh ở Màn hình chính; quay lại trong menu; menu tạm dừng trong game.
@@ -7293,6 +7334,30 @@ Game details	Chi tiết trò chơi
 3D Box	Hộp 3D
 Play & options	Chơi và tùy chọn
 Manual & media	Hướng dẫn và ảnh
+Start the game and choose how it runs.	Bắt đầu game và chọn cách game chạy.
+Your progress, your save states and their backups.	Tiến độ, các bản lưu trạng thái và bản sao lưu.
+What the game is and how far you are.	Game là gì và bạn đã chơi đến đâu.
+The manual, the 3D box and the pictures.	Sách hướng dẫn, hộp 3D và hình ảnh.
+Your own touches, and tidying up.	Dấu ấn riêng của bạn, và dọn dẹp.
+Continue right where you stopped.	Chơi tiếp đúng chỗ bạn dừng lại.
+Start the game.	Bắt đầu game.
+The emulator this game starts in.	Trình giả lập mà game này dùng.
+The console's page and its emulators.	Trang hệ máy và các trình giả lập.
+Pick up from one of your saved moments.	Chơi tiếp từ một khoảnh khắc đã lưu.
+What the game is about.	Game nói về điều gì.
+Developer, publisher, genre and more.	Nhà phát triển, nhà phát hành, thể loại và hơn nữa.
+How far you are and how much you like it.	Bạn đã chơi đến đâu và thích game đến mức nào.
+Keep it close at hand in your Favourites.	Giữ game luôn trong tầm tay ở mục Yêu thích.
+Turn the case over and read the back.	Lật hộp lại và đọc mặt sau.
+Spin the box	Xoay hộp
+Turn the whole case round and look at every side.	Xoay cả hộp một vòng và xem từng mặt.
+Show back	Xem mặt sau
+Show front	Xem mặt trước
+Turn	Xoay
+Side	Mặt
+Picture, controls and speed for this game.	Hình ảnh, điều khiển và tốc độ cho game này.
+Cover, game match and fresh pictures.	Bìa, đối chiếu game và hình ảnh mới.
+Switch section	Chuyển mục
 Remove from Favourites	Bỏ khỏi mục yêu thích
 Companion	Bạn đồng hành
 Cat	Mèo
@@ -7389,6 +7454,54 @@ Map	Bản đồ
 Console desk	Bàn máy
 While playing	Khi chơi
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	Màn hình dưới khi chơi: tối, bàn máy, hoặc sách hướng dẫn và ghi chú. Chạm vào đó để đổi.
+# Night volume & headphone disconnect auto-pause
+Night {n}%	Ban đêm {n}%
+Headphone pause	Tạm dừng tai nghe
+Pause and mute the game right away if your headphones disconnect.	Tạm dừng và tắt tiếng trò chơi ngay khi tai nghe bị ngắt kết nối.
+Headphones disconnected. Game paused.	Đã ngắt kết nối tai nghe. Trò chơi đã tạm dừng.
+# --- Android: visible save mirror and standalone emulator save protection (android_save_mirror, app_save_backup)
+Save mirror	Bản sao dữ liệu lưu
+Emulator app saves	Dữ liệu ứng dụng giả lập
+Mirror now	Sao chép ngay
+Restore from folder	Khôi phục từ thư mục
+Mirror saves, settings and emulator saves to pocket-ui/, or back up to a file.	Sao chép dữ liệu lưu, cài đặt và dữ liệu giả lập vào pocket-ui/, hoặc sao lưu ra tệp.
+Mirrors saves, save states and central settings to pocket-ui/ in visible storage. Newer saves are never overwritten.	Sao chép dữ liệu lưu, trạng thái lưu và cài đặt chính vào pocket-ui/ trong bộ nhớ hiển thị. Dữ liệu mới hơn không bao giờ bị ghi đè.
+Snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 and Azahar into pocket-ui/standalone-saves/.	Tạo bản chụp an toàn cho dữ liệu lưu hiển thị của Dolphin, DuckStation, PPSSPP, NetherSX2 và Azahar vào pocket-ui/standalone-saves/.
+Updates pocket-ui/ right now with your latest saves, settings and standalone emulator saves.	Cập nhật pocket-ui/ ngay bây giờ với dữ liệu lưu, cài đặt và dữ liệu giả lập độc lập mới nhất.
+Restores saves, save states and central settings from pocket-ui/. Newer saves on this device stay untouched.	Khôi phục dữ liệu lưu, trạng thái lưu và cài đặt chính từ pocket-ui/. Dữ liệu mới hơn trên máy này được giữ nguyên.
+Updating your pocket-ui/ mirror folder.	Đang cập nhật thư mục bản sao pocket-ui/.
+Restoring saves and settings from pocket-ui/.	Đang khôi phục dữ liệu lưu và cài đặt từ pocket-ui/.
+Turn Save mirror on first to update your pocket-ui/ folder.	Hãy bật Bản sao dữ liệu lưu trước để cập nhật thư mục pocket-ui/.
+Allow access to all files in Android settings to use the save mirror.	Hãy cấp quyền truy cập tất cả tệp trong cài đặt Android để dùng bản sao dữ liệu lưu.
+The chosen storage is not available right now. Check that the card is inserted.	Bộ nhớ đã chọn hiện không khả dụng. Hãy kiểm tra xem thẻ đã được lắp chưa.
+No pocket-ui/ folder with saves or settings was found on this device.	Không tìm thấy thư mục pocket-ui/ chứa dữ liệu lưu hoặc cài đặt trên máy này.
+Restored saves and settings from pocket-ui/.	Đã khôi phục dữ liệu lưu và cài đặt từ pocket-ui/.
+Mirroring…	Đang sao chép…
+Found	Đã tìm thấy
+Internal storage	Bộ nhớ trong
+Storage card ({s})	Thẻ lưu trữ ({s})
+The mirror folder path is a symlink and was refused for safety.	Đường dẫn thư mục bản sao là liên kết tượng trưng nên đã bị từ chối vì lý do an toàn.
+Could not open the pocket-ui/ mirror folder. Check that the storage is available.	Không thể mở thư mục bản sao pocket-ui/. Hãy kiểm tra xem bộ nhớ có sẵn không.
+No pocket-ui/ folder was found on that storage.	Không tìm thấy thư mục pocket-ui/ trên bộ nhớ đó.
+No saves or settings were found in pocket-ui/.	Không tìm thấy dữ liệu lưu hoặc cài đặt nào trong pocket-ui/.
+The pocket-ui/ folder manifest could not be read.	Không thể đọc tệp danh mục của thư mục pocket-ui/.
+This mirror folder was made by a newer pocket-ui. Update the app first.	Thư mục bản sao này được tạo bởi phiên bản pocket-ui mới hơn. Hãy cập nhật ứng dụng trước.
+Mirrored saves for 1 game to pocket-ui/.	Đã sao chép dữ liệu lưu của 1 trò chơi vào pocket-ui/.
+Mirrored saves for {n} games to pocket-ui/.	Đã sao chép dữ liệu lưu của {n} trò chơi vào pocket-ui/.
+Updated pocket-ui/ mirror folder.	Đã cập nhật thư mục bản sao pocket-ui/.
+Your pocket-ui/ folder is already up to date.	Thư mục pocket-ui/ của bạn đã được cập nhật mới nhất.
+Protected standalone saves for 1 emulator app.	Đã bảo vệ dữ liệu lưu độc lập của 1 ứng dụng giả lập.
+Protected standalone saves for {n} emulator apps.	Đã bảo vệ dữ liệu lưu độc lập của {n} ứng dụng giả lập.
+Kept 1 newer or conflicting file in pocket-ui/ untouched.	Đã giữ nguyên 1 tệp mới hơn hoặc xung đột trong pocket-ui/.
+Kept {n} newer or conflicting files in pocket-ui/ untouched.	Đã giữ nguyên {n} tệp mới hơn hoặc xung đột trong pocket-ui/.
+Some files could not be mirrored. Check storage space and permissions.	Không thể sao chép một số tệp. Hãy kiểm tra dung lượng trống và quyền truy cập.
+Restored saves for 1 game from pocket-ui/.	Đã khôi phục dữ liệu lưu của 1 trò chơi từ pocket-ui/.
+Restored saves for {n} games from pocket-ui/.	Đã khôi phục dữ liệu lưu của {n} trò chơi từ pocket-ui/.
+Restored pocket-ui settings from pocket-ui/.	Đã khôi phục cài đặt pocket-ui từ pocket-ui/.
+Kept 1 newer or conflicting file on this device untouched.	Đã giữ nguyên 1 tệp mới hơn hoặc xung đột trên máy này.
+Kept {n} newer or conflicting files on this device untouched.	Đã giữ nguyên {n} tệp mới hơn hoặc xung đột trên máy này.
+Some files in pocket-ui/ could not be restored. Existing saves were kept.	Không thể khôi phục một số tệp trong pocket-ui/. Dữ liệu hiện có đã được giữ lại.
+Everything from pocket-ui/ is already on this device.	Mọi thứ trong pocket-ui/ đã có sẵn trên máy này.
 # Android player configurable fast-forward and rewind hotkeys
 Fast-forward button	Nút tua nhanh
 Fast-forward mode	Chế độ tua nhanh
@@ -7414,3 +7527,155 @@ Hold L3	Giữ L3
 Hold R3	Giữ R3
 Hold Select + R2	Giữ Select + R2
 Hold Select + L2	Giữ Select + L2
+# --- Settings › Games › Move from another card (app_card_import.rs, sd_import.rs)
+Move from another card	Chuyển từ thẻ khác
+Copy games, saves, BIOS files and box art from another handheld's card. Nothing here is replaced.	Sao chép game, dữ liệu lưu, tệp BIOS và ảnh bìa từ thẻ của máy cầm tay khác. Không thay thế gì ở đây.
+Looking for another card.	Đang tìm thẻ khác.
+No other card found. Put the card from your other handheld in the second slot or connect it by USB, then open this page again.	Không tìm thấy thẻ khác. Hãy cắm thẻ của máy kia vào khe thứ hai hoặc kết nối qua USB, rồi mở lại trang này.
+Copy to this handheld	Sao chép vào máy này
+Card	Thẻ
+Copy	Sao chép
+Stopping after this file.	Sẽ dừng sau tệp này.
+A list of every copied file is in pocket-ui's card-imports folder.	Danh sách mọi tệp đã sao chép nằm trong thư mục card-imports của pocket-ui.
+Second card	Thẻ thứ hai
+Copying {n} of {m} files.	Đang sao chép {n} trên {m} tệp.
+Not enough free space here: needs {s}, {s2} free. Settings › System › Storage shows what can go.	Không đủ dung lượng ở đây: cần {s}, còn trống {s2}. Cài đặt › Hệ thống › Bộ nhớ cho biết những gì có thể xóa.
+Needs {s}, {s2} free here.	Cần {s}, ở đây còn trống {s2}.
+Needs {s}.	Cần {s}.
+1 save here is different and stays as it is.	1 bản lưu ở đây khác nội dung và được giữ nguyên.
+{n} saves here are different and stay as they are.	{n} bản lưu ở đây khác nội dung và được giữ nguyên.
+1 file here is different and stays as it is.	1 tệp ở đây khác nội dung và được giữ nguyên.
+{n} files here are different and stay as they are.	{n} tệp ở đây khác nội dung và được giữ nguyên.
+1 game of this card is on the shelf already.	1 game của thẻ này đã có trên kệ.
+{n} games of this card are on the shelf already.	{n} game của thẻ này đã có trên kệ.
+1 save	1 bản lưu
+{n} saves	{n} bản lưu
+1 BIOS file	1 tệp BIOS
+{n} BIOS files	{n} tệp BIOS
+1 cover	1 ảnh bìa
+{n} covers	{n} ảnh bìa
+No games, saves or BIOS files found on the other card.	Không tìm thấy game, dữ liệu lưu hay tệp BIOS nào trên thẻ kia.
+That is this handheld's own games folder. Nothing to move.	Đó là thư mục game của chính máy này. Không có gì để chuyển.
+Not enough free space here for everything. Nothing was copied.	Không đủ dung lượng ở đây cho tất cả. Chưa sao chép gì.
+Everything from the other card is here already.	Mọi thứ từ thẻ kia đã có ở đây.
+Stopped before the end. Open it again to copy the rest.	Đã dừng trước khi xong. Mở lại để sao chép phần còn lại.
+The other card stayed untouched.	Thẻ kia được giữ nguyên.
+Nothing was copied.	Chưa sao chép gì.
+Copied 1 file from the other card.	Đã sao chép 1 tệp từ thẻ kia.
+Copied {n} files from the other card.	Đã sao chép {n} tệp từ thẻ kia.
+1 save here was different and stayed as it was.	1 bản lưu ở đây khác nội dung và đã được giữ nguyên.
+{n} saves here were different and stayed as they were.	{n} bản lưu ở đây khác nội dung và đã được giữ nguyên.
+1 file here was different and stayed as it was.	1 tệp ở đây khác nội dung và đã được giữ nguyên.
+{n} files here were different and stayed as they were.	{n} tệp ở đây khác nội dung và đã được giữ nguyên.
+1 file could not be copied. Check the card and the free space.	Không sao chép được 1 tệp. Hãy kiểm tra thẻ và dung lượng trống.
+{n} files could not be copied. Check the card and the free space.	Không sao chép được {n} tệp. Hãy kiểm tra thẻ và dung lượng trống.
+Could not check free space here. Nothing was copied.	Không kiểm tra được dung lượng trống ở đây. Chưa sao chép gì.
+A file on the other card is too large for this card's file system. Nothing was copied.	Một tệp trên thẻ kia quá lớn so với hệ thống tệp của thẻ này. Chưa sao chép gì.
+The card changed after the scan. Open this page again before copying.	Thẻ đã thay đổi sau khi quét. Hãy mở lại trang này trước khi sao chép.
+Stopped because the card ran out of free space.	Đã dừng vì thẻ hết dung lượng trống.
+1 copied file could not be confirmed on the card.	Không xác nhận được 1 tệp đã sao chép trên thẻ.
+{n} copied files could not be confirmed on the card.	Không xác nhận được {n} tệp đã sao chép trên thẻ.
+The import list could not be saved.	Không thể lưu danh sách nhập.
+By status	Theo trạng thái
+Any status	Mọi trạng thái
+Filter by name	Lọc theo tên
+Favourites only	Chỉ yêu thích
+Added to favourites	Đã thêm vào yêu thích
+Removed from favourites	Đã bỏ khỏi yêu thích
+No game here matches these filters.	Không có game nào ở đây khớp với bộ lọc này.
+On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.	Trên Android, trình chơi giữ dữ liệu lưu trong thư mục riêng. Hãy sao lưu trên Pocket tại Cài đặt › Hệ thống › Sao lưu dữ liệu lưu.
+Show more	Xem thêm
+Another shelf has that name. Pick another one.	Một kệ khác đã có tên này. Hãy chọn tên khác.
+Two shelves have that name. Rename one on the Pocket first.	Có hai kệ trùng tên. Hãy đổi tên một kệ trên Pocket trước.
+Wait a second, then type the code again.	Chờ một giây rồi nhập lại mã.
+Artwork storage	Nơi lưu ảnh bìa
+Keep box art and manuals on internal storage or a memory card.	Giữ ảnh bìa và sách hướng dẫn trong bộ nhớ trong hoặc trên thẻ nhớ.
+microSD card	Thẻ microSD
+microSD card ({s})	Thẻ microSD ({s})
+Box art, game pictures and manuals use {s} of internal storage. A microSD card can hold them instead.	Ảnh bìa, ảnh game và sách hướng dẫn đang dùng {s} bộ nhớ trong. Thẻ microSD có thể giữ chúng thay vào đó.
+Box art, game pictures and manuals use {s} on the microSD card, in pocket-ui-media.	Ảnh bìa, ảnh game và sách hướng dẫn đang dùng {s} trên thẻ microSD, trong pocket-ui-media.
+Saves and settings always stay on internal storage.	Dữ liệu lưu và cài đặt luôn ở lại bộ nhớ trong.
+Press A to move your artwork ({s}) to the microSD card.	Nhấn A để chuyển ảnh bìa ({s}) sang thẻ microSD.
+Press A to move your artwork ({s}) back to internal storage.	Nhấn A để đưa ảnh bìa ({s}) về lại bộ nhớ trong.
+No microSD card found. Insert one to keep your artwork there.	Không tìm thấy thẻ microSD. Hãy cắm một thẻ để giữ ảnh bìa ở đó.
+Allow access to all files in Android settings to keep your artwork on a microSD card.	Hãy cho phép truy cập mọi tệp trong cài đặt Android để giữ ảnh bìa trên thẻ microSD.
+The microSD card is not inserted. Your box art shows again when you put it back.	Thẻ microSD chưa được cắm. Ảnh bìa sẽ hiện lại khi bạn cắm thẻ vào.
+Moving your artwork: {s} of {s2}.	Đang chuyển ảnh bìa: {s} / {s2}.
+B stops and keeps everything where it was.	B dừng lại và giữ mọi thứ như cũ.
+Done. Your artwork is on the microSD card now, and {s} of internal storage is free again.	Xong. Ảnh bìa giờ đã ở trên thẻ microSD, bộ nhớ trong trống thêm {s}.
+Done. Your artwork is on the microSD card now.	Xong. Ảnh bìa giờ đã ở trên thẻ microSD.
+Done. Your artwork is back on internal storage.	Xong. Ảnh bìa đã về lại bộ nhớ trong.
+Not enough room: your artwork needs {s} and only {s2} is free. Nothing was moved.	Không đủ chỗ: ảnh bìa cần {s} nhưng chỉ còn trống {s2}. Chưa chuyển gì cả.
+Stopped. Your artwork stays where it was.	Đã dừng. Ảnh bìa vẫn ở chỗ cũ.
+The move didn't finish, so your artwork stays where it was. Check the card and try again.	Việc chuyển chưa xong nên ảnh bìa vẫn ở chỗ cũ. Hãy kiểm tra thẻ rồi thử lại.
+Artwork	Ảnh bìa
+Free on internal storage	Còn trống ở bộ nhớ trong
+Free on the microSD card	Còn trống trên thẻ microSD
+Not inserted	Chưa cắm
+Keep artwork on	Lưu ảnh bìa ở
+Pick several games	Chọn nhiều game
+Mark more games on the shelf, then change them all at once.	Đánh dấu thêm game trên kệ, rồi đổi tất cả cùng lúc.
+{n} selected	Đã chọn {n}
+Mark	Đánh dấu
+Unmark	Bỏ đánh dấu
+Actions	Thao tác
+Mark a game with A first.	Hãy đánh dấu một game bằng A trước.
+Add a label	Thêm nhãn
+Set status	Đặt trạng thái
+No labels yet. Make one on a game's card.	Chưa có nhãn nào. Hãy tạo một nhãn trên thẻ của game.
+Removed 1 game from Favourites.	Đã bỏ 1 game khỏi Yêu thích.
+Removed {n} games from Favourites.	Đã bỏ {n} game khỏi Yêu thích.
+Status for {t}: {t2}	Trạng thái của {t}: {t2}
+Label on {t}: {s}	Nhãn cho {t}: {s}
+1 game hidden. Settings › Games › Hidden games brings it back.	Đã ẩn 1 game. Có thể hiện lại trong Cài đặt › Trò chơi › Game đã ẩn.
+1 game hidden. Settings › System › Storage brings it back.	Đã ẩn 1 game. Có thể hiện lại trong Cài đặt › Hệ thống › Bộ nhớ.
+{n} games hidden. Settings › Games › Hidden games brings them back.	Đã ẩn {n} game. Có thể hiện lại trong Cài đặt › Trò chơi › Game đã ẩn.
+{n} games hidden. Settings › System › Storage brings them back.	Đã ẩn {n} game. Có thể hiện lại trong Cài đặt › Hệ thống › Bộ nhớ.
+# --- 0.12.0 update tour ---
+Audio muted · Game paused	Đã tắt tiếng · Đã tạm dừng
+Night volume	Âm lượng ban đêm
+a console desk or manual below while playing	bàn điều khiển hoặc hướng dẫn bên dưới khi chơi
+Keep save slots and quick buttons or your game's manual below while you play.	Hiển thị ô lưu và nút lớn hoặc sách hướng dẫn ở màn hình dưới khi đang chơi.
+pause and mute when headphones disconnect	tạm dừng và tắt tiếng khi rút tai nghe
+Mutes and pauses your game the moment headphones unplug. On by default.	Tắt tiếng và tạm dừng ngay khi tai nghe ngắt kết nối. Bật sẵn theo mặc định.
+Lower Game box & touch keyboard	Hộp game và bàn phím màn dưới
+Turn 3D boxes under Lower screen and search with big lower keys.	Xoay hộp trong Màn hình dưới › Hộp game và tìm kiếm bằng bàn phím lớn bên dưới.
+Web companion on Android	Web đồng hành trên Android
+Browse, rate and upload games from a browser on your home network.	Duyệt kệ game, chấm điểm và tải tệp lên từ trình duyệt trong mạng nhà.
+Memory card artwork & Save backup	Ảnh bìa trên thẻ nhớ và sao lưu
+Move covers to a memory card and mirror saves to pocket-ui/.	Chuyển ảnh bìa sang thẻ nhớ và nhân bản dữ liệu lưu vào thư mục pocket-ui/.
+Turn any game's 3D box under Game details › Manual & media.	Xoay hộp 3D của mọi game trong Chi tiết trò chơi › Hướng dẫn và ảnh.
+Calmer Game details & keepsakes	Chi tiết gọn gàng và thẻ kỷ niệm
+Full-page sections with L1 and R1, plus a keepsake when finished.	Các mục mở trọn trang với L1, R1 và game hoàn thành sẽ nhận thẻ kỷ niệm.
+Pick several games at once	Chọn nhiều game cùng lúc
+Mark games under Cozy extras, then press START to edit them together.	Đánh dấu game trong Tiện ích ấm cúng rồi nhấn START để chỉnh hàng loạt.
+Bluetooth in the pause menu	Bluetooth trong menu tạm dừng
+Connect paired audio and controllers under Options › Bluetooth.	Kết nối tai nghe và tay cầm đã ghép đôi ngay trong game tại Tùy chọn › Bluetooth.
+Copy games, saves, BIOS and covers from another card or USB drive.	Sao chép game, dữ liệu lưu, BIOS và ảnh bìa từ thẻ khác hoặc ổ USB.
+Three extra quiet steps below volume step 1 for late evenings.	Thêm ba mức âm thanh thật nhỏ dưới mức 1 dành cho buổi tối yên tĩnh.
+Volume down below step 1	Giảm âm lượng dưới mức 1
+The lower screen stays dark while you play.	Màn hình dưới giữ tối trong lúc bạn chơi.
+Four save slots with pictures, Fast-forward, Screenshot, Mute and Screen off.	Bốn ô lưu kèm ảnh, Tua nhanh, Chụp màn hình, Tắt tiếng và Tắt màn hình.
+Read the game's manual, map, box back and notes while you play.	Xem hướng dẫn, bản đồ, mặt sau hộp và ghi chú ngay khi chơi.
+Your game keeps playing if headphones disconnect.	Game vẫn tiếp tục chạy nếu tai nghe ngắt kết nối.
+Mutes and pauses right away when headphones disconnect.	Lập tức tắt tiếng và tạm dừng khi tai nghe ngắt kết nối.
+Letter tabs	Thẻ chữ cái
+Letter dividers between alphabetical groups on large shelves (40+ games).	Thẻ chia chữ cái giữa các nhóm trên kệ lớn (từ 40 game trở lên).
+Shelf look only.	Chỉ có ở kiểu Kệ game.
+Pixel Transparency	Trong suốt pixel
+Pixel Transparency, GBA colours	Trong suốt pixel, màu GBA
+Reflective LCD backing with soft pixel shadows and a fine grid.	Nền LCD phản xạ với bóng pixel dịu nhẹ và lưới mảnh.
+Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Nền LCD phản xạ, bóng pixel và lưới mảnh, theo màu màn GBA.
+A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Nền LCD phản xạ có vân giấy, bóng đổ pixel tinh tế và lưới mảnh, tinh chỉnh riêng cho từng máy cầm tay. Thêm chiều sâu mà không làm mất chi tiết hình ảnh.
+Deck	Bảng
+Fast-forward off	Đã tắt tua nhanh
+Fast-forward on	Đã bật tua nhanh
+Game sound off	Đã tắt tiếng game
+Game sound on	Đã bật tiếng game
+Load?	Tải?
+Mute	Tắt tiếng
+Replace?	Ghi đè?
+Save slots are off in Kids mode	Ô lưu đang tắt ở chế độ trẻ em
+Tap Load again to go back to slot {n}.	Chạm Tải lần nữa để quay lại ô {n}.
+Tap Save again to replace slot {n}.	Chạm Lưu lần nữa để ghi đè ô {n}.
+{n} of {n2} points	{n}/{n2} điểm

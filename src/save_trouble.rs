@@ -307,7 +307,9 @@ mod tests {
                 // A pad's note (`android_pads::Pads::roster`): our sentence with the pad's name.
                 || rhs.contains("note.clone()")
                 // Restore defaults' question: our sentence, Linux's too (`pause_options`), no error.
-                || rhs.contains("pause_options::RESTORE_ASK");
+                || rhs.contains("pause_options::RESTORE_ASK")
+                // Headphone disconnect pause notice: our sentence, Linux's too (`audio`), no error.
+                || rhs.contains("audio::HEADPHONES_DISCONNECTED_MSG");
             if !ours { raw.push(format!("{}: {}", n + 1, line.trim())); }
         }
         assert!(raw.is_empty(), "an error reaches the player's screen as it is:\n{}", raw.join("\n"));

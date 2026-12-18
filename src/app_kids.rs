@@ -874,6 +874,10 @@ impl App {
                 }
                 art::soft_shadow(c, fx + 12, fy + 16 + rise, fw, fh, 28, 0.55, (0, c.h));
                 art::blit(c, &front, fx, fy + rise, 256, (0, c.h));
+                // Easy (not a child's shelf): RetroAchievements on the front's lower corner (`ra_badge`).
+                if self.big_on() {
+                    self.paint_achievements_badge(c, item, (fx, fy + rise, front.w, front.h));
+                }
             }
             self.cabinet.shelf_lit = Some((front, fx, fy));
         }

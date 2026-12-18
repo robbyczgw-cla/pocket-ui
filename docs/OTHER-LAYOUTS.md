@@ -64,6 +64,10 @@ Picture folders are listed once, on the gamelist thread after the first frame (`
 
 ## Not covered (on purpose)
 
+- **Copying a card over.** Reading in place never copies. Settings → Games → Move from another card (`src/sd_import.rs`) is the one
+  place that copies another card's games, saves, BIOS files and box art into the handheld's own folders, from the same
+  folder names (`library::system_for_folder`, `card_save_import`, `layouts::art_dirs`); it never replaces a file and writes a
+  receipt (docs/user/bring-your-games.md, "Move from another card").
 - **Saves.** They stay next to the game / in pocket-ui's own folders as before (an ArkOS card's included: they are next to its games); a minimal launcher's `Saves/<TAG>/` or a muOS save folder is not read here
   (the Brick card does that itself).
 - **Names from `map.txt`, muOS `MUOS/info/name`, the minimal launchers' collections, Anbernic stock's `*.db` lists.** Not read.

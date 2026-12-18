@@ -14,6 +14,7 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 | Games | Shelf space, RomM, Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Systems on the shelf, Hidden games (restore titles you hid from the shelf), Curator, Screenshots and Ports & apps. |
 | System | Updates, Language, Home app, Android extras, Save backup (export and import your saves and save states), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen and Run in background). |
 | Help & tools | Shortcuts (essential controls on one page; also opens with **X** anywhere in Settings), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
+| Connections | Web companion: your library in any browser on your home network, at the address the page shows (it ends in `:8080`). Browse and filter your games, star favourites, set play status, rating and notes, change covers and upload games. Every browser pairs once with a code from **Pair a browser**. |
 
 ## Emulators
 
@@ -122,16 +123,13 @@ banner returns next time).
 
 ## Save backup
 
-Settings › System › **Save backup** protects your progress before uninstalling pocket-ui or switching handhelds (Android
-deletes an app's private data when you uninstall it).
+Settings › System › **Save backup** protects your progress across reinstalls and handheld switches (Android deletes an app's private data when you uninstall it).
 
-- **Export saves:** packs all in-game saves, save states and slot thumbnails from pocket-ui's built-in player into a single
-  `pocket-ui-saves-<date>.zip` wherever you choose in Android's file picker.
-- **Import saves:** restores from a backup ZIP. Games with no local saves restore right away. Where saves already exist, you
-  choose **Keep the saves here** (fill in missing saves only) or **Use the backup's saves** (overwrite). Nothing is
-  overwritten without asking, and incomplete backups are rejected automatically.
-
-Settings, Favourites and the Continue list are not included in save backups.
+- **Save mirror:** mirrors built-in saves, save states and central settings into a visible `pocket-ui/` folder on internal storage or a removable card (great for Syncthing and computer backups). Uses atomic writes, never follows symlinks, and never overwrites newer saves.
+- **Emulator app saves:** snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 / AetherSX2 and Azahar / Citra into `pocket-ui/standalone-saves/` without blocking any emulator.
+- **Mirror now & Restore from folder:** update your `pocket-ui/` folder right away, or restore saves and settings from an existing folder without overwriting newer local files. On a fresh install, pocket-ui detects an existing `pocket-ui/` folder and restores it automatically.
+- **Export saves:** packs all in-game saves, save states and slot thumbnails from pocket-ui's built-in player into a single `pocket-ui-saves-<date>.zip` wherever you choose in Android's file picker.
+- **Import saves:** restores from a backup ZIP. Games with no local saves restore right away. Where saves already exist, you choose **Keep the saves here** (fill in missing saves only) or **Use the backup's saves** (overwrite). Nothing is overwritten without asking, and incomplete backups are rejected automatically.
 
 ## RetroAchievements
 

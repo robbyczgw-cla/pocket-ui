@@ -15,8 +15,18 @@ const LEGACY_SPEAKER_RAW: u8 = 44;
 const POLL: Duration = Duration::from_millis(500);
 const RAMP_STEP: Duration = Duration::from_millis(20);
 const ACTIVE_POLL: Duration = Duration::from_millis(100);
+/// Wait before repairing a persistent `HiFi__Headphones__sink` while ALSA `Headphone Jack` reads unplugged, so a
+/// transient jack/sink race during real headphone insertion never switches back to the speaker.
+const STUCK_HEADPHONES_SETTLE: Duration = Duration::from_secs(1);
+/// Minimum interval between automatic speaker-route repair attempts if PipeWire stays stuck.
+const STUCK_HEADPHONES_RETRY: Duration = Duration::from_secs(5);
+/// Maximum automatic speaker-route repair attempts per stuck episode until route or jack state changes.
+const STUCK_HEADPHONES_MAX_ATTEMPTS: u32 = 3;
 static REVISION: AtomicU64 = AtomicU64::new(0);
 static REPAIR: AtomicU64 = AtomicU64::new(0);
+/// Incremented when PipeWire was moved off a stuck internal headphone route back to the speaker (for example after
+/// HDMI unplug), distinct from sleep's `REPAIR`.
+static ROUTE_REPAIRED: AtomicU64 = AtomicU64::new(0);
 /// A game, app or tool runs or is starting: only then may zero volume keep the speaker route clocked (`game_running`).
 static GAME: AtomicBool = AtomicBool::new(false);
 static WAKE: Mutex<Option<Sender<Message>>> = Mutex::new(None);
@@ -31,6 +41,40 @@ const READ_FRESH: Duration = Duration::from_millis(1500);
 static STATUS: AtomicU8 = AtomicU8::new(Status::NotStarted as u8);
 /// The last update kept the zero-volume route clocked (`Session::clocked`), for the problem report.
 static CLOCKED: AtomicBool = AtomicBool::new(false);
+/// Live audio route last observed by the running worker (0 = none, 1..=6 = `RouteKind`).
+static LIVE_ROUTE: AtomicU8 = AtomicU8::new(0);
+
+fn encode_route(route: crate::audio_route::RouteKind) -> u8 {
+    match route {
+        crate::audio_route::RouteKind::Speaker => 1,
+        crate::audio_route::RouteKind::WiredHeadphones => 2,
+        crate::audio_route::RouteKind::BluetoothHeadphones => 3,
+        crate::audio_route::RouteKind::UsbHeadphones => 4,
+        crate::audio_route::RouteKind::ExternalDisplay => 5,
+        crate::audio_route::RouteKind::Unknown => 6,
+    }
+}
+
+fn decode_route(raw: u8) -> Option<crate::audio_route::RouteKind> {
+    match raw {
+        1 => Some(crate::audio_route::RouteKind::Speaker),
+        2 => Some(crate::audio_route::RouteKind::WiredHeadphones),
+        3 => Some(crate::audio_route::RouteKind::BluetoothHeadphones),
+        4 => Some(crate::audio_route::RouteKind::UsbHeadphones),
+        5 => Some(crate::audio_route::RouteKind::ExternalDisplay),
+        6 => Some(crate::audio_route::RouteKind::Unknown),
+        _ => None,
+    }
+}
+
+/// Live audio route last observed by the running H700 volume worker (combining PipeWire's default sink and ALSA
+/// `Headphone Jack`). `None` when the worker is not running or has not read a route yet.
+pub fn live_route() -> Option<crate::audio_route::RouteKind> {
+    if !POLLING.load(Ordering::Relaxed) {
+        return None;
+    }
+    decode_route(LIVE_ROUTE.load(Ordering::Relaxed))
+}
 
 /// The worker's state as the problem report shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +255,14 @@ pub fn repair() {
     notify();
 }
 
+/// Wakes the worker right after PipeWire was moved off a stuck internal headphone profile/sink back to the speaker
+/// (for example on HDMI disconnect), so the worker immediately re-polls the speaker sink and ensures `Speaker Switch`
+/// matches the current level (while still keeping 0 % silent and never overriding a user's hardware mute).
+pub fn speaker_route_repaired() {
+    ROUTE_REPAIRED.fetch_add(1, Ordering::Relaxed);
+    notify();
+}
+
 fn notify() {
     if let Ok(wake) = WAKE.lock() {
         if let Some(tx) = wake.as_ref() {
@@ -282,6 +334,10 @@ trait Alsa {
     fn write(&mut self, control: Control, value: Raw) -> bool;
     /// `pactl set-sink-mute <sink> 0`: PipeWire turns Line Out's switch back on and WirePlumber stores the unmute.
     fn unmute(&mut self, sink: &str) -> bool;
+    /// Moves PipeWire off a stuck internal headphone profile/sink back to the speaker when `Headphone Jack` is out.
+    fn repair_speaker_route(&mut self) -> bool {
+        false
+    }
 }
 
 /// PipeWire applies the whole level curve through Line Out and its software residual.
@@ -333,6 +389,19 @@ struct Session {
     next_gain: Option<Instant>,
     /// The sink's mute was lifted this tick: the worker's cached wish says unmuted until its next poll.
     lifted: bool,
+    /// When the default sink first appeared on `HiFi__Headphones__sink` while ALSA `Headphone Jack` read unplugged.
+    stuck_hp_since: Option<Instant>,
+    /// Last time this session asked PipeWire to leave a stuck headphone route.
+    stuck_hp_last_try: Option<Instant>,
+    /// Automatic stuck-headphone repair attempts in the current episode.
+    stuck_hp_attempts: u32,
+    /// This tick triggered a PipeWire speaker-route repair; the worker should re-poll immediately.
+    route_repaired: bool,
+    /// A stuck headphone route was just repaired to speaker (from panel return or this worker); allows re-enabling
+    /// `Speaker Switch` on the speaker route when DAC is on and volume is nonzero.
+    speaker_route_repaired: bool,
+    /// Effective audio route from the latest sink wish and ALSA `Headphone Jack` state.
+    route: Option<crate::audio_route::RouteKind>,
 }
 impl Session {
     fn start(max_raw: Option<u8>, marker: &std::path::Path) -> Self {
@@ -373,7 +442,15 @@ impl Session {
     fn update_at(&mut self, io: &mut impl Alsa, mut wish: Wish, revision: u64, now: Instant) {
         let was_pending = std::mem::replace(&mut self.pending, true);
         let Some(mut mixer) = io.read() else { return };
+        self.route = Some(crate::audio_route::effective_route(
+            crate::audio_route::route_kind_of_sink(Some(&wish.sink)),
+            Some(mixer.jack),
+        ));
         if !wish.internal() {
+            self.stuck_hp_since = None;
+            self.stuck_hp_last_try = None;
+            self.stuck_hp_attempts = 0;
+            self.speaker_route_repaired = false;
             // Keep the inactive codec quiet; never copy a Bluetooth/HDMI volume into its DAC.
             if self.original.is_some() && self.last.as_ref().is_some_and(|(w, _, _)| w.internal()) {
                 let speaker = self.put(io, &mut mixer, Control::Speaker, [0; 2]);
@@ -400,6 +477,32 @@ impl Session {
             if self.migration == Migration::Check {
                 self.migration = if inherited { Migration::Correcting } else { Migration::Done };
                 self.keep_startup_gain = inherited;
+            }
+        }
+        // Self-heal a codec stuck on `HiFi__Headphones__sink` while ALSA `Headphone Jack` is physically unplugged
+        // (for example after ROCKNIX's `output_monitor` picks `HiFi (Headphones)` on HDMI unplug). Wait for
+        // `STUCK_HEADPHONES_SETTLE` so a brief jack/sink race during real headphone insertion is never fought.
+        if wish.headphones() && !mixer.jack {
+            let since = *self.stuck_hp_since.get_or_insert(now);
+            let due = now.saturating_duration_since(since) >= STUCK_HEADPHONES_SETTLE
+                && self.stuck_hp_attempts < STUCK_HEADPHONES_MAX_ATTEMPTS
+                && self.stuck_hp_last_try.is_none_or(|t| now.saturating_duration_since(t) >= STUCK_HEADPHONES_RETRY);
+            if due {
+                self.stuck_hp_attempts = self.stuck_hp_attempts.saturating_add(1);
+                self.stuck_hp_last_try = Some(now);
+                if io.repair_speaker_route() {
+                    self.route_repaired = true;
+                    self.speaker_route_repaired = true;
+                    self.pending = false;
+                    return;
+                }
+            }
+        } else {
+            self.stuck_hp_since = None;
+            self.stuck_hp_last_try = None;
+            self.stuck_hp_attempts = 0;
+            if mixer.jack {
+                self.speaker_route_repaired = false;
             }
         }
         // Both raw 0 and 1 are hardware mute in the validated Line Out TLV. Use the exact zero-volume
@@ -435,8 +538,9 @@ impl Session {
         // Clocked is checked on the mixer itself, every poll: a UCM device disable or reset under a running game (same
         // wish) that leaves the route off would otherwise be skipped for good, and the game's audio queue hangs.
         let clock_lost = clocked && !route_clocked(&mixer, mixer.jack || wish.headphones());
+        let pending_route_repair = self.speaker_route_repaired && !mixer.jack && !wish.headphones();
         if self.last.as_ref() == Some(&(wish.clone(), mixer.jack, revision)) && !self.force && !was_pending
-            && self.clocked == clocked && !stray_on && !clock_lost {
+            && !pending_route_repair && self.clocked == clocked && !stray_on && !clock_lost {
             self.pending = false;
             return;
         }
@@ -458,8 +562,33 @@ impl Session {
             self.lifted = true;
         }
         let key = (wish.clone(), mixer.jack, revision);
+        let headphones = mixer.jack || wish.headphones();
+        let route_repaired = if !headphones { std::mem::take(&mut self.speaker_route_repaired) } else { false };
+        let leaving_headphones = route_changed
+            && !headphones
+            && self.last.as_ref().is_some_and(|(w, jack, _)| w.headphones() || *jack);
+        // UCM's own EnableSequence/DisableSequence writes Speaker Switch and DAC 63 when switching between Speaker
+        // and Headphones. Do not mistake those UCM route writes for a manual user `amixer` edit.
+        let is_expected_ucm_route_write = |i: usize, actual: Raw| -> bool {
+            if route_changed && headphones {
+                (i == Control::Speaker.index() && actual == [0; 2])
+                    || (i == Control::Dac.index() && actual == [SPEAKER_MAX_RAW; 2])
+            } else if (route_changed && !headphones) || route_repaired {
+                (i == Control::Speaker.index() && (actual == [1; 2] || (route_repaired && actual == [0; 2])))
+                    || (i == Control::Dac.index() && actual == [SPEAKER_MAX_RAW; 2])
+            } else {
+                false
+            }
+        };
         // A raw amixer edit is not a request for us to turn anything back on. Route changes alone cannot take it back.
-        let external = self.owned.iter().enumerate().any(|(i, v)| v.is_some_and(|v| v != mixer.values[i]));
+        let external = self
+            .owned
+            .iter()
+            .enumerate()
+            .any(|(i, v)| v.is_some_and(|v| v != mixer.values[i] && !is_expected_ucm_route_write(i, mixer.values[i])));
+        if route_changed && headphones && self.owned[Control::Speaker.index()] == Some([1; 2]) && mixer.values[Control::Speaker.index()] == [0; 2] {
+            self.owned[Control::Speaker.index()] = Some([0; 2]);
+        }
         // At silent zero the worker holds the route itself, off on the shelf or clocked for a game: an outside edit
         // there (a UCM device enable or disable, a PipeWire restart) is corrected below, never taken as the user's.
         // Given up, a game starting or running at 0 % would lose its clock to the silent branch and hang.
@@ -467,7 +596,6 @@ impl Session {
         if deliberate {
             self.yielded = false;
         }
-        let headphones = mixer.jack || wish.headphones();
         let silent = wish.silent();
         if deliberate && !silent {
             self.authorized_sound = true;
@@ -520,7 +648,12 @@ impl Session {
                     && (self.authorized_sound || self.original.as_ref().is_some_and(|m| m.values[c.index()] == [1; 2]))
             };
             let restore_dac = ours_off(Control::DacOn);
-            let restore_speaker = ours_off(Control::Speaker);
+            let started_on_hp = self.first_sink.as_deref().is_some_and(|s| s.ends_with(".HiFi__Headphones__sink"));
+            let speaker_was_enabled = self.authorized_sound
+                || self.original.as_ref().is_some_and(|m| m.values[Control::Speaker.index()] == [1; 2])
+                || started_on_hp;
+            let restore_speaker = ours_off(Control::Speaker)
+                || ((leaving_headphones || route_repaired) && dac_on && speaker_was_enabled);
             let target = if headphones { 63 } else { self.dac_target(wish.percent) };
             let current = mixer.values[Control::Dac.index()][0];
             // Migrate the previous speaker curve smoothly. A DAC already at unity needs no startup ramp.
@@ -754,6 +887,9 @@ mod native {
                 Some(result)
             }
         }
+        pub(super) fn jack_in(&self) -> Option<bool> {
+            self.get("Headphone Jack", true, 1, false, 1).map(|v| v[0] != 0)
+        }
         pub(super) fn read(&self) -> Option<Mixer> {
             let mut values = [[0; 2]; 5];
             for control in CONTROLS {
@@ -877,6 +1013,14 @@ impl Alsa for Real {
     }
     fn unmute(&mut self, sink: &str) -> bool {
         output("pactl", &["set-sink-mute", sink, "0"], &self.stop).is_some()
+    }
+    fn repair_speaker_route(&mut self) -> bool {
+        let probe = || self.native.jack_in();
+        crate::audio_route::repair_stuck_headphones_route_with_jack(
+            "h700-volume-jack-out",
+            Some(&probe),
+            Some(&self.stop),
+        ) == crate::audio_route::RouteRepairResult::Repaired
     }
 }
 
@@ -1156,11 +1300,13 @@ impl Keeper {
                     }
                 };
                 let max_raw = diagnostic_ceiling(std::env::var("POCKETUI_H700_SPEAKER_MAX_RAW").ok().as_deref());
-                let marker = std::path::PathBuf::from(std::env::var_os("POCKETUI_DATA")
-                    .unwrap_or_else(|| "/storage/.config/pocket-ui".into())).join("h700-volume-041");
+                let data_dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_DATA")
+                    .unwrap_or_else(|| "/storage/.config/pocket-ui".into()));
+                let marker = data_dir.join("h700-volume-041");
                 let mut session = Session::start(max_raw, &marker);
                 let mut migration_warned = false;
                 let mut repaired = REPAIR.load(Ordering::Relaxed);
+                let mut route_repaired_seen = ROUTE_REPAIRED.load(Ordering::Relaxed);
                 let mut cached: Option<Wish> = None;
                 let mut wish_failures = 0u32;
                 let mut last_silent: Option<bool> = None;
@@ -1174,6 +1320,13 @@ impl Keeper {
                 while !stop && !worker_stop.load(Ordering::Acquire) {
                     let now = Instant::now();
                     let revision = REVISION.load(Ordering::Relaxed);
+                    let route_repaired = ROUTE_REPAIRED.load(Ordering::Relaxed);
+                    if route_repaired_seen != route_repaired {
+                        route_repaired_seen = route_repaired;
+                        session.force = true;
+                        session.speaker_route_repaired = true;
+                        next_poll = now;
+                    }
                     if now >= next_poll {
                         let (next_wish, recovered) = poll_wish_with_recovery(
                             || wish_until(&worker_stop),
@@ -1225,7 +1378,22 @@ impl Keeper {
                             wish.muted = false;
                             remember_read(wish);
                         }
+                        if std::mem::take(&mut session.route_repaired) {
+                            session.force = true;
+                            next_poll = Instant::now();
+                        }
                         CLOCKED.store(session.clocked, Ordering::Relaxed);
+                        if let Some(route) = session.route {
+                            LIVE_ROUTE.store(encode_route(route), Ordering::Relaxed);
+                            if !crate::volume_steps::allow_subfloor_night_steps(crate::device::current().model, route)
+                                && crate::audio::night_step() > 0
+                            {
+                                crate::audio::set_night_step(0);
+                                let night_dir = crate::volume_steps::night_volume_dir(&data_dir);
+                                crate::volume_steps::save_night_step(&night_dir, 0);
+                                let _ = crate::control::pocket_core("night-volume 0");
+                            }
+                        }
                     }
                     let deadline = if session.pending {
                         next_poll.min(Instant::now() + RAMP_STEP)
@@ -1253,6 +1421,7 @@ impl Keeper {
                     }
                 }
                 POLLING.store(false, Ordering::Relaxed);
+                LIVE_ROUTE.store(0, Ordering::Relaxed);
                 STATUS.store(Status::Ended as u8, Ordering::Relaxed);
                 forget_read();
                 feed_bar(&mut bar, false, None);
@@ -1330,6 +1499,8 @@ mod tests {
         /// its switch, and WirePlumber stores what it shows (it survives a restart).
         sink_muted: bool,
         unmutes: usize,
+        route_repairs: usize,
+        repair_succeeds: bool,
     }
     impl Fake {
         fn playing() -> Self {
@@ -1345,6 +1516,8 @@ mod tests {
                 now: Instant::now(),
                 sink_muted: false,
                 unmutes: 0,
+                route_repairs: 0,
+                repair_succeeds: true,
             }
         }
         fn value(&self, c: Control) -> Raw {
@@ -1382,6 +1555,10 @@ mod tests {
             self.sink_muted = false;
             self.mixer.values[Control::LineOn.index()] = [1; 2];
             true
+        }
+        fn repair_speaker_route(&mut self) -> bool {
+            self.route_repairs += 1;
+            self.repair_succeeds
         }
     }
     fn apply(session: &mut Session, fake: &mut Fake, wish: Wish, revision: u64) {
@@ -2578,6 +2755,181 @@ mod tests {
             "raising stop must abort hanging final pactl promptly: {:?}",
             t_mid.elapsed()
         );
+    }
+
+    #[test]
+    fn h700_hdmi_unplug_stuck_codec_headphones_heals_speaker_and_respects_jack_bt_and_zero() {
+        // 1. Exact RG35XX SP HDMI-unplug scenario: 55 %, Speaker Switch = off, DAC = 63, DAC Switch = on,
+        //    Line Out = 19 / on, Headphone Jack = out, default_sink = codec headphones.
+        //    Also exercise prior owned Speaker = [1; 2] (from 0 % -> 55 %) so UCM's Speaker Switch = off
+        //    on route change is never mistaken for a manual user amixer edit (`self.yielded`).
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        f.set(Control::Line, 19);
+        apply(&mut s, &mut f, volume(55), 1);
+        assert!(f.audible());
+
+        // ROCKNIX output_monitor forces HiFi (Headphones) on HDMI unplug -> UCM turns Speaker Switch off.
+        f.set(Control::Speaker, 0);
+        f.set(Control::Dac, 63);
+        f.set(Control::DacOn, 1);
+        f.mixer.jack = false;
+        let hp55 = Wish { sink: HEADPHONES.into(), percent: 55, muted: false };
+        let t0 = f.now + Duration::from_millis(500);
+        s.update_at(&mut f, hp55.clone(), 1, t0);
+        assert_eq!(f.route_repairs, 0, "brief mismatch waits for STUCK_HEADPHONES_SETTLE");
+        assert!(!s.yielded, "UCM Speaker Switch off on headphone route change is not a manual edit");
+
+        // Still before settle: no premature repair.
+        s.update_at(&mut f, hp55.clone(), 1, t0 + Duration::from_millis(500));
+        assert_eq!(f.route_repairs, 0);
+
+        // At STUCK_HEADPHONES_SETTLE: worker repairs the stuck headphones route back to Speaker.
+        s.update_at(&mut f, hp55, 1, t0 + STUCK_HEADPHONES_SETTLE);
+        assert_eq!(f.route_repairs, 1, "sustained Headphones sink with Headphone Jack = out must repair");
+        assert!(s.route_repaired, "worker requests an immediate PipeWire re-poll");
+
+        // PipeWire now reports Speaker sink; even if Speaker Switch is still off, Session restores it.
+        s.route_repaired = false;
+        f.now = t0 + STUCK_HEADPHONES_SETTLE + Duration::from_millis(50);
+        apply(&mut s, &mut f, volume(55), 1);
+        assert!(f.audible(), "speaker must play again after HDMI unplug route repair");
+        assert_eq!(f.value(Control::Speaker), [1; 2]);
+        assert_eq!(f.value(Control::Dac), [63; 2]);
+        assert_eq!(f.value(Control::DacOn), [1; 2]);
+
+        // 2. Starting pocket-ui while WirePlumber is already stuck on HiFi (Headphones) with jack out.
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Speaker, 0);
+        f.set(Control::Line, 19);
+        f.mixer.jack = false;
+        let hp55 = Wish { sink: HEADPHONES.into(), percent: 55, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, hp55.clone(), 0, t0);
+        assert_eq!(f.route_repairs, 0);
+        s.update_at(&mut f, hp55, 0, t0 + STUCK_HEADPHONES_SETTLE);
+        assert_eq!(f.route_repairs, 1);
+        f.now = t0 + STUCK_HEADPHONES_SETTLE + Duration::from_millis(50);
+        apply(&mut s, &mut f, volume(55), 0);
+        assert!(f.audible() && f.value(Control::Speaker) == [1; 2], "startup stuck-headphones must heal to speaker");
+
+        // 3. Counter-probe: real wired headphones plugged in (Headphone Jack = in) -> NEVER repairs, Speaker stays OFF.
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Speaker, 0);
+        f.mixer.jack = true;
+        let hp55 = Wish { sink: HEADPHONES.into(), percent: 55, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, hp55.clone(), 0, t0);
+        s.update_at(&mut f, hp55.clone(), 0, t0 + STUCK_HEADPHONES_SETTLE * 10);
+        assert_eq!(f.route_repairs, 0, "plugged headphones must never be switched to speaker");
+        assert_eq!(f.value(Control::Speaker), [0; 2]);
+        assert!(!f.audible());
+
+        // 4. Counter-probe: Bluetooth audio active -> NEVER repairs, codec stays muted.
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        apply(&mut s, &mut f, volume(55), 0);
+        let bt = Wish { sink: "bluez_output.AC_80_0A_12_34_56.1".into(), percent: 55, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, bt.clone(), 0, t0);
+        s.update_at(&mut f, bt, 0, t0 + STUCK_HEADPHONES_SETTLE * 10);
+        assert_eq!(f.route_repairs, 0, "Bluetooth audio must stay untouched");
+        assert_eq!(f.value(Control::Speaker), [0; 2]);
+        assert_eq!(f.value(Control::DacOn), [0; 2]);
+
+        // 5. Counter-probe: 0 % on the shelf -> repairs route to Speaker, then immediately silences Speaker/DAC!
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        let hp0 = Wish { sink: HEADPHONES.into(), percent: 0, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, hp0.clone(), 0, t0);
+        s.update_at(&mut f, hp0, 0, t0 + STUCK_HEADPHONES_SETTLE);
+        assert_eq!(f.route_repairs, 1);
+        // Simulate UCM's Speaker EnableSequence turning Speaker on and DAC to 63 on profile switch.
+        f.set(Control::Speaker, 1);
+        f.set(Control::Dac, 63);
+        f.set(Control::DacOn, 1);
+        f.now = t0 + STUCK_HEADPHONES_SETTLE + Duration::from_millis(50);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(
+            [f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)],
+            [[0; 2]; 3],
+            "0 % on the shelf must keep speaker amp and DAC off after route repair"
+        );
+        assert!(!f.audible());
+
+        // 6. Counter-probe: 0 % while a game is running -> keeps Speaker route clocked behind Line Out mute.
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        let hp0 = Wish { sink: HEADPHONES.into(), percent: 0, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, hp0.clone(), 0, t0);
+        s.update_at(&mut f, hp0, 0, t0 + STUCK_HEADPHONES_SETTLE);
+        assert_eq!(f.route_repairs, 1);
+        f.set(Control::Speaker, 1);
+        f.set(Control::Dac, 63);
+        f.set(Control::DacOn, 1);
+        f.now = t0 + STUCK_HEADPHONES_SETTLE + Duration::from_millis(50);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Line), [0; 2]);
+        assert_eq!(f.value(Control::Dac), [0; 2]);
+        assert_eq!(f.value(Control::DacOn), [1; 2]);
+        assert_eq!(f.value(Control::Speaker), [1; 2]);
+        assert!(!f.audible());
+
+        // 7. Counter-probe: Night volume (5 % hardware floor) heals back to speaker without altering Line Out.
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 2);
+        apply(&mut s, &mut f, volume(5), 0);
+        f.set(Control::Speaker, 0);
+        let hp5 = Wish { sink: HEADPHONES.into(), percent: 5, muted: false };
+        let t0 = f.now;
+        s.update_at(&mut f, hp5.clone(), 0, t0);
+        s.update_at(&mut f, hp5, 0, t0 + STUCK_HEADPHONES_SETTLE);
+        assert_eq!(f.route_repairs, 1);
+        f.now = t0 + STUCK_HEADPHONES_SETTLE + Duration::from_millis(50);
+        apply(&mut s, &mut f, volume(5), 0);
+        assert!(f.audible());
+        assert_eq!(f.value(Control::Speaker), [1; 2]);
+        assert_eq!(f.value(Control::Line), [2; 2], "night floor Line Out level stays untouched");
+    }
+
+    #[test]
+    fn session_route_tracks_effective_output_across_speaker_headphones_and_external_sinks() {
+        use crate::audio_route::RouteKind;
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+
+        // Built-in speaker with jack unplugged -> Speaker.
+        apply(&mut s, &mut f, volume(20), 0);
+        assert_eq!(s.route, Some(RouteKind::Speaker));
+
+        // Stuck Headphones sink while ALSA jack reads unplugged -> Speaker (never allows night steps).
+        let hp_wish = Wish { sink: HEADPHONES.into(), percent: 5, muted: false };
+        let now = f.now;
+        s.update_at(&mut f, hp_wish.clone(), 0, now);
+        assert_eq!(s.route, Some(RouteKind::Speaker));
+
+        // Wired headphones plugged in -> WiredHeadphones.
+        f.mixer.jack = true;
+        apply(&mut s, &mut f, hp_wish, 0);
+        assert_eq!(s.route, Some(RouteKind::WiredHeadphones));
+
+        // Bluetooth, USB and HDMI sinks resolve to their own non-speaker routes even with jack unplugged.
+        f.mixer.jack = false;
+        for (sink, expected) in [
+            ("bluez_output.AA_BB_CC_DD_EE_FF.1", RouteKind::BluetoothHeadphones),
+            ("alsa_output.usb-Audio_DAC-00.analog-stereo", RouteKind::UsbHeadphones),
+            ("alsa_output.platform-hdmi-sound.stereo-fallback", RouteKind::ExternalDisplay),
+        ] {
+            apply(&mut s, &mut f, Wish { sink: sink.into(), percent: 15, muted: false }, 0);
+            assert_eq!(s.route, Some(expected), "sink {sink}");
+        }
+
+        // Returning to built-in speaker switches live route back to Speaker.
+        apply(&mut s, &mut f, volume(5), 0);
+        assert_eq!(s.route, Some(RouteKind::Speaker));
     }
 
 }

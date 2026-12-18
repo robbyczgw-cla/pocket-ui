@@ -33,6 +33,11 @@ import android.widget.FrameLayout;
  *    Screen off (black until a tap); Manual & notes (`shows` 4) starts on the first of them, on the desk when it has
  *    none. None of these taps reaches the game: no pause, no Continue, no save slot. The pause shows the paused deck
  *    as before and Continue comes back to the same tab, page and zoom.
+ *  - The companion's home there is the companion deck the player paints (`src/companion_deck.rs`, `player_lower.rs`):
+ *    the save slots with Save and Load (a second tap for Load and for Save over a save), Fast forward, Screenshot,
+ *    Mute, Pause menu, Screen off and the live achievements. Its taps go to the player's GL thread
+ *    (`nativeCompanionTap`); its picture comes after a frame that changed it ({@link #COMPANION},
+ *    `nativeCompanionPixels`, read on a thread of its own). Never for a DS game: the panel is the game's there.
  *
  *  The Presentation never takes the focus (`FLAG_NOT_FOCUSABLE`), so the pad stays with the game above; if another
  *  display's window steals it while the game stays resumed, {@link #topResumed} reclaims it. It goes with the player's
@@ -69,6 +74,26 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     interface Taps { void tap(float x, float y, long slots); }
     /** `nativeLowerState`'s bit: the slots changed, ask for them again (lower_deck::SLOTS_CHANGED). */
     static final int SLOTS_CHANGED = 0x10;
+    /** `nativeLowerState`'s bit: the companion deck has a new picture ({@link #companionChanged}). */
+    static final int COMPANION = 0x20;
+    /** `nativeLowerState`'s bit: the pause menu is open above (lower_deck::PAUSED). */
+    static final int PAUSED = 0x40;
+
+    /** The companion deck (player_lower.rs): its place and the game's first reading tab, a tap (GL thread both; the tap
+     *  answers 2 for the reading, 3 for Screen off), its last picture (width, height, then ARGB pixels; any thread) and
+     *  its end. */
+    static native void nativeCompanionOpen(int w, int h, float xdpi, float ydpi, int dpi, int reading);
+    /** `generation`: the picture's on the panel (its {@link LowerManualView.CompanionDeck#tap}); a tap on an older one
+     *  does nothing. */
+    static native int nativeCompanionTap(long generation, float x, float y);
+    static native int[] nativeCompanionPixels();
+    static native void nativeCompanionClose();
+    /** Reads the companion deck's pictures off the GL and UI threads, one at a time. */
+    private final java.util.concurrent.ExecutorService companionReader = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "lower-companion");
+        t.setDaemon(true);
+        return t;
+    });
     /** The four slots the deck shows (lower_deck::SLOTS). */
     private static final int SLOTS = 4;
     /** How dark the split DS screen goes under the pause's controls (0-255). */
@@ -87,12 +112,15 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     private final Taps taps;
     /** Runs a task on the player's GL thread and asks for a frame. */
     private final java.util.function.Consumer<Runnable> gl;
-    private Window window;
+    /** UI thread; read on the GL thread by {@link #companionChanged}. */
+    private volatile Window window;
     private String lastTable;
     private int lastOwnDisplay = -1;
     private boolean listening;
     /** 0 black / live DS surface, 1 the paused deck, 2 the paused deck with Continue (`lower_deck::Shows::code`). UI thread. */
     private int shows;
+    /** Whether the upper pause menu is open: dims and locks Console desk while keeping Manual & notes readable. UI thread. */
+    private boolean paused;
     /** The calm paused deck, the pixels that differ with its controls, with Swap screens and with filled slot labels
      *  (read on a thread of their own), and where the slots' pictures go. */
     private volatile Bitmap base, patch, swapPatch;
@@ -433,18 +461,20 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
         }
     }
 
-    /** What to show now (`lower_deck::Shows::code`) and the slots when they changed (`nativeLowerSlots`'s lines, else
-     *  null), UI thread. The paused deck fades in briefly over black or the DS surface; returning to playing (`0`) drops
-     *  it at once so black or the live DS surface is back immediately. */
-    void show(int code, String slotLines) {
+    /** What to show now (`lower_deck::Shows::code`), the slots when they changed (`nativeLowerSlots`'s lines, else
+     *  null), and whether the pause menu is open above (`lowerPaused`), UI thread. Single-screen companion modes keep
+     *  the companion view visible during pause (Console desk dimmed/locked, Manual & notes readable) and Off stays pure
+     *  black; split DS games fade in the dark Continue/Swap overlay over the dimmed DS surface. */
+    void show(int code, String slotLines, boolean lowerPaused) {
         if (slotLines != null) slots(slotLines);
         Window w = window;
         // A split DS game's other screen owns the panel while playing: never the desk over it (the view hands it While
         // playing Off; this holds should a play code come anyway).
         if (ds && code >= PLAY_DECK) code = 0;
-        if (code == shows) return;
+        if (code == shows && lowerPaused == paused) return;
         boolean wasHidden = shows == 0 || shows >= PLAY_DECK;
         shows = code;
+        paused = lowerPaused;
         if (w == null) return;
         w.syncPlay();
         if (w.hasDsSurface) {
@@ -481,6 +511,43 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     void gameVisible() {
         opening = false;
         redraw();
+    }
+
+    /** After a frame (GL thread): the companion deck has a new picture. It is read on a thread of its own and shown on
+     *  the UI thread, only by the window it was asked for (a picture painted for an earlier window or display is let
+     *  go); a later picture wins. */
+    void companionChanged() {
+        final Window asked = window;
+        if (asked == null) return;
+        try {
+            companionReader.execute(() -> {
+                int[] got;
+                try { got = nativeCompanionPixels(); }
+                catch (Throwable e) { android.util.Log.w(TAG, "lower display: companion picture", e); return; }
+                if (got == null || got.length < 4) return;
+                int w = got[0], h = got[1];
+                long generation = ((long) got[2] << 32) | (got[3] & 0xffffffffL);
+                if (w <= 0 || h <= 0 || got.length != 4 + w * h) return;
+                Bitmap made;
+                try { made = Bitmap.createBitmap(got, 4, w, w, h, Bitmap.Config.ARGB_8888); }
+                catch (RuntimeException | OutOfMemoryError e) { android.util.Log.w(TAG, "lower display: companion picture", e); return; }
+                activity.runOnUiThread(() -> {
+                    Window win = window;
+                    LowerManualView c = win == null || win != asked ? null : win.companion;
+                    if (c == null) { made.recycle(); return; }
+                    c.setCompanionPicture(made, generation);
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException gone) {
+            // The player is ending.
+        }
+    }
+
+    /** The game ends for good (the player's teardown): the display is let go and the picture reader stops; a picture
+     *  still being read is dropped. UI thread. */
+    void end() {
+        stop();
+        companionReader.shutdownNow();
     }
 
     private void redraw() {
@@ -600,6 +667,7 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
                 } else if (!play) {
                     c.setVisibility(View.GONE);
                 }
+                c.setPaused(paused);
             }
             deck.invalidate();
         }
@@ -613,6 +681,7 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
             if (c == null) return;
             c.close();
             if (root != null) root.removeView(c);
+            gl.accept(PlayerSecond::nativeCompanionClose);
         }
 
         @Override public void surfaceCreated(SurfaceHolder holder) {
@@ -669,6 +738,22 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
         v.setGameExtras(reading[R_CONTROLS], reading[R_INFO]);
         v.setAchievementsText(reading[R_ACHIEVEMENTS]);
         v.setMapPath(reading[R_MAP]);
+        final android.util.DisplayMetrics m = context.getResources().getDisplayMetrics();
+        v.setCompanionDeck(new LowerManualView.CompanionDeck() {
+            @Override public void place(int w, int h, int readingTab) {
+                gl.accept(() -> nativeCompanionOpen(w, h, m.xdpi, m.ydpi, m.densityDpi, readingTab));
+            }
+            @Override public void tap(long generation, float x, float y) {
+                gl.accept(() -> {
+                    int answer = nativeCompanionTap(generation, x, y);
+                    if (answer == 0) return;
+                    activity.runOnUiThread(() -> {
+                        Window win = window;
+                        if (win != null && win.companion == v) v.companionAnswer(answer);
+                    });
+                });
+            }
+        });
         return v;
     }
 
@@ -685,13 +770,15 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
 
         @Override protected void onDraw(Canvas c) {
             Bitmap b = base;
-            // While playing: black under the companion (and until it comes).
+            // While playing or paused in a companion mode: black under the companion (and until it comes).
             if (shows >= PLAY_DECK) return;
-            if ((!opening && shows == 0) || b == null) return;
-            Rect to = fit(b.getWidth(), b.getHeight(), getWidth(), getHeight());
-            float k = to.width() / (float) b.getWidth();
             Window w = window;
             boolean split = w != null && w.hasDsSurface;
+            // Only split DS games cover their initial blank EGL frames with the dark base deck; one-screen Off stays
+            // pure OLED black from frame 0 through pause.
+            if ((!(split && opening) && shows == 0) || b == null) return;
+            Rect to = fit(b.getWidth(), b.getHeight(), getWidth(), getHeight());
+            float k = to.width() / (float) b.getWidth();
             // Over the split DS screen: that screen dimmed, the deck's controls over it (the calm deck's console would
             // hide where the game stands). Else the whole deck.
             if (split && !opening) {

@@ -136,6 +136,12 @@ pub trait Hw: Send + Sync {
     /// Stores the level for the next start (runs ROCKNIX's `brightness set`; slow, call it once the level has settled).
     fn persist_brightness(&self, pct: u8);
     fn volume(&self) -> Option<u8>;
+    /// Android media volume steps (`index, max, muted`); `None` on Linux/Brick where volume is a percentage.
+    fn volume_levels(&self) -> Option<crate::volume_steps::Levels> {
+        None
+    }
+    /// Sets Android's media volume directly to step `index`; no-op where `volume_levels` is `None`.
+    fn set_volume_index(&self, _index: u32) {}
     /// Whether the output is muted (the volume stays where it was); `None` where that can't be asked. A process, like
     /// `volume`: call it from a worker.
     fn muted(&self) -> Option<bool> {
@@ -1016,6 +1022,8 @@ pub struct MockState {
     pub brightness: u8,
     pub volume: u8,
     pub muted: bool,
+    /// Optional discrete Android media volume steps for testing Android night volume stepping.
+    pub volume_levels: Option<crate::volume_steps::Levels>,
     /// What `sound` answers.
     pub sound: crate::audio_route::Sound,
     pub wifi: bool,
@@ -1047,6 +1055,7 @@ impl Default for MockState {
             brightness: 60,
             volume: 45,
             muted: false,
+            volume_levels: None,
             sound: crate::audio_route::Sound::Speaker,
             wifi: true,
             wifi_wanted: true,
@@ -1176,13 +1185,38 @@ impl Hw for MockHw {
         self.with(|s| s.persisted_brightness = Some(pct));
     }
     fn volume(&self) -> Option<u8> {
-        Some(self.with(|s| s.volume))
+        Some(self.with(|s| match s.volume_levels {
+            Some(lv) => if lv.muted { 0 } else { lv.percent() },
+            None => s.volume,
+        }))
     }
     fn muted(&self) -> Option<bool> {
-        Some(self.with(|s| s.muted))
+        Some(self.with(|s| match s.volume_levels {
+            Some(lv) => lv.muted,
+            None => s.muted,
+        }))
     }
     fn set_volume(&self, pct: u8) {
-        self.with(|s| s.volume = pct.min(100));
+        self.with(|s| {
+            s.volume = pct.min(100);
+            if let Some(lv) = s.volume_levels.as_mut() {
+                lv.index = crate::volume_steps::index_for(pct, *lv);
+                lv.muted = lv.index == 0;
+            }
+        });
+    }
+    fn volume_levels(&self) -> Option<crate::volume_steps::Levels> {
+        self.with(|s| s.volume_levels)
+    }
+    fn set_volume_index(&self, index: u32) {
+        self.with(|s| {
+            if let Some(lv) = s.volume_levels.as_mut() {
+                lv.index = index.min(lv.max);
+                lv.muted = lv.index == 0;
+                s.volume = if lv.muted { 0 } else { lv.percent() };
+                s.muted = lv.muted;
+            }
+        });
     }
     fn sound(&self) -> Option<crate::audio_route::Sound> {
         Some(self.with(|s| s.sound.clone()))
@@ -1455,6 +1489,20 @@ impl Hw for AutoHw {
         } else {
             self.mock.volume()
         }
+    }
+    fn volume_levels(&self) -> Option<crate::volume_steps::Levels> {
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        {
+            return crate::android_controls::levels();
+        }
+        None
+    }
+    fn set_volume_index(&self, index: u32) {
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        {
+            return crate::android_controls::set_volume_index(index);
+        }
+        let _ = index;
     }
     fn muted(&self) -> Option<bool> {
         #[cfg(all(target_os = "android", feature = "handheld"))]

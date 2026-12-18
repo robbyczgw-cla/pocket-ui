@@ -59,6 +59,27 @@ The list is read again after pairing, from the page, and 40 s after each start w
 After a read, RomM's covers go into the cover cache (`covers::cover_path`) for games without one: PNG as it is, JPEG
 turned into PNG, anything else (WebP) left to the libretro box art. RomM's description of a game goes on its card when the player's gamelist has none (`Summary::Romm`, "From your RomM server"; a Wikipedia text on hand comes first).
 
+### Box art from RomM first
+
+`romm_shelf::Prefs::romm_first` (`shelf.json`, written only while on; Off for every pairing until the player switches
+**Box art from RomM first** on the RomM page). When it is on, `romm::covers_first` runs at the start of every box art
+download, before anyone else is asked: in `game_pictures::run_with_policy` (the automatic run, Get box art, a card's art,
+Look up artwork again) and in `screenscraper::run_until` when the run wants `Face::Cover`. For each game without box art
+(`covers::active_cover_path`, so a player's own cover counts) it finds the list entry (`Catalog::find`, merged shelves by
+`region_pairs::own_system`) and fetches its cover (`fetch_cover`). What it can't give stays missing, and the libretro
+collection and ScreenScraper fill it as before. A server that doesn't answer (or no longer accepts the token) ends this
+part after one try; a cover that failed is not asked again until the next start (`COVER_MISSES`). Switching it on starts
+the automatic run once the choice is written (`RommNews::FirstOn`). Box art already there is never replaced; Look up
+artwork again on a card removes it first, so that is the way to swap a cover for RomM's.
+
+`fetch_cover` takes the server's own copy (`path_cover_large`, else `path_cover_small`) with the token. Without one, it
+takes RomM's `url_cover` (`Entry::cover_url`) only as an `https://` address with a host and no login in it
+(`outside_cover`), and fetches it with an empty token: no `Authorization` header on any way to the server (curl's config,
+`Plain`, `RommHttp.java`). A server path is decoded and encoded again part by part; a `.` or `..` part is refused
+(`server_path`). The transfer is capped at `MAX_COVER` (8 MiB), the picture is decoded whole as the shelf reads it
+(`game_pictures::acceptable`, `image::load_image_fitted`), and one rename puts it in place only when no cover appeared
+meanwhile.
+
 ## The download
 
 A start of a RomM game hands a `RommFetch` to the launch's preparation (`app_launch::prepare`), which runs beside the start's

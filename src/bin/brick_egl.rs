@@ -75,11 +75,12 @@ fn shaders(window: &str, screen: (i32, i32), frames: usize) {
     let scenes: [(&str, &str, u32, u32, f32); 2] = [("gba", "gba", 240, 160, 1.5), ("snes", "snes", 256, 224, 4.0 / 3.0)];
     let mut cases: Vec<Vec<(&str, &str)>> = Vec::new();
     for sharpness in ["sharp", "crisp", "soft"] {
-        for effect in ["none", "grid", "scanlines", "crt"] {
+        for effect in ["none", "grid", "simpletex", "pixeltrans", "scanlines", "crt"] {
             cases.push(vec![("sharpness", sharpness), ("effect", effect)]);
         }
     }
     cases.push(vec![("effect", "grid"), ("lcd_colour", "on")]);
+    cases.push(vec![("sharpness", "crisp"), ("effect", "pixeltrans"), ("lcd_colour", "on")]);
     for frame in ["auto", "ambient", "shell", "brick", "crt", "arcade", "glow"] {
         cases.push(vec![("scaling", "integer-smaller"), ("frame", frame)]);
     }

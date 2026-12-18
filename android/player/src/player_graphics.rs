@@ -89,6 +89,7 @@ struct Drawn {
     flip_y: bool,
     active_uv: (f32, f32),
     lines: f32,
+    pt: pocket_ui::picture_fx::PtProfile,
     variant: pocket_ui::video_program::Variant,
 }
 impl Graphics {
@@ -538,7 +539,8 @@ impl Graphics {
                 gl.viewport(x, y, w, h);
                 let (iw, ih) = (iw.max(1) as f32, ih.max(1) as f32);
                 let lines = pocket_ui::picture_fx::crt_lines(ih as u32, self.upscaled_3d, pocket_ui::picture_fx::native_lines(&self.system));
-                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (w as f32 / iw, h as f32 / ih), turns: 0, bgr, lines };
+                let pt = pocket_ui::picture_fx::pt_profile(&self.system);
+                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (w as f32 / iw, h as f32 / ih), turns: 0, bgr, lines, pt };
                 self.picture_programs.get(gl, variant).draw_region(gl, &pass, flip_y, active_uv);
                 if crop.is_some() {
                     gl.disable(glow::SCISSOR_TEST);
@@ -548,7 +550,7 @@ impl Graphics {
                     GamePicture::Shared { texture, .. } => texture,
                     _ => self.game_textures[self.game_slot],
                 };
-                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, variant });
+                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, pt, variant });
                 if shared {
                     gl.bind_sampler(0, None);
                 }
@@ -611,7 +613,7 @@ impl Graphics {
                 gl.bind_sampler(0, sampler);
             }
             let (iw, ih) = last.size;
-            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines };
+            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines, pt: last.pt };
             self.picture_programs.get(gl, last.variant).draw_region(gl, &pass, last.flip_y, last.active_uv);
             if sampler.is_some() {
                 gl.bind_sampler(0, None);

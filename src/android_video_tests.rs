@@ -173,6 +173,8 @@ fn android_shared_gles_picture_holds_across_pause_rotation_continue_and_core_swi
             (Sharpness::Crisp, Effect::SoftGlow, false),
             (Sharpness::Crisp, Effect::SimpleTex, false),
             (Sharpness::Crisp, Effect::SimpleTex, true),
+            (Sharpness::Crisp, Effect::PixelTransparency, false),
+            (Sharpness::Crisp, Effect::PixelTransparency, true),
             (Sharpness::Crisp, Effect::Crt, false),
             (Sharpness::Crisp, Effect::Trinitron, false),
         ] {
@@ -363,7 +365,7 @@ fn a_real_core_continue_presents_a_visible_frame_and_earlier() {
     cold_continue(&library, &rom, &dir, 180, 0, None);
 }
 
-const LOOKS: [&str; 9] = ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "scanlines", "oldtv", "trinitron"];
+const LOOKS: [&str; 10] = ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "scanlines", "oldtv", "trinitron"];
 fn linux_variant(i: usize) -> crate::video_program::Variant {
     let (sharpness, effect) = crate::look::Look::from_value(LOOKS[i]).and_then(|l| l.canonical()).unwrap();
     (crate::video::Sharpness::parse(sharpness), crate::video::Effect::parse(effect), false)
@@ -381,7 +383,27 @@ fn every_android_look_draws_linux_s_pixels() {
     let px: Vec<u32> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (x + y) % 3 == 0 { 0xff_f0_20 } else if x > y { 0x20_60_e0 } else { 0x10_10_10 } }).collect();
     let image = Image { w, h, px: px.clone() };
     let overlay = vec![0; 32 * 32];
+    // A white-and-dark frame to prove system-specific Pixel Transparency backing profiles (GB, GBC, GBA) and GBA
+    // LCD colours match pixel-for-pixel between Android and Linux (rendered while Android's EGL context is current).
+    let white_dark = Image {
+        w,
+        h,
+        px: (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 3 && y < 3 {
+                    0x00_00_00
+                } else if x >= 5 && y >= 5 {
+                    0x60_a0_40
+                } else {
+                    0xff_ff_ff
+                }
+            })
+            .collect(),
+    };
+    let pt_cases = [("gb", false), ("gbc", false), ("gba", false), ("gba", true)];
     let mut android = Vec::new();
+    let mut android_pt: Vec<Vec<u8>> = Vec::new();
     {
         let Some((mut gfx, context, _fbo)) = compositor() else { return };
         for look in 0..LOOKS.len() {
@@ -390,6 +412,13 @@ fn every_android_look_draws_linux_s_pixels() {
             // GL's rows run bottom to top; Linux's offscreen read gives them top to bottom.
             let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
             android.push(rows);
+        }
+        for &(system, lcd_colour) in &pt_cases {
+            gfx.system = system.to_string();
+            gfx.variant = (crate::video::Sharpness::Crisp, crate::video::Effect::PixelTransparency, lcd_colour);
+            gfx.present(&overlay, (32, 32), (0, 0, 32, 32), Some((&white_dark, Area::new(0, 0, 32, 32))), true, &[], None, ((32, 32), (0, 0, 32, 32)));
+            let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
+            android_pt.push(rows);
         }
         drop(gfx);
         drop(context);
@@ -409,6 +438,24 @@ fn every_android_look_draws_linux_s_pixels() {
             assert_ne!(drawn, &android[0], "Look {} draws like Clean", LOOKS[look]);
         }
     }
+    let wd_data: Vec<u8> = white_dark.px.iter().flat_map(|p| p.to_le_bytes()).collect();
+    linux.upload(&crate::libretro::Frame { width: w, height: h, pitch: (w * 4) as usize, format: crate::libretro::PIXEL_XRGB8888, data: wd_data });
+    for (&(system, lcd_colour), android_shot) in pt_cases.iter().zip(&android_pt) {
+        linux.set_frame_source(system, &[]);
+        let settings = crate::video::VideoSettings {
+            scaling: crate::video::Scaling::Fullscreen,
+            sharpness: crate::video::Sharpness::Crisp,
+            effect: crate::video::Effect::PixelTransparency,
+            lcd_colour,
+            ..Default::default()
+        };
+        let want = linux.render_offscreen(32, 32, 0.0, &settings);
+        let worst = android_shot.chunks_exact(4).zip(want.chunks_exact(4)).map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()).max().unwrap();
+        assert!(worst <= 2, "Pixel Transparency {system} (lcd_colour={lcd_colour}): Android differs from Linux by {worst}");
+    }
+    assert_ne!(android_pt[0], android_pt[1], "GB and GBC backing tints must differ on Android too");
+    assert_ne!(android_pt[1], android_pt[2], "GBC and GBA backing tints must differ on Android too");
+    assert_ne!(android_pt[2], android_pt[3], "GBA LCD colours must visibly change Pixel Transparency on Android too");
 }
 
 /// The player has no picture shader of its own any more: the picture pass is `video_program`'s.
@@ -1156,7 +1203,6 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("time", "Android owns clock and timezone"),
         ("sleep", "Android owns screen sleep and power management"),
         ("storage", "Linux SD-card usage breakdown and clean-ups; Android exposes Hidden games directly under Settings › Games"),
-        ("web", "Linux local web share service"),
         ("pc_streaming", "Linux PC streaming setup"),
         ("night_light", "Android owns night light / blue-light filter"),
         ("screen_colour", "Android owns display colour profile"),
@@ -1179,10 +1225,17 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("controllers", "Linux controller mapping list; Android uses InputDevice roster"),
         ("kids", "Kids mode has no exit lock in Android player"),
         ("import_saves", "Linux SD-card separate saves folder importer (Android uses Save backup ZIP)"),
+        ("card_import", "Linux copy from another mounted card or drive (Android reads picked folders in place, Save backup for saves)"),
         ("tv_plays_game", "Cabinet TV live demo runs a second Linux pocket-core process; Android player is a separate Activity"),
         ("game_table", "In-game Manual & notes reader is Linux pocket-core only"),
         ("clock_format", "The status corner follows Android's own 12/24-hour setting (phone_corner)"),
     ];
+    // The other way round: every page only Android has is hidden on Linux, shown on Android and documented.
+    for &key in device::ANDROID_ONLY {
+        assert!(device::hides_with(key, true, false, false, false), "{key} is Android's alone");
+        assert!(!device::hides_with(key, false, false, true, false), "{key} shows on Android");
+        assert!(platforms_doc.contains(&format!("`{key}`")), "docs/PLATFORMS.md must document Android-only key `{key}`");
+    }
     let hides_actual: BTreeSet<&str> = device::ANDROID_HIDES.iter().copied().collect();
     let hides_ledger: BTreeSet<&str> = HIDDEN_LEDGER.iter().map(|(k, _)| *k).collect();
     assert_eq!(
@@ -1834,4 +1887,83 @@ fn cold_start_view_shows_the_games_own_cover_or_its_title_on_black() {
         let (_, drawn) = crate::text::boxes::capture_drawn(|| assert!(video::Opening::default().paint(&mut pixels, &mut text, panel, "")));
         assert!(drawn.iter().any(|(_, _, s)| s.starts_with("Starting")), "{panel:?}: an empty title still says Starting");
     }
+}
+
+/// Settings → Games → RomM → Box art from RomM first is the same on Android as on Linux: the RomM page is shown with
+/// Android's profile too (`device::hides_in`), a paired page has the row on both, and its On reaches the box art run of
+/// either (`romm::covers_first`, through the platform's own way to the server).
+#[test]
+fn romm_box_art_from_romm_first_is_not_dropped_on_android() {
+    use crate::romm_page::{Action, RommPage, Row, Summary};
+    for android in [false, true] {
+        assert!(!crate::device::hides_in("romm", false, false, android), "the RomM page, android={android}");
+    }
+    let account = crate::romm::Account { server: "http://nas:8080".into(), user: "player".into(), saves: true, ..Default::default() };
+    let mut page = RommPage::new(Some(account), None, Some(Summary { games: 3, systems: 1, ..Summary::default() }));
+    page.sel = page.rows().iter().position(|r| *r == Row::ArtFirst).expect("the row on a paired page");
+    let Action::SetShelf(prefs) = page.press(crate::pad::Button::East, crate::pad::Button::East, crate::pad::Button::South) else { panic!("A switches it") };
+    let dir = crate::testutil::TestDir::new("romm-first-android");
+    prefs.save(&dir).unwrap();
+    assert!(crate::romm_shelf::Prefs::load(&dir).romm_first, "kept where the box art run of both platforms reads it");
+}
+
+/// Android GBA shader colour correction must match Linux (`VideoSettings::lcd_colours`): when the core already
+/// corrects colours (`core_colour`), the shader's LCD colour pass steps back across every LCD-colour-capable look,
+/// and stays off across Picture setting edits (`derive`) until the core option is switched back off.
+#[test]
+fn android_gba_core_colour_disables_double_shader_correction() {
+    use crate::core_options::FileOption;
+    use crate::video::{Effect, Sharpness};
+
+    let dir = crate::testutil::TestDir::new("android-gba-core-colour");
+    let mut s = picture::Settings::load(&dir, "gba", std::path::Path::new("Minish.gba"), Default::default());
+    let core_on = [FileOption {
+        key: "mgba_color_correction".into(),
+        current: "GBA".into(),
+        ..Default::default()
+    }];
+    let core_off = [FileOption {
+        key: "mgba_color_correction".into(),
+        current: "OFF".into(),
+        ..Default::default()
+    }];
+
+    for (effect_val, expected_effect) in [
+        ("grid", Effect::Grid),
+        ("simpletex", Effect::SimpleTex),
+        ("pixeltrans", Effect::PixelTransparency),
+    ] {
+        s.sync_core_colour(&core_off);
+        s.set_values(&[
+            ("sharpness", "crisp".into()),
+            ("effect", effect_val.into()),
+            ("lcd_colour", "on".into()),
+        ]).unwrap();
+        assert_eq!(
+            s.variant("gba"),
+            (Sharpness::Crisp, expected_effect, true),
+            "{effect_val}: shader LCD colours apply when core colour correction is off"
+        );
+        assert_eq!(s.variant("gba").2, s.video.lcd_colours("gba"), "{effect_val}: Android matches Linux with core_colour=false");
+
+        s.sync_core_colour(&core_on);
+        assert_eq!(
+            s.variant("gba"),
+            (Sharpness::Crisp, expected_effect, false),
+            "{effect_val}: core colour correction disables shader LCD colours to prevent double correction"
+        );
+        assert_eq!(s.variant("gba").2, s.video.lcd_colours("gba"), "{effect_val}: Android matches Linux with core_colour=true");
+
+        // Changing another Picture option triggers `derive()`; core_colour must not be silently cleared.
+        s.set_values(&[("scaling", "fullscreen".into())]).unwrap();
+        assert_eq!(
+            s.variant("gba"),
+            (Sharpness::Crisp, expected_effect, false),
+            "{effect_val}: derive() preserves active core_colour"
+        );
+    }
+
+    // Turning the core option back off restores shader LCD colour correction immediately.
+    s.sync_core_colour(&core_off);
+    assert_eq!(s.variant("gba"), (Sharpness::Crisp, Effect::PixelTransparency, true));
 }

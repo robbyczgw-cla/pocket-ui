@@ -36,28 +36,46 @@ if [ "${1:-}" = --quick ]; then quick=1; shift; fi
 case ${1:-} in --*) echo "usage: scripts/gate.sh [--quick] [worktree]" >&2; exit 2 ;; esac
 dir=${1:-$(cd "$(dirname "$0")/.." && pwd)}
 cd "$dir" || exit 2
-# GATE_SHARD (full gate only): all (default), or disjoint parts of the same full gate across hosts:
-#   main  = everything except the Brick stage (unpartitioned)
-#   main1 = primary partitioned main shard (compile-first, cheap checks, nextest --partition count:1/N,
-#           doctests, shells, JVM companion, i18n snapshots, serial timing; default 1/2)
-#   main2..mainN = worker nextest partition count:K/N only (default 2/2 for main2)
-#   brick = only the Brick stage
-# GATE_NEXTEST_PART (optional I/N, 1 <= I <= N, N >= 2) overrides the partition for main1/main2..mainN.
+# GATE_SHARD: all (default), or disjoint parts of the same gate across hosts:
+#   main  = full gate without the Brick stage (unpartitioned, GATE_FULL=1)
+#   main1 = primary partitioned full-gate shard (compile-first, cheap checks, nextest --partition count:1/N,
+#           doctests, shells, JVM companion, i18n snapshots, serial timing; default 1/2, GATE_FULL=1)
+#   main2..mainN = worker full-gate nextest partition count:K/N only (default 2/2 for main2, GATE_FULL=1)
+#   brick = only the Brick stage (GATE_FULL=1)
+#   fast1 = primary partitioned merge-gate shard (full fast/merge tier incl. Brick when selected,
+#           nextest --partition count:1/N; default 1/2, GATE_FULL unset)
+#   fast2..fastN = worker merge-gate nextest partition count:K/N only (exact same diff-based target
+#           and filter selection as fast1; default 2/2 for fast2, GATE_FULL unset)
+# GATE_NEXTEST_PART (optional I/N, 1 <= I <= N, N >= 2) overrides the partition for main1..mainN and fast1..fastN.
+# GATE_FAIL_FAST=1 (merge gate only, ignored when GATE_FULL=1): pass --fail-fast to nextest and stop
+# parallel lanes early on test failure instead of running the rest of the suite. Default: --no-fail-fast.
 shard=${GATE_SHARD:-all}
 nextest_part=${GATE_NEXTEST_PART:-}
 is_worker_shard=0
+nextest_ff=--no-fail-fast
+case ${GATE_FAIL_FAST:-0} in
+    0|'') ;;
+    1) [ -n "${GATE_FULL:-}" ] || nextest_ff=--fail-fast ;;
+    *) echo "GATE: unknown GATE_FAIL_FAST=${GATE_FAIL_FAST} (use 0 or 1)"; exit 2 ;;
+esac
 case $shard in
     all)
-        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN, not all"; exit 2; } ;;
+        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN or fast1/fast2..fastN, not all"; exit 2; } ;;
     brick)
         [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
         [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART cannot be combined with GATE_SHARD=brick"; exit 2; } ;;
     main)
         [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
         [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN, not main"; exit 2; } ;;
-    main[1-9]|main[1-9][0-9]*)
-        [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
-        shard_num=${shard#main}
+    main[1-9]|main[1-9][0-9]*|fast[1-9]|fast[1-9][0-9]*)
+        case $shard in
+            main*)
+                [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
+                shard_num=${shard#main} ;;
+            fast*)
+                [ -z "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard is for the merge gate only (use main1..mainN with GATE_FULL=1)"; exit 2; }
+                shard_num=${shard#fast} ;;
+        esac
         if [ -z "$nextest_part" ]; then
             case $shard_num in
                 1) nextest_part=1/2 ;;
@@ -83,7 +101,7 @@ case $shard in
                 echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (want I/N with 1 <= I <= N, N >= 2)"; exit 2 ;;
         esac
         [ "$shard_num" -eq 1 ] || is_worker_shard=1 ;;
-    *) echo "GATE: unknown GATE_SHARD=$shard (use all, main, main1..mainN or brick)"; exit 2 ;;
+    *) echo "GATE: unknown GATE_SHARD=$shard (use all, main, main1..mainN, fast1..fastN or brick)"; exit 2 ;;
 esac
 if [ -n "$nextest_part" ]; then
     case ${GATE_RUNNER:-auto} in
@@ -188,21 +206,82 @@ SLOWEST
     fi
 }
 
-# Worker nextest partition shard (GATE_SHARD=main2..mainN): runs only nextest --partition count:K/N with the exact
-# same targets, profile and host-budget exclusions as main1. Leaks, fast checks, compile-first, cheap checks,
-# doctests, shells, JVM companion, i18n snapshots and serial timing run in main1 on the same commit.
+# Worker nextest partition shard (GATE_SHARD=main2..mainN or fast2..fastN): runs only nextest
+# --partition count:K/N with the exact same targets, filters, profile and host-budget exclusions as
+# main1/fast1. Leaks, fast checks, compile-first, cheap checks, doctests, shells, JVM companion,
+# i18n snapshots, Brick and serial timing run in main1/fast1 on the same commit.
 if [ "$is_worker_shard" -eq 1 ]; then
     RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shard result directory"; exit 1; }
     export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
     trap 'rc=$?; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
     trap 'exit 143' HUP INT TERM
     unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_TEST_ALL_LANGS
-    docs_only=0 tier=full rust_targets= flaky_skip=
+    docs_only=0 comments_only=0 tier=full rust_targets= flaky_skip= android_skip= skip= nightly_tests= parts_ran=0 text_lane=0
+    if [ -z "${GATE_FULL:-}" ]; then
+        changed= base=
+        if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
+        elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
+            changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+        fi
+        if [ -n "$changed" ] && [ -f scripts/gate-select.py ]; then
+            mode=$(printf '%s\n' "$changed" | python3 scripts/gate-select.py "$(pwd)") || exit 1
+            [ "$mode" != docs ] || docs_only=1
+        fi
+        if [ "$docs_only" -eq 0 ] && [ -n "$changed" ] && [ -f scripts/gate-comments.py ]; then
+            if [ -f .gate-changed ]; then lane=$(cat .gate-lane 2>/dev/null)
+            else
+                lbase=${GATE_LANE_BASE:-${GATE_BASE:-main}}
+                lane=$( { git diff --name-only "$(git merge-base "$lbase" HEAD)"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u \
+                        | python3 -I scripts/gate-comments.py "$(pwd)" "$lbase" 2>/dev/null) || lane=
+            fi
+            [ "$lane" != comments ] || comments_only=1
+        fi
+        if [ "$docs_only" -eq 1 ] || [ "$comments_only" -eq 1 ]; then
+            rm -rf "$RCD"
+            echo "gate: tier fast; shard $shard; nextest partition count:$nextest_part (skipped: docs/comment-only)"
+            echo "GATE: ok (0 passed)"
+            exit 0
+        fi
+        if [ -n "$changed" ] && [ -f scripts/gate-parts.py ]; then
+            i18n_keys=
+            if printf '%s\n' "$changed" | grep -Eq '^assets/i18n/(de|es|pt|fr|it)\.tsv$'; then
+                if [ -f .gate-i18n-changed ]; then i18n_keys=$(pwd)/.gate-i18n-changed
+                elif [ -n "${base:-}" ]; then
+                    i18n_keys=$(mktemp "${TMPDIR:-/tmp}/gate-i18n-keys.XXXXXX") || exit 1
+                    git diff -U0 "$base" -- assets/i18n/de.tsv assets/i18n/es.tsv assets/i18n/pt.tsv assets/i18n/fr.tsv assets/i18n/it.tsv | sed -n '/^+++/d; /^---/d; s/^[-+]\([^#\t][^\t]*\)\t.*/\1/p' | sort -u >"$i18n_keys"
+                fi
+            fi
+            selection=$(printf '%s\n' "$changed" | GATE_I18N_KEYS="$i18n_keys" python3 scripts/gate-parts.py "$(pwd)") || exit 1
+            eval "$selection"
+            parts_ran=1
+            case $i18n_keys in ''|"$(pwd)"/.gate-i18n-changed) ;; *) rm -f "$i18n_keys" ;; esac
+        fi
+        if [ -n "$changed" ]; then
+            if [ -f .gate-states ]; then new_states=$(cat .gate-states)
+            elif [ -n "${base:-}" ] && [ -f scripts/quick-tests.py ]; then new_states=$(python3 scripts/quick-tests.py --states "$base" 2>/dev/null) || new_states=
+            else new_states=; fi
+            export POCKETUI_TEST_QUICK=1 POCKETUI_TEST_STATES="$new_states"
+            [ "$text_lane" -ne 1 ] || export POCKETUI_TEST_ALL_LANGS=1
+        fi
+        merge_full=0
+        [ "$tier" != full ] || [ "$parts_ran" -eq 0 ] || merge_full=1
+        if [ "$tier" = fast ] || [ "$merge_full" -eq 1 ]; then
+            rust_targets="--lib --bins"
+            for suite in tests/*.rs; do
+                [ -f "$suite" ] || continue
+                suite=$(basename "$suite" .rs)
+                case " $skip " in *" $suite "*) ;; *) rust_targets="$rust_targets --test $suite" ;; esac
+            done
+        fi
+        flaky_skip=${GATE_SKIP_TESTS:-}
+        flaky_skip="$flaky_skip${nightly_tests:+ $nightly_tests}"
+    fi
     apply_host_budgets
     nthreads=$gate_cores; [ "$nthreads" -le 8 ] || nthreads=8
     nt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
     export NEXTEST_TEST_THREADS=$nt
     nextest_filter=
+    for skipped in $android_skip; do nextest_filter="${nextest_filter:+$nextest_filter | }test(~${skipped}::)"; done
     for skipped in $flaky_skip; do nextest_filter="${nextest_filter:+$nextest_filter | }test(=${skipped})"; done
     set -- --partition "count:$nextest_part"
     if [ -n "$nextest_filter" ]; then set -- "$@" -E "not ($nextest_filter)"; fi
@@ -211,7 +290,7 @@ if [ "$is_worker_shard" -eq 1 ]; then
     rm -f "$nextest_junit_ws" "$nextest_junit_td"
     runner_started=$(date +%s)
     # shellcheck disable=SC2086
-    nice -n "$nice_increment" cargo nextest run --cargo-profile "$profile" $rust_targets --no-fail-fast "$@" \
+    nice -n "$nice_increment" cargo nextest run --cargo-profile "$profile" $rust_targets "$nextest_ff" "$@" \
         --status-level retry --final-status-level flaky >"$T" 2>&1
     trc=$?
     runner_done=$(date +%s)
@@ -724,11 +803,11 @@ shell_rc() {
     case $result in ''|*[!0-9]*) echo 125 ;; *) echo "$result" ;; esac
 }
 
-# Parallel Brick lane: on an exclusive multi-core host with >= 12 GiB RAM (and GATE_SHARD=all),
+# Parallel Brick lane: on an exclusive multi-core host with >= 12 GiB RAM (and GATE_SHARD=all or fast1),
 # run the Brick build and tests in an isolated target directory alongside nextest and the shell lanes
 # after default test compilation finishes, keeping peak RAM bounded under ~15 GB hosts.
 brick_needed=0
-if [ "$shard" = all ] && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
+if { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
     if [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
         brick_needed=1
     fi
@@ -878,7 +957,7 @@ case $runner in
         nextest_junit_ws="$PWD/target/nextest/default/junit.xml"
         nextest_junit_td="${CARGO_TARGET_DIR:-$PWD/target}/nextest/default/junit.xml"
         rm -f "$nextest_junit_ws" "$nextest_junit_td"
-        run_rust cargo nextest run --cargo-profile "$profile" $ntargets --no-fail-fast "$@" \
+        run_rust cargo nextest run --cargo-profile "$profile" $ntargets "$nextest_ff" "$@" \
             --status-level retry --final-status-level flaky >"$T" 2>&1
         trc=$?
         print_nextest_slowest "$nextest_junit_ws" "$nextest_junit_td"
@@ -889,11 +968,36 @@ case $runner in
             esac
         fi
         # nextest doesn't execute Rust documentation examples. Keep the complete gate's doctest protection.
-        if [ "$docs_only" -eq 0 ]; then run_rust cargo test $pflag --doc -q >>"$T" 2>&1 || trc=1; fi
+        if [ "$docs_only" -eq 0 ]; then
+            if [ "$trc" -eq 0 ] || [ "$nextest_ff" != --fail-fast ]; then
+                run_rust cargo test $pflag --doc -q >>"$T" 2>&1 || trc=1
+            fi
+        fi
         ;;
     *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
 esac
 runner_done=$(date +%s)
+stop_tree() {
+    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do stop_tree "$_c"; done
+    kill -TERM "$1" 2>/dev/null || true
+}
+if [ "$nextest_ff" = --fail-fast ] && [ "$trc" -ne 0 ]; then
+    for _bg in "${brick_pid:-}" "${launcher_pid:-}" "${small_pid:-}"; do
+        [ -n "$_bg" ] || continue
+        stop_tree "$_bg"
+    done
+    for _bg in "${brick_pid:-}" "${launcher_pid:-}" "${small_pid:-}"; do
+        [ -n "$_bg" ] || continue
+        wait "$_bg" 2>/dev/null || true
+    done
+    brick_pid= launcher_pid= small_pid=
+    rm -rf "$RCD"
+    cp "$T" /tmp/gate-test.log
+    echo "gate: fail-fast: nextest failed, skipping remaining stages ($(( $(date +%s) - start )) s)"
+    echo "GATE: tests FAILED ($T)"
+    grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10
+    exit 1
+fi
 # Join watchdogs before the next feature build too: disjoint CPUs do not
 # isolate compilation I/O and memory pressure. Timing remains alone afterward.
 if [ "$gate_parallel" -eq 1 ]; then shell_wait; fi

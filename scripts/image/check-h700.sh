@@ -10,6 +10,7 @@ set -u
 . /repo/scripts/image/bios-checks.sh
 . /repo/scripts/image/p2-table.sh
 . /repo/scripts/image/tools.sh
+. /repo/scripts/image/grow-check-gate.sh
 IMG=$1
 VERSION=$2
 W=$3
@@ -691,12 +692,12 @@ check "label STORAGE (disk=LABEL=STORAGE)" '[ "$(e2label "$W/p2.ext4")" = STORAG
 [ -z "${FAM_APPEND:-}" ] || check "STORAGE's UUID is the one extlinux.conf mounts (disk=UUID=)" \
   '[ "$(dumpe2fs -h "$W/p2.ext4" 2>/dev/null | sed -n "s/^Filesystem UUID: *//p")" = "$(echo "$FAM_APPEND" | sed -n "s/.*disk=UUID=\([^ ]*\).*/\1/p")" ]'
 check "file system clean (e2fsck -fn)" 'e2fsck -fn "$W/p2.ext4" >"$W/lists/e2fsck" 2>&1'
-check "STORAGE survives the first boot's resize on any card, 8 GB to 2 TB (grow-check.sh)" 'P2_START=$P2_START sh /repo/scripts/image/grow-check.sh "$W/p2.ext4"'
 # Dumped inside the container, not to the bind mount, so owners and modes are the ones in the image.
 S=/tmp/storage
 rm -rf "$S"
 mkdir -p "$S"
 debugfs -R "rdump / $S" "$W/p2.ext4" >/dev/null 2>&1
+run_storage_grow_check "$IMG" "$W/p2.ext4" "$S" "$FAMILY" "$VERSION" "$MODEL" "$W/lists"
 (cd "$S" && find . -printf '%m %U:%G %y %p %l\n' | sed 's/ $//' | sort) >"$W/lists/storage"
 V=$VERSION
 sort >"$W/lists/storage.expected" <<EOF

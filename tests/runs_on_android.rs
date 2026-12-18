@@ -272,22 +272,12 @@ fn the_first_gamecube_game_in_dolphin_says_how_to_set_it_up_and_the_card_keeps_i
         let words = fresh.words(&state, "en", ODIN);
         assert!(!words.contains("Setting up Dolphin"), "{state}: {words}");
     }
-    // The game's card has the row (for a game that plays in Dolphin only).
-    // Down to the card's end (Hide from the shelf; the row before it is Dolphin's); stop once reached.
+    // The game's Play & options page has the row (for a game that plays in Dolphin only); Cozy extras' page ends with
+    // Hide from the shelf (Up from its first row).
     let walk = |game: &str| {
-        let mut out = String::new();
-        for d in (0..=60).step_by(4) {
-            let page = card.words(&format!("curator:card:{game}:{d}"), "en", ODIN);
-            let done = page.contains("Hide from the shelf");
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&page);
-            if done {
-                break;
-            }
-        }
-        out
+        let play = card.words(&format!("details:{game}:a"), "en", ODIN);
+        let extras = card.words(&format!("details:{game}:uau"), "en", ODIN);
+        format!("{play}\n{extras}")
     };
     let gc = walk("gamecube:f-zero");
     assert!(gc.contains("Hide from the shelf") && gc.contains("Setting up Dolphin") && gc.contains("Controller, touch buttons, picture, the way back"), "{gc}");

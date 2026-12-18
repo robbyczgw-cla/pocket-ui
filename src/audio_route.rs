@@ -69,6 +69,20 @@ pub enum Sound {
     Unknown,
 }
 
+impl Sound {
+    /// Classifies this Quick settings sound destination into a [`RouteKind`].
+    pub fn route_kind(&self) -> RouteKind {
+        match self {
+            Sound::Speaker => RouteKind::Speaker,
+            Sound::Headphones => RouteKind::WiredHeadphones,
+            Sound::Usb => RouteKind::UsbHeadphones,
+            Sound::Hdmi => RouteKind::ExternalDisplay,
+            Sound::Bluetooth(_) => RouteKind::BluetoothHeadphones,
+            Sound::Unknown => RouteKind::Unknown,
+        }
+    }
+}
+
 /// Where the default sink `sink` plays. The wired jack is a sink of its own in ROCKNIX's UCM profile
 /// (`..HiFi__Headphones__sink` next to `..HiFi__Speaker__sink`); it is the default only when something made it so.
 pub fn sound_of(sink: Option<&str>) -> Sound {
@@ -76,12 +90,12 @@ pub fn sound_of(sink: Option<&str>) -> Sound {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with("bluez_output.") {
         Sound::Bluetooth(None)
-    } else if lower.contains("headphone") {
-        Sound::Headphones
-    } else if lower.contains("hdmi") || lower.contains("displayport") {
-        Sound::Hdmi
     } else if lower.contains(".usb-") || lower.starts_with("alsa_output.usb") {
         Sound::Usb
+    } else if lower.contains("hdmi") || lower.contains("displayport") {
+        Sound::Hdmi
+    } else if lower.contains("headphone") {
+        Sound::Headphones
     } else {
         Sound::Speaker
     }
@@ -230,17 +244,7 @@ impl System for Real {
     }
 
     fn default_sink(&self) -> Option<String> {
-        #[cfg(feature = "brick")]
-        if crate::device::brick() {
-            return brick_route().map(|a| brick_sink(&a));
-        }
-        let out = crate::proc::run_with_timeout(
-            std::process::Command::new("pw-metadata").args(["-n", "default", "0", "default.audio.sink"]),
-            crate::proc::HELPER,
-        )
-        .ok()
-        .filter(|o| o.status.success())?;
-        default_sink_name(&String::from_utf8_lossy(&out.stdout)).map(str::to_string)
+        self.sink_answer().flatten()
     }
 
     fn force(&self, frames: u32) -> bool {
@@ -250,6 +254,54 @@ impl System for Real {
     fn restore(&self) {
         crate::audio::restore_quantum()
     }
+}
+
+impl Real {
+    /// The default sink's node name as PipeWire answered (`Some(None)`: it answered, with no sink it names), or `None`
+    /// when it could not be asked (`pw-metadata` missing, failed or timed out).
+    pub fn sink_answer(&self) -> Option<Option<String>> {
+        #[cfg(feature = "brick")]
+        if crate::device::brick() {
+            return Some(brick_route().map(|a| brick_sink(&a)));
+        }
+        let out = crate::proc::run_with_timeout(
+            std::process::Command::new("pw-metadata").args(["-n", "default", "0", "default.audio.sink"]),
+            crate::proc::HELPER,
+        )
+        .ok()
+        .filter(|o| o.status.success())?;
+        Some(default_sink_name(&String::from_utf8_lossy(&out.stdout)).map(str::to_string))
+    }
+}
+
+/// How long a connect or disconnect from the pause menu waits for the sound to follow (`settle_sink`): WirePlumber makes a
+/// new Bluetooth sink the default once its audio profile is up, usually within two or three seconds.
+pub const SINK_FOLLOWS_WITHIN: Duration = Duration::from_secs(6);
+
+/// Waits until the default sink plays on the Bluetooth device at `address` (`connected`) or no longer does, asking
+/// `sink` every `every`, for at most `within`. Whether it got there. `sink` gives the default sink's node name as
+/// answered (`Some(None)`: no sink named), or `None` when it could not be asked: that is no answer either way, so it
+/// is asked again within the time left (a failed ask is never taken for headphones that went).
+pub fn settle_sink(address: &str, connected: bool, within: Duration, every: Duration, mut sink: impl FnMut() -> Option<Option<String>>) -> bool {
+    let until = Instant::now() + within;
+    loop {
+        if let Some(answer) = sink() {
+            let on_it = answer.as_deref().and_then(sink_address).is_some_and(|a| a.eq_ignore_ascii_case(address));
+            if on_it == connected {
+                return true;
+            }
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(every.min(left));
+    }
+}
+
+/// `settle_sink` on the real system (`pw-metadata`; the Brick's route file), up to `SINK_FOLLOWS_WITHIN`.
+pub fn settle_real(address: &str, connected: bool) -> bool {
+    settle_sink(address, connected, SINK_FOLLOWS_WITHIN, Duration::from_millis(250), || Real.sink_answer())
 }
 
 /// The output now, asking PipeWire only when there is a Bluetooth link (UI sounds on the shelf).
@@ -515,6 +567,379 @@ impl Drop for Keeper {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Stop);
         let _ = self.done.recv_timeout(STOP_WAIT);
+    }
+}
+
+// ---- headphone disconnect detection (Linux / Brick) --------------------------------------------------------
+
+/// Output classes relevant to headphone disconnect auto-pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteKind {
+    Speaker,
+    WiredHeadphones,
+    BluetoothHeadphones,
+    UsbHeadphones,
+    ExternalDisplay,
+    Unknown,
+}
+
+impl RouteKind {
+    /// Whether this output routes sound privately to headphones or a personal audio device.
+    pub fn is_headphones(self) -> bool {
+        matches!(self, Self::WiredHeadphones | Self::BluetoothHeadphones | Self::UsbHeadphones)
+    }
+}
+
+/// Classifies a PipeWire or ALSA sink name into a [`RouteKind`].
+pub fn route_kind_of_sink(sink: Option<&str>) -> RouteKind {
+    match sound_of(sink) {
+        Sound::Speaker => RouteKind::Speaker,
+        Sound::Headphones => RouteKind::WiredHeadphones,
+        Sound::Bluetooth(_) => RouteKind::BluetoothHeadphones,
+        Sound::Usb => RouteKind::UsbHeadphones,
+        Sound::Hdmi => RouteKind::ExternalDisplay,
+        Sound::Unknown => RouteKind::Unknown,
+    }
+}
+
+/// Combines the active sink route with a kernel wired-jack signal (`Some(true)` plugged in, `Some(false)` unplugged).
+/// On devices where the 3.5 mm jack shares one codec sink (such as the TrimUI Brick), the jack state still identifies
+/// wired headphones cleanly. When the kernel explicitly reports the 3.5 mm jack unplugged, a stale wired-headphone sink
+/// does not count as connected headphones, while Bluetooth or USB headphones take precedence when active.
+pub fn effective_route(sink: RouteKind, wired_jack: Option<bool>) -> RouteKind {
+    match sink {
+        RouteKind::BluetoothHeadphones => RouteKind::BluetoothHeadphones,
+        RouteKind::UsbHeadphones => RouteKind::UsbHeadphones,
+        RouteKind::WiredHeadphones => if wired_jack == Some(false) { RouteKind::Speaker } else { RouteKind::WiredHeadphones },
+        RouteKind::ExternalDisplay => RouteKind::ExternalDisplay,
+        RouteKind::Speaker => if wired_jack == Some(true) { RouteKind::WiredHeadphones } else { RouteKind::Speaker },
+        RouteKind::Unknown => match wired_jack {
+            Some(true) => RouteKind::WiredHeadphones,
+            Some(false) => RouteKind::Speaker,
+            None => RouteKind::Unknown,
+        },
+    }
+}
+
+/// State machine that fires once only when active headphones (wired, Bluetooth, or USB) disconnect and
+/// audio falls back to the built-in speaker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisconnectTracker {
+    last: Option<RouteKind>,
+}
+
+impl DisconnectTracker {
+    pub fn new(initial: RouteKind) -> Self {
+        let mut tracker = Self::default();
+        tracker.reset(initial);
+        tracker
+    }
+
+    /// Updates the baseline route without triggering (e.g. at game start or wake from sleep).
+    pub fn reset(&mut self, current: RouteKind) {
+        self.last = (current != RouteKind::Unknown).then_some(current);
+    }
+
+    /// Observes `next`; returns `true` only on a headphones -> built-in speaker disconnect transition.
+    pub fn observe(&mut self, next: RouteKind) -> bool {
+        if next == RouteKind::Unknown {
+            return false;
+        }
+        let disconnected = self.last.is_some_and(RouteKind::is_headphones) && next == RouteKind::Speaker;
+        self.last = Some(next);
+        disconnected
+    }
+}
+
+/// Parses `/sys/class/switch/h2w/state` (Allwinner/TrimUI Brick/H700 wired headset switch): `"0"` = unplugged,
+/// positive integer (`"1"`, `"2"`, ...) = wired headphones/headset inserted.
+pub fn parse_h2w_state(text: &str) -> Option<bool> {
+    text.trim().parse::<u32>().ok().map(|v| v > 0)
+}
+
+/// Parses `/sys/class/extcon/*/state` lines for a wired headphone or line-out cable (`HEADPHONE=1`, `LINE-OUT=1`).
+pub fn parse_extcon_state(text: &str) -> Option<bool> {
+    let mut found = None;
+    for line in text.lines() {
+        let Some((key, val)) = line.trim().split_once('=') else { continue };
+        let key = key.trim();
+        if matches!(key, "HEADPHONE" | "HEADSET" | "LINE-OUT") {
+            let on = match val.trim() {
+                "1" => true,
+                "0" => false,
+                _ => continue,
+            };
+            found = Some(found.unwrap_or(false) || on);
+        }
+    }
+    found
+}
+
+/// Reads the kernel wired 3.5 mm headphone jack state below `root` (`/` on the device, temp dir in tests):
+/// checks `sys/class/switch/h2w/state`, `sys/class/extcon/*/state`, and (on Linux with `root == "/"`) non-virtual
+/// `/dev/input/event*` codec jack switches advertising `SW_HEADPHONE_INSERT`.
+pub fn wired_jack_in(root: &std::path::Path) -> Option<bool> {
+    if let Ok(text) = std::fs::read_to_string(root.join("sys/class/switch/h2w/state")) {
+        if let Some(state) = parse_h2w_state(&text) {
+            return Some(state);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(root.join("sys/class/extcon")) {
+        let mut found = None;
+        for entry in entries.flatten() {
+            if let Ok(text) = std::fs::read_to_string(entry.path().join("state")) {
+                if let Some(on) = parse_extcon_state(&text) {
+                    found = Some(found.unwrap_or(false) || on);
+                }
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if root == std::path::Path::new("/") {
+        if let Some(state) = linux_evdev_jack_now() {
+            return Some(state);
+        }
+    }
+    None
+}
+
+/// Checks non-virtual `/dev/input/event*` devices advertising `SW_HEADPHONE_INSERT` (bit 2 of `capabilities/sw`).
+/// Skips `/sys/devices/virtual/` so virtual controller jacks (such as InputPlumber's DualSense jack) are never read.
+#[cfg(target_os = "linux")]
+fn linux_evdev_jack_now() -> Option<bool> {
+    let mut nodes: Vec<String> = std::fs::read_dir("/sys/class/input")
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("event"))
+        .collect();
+    nodes.sort_by_key(|n| (n["event".len()..].parse::<u32>().unwrap_or(u32::MAX), n.clone()));
+    let mut found = None;
+    for node in nodes {
+        let dev_path = format!("/sys/class/input/{node}/device");
+        let Ok(canon) = std::fs::canonicalize(&dev_path) else { continue };
+        if canon.starts_with("/sys/devices/virtual/") {
+            continue;
+        }
+        let Ok(caps) = std::fs::read_to_string(format!("{dev_path}/capabilities/sw")) else { continue };
+        let Some(low) = caps.split_whitespace().last().and_then(|w| u64::from_str_radix(w, 16).ok()) else { continue };
+        // SW_HEADPHONE_INSERT is bit 2 (0x04), SW_LINEOUT_INSERT is bit 6 (0x40).
+        if low & (1 << 2 | 1 << 6) == 0 {
+            continue;
+        }
+        if let Ok(dev) = evdev::Device::open(format!("/dev/input/{node}")) {
+            if let Ok(sw) = dev.get_switch_state() {
+                let on = sw.contains(evdev::SwitchCode::SW_HEADPHONE_INSERT)
+                    || sw.contains(evdev::SwitchCode::SW_LINEOUT_INSERT);
+                found = Some(found.unwrap_or(false) || on);
+            }
+        }
+    }
+    found
+}
+
+/// Current live audio route kind on Linux/Brick (called from watcher threads, never the UI thread).
+pub fn current_route_kind() -> RouteKind {
+    let jack = wired_jack_in(std::path::Path::new("/"));
+    #[cfg(feature = "brick")]
+    if crate::device::brick() {
+        let sink = if brick_route().is_some() { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker };
+        return effective_route(sink, jack);
+    }
+    let sink = route_kind_of_sink(Real.default_sink().as_deref());
+    effective_route(sink, jack)
+}
+
+/// Polling cadence for lightweight sysfs/tmpfs headphone disconnect checks while a game plays.
+const DISCONNECT_POLL: Duration = Duration::from_millis(250);
+
+/// Background watcher active only during gameplay on Linux/Brick: invokes `on_disconnect` immediately
+/// when headphones (wired 3.5 mm, USB, or Bluetooth) disconnect and output falls back to the speaker.
+/// Dropping the watcher stops its threads and child process cleanly.
+pub struct DisconnectWatch {
+    stop: Arc<AtomicBool>,
+    wake: Option<mpsc::Sender<()>>,
+    #[cfg(target_os = "linux")]
+    pw_pid: Arc<std::sync::atomic::AtomicI32>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl DisconnectWatch {
+    /// Spawns the live Linux/Brick watcher: event-driven `pw-metadata -m` for PipeWire default sink changes
+    /// plus a lightweight 250 ms watcher for kernel wired jack switches and Brick's Bluetooth route file.
+    pub fn spawn(on_disconnect: impl Fn() + Send + Sync + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (wake, rx) = mpsc::channel();
+        let on_disconnect: Arc<dyn Fn() + Send + Sync> = Arc::new(on_disconnect);
+        let initial = current_route_kind();
+        let tracker = Arc::new(std::sync::Mutex::new(DisconnectTracker::new(initial)));
+        let last_sink = Arc::new(std::sync::Mutex::new(match initial {
+            RouteKind::BluetoothHeadphones | RouteKind::UsbHeadphones | RouteKind::ExternalDisplay | RouteKind::Speaker => initial,
+            _ => RouteKind::Unknown,
+        }));
+        let mut threads = Vec::new();
+        #[cfg(target_os = "linux")]
+        let pw_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+
+        // 1. PipeWire event-driven sink monitor (non-Brick Linux): instant reaction to wired/USB/BT sink switch.
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(feature = "brick")]
+            let use_pw = !crate::device::brick();
+            #[cfg(not(feature = "brick"))]
+            let use_pw = true;
+            if use_pw {
+                let (stop_pw, tracker_pw, sink_pw, cb_pw, pid_pw) =
+                    (stop.clone(), tracker.clone(), last_sink.clone(), on_disconnect.clone(), pw_pid.clone());
+                #[cfg(test)]
+                let test_gain_pw = crate::audio::current_test_gain_state();
+                if let Ok(h) = std::thread::Builder::new().name("audio-disconnect-pw".into()).spawn(move || {
+                    #[cfg(test)]
+                    let _test_gain = crate::audio::bind_test_gain_state(test_gain_pw);
+                    if stop_pw.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let mut cmd = std::process::Command::new("pw-metadata");
+                    cmd.args(["-m", "-n", "default", "0", "default.audio.sink"])
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null());
+                    crate::control::die_with_parent(&mut cmd);
+                    let Ok(mut child) = cmd.spawn() else { return };
+                    pid_pw.store(child.id() as i32, Ordering::Release);
+                    // Close the spawn/drop race: if Drop ran before pid_pw was visible, terminate now.
+                    if stop_pw.load(Ordering::Acquire) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        pid_pw.store(0, Ordering::Release);
+                        return;
+                    }
+                    if let Some(out) = child.stdout.take() {
+                        use std::io::BufRead;
+                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            if stop_pw.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if let Some(name) = default_sink_name(&line) {
+                                let sink_kind = route_kind_of_sink(Some(name));
+                                *sink_pw.lock().unwrap_or_else(|e| e.into_inner()) = sink_kind;
+                                let route = effective_route(sink_kind, wired_jack_in(std::path::Path::new("/")));
+                                if tracker_pw.lock().unwrap_or_else(|e| e.into_inner()).observe(route) {
+                                    cb_pw();
+                                }
+                            }
+                        }
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    pid_pw.store(0, Ordering::Release);
+                }) {
+                    threads.push(h);
+                }
+            }
+        }
+
+        // 2. Lightweight wired-jack + Brick Bluetooth route poll (250 ms, sysfs/tmpfs only: no subprocess spawns).
+        let (stop_poll, tracker_poll, sink_poll, cb_poll) = (stop.clone(), tracker, last_sink, on_disconnect);
+        #[cfg(test)]
+        let test_gain_poll = crate::audio::current_test_gain_state();
+        if let Ok(h) = std::thread::Builder::new().name("audio-disconnect-jack".into()).spawn(move || {
+            #[cfg(test)]
+            let _test_gain = crate::audio::bind_test_gain_state(test_gain_poll);
+            while !stop_poll.load(Ordering::Acquire) {
+                match rx.recv_timeout(DISCONNECT_POLL) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if stop_poll.load(Ordering::Acquire) {
+                    break;
+                }
+                let jack = wired_jack_in(std::path::Path::new("/"));
+                #[cfg(feature = "brick")]
+                let sink = if crate::device::brick() {
+                    if brick_route().is_some() { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker }
+                } else {
+                    *sink_poll.lock().unwrap_or_else(|e| e.into_inner())
+                };
+                #[cfg(not(feature = "brick"))]
+                let sink = *sink_poll.lock().unwrap_or_else(|e| e.into_inner());
+                let route = effective_route(sink, jack);
+                if tracker_poll.lock().unwrap_or_else(|e| e.into_inner()).observe(route) {
+                    cb_poll();
+                }
+            }
+        }) {
+            threads.push(h);
+        }
+
+        DisconnectWatch {
+            stop,
+            wake: Some(wake),
+            #[cfg(target_os = "linux")]
+            pw_pid,
+            threads,
+        }
+    }
+
+    /// Testable watcher driven by a custom route source and poll interval (no real OS processes or sysfs).
+    pub fn spawn_with(
+        initial: RouteKind,
+        every: Duration,
+        mut probe: impl FnMut() -> RouteKind + Send + 'static,
+        on_disconnect: impl Fn() + Send + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (wake, rx) = mpsc::channel();
+        let stop_t = stop.clone();
+        let mut threads = Vec::new();
+        #[cfg(test)]
+        let test_gain = crate::audio::current_test_gain_state();
+        if let Ok(h) = std::thread::Builder::new().name("audio-disconnect-test".into()).spawn(move || {
+            #[cfg(test)]
+            let _test_gain = crate::audio::bind_test_gain_state(test_gain);
+            let mut tracker = DisconnectTracker::new(initial);
+            while !stop_t.load(Ordering::Acquire) {
+                match rx.recv_timeout(every) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if stop_t.load(Ordering::Acquire) {
+                    break;
+                }
+                if tracker.observe(probe()) {
+                    on_disconnect();
+                }
+            }
+        }) {
+            threads.push(h);
+        }
+        DisconnectWatch {
+            stop,
+            wake: Some(wake),
+            #[cfg(target_os = "linux")]
+            pw_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            threads,
+        }
+    }
+}
+
+impl Drop for DisconnectWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake.take();
+        #[cfg(target_os = "linux")]
+        {
+            let pid = self.pw_pid.swap(0, Ordering::AcqRel);
+            if pid > 1 {
+                // SAFETY: terminates only the pw-metadata child spawned by this watcher.
+                unsafe { libc::kill(pid, libc::SIGTERM); }
+            }
+        }
+        for h in self.threads.drain(..) {
+            let _ = h.join();
+        }
     }
 }
 
@@ -974,6 +1399,661 @@ pub(crate) fn note_pipewire_healthy_for(scope: PipeWireHealth) {
     }
 }
 
+// ---- Stuck internal headphones route repair (ROCKNIX / Linux PipeWire) -------------------------------------
+
+/// Outcome of probing PipeWire for a stuck internal headphone profile, sink, or port with the jack unplugged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteRepairResult {
+    /// PipeWire answered and the active route is already appropriate (speaker, plugged headphones, Bluetooth, USB, or HDMI).
+    Healthy,
+    /// PipeWire was stuck on an internal headphone route with the jack unplugged and was switched back to the speaker.
+    Repaired,
+    /// PipeWire (`pactl`) could not be reached (for example while `pipewire-pulse` is down).
+    Unreachable,
+}
+
+/// PipeWire command needed to move off a stuck internal headphone route back to the built-in speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpeakerRouteRepair {
+    /// Switch a split-profile UCM card (such as H700 `HiFi (Headphones)` to `HiFi (Speaker)`).
+    SetCardProfile { card: String, profile: String },
+    /// Switch the default sink to a sibling speaker sink on the same ALSA card.
+    SetDefaultSink { sink: String },
+    /// Switch an internal ALSA sink's active port from an unavailable headphone port to its speaker port.
+    SetSinkPort { sink: String, port: String },
+}
+
+fn parse_availability_str(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "available" | "yes" => Some(true),
+        "not available" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_available_value(v: &serde_json::Value) -> Option<bool> {
+    v.as_bool().or_else(|| v.as_str().and_then(parse_availability_str))
+}
+
+fn is_usb_or_bt_props(props: &serde_json::Value) -> bool {
+    let bus = props["device.bus"].as_str().unwrap_or("");
+    let api = props["device.api"].as_str().unwrap_or("");
+    bus.eq_ignore_ascii_case("usb") || bus.eq_ignore_ascii_case("bluetooth") || api.eq_ignore_ascii_case("bluez5")
+}
+
+fn is_internal_alsa_sink(name: &str, sink_obj: Option<&serde_json::Value>) -> bool {
+    if !name.starts_with("alsa_output.") {
+        return false;
+    }
+    if matches!(sound_of(Some(name)), Sound::Bluetooth(_) | Sound::Usb | Sound::Hdmi | Sound::Unknown) {
+        return false;
+    }
+    if let Some(obj) = sink_obj {
+        if is_usb_or_bt_props(&obj["properties"]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_input_port(name: &str, port: &serde_json::Value) -> bool {
+    if port["direction"].as_str().is_some_and(|d| d.eq_ignore_ascii_case("input")) {
+        return true;
+    }
+    if name.starts_with("[In]") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("mic") && !lower.contains("speaker") && !lower.contains("headphone")
+}
+
+fn is_headphone_port(name: &str, port: &serde_json::Value) -> bool {
+    if is_input_port(name, port) {
+        return false;
+    }
+    if port["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("headphones") || t.eq_ignore_ascii_case("headset")) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("headphone") && !lower.contains("speaker")
+}
+
+fn is_speaker_port(name: &str, port: &serde_json::Value) -> bool {
+    if is_input_port(name, port) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let desc = port["description"].as_str().unwrap_or("").to_ascii_lowercase();
+    if lower.contains("headphone") || lower.contains("headset") || lower.contains("hdmi") || lower.contains("displayport")
+        || desc.contains("headphone") || desc.contains("headset") || desc.contains("hdmi") || desc.contains("displayport")
+    {
+        return false;
+    }
+    port["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("speaker")) || lower.contains("speaker") || desc.contains("speaker")
+}
+
+fn card_matches_sink(card: &serde_json::Value, sink_name: &str, sink_obj: Option<&serde_json::Value>) -> bool {
+    let Some(card_name) = card["name"].as_str() else { return false };
+    if !card_name.starts_with("alsa_card.") {
+        return false;
+    }
+    let lower_card = card_name.to_ascii_lowercase();
+    if lower_card.contains(".usb-") || lower_card.starts_with("alsa_card.usb") || is_usb_or_bt_props(&card["properties"]) {
+        return false;
+    }
+    if let Some(obj) = sink_obj {
+        if obj["properties"]["device.name"].as_str() == Some(card_name) {
+            return true;
+        }
+        if let (Some(sc), Some(cc)) = (obj["properties"]["alsa.card"].as_str(), card["properties"]["alsa.card"].as_str()) {
+            if !sc.is_empty() && sc == cc {
+                return true;
+            }
+        }
+    }
+    if let (Some(stem), Some(rest)) = (card_name.strip_prefix("alsa_card."), sink_name.strip_prefix("alsa_output.")) {
+        if rest == stem || rest.starts_with(&format!("{stem}.")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn sink_belongs_to_same_card(
+    candidate_name: &str,
+    candidate_obj: &serde_json::Value,
+    cur_name: &str,
+    cur_obj: Option<&serde_json::Value>,
+    owning_card: Option<&serde_json::Value>,
+) -> bool {
+    if !is_internal_alsa_sink(candidate_name, Some(candidate_obj)) {
+        return false;
+    }
+    if let Some(card) = owning_card {
+        return card_matches_sink(card, candidate_name, Some(candidate_obj));
+    }
+    if let Some(cur) = cur_obj {
+        if let (Some(a), Some(b)) = (cur["properties"]["alsa.card"].as_str(), candidate_obj["properties"]["alsa.card"].as_str()) {
+            if !a.is_empty() && a == b {
+                return true;
+            }
+        }
+    }
+    match (cur_name.rsplit_once('.'), candidate_name.rsplit_once('.')) {
+        (Some((a, _)), Some((b, _))) => a == b,
+        _ => false,
+    }
+}
+
+fn port_availability(port: &serde_json::Value) -> Option<bool> {
+    port.get("availability")
+        .and_then(parse_available_value)
+        .or_else(|| port.get("available").and_then(parse_available_value))
+}
+
+fn sink_active_port_obj<'a>(sink: &'a serde_json::Value) -> Option<(&'a str, &'a serde_json::Value)> {
+    let active = sink["active_port"].as_str()?;
+    let ports = sink["ports"].as_array()?;
+    ports
+        .iter()
+        .find(|p| p["name"].as_str() == Some(active))
+        .map(|p| (active, p))
+}
+
+fn sink_headphone_port_availability(sink: &serde_json::Value, sink_is_hp: bool) -> Option<bool> {
+    if let Some((name, port)) = sink_active_port_obj(sink) {
+        if is_headphone_port(name, port) || sink_is_hp {
+            return port_availability(port);
+        }
+        return None;
+    }
+    if !sink_is_hp {
+        return None;
+    }
+    let ports = sink["ports"].as_array()?;
+    let mut found = None;
+    for port in ports {
+        let name = port["name"].as_str().unwrap_or("");
+        if is_headphone_port(name, port) {
+            match port_availability(port) {
+                Some(true) => return Some(true),
+                Some(false) => found = Some(false),
+                None => {}
+            }
+        }
+    }
+    found
+}
+
+fn card_headphone_port_availability(card: &serde_json::Value, active_port: Option<&str>) -> Option<bool> {
+    let check_port = |name: &str, port: &serde_json::Value| -> Option<bool> {
+        if is_headphone_port(name, port) {
+            port_availability(port)
+        } else {
+            None
+        }
+    };
+    if let Some(map) = card["ports"].as_object() {
+        if let Some(ap) = active_port {
+            if let Some(port) = map.get(ap) {
+                if let Some(avail) = check_port(ap, port) {
+                    return Some(avail);
+                }
+            }
+        }
+        let mut found = None;
+        for (name, port) in map {
+            match check_port(name, port) {
+                Some(true) => return Some(true),
+                Some(false) => found = Some(false),
+                None => {}
+            }
+        }
+        return found;
+    }
+    if let Some(arr) = card["ports"].as_array() {
+        if let Some(ap) = active_port {
+            if let Some(port) = arr.iter().find(|p| p["name"].as_str() == Some(ap)) {
+                if let Some(avail) = check_port(ap, port) {
+                    return Some(avail);
+                }
+            }
+        }
+        let mut found = None;
+        for port in arr {
+            let name = port["name"].as_str().unwrap_or("");
+            match check_port(name, port) {
+                Some(true) => return Some(true),
+                Some(false) => found = Some(false),
+                None => {}
+            }
+        }
+        return found;
+    }
+    None
+}
+
+fn is_headphone_profile_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("headphone") && !lower.contains("speaker")
+}
+
+fn split_ucm_profile(name: &str) -> (&str, Vec<String>) {
+    let Some((verb, rest)) = name.split_once(" (") else {
+        return (name.trim(), Vec::new());
+    };
+    let inner = rest.trim_end_matches(')');
+    let extras = inner
+        .split(',')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty() && !t.contains("headphone") && !t.contains("headset") && !t.contains("speaker"))
+        .collect();
+    (verb.trim(), extras)
+}
+
+fn pick_speaker_profile(card: &serde_json::Value, active_profile: &str) -> Option<String> {
+    let profiles = card["profiles"].as_object()?;
+    let (active_verb, active_extras) = split_ucm_profile(active_profile);
+    let mut best: Option<((bool, bool, i32, i64), String)> = None;
+    for (name, obj) in profiles {
+        if name == active_profile {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "off" | "pro-audio") {
+            continue;
+        }
+        if obj.get("available").and_then(parse_available_value) == Some(false) {
+            continue;
+        }
+        if obj["sinks"].as_u64() == Some(0) {
+            continue;
+        }
+        if lower.contains("headphone") || lower.contains("headset") || lower.contains("hdmi") || lower.contains("displayport") {
+            continue;
+        }
+        let (cand_verb, cand_extras) = split_ucm_profile(name);
+        let same_verb = cand_verb.eq_ignore_ascii_case(active_verb);
+        let explicit_speaker = lower.contains("speaker");
+        let plain_verb = same_verb && !name.contains('(');
+        if !explicit_speaker && !plain_verb {
+            continue;
+        }
+        let matched = cand_extras.iter().filter(|e| active_extras.contains(e)).count() as i32;
+        let mismatched = (cand_extras.len() as i32 - matched) + (active_extras.len() as i32 - matched);
+        let priority = obj["priority"].as_i64().unwrap_or(0);
+        let score = (same_verb, explicit_speaker, matched - mismatched, priority);
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, name.clone()));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+#[cfg(target_os = "linux")]
+fn find_speaker_sink_for_card(card: &serde_json::Value, sinks_json: &str) -> Option<String> {
+    let sinks = serde_json::from_str::<serde_json::Value>(sinks_json).ok()?;
+    let arr = sinks.as_array()?;
+    let mut best: Option<((bool, bool, bool), String)> = None;
+    for s in arr {
+        let Some(name) = s["name"].as_str() else { continue };
+        if !is_internal_alsa_sink(name, Some(s)) || sound_of(Some(name)) != Sound::Speaker {
+            continue;
+        }
+        if !card_matches_sink(card, name, Some(s)) {
+            continue;
+        }
+        if sink_active_port_obj(s).is_some_and(|(_, p)| port_availability(p) == Some(false)) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let has_speaker_port = s["ports"]
+            .as_array()
+            .is_some_and(|ps| ps.iter().any(|p| p["name"].as_str().is_some_and(|n| is_speaker_port(n, p)) && port_availability(p) != Some(false)));
+        let score = (name.ends_with(".HiFi__Speaker__sink"), lower.contains("speaker"), has_speaker_port);
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, name.to_string()));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+/// Plans a PipeWire repair when the default sink is stuck on an internal wired-headphone profile, sink, or port
+/// even though no headphones are plugged in (for example after ROCKNIX's `output_monitor` or `hdmi_sense` reacts
+/// to HDMI disconnect on an H700 or other UCM handheld).
+///
+/// Safety guarantees:
+/// - Never touches Bluetooth, USB, or HDMI/DisplayPort sinks.
+/// - Never switches away from headphones when `wired_jack == Some(true)` or PipeWire reports the headphone port available.
+/// - Requires positive proof that headphones are unplugged (`wired_jack == Some(false)`, headphone port `not available`,
+///   or headphone card profile `available == false`); unknown jack state is left alone.
+pub fn plan_speaker_route_repair(
+    default_sink: &str,
+    sinks_json: &str,
+    cards_json: &str,
+    wired_jack: Option<bool>,
+) -> Option<SpeakerRouteRepair> {
+    let default_sink = default_sink.trim();
+    if default_sink.is_empty() || wired_jack == Some(true) {
+        return None;
+    }
+    let sinks_val = serde_json::from_str::<serde_json::Value>(sinks_json).ok();
+    let sinks_arr = sinks_val.as_ref().and_then(|v| v.as_array());
+    let cur_sink = sinks_arr.and_then(|arr| arr.iter().find(|s| s["name"].as_str() == Some(default_sink)));
+    if !is_internal_alsa_sink(default_sink, cur_sink) {
+        return None;
+    }
+
+    let cards_val = serde_json::from_str::<serde_json::Value>(cards_json).ok();
+    let cards_arr = cards_val.as_ref().and_then(|v| v.as_array());
+    let owning_card = cards_arr.and_then(|arr| arr.iter().find(|c| card_matches_sink(c, default_sink, cur_sink)));
+
+    let sink_is_hp = sound_of(Some(default_sink)) == Sound::Headphones;
+    let active_port = cur_sink.and_then(|s| s["active_port"].as_str());
+    let active_port_is_hp = cur_sink.and_then(sink_active_port_obj).is_some_and(|(n, p)| is_headphone_port(n, p));
+    let active_profile = owning_card.and_then(|c| c["active_profile"].as_str());
+    let active_profile_is_hp = active_profile.is_some_and(is_headphone_profile_name);
+
+    if !sink_is_hp && !active_port_is_hp && !active_profile_is_hp {
+        return None;
+    }
+
+    let sink_port_avail = cur_sink.and_then(|s| sink_headphone_port_availability(s, sink_is_hp));
+    let card_hp_port_avail = owning_card.and_then(|c| card_headphone_port_availability(c, active_port));
+    if sink_port_avail == Some(true) || card_hp_port_avail == Some(true) {
+        return None;
+    }
+    let card_profile_unavail = match (owning_card, active_profile) {
+        (Some(card), Some(prof)) if active_profile_is_hp => {
+            card["profiles"].get(prof).and_then(|p| p.get("available")).and_then(parse_available_value) == Some(false)
+        }
+        _ => false,
+    };
+
+    let proven_unplugged = wired_jack == Some(false)
+        || sink_port_avail == Some(false)
+        || card_hp_port_avail == Some(false)
+        || card_profile_unavail;
+    if !proven_unplugged {
+        return None;
+    }
+
+    // 1. Single sink with multiple ports: switch active port directly from headphones to speaker.
+    if active_port_is_hp {
+        if let Some(ports) = cur_sink.and_then(|s| s["ports"].as_array()) {
+            let best_port = ports
+                .iter()
+                .filter_map(|p| {
+                    let name = p["name"].as_str()?;
+                    if Some(name) == active_port || !is_speaker_port(name, p) || port_availability(p) == Some(false) {
+                        return None;
+                    }
+                    Some((p["priority"].as_i64().unwrap_or(0), name.to_string()))
+                })
+                .max_by_key(|(prio, _)| *prio);
+            if let Some((_, port)) = best_port {
+                return Some(SpeakerRouteRepair::SetSinkPort { sink: default_sink.to_string(), port });
+            }
+        }
+    }
+
+    // 2. Shared profile with a sibling speaker sink on the same card: switch default sink.
+    if let Some(arr) = sinks_arr {
+        let mut best_sink: Option<((bool, bool, bool), String)> = None;
+        for s in arr {
+            let Some(name) = s["name"].as_str() else { continue };
+            if name == default_sink || sound_of(Some(name)) != Sound::Speaker {
+                continue;
+            }
+            if !sink_belongs_to_same_card(name, s, default_sink, cur_sink, owning_card) {
+                continue;
+            }
+            if sink_active_port_obj(s).is_some_and(|(_, p)| port_availability(p) == Some(false)) {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let has_speaker_port = s["ports"]
+                .as_array()
+                .is_some_and(|ps| ps.iter().any(|p| p["name"].as_str().is_some_and(|n| is_speaker_port(n, p)) && port_availability(p) != Some(false)));
+            let score = (name.ends_with(".HiFi__Speaker__sink"), lower.contains("speaker"), has_speaker_port);
+            if best_sink.as_ref().is_none_or(|(b, _)| score > *b) {
+                best_sink = Some((score, name.to_string()));
+            }
+        }
+        if let Some((_, sink)) = best_sink {
+            return Some(SpeakerRouteRepair::SetDefaultSink { sink });
+        }
+    }
+
+    // 3. Split UCM card profile (ConflictingDevice, e.g. H700 `HiFi (Headphones)` -> `HiFi (Speaker)`).
+    if let (Some(card), Some(prof)) = (owning_card, active_profile) {
+        if active_profile_is_hp {
+            if let (Some(card_name), Some(profile)) = (card["name"].as_str(), pick_speaker_profile(card, prof)) {
+                return Some(SpeakerRouteRepair::SetCardProfile { card: card_name.to_string(), profile });
+            }
+        }
+    }
+
+    None
+}
+
+/// PipeWire backend for stuck-headphones route repair; mocked in unit tests.
+#[cfg(target_os = "linux")]
+pub(crate) trait SpeakerRouteControl {
+    fn default_sink(&self) -> Option<String>;
+    fn list_sinks(&self) -> Option<String>;
+    fn list_cards(&self) -> Option<String>;
+    fn wired_jack(&self) -> Option<bool>;
+    fn set_card_profile(&self, card: &str, profile: &str) -> bool;
+    fn set_default_sink(&self, sink: &str) -> bool;
+    fn set_sink_port(&self, sink: &str, port: &str) -> bool;
+}
+
+/// Executes [`plan_speaker_route_repair`] against `ctl`. After switching a split UCM card profile, also
+/// updates the default sink to the new speaker sink so WirePlumber does not keep a stale configured headphone sink.
+#[cfg(target_os = "linux")]
+pub(crate) fn repair_stuck_headphones_with(
+    ctl: &impl SpeakerRouteControl,
+    reason: &str,
+    settle_polls: usize,
+    settle_wait: Duration,
+    stop: Option<&AtomicBool>,
+) -> RouteRepairResult {
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::Acquire));
+    if stopped() {
+        return RouteRepairResult::Healthy;
+    }
+    let Some(default_sink) = ctl.default_sink() else {
+        return RouteRepairResult::Unreachable;
+    };
+    let default_sink = default_sink.trim().to_string();
+    if matches!(sound_of(Some(&default_sink)), Sound::Bluetooth(_) | Sound::Usb | Sound::Hdmi | Sound::Unknown) {
+        return RouteRepairResult::Healthy;
+    }
+    if stopped() {
+        return RouteRepairResult::Healthy;
+    }
+    let Some(sinks_json) = ctl.list_sinks() else {
+        return RouteRepairResult::Unreachable;
+    };
+    if stopped() {
+        return RouteRepairResult::Healthy;
+    }
+    let cards_json = ctl.list_cards().unwrap_or_default();
+    let jack = ctl.wired_jack();
+    let Some(action) = plan_speaker_route_repair(&default_sink, &sinks_json, &cards_json, jack) else {
+        return RouteRepairResult::Healthy;
+    };
+    let external_sink_active = || {
+        ctl.default_sink().is_some_and(|cur| {
+            matches!(sound_of(Some(cur.trim())), Sound::Bluetooth(_) | Sound::Usb | Sound::Hdmi)
+        })
+    };
+    if stopped() || ctl.wired_jack() == Some(true) || external_sink_active() {
+        return RouteRepairResult::Healthy;
+    }
+
+    match action {
+        SpeakerRouteRepair::SetCardProfile { card, profile } => {
+            if !ctl.set_card_profile(&card, &profile) {
+                return RouteRepairResult::Healthy;
+            }
+            println!("audio route: switched {card} off stuck headphones profile to {profile} ({reason})");
+            let card_val = serde_json::from_str::<serde_json::Value>(&cards_json)
+                .ok()
+                .and_then(|v| v.as_array()?.iter().find(|c| c["name"].as_str() == Some(card.as_str())).cloned());
+            if let Some(card_val) = card_val {
+                let tries = settle_polls.max(1);
+                for attempt in 0..tries {
+                    if stopped() || ctl.wired_jack() == Some(true) || external_sink_active() {
+                        break;
+                    }
+                    if let Some(after_sinks) = ctl.list_sinks() {
+                        if let Some(speaker_sink) = find_speaker_sink_for_card(&card_val, &after_sinks) {
+                            if stopped() || ctl.wired_jack() == Some(true) || external_sink_active() {
+                                break;
+                            }
+                            let _ = ctl.set_default_sink(&speaker_sink);
+                            break;
+                        }
+                    }
+                    if attempt + 1 < tries && !settle_wait.is_zero() {
+                        std::thread::sleep(settle_wait);
+                    }
+                }
+            }
+            RouteRepairResult::Repaired
+        }
+        SpeakerRouteRepair::SetDefaultSink { sink } => {
+            if !ctl.set_default_sink(&sink) {
+                return RouteRepairResult::Healthy;
+            }
+            println!("audio route: switched default sink off stuck headphones to {sink} ({reason})");
+            RouteRepairResult::Repaired
+        }
+        SpeakerRouteRepair::SetSinkPort { sink, port } => {
+            if !ctl.set_sink_port(&sink, &port) {
+                return RouteRepairResult::Healthy;
+            }
+            println!("audio route: switched {sink} off stuck headphones port to {port} ({reason})");
+            RouteRepairResult::Repaired
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PactlRouteControl<'a> {
+    pactl: std::ffi::OsString,
+    jack_probe: Option<&'a dyn Fn() -> Option<bool>>,
+    stop: Option<&'a AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> PactlRouteControl<'a> {
+    #[cfg(not(test))]
+    fn system(jack_probe: Option<&'a dyn Fn() -> Option<bool>>, stop: Option<&'a AtomicBool>) -> Self {
+        Self { pactl: "pactl".into(), jack_probe, stop }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_program_probe(
+        pactl: impl Into<std::ffi::OsString>,
+        jack_probe: Option<&'a dyn Fn() -> Option<bool>>,
+        stop: Option<&'a AtomicBool>,
+    ) -> Self {
+        Self { pactl: pactl.into(), jack_probe, stop }
+    }
+
+    fn run_output(&self, args: &[&str]) -> Option<String> {
+        let mut cmd = std::process::Command::new(&self.pactl);
+        cmd.args(args).env("LC_ALL", "C");
+        let res = match self.stop {
+            Some(flag) => crate::proc::run_until(&mut cmd, crate::proc::HELPER, flag),
+            None => crate::proc::run_with_timeout(&mut cmd, crate::proc::HELPER),
+        };
+        res.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    fn run_status(&self, args: &[&str]) -> bool {
+        let mut cmd = std::process::Command::new(&self.pactl);
+        cmd.args(args).env("LC_ALL", "C");
+        let res = match self.stop {
+            Some(flag) => crate::proc::status_until(&mut cmd, crate::proc::HELPER, flag),
+            None => crate::proc::status_with_timeout(&mut cmd, crate::proc::HELPER),
+        };
+        res.is_ok_and(|s| s.success())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SpeakerRouteControl for PactlRouteControl<'_> {
+    fn default_sink(&self) -> Option<String> {
+        self.run_output(&["get-default-sink"]).and_then(|s| pactl_default_sink(&s).map(str::to_string))
+    }
+
+    fn list_sinks(&self) -> Option<String> {
+        self.run_output(&["-f", "json", "list", "sinks"])
+    }
+
+    fn list_cards(&self) -> Option<String> {
+        self.run_output(&["-f", "json", "list", "cards"])
+    }
+
+    fn wired_jack(&self) -> Option<bool> {
+        self.jack_probe.and_then(|probe| probe()).or_else(|| wired_jack_in(std::path::Path::new("/")))
+    }
+
+    fn set_card_profile(&self, card: &str, profile: &str) -> bool {
+        self.run_status(&["set-card-profile", card, profile])
+    }
+
+    fn set_default_sink(&self, sink: &str) -> bool {
+        self.run_status(&["set-default-sink", sink])
+    }
+
+    fn set_sink_port(&self, sink: &str, port: &str) -> bool {
+        self.run_status(&["set-sink-port", sink, port])
+    }
+}
+
+/// Checks PipeWire for a stuck internal headphone route when no headphones are plugged in and repairs it back to the
+/// internal speaker without restarting PipeWire. Never call on the UI thread.
+pub fn repair_stuck_headphones_route(reason: &str) -> RouteRepairResult {
+    repair_stuck_headphones_route_with_jack(reason, None, None)
+}
+
+/// Like [`repair_stuck_headphones_route`], with an optional live hardware jack probe (for example H700's native ALSA
+/// `Headphone Jack` readback) and an interruptible `stop` flag.
+pub(crate) fn repair_stuck_headphones_route_with_jack(
+    reason: &str,
+    jack_probe: Option<&dyn Fn() -> Option<bool>>,
+    stop: Option<&AtomicBool>,
+) -> RouteRepairResult {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (reason, jack_probe, stop);
+        RouteRepairResult::Healthy
+    }
+    #[cfg(all(target_os = "linux", test))]
+    {
+        let _ = (reason, jack_probe, stop);
+        RouteRepairResult::Healthy
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        #[cfg(feature = "brick")]
+        if crate::device::brick() || crate::darkos::host() {
+            return RouteRepairResult::Healthy;
+        }
+        let ctl = PactlRouteControl::system(jack_probe, stop);
+        let result = repair_stuck_headphones_with(&ctl, reason, 6, Duration::from_millis(120), stop);
+        if result != RouteRepairResult::Unreachable {
+            note_pipewire_healthy_for(PipeWireHealth::Pulse);
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,6 +2385,101 @@ mod tests {
         fn restore(&self) {}
     }
 
+    #[test]
+    fn disconnect_tracker_fires_only_when_headphones_drop_to_speaker() {
+        // Bluetooth -> Speaker triggers disconnect auto-pause.
+        let mut t = DisconnectTracker::new(RouteKind::BluetoothHeadphones);
+        assert!(!t.observe(RouteKind::BluetoothHeadphones));
+        assert!(t.observe(RouteKind::Speaker), "BT -> Speaker must trigger auto-pause");
+        assert!(!t.observe(RouteKind::Speaker), "repeated speaker polls must not re-trigger");
+
+        // Wired 3.5 mm -> Speaker triggers.
+        let mut t = DisconnectTracker::new(RouteKind::WiredHeadphones);
+        assert!(t.observe(RouteKind::Speaker), "Wired -> Speaker must trigger");
+
+        // USB headphones -> Speaker triggers.
+        let mut t = DisconnectTracker::new(RouteKind::UsbHeadphones);
+        assert!(t.observe(RouteKind::Speaker), "USB -> Speaker must trigger");
+
+        // Switching between two headphone outputs must NOT pause; unplugging the last one DOES pause.
+        let mut t = DisconnectTracker::new(RouteKind::Speaker);
+        assert!(!t.observe(RouteKind::WiredHeadphones), "plugging in headphones never pauses");
+        assert!(!t.observe(RouteKind::BluetoothHeadphones), "wired -> BT must not pause");
+        assert!(!t.observe(RouteKind::WiredHeadphones), "BT -> wired must not pause");
+        assert!(t.observe(RouteKind::Speaker), "wired -> speaker must pause");
+
+        // HDMI/DisplayPort or Unknown -> Speaker never pauses.
+        let mut t = DisconnectTracker::new(RouteKind::ExternalDisplay);
+        assert!(!t.observe(RouteKind::Speaker), "HDMI -> Speaker is not a headphone unplug");
+        let mut t = DisconnectTracker::new(RouteKind::Unknown);
+        assert!(!t.observe(RouteKind::Speaker), "Unknown -> Speaker must not falsely pause");
+
+        // Sink classification + wired jack precedence.
+        assert_eq!(route_kind_of_sink(BT_SINK), RouteKind::BluetoothHeadphones);
+        assert_eq!(route_kind_of_sink(Some("alsa_output.platform-sound.HiFi__Headphones__sink")), RouteKind::WiredHeadphones);
+        assert_eq!(route_kind_of_sink(Some("alsa_output.usb-Apple_USB-C.analog-stereo")), RouteKind::UsbHeadphones);
+        assert_eq!(route_kind_of_sink(Some("alsa_output.platform-hdmi.stereo")), RouteKind::ExternalDisplay);
+        assert_eq!(route_kind_of_sink(SPK_SINK), RouteKind::Speaker);
+        assert_eq!(effective_route(RouteKind::Speaker, Some(true)), RouteKind::WiredHeadphones);
+        assert_eq!(effective_route(RouteKind::Speaker, Some(false)), RouteKind::Speaker);
+        assert_eq!(effective_route(RouteKind::BluetoothHeadphones, Some(false)), RouteKind::BluetoothHeadphones);
+    }
+
+    #[test]
+    fn wired_jack_sysfs_faults_and_states() {
+        let root = crate::testutil::TestDir::new("jack-sysfs");
+        // Missing sysfs trees -> None.
+        assert_eq!(wired_jack_in(&root), None);
+
+        // h2w switch file: faults (empty/corrupt) and valid states (0/1/2).
+        let h2w = root.join("sys/class/switch/h2w");
+        std::fs::create_dir_all(&h2w).unwrap();
+        for bad in [&b""[..], b"  \n", b"oops", &[0xff, 0xfe]] {
+            std::fs::write(h2w.join("state"), bad).unwrap();
+            assert_eq!(wired_jack_in(&root), None, "faulty h2w {bad:?} returns None");
+        }
+        std::fs::write(h2w.join("state"), "0\n").unwrap();
+        assert_eq!(wired_jack_in(&root), Some(false));
+        std::fs::write(h2w.join("state"), "1\n").unwrap();
+        assert_eq!(wired_jack_in(&root), Some(true));
+        std::fs::write(h2w.join("state"), "2\n").unwrap();
+        assert_eq!(wired_jack_in(&root), Some(true));
+
+        // Remove h2w, test extcon fault & valid states.
+        std::fs::remove_file(h2w.join("state")).unwrap();
+        let ext = root.join("sys/class/extcon/extcon0");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("state"), "USB=1\nMICROPHONE=1\n").unwrap();
+        assert_eq!(wired_jack_in(&root), None);
+        std::fs::write(ext.join("state"), "HEADPHONE=0\nLINE-OUT=0\n").unwrap();
+        assert_eq!(wired_jack_in(&root), Some(false));
+        std::fs::write(ext.join("state"), "HEADPHONE=1\nMICROPHONE=0\n").unwrap();
+        assert_eq!(wired_jack_in(&root), Some(true));
+    }
+
+    #[test]
+    fn disconnect_watch_triggers_immediately_and_stops_cleanly_on_drop() {
+        use std::sync::atomic::AtomicU8;
+        let route = Arc::new(AtomicU8::new(1)); // 1 = BT, 0 = Speaker
+        let probe_route = route.clone();
+        let (tx, rx) = mpsc::channel();
+        let watch = DisconnectWatch::spawn_with(
+            RouteKind::BluetoothHeadphones,
+            Duration::from_millis(10),
+            move || if probe_route.load(Ordering::Acquire) == 1 { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker },
+            move || { let _ = tx.send(()); },
+        );
+        // No disconnect yet while still on Bluetooth.
+        assert!(rx.recv_timeout(Duration::from_millis(35)).is_err());
+        // Simulate Bluetooth headset dropping to speaker.
+        route.store(0, Ordering::Release);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_ok(), "disconnect watcher must fire promptly");
+        // Drop stops the thread cleanly and swiftly.
+        let t0 = Instant::now();
+        drop(watch);
+        assert!(t0.elapsed() < Duration::from_millis(200), "DisconnectWatch::drop took {:?}", t0.elapsed());
+    }
+
     #[cfg(feature = "brick")]
     #[test]
     fn the_brick_follows_its_headphones_by_the_route_file() {
@@ -1597,5 +2772,376 @@ mod tests {
             gate2.recover_at(&graph_ctl, 10_000 + 5 * cd_ms, "graph-recovered", Duration::from_secs(5), None),
             "graph health must reset the counter after a core pipewire.service outage"
         );
+    }
+
+    /// After headphones connected from the pause menu the wait ends as soon as the default sink plays on them (a few
+    /// polls), after they went as soon as it no longer does; another device's sink is not theirs; PipeWire answering
+    /// with no sink counts as not on them; and the wait gives up at its bound.
+    #[test]
+    fn the_sound_following_headphones_is_awaited_until_the_sink_is_theirs_or_no_longer() {
+        let addr = "AC:80:0A:12:34:56";
+        fn seq(sinks: Vec<Option<&'static str>>) -> impl FnMut() -> Option<Option<String>> {
+            let mut it = sinks.into_iter().map(|s| s.map(str::to_string));
+            move || Some(it.next().unwrap_or(None))
+        }
+        let (within, every) = (Duration::from_secs(2), Duration::from_millis(1));
+        let mine = Some("bluez_output.AC_80_0A_12_34_56.1");
+        let other = Some("bluez_output.00_00_5E_00_53_01.1");
+        let speaker = Some("alsa_output.platform-sound.HiFi__Speaker__sink");
+        assert!(settle_sink(addr, true, within, every, seq(vec![speaker, other, mine])));
+        assert!(settle_sink(&addr.to_lowercase(), true, within, every, seq(vec![mine])), "the address in any case");
+        assert!(settle_sink(addr, false, within, every, seq(vec![mine, mine, speaker])));
+        assert!(settle_sink(addr, false, within, every, seq(vec![None])), "no sink named: not on the headphones");
+        let t0 = Instant::now();
+        assert!(!settle_sink(addr, true, Duration::from_millis(30), Duration::from_millis(5), || Some(speaker.map(str::to_string))), "never there");
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    }
+
+    /// Disconnecting headphones: a `pw-metadata` that fails (no answer) is not taken for the sink having moved off
+    /// them. The wait asks again and ends when PipeWire really says the speaker; if it never answers, the wait uses
+    /// its whole bound (not less, not much more) and says the sound did not follow.
+    #[test]
+    fn a_failed_sink_ask_on_disconnect_is_not_taken_for_the_sink_moving() {
+        let addr = "AC:80:0A:12:34:56";
+        let mine = || Some(Some("bluez_output.AC_80_0A_12_34_56.1".to_string()));
+        let speaker = || Some(Some("alsa_output.platform-sound.HiFi__Speaker__sink".to_string()));
+        let mut asked = 0;
+        let mut answers = vec![mine(), None, None, mine(), speaker()].into_iter();
+        let followed = settle_sink(addr, false, Duration::from_secs(2), Duration::from_millis(1), || {
+            asked += 1;
+            answers.next().unwrap_or(None)
+        });
+        assert!(followed);
+        assert_eq!(asked, 5, "the failed asks did not end the wait; the speaker's answer did");
+
+        let (within, t0) = (Duration::from_millis(60), Instant::now());
+        assert!(!settle_sink(addr, false, within, Duration::from_millis(25), || None), "never answered: not followed");
+        let took = t0.elapsed();
+        assert!(took >= within && took < within + Duration::from_millis(500), "{took:?}");
+    }
+
+    #[test]
+    fn h700_and_linux_stuck_headphones_route_repairs_to_speaker_and_preserves_jack_bt_usb() {
+        const H700_CARD: &str = "alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0";
+        const H700_HP: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Headphones__sink";
+        const H700_SPK: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink";
+
+        // 1. Allwinner H700 after HDMI unplug: ROCKNIX's output_monitor forced HiFi (Headphones) while Headphone Jack is out.
+        let h700_sinks = format!(
+            r#"[{{"index":54,"name":"{H700_HP}","state":"SUSPENDED","properties":{{"device.api":"alsa","alsa.card":"0"}},"ports":[{{"name":"[Out] Headphones","type":"Headphones","priority":200,"availability":"not available"}}],"active_port":"[Out] Headphones"}}]"#
+        );
+        let h700_cards = format!(
+            r#"[{{"index":42,"name":"{H700_CARD}","properties":{{"device.api":"alsa","alsa.card":"0"}},"active_profile":"HiFi (Headphones)","profiles":{{"off":{{"sinks":0,"priority":0,"available":true}},"HiFi (Headphones)":{{"sinks":1,"priority":8200,"available":false}},"HiFi (Speaker)":{{"sinks":1,"priority":8100,"available":true}}}},"ports":{{"[Out] Headphones":{{"type":"Headphones","availability":"not available","direction":"output"}},"[Out] Speaker":{{"type":"Speaker","availability":"available","direction":"output"}}}}}}]"#
+        );
+        assert_eq!(
+            plan_speaker_route_repair(H700_HP, &h700_sinks, &h700_cards, Some(false)),
+            Some(SpeakerRouteRepair::SetCardProfile {
+                card: H700_CARD.into(),
+                profile: "HiFi (Speaker)".into(),
+            })
+        );
+        // Even without a kernel jack readback, PipeWire's explicit "not available" / profile available=false proves unplugged.
+        assert_eq!(
+            plan_speaker_route_repair(H700_HP, &h700_sinks, &h700_cards, None),
+            Some(SpeakerRouteRepair::SetCardProfile {
+                card: H700_CARD.into(),
+                profile: "HiFi (Speaker)".into(),
+            })
+        );
+
+        // 2. Counter-probe: wired headphones actually plugged in -> NEVER switch away from headphones.
+        assert_eq!(plan_speaker_route_repair(H700_HP, &h700_sinks, &h700_cards, Some(true)), None);
+        let h700_sinks_in = h700_sinks.replace("not available", "available");
+        let h700_cards_in = h700_cards
+            .replace("\"available\":false", "\"available\":true")
+            .replace("\"availability\":\"not available\"", "\"availability\":\"available\"");
+        assert_eq!(plan_speaker_route_repair(H700_HP, &h700_sinks_in, &h700_cards_in, None), None);
+        assert_eq!(plan_speaker_route_repair(H700_HP, &h700_sinks_in, &h700_cards_in, Some(true)), None);
+
+        // 3. Counter-probe: Bluetooth, USB, or HDMI default sink -> NEVER touched even if codec card sits on headphones.
+        assert_eq!(plan_speaker_route_repair("bluez_output.AC_80_0A_12_34_56.1", &h700_sinks, &h700_cards, Some(false)), None);
+        assert_eq!(plan_speaker_route_repair("alsa_output.usb-Generic_DAC-00.analog-stereo", &h700_sinks, &h700_cards, Some(false)), None);
+        assert_eq!(plan_speaker_route_repair("alsa_output.platform-hdmi.stereo", &h700_sinks, &h700_cards, Some(false)), None);
+
+        // 4. Counter-probe: unknown jack state (no kernel switch, PipeWire availability unknown) -> NEVER guesses.
+        let unknown_sinks = h700_sinks.replace("not available", "availability unknown");
+        let unknown_cards = h700_cards
+            .replace("\"available\":false", "\"available\":true")
+            .replace("\"availability\":\"not available\"", "\"availability\":\"availability unknown\"");
+        assert_eq!(plan_speaker_route_repair(H700_HP, &unknown_sinks, &unknown_cards, None), None);
+
+        // 5. Split UCM with capture device (e.g. Rockchip ES8388): preserves Mic and ignores HDMI profile.
+        let es_cards = r#"[{"index":43,"name":"alsa_card.platform-es8388","properties":{"device.api":"alsa"},"active_profile":"HiFi (Headphones, Mic)","profiles":{"off":{"sinks":0,"priority":0,"available":true},"HDMI":{"sinks":1,"priority":9000,"available":true},"HiFi (Headphones, Mic)":{"sinks":1,"priority":8200,"available":false},"HiFi (Speaker)":{"sinks":1,"priority":8000,"available":true},"HiFi (Speaker, Mic)":{"sinks":1,"priority":8100,"available":true}},"ports":{}}]"#;
+        let es_sinks = r#"[{"index":61,"name":"alsa_output.platform-es8388.HiFi__Headphones__sink","properties":{"device.api":"alsa"},"ports":[],"active_port":null}]"#;
+        assert_eq!(
+            plan_speaker_route_repair("alsa_output.platform-es8388.HiFi__Headphones__sink", es_sinks, es_cards, Some(false)),
+            Some(SpeakerRouteRepair::SetCardProfile {
+                card: "alsa_card.platform-es8388".into(),
+                profile: "HiFi (Speaker, Mic)".into(),
+            })
+        );
+
+        // 6. Dual-sink shared HiFi profile (e.g. SM8250 after hdmi_sense picked HiFi__Headphones__sink): switches default sink.
+        let dual_sinks = format!(
+            r#"[{{"index":60,"name":"{H700_HP}","properties":{{"device.api":"alsa"}},"ports":[{{"name":"[Out] Headphones","type":"Headphones","availability":"not available"}}],"active_port":"[Out] Headphones"}},{{"index":61,"name":"{H700_SPK}","properties":{{"device.api":"alsa"}},"ports":[{{"name":"[Out] Speaker","type":"Speaker","availability":"available"}}],"active_port":"[Out] Speaker"}}]"#
+        );
+        let shared_cards = format!(
+            r#"[{{"index":42,"name":"{H700_CARD}","properties":{{"device.api":"alsa"}},"active_profile":"HiFi","profiles":{{"HiFi":{{"sinks":2,"priority":8192,"available":true}}}},"ports":{{}}}}]"#
+        );
+        assert_eq!(
+            plan_speaker_route_repair(H700_HP, &dual_sinks, &shared_cards, Some(false)),
+            Some(SpeakerRouteRepair::SetDefaultSink { sink: H700_SPK.into() })
+        );
+        assert_eq!(plan_speaker_route_repair(H700_HP, &dual_sinks, &shared_cards, Some(true)), None);
+
+        // 7. Single ALSA sink with headphone and speaker ports: switches active sink port directly.
+        let single_sink = r#"[{"index":70,"name":"alsa_output.platform-sound.analog-stereo","properties":{"device.api":"alsa"},"ports":[{"name":"analog-output-headphones","type":"Headphones","priority":9000,"availability":"not available"},{"name":"analog-output-speaker","type":"Speaker","priority":10000,"availability":"availability unknown"}],"active_port":"analog-output-headphones"}]"#;
+        assert_eq!(
+            plan_speaker_route_repair("alsa_output.platform-sound.analog-stereo", single_sink, "[]", Some(false)),
+            Some(SpeakerRouteRepair::SetSinkPort {
+                sink: "alsa_output.platform-sound.analog-stereo".into(),
+                port: "analog-output-speaker".into(),
+            })
+        );
+        assert_eq!(plan_speaker_route_repair("alsa_output.platform-sound.analog-stereo", single_sink, "[]", Some(true)), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pactl_speaker_route_repair_switches_h700_profile_and_updates_default_sink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::TestDir::new("pactl-spk-repair");
+        let mode_file = dir.join("mode");
+        let calls_file = dir.join("calls.log");
+        let fake_pactl = dir.join("pactl");
+        std::fs::write(&mode_file, "hp").unwrap();
+
+        let script = format!(
+            "#!/bin/sh\n\
+            echo \"$*\" >> \"{calls}\"\n\
+            mode=$(cat \"{mode}\")\n\
+            case \"$*\" in\n\
+              get-default-sink)\n\
+                if [ \"$mode\" = \"dead\" ]; then exit 1; fi\n\
+                if [ \"$mode\" = \"spk\" ]; then\n\
+                  echo 'alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink'\n\
+                else\n\
+                  echo 'alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Headphones__sink'\n\
+                fi\n\
+                exit 0 ;;\n\
+              \"-f json list sinks\")\n\
+                if [ \"$mode\" = \"dead\" ]; then exit 1; fi\n\
+                if [ \"$mode\" = \"spk\" ]; then\n\
+                  printf '%s\\n' '[{{\"index\":55,\"name\":\"alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink\",\"properties\":{{\"device.api\":\"alsa\"}},\"ports\":[{{\"name\":\"[Out] Speaker\",\"type\":\"Speaker\",\"availability\":\"available\"}}],\"active_port\":\"[Out] Speaker\"}}]'\n\
+                else\n\
+                  printf '%s\\n' '[{{\"index\":54,\"name\":\"alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Headphones__sink\",\"properties\":{{\"device.api\":\"alsa\"}},\"ports\":[{{\"name\":\"[Out] Headphones\",\"type\":\"Headphones\",\"availability\":\"not available\"}}],\"active_port\":\"[Out] Headphones\"}}]'\n\
+                fi\n\
+                exit 0 ;;\n\
+              \"-f json list cards\")\n\
+                if [ \"$mode\" = \"spk\" ]; then\n\
+                  printf '%s\\n' '[{{\"index\":42,\"name\":\"alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0\",\"properties\":{{\"device.api\":\"alsa\"}},\"active_profile\":\"HiFi (Speaker)\",\"profiles\":{{\"HiFi (Headphones)\":{{\"sinks\":1,\"priority\":8200,\"available\":false}},\"HiFi (Speaker)\":{{\"sinks\":1,\"priority\":8100,\"available\":true}}}},\"ports\":{{}}}}]'\n\
+                else\n\
+                  printf '%s\\n' '[{{\"index\":42,\"name\":\"alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0\",\"properties\":{{\"device.api\":\"alsa\"}},\"active_profile\":\"HiFi (Headphones)\",\"profiles\":{{\"HiFi (Headphones)\":{{\"sinks\":1,\"priority\":8200,\"available\":false}},\"HiFi (Speaker)\":{{\"sinks\":1,\"priority\":8100,\"available\":true}}}},\"ports\":{{}}}}]'\n\
+                fi\n\
+                exit 0 ;;\n\
+              \"set-card-profile alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0 HiFi (Speaker)\")\n\
+                printf 'spk' > \"{mode}\"\n\
+                exit 0 ;;\n\
+              \"set-default-sink alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink\")\n\
+                exit 0 ;;\n\
+            esac\n\
+            exit 1\n",
+            calls = calls_file.display(),
+            mode = mode_file.display(),
+        );
+        std::fs::write(&fake_pactl, script).unwrap();
+        std::fs::set_permissions(&fake_pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Headphones plugged in: zero mutations, stays Healthy.
+        let jack_in = || Some(true);
+        let ctl_in = PactlRouteControl::with_program_probe(&fake_pactl, Some(&jack_in), None);
+        assert_eq!(repair_stuck_headphones_with(&ctl_in, "test-jack-in", 2, Duration::from_millis(1), None), RouteRepairResult::Healthy);
+        let calls = std::fs::read_to_string(&calls_file).unwrap();
+        assert!(!calls.contains("set-card-profile") && !calls.contains("set-default-sink"), "plugged jack must not switch: {calls}");
+
+        // Headphone Jack = out: switches card profile to HiFi (Speaker) AND updates default sink to Speaker.
+        std::fs::write(&calls_file, "").unwrap();
+        let jack_out = || Some(false);
+        let ctl_out = PactlRouteControl::with_program_probe(&fake_pactl, Some(&jack_out), None);
+        assert_eq!(repair_stuck_headphones_with(&ctl_out, "display-panel-return", 3, Duration::from_millis(1), None), RouteRepairResult::Repaired);
+        let calls = std::fs::read_to_string(&calls_file).unwrap();
+        assert!(calls.contains("set-card-profile alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0 HiFi (Speaker)"), "{calls}");
+        assert!(calls.contains("set-default-sink alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink"), "{calls}");
+
+        // Second pass once already on Speaker: Healthy, zero mutations.
+        std::fs::write(&calls_file, "").unwrap();
+        assert_eq!(repair_stuck_headphones_with(&ctl_out, "second-pass", 2, Duration::from_millis(1), None), RouteRepairResult::Healthy);
+        let calls = std::fs::read_to_string(&calls_file).unwrap();
+        assert!(!calls.contains("set-card-profile") && !calls.contains("set-default-sink"), "{calls}");
+
+        // Dead pipewire-pulse: returns Unreachable so caller can fall back to service recovery.
+        std::fs::write(&mode_file, "dead").unwrap();
+        assert_eq!(repair_stuck_headphones_with(&ctl_out, "pulse-down", 2, Duration::from_millis(1), None), RouteRepairResult::Unreachable);
+    }
+
+    #[test]
+    fn effective_route_ignores_stale_wired_headphones_sink_when_jack_is_unplugged() {
+        // Mid-game HDMI unplug without headphones: kernel jack is explicitly unplugged (Some(false)).
+        // A transient HiFi__Headphones__sink followed by repair back to Speaker must not trigger a false headphone pause.
+        let mut tracker = DisconnectTracker::new(effective_route(RouteKind::Speaker, Some(false)));
+        assert_eq!(effective_route(RouteKind::WiredHeadphones, Some(false)), RouteKind::Speaker);
+        assert!(!tracker.observe(effective_route(RouteKind::WiredHeadphones, Some(false))));
+        assert!(!tracker.observe(effective_route(RouteKind::Speaker, Some(false))));
+
+        // Real wired headphones plugged in -> unplugged still pauses immediately even before PipeWire changes the sink.
+        let mut tracker = DisconnectTracker::new(effective_route(RouteKind::WiredHeadphones, Some(true)));
+        assert_eq!(effective_route(RouteKind::WiredHeadphones, Some(true)), RouteKind::WiredHeadphones);
+        assert!(tracker.observe(effective_route(RouteKind::WiredHeadphones, Some(false))), "real wired unplug must pause");
+        assert!(!tracker.observe(effective_route(RouteKind::Speaker, Some(false))), "must not double-pause when sink catches up");
+
+        // Devices without a kernel jack switch (wired_jack = None) keep sink-based wired headphone detection.
+        let mut tracker = DisconnectTracker::new(effective_route(RouteKind::WiredHeadphones, None));
+        assert!(tracker.observe(effective_route(RouteKind::Speaker, None)));
+    }
+
+    #[test]
+    fn usb_headphones_sink_named_headphone_classifies_as_usb_and_ignores_internal_jack_unplug() {
+        for sink in [
+            "alsa_output.usb-HyperX_Cloud_Headphones-00.analog-stereo",
+            "alsa_output.usb-Generic_USB_Headphone_Set-00.analog-stereo",
+            "alsa_output.pci-0000_00_14.0.usb-C_Headphones-00.analog-stereo",
+        ] {
+            assert_eq!(sound_of(Some(sink)), Sound::Usb, "{sink} must classify as USB before wired headphones");
+            assert_eq!(route_kind_of_sink(Some(sink)), RouteKind::UsbHeadphones);
+            assert_eq!(
+                effective_route(route_kind_of_sink(Some(sink)), Some(false)),
+                RouteKind::UsbHeadphones,
+                "unplugged internal 3.5 mm jack must not demote active USB headphones {sink} to Speaker"
+            );
+        }
+
+        // Unplugging the internal 3.5 mm jack while audio plays over USB headphones must not trigger auto-pause.
+        let usb_hp = route_kind_of_sink(Some("alsa_output.usb-HyperX_Cloud_Headphones-00.analog-stereo"));
+        let mut tracker = DisconnectTracker::new(effective_route(usb_hp, Some(true)));
+        assert!(!tracker.observe(effective_route(usb_hp, Some(false))));
+        assert!(!tracker.observe(effective_route(usb_hp, Some(false))));
+        // Unplugging the USB headphones themselves so PipeWire falls back to Speaker still pauses.
+        assert!(tracker.observe(effective_route(RouteKind::Speaker, Some(false))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repair_stuck_headphones_respects_late_hdmi_bt_usb_and_live_jack_reinsert() {
+        use std::cell::{Cell, RefCell};
+
+        const H700_CARD: &str = "alsa_card._sys_devices_platform_soc_5096000.codec_sound_card0";
+        const H700_HP: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Headphones__sink";
+        const H700_SPK: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink";
+        let hp_sinks = format!(
+            r#"[{{"index":54,"name":"{H700_HP}","properties":{{"device.api":"alsa"}},"ports":[{{"name":"[Out] Headphones","type":"Headphones","availability":"not available"}}],"active_port":"[Out] Headphones"}}]"#
+        );
+        let spk_sinks = format!(
+            r#"[{{"index":55,"name":"{H700_SPK}","properties":{{"device.api":"alsa"}},"ports":[{{"name":"[Out] Speaker","type":"Speaker","availability":"available"}}],"active_port":"[Out] Speaker"}}]"#
+        );
+        let cards = format!(
+            r#"[{{"index":42,"name":"{H700_CARD}","properties":{{"device.api":"alsa"}},"active_profile":"HiFi (Headphones)","profiles":{{"HiFi (Headphones)":{{"sinks":1,"priority":8200,"available":false}},"HiFi (Speaker)":{{"sinks":1,"priority":8100,"available":true}}}},"ports":{{}}}}]"#
+        );
+
+        struct RaceCtl {
+            default_sink: RefCell<String>,
+            sinks_after_profile: String,
+            sinks_before_profile: String,
+            cards: String,
+            jack: Cell<Option<bool>>,
+            on_profile_switch_sink: Option<String>,
+            on_profile_switch_jack: Option<bool>,
+            profile_switched: Cell<bool>,
+            default_sink_sets: RefCell<Vec<String>>,
+        }
+        impl SpeakerRouteControl for RaceCtl {
+            fn default_sink(&self) -> Option<String> {
+                Some(self.default_sink.borrow().clone())
+            }
+            fn list_sinks(&self) -> Option<String> {
+                Some(if self.profile_switched.get() {
+                    self.sinks_after_profile.clone()
+                } else {
+                    self.sinks_before_profile.clone()
+                })
+            }
+            fn list_cards(&self) -> Option<String> {
+                Some(self.cards.clone())
+            }
+            fn wired_jack(&self) -> Option<bool> {
+                self.jack.get()
+            }
+            fn set_card_profile(&self, _card: &str, _profile: &str) -> bool {
+                self.profile_switched.set(true);
+                if let Some(ref sink) = self.on_profile_switch_sink {
+                    *self.default_sink.borrow_mut() = sink.clone();
+                }
+                if let Some(j) = self.on_profile_switch_jack {
+                    self.jack.set(Some(j));
+                }
+                true
+            }
+            fn set_default_sink(&self, sink: &str) -> bool {
+                self.default_sink_sets.borrow_mut().push(sink.to_string());
+                true
+            }
+            fn set_sink_port(&self, _sink: &str, _port: &str) -> bool {
+                true
+            }
+        }
+
+        // 1. After SetCardProfile, an HDMI/DisplayPort, Bluetooth, or USB sink becomes default -> MUST NOT overwrite it with Speaker.
+        for external in [
+            "alsa_output.platform-hdmi-sound.stereo",
+            "alsa_output.pci-0000_00_1f.3.displayport-stereo",
+            "bluez_output.AC_80_0A_12_34_56.1",
+            "alsa_output.usb-HyperX_Cloud_Headphones-00.analog-stereo",
+        ] {
+            let ctl = RaceCtl {
+                default_sink: RefCell::new(H700_HP.into()),
+                sinks_before_profile: hp_sinks.clone(),
+                sinks_after_profile: spk_sinks.clone(),
+                cards: cards.clone(),
+                jack: Cell::new(Some(false)),
+                on_profile_switch_sink: Some(external.into()),
+                on_profile_switch_jack: None,
+                profile_switched: Cell::new(false),
+                default_sink_sets: RefCell::new(Vec::new()),
+            };
+            let _ = repair_stuck_headphones_with(&ctl, "race-external", 3, Duration::from_millis(1), None);
+            assert!(
+                ctl.default_sink_sets.borrow().is_empty(),
+                "late {external} sink must not be overwritten by Speaker: {:?}",
+                ctl.default_sink_sets.borrow()
+            );
+        }
+
+        // 2. Wired jack reinserted during settle -> MUST NOT switch default sink to Speaker.
+        let ctl_jack = RaceCtl {
+            default_sink: RefCell::new(H700_HP.into()),
+            sinks_before_profile: hp_sinks.clone(),
+            sinks_after_profile: spk_sinks.clone(),
+            cards: cards.clone(),
+            jack: Cell::new(Some(false)),
+            on_profile_switch_sink: None,
+            on_profile_switch_jack: Some(true),
+            profile_switched: Cell::new(false),
+            default_sink_sets: RefCell::new(Vec::new()),
+        };
+        let _ = repair_stuck_headphones_with(&ctl_jack, "race-jack-in", 3, Duration::from_millis(1), None);
+        assert!(ctl_jack.default_sink_sets.borrow().is_empty(), "live jack reinsertion must abort Speaker set-default-sink");
+
+        // 3. PactlRouteControl::with_program_probe re-reads the live probe instead of caching a sticky jack_out.
+        let live_jack = AtomicBool::new(false);
+        let probe = || Some(live_jack.load(Ordering::Acquire));
+        let ctl_probe = PactlRouteControl::with_program_probe("pactl", Some(&probe), None);
+        assert_eq!(ctl_probe.wired_jack(), Some(false));
+        live_jack.store(true, Ordering::Release);
+        assert_eq!(ctl_probe.wired_jack(), Some(true), "probe must observe live jack insertion without sticky jack_out");
     }
 }

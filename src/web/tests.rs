@@ -154,6 +154,33 @@ fn it_listens_on_the_tailscale_interface_and_the_wifi() {
     assert!(net::plan_on(&[], 80, "wlan0").is_empty(), "no network: nothing");
 }
 
+/// Android's plan: the home-network IPv4 addresses of the networks Android itself names Wi-Fi or Ethernet
+/// (`NetworkRule.lanLinks`), each also on that interface now; every browser pairs with the code. An interface's name
+/// alone never counts, and nothing listens when Android names nothing (closed). Red before: a vendor-named interface
+/// with a private or 100.64/10 address was taken from the route out without any word of Android's on its transport.
+#[test]
+fn android_listens_only_on_networks_android_names_wifi_or_ethernet() {
+    let link = |name: &str, addrs: &[&str]| net::LanLink { iface: name.into(), addrs: addrs.iter().map(|a| a.parse().unwrap()).collect() };
+    let ifaces = [iface("lo", "127.0.0.1"), iface("rmnet_data0", "10.1.2.57"), iface("tun0", "100.77.1.2"), iface("wlan0", "192.168.1.42"), iface("wlan0", "fe80::1")];
+    let plan = net::plan_android(&ifaces, 8080, &[link("wlan0", &["192.168.1.42"])]);
+    let got: Vec<(String, &str, bool)> = plan.iter().map(|l| (l.addr.to_string(), l.iface.as_str(), l.lan)).collect();
+    assert_eq!(got, [("192.168.1.42:8080".to_string(), "wlan0", true)]);
+    // Android names nothing (it can't say, no Wi-Fi): closed, even with an interface named like the Wi-Fi.
+    assert!(net::plan_android(&ifaces, 8080, &[]).is_empty(), "no word of Android's: nothing listens");
+    // A vendor's own names are fine when Android names them Wi-Fi or Ethernet.
+    let dock = net::plan_android(&[iface("eth0", "10.1.2.3"), iface("wifi_sta", "172.20.0.9")], 8080, &[link("eth0", &["10.1.2.3"]), link("wifi_sta", &["172.20.0.9"])]);
+    assert_eq!(dock.iter().map(|l| l.iface.as_str()).collect::<Vec<_>>(), ["eth0", "wifi_sta"]);
+    assert!(dock.iter().all(|l| l.lan), "every Android browser pairs with the code");
+    // A carrier's private or 100.64/10 address on an unknown interface: never, whatever its name.
+    assert!(net::plan_android(&[iface("ccmni1", "100.88.1.2"), iface("vendor0", "10.1.2.3")], 8080, &[link("wlan0", &["192.168.1.42"])]).is_empty());
+    // Android's address must be the interface's: a stale list (the Wi-Fi joined another network) listens nowhere old.
+    assert!(net::plan_android(&[iface("wlan0", "192.168.7.7")], 8080, &[link("wlan0", &["192.168.1.42"])]).is_empty());
+    assert!(net::plan_android(&[iface("wlan0", "203.0.113.9")], 8080, &[link("wlan0", &["203.0.113.9"])]).is_empty(), "a public address: never");
+    // NetworkRule.lanLinks's answer, read.
+    assert_eq!(net::parse_lan_links("wlan0\t192.168.1.42 \neth0\t\n\t10.1.2.57\nbad line\nwlan1\t172.20.0.9 fe80::1 x\n"), [link("wlan0", &["192.168.1.42"]), link("wlan1", &["172.20.0.9"])]);
+    assert!(net::parse_lan_links("").is_empty());
+}
+
 /// A handheld without a Wi-Fi chip on a USB adapter (`wlx…`, found at the start: `device::wifi_adapter`): the Wi-Fi page
 /// joins with it, so the companion listens on it too. Red before: the companion's plan looked for wlan0 only, never at
 /// what the Wi-Fi page used, and was never on the Wi-Fi with such an adapter (0.8.1 candidate list, "feste ifname wlan0").
@@ -732,7 +759,13 @@ impl Rig {
     /// Pairs with a code made as the Settings page makes it; returns the cookie and the CSRF token.
     pub(super) fn pair(&self) -> (String, String) {
         *self.shared.pairing.lock().unwrap() = Some(Pairing { code: "246810".into(), until: Instant::now() + Duration::from_secs(60), tries_left: 5 });
-        let a = self.req("POST", "/api/pair", &[("Content-Type", "application/json"), ("Sec-Fetch-Site", "same-origin")], br#"{"code":"246810"}"#);
+        let try_code = || self.req("POST", "/api/pair", &[("Content-Type", "application/json"), ("Sec-Fetch-Site", "same-origin")], br#"{"code":"246810"}"#);
+        let mut a = try_code();
+        if a.status == 429 {
+            // A try within the last second (a test's wrong code before): the page waits that second, so does this.
+            std::thread::sleep(api::PAIR_SPACING);
+            a = try_code();
+        }
         assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));
         let set = a.header("set-cookie").unwrap();
         assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/"), "{set}");
@@ -784,15 +817,20 @@ fn timing_pairing_gives_a_cookie_and_wrong_codes_are_refused() {
     let none = post("123456");
     assert_eq!(none.status, 403, "no code on screen");
     *r.shared.pairing.lock().unwrap() = Some(Pairing { code: "135790".into(), until: Instant::now() + Duration::from_secs(60), tries_left: 5 });
+    let soon = post("000000");
+    assert_eq!(soon.status, 429, "within a second of the last try: not tried");
+    assert_eq!(soon.json()["error"], api::PAIR_WAIT);
+    assert!(t.elapsed() < Duration::from_millis(900), "turned away at once, nobody sleeps on the gate");
+    std::thread::sleep(api::PAIR_SPACING);
     let wrong = post("000000");
     assert_eq!(wrong.status, 403);
-    assert!(t.elapsed() >= Duration::from_millis(900), "a second after an answer without a code too");
     assert_eq!(wrong.body, none.body, "the same answer whether a code is showing or not: no oracle");
     assert!(wrong.json().get("triesLeft").is_none(), "no count of tries");
     assert_eq!(wrong.json()["error"], api::NOT_PAIRED);
+    assert_eq!(post("000001").status, 429, "a second between tries");
+    std::thread::sleep(api::PAIR_SPACING);
     assert_eq!(post("000001").status, 403);
-    assert!(t.elapsed() >= Duration::from_millis(1900), "a second between tries");
-    assert_eq!(r.shared.pairing.lock().unwrap().as_ref().map(|p| p.tries_left), Some(3));
+    assert_eq!(r.shared.pairing.lock().unwrap().as_ref().map(|p| p.tries_left), Some(3), "turned-away tries cost no try");
     let other_site = r.req("POST", "/api/pair", &[("Origin", "http://evil.example")], br#"{"code":"135790"}"#);
     assert_eq!(other_site.status, 403, "not from another site");
     let (cookie, csrf) = r.pair();
@@ -1192,23 +1230,36 @@ fn an_empty_library_answers_with_empty_lists() {
     assert_eq!(get("/api/uploads")["systems"][0]["id"], "gba");
 }
 
+/// Pairing tries from several connections at once: one is tried, the others are turned away at once (429) instead of
+/// sleeping on the gate. Red before: each try slept under the gate's lock until its second came, so three tries held all
+/// three workers for two seconds and every other browser waited behind them.
 #[test]
-#[ignore = "timing tier: scripts/test-timing.sh (serial)"]
-fn timing_pairing_tries_from_several_connections_queue_a_second_apart() {
+fn pairing_tries_at_once_never_hold_a_worker_on_the_gate() {
     let r = Arc::new(rig("api-pairgate", false));
     *r.shared.pairing.lock().unwrap() = Some(Pairing { code: "135790".into(), until: Instant::now() + Duration::from_secs(60), tries_left: 5 });
-    let t = Instant::now();
     let tries: Vec<_> = (0..3)
         .map(|i| {
             let r = r.clone();
             std::thread::spawn(move || r.req("POST", "/api/pair", &[("Content-Type", "application/json")], format!(r#"{{"code":"00000{i}"}}"#).as_bytes()).status)
         })
         .collect();
-    for t in tries {
-        assert_eq!(t.join().unwrap(), 403);
+    let mut statuses: Vec<u16> = tries.into_iter().map(|t| t.join().unwrap()).collect();
+    statuses.sort();
+    assert_eq!(statuses, [403, 429, 429], "one try a second, the rest turned away untried");
+    assert_eq!(r.shared.pairing.lock().unwrap().as_ref().map(|p| p.tries_left), Some(4), "only the one tried counts");
+}
+
+#[test]
+#[ignore = "timing tier: scripts/test-timing.sh (serial)"]
+fn timing_pairing_gate_answers_other_browsers_at_once() {
+    let r = Arc::new(rig("api-pairgate-t", false));
+    let t = Instant::now();
+    for i in 0..6 {
+        let s = r.req("POST", "/api/pair", &[("Content-Type", "application/json")], format!(r#"{{"code":"00000{i}"}}"#).as_bytes()).status;
+        assert!(s == 403 || s == 429, "{s}");
     }
-    assert!(t.elapsed() >= Duration::from_millis(1900), "three wrong codes at once take two seconds at least: {:?}", t.elapsed());
-    assert_eq!(r.shared.pairing.lock().unwrap().as_ref().map(|p| p.tries_left), Some(2));
+    assert_eq!(r.req("GET", "/api/session", &[], b"").status, 200);
+    assert!(t.elapsed() < Duration::from_millis(900), "six tries and a page load within a second: {:?}", t.elapsed());
 }
 
 /// Play history as `play_history::stats_json` gives it (docs/HISTORY.md, "Read API"): full paths in every game.
@@ -1712,6 +1763,7 @@ fn an_upload_row_keeps_the_file_name_readable_on_a_phone() {
 }
 
 mod cover_diagnostics_tests;
+mod library_android_tests;
 
 // --- Web 0.7: photo album, screenshots, ZIP and signed updates ---------------------------------------------------
 
@@ -2155,4 +2207,156 @@ fn the_darkos_companion_keeps_saves_and_omits_the_upload_tab() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("1 passed"), "{mode}: {stdout}");
     }
+}
+
+/// Android's shared storage (no hard links, no RENAME_NOREPLACE): without `overwrite`, an upload takes the name with
+/// `create_new` before its rename, so a file that is there, or that another upload or app makes in the same moment, is
+/// never replaced. Red before: a check and a plain rename replaced a file made between the two.
+#[test]
+fn shared_storage_upload_never_replaces_a_file_made_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tmp, target) = (dir.path().join(".upload-1"), dir.path().join("Golden Sun (USA).gba"));
+    // A file of that name is there: refused, both files as they were.
+    std::fs::write(&tmp, b"upload").unwrap();
+    std::fs::write(&target, b"the player's own").unwrap();
+    let e = files::rename_reserving(&tmp, &target, || {}).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&target).unwrap(), b"the player's own");
+    assert_eq!(std::fs::read(&tmp).unwrap(), b"upload");
+    std::fs::remove_file(&target).unwrap();
+    // Another upload (or app) makes the file in the moment before the rename: it can't, the name is taken.
+    let other = std::cell::Cell::new(None);
+    files::rename_reserving(&tmp, &target, || {
+        other.set(Some(std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map(|_| ()).map_err(|e| e.kind())));
+    })
+    .unwrap();
+    assert_eq!(other.take(), Some(Err(std::io::ErrorKind::AlreadyExists)), "the other writer is refused, never replaced");
+    assert_eq!(std::fs::read(&target).unwrap(), b"upload");
+    // Several uploads of one name at once: exactly one lands.
+    let target = dir.path().join("Metroid Fusion (USA).gba");
+    let results: Vec<_> = (0..8)
+        .map(|i| {
+            let (tmp, target) = (dir.path().join(format!(".upload-r{i}")), target.clone());
+            std::fs::write(&tmp, format!("upload {i}")).unwrap();
+            std::thread::spawn(move || files::rename_reserving(&tmp, &target, || std::thread::yield_now()).is_ok().then_some(i))
+        })
+        .collect();
+    let won: Vec<usize> = results.into_iter().filter_map(|t| t.join().unwrap()).collect();
+    assert_eq!(won.len(), 1, "one upload of a name, the others refused: {won:?}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), format!("upload {}", won[0]));
+    // A rename that fails takes back the empty file it made.
+    let gone = dir.path().join("never-written");
+    assert!(files::rename_reserving(&gone, &dir.path().join("Advance Wars.gba"), || {}).is_err());
+    assert!(!dir.path().join("Advance Wars.gba").exists(), "no empty file left behind");
+}
+
+/// Box art, snaps and title screens are read only from the data folder: a link on the card (the file itself, or a
+/// folder on the way) never lets a browser read a file outside it. Red before: `File::open` followed any link, so a
+/// cover link to a PNG elsewhere on the card was served.
+#[test]
+fn a_cover_link_out_of_the_data_folder_is_never_read() {
+    let r = rig("api-cover-link", false);
+    let (cookie, _) = r.pair();
+    let get = |p: &str| r.req("GET", p, &[("Cookie", &cookie)], b"");
+    let id = get("/api/games?system=gba").json()["games"][0]["id"].as_str().unwrap().to_string();
+    let rom = r.root.join("roms/gba/Advance Wars (USA).gba");
+    let outside = r.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("Advance Wars (USA).png"), b"\x89PNG\r\n\x1a\nsecret").unwrap();
+    let cover = crate::covers::cover_path(&r.shared.data_dir, "gba", &rom);
+    std::fs::create_dir_all(cover.parent().unwrap()).unwrap();
+    // The file is a link.
+    std::os::unix::fs::symlink(outside.join("Advance Wars (USA).png"), &cover).unwrap();
+    assert_eq!(get(&format!("/api/cover?id={id}")).status, 404, "a link to a file outside");
+    std::fs::remove_file(&cover).unwrap();
+    // A folder on the way is a link.
+    let snap = crate::game_pictures::path(&r.shared.data_dir, crate::game_pictures::Kind::Snap, "gba", &rom);
+    std::fs::create_dir_all(snap.parent().unwrap().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, snap.parent().unwrap()).unwrap();
+    assert!(std::fs::metadata(&snap).is_ok(), "the link leads to the file");
+    assert_eq!(get(&format!("/api/cover?id={id}&kind=snap")).status, 404, "a folder link out of the data folder");
+    // A real file in place is served.
+    std::fs::write(&cover, b"\x89PNG\r\n\x1a\nmine").unwrap();
+    assert_eq!(get(&format!("/api/cover?id={id}")).status, 200);
+    // The reader itself: inside, too big, outside.
+    assert_eq!(files::read_inside(&cover, &r.shared.data_dir, 1 << 20).as_deref(), Some(&b"\x89PNG\r\n\x1a\nmine"[..]));
+    assert!(files::read_inside(&cover, &r.shared.data_dir, 4).is_none(), "over the limit: not read");
+    assert!(files::read_inside(&outside.join("Advance Wars (USA).png"), &r.shared.data_dir, 1 << 20).is_none(), "outside the root");
+}
+
+/// Artwork that Android's Artwork storage moved to a card is served from the card's folder (`media_place::dir`), still
+/// never through a link out of it. Red before: only the data folder was allowed, so every cover on the card was a 404.
+#[test]
+fn covers_on_the_artwork_card_are_served_and_links_out_of_it_are_not() {
+    let r = rig("api-cover-card", false);
+    let (cookie, _) = r.pair();
+    let get = |p: &str| r.req("GET", p, &[("Cookie", &cookie)], b"");
+    let id = get("/api/games?system=gba").json()["games"][0]["id"].as_str().unwrap().to_string();
+    let rom = r.root.join("roms/gba/Advance Wars (USA).gba");
+    let card = r.root.join("storage/1A2B-3C4D");
+    std::fs::create_dir_all(&card).unwrap();
+    let media = crate::media_place::prepare_card(&card).unwrap();
+    struct Back(PathBuf);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            crate::media_place::use_internal(&self.0);
+        }
+    }
+    let _back = Back(r.shared.data_dir.clone());
+    crate::media_place::use_card(&r.shared.data_dir, &card);
+    let cover = crate::covers::cover_path(&r.shared.data_dir, "gba", &rom);
+    assert!(cover.starts_with(&media), "{}", cover.display());
+    std::fs::create_dir_all(cover.parent().unwrap()).unwrap();
+    std::fs::write(&cover, b"\x89PNG\r\n\x1a\non the card").unwrap();
+    let got = get(&format!("/api/cover?id={id}"));
+    assert_eq!(got.status, 200, "the box art on the card");
+    assert_eq!(got.body, b"\x89PNG\r\n\x1a\non the card");
+    let snap = crate::game_pictures::path(&r.shared.data_dir, crate::game_pictures::Kind::Snap, "gba", &rom);
+    std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
+    std::fs::write(&snap, b"\x89PNG\r\n\x1a\nsnap").unwrap();
+    assert_eq!(get(&format!("/api/cover?id={id}&kind=snap")).status, 200, "a snap on the card");
+
+    // A link on the card out of its folder: to the card's other files, or to the data folder.
+    let outside = card.join("DCIM");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("photo.png"), b"\x89PNG\r\n\x1a\nprivate").unwrap();
+    std::fs::remove_file(&cover).unwrap();
+    std::os::unix::fs::symlink(outside.join("photo.png"), &cover).unwrap();
+    assert_eq!(get(&format!("/api/cover?id={id}")).status, 404, "the file is a link out of the card's folder");
+    std::fs::remove_file(&snap).unwrap();
+    std::fs::remove_dir(snap.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, snap.parent().unwrap()).unwrap();
+    std::fs::write(outside.join("Advance Wars (USA).png"), b"\x89PNG\r\n\x1a\nprivate").unwrap();
+    assert!(std::fs::metadata(&snap).is_ok(), "the link leads to a file");
+    assert_eq!(get(&format!("/api/cover?id={id}&kind=snap")).status, 404, "a folder link out of the card's folder");
+    assert!(files::read_inside(&outside.join("photo.png"), &media, 1 << 20).is_none());
+}
+
+/// A search's filters apply to all its hits before the list is cut to its best SEARCH_MAX: a favourite among many hits
+/// is found by "Favourites only". Red before: the hits were cut to 200 first and then filtered, so it was missing.
+#[test]
+fn search_filters_apply_before_the_cap() {
+    let r = rig("api-search-cap", false);
+    for i in 0..260 {
+        std::fs::write(r.root.join(format!("roms/gba/Mario Kart {i:03}.gba")), b"rom").unwrap();
+    }
+    let (cookie, _) = r.pair();
+    let get = |p: &str| r.req("GET", p, &[("Cookie", &cookie)], b"").json();
+    let ids = |v: &serde_json::Value| v["games"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let hits = get("/api/games?q=mario%20kart");
+    assert_eq!(hits["total"], 200, "a search lists its best 200");
+    let shown = ids(&hits);
+    let all = get("/api/games?system=gba");
+    let left_out = all["games"].as_array().unwrap().iter().find(|g| g["name"].as_str().unwrap().starts_with("Mario Kart") && !shown.contains(&g["id"].as_str().unwrap().to_string())).expect("a hit past the cap").clone();
+    let path = r.root.join("roms/gba").join(format!("{}.gba", left_out["name"].as_str().unwrap()));
+    assert!(crate::favorites::Favorites::load(&r.shared.data_dir).set_saved("gba", left_out["name"].as_str().unwrap(), &path, true).unwrap());
+    let fav = get("/api/games?q=mario%20kart&fav=1");
+    assert_eq!(fav["total"], 1, "the favourite among the hits: {fav}");
+    assert_eq!(ids(&fav), [left_out["id"].as_str().unwrap().to_string()]);
+    // All games with a filter: only what it keeps, a page at a time.
+    let all_fav = get("/api/games?all=1&fav=1");
+    assert_eq!(all_fav["total"], 1);
+    let page2 = get("/api/games?all=1&offset=200");
+    assert_eq!(page2["offset"], 200);
+    assert_eq!(page2["games"].as_array().unwrap().len(), page2["total"].as_u64().unwrap() as usize - 200, "the rest of all games on the next page");
 }

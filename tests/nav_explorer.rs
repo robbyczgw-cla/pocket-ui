@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use pocket_ui::game_card::Section;
+
 include!("common/root.rs");
 
 // ---- the record of a frame -------------------------------------------------------------------------------------
@@ -728,6 +730,17 @@ fn leaves(at: &str) -> bool {
     at.starts_with("shelf:") || at == "game" || at.starts_with("game / ")
 }
 
+/// Pages side by side, turned with L1 and R1: Settings' categories (the symbols at the top) and a game's Game details
+/// sections (docs/user/library.md). Neither is inside the other: they are walked at the same depth, the other key comes
+/// back, and B leaves them all for the same place (Settings closes, a section goes back to the card's overview).
+fn side_by_side(from: &str, to: &str) -> bool {
+    let section = |at: &str| {
+        let sections = [Section::Play, Section::Saves, Section::Info, Section::Media, Section::Extras];
+        at.strip_prefix("card:").is_some_and(|name| sections.iter().any(|s| s.title() == name))
+    };
+    (from.starts_with("settings:List ") && to.starts_with("settings:List ")) || (section(from) && section(to))
+}
+
 /// Pages of text with rows in it: Down steps into the rows once they are in view, Up from the first row leaves them and
 /// scrolls the text again (docs/user/library.md, the game card's D-pad Up / Down), so no row is selected then.
 const SCROLLS_PAST_ROWS: &[&str] = &["card"];
@@ -1214,10 +1227,8 @@ impl<'a> Explorer<'a> {
                     match self.changes(&[key], &here) {
                         Ok((f, changed)) => {
                             works |= changed;
-                            // Settings' categories are tabs (L1/R1, the symbols at the top): side by side, not one inside
-                            // another. They are walked at the same depth, and the other key comes back instead of B
-                            // (B closes Settings from every category).
-                            let tab = matches!(key, "l1" | "r1") && here.at.starts_with("settings:List ") && f.at.starts_with("settings:List ");
+                            // Tabs (`side_by_side`): walked at the same depth, and the other key comes back instead of B.
+                            let tab = matches!(key, "l1" | "r1") && side_by_side(&here.at, &f.at);
                             // A view switch: SELECT turns a game's box to its card page and back (docs/user/library.md "SELECT
                             // Box"/"SELECT Details", remembered per card); both views are the same card. SELECT, named on both
                             // bars, is the way back, and B on the page goes back one step to the box too (RG Rotate 05.12.2026).
@@ -1403,12 +1414,12 @@ impl<'a> Explorer<'a> {
     /// outside Settings (a deep link: the update card's A, the leave dialog's Report a problem) goes back into Settings.
     /// `by_a`: A opened it, so B comes back to that row; a shortcut key (Y "From your phone" on a system tile) only has to come
     /// back to the page.
-    /// A Settings category reached with L1 or R1: the other key (`back`) goes to the category it came from, and the hint
-    /// bar of the header names both.
+    /// A tab (`side_by_side`) reached with L1 or R1: the other key (`back`) goes to the tab it came from, and the hint bar
+    /// names both.
     fn check_tab_back(&mut self, parent: &Frame, child_entry: &Frame, child_path: &[String], back: &str) {
         let Some(child) = self.replay_to(child_path, Some(child_entry)) else { return };
         if !(child.names_hint("l1") && child.names_hint("r1")) {
-            self.fail(format!("{}: a category without L1 and R1 at the top ({})", child.at, child.hint_keys().join(" ")));
+            self.fail(format!("{}: a tab without L1 and R1 in its hint bar ({})", child.at, child.hint_keys().join(" ")));
         }
         match self.press(&[back]) {
             Ok(g) if g.at == parent.at => {}
@@ -2222,10 +2233,8 @@ fn settings_tabs_with_the_dpad(profile: Profile) {
         seen.push(name);
     }
     assert_eq!(f.at, bar.at, "{}: Right comes round to the first", profile.name);
-    // Android hides Connections completely (7 categories); Linux and standalone Brick keep all 8.
-    let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
-    let want = if android { 7 } else { 8 };
-    assert_eq!(seen.len(), want, "{}: every category: {seen:?}", profile.name);
+    // Every platform shows all 8 (Android's Connections holds Web companion alone).
+    assert_eq!(seen.len(), 8, "{}: every category: {seen:?}", profile.name);
     // Left goes the other way: the last one, and Down into its rows on the first.
     let last = ui.settled(&["left"]).unwrap();
     assert_eq!(last.at, format!("settings:Tabs {}", seen.last().unwrap()), "{}: Left from the first: the last", profile.name);
@@ -2284,16 +2293,12 @@ fn walk_rows(ui: &mut Ui, f: &Frame) -> Vec<String> {
 }
 
 /// Settings categories in their order with R1 from START, back with L1, and every row of each
-/// one reached with Down (round to the first), on the built-in pad. Android hides Connections completely.
+/// one reached with Down (round to the first), on the built-in pad. Android's Connections holds Web companion alone.
 fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
     let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
     let all = ["Connections", "Look", "Screen & sound", "Controls", "Playing", "Games", "System", "Help & tools"];
-    // START opens on Look on every platform: R1 goes round from Look, with Connections last on Linux and hidden on Android.
-    let want: Vec<&str> = if android {
-        all[1..].to_vec()
-    } else {
-        all[1..].iter().chain(&all[..1]).copied().collect()
-    };
+    // START opens on Look on every platform: R1 goes round from Look, with Connections last.
+    let want: Vec<&str> = all[1..].iter().chain(&all[..1]).copied().collect();
     let card = Card::new(&profile);
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
     let mut f = ui.settled(&["start"]).unwrap();
@@ -2302,7 +2307,11 @@ fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
         let name = f.at.strip_prefix("settings:List ").unwrap_or_else(|| panic!("{}: R1 left the lists: {}", profile.name, f.at)).to_string();
         // Every row with Down, the first again after the last: none is skipped or a dead end.
         let rows = walk_rows(&mut ui, &f);
-        assert!(rows.len() >= 2, "{}: {name} has rows: {rows:?}", profile.name);
+        if android && name == "Connections" {
+            assert_eq!(rows, ["Web companion"], "{}: Android's Connections", profile.name);
+        } else {
+            assert!(rows.len() >= 2, "{}: {name} has rows: {rows:?}", profile.name);
+        }
         match name.as_str() {
             "Screen & sound" => assert_eq!(rows[..2], ["Brightness", "Volume"], "{}: the levels first", profile.name),
             // Android hides Controller setup, Test buttons and Haptics (only Buttons and Game rumble in Controls).

@@ -30,6 +30,7 @@ pub const PAGES: &[(&str, &str)] = &[
     #[cfg(feature = "brick")]
     ("index", include_str!("../docs/user/brick-index.md.inc")),
     ("quick-manual", include_str!("../docs/user/quick-manual.md")),
+    ("your-handheld", include_str!("../docs/user/your-handheld.md")),
     #[cfg(not(feature = "brick"))]
     ("getting-started", include_str!("../docs/user/getting-started.md")),
     #[cfg(not(feature = "brick"))]
@@ -113,6 +114,7 @@ pub const ANDROID_PAGES: &[(&str, &str)] = &[
     ("quick-manual", include_str!("../docs/user/android-quick-manual.md.inc")),
     ("playing", include_str!("../docs/user/android-playing.md.inc")),
     ("settings", include_str!("../docs/user/android-settings.md.inc")),
+    ("your-handheld", include_str!("../docs/user/your-handheld.md")),
 ];
 
 /// The pages this device's manual has: Android's handheld view has its own (`ANDROID_PAGES`) and the Licences page made from

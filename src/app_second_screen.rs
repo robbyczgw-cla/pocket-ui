@@ -76,6 +76,8 @@ pub(crate) struct Second {
     pub(crate) logical: Option<(u32, u32)>,
     /// The pause menu's main page is in front (nothing over it): only then the Continue card shows and takes a tap.
     pill_on: bool,
+    /// Last live update-tour preview painted below, so opening, stepping, or closing the tour repaints immediately.
+    tour_preview: Option<pocket_ui::update_tour::LowerTourPreview>,
 }
 
 impl Second {
@@ -83,6 +85,11 @@ impl Second {
     #[cfg_attr(not(all(target_os = "android", feature = "handheld")), allow(dead_code))]
     pub(crate) fn starting(&self) -> bool {
         self.start.is_some()
+    }
+
+    /// The touch was taken back (`App::box_spin_cancel`): the next one starts afresh.
+    pub(crate) fn touch_cancel(&mut self) {
+        self.touch_rec.reset();
     }
 }
 
@@ -184,6 +191,7 @@ impl App {
             pill: None,
             logical: None,
             pill_on: false,
+            tour_preview: None,
         });
     }
 
@@ -207,7 +215,7 @@ impl App {
 
     /// Settings → Screen & sound → Lower screen as it counts here: Game info, Achievements, or Off.
     pub(crate) fn second_screen_mode(&self) -> second_screen::LowerMode {
-        second_screen::LowerMode::from_flags(self.second_screen_chosen(), self.second_screen_achievements)
+        second_screen::LowerMode::from_flags(self.second_screen_chosen(), self.second_screen_achievements, self.second_screen_box)
     }
 
     /// Settings → Screen & sound → Lower screen as it counts here: on (Game info or Achievements) or Off. On Android it
@@ -220,14 +228,15 @@ impl App {
         return self.second_screen_on;
     }
 
-    /// The Lower screen row was stepped (A / Right forward, Left backward): Game info -> Achievements -> Off.
+    /// The Lower screen row was stepped (A / Right forward, Left backward): Game info -> Game box -> Achievements -> Off.
     pub(crate) fn second_screen_step(&mut self, forward: bool) {
         self.set_second_screen_mode(self.second_screen_mode().step(forward));
     }
 
     pub(crate) fn set_second_screen_mode(&mut self, mode: second_screen::LowerMode) {
-        let (on, achievements) = mode.to_flags();
+        let (on, achievements, game_box) = mode.to_flags();
         self.second_screen_achievements = achievements;
+        self.second_screen_box = game_box;
         #[cfg(all(target_os = "android", feature = "handheld"))]
         self.android_second_set_on(on);
         #[cfg(not(all(target_os = "android", feature = "handheld")))]
@@ -245,6 +254,7 @@ impl App {
         { self.second_screen_on = !self.second_screen_on; }
         if !self.second_screen_chosen() {
             self.second_screen_achievements = false;
+            self.second_screen_box = false;
         }
         self.second_redraw();
     }
@@ -496,6 +506,16 @@ impl App {
             sec.eject_wait_surface = false;
             sec.window.request_redraw();
         }
+        // Live dual-screen update tour: mirror the focused tour card (and selected While playing mode) on the lower
+        // screen, and repaint straight back to the normal shelf deck the moment the tour closes.
+        let tour_preview = self.tour.update.as_ref().map(|t| t.lower_preview());
+        if sec.tour_preview != tour_preview {
+            sec.tour_preview = tour_preview.clone();
+            sec.window.request_redraw();
+        }
+        if tour_preview.is_some() {
+            return None;
+        }
         // What the screen above shows a game of: the shelf's selection, an open card's game, the switcher's card. Settings,
         // a menu or a page over the shelf keep the screen below as it is.
         let want = if let Some(open) = self.card.as_ref() {
@@ -529,7 +549,15 @@ impl App {
             sec.deck = Some(deck);
             sec.window.request_redraw();
         }
-        self.second_again(now)
+        // The search's keys below come, go or change (`app_lower_keys`).
+        self.lower_keys_tick();
+        let again = self.second_again(now);
+        // Lower screen: Game box: frames while the box turns on its own, none at rest.
+        let spin = if self.box_spin.buttons.is_some() && self.box_spin_on() { self.box_spin_tick(now) } else { None };
+        match (again, spin) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// The repaints after a new deck, for its pictures (`AGAIN_MS`), and the presenter's retry: when to look again.
@@ -550,6 +578,11 @@ impl App {
             }
         }
         wake
+    }
+
+    /// The lower screen is lit and at rest: no start or eject playing on it, no game paused over it.
+    pub(crate) fn second_lit_at_rest(&self) -> bool {
+        self.second.as_ref().is_some_and(|s| s.power == Power::Lit && s.start.is_none() && s.eject.is_none() && !s.paused)
     }
 
     /// The shelf's item of the game at `path`: its place on the shelf, else its line in the recent games; None for a
@@ -584,7 +617,7 @@ impl App {
         let lit = self.second.as_ref().is_some_and(|s| s.power == Power::Lit && s.start.is_none() && s.eject.is_none());
         // A start fading above (`launch_at`) counts only off a game: it stays set while the game it started runs.
         let launching = self.launch_at.is_some() && self.running.is_none();
-        if !lit || self.kids_live() || launching || self.sys.is_open() || self.setup.is_some() {
+        if !lit || self.kids_live() || launching || self.sys.is_open() || self.setup.is_some() || self.tour.is_open() {
             return Some(touch::Ignored::LowerScreen);
         }
         if !self.sleep.touched() {
@@ -593,6 +626,19 @@ impl App {
         let sec = self.second.as_mut()?;
         let size = sec.window.inner_size();
         let (x, y) = second_touch_px((ev.x, ev.y), (size.width, size.height), sec.logical);
+        let paused = sec.paused;
+        // The search typed above: its keys are here (`app_lower_keys`).
+        if self.lower_keys_on() {
+            self.lower_keys_touch(ev.phase, (x, y));
+            return None;
+        }
+        // Lower screen: Game box at rest under the shelf: the finger turns the box (`app_box_spin`).
+        let boxed = !paused && self.running.is_none() && self.box_spin.buttons.is_some() && self.box_spin_on();
+        if boxed {
+            self.box_spin_touch(ev.phase, (x, y), Instant::now());
+            return None;
+        }
+        let sec = self.second.as_mut()?;
         let Some(Gesture::Tap { x, y }) = sec.touch_rec.feed(ev.phase, x, y, Instant::now(), (64.0, 64.0)) else { return None };
         let (paused, pill) = (sec.paused, sec.pill);
         let deck = sec.deck.as_ref().and_then(|d| d.item.zip(d.path.clone()));
@@ -628,7 +674,12 @@ impl App {
         let primary_visible = std::mem::take(&mut self.pictures.visible);
         let panel = (size.width, size.height);
         let drawn = surface.draw_scaled(w, h, &mut |c| {
-            self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, scene, panel));
+            // In-game pause always uses the active theme's dark palette (matching the player) so Light appearance never flashes white.
+            if matches!(scene, Scene::Paused(_)) {
+                pocket_ui::palette::scoped(0, || self.paint_second(c, &mut deck, scene, panel));
+            } else {
+                self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, scene, panel));
+            }
         });
         let visible = std::mem::replace(&mut self.pictures.visible, primary_visible);
         if let Some(sec) = self.second.as_mut() {
@@ -683,7 +734,7 @@ impl App {
     /// What the screen below shows: the deck in its `scene`, or the line for a row that is no game; its type in the
     /// millimetres of the `panel` it is shown on where that display's density is known (Android's lower panel).
     /// When non-Look Settings or menus cover the upper screen, the desk rests softly dimmed instead of frozen bright.
-    fn paint_second(&mut self, c: &mut Canvas, deck: &mut Option<Deck>, scene: Scene, panel: (u32, u32)) {
+    pub(crate) fn paint_second(&mut self, c: &mut Canvas, deck: &mut Option<Deck>, scene: Scene, panel: (u32, u32)) {
         // A rescan or a card taken out can renumber the shelf while something keeps the deck on screen: made again.
         if deck.as_ref().is_some_and(|d| d.item.is_some_and(|i| d.path.is_some() && self.card_game(i).map(|g| g.2) != d.path)) {
             *deck = None;
@@ -691,6 +742,47 @@ impl App {
         }
         let deck = deck.get_or_insert_with(|| self.make_deck(None));
         let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
+        // Update tour open above: show the live dual-screen tour preview below, returning cleanly to the normal
+        // shelf/deck view the moment the tour closes.
+        if matches!(scene, Scene::Rest) {
+            if let Some(preview) = self.tour.update.as_ref().map(|t| t.lower_preview()) {
+                self.box_spin.buttons = None;
+                pocket_ui::type_scale::on_second_display(logical, panel, || {
+                    pocket_ui::feature_previews::paint_lower_tour_preview(c, &mut self.text, &preview);
+                });
+                if let Some(sec) = self.second.as_mut() {
+                    sec.pill = None;
+                    sec.logical = Some(logical);
+                }
+                return;
+            }
+        }
+        // The search typed above: its keys here, whatever the lower screen shows otherwise (`app_lower_keys`).
+        if matches!(scene, Scene::Rest) && self.lower_keys_on() {
+            self.box_spin.buttons = None;
+            pocket_ui::type_scale::on_second_display(logical, panel, || self.paint_lower_keys(c, panel));
+            if let Some(sec) = self.second.as_mut() {
+                sec.pill = None;
+                sec.logical = Some(logical);
+            }
+            return;
+        }
+        // Lower screen: Game box. The shelf's game as a box a finger turns (`app_box_spin`); a system or a row that is no
+        // game keeps the desk below.
+        if matches!(scene, Scene::Rest) && self.box_spin_on() {
+            if let Some((item, path)) = Self::box_spin_game(deck.item, deck.path.as_deref()) {
+                pocket_ui::type_scale::on_second_display(logical, panel, || self.paint_box_spin(c, item, &path));
+                if self.running.is_none() && (self.settings_page.is_some() || self.menu.is_some()) && !self.second_in_look_settings() {
+                    c.fade(115);
+                }
+                if let Some(sec) = self.second.as_mut() {
+                    sec.pill = None;
+                    sec.logical = Some(logical);
+                }
+                return;
+            }
+        }
+        self.box_spin.buttons = None;
         let (places, _) = pocket_ui::type_scale::on_second_display(logical, panel, || self.paint_deck(c, deck, scene));
         if matches!(scene, Scene::Rest)
             && self.running.is_none()
@@ -730,11 +822,13 @@ impl App {
             // Twice for a deck made just now (or at another size, the desk's), as the snapshot does: the first frame
             // asks for its pictures.
             let again = std::mem::take(&mut first) || scene == Scene::Desk;
+            // Always paint the in-game paused deck and companion desk in the active theme's dark palette (keeping
+            // Retro/Barlow style), matching the player so Light appearance never causes a white flash while playing or paused.
             for _ in 0..if again { 2 } else { 1 } {
-                app.paint_in_appearance(&mut c, &mut |app, c| {
+                pocket_ui::palette::scoped(0, || {
                     let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
                     let d = deck.get_or_insert_with(|| app.make_deck(None));
-                    places = pocket_ui::type_scale::on_second_display(logical, (w, h), || app.paint_deck(c, d, scene)).0;
+                    places = pocket_ui::type_scale::on_second_display(logical, (w, h), || app.paint_deck(&mut c, d, scene)).0;
                 });
             }
             (buf, places)
@@ -765,7 +859,7 @@ impl App {
         let parts: Vec<&str> = rest.split(':').collect();
         let system = |app: &App| parts.get(1).and_then(|n| app.systems.iter().position(|s| s.name == *n));
         let item = match parts.first().copied() {
-            Some("game" | "start" | "pause" | "eject" | "lower" | "trophies" | "trophies-empty") => system(self).and_then(|s| {
+            Some("game" | "start" | "pause" | "eject" | "lower" | "trophies" | "trophies-empty" | "box" | "keys") => system(self).and_then(|s| {
                 let name = parts.get(2)?.to_lowercase();
                 let g = self.systems[s].games.iter().position(|g| g.name.to_lowercase().contains(&name))?;
                 Some(Item::Game(s, g))
@@ -788,6 +882,117 @@ impl App {
         }
         let ms: u64 = parts.get(3).and_then(|m| m.parse().ok()).unwrap_or(0);
         self.second_snapshot_density(c);
+        // `second:keys[:<system>:<name>][:<moves>]`: the search's keys below (`App::lower_keys_snapshot`).
+        if parts.first() == Some(&"keys") {
+            let moves = if item.is_some() { parts.get(3) } else { parts.get(1) };
+            self.lower_keys_snapshot(item, moves.copied().unwrap_or_default(), c);
+            return;
+        }
+        // `second:box:<system>:<name>[:<moves>]`: Lower screen: Game box (`App::box_spin_snapshot`).
+        if parts.first() == Some(&"box") {
+            self.second_screen_on = true;
+            self.second_screen_achievements = false;
+            self.second_screen_box = true;
+            let item = item.filter(|i| matches!(i, Item::Game(..)));
+            if item.is_none() {
+                // A system, or no game: the desk, as below a row that is no game.
+                let item = parts.get(1).and_then(|n| self.systems.iter().position(|s| s.name == *n)).map(Item::System);
+                let mut deck = Some(self.make_deck(item));
+                let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
+                for _ in 0..2 {
+                    self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, Scene::Rest, panel));
+                }
+                return;
+            }
+            self.box_spin_snapshot(parts.get(3).copied().unwrap_or_default(), item, c);
+            return;
+        }
+        if parts.first() == Some(&"companion") {
+            return self.companion_snapshot(&parts, c);
+        }
+        // `second:tour:<off|desk|manual|headphone|headphone-off|also|lower>` or
+        // `second:tour-live:<ids>[:<keys>]`: the live lower-screen preview painted while the update tour is open
+        // above (and clean return to the normal shelf deck once keys close the tour).
+        if parts.first() == Some(&"tour") {
+            use pocket_ui::lower_deck::LowerPlayMode;
+            use pocket_ui::update_tour::LowerTourPreview;
+            let version = pocket_ui::update::app_version().to_string();
+            let preview = match parts.get(1).copied().unwrap_or("desk") {
+                "off" => LowerTourPreview::WhilePlaying(LowerPlayMode::Off),
+                "manual" => LowerTourPreview::WhilePlaying(LowerPlayMode::ManualNotes),
+                "headphone" => LowerTourPreview::Companion {
+                    version,
+                    feature_id: Some("headphone_pause"),
+                    title: "Headphone pause",
+                    detail: Some("Mutes and pauses right away when headphones disconnect."),
+                    enabled: Some(true),
+                    step: 1,
+                    total: 3,
+                },
+                "headphone-off" => LowerTourPreview::Companion {
+                    version,
+                    feature_id: Some("headphone_pause"),
+                    title: "Headphone pause",
+                    detail: Some("Your game keeps playing if headphones disconnect."),
+                    enabled: Some(false),
+                    step: 1,
+                    total: 3,
+                },
+                "also" => LowerTourPreview::Companion {
+                    version,
+                    feature_id: None,
+                    title: "Also new",
+                    detail: None,
+                    enabled: None,
+                    step: 2,
+                    total: 3,
+                },
+                "lower" => LowerTourPreview::Companion {
+                    version,
+                    feature_id: Some("lower_screen"),
+                    title: "Lower screen",
+                    detail: Some("Shows the game's console and cartridge below, and both DS screens."),
+                    enabled: None,
+                    step: 0,
+                    total: 3,
+                },
+                _ => LowerTourPreview::WhilePlaying(LowerPlayMode::ConsoleDesk),
+            };
+            let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
+            self.paint_in_appearance(c, &mut |app, c| {
+                let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
+                pocket_ui::type_scale::on_second_display(logical, panel, || {
+                    pocket_ui::feature_previews::paint_lower_tour_preview(c, &mut app.text, &preview);
+                });
+            });
+            return;
+        }
+        if parts.first() == Some(&"tour-live") {
+            let ids = parts.get(1).copied().unwrap_or("while_playing,headphone_pause,spin_the_box_012");
+            let keys = parts.get(2).copied().unwrap_or("");
+            let list: Vec<usize> = ids.split(',').filter_map(pocket_ui::features::by_id).collect();
+            self.tour.update = pocket_ui::update_tour::UpdateTour::new(pocket_ui::update::app_version(), &list, self.switches());
+            for k in keys.chars() {
+                let b = match k {
+                    'd' => pocket_ui::pad::Button::Down,
+                    'u' => pocket_ui::pad::Button::Up,
+                    'l' => pocket_ui::pad::Button::Left,
+                    'r' => pocket_ui::pad::Button::Right,
+                    'a' => pocket_ui::pad::Button::East,
+                    'b' => pocket_ui::pad::Button::South,
+                    's' => pocket_ui::pad::Button::Start,
+                    _ => continue,
+                };
+                self.tour_input(b);
+            }
+            let first_game = self.systems.iter().enumerate().find_map(|(s, sys)| (!sys.games.is_empty()).then_some(Item::Game(s, 0)));
+            let mut deck = Some(self.make_deck(first_game));
+            let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
+            for _ in 0..2 {
+                self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, Scene::Rest, panel));
+            }
+            return;
+        }
         if parts.first() == Some(&"lower") {
             let path = item.and_then(|i| self.card_game(i)).map(|g| g.2).unwrap_or_default();
             let ds = parts.get(1).is_some_and(|s| pocket_ui::ds_dual::is_dual_system(s));
@@ -810,9 +1015,9 @@ impl App {
                 let mut buf = vec![0u32; (dw * dh) as usize];
                 let mut band = Canvas::new(&mut buf, dw, dh);
                 for _ in 0..2 {
-                    self.paint_in_appearance(&mut band, &mut |app, c| {
-                        let d = deck.get_or_insert_with(|| app.make_deck(None));
-                        pocket_ui::type_scale::on_second_display((dw, dh), (dw, dh), || app.paint_deck(c, d, Scene::Desk));
+                    pocket_ui::palette::scoped(0, || {
+                        let d = deck.get_or_insert_with(|| self.make_deck(None));
+                        pocket_ui::type_scale::on_second_display((dw, dh), (dw, dh), || self.paint_deck(&mut band, d, Scene::Desk));
                     });
                 }
                 c.clear(0);
@@ -876,10 +1081,10 @@ impl App {
             let mut deck = Some(self.make_deck(item));
             let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
             for _ in 0..2 {
-                self.paint_in_appearance(c, &mut |app, c| {
+                pocket_ui::palette::scoped(0, || {
                     let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
-                    let d = deck.get_or_insert_with(|| app.make_deck(None));
-                    pocket_ui::type_scale::on_second_display(logical, panel, || app.paint_deck(c, d, Scene::Paused(pause)));
+                    let d = deck.get_or_insert_with(|| self.make_deck(None));
+                    pocket_ui::type_scale::on_second_display(logical, panel, || self.paint_deck(c, d, Scene::Paused(pause)));
                 });
             }
             let shown = pocket_ui::lower_deck::Picture::decode(&file).map(|p| p.composed(controls, under.as_deref(), &slots));
@@ -900,12 +1105,93 @@ impl App {
         let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
         // Twice, as a running window does (`AGAIN_MS`): the first frame asks for the pictures, the second has them.
         for _ in 0..2 {
-            self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, scene, panel));
+            if matches!(scene, Scene::Paused(_)) {
+                pocket_ui::palette::scoped(0, || self.paint_second(c, &mut deck, scene, panel));
+            } else {
+                self.paint_in_appearance(c, &mut |app, c| app.paint_second(c, &mut deck, scene, panel));
+            }
         }
     }
 
     /// `POCKETUI_ANDROID_SECOND_DISPLAY=xdpi,ydpi,densityDpi` for a snapshot: the lower panel's density as Android
     /// reports it, for the type in its millimetres (`type_scale::on_second_display`).
+    /// `--snapshot second:companion:<system>:<name>[:<what>]`: the companion deck our player paints on Android's lower
+    /// panel while that one-screen game plays (`companion_deck`), with the game's slots as they are (`POCKETUI_STATES`),
+    /// its title, a manual tab and the game's achievements as a session reports them. `<what>`: `achievements` the
+    /// Achievements page, `achievements-loading` it before the session knows the game, `lit` Load lit on the first
+    /// filled slot, `on` Fast forward and Mute on, `hardcore` slots refused in Hardcore, `off` Screen off (black),
+    /// `bare` a game with nothing to read and no RetroAchievements.
+    fn companion_snapshot(&mut self, parts: &[&str], c: &mut Canvas) {
+        use pocket_ui::companion_deck::{self as deck, Armed, Model, Page, Reading, Trophies};
+        let what = parts.get(3).copied().unwrap_or_default();
+        if what == "off" {
+            c.clear(0);
+            return;
+        }
+        let (system, name) = (parts.get(1).copied().unwrap_or_default(), parts.get(2).map(|n| n.to_lowercase()).unwrap_or_default());
+        let game = self.systems.iter().position(|s| s.name == system).and_then(|s| {
+            let g = self.systems[s].games.iter().position(|g| g.name.to_lowercase().contains(&name))?;
+            self.card_game(Item::Game(s, g))
+        });
+        let (path, title) = game.map(|(_, t, p)| (p, t)).unwrap_or_default();
+        let base = pocket_ui::slots::base_at(system, &path);
+        let now_secs = std::env::var("POCKETUI_TEST_NOW").ok().and_then(|n| n.parse().ok()).unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+        });
+        let set = pocket_ui::trophy_browser::demo_game_set(false);
+        let live = pocket_ui::achievements::snapshot::Snapshot {
+            state: if what == "achievements-loading" { pocket_ui::achievements::snapshot::State::Loading } else { pocket_ui::achievements::snapshot::State::Ready },
+            ..Default::default()
+        };
+        let trophies = match what {
+            "bare" => None,
+            "achievements-loading" => Some(Trophies::Live(live)),
+            _ => Some(Trophies::Kept(set)),
+        };
+        let mut model = Model {
+            page: if what.starts_with("achievements") { Page::Achievements } else { Page::Deck },
+            title,
+            slots: deck::read_slots(&base),
+            fast_forward: what == "on",
+            muted: what == "on",
+            no_states: (what == "hardcore").then(|| pocket_ui::achievements::hardcore::NO_SAVE.to_string()),
+            reading: (what != "bare").then_some(Reading::Manual),
+            trophies,
+            now_secs,
+            ..Model::default()
+        };
+        if what == "lit" {
+            if let Some(i) = model.slots.iter().position(|s| s.filled) {
+                model.armed = Some(Armed { slot: i, load: true, print: 0, at_ms: 0 });
+            }
+        }
+        let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
+        let dpi = std::env::var(pocket_ui::type_scale::SECOND_DISPLAY_ENV).ok().and_then(|l| l.split(',').nth(2).and_then(|d| d.trim().parse::<f32>().ok())).unwrap_or(0.0);
+        let touch = deck::touch_px(pocket_ui::type_scale::second_ppi(), dpi, c.h);
+        let text = &mut self.text;
+        let (layout, _) = pocket_ui::palette::scoped(0, || {
+            pocket_ui::type_scale::on_second_display(panel, panel, || deck::paint(c, text, &model, touch, 0))
+        });
+        // For the tests: where the deck's places are (`POCKETUI_SHARES`).
+        for (hit, (x, y, w, h)) in &layout.hits {
+            let name = match hit {
+                deck::Hit::Tab(Page::Deck) => "companion-deck",
+                deck::Hit::Tab(Page::Achievements) => "companion-achievements",
+                deck::Hit::Reading => "companion-reading",
+                deck::Hit::Save(i) => ["companion-save1", "companion-save2", "companion-save3", "companion-save4"][(*i).min(3)],
+                deck::Hit::Load(i) => ["companion-load1", "companion-load2", "companion-load3", "companion-load4"][(*i).min(3)],
+                deck::Hit::FastForward => "companion-ff",
+                deck::Hit::Screenshot => "companion-screenshot",
+                deck::Hit::Mute => "companion-mute",
+                deck::Hit::PauseMenu => "companion-pause",
+                deck::Hit::ScreenOff => "companion-off",
+                deck::Hit::TrophiesUp => "companion-up",
+                deck::Hit::TrophiesDown => "companion-down",
+            };
+            pocket_ui::shares::mark(name, *x, *y, *w, *h);
+        }
+    }
+
     fn second_snapshot_density(&self, c: &Canvas) {
         let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
         if let Ok(line) = std::env::var(pocket_ui::type_scale::SECOND_DISPLAY_ENV) {
@@ -929,7 +1215,12 @@ impl App {
         let values = pocket_ui::options::GameSettings::load(&self.data_dir, system, path).values;
         let set = self.achievements.game_set(&self.data_dir, system, path);
         let game = pocket_ui::lower_reading::Game { system, rom: path, title: name, wiki: wiki.as_deref(), controls: &values, achievements: set.as_ref() };
-        pocket_ui::lower_reading::gather(&self.data_dir, &game, pocket_ui::i18n::current().code(), pocket_ui::palette::pal())
+        pocket_ui::lower_reading::gather(
+            &self.data_dir,
+            &game,
+            pocket_ui::i18n::current().code(),
+            pocket_ui::palette::scoped(0, pocket_ui::palette::pal),
+        )
     }
 
     /// The game's map from ScreenScraper, when it lists one and the card has none: fetched on a thread of its own, never

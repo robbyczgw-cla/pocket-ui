@@ -618,7 +618,7 @@ sources are in `RESEARCH-H700-2026-10-27.md` (outside the repo). One generic pro
 1 GB, Nintendo labels) plus one row per model in `device::H700_BOARDS` (the h700 rows of `assets/data/devices.toml`); this
 table is that list, and `scripts/devices-gen.py --check` fails when the two disagree. Device tree strings
 are ROCKNIX's (`sun50i-h700-anbernic-*.dts`), sizes are what sway gives pocket-ui (landscape; the RG28XX's panel is
-480×640, turned by sway) from the panel files ROCKNIX loads. Every model stays experimental until checked on a handheld.
+480×640, turned by sway) from the panel files ROCKNIX loads. The Anbernic H700 models are no longer marked experimental (`Model::experimental()` is false, like the Mini V2 and TrimUI Brick), while `Model::played_on()` continues to record the models played on real hardware (`rg35xx-plus`, `rg35xx-sp`).
 X and Y: the built-in "H700 Gamepad" sends the printed X as `BTN_WEST` and Y as `BTN_NORTH` (seen on an RG28XX; ROCKNIX corrects it in its own configs), so `pad.rs` crosses the two for that device name only.
 
 | Override / vdev key | DT model / first compatible | Screen (logical canvas) | Sticks | Wi-Fi | Lid | RGB |
@@ -643,8 +643,7 @@ measured on an RG35XX Plus, same processor (H700-SCALED-LAYOUT.md "CubeXX"). No 
 Sticks and Wi-Fi are what ROCKNIX's trees and the makers' specs say, not hardware checks; `has_wifi` only decides
 what is said when no chip shows up.
 
-Menu labels are Nintendo (A right; the pad is ROCKNIX's `H700 Gamepad`, A is `BTN_EAST`). About says
-"Anbernic <model> (experimental)".
+Menu labels are Nintendo (A right; the pad is ROCKNIX's `H700 Gamepad`, A is `BTN_EAST`). Settings › System › About shows no "(experimental)" Device row (like the Mini V2 and TrimUI Brick), and first start shows no untested-device warning.
 
 What pocket-ui does about what is missing (`Device::has_fan`, `has_touch`, `has_sticks`, `has_wifi`, `ram_mb`):
 

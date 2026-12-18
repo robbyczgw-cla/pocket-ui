@@ -16,10 +16,10 @@ include!("common/root.rs");
 const TREE: [(&str, &[&str]); 8] = [
     ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
     ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
-    ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio", "Clock"]),
+    ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio", "Clock", "Headphone pause"]),
     ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
     ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
-    ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Import saves", "Systems on the shelf", "Curator", "Screenshots"]),
+    ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Move from another card", "Import saves", "Systems on the shelf", "Curator", "Screenshots"]),
     ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
     ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "About"]),
 ];
@@ -69,7 +69,7 @@ fn spanish(en: &str) -> String {
 }
 
 /// The rows of Settings → Look → Cozy extras and System → Sleep & power, in their order.
-const COZY: [&str; 27] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Shelf props", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Desk charge mode", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16", "Played games on TV", "Companion"];
+const COZY: [&str; 28] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Shelf props", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Desk charge mode", "Letter tabs", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16", "Played games on TV", "Companion"];
 /// The GBA console's row on Cozy extras (the console names follow it).
 fn gba_row() -> usize {
     COZY.iter().position(|r| *r == "GBA console").unwrap()

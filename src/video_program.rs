@@ -38,6 +38,8 @@ pub enum Effect {
     SimpleTex,
     /// Bright, flat Sony Trinitron CRT with adaptive scanlines, fine RGB aperture grille and horizontal halation (EFFECT 7).
     Trinitron,
+    /// Reflective handheld LCD with paper-LCD backing transparency, subtle drop shadows and backing-filled pixel grid (EFFECT 8).
+    PixelTransparency,
 }
 
 impl Sharpness {
@@ -60,13 +62,19 @@ impl Effect {
             "smooth" => Self::Smooth,
             "simpletex" => Self::SimpleTex,
             "trinitron" => Self::Trinitron,
+            "pixeltrans" => Self::PixelTransparency,
             _ => Self::None,
         }
     }
 
     /// Whether this effect combines with the Game Boy Advance screen's colour profile (`LCD_COLOUR`).
     pub fn supports_lcd_colour(self) -> bool {
-        matches!(self, Self::Grid | Self::SimpleTex)
+        matches!(self, Self::Grid | Self::SimpleTex | Self::PixelTransparency)
+    }
+
+    /// Whether this effect samples the baked matte-paper grain tile on `GRAIN_UNIT`.
+    pub fn uses_grain(self) -> bool {
+        matches!(self, Self::SimpleTex | Self::PixelTransparency)
     }
 }
 
@@ -87,7 +95,7 @@ pub const PLAIN: Variant = (Sharpness::Sharp, Effect::None, false);
 pub fn all_variants() -> Vec<Variant> {
     let mut v = Vec::new();
     for sharpness in [Sharpness::Sharp, Sharpness::Crisp, Sharpness::Soft] {
-        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth, Effect::SimpleTex, Effect::Trinitron] {
+        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth, Effect::SimpleTex, Effect::Trinitron, Effect::PixelTransparency] {
             v.push((sharpness, effect, false));
             if effect.supports_lcd_colour() {
                 v.push((sharpness, effect, true));
@@ -161,6 +169,7 @@ pub struct Pass {
     pub turns: u32,
     pub bgr: bool,
     pub lines: f32,
+    pub pt: crate::picture_fx::PtProfile,
 }
 
 /// Texture unit of SimpleTex's grain tile; the game picture stays on unit 0.
@@ -196,12 +205,12 @@ pub fn grain_texture(gl: &glow::Context) -> Result<glow::Texture, String> {
 }
 
 impl Program {
-    /// Compiles `variant`; SimpleTex also needs `grain`, the tile from `grain_texture` (without it the variant fails).
+    /// Compiles `variant`; SimpleTex and PixelTransparency also need `grain`, the tile from `grain_texture` (without it the variant fails).
     pub fn compile(gl: &glow::Context, variant: Variant, grain: Option<glow::Texture>) -> Result<Program, String> {
-        let grain = match (variant.1, grain) {
-            (Effect::SimpleTex, None) => return Err("SimpleTex without its grain tile".into()),
-            (Effect::SimpleTex, grain) => grain,
-            _ => None,
+        let grain = match (variant.1.uses_grain(), grain) {
+            (true, None) => return Err(format!("{:?} without its grain tile", variant.1)),
+            (true, grain) => grain,
+            (false, _) => None,
         };
         let defines = variant_defines(variant);
         unsafe {
@@ -344,6 +353,12 @@ impl Program {
                     gl.uniform_4_f32(self.fx_a.as_ref(), 0.5 / px_c, scan_k, scan_fade, h_sharp);
                     gl.uniform_4_f32(self.fx_b.as_ref(), mg, moff, fx::TRINITRON_HALO_DX / sw * active_uv.0, 0.0);
                 }
+                Effect::PixelTransparency => {
+                    let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
+                    let tint = p.pt.backing_tint();
+                    gl.uniform_4_f32(self.fx_a.as_ref(), tint[0], tint[1], tint[2], fade * fx::PT_GRID_OPACITY);
+                    gl.uniform_4_f32(self.fx_b.as_ref(), p.pt.white_threshold(), p.pt.bezel_scale(), fade * fx::PT_GRAIN, fade * fx::PT_SHADOW_OPACITY);
+                }
             }
             if let Some((grain, sampler)) = &self.grain {
                 gl.uniform_1_i32(sampler.as_ref(), GRAIN_UNIT as i32);
@@ -374,7 +389,7 @@ impl Programs {
 
     /// Compiles `variant`, uploading the grain tile first if it needs it and it isn't there yet.
     fn compile(&mut self, gl: &glow::Context, variant: Variant) -> Result<Program, String> {
-        let grain = if variant.1 == Effect::SimpleTex { Some(self.grain.get_or_insert_with(|| grain_texture(gl)).clone()?) } else { None };
+        let grain = if variant.1.uses_grain() { Some(self.grain.get_or_insert_with(|| grain_texture(gl)).clone()?) } else { None };
         Program::compile(gl, variant, grain)
     }
 
@@ -460,7 +475,7 @@ mod tests {
     #[test]
     fn every_variant_is_listed_once() {
         let v = all_variants();
-        assert_eq!(v.len(), 3 * 8 + 3 * 2);
+        assert_eq!(v.len(), 3 * 9 + 3 * 3);
         assert!(v.contains(&PLAIN));
         assert!(v.iter().filter(|x| x.2).all(|x| x.1.supports_lcd_colour()), "the GBA's colours with the handheld LCD effects only");
     }

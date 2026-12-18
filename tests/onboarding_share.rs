@@ -304,3 +304,221 @@ fn update_tour_0_10_0_pages_fill_every_screen_and_keep_every_line() {
     }
     assert!(bad.is_empty(), "0.10.0 update tour issues:\n{}", bad.join("\n"));
 }
+
+/// 0.12.0 update tour: showpieces (`headphone_pause`, `while_playing`), `Pair` (`headphone_pause`), and platform-tailored
+/// "Also new" lists (Linux, single-screen Android, dual-screen Android) fill every screen cleanly with zero text overlaps,
+/// zero cut lines, and every entry showing its full line in Normal text.
+#[test]
+fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
+    let scene = scene();
+    let root = scene.dir.path();
+    #[cfg(not(feature = "brick"))]
+    let screens: &[(&str, &str, bool)] = &[
+        ("rg35xx-plus", "640x480", false),
+        ("rgcubexx", "720x720", false),
+        ("miniv2", "1240x1080", false),
+        ("miniv2", "1240x1080", true),
+    ];
+    #[cfg(feature = "brick")]
+    let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
+    #[cfg(not(feature = "brick"))]
+    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "bluetooth", "card_import", "night_volume_012"];
+    // Non-standalone Brick leaves radio rows out (`device::hides_here("bluetooth") == true`).
+    #[cfg(feature = "brick")]
+    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "card_import", "night_volume_012"];
+    let android_single_also = ["web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012", "night_volume_012"];
+    let android_dual_also = ["lower_box_and_keys_012", "web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012"];
+    let mut bad = Vec::new();
+    for (device, screen, android) in screens {
+        let cases: Vec<(&str, String, Option<&[&str]>)> = if *android {
+            let single = format!("tour-new:headphone_pause,{}", android_single_also.join(","));
+            let dual = format!("tour-new:while_playing,headphone_pause,{}", android_dual_also.join(","));
+            vec![
+                ("headphone", single.clone(), None),
+                ("also-single", format!("{single}:a"), Some(&android_single_also)),
+                ("while-playing", dual.clone(), None),
+                ("pair-headphone", format!("{dual}:a"), None),
+                ("also-dual", format!("{dual}:aa"), Some(&android_dual_also)),
+            ]
+        } else {
+            let linux = format!("tour-new:headphone_pause,{}", linux_also.join(","));
+            vec![
+                ("headphone", linux.clone(), None),
+                ("also-linux", format!("{linux}:a"), Some(&linux_also)),
+            ]
+        };
+        for (page, state, also_ids) in &cases {
+            for font in ["barlow", "retro"] {
+                for (lang, size) in [("en", "normal"), ("de", "normal"), ("en", "large"), ("de", "large")] {
+                    let png = root.join(format!("012-{device}-{android}-{page}-{font}-{lang}-{size}.png"));
+                    let (boxes, seen) = (png.with_extension("box"), png.with_extension("txt"));
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                    cmd.args(["--snapshot", state]).arg(&png)
+                        .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", root.join("data"))
+                        .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", screen).env("POCKETUI_DEVICE", device)
+                        .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", size)
+                        .env("POCKETUI_FONT", font).env("POCKETUI_RETRO", if font == "retro" { "cocoa" } else { "off" })
+                        .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &seen);
+                    if *android {
+                        cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                    }
+                    let out = cmd.output().unwrap();
+                    let what = format!("0.12 {device} {screen}{} {page} {font} {lang} {size}", if *android { " Android" } else { "" });
+                    assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+                    let s = measure(&png);
+                    if s.last < 0.55 || s.last - s.first < 0.4 || s.gap > 0.34 {
+                        bad.push(format!("{what}: content {:.0}..{:.0} %, empty band {:.0} %", s.first * 100.0, s.last * 100.0, s.gap * 100.0));
+                    }
+                    let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
+                    bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
+                    let shown = std::fs::read_to_string(&seen).unwrap_or_default();
+                    if shown.contains('…') {
+                        bad.push(format!("{what}: a line cut with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
+                    }
+                    if let Some(ids) = also_ids {
+                        let all = squeezed(&shown);
+                        let l = pocket_ui::i18n::Lang::from_locale(lang);
+                        let (mut with_line, mut without_line) = (Vec::new(), Vec::new());
+                        for id in *ids {
+                            let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == *id).unwrap();
+                            let title = pocket_ui::i18n::tr_in(l, f.title);
+                            let mut line = pocket_ui::i18n::tr_in(l, pocket_ui::features::line_in(f, *android));
+                            if matches!(*device, "rg35xx-plus" | "rgcubexx" | "brick" | "smartpro") {
+                                line = line.replace("HOME", "MENU");
+                            }
+                            if all.contains(&squeezed(&format!("{title}{line}"))) {
+                                with_line.push(title);
+                            } else {
+                                without_line.push(title);
+                            }
+                        }
+                        if !without_line.is_empty() && (size == "normal" || !with_line.is_empty()) {
+                            bad.push(format!("{what}: without their line: {} (with one: {})", without_line.join(" | "), with_line.join(" | ")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "0.12.0 update tour issues:\n{}", bad.join("\n"));
+}
+
+/// Geometry and pixel guard for the 0.12.0 adaptive update-tour previews (`while_playing` and `headphone_pause`)
+/// across 640x480, 720x720, 1024x768, 1280x720 and 1920x1080 in Normal & Large, Barlow & Retro, Dark & Light:
+/// - On 1920x1080 the preview fills >= 70% of the preview room area (never a tiny postage stamp).
+/// - On 1280x720 the preview fills >= 55% of the preview room width.
+/// - Zero "Preview: Console desk" / "Preview: On" overlap badge, zero text collisions, zero ellipsis truncation.
+/// - Selecting Off / Console desk / Manual & notes visibly updates the preview pixels.
+#[test]
+fn update_tour_0_12_0_previews_fill_wide_screens_without_badge_overlap() {
+    let scene = scene();
+    let root = scene.dir.path();
+    let parse_mark = |stdout: &str, name: &str| -> Option<[i32; 4]> {
+        stdout.lines().find_map(|l| {
+            let mut f = l.split_whitespace();
+            (f.next() == Some("share") && f.next() == Some(name)).then(|| {
+                let v: Vec<i32> = f.take(4).filter_map(|kv| kv.split_once('=')?.1.parse().ok()).collect();
+                [v[0], v[1], v[2], v[3]]
+            })
+        })
+    };
+    let read_rgb = |path: &Path| -> Vec<u8> {
+        let mut reader = png::Decoder::new(std::fs::File::open(path).unwrap()).read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size()];
+        reader.next_frame(&mut buf).unwrap();
+        buf
+    };
+
+    let mut bad = Vec::new();
+    let dual_base = "tour-new:while_playing,headphone_pause,spin_the_box_012";
+    let hp_base = "tour-new:headphone_pause,spin_the_box_012";
+
+    let shot = |tag: &str, state: &str, size: &str, font: &str, text_size: &str, light: bool, bad: &mut Vec<String>| -> (String, std::path::PathBuf) {
+        let data = root.join(if light { "data-light" } else { "data-dark" });
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("settings.json"), if light { r#"{"appearance":"light"}"# } else { r#"{"appearance":"dark"}"# }).unwrap();
+        let png = root.join(format!("guard-{tag}.png"));
+        let (boxes, seen) = (png.with_extension("box"), png.with_extension("txt"));
+        let _ = std::fs::remove_file(&boxes);
+        let _ = std::fs::remove_file(&seen);
+        let out = Command::new(env!("CARGO_BIN_EXE_pocket-ui"))
+            .args(["--snapshot", state]).arg(&png)
+            .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", &data)
+            .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", size)
+            .env("POCKETUI_ANDROID_PROFILE", "1")
+            .env("POCKETUI_LANG", "en").env("POCKETUI_TEXT_SIZE", text_size)
+            .env("POCKETUI_FONT", font).env("POCKETUI_RETRO", if font == "retro" { "cocoa" } else { "off" })
+            .env("POCKETUI_SHARES", "1")
+            .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &seen)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && png.exists(), "{tag}: {}", String::from_utf8_lossy(&out.stderr));
+        let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
+        bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{tag}: {l}")));
+        let shown = std::fs::read_to_string(&seen).unwrap_or_default();
+        if shown.contains("Preview:") {
+            bad.push(format!("{tag}: unexpected static Preview badge in visible text"));
+        }
+        if shown.contains('…') {
+            bad.push(format!("{tag}: truncated line with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
+        }
+        (String::from_utf8_lossy(&out.stdout).into_owned(), png)
+    };
+
+    for size in ["640x480", "720x720", "1024x768", "1280x720", "1920x1080"] {
+        for font in ["barlow", "retro"] {
+            for text_size in ["normal", "large"] {
+                for (name, state, light) in [
+                    ("wp-desk", format!("{dual_base}:r"), false),
+                    ("wp-manual", format!("{dual_base}:rr"), true),
+                    ("hp-on", hp_base.to_string(), false),
+                    ("hp-off-light", format!("{hp_base}:l"), true),
+                ] {
+                    let tag = format!("{name}-{size}-{font}-{text_size}-{}", if light { "light" } else { "dark" });
+                    let (stdout, _) = shot(&tag, &state, size, font, text_size, light, &mut bad);
+                    let pv = parse_mark(&stdout, "tour-preview");
+                    let room = parse_mark(&stdout, "tour-preview-room");
+                    match (pv, room) {
+                        (Some([_, _, pw, ph]), Some([_, _, rw, rh])) => {
+                            let area_pct = (pw as u64 * ph as u64 * 100) / (rw.max(1) as u64 * rh.max(1) as u64);
+                            let w_pct = (pw as u64 * 100) / rw.max(1) as u64;
+                            if size == "1920x1080" && (area_pct < 70 || w_pct < 70) {
+                                bad.push(format!("{tag}: 1080p preview too small: {pw}x{ph} in {rw}x{rh} (area {area_pct}%, width {w_pct}%)"));
+                            }
+                            if size == "1280x720" && w_pct < 60 {
+                                bad.push(format!("{tag}: 720p preview too small: {pw}x{ph} in {rw}x{rh} (width {w_pct}%)"));
+                            }
+                        }
+                        _ => bad.push(format!("{tag}: missing tour-preview / tour-preview-room marks")),
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(bad.is_empty(), "0.12.0 adaptive preview issues:\n{}", bad.join("\n"));
+
+    // Verify all 3 While playing values and Headphone pause On/Off render visibly distinct previews on 1920x1080.
+    let (_, p_off) = shot("diff-wp-off", dual_base, "1920x1080", "retro", "normal", false, &mut bad);
+    let (_, p_desk) = shot("diff-wp-desk", &format!("{dual_base}:r"), "1920x1080", "retro", "normal", false, &mut bad);
+    let (_, p_manual) = shot("diff-wp-manual", &format!("{dual_base}:rr"), "1920x1080", "retro", "normal", false, &mut bad);
+    let (_, p_hp_on) = shot("diff-hp-on", hp_base, "1920x1080", "barlow", "normal", false, &mut bad);
+    let (_, p_hp_off) = shot("diff-hp-off", &format!("{hp_base}:l"), "1920x1080", "barlow", "normal", false, &mut bad);
+    let (b_off, b_desk, b_manual) = (read_rgb(&p_off), read_rgb(&p_desk), read_rgb(&p_manual));
+    let (b_hp_on, b_hp_off) = (read_rgb(&p_hp_on), read_rgb(&p_hp_off));
+    let diff = |a: &[u8], b: &[u8]| a.chunks_exact(3).zip(b.chunks_exact(3)).filter(|(x, y)| x != y).count();
+    let d_od = diff(&b_off, &b_desk);
+    let d_dm = diff(&b_desk, &b_manual);
+    let d_om = diff(&b_off, &b_manual);
+    let d_hp = diff(&b_hp_on, &b_hp_off);
+    assert!(d_od > 25_000, "1080p While playing Off vs Console desk must visibly differ (got {d_od}, len {} vs {})", b_off.len(), b_desk.len());
+    assert!(d_dm > 25_000, "1080p While playing Console desk vs Manual & notes must visibly differ (got {d_dm})");
+    assert!(d_om > 25_000, "1080p While playing Off vs Manual & notes must visibly differ (got {d_om})");
+    assert!(d_hp > 25_000, "1080p Headphone pause On vs Off must visibly differ (got {d_hp})");
+
+    assert!(bad.is_empty(), "0.12.0 adaptive preview issues:\n{}", bad.join("\n"));
+}

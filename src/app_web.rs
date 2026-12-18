@@ -16,7 +16,7 @@ use pocket_ui::palette::*;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 use pocket_ui::web::{self, Edit, NowPlaying, Prefs, Shared};
-use pocket_ui::web_page::{self, Action, Paired, View, WebPage, ROWS};
+use pocket_ui::web_page::{self, Action, Paired, View, WebPage};
 
 use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 
@@ -36,6 +36,11 @@ const NOTE_CODE: &str = "Every browser needs a code. Unencrypted on Wi-Fi (home 
 const OFF_NOTE_DARKOS: &str = "Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.";
 /// [`WAITING_NOTE`] in the dArkOS port: no Tailscale there (`darkos::LEAVES_OUT`); Wi-Fi's row shows dArkOS's connection.
 const WAITING_NOTE_DARKOS: &str = "It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.";
+/// Android's handheld view: Android joins the network itself, there is no Tailscale to listen on (`web::net::plan_android`)
+/// and no row of ours names the Wi-Fi there (`app_settings_groups` "android_pages_name_nothing_only_linux_has").
+const OFF_NOTE_ANDROID: &str = "Turn on to browse your library in any browser on your home network. The URL appears here.";
+const WAITING_NOTE_ANDROID: &str = "It listens on your home network. Connect to a network in Android's settings.";
+const NOTE_ANDROID: &str = "Every browser needs a code. Unencrypted, so use it on your home network only. Pauses while gaming.";
 /// The same on a handheld without Wi-Fi (`device::no_wifi_chip`): no Wi-Fi to wait for or to warn about; it needs a
 /// network all the same (`device::NEEDS_NETWORK`, for the Off and Waiting notes).
 const WAITING_NO_WIFI: &str = "Waiting for a network";
@@ -49,9 +54,39 @@ const START_AFTER: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 pub(crate) enum Event {
     /// A browser asks for a change; the answer goes back on the channel.
-    Edit(Edit, std::sync::mpsc::Sender<Result<(), String>>),
+    Edit(Edit, web::EditReply),
     /// Something the Settings page shows changed (paired, listening).
     Changed,
+    /// Android put the view in front (true) or behind (false: Home, another app, the screen off). In the background
+    /// nothing listens; back in front it listens again when it is on (`HandheldActivity.onResume`/`onPause`).
+    InFront(bool),
+}
+
+/// The shelf a browser means: at `index` with the name `was`, and no other shelf of that name (names written before
+/// they had to differ). A shelf that moved, was renamed or shares its name is never the one changed.
+pub(crate) fn shelf_named(prefs: &pocket_ui::curator::prefs::Prefs, index: usize, was: &str) -> Result<usize, String> {
+    let changed = || "That shelf changed on the Pocket. Reload the page.".to_string();
+    let shelf = prefs.shelves.get(index).ok_or_else(changed)?;
+    if shelf.name != was {
+        return Err(changed());
+    }
+    if prefs.shelf_name_taken(was, Some(index)) {
+        return Err("Two shelves have that name. Rename one on the Pocket first.".into());
+    }
+    Ok(index)
+}
+
+/// Applies one edit a browser asked for, unless the request already gave up on it: the claim comes before any change,
+/// so an edit the browser was told failed is never applied afterwards. A new game list from an upload is taken all the
+/// same: the upload is done, and no browser waits on that answer. None: the edit was dropped.
+pub(crate) fn take_edit(edit: Edit, reply: &web::EditReply, apply: impl FnOnce(Edit) -> Result<(), String>) -> Option<Result<(), String>> {
+    if !reply.claim() && !matches!(edit, Edit::LibraryChanged(_)) {
+        eprintln!("web: an edit came after its browser gave up; not applied");
+        return None;
+    }
+    let result = apply(edit);
+    let _ = reply.send(result.clone());
+    Some(result)
 }
 
 /// What the App keeps of the web companion.
@@ -75,7 +110,13 @@ pub(crate) struct WebUi {
     /// Where uploads go and where it listens: the device's own (tests put temporary folders and 127.0.0.1 here).
     roots: web::files::Roots,
     listen: Option<Vec<web::net::Listen>>,
+    /// Android has the view behind another app or the screen off: nothing listens until it is in front again.
+    background: bool,
 }
+
+/// Android has the view behind another app or the screen off (`App::web_in_front`): the truth every loop turn takes
+/// over (`web_sync`), also when the companion's choices were still being read as the view went.
+static VIEW_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A start that failed is tried again this much later.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -106,6 +147,7 @@ impl WebUi {
             library_pending: None,
             roots: web::files::Roots::default(),
             listen: None,
+            background: VIEW_BEHIND.load(Ordering::SeqCst),
         }
     }
 
@@ -116,7 +158,7 @@ impl WebUi {
     /// Whether the server should be started now: on, not running, the Pocket up for [`START_AFTER`], and no failed
     /// start in the last [`RETRY_AFTER`].
     fn due(&self, since_start: Duration) -> bool {
-        self.prefs.enabled && self.server.is_none() && since_start >= START_AFTER && self.failed_at.is_none_or(|t| t.elapsed() >= RETRY_AFTER)
+        self.prefs.enabled && !self.background && self.server.is_none() && since_start >= START_AFTER && self.failed_at.is_none_or(|t| t.elapsed() >= RETRY_AFTER)
     }
 
     /// Starts the server (once): `install` puts the App's ends into the shared state first. Never calls back into
@@ -162,7 +204,7 @@ impl WebUi {
     /// what changed for it. Starting never comes back here (the old `web_start` called `web_sync`, which
     /// called `web_start` again, until the stack ran out).
     fn turn(&mut self, since_start: Duration, install: impl FnOnce(&Shared), game: Option<Playing>, index: Option<&Arc<pocket_ui::curator::Index>>, private: bool) {
-        if !self.prefs.enabled {
+        if !self.prefs.enabled || self.background {
             return;
         }
         if self.server.is_none() {
@@ -223,6 +265,20 @@ impl WebUi {
         }
     }
 
+    /// Android moved the view in front or behind: behind, the server stops (its sockets close at once, a pairing code
+    /// goes); in front again, the next loop turn starts it when it is on, without waiting for a failed start's retry.
+    fn set_in_front(&mut self, front: bool) {
+        if self.background == !front {
+            return;
+        }
+        self.background = !front;
+        if front {
+            self.failed_at = None;
+        } else {
+            self.stop();
+        }
+    }
+
     /// New choices from the Settings page: saved, and the server started or stopped as they say.
     fn set_prefs(&mut self, prefs: Prefs, install: impl FnOnce(&Shared)) -> bool {
         let was = self.prefs;
@@ -236,7 +292,9 @@ impl WebUi {
         }
         if prefs.enabled && !was.enabled {
             self.failed_at = None;
-            self.start(install);
+            if !self.background {
+                self.start(install);
+            }
         } else if !prefs.enabled && was.enabled {
             self.stop();
         }
@@ -247,7 +305,7 @@ impl WebUi {
 /// The App's ends of the server: edits and news come back to the event loop as `UserEvent::Web`.
 fn install(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, shared: &Shared) {
     let (edits, notice) = (proxy.clone(), std::sync::Mutex::new(proxy.clone()));
-    *shared.edits.lock().unwrap() = Some(Box::new(move |e, tx| edits.send_event(UserEvent::Web(Event::Edit(e, tx))).is_ok()));
+    *shared.edits.lock().unwrap() = Some(Box::new(move |e, reply| edits.send_event(UserEvent::Web(Event::Edit(e, reply))).is_ok()));
     *shared.notice.lock().unwrap() = Some(Box::new(move || {
         let _ = notice.lock().unwrap().send_event(UserEvent::Web(Event::Changed));
     }));
@@ -330,6 +388,10 @@ impl App {
         if !self.web.loaded().is_some_and(|w| w.prefs.enabled) {
             return;
         }
+        let behind = VIEW_BEHIND.load(Ordering::SeqCst);
+        if self.web.background != behind {
+            self.web.get_mut().set_in_front(!behind);
+        }
         let since = self.started.elapsed();
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
@@ -362,12 +424,14 @@ impl App {
 
     pub(crate) fn web_event(&mut self, e: Event) {
         match e {
-            Event::Edit(edit, tx) => {
+            Event::Edit(edit, reply) => {
                 // Switched off meanwhile: what was still on its way is not applied.
-                let result = if self.web.server.is_some() { self.web_apply(edit) } else { Err("The web companion is off.".into()) };
-                let _ = tx.send(result);
-                self.request_redraw();
+                let on = self.web.server.is_some();
+                if take_edit(edit, &reply, |edit| if on { self.web_apply(edit) } else { Err("The web companion is off.".into()) }).is_some() {
+                    self.request_redraw();
+                }
             }
+            Event::InFront(front) => self.web_in_front(front),
             Event::Changed => {
                 if self.web.page.is_some() {
                     self.web_page_refresh();
@@ -377,13 +441,26 @@ impl App {
         }
     }
 
+    /// A browser's shelf change saved; when the card refuses it, the shelves are as before (the file has them so), and
+    /// the browser hears so.
+    fn web_shelves_saved(&mut self, before: Vec<pocket_ui::curator::prefs::SmartShelf>) -> Result<(), String> {
+        let saved = self.curator_prefs_changed();
+        if saved.is_err() {
+            self.curator.prefs.shelves = before;
+            self.curator_counts();
+            self.rebuild();
+        }
+        saved
+    }
+
     /// A browser's change, done as the Pocket's own button would do it.
     fn web_apply(&mut self, e: Edit) -> Result<(), String> {
         let io = |r: std::io::Result<()>| r.map_err(|e| format!("The Pocket could not save it: {e}"));
         match e {
             Edit::Favorite { system, name, path, on } => {
-                if self.favorites.contains(&path) != on {
-                    self.favorites.toggle(&system, &name, &path);
+                // Saved before it counts: a write the card refuses is the browser's error, and the shelf keeps its star.
+                let changed = self.favorites.set_saved(&system, &name, &path, on).map_err(|e| format!("The Pocket could not save it: {e}"))?;
+                if changed {
                     self.curator.touch();
                     self.rebuild_after_favorites_change();
                 }
@@ -413,18 +490,19 @@ impl App {
                 if name.is_empty() {
                     return Err("Give the shelf a name.".into());
                 }
-                match self.curator.prefs.shelves.get_mut(index).filter(|s| s.name == was) {
-                    Some(s) => s.name = name,
-                    None => return Err("That shelf changed on the Pocket. Reload the page.".into()),
+                let index = shelf_named(&self.curator.prefs, index, &was)?;
+                if self.curator.prefs.shelf_name_taken(&name, Some(index)) {
+                    return Err("Another shelf has that name. Pick another one.".into());
                 }
-                self.curator_prefs_changed()
+                let before = self.curator.prefs.shelves.clone();
+                self.curator.prefs.shelves[index].name = name;
+                self.web_shelves_saved(before)
             }
             Edit::DeleteShelf { index, was } => {
-                if self.curator.prefs.shelves.get(index).is_none_or(|s| s.name != was) {
-                    return Err("That shelf changed on the Pocket. Reload the page.".into());
-                }
+                let index = shelf_named(&self.curator.prefs, index, &was)?;
+                let before = self.curator.prefs.shelves.clone();
                 self.curator.prefs.shelves.remove(index);
-                self.curator_prefs_changed()
+                self.web_shelves_saved(before)
             }
             Edit::Preferred { work, path } => {
                 io(self.library.set_preferred(&work, &path))?;
@@ -623,7 +701,7 @@ impl App {
         let row: usize = parts.next().and_then(|r| r.parse().ok()).unwrap_or(0);
         let on = mode != "off";
         let mut page = WebPage::new(Prefs { enabled: on, ..Prefs::default() });
-        page.sel = row.min(ROWS.len() - 1);
+        page.sel = row.min(page.rows.len() - 1);
         page.browsers = vec![
             Paired { id: "a1".into(), name: "Safari on iPhone (alexs-iphone)".into(), when: "21 Oct".into() },
             Paired { id: "b2".into(), name: "Firefox on Windows".into(), when: "23 Oct".into() },
@@ -631,7 +709,12 @@ impl App {
         if mode == "busy" {
             page.problem = Some(web::server::why_not(&std::io::Error::from(std::io::ErrorKind::AddrInUse)));
         }
-        if on && !matches!(mode, "waiting" | "busy") {
+        if on && !matches!(mode, "waiting" | "busy") && pocket_ui::device::android_profile() {
+            // Android: the Wi-Fi's address at port 8080, no mDNS name and no Tailscale (`web::net::plan_android`).
+            let wifi: std::net::SocketAddr = "192.0.2.42:8080".parse().unwrap();
+            page.addresses = page_addresses(&[wifi], &[wifi], None, None, false);
+            page.address = page.addresses.first().cloned();
+        } else if on && !matches!(mode, "waiting" | "busy") {
             page.addresses = page_addresses(
                 &["192.0.2.42:80".parse().unwrap(), "198.51.100.34:80".parse().unwrap(), "[2001:db8::4f01:2a3b]:80".parse().unwrap()],
                 &["192.0.2.42:80".parse().unwrap()],
@@ -691,7 +774,7 @@ impl App {
         let row = if pocket_ui::kit::short_screen(c.h) { row * 4 / 5 } else { row };
         self.sheet_header(c, SETTINGS_NAME);
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
-        for (i, r) in ROWS.iter().enumerate() {
+        for (i, r) in page.rows.iter().enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
@@ -707,11 +790,11 @@ impl App {
             let value = page.value(*r);
             pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &value, selected);
         }
-        self.hits.list(page.sel, ROWS.len(), 0.0, row as f32);
+        self.hits.list(page.sel, page.rows.len(), 0.0, row as f32);
 
         // Where to open it, or why it isn't there yet.
         let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
-        let mut y = top + ROWS.len() as i32 * row + 40;
+        let mut y = top + page.rows.len() as i32 * row + 40;
         if let Some(transfer) = &page.transfer {
             if let Some(address) = &page.address {
                 let address = self.text.fit_name(Face::Body, 28, address, width);
@@ -746,9 +829,10 @@ impl App {
                     }
                 }
                 (None, true) => {
-                    self.text.draw(c, Face::Title, 44, left, y, pal().dust, pocket_ui::device::wifi_or(WAITING, WAITING_NO_WIFI));
+                    let waiting = if pocket_ui::device::android_profile() { WAITING_NO_WIFI } else { pocket_ui::device::wifi_or(WAITING, WAITING_NO_WIFI) };
+                    self.text.draw(c, Face::Title, 44, left, y, pal().dust, waiting);
                     y += 44;
-                    for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { WAITING_NOTE_DARKOS } else { pocket_ui::device::wifi_or(WAITING_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
+                    for l in self.text.wrap_prose(Face::Body, 26, waiting_note(), width) {
                         self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
                         y += pocket_ui::type_scale::line(26, 8);
                     }
@@ -756,7 +840,7 @@ impl App {
                 (None, false) => {
                     self.text.draw(c, Face::Title, 44, left, y, pal().dust, "Off");
                     y += 44;
-                    for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { OFF_NOTE_DARKOS } else { pocket_ui::device::wifi_or(OFF_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
+                    for l in self.text.wrap_prose(Face::Body, 26, off_note(), width) {
                         self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
                         y += pocket_ui::type_scale::line(26, 8);
                     }
@@ -764,7 +848,10 @@ impl App {
             }
         }
         y += 16;
-        let note = if page.prefs.trust_tailnet {
+        // Android: every browser pairs with the code (no Tailscale devices row there).
+        let note = if pocket_ui::device::android_profile() {
+            NOTE_ANDROID
+        } else if page.prefs.trust_tailnet {
             pocket_ui::device::wifi_or(NOTE_OPEN, NOTE_OPEN_NO_WIFI)
         } else {
             pocket_ui::device::wifi_or(NOTE_CODE, NOTE_CODE_NO_WIFI)
@@ -868,6 +955,23 @@ impl App {
         self.nu_foot(c, hints, desc, pal().text);
     }
 
+    /// Android moved the view in front or behind (`Event::InFront`, and `android_suspended`): the companion listens only
+    /// while the view is in front. Before the companion was read, nothing listens anyway.
+    pub(crate) fn web_in_front(&mut self, front: bool) {
+        VIEW_BEHIND.store(!front, Ordering::SeqCst);
+        if self.web.loaded().is_some() {
+            let w = self.web.get_mut();
+            if w.background == front {
+                println!("web: view {}", if front { "in front, listening again when on" } else { "behind, not listening" });
+            }
+            w.set_in_front(front);
+        }
+        if self.web.page.is_some() {
+            self.web_page_refresh();
+            self.request_redraw();
+        }
+    }
+
     /// pocket-ui ends: the server stops first (its sockets close at once).
     pub(crate) fn web_exit(&mut self) {
         self.web.stop();
@@ -897,6 +1001,45 @@ impl App {
         let userspace = false;
         let base = page_addresses(&listening, &lan, lan_name.as_deref(), tailnet_name.as_deref(), userspace).into_iter().next()?;
         Some(format!("{base}/table"))
+    }
+}
+
+/// What the page says while the companion is off: the Wi-Fi alone where there is no Tailscale (dArkOS, Android).
+fn off_note() -> &'static str {
+    if pocket_ui::device::android_profile() {
+        OFF_NOTE_ANDROID
+    } else if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() {
+        OFF_NOTE_DARKOS
+    } else {
+        pocket_ui::device::wifi_or(OFF_NOTE, pocket_ui::device::NEEDS_NETWORK)
+    }
+}
+
+/// Every text Settings › Connections › Web companion shows in Android's handheld view (its rows, their lines, the notes),
+/// for the check that no Android page names what only the Linux handheld has.
+pub(crate) fn android_lines() -> Vec<String> {
+    let page = WebPage::new_in(Prefs { enabled: true, ..Prefs::default() }, true);
+    let mut out: Vec<&'static str> = page.rows.iter().flat_map(|r| [page.label(*r), page.describe(*r)]).collect();
+    let off = WebPage::new_in(Prefs::default(), true);
+    out.extend(off.rows.iter().map(|r| off.describe(*r)));
+    out.extend([OFF_NOTE_ANDROID, WAITING_NOTE_ANDROID, NOTE_ANDROID, WAITING_NO_WIFI, "Open on your phone or computer", "Off", "Not listening"]);
+    out.extend(["Pair a browser", "1.  Scan this with your phone's camera,", "     or open this address in a browser:", "2.  Type this code:", "Five wrong tries expire the code."]);
+    out.extend(["Paired browsers", "A revoked browser needs a new code.", "That browser will need a new code."]);
+    let mut out: Vec<String> = out.into_iter().map(String::from).collect();
+    for e in [std::io::ErrorKind::AddrInUse, std::io::ErrorKind::PermissionDenied] {
+        out.push(web::server::why_not_in(&std::io::Error::from(e), true));
+    }
+    out
+}
+
+/// What the page says while it waits for a network, by platform.
+fn waiting_note() -> &'static str {
+    if pocket_ui::device::android_profile() {
+        WAITING_NOTE_ANDROID
+    } else if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() {
+        WAITING_NOTE_DARKOS
+    } else {
+        pocket_ui::device::wifi_or(WAITING_NOTE, pocket_ui::device::NEEDS_NETWORK)
     }
 }
 
@@ -1066,6 +1209,100 @@ mod tests {
         ui.set_prefs(Prefs { enabled: true, ..Prefs::default() }, |_| installs.set(installs.get() + 1));
         assert!(page_answers(&ui), "on again");
         ui.stop();
+    }
+
+    /// Android's view behind another app or the screen off: nothing listens, a pairing code goes; in front again it
+    /// listens at the next loop turn. Red before: the sockets stayed open with the view in the background.
+    #[test]
+    fn behind_on_android_nothing_listens_and_in_front_it_listens_again() {
+        let (mut ui, _root_dir) = web_ui("behind", true);
+        let installs = std::cell::Cell::new(0);
+        loop_turn(&mut ui, START_AFTER, &installs);
+        assert!(page_answers(&ui));
+        let shared = ui.shared.clone().unwrap();
+        let addr = shared.listening.lock().unwrap().first().copied().unwrap();
+        ui.start_pairing();
+        ui.set_in_front(false);
+        assert!(ui.server.is_none(), "behind: stopped");
+        assert!(shared.pairing.lock().unwrap().is_none(), "no code waits in the background");
+        assert!(shared.listening.lock().unwrap().is_empty());
+        assert!(std::net::TcpStream::connect(addr).is_err(), "nothing listens behind");
+        for _ in 0..20 {
+            loop_turn(&mut ui, Duration::from_secs(600), &installs);
+        }
+        assert!(ui.server.is_none(), "the loop turns behind start nothing");
+        // Switched on in the background (a browser can't, the page isn't there): still nothing until in front.
+        ui.set_prefs(Prefs::default(), |_| unreachable!());
+        ui.set_prefs(Prefs { enabled: true, ..Prefs::default() }, |_| unreachable!("behind: nothing starts"));
+        assert!(ui.server.is_none());
+        ui.set_in_front(true);
+        loop_turn(&mut ui, Duration::from_secs(600), &installs);
+        assert!(ui.server.is_some(), "in front: listening again");
+        assert!(page_answers(&ui));
+        ui.stop();
+    }
+
+    /// An edit the browser was told failed (its request gave up) is never applied, however late it reaches the App;
+    /// one the App took is answered. Red before: the edit stayed in the loop's queue and was applied after the browser
+    /// heard "did not answer".
+    #[test]
+    fn an_edit_whose_request_gave_up_is_never_applied() {
+        let shared = Shared::new(std::env::temp_dir(), std::env::temp_dir().join("none.cfg"), Prefs::default());
+        let parked: Arc<std::sync::Mutex<Vec<(Edit, web::EditReply)>>> = Arc::default();
+        let park = parked.clone();
+        *shared.edits.lock().unwrap() = Some(Box::new(move |e, reply| {
+            park.lock().unwrap().push((e, reply));
+            true
+        }));
+        let edit = Edit::Note { path: "/r/gba/a.gba".into(), note: "late".into() };
+        let answer = shared.edit_within(edit, Duration::from_millis(30));
+        assert!(answer.is_err(), "the browser hears it failed");
+        let (edit, reply) = parked.lock().unwrap().pop().unwrap();
+        let applied = std::cell::Cell::new(false);
+        assert!(take_edit(edit, &reply, |_| {
+            applied.set(true);
+            Ok(())
+        })
+        .is_none());
+        assert!(!applied.get(), "never applied after the browser was told it failed");
+        // A new game list from an upload is taken all the same: no browser waits on it.
+        let (reply, _wait) = web::EditReply::new();
+        assert!(reply.claim(), "taken while waiting");
+        assert!(!reply.claim(), "taken once");
+        // In time: applied and answered.
+        let s2 = shared.clone();
+        let parked2 = parked.clone();
+        let app = std::thread::spawn(move || loop {
+            if let Some((edit, reply)) = parked2.lock().unwrap().pop() {
+                return take_edit(edit, &reply, |_| Ok(()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        assert_eq!(s2.edit_within(Edit::Note { path: "/r/gba/a.gba".into(), note: "now".into() }, crate::test_clock::timeout(Duration::from_secs(10))), Ok(()));
+        assert_eq!(app.join().unwrap(), Some(Ok(())));
+    }
+
+    /// A browser names a shelf by its place and name: a shelf that moved, was renamed or shares its name is never the
+    /// one changed, and a rename never gives two shelves one name. Red before: renames took any name, and a stale
+    /// delete could meet another shelf of the same name at that place.
+    #[test]
+    fn a_browser_changes_only_the_shelf_it_means_and_names_stay_unique() {
+        use pocket_ui::curator::prefs::{Prefs as CuratorPrefs, SmartShelf};
+        let mut prefs = CuratorPrefs::default();
+        let a = prefs.add_shelf("Racing", Default::default());
+        let b = prefs.add_shelf("racing", Default::default());
+        assert_eq!(prefs.shelves[b].name, "racing 2", "a new shelf never takes a name in use");
+        assert_eq!(shelf_named(&prefs, a, "Racing"), Ok(a));
+        assert!(shelf_named(&prefs, b, "Racing").is_err(), "another name at that place");
+        assert!(shelf_named(&prefs, 5, "Racing").is_err(), "gone");
+        assert!(prefs.shelf_name_taken("RACING 2", Some(a)));
+        assert!(!prefs.shelf_name_taken("Racing", Some(a)), "its own name is no clash");
+        assert_eq!(prefs.unique_shelf_name("Racing", Some(b)), "Racing 2", "a rename on the Pocket picks the first free name (its own counts as free)");
+        assert_eq!(prefs.unique_shelf_name("Racing", None), "Racing 3", "a new shelf beside both");
+        // Names written before they had to differ: neither of the two is changed by name.
+        let twin = |name: &str| SmartShelf { name: name.into(), ..prefs.shelves[a].clone() };
+        prefs.shelves = vec![twin("Mine"), twin("Mine")];
+        assert!(shelf_named(&prefs, 0, "Mine").is_err() && shelf_named(&prefs, 1, "Mine").is_err());
     }
 
     /// A start that failed is not tried again on every frame.

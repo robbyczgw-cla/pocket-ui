@@ -200,6 +200,7 @@ struct Pointer {
     dy: i16,
 }
 
+mod avio_eof;
 mod ds_mic;
 
 #[derive(Default)]
@@ -855,6 +856,8 @@ fn pad_for(types: &[(String, c_uint)], analog: bool) -> (String, c_uint) {
 /// A loaded core with a running game.
 pub struct Core {
     lib: Library,
+    /// The core's `avio_alloc_context` imports (`avio_eof`), given back after `lib` closed.
+    _avio: Option<avio_eof::Installed>,
     pub av: AvInfo,
     pub name: String,
     /// The core's own version string (`library_version`), for RetroAchievements' user agent.
@@ -1075,7 +1078,8 @@ impl Core {
             #[cfg(target_os = "android")]
             crate::hw_render::core_loading(id);
             let profile = if cfg!(target_os = "android") { core_options::android_curation(id) } else { core_options::curation(id) };
-            s.opts = OptionSet::with_layers(profile, layers);
+            let handheld_defaults = crate::handheld_profile::current().core_option_defaults(id);
+            s.opts = OptionSet::with_layers(profile, layers).with_profile_defaults(handheld_defaults);
             #[cfg(feature = "brick")]
             crate::brick_gles::core_loading(id);
             // Linux and Android alike (Android's player has the same Resolution row, `pause_options`).
@@ -1101,6 +1105,17 @@ impl Core {
         // The start's steps, in the first frame's log line (`startup::report`): a slow start says where its time went
         // (R36S hand test 20.11.2026 #7/#12: SNES and PS1 from a slow card took 10-15 s).
         start_mark("core library");
+        // A core linked against the system's FFmpeg 6+ (ROCKNIX's PPSSPP): a movie's last read of 0 bytes must end the
+        // stream, or the movie's end spins forever (`avio_eof`).
+        // Kept in the Core: unloading it frees what the core took there.
+        let avio = unsafe {
+            let addr = |name: &[u8]| lib.get::<VoidFn>(name).ok().map(|f| *f as usize);
+            let done = addr(b"retro_run").map(|inside| avio_eof::install(inside, addr(b"avio_alloc_context")));
+            if let Some(n) = done.as_ref().map(|d| d.imports).filter(|n| *n > 0) {
+                eprintln!("[core] system FFmpeg: a movie's empty read ends it ({n} import(s) of avio_alloc_context)");
+            }
+            done
+        };
         unsafe {
             let sym = |name: &[u8]| -> Result<Symbol<VoidFn>, String> {
                 lib.get::<VoidFn>(name).map_err(|e| format!("{}: {e}", String::from_utf8_lossy(name)))
@@ -1237,6 +1252,7 @@ impl Core {
                 fixed_size: false,
                 state_generation: Default::default(),
                 lib,
+                _avio: avio,
                 av,
                 name,
                 version,
@@ -1274,6 +1290,10 @@ impl Core {
             if crate::core_options::core_id(core_path) == "flycast" {
                 core.use_analog_pad();
                 core.plug_other_players(true);
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(e) = crate::card_save_import::recover_pair_journal(&core.sram_path, &core.rtc_path) {
+                eprintln!("save pair journal recovery {}: {e}", core.sram_path.display());
             }
             core.read_sram();
             core.read_rtc();
@@ -2139,6 +2159,16 @@ impl Core {
     /// The current value of a core option.
     pub fn option_value(&self, key: &str) -> Option<String> {
         SHARED.with_borrow(|s| s.opts.get(key).map(String::from))
+    }
+
+    /// True when the loaded core declared a known aspect-ratio option (`handheld_profile::ASPECT_OPTION_KEYS`).
+    pub fn has_aspect_option(&self) -> bool {
+        SHARED.with_borrow(|s| s.opts.has_any_option(crate::handheld_profile::ASPECT_OPTION_KEYS))
+    }
+
+    /// True when the player explicitly saved a known aspect-ratio option (`handheld_profile::ASPECT_OPTION_KEYS`).
+    pub fn has_saved_aspect_option(&self) -> bool {
+        SHARED.with_borrow(|s| s.opts.has_any_saved(crate::handheld_profile::ASPECT_OPTION_KEYS))
     }
 
     /// Plugs an analog pad (DualShock-style) into player 1's port. The core's own list of controller

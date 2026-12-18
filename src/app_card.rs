@@ -30,6 +30,8 @@ pub(crate) struct OpenCard {
     pub path: PathBuf,
     /// The Wikipedia article whose lead is being loaded or shown.
     pub article: Option<String>,
+    /// The keepsake card over it, after the game was set to Completed (`app_completed_card`).
+    pub keepsake: Option<pocket_ui::completed_card::Keepsake>,
 }
 
 /// `App::infos_warm_tick`: how long after the last button the library's facts are looked up ahead, and for how long
@@ -258,6 +260,7 @@ impl App {
     pub(crate) fn show_card(&mut self, item: Item, system: String, name: String, path: PathBuf) {
         let facts_of = (system.clone(), path.clone());
         let mut open = self.build_card(item, system, name, path);
+        open.card.data.pick_several = self.pick_offered(item);
         open.card.show_details();
         open.card.short_system(system_short(&self.systems, &open.system));
         self.card = Some(open);
@@ -308,6 +311,7 @@ impl App {
             name,
             path,
             article: article.clone(),
+            keepsake: None,
         };
         if let Some(title) = article {
             open.card.data.summary = match cached {
@@ -487,7 +491,7 @@ impl App {
         }
     }
 
-    fn card_data(&mut self, system: &str, name: &str, path: &Path, info: Option<&GameInfo>) -> CardData {
+    pub(crate) fn card_data(&mut self, system: &str, name: &str, path: &Path, info: Option<&GameInfo>) -> CardData {
         // Which games of the system have a real manual: read once on a thread, the row comes with it (`app_manual`).
         self.game_manual_listing(system);
         let meta = self.library.get(path);
@@ -570,6 +574,8 @@ impl App {
             // The facts that lead to the player's other games (`show_card`, `app_connections`).
             links: Vec::new(),
             plain: false,
+            // `show_card` says so for a game on a shelf list.
+            pick_several: false,
             // The photos in its case (`app_album`): one small file read; none at all while Photos of big moments is off.
             album: self.moment_photos.then(|| self.card_album(system, path)),
         };
@@ -662,6 +668,22 @@ impl App {
     }
 
     pub(crate) fn card_input(&mut self, b: Button) {
+        self.card_input_at(b, Instant::now());
+    }
+
+    /// A button let go on the card: Spin the box's held turn runs out, its held tilt comes back (`game_card::Inspect`).
+    pub(crate) fn card_release(&mut self, b: Button, now: Instant) {
+        if let Some(open) = self.card.as_mut() {
+            open.card.release(b, now);
+        }
+    }
+
+    /// `card_input` at `now` (the snapshots' simulated time for Spin the box).
+    pub(crate) fn card_input_at(&mut self, b: Button, now: Instant) {
+        // The keepsake over the card takes every button until A or B puts it away (`app_completed_card`).
+        if self.keepsake_input(b) {
+            return;
+        }
         // SELECT over a notice with a page of the manual is the notice's (`close_notice_pad` opens that page when SELECT is
         // let go; the press itself goes on for the SELECT chords). The card must not also turn to the box or the page with
         // it: B from the manual found the box behind it (05.12.2026, the navigation explorer in Android's handheld view).
@@ -673,7 +695,7 @@ impl App {
         let tip = self.card_tip();
         let action_tip = self.card_tip_for_action();
         let Some(open) = self.card.as_mut() else { return };
-        let out = open.card.press(b);
+        let out = open.card.press_at(b, now);
         if tip.is_some() && b == Button::South {
             self.skip_tips();
         } else if action_tip == Some(pocket_ui::shelf::FirstGameTip::Status)
@@ -698,14 +720,23 @@ impl App {
             }
             Out::SetStatus(status) => {
                 let path = open.path.clone();
+                let before = self.library.status(&path);
                 let saved = self.library.set_status(&path, status);
+                let keepsake = saved.is_ok() && pocket_ui::completed_card::opens_on(before, status);
                 if saved.is_ok() {
                     // Play history: "Completed in 2026" needs the day (`play_log`).
                     pocket_ui::play_log::status(&open.system, &open.name, &path, status);
                 }
                 self.card_saved(saved, &format!("Status: {}", status.label()));
                 self.curator.touch();
+                // Just finished: the keepsake card comes up over the card (`app_completed_card`).
+                if keepsake {
+                    self.open_keepsake(true);
+                }
             }
+            Out::Keepsake => self.open_keepsake(false),
+            // Cozy extras' "Pick several games": this game marked on the shelf, more to come (`app_pick`).
+            Out::PickSeveral => self.pick_start(),
             Out::SetRating(rating) => {
                 let path = open.path.clone();
                 let saved = self.library.set_rating(&path, rating);
@@ -737,6 +768,13 @@ impl App {
                 pocket_ui::ui_sound::played();
             }
             Out::Details { boxed: false } => {}
+            // Manual & media's Spin the box: the case comes out as the box does (`app_box_spin::paint_inspect`).
+            Out::Inspect => {
+                let item = open.item;
+                println!("spin the box: {}", open.path.display());
+                self.play_sound(pocket_ui::ui_sound::opening(self.medium(item)));
+                pocket_ui::ui_sound::played();
+            }
             Out::RunsOn => {
                 let (system, name, path) = (open.system.clone(), open.name.clone(), open.path.clone());
                 if !self.open_emu_choice(&system, Some((&name, &path)), super::app_emu_choice::Opener::Shelf) {
@@ -954,6 +992,12 @@ impl App {
         } else {
             self.paint_card_view(c);
         }
+        // The keepsake over it: the card's own keys and rows are under it, not to be tapped (`app_completed_card`).
+        if self.keepsake_open() {
+            let _ = pocket_ui::kit::take_painted_hints();
+            self.paint_keepsake(c);
+            return;
+        }
         for (area, button) in pocket_ui::kit::take_painted_hints() {
             self.hits.button(area, button);
         }
@@ -961,6 +1005,12 @@ impl App {
 
     fn paint_card_view(&mut self, c: &mut Canvas) {
         let Some(item) = self.card.as_ref().map(|o| o.item) else { return };
+        // Manual & media's Spin the box: the box on the whole screen (`app_box_spin`).
+        if self.card.as_ref().is_some_and(|o| o.card.inspect().is_some()) {
+            self.paint_inspect(c);
+            self.paint_card_toast(c);
+            return;
+        }
         // "Continue" follows the shelf's reads while the card is open (`MomentReads`): nothing while a new read is out.
         let at = self.card.as_ref().and_then(|o| self.frozen_moment_time(&o.path));
         // Where the player is, from the game's own save, once the thread has read it (`app_case_knows`).

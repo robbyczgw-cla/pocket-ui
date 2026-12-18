@@ -25,8 +25,8 @@
 //! is None, and every caller behaves exactly as before this module existed (the Mini V2's numbers), with nothing
 //! said about the device.
 //!
-//! **H700** (Anbernic RG28XX, RG35XX SP; ROCKNIX's H700 image, `anbernic,rg28xx` / `anbernic,rg35xx-sp`): experimental
-//! like the others, 640x480, no fan, no touch, no sticks, 1 GB; the SP has a lid, the RG28XX no Wi-Fi (docs/DEVICES.md).
+//! **H700** (Anbernic RG28XX, RG35XX SP, and the rest of `H700_BOARDS`; ROCKNIX's H700 image): 640x480 / 720x480 /
+//! 720x720, no fan, no touch, 1 GB; sticks, Wi-Fi and lid per board (docs/DEVICES.md).
 //!
 //! **RG DS Plus** (Anbernic, ROCKNIX's RK3566 image, `anbernic,rg-ds-plus` / `Anbernic RG DS Plus`): experimental, two
 //! 1024x768 panels (pocket-ui uses the main output), touch on the lower
@@ -145,10 +145,16 @@ impl Model {
         }
     }
 
-    /// Not tested on real hardware by the project (everything but the Mini V2, and the TrimUI Brick: About said "TrimUI Brick
-    /// (experimental)" on the handheld pocket-ui is released for).
+    /// Still marked experimental (everything except the Mini V2, the Anbernic H700 handhelds, and the TrimUI Brick;
+    /// dArkOS port rows reuse `Model::H700` with `darkos-*` keys and remain experimental).
     pub fn experimental(self) -> bool {
-        self != Model::MiniV2 && { #[cfg(feature = "brick")] { !matches!(self, Model::Brick(b) if !b.experimental()) } #[cfg(not(feature = "brick"))] { true } }
+        match self {
+            Model::MiniV2 => false,
+            Model::H700(b) => b.key.starts_with("darkos-"),
+            #[cfg(feature = "brick")]
+            Model::Brick(b) => b.experimental(),
+            _ => true,
+        }
     }
 
     /// The project has played on it (🎮 in docs/DEVICES.md): the first start doesn't call it untested.
@@ -190,11 +196,6 @@ impl Model {
     /// (`second_screen`), DS games go on both (`hostsys::spans_both_screens`).
     pub fn two_screens(self) -> bool {
         self == Model::RgDsPlus
-    }
-
-    /// The Allwinner H700 handhelds (ROCKNIX's H700 image): 1 GB, no fan, no touch; sticks and Wi-Fi per model.
-    pub fn is_h700(self) -> bool {
-        matches!(self, Model::H700(_))
     }
 
     /// Systems whose pocket-core cores are too heavy for the chip stay on ROCKNIX's own emulators
@@ -494,8 +495,9 @@ impl Device {
         self.has_lid() && !self.lid_turns_screen()
     }
 
-    /// Settings › System › About's Device row: "Retroid Pocket 5 (experimental)". None on the Mini V2 and on an
-    /// unknown device, whose About page stays as it was.
+    /// Settings › System › About's Device row: "Retroid Pocket 5 (experimental)". None on supported
+    /// non-experimental models (Mini V2, Anbernic H700, TrimUI Brick) and on an unknown device,
+    /// whose About page stays as it was.
     pub fn about_line(&self) -> Option<String> {
         self.model.filter(|m| m.experimental()).map(|m| format!("{} (experimental)", m.name()))
     }
@@ -729,7 +731,9 @@ pub fn set_android_second_display(found: bool) {
 pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "tools", "perf_fan", "radios", "time", "sleep",
     // Updates stays (since 0.5.0-android.9): its look and install are Android's own list and installer (`app_update_hint`).
     // Storage (SD-card sizes and clean-ups) stays on Linux; Android exposes Hidden games directly under Settings › Games.
-    "storage", "web", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
+    // Web companion stays (0.12): the server is the shared library's, it listens on the Wi-Fi's address at port 8080 there
+    // (`web::PORT`, `web::net::plan`) and every browser pairs with a code.
+    "storage", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
     // Report a problem stays (0.8.3): Android's handheld view shares or copies the report as the Mobile view does (`app_report`).
     // What only pocket-core's pause menu and overlay have: the Android player's menu has Zoom always, one Save & quit, its own
     // Over the game (Off/FPS, Options in the game, kept with its picture choices: no default here), no Pixel Path line and no run-ahead.
@@ -750,6 +754,9 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     "on_start", "last_game", "controllers", "kids",
     // Linux SD-card separate saves folder importer: Android uses Settings › System › Save backup (ZIP) and pocket-ui saves/.
     "import_saves",
+    // Moving from another card copies between mounted cards and drives (`sd_import`): Android reads the folders a player
+    // picks where they are, through its own folder access, and keeps saves with Save backup.
+    "card_import",
     // Cabinet TV live demo runs a second Linux pocket-core process (`showcase`): Android's player is a separate Activity.
     "tv_plays_game",
     // In-game Manual & notes reader (`app_game_table`): Android's player pause menu has no Manual & notes page.
@@ -757,6 +764,11 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // Settings › System › Clock (24 or 12 hours): Android's handheld view writes the time as Android's own 12/24-hour
     // setting says (`phone_corner`), so a row of ours would be a second switch for the same thing.
     "clock_format"];
+
+/// What only Android's handheld view has: System → Home app, Android extras, Save backup, Artwork storage, Run in
+/// background and Licences, Games → Hidden games and Ports & apps (a Linux handheld keeps its artwork on the games card
+/// already, `media_place`). Each is documented in docs/PLATFORMS.md (the parity ledger in `android_video_tests` checks).
+pub const ANDROID_ONLY: &[&str] = &["android_games", "android_hidden_games", "android_home", "android_extras", "android_saves", "android_media", "android_background", "android_licences"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
@@ -772,6 +784,11 @@ pub fn hides(key: &str, sticks: bool, nextui_owned: bool) -> bool {
 
 /// [`hides`] with Android's profile given.
 pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> bool {
+    hides_with(key, sticks, nextui_owned, android, android_second_display())
+}
+
+/// [`hides_in`] with explicit secondary-display availability (pure, race-free for tests).
+pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, second_display: bool) -> bool {
     // Game rumble: Android's player rumbles with the controller's or the handheld's own vibrator (`Rumble.java`), so the switch
     // stays there; everywhere else it goes with Haptics (a dArkOS handheld without a motor, NextUI's card).
     let key = match key {
@@ -787,7 +804,7 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     // Bluetooth and Remote access are radios everywhere else (Wi-Fi's page, the same rule); only dArkOS tells them apart.
     let key = if matches!(key, "bluetooth" | "remote") { "radios" } else { key };
     // A dual-screen handheld on Android: Lower screen shows while its second display is there.
-    if android && key == "lower_screen" && android_second_display() {
+    if android && key == "lower_screen" && second_display {
         return false;
     }
     // While playing (`lower_deck::LowerPlayMode`): our Android player's lower display during a one-screen game, so only
@@ -799,9 +816,7 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     if android && ANDROID_HIDES.contains(&key) {
         return true;
     }
-    // System → Home app, System → Android extras, System → Save backup, System → Run in
-    // background, Games → Hidden games and Games → Ports & apps are Android's alone.
-    if key == "android_games" || key == "android_hidden_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
+    if ANDROID_ONLY.contains(&key) {
         return !android;
     }
     // Settings → System → Back to EmulationStation is dArkOS's alone (src/darkos.rs).
@@ -1245,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn h700_profiles_are_experimental_and_lack_fan_and_touch() {
+    fn h700_profiles_are_not_experimental_and_lack_fan_and_touch() {
         // (model, compatible, key, screen, sticks, wifi, lid)
         let rows: &[(&str, &[u8], &str, (u32, u32), bool, bool, bool)] = &[
             ("Anbernic RG28XX\0", b"anbernic,rg28xx\0allwinner,sun50i-h700\0", "rg28xx", (640, 480), false, false, false),
@@ -1267,7 +1282,7 @@ mod tests {
             let m = d.model.unwrap_or_else(|| panic!("{key} not found"));
             assert!(m.is_h700() && m.key() == key, "{key}");
             assert_eq!(identify(model, b"").model, Some(m), "{key}: the model alone says the same");
-            assert!(d.experimental() && !d.screen_off_only());
+            assert!(!d.experimental() && !d.screen_off_only());
             assert_eq!(d.screen(), screen, "{key}");
             assert_eq!(d.has_lid(), lid, "{key}");
             assert_eq!(d.has_wifi(), wifi, "{key}");
@@ -1276,7 +1291,8 @@ mod tests {
             assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "{key}: Anbernic, plain letters");
             assert_eq!(d.ram_mb(), Some(1024));
             assert_eq!(d.menu_layout(), crate::button_layout::ButtonLayout::Nintendo);
-            assert_eq!(d.about_line(), Some(format!("{} (experimental)", m.name())));
+            assert_eq!(d.about_line(), None, "{key}: supported H700 models show no (experimental) About row");
+            assert!(!d.log_line().ends_with("experimental"), "{key}: {}", d.log_line());
             assert_eq!(from_override(key).model, Some(m), "{key}");
         }
         assert_eq!(rows.iter().map(|r| r.2).collect::<std::collections::BTreeSet<_>>().len(), H700_BOARDS.len(), "every row of the table is tested");
@@ -1285,6 +1301,61 @@ mod tests {
         // Every other device keeps its fan, touch, sticks and Wi-Fi; an unknown one too.
         for d in [from_override("miniv2"), from_override("flip2"), from_override("odin2"), identify("", b"")] {
             assert!(d.has_fan() && d.has_touch() && d.has_sticks() && d.has_wifi() && d.ram_mb().is_none());
+        }
+    }
+
+    /// Guard: every Anbernic H700 board is non-experimental (matching Mini V2 and TrimUI Brick),
+    /// keeps fanless and sleep capabilities intact, preserves `played_on()` for hardware-played boards,
+    /// and never strips experimental status from dArkOS port rows or other experimental families.
+    #[test]
+    fn h700_boards_are_not_experimental_while_experimental_families_stay_so() {
+        for b in H700_BOARDS {
+            let m = Model::H700(b);
+            let d = from_override(b.key);
+            assert_eq!(d.model, Some(m), "{}", b.key);
+            assert!(!m.experimental() && !d.experimental(), "{}: H700 must not be experimental", b.key);
+            assert_eq!(d.about_line(), None, "{}: About must not show (experimental)", b.key);
+            assert!(!d.log_line().ends_with("experimental"), "{}: {}", b.key, d.log_line());
+            assert!(!d.has_fan() && !d.screen_off_only(), "{}: fanless with normal sleep", b.key);
+            assert_eq!(
+                m.played_on(),
+                matches!(b.key, "rg35xx-plus" | "rg35xx-sp"),
+                "{}: played_on stays scoped to hardware-played models",
+                b.key
+            );
+        }
+        for m in [
+            Model::MiniV1,
+            Model::Pocket5,
+            Model::PocketClassic,
+            Model::Flip2,
+            Model::Pocket6,
+            Model::Nova,
+            Model::Odin2,
+            Model::Odin2Mini,
+            Model::Odin2Portal,
+            Model::RgDsPlus,
+            Model::RgRotate,
+            Model::Rg556,
+            Model::RgVitaPro,
+        ] {
+            let d = Device { model: Some(m), panel: Panel::Original, reported: String::new(), wifi_adapter: None };
+            assert!(m.experimental() && d.experimental(), "{m:?}");
+            assert_eq!(d.about_line(), Some(format!("{} (experimental)", m.name())), "{m:?}");
+        }
+        for m in RK3566_BOARDS.iter().map(Model::Rk3566).chain(RK3326_BOARDS.iter().map(Model::Rk3326)) {
+            assert!(m.experimental(), "{}", m.key());
+        }
+        #[cfg(feature = "brick")]
+        {
+            for b in crate::darkos::BOARDS {
+                let d = from_override(b.key);
+                assert!(d.experimental(), "{}: dArkOS port rows remain experimental", b.key);
+                assert_eq!(d.about_line(), Some(format!("{} (experimental)", b.name)), "{}", b.key);
+            }
+            assert!(!Model::Brick(crate::brick_profile::Board::Brick).experimental());
+            assert!(Model::Brick(crate::brick_profile::Board::SmartPro).experimental());
+            assert!(Model::Brick(crate::brick_profile::Board::BrickPro).experimental());
         }
     }
 
@@ -1750,5 +1821,37 @@ mod pause_key_tests {
         for b in crate::brick_profile::Board::ALL {
             assert_eq!(pause_key_for(Some(Model::Brick(b))), "MENU", "{}", b.name());
         }
+    }
+}
+
+#[cfg(test)]
+mod handheld_visibility_tests {
+    use super::*;
+    use crate::handheld_profile::HandheldCaps;
+
+    /// Contextual visibility: Lower screen appears only when the handheld has two displays, and stick LEDs stay hidden
+    /// on stickless handhelds (such as RG Rotate and Retroid Pocket Classic).
+    #[test]
+    fn contextual_visibility_follows_handheld_capabilities() {
+        let rotate = HandheldCaps::from_android("Anbernic", "RG Rotate", "rgrotate", (720, 720));
+        let classic = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic", "rp_classic", (1240, 1080));
+        let duo = HandheldCaps::from_android("Retroid", "Retroid Pocket Duo", "", (1920, 1080));
+        let rg556 = HandheldCaps::from_android("Anbernic", "RG556", "", (1920, 1080));
+
+        assert!(!rotate.offers_lower_screen(false));
+        assert!(!classic.offers_lower_screen(false));
+        assert!(!rg556.offers_lower_screen(false));
+        assert!(duo.offers_lower_screen(false));
+
+        // On Linux: stickless profiles hide LEDs; stick profiles show LEDs.
+        assert!(hides_in("leds", rotate.has_sticks, false, false));
+        assert!(hides_in("leds", classic.has_sticks, false, false));
+        assert!(!hides_in("leds", rg556.has_sticks, false, false));
+        assert!(!hides_in("leds", duo.has_sticks, false, false));
+
+        // On Android without a live second display, Lower screen is hidden.
+        assert!(hides_with("lower_screen", true, false, true, false));
+        // With a live second display (such as Retroid Pocket Duo's lower screen), Lower screen becomes visible.
+        assert!(!hides_with("lower_screen", true, false, true, true));
     }
 }

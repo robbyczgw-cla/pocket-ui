@@ -392,7 +392,9 @@ impl Settings {
                 *v = pocket_ui::option_table::android_reading(key, v).to_string();
             }
         }
+        let core_colour = self.video.core_colour;
         self.video = pocket_ui::video::VideoSettings::from_values(&values);
+        self.video.core_colour = core_colour;
         use pocket_ui::video::{FrameMode, Scaling};
         self.scaling = match self.video.scaling {
             Scaling::Aspect => 0,
@@ -503,11 +505,19 @@ impl Settings {
     pub fn for_game(&self) -> bool {
         self.level != pocket_ui::game_settings::Level::Console
     }
-    /// The shader variant the picture is drawn with: the Look's, the GBA screen's colours with LCD grid or SimpleTex.
+    /// Records whether the running core already applies its own colour correction so GBA shader colour correction
+    /// steps back instead of applying a second pass (`VideoSettings::core_colour`, matching Linux's `pocket-core`).
+    pub fn set_core_colour(&mut self, on: bool) {
+        self.video.core_colour = on;
+    }
+    /// Updates [`set_core_colour`] from the core's live options snapshot.
+    pub fn sync_core_colour(&mut self, options: &[FileOption]) {
+        self.set_core_colour(pocket_ui::video_settings::core_corrects_colour(options));
+    }
+    /// The shader variant the picture is drawn with: the Look's, the GBA screen's colours with LCD grid, SimpleTex or Pixel Transparency.
     pub fn variant(&self, system: &str) -> pocket_ui::video_program::Variant {
         let v = &self.video;
-        let lcd = v.lcd_colour && v.effect.supports_lcd_colour() && system == "gba";
-        (v.sharpness, v.effect, lcd)
+        (v.sharpness, v.effect, v.lcd_colours(system))
     }
     /// Over the game on or off, kept as the picture's choices are.
     pub fn set_over_game(&mut self, on: bool) -> Result<(), String> {

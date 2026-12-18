@@ -138,26 +138,42 @@ Pocket Sync.
 
 ## The connection (`pocket_sync::net`)
 
-- **Pairing**: the Pocket that shows the code (`Pairing`) accepts one Pocket per code, five tries, five minutes, a
-  second's wait after a wrong try (the web companion's rules). Both keep a random 32-byte key in
-  `<data>/pocket-sync/peers.json` (root only). This Pocket's id is made once (`device.json`). The service looks at
-  the card again for a Pocket it doesn't know, so a pairing this Pocket made by asking another one counts at once;
-  forgetting a Pocket is written to the card (`Service::forget`).
-- **Signed, not encrypted**: every request and every answer carries an HMAC-SHA256 under the pair's key (method,
-  path, body hash; the answer over the request's signature, status and body hash). No clock is checked; a replayed
-  write only lands on the exact version it was made for. Connections only from private, link-local, loopback and
+- **Protocol version 2 (`X-Pocket-Proto: 2`)**: every authenticated request and response uses protocol v2. Legacy v1
+  endpoints (`POST /pair`) and unauthenticated or legacy-version requests receive `426 Upgrade` with
+  `X-Pocket-Proto: 2`. Clients distinguish protocol mismatches (`SyncError::Incompatible` / `Fail::Incompatible`) from
+  normal unpaired states and show a clear notice to update pocket-ui on both handhelds.
+- **Pairing (CPace-X25519 PAKE)**: the Pocket showing the six-digit code (`Pairing`) accepts one Pocket per code, five
+  tries, five minutes, and a one-second delay after a wrong try. Both sides run a two-round CPace-X25519 handshake
+  (`POST /pair/v2/init`, `POST /pair/v2/finish`) with mutual key confirmation bound to both device IDs, nonces, and
+  protocol version. Neither the six-digit code nor the derived 32-byte shared key ever crosses the network in clear
+  text. Both sides store the paired record with `"v": 2` in `<data>/pocket-sync/peers.json` (created atomically with
+  mode `0600`). Legacy v1 peer entries loaded without `"v": 2` are kept intact on disk without deleting user data,
+  rejected by both client and server as unpaired, and prompt the player to pair again.
+- **Authenticated encryption (AEAD)**: every request and response after pairing carries a pre-body HMAC-SHA256 header
+  tag (`X-Pocket-Head-Sig`, verified before any body buffer is allocated) and encrypts its body with RFC 8439
+  ChaCha20-Poly1305 under per-request 128-bit client and server nonces (`X-Pocket-Nonce`, `X-Pocket-SNonce`). Every
+  mutating route requires a fresh, one-time server challenge (`X-Pocket-Challenge`) and unique client nonce to prevent
+  replay. Header reads are strictly bounded (`MAX_HEAD = 16 KiB`), and ambiguous framing (`Transfer-Encoding` or
+  duplicate `Content-Length`) is rejected. Connections are accepted only from private, link-local, loopback, and
   Tailscale addresses.
-- **The service** answers `GET /index`, `GET /file`, `PUT /file`, `POST /put-many`, `POST /get-many` (bundles of up
-  to 64 saves, about 8 MB), `POST /offer`, `POST /mark`, `POST /same`. While a game runs (the caller's `busy`) it
-  writes nothing (423) and the index says so.
-- **A sync** (`sync_with`) plans with the core and applies each step with the core's record functions, under one
-  lock with the service: pushes and pulls in bundles, questions, offers and equal saves one by one. A replaced save
-  goes to `<roms>/sync-backups/<date>/` first; every write is only over the version planned with.
-- **Finding Pockets**: one UDP broadcast on port 47812 asks who is there (`discover`, `answer_discovery`); a Pocket
-  showing a code says so. No broadcast crosses Tailscale, so the pairing view also asks every online device of the
-  tailnet by itself (`discover_at`, the addresses from `tailscale status --json`, `tailscale::online_peers`), the
-  broadcast first. Android's Tailscale app tells apps nothing about the tailnet: an Android Pocket shows its code and the
-  other Pocket finds it. Paired Pockets are tried where they answered last.
+- **The service and limits**: answers `GET /index`, `GET /game` (targeted single-game lookup for low-memory handhelds
+  such as pocket-ui mini), `GET /challenge`, `GET /file`, `PUT /file`, `POST /put-many`, `POST /get-many`,
+  `POST /offer`, `POST /mark`, and `POST /same`. Individual battery saves are capped at `MAX_SAVE` (16 MiB on full
+  pocket-ui, 1 MiB on mini). Bundle routes (`/put-many` and `/get-many`) pack up to 64 saves targeting `BATCH_BYTES`
+  (8 MiB), while deriving their transport body limit from `max(BATCH_BYTES, MAX_SAVE)` (16 MiB plus framing and AEAD
+  tag overhead) so any valid save up to 16 MiB transfers cleanly without hitting `413 TooLarge`. While a game runs
+  (`busy`), the service writes nothing (`423`) and reports `busy: true`.
+- **A sync** (`sync_with`) plans with the core and applies each step with the core's record functions, under one lock
+  with the service: pushes and pulls in bundles, questions, offers, and equal saves one by one. A replaced save goes to
+  `<roms>/sync-backups/<date>/` first, and every write is conditional on the exact version planned with.
+- **Finding Pockets (UDP discovery)**: one UDP broadcast on port 47812 asks who is there (`discover`,
+  `answer_discovery`). Responses include `"pocket-sync": 2` and `"proto": 2` alongside `id`, `name`, `port`, and
+  `pairing`. Discovery parses both legacy v1 (`"pocket-sync": 1`, no `"proto"`) and current v2 replies so the pairing
+  screen flags incompatible handhelds with "Update needed" and explains that both handhelds need an update. No
+  broadcast crosses Tailscale, so the pairing view also queries every online device of the tailnet directly
+  (`discover_at`, `tailscale::online_peers`), broadcast first. Android's Tailscale app hides the tailnet peer list from
+  apps, so an Android Pocket shows its code and the other Pocket finds it. Paired Pockets are tried at their last
+  known address first.
 
 Measured 18.11.2026 (RG35XX Plus ↔ computer, Wi-Fi): a first sync of 4 saves 0.8 s, one changed save 0.3–0.4 s,
 50 new saves 1.9 s in bundles (10.6 s one by one before), nothing to do with 54 saves 0.16 s; the waiting service

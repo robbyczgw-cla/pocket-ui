@@ -42,6 +42,10 @@ async function savesBlock(id, box) {
     fill(box, h("h3", {}, t("Saves and states")), h("p", { class: "alert small" }, e.message));
     return;
   }
+  if (s.android) {
+    fill(box, h("h3", {}, t("Saves and states")), h("p", { class: "quiet small" }, androidSavesNote()));
+    return;
+  }
   const row = (label, f) => h("li", {}, h("div", { class: "save-row" },
     h("span", { class: "name" }, f.patch ? `${label} · ${f.patch}` : label, " ", h("span", { class: "quiet small" }, f.name)),
     h("span", { class: "side quiet small" }, whenText(f.modified), " · ", size(f.bytes)),
@@ -157,8 +161,17 @@ function pocketsPanel(p) {
   return h("div", { class: "panel" }, kids);
 }
 
+/// Android's player keeps saves in its own folder: the companion neither lists nor replaces them there.
+function androidSavesNote() {
+  return t("On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.");
+}
+
 async function savesView() {
   const [all, pockets] = await Promise.all([api("/api/saves/all"), api("/api/pockets")]);
+  if (all.android) {
+    view(h("h2", {}, t("Saves")), h("div", { class: "panel" }, h("h3", {}, t("Back up your saves")), h("p", {}, androidSavesNote())), pocketsPanel(pockets));
+    return;
+  }
   const backup = [];
   if (!all.saves.count && !all.states.count) {
     backup.push(h("p", { class: "quiet" }, t("No saves on the Pocket yet. They show up here once you have played.")));

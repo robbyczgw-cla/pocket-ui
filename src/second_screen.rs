@@ -221,6 +221,9 @@ pub enum LowerMode {
     /// 3D console desk with cartridge/disc and info strip.
     #[default]
     GameInfo,
+    /// The selected game's box in the hand (`box_spin`): a finger turns it to its spine and its back. A system or a row
+    /// that is no game shows the console desk.
+    GameBox,
     /// Live RetroAchievements progress and trophies for the selected game, falling back to the 3D console desk when none.
     Achievements,
     /// Lower screen switched off outside dual-screen emulators.
@@ -228,38 +231,41 @@ pub enum LowerMode {
 }
 
 impl LowerMode {
-    pub fn from_flags(on: bool, achievements: bool) -> LowerMode {
+    /// From the settings: the row on (`on`), Achievements (`achievements`) or Game box (`game_box`) chosen; Achievements
+    /// wins over a hand-edited file with both.
+    pub fn from_flags(on: bool, achievements: bool, game_box: bool) -> LowerMode {
         if !on {
             LowerMode::Off
         } else if achievements {
             LowerMode::Achievements
+        } else if game_box {
+            LowerMode::GameBox
         } else {
             LowerMode::GameInfo
         }
     }
 
-    pub fn to_flags(self) -> (bool, bool) {
+    /// (on, achievements, game box) for the settings.
+    pub fn to_flags(self) -> (bool, bool, bool) {
         match self {
-            LowerMode::GameInfo => (true, false),
-            LowerMode::Achievements => (true, true),
-            LowerMode::Off => (false, false),
+            LowerMode::GameInfo => (true, false, false),
+            LowerMode::GameBox => (true, false, true),
+            LowerMode::Achievements => (true, true, false),
+            LowerMode::Off => (false, false, false),
         }
     }
 
+    /// The row's order: Game info, Game box, Achievements, Off.
     pub fn step(self, forward: bool) -> LowerMode {
-        match (self, forward) {
-            (LowerMode::GameInfo, true) => LowerMode::Achievements,
-            (LowerMode::Achievements, true) => LowerMode::Off,
-            (LowerMode::Off, true) => LowerMode::GameInfo,
-            (LowerMode::GameInfo, false) => LowerMode::Off,
-            (LowerMode::Off, false) => LowerMode::Achievements,
-            (LowerMode::Achievements, false) => LowerMode::GameInfo,
-        }
+        const ORDER: [LowerMode; 4] = [LowerMode::GameInfo, LowerMode::GameBox, LowerMode::Achievements, LowerMode::Off];
+        let i = ORDER.iter().position(|m| *m == self).unwrap_or(0);
+        ORDER[(i + if forward { 1 } else { ORDER.len() - 1 }) % ORDER.len()]
     }
 
     pub fn label(self) -> &'static str {
         match self {
             LowerMode::GameInfo => "Game info",
+            LowerMode::GameBox => "Game box",
             LowerMode::Achievements => "Achievements",
             LowerMode::Off => "Off",
         }
@@ -834,31 +840,23 @@ mod tests {
     }
 
     #[test]
-    fn lower_mode_cycles_between_game_info_achievements_and_off() {
-        assert_eq!(LowerMode::from_flags(true, false), LowerMode::GameInfo);
-        assert_eq!(LowerMode::from_flags(true, true), LowerMode::Achievements);
-        assert_eq!(LowerMode::from_flags(false, false), LowerMode::Off);
-        assert_eq!(LowerMode::from_flags(false, true), LowerMode::Off);
+    fn lower_mode_cycles_between_game_info_game_box_achievements_and_off() {
+        assert_eq!(LowerMode::from_flags(true, false, false), LowerMode::GameInfo);
+        assert_eq!(LowerMode::from_flags(true, false, true), LowerMode::GameBox);
+        assert_eq!(LowerMode::from_flags(true, true, false), LowerMode::Achievements);
+        assert_eq!(LowerMode::from_flags(true, true, true), LowerMode::Achievements);
+        assert_eq!(LowerMode::from_flags(false, false, false), LowerMode::Off);
+        assert_eq!(LowerMode::from_flags(false, true, true), LowerMode::Off);
 
-        let m = LowerMode::GameInfo;
-        assert_eq!(m.label(), "Game info");
-        assert!(m.is_on());
-        let m = m.step(true);
-        assert_eq!(m, LowerMode::Achievements);
-        assert_eq!(m.label(), "Achievements");
-        assert!(m.is_on());
-        let m = m.step(true);
-        assert_eq!(m, LowerMode::Off);
-        assert_eq!(m.label(), "Off");
-        assert!(!m.is_on());
-        assert_eq!(m.step(true), LowerMode::GameInfo);
-        assert_eq!(LowerMode::GameInfo.step(false), LowerMode::Off);
-        assert_eq!(LowerMode::Off.step(false), LowerMode::Achievements);
-        assert_eq!(LowerMode::Achievements.step(false), LowerMode::GameInfo);
-
-        for mode in [LowerMode::GameInfo, LowerMode::Achievements, LowerMode::Off] {
-            let (on, ach) = mode.to_flags();
-            assert_eq!(LowerMode::from_flags(on, ach), mode);
+        let order = [LowerMode::GameInfo, LowerMode::GameBox, LowerMode::Achievements, LowerMode::Off];
+        let labels = ["Game info", "Game box", "Achievements", "Off"];
+        for (i, m) in order.iter().enumerate() {
+            assert_eq!(m.label(), labels[i]);
+            assert_eq!(m.is_on(), *m != LowerMode::Off);
+            assert_eq!(m.step(true), order[(i + 1) % 4], "{m:?} forward");
+            assert_eq!(m.step(false), order[(i + 3) % 4], "{m:?} back");
+            let (on, ach, game_box) = m.to_flags();
+            assert_eq!(LowerMode::from_flags(on, ach, game_box), *m);
         }
     }
 }

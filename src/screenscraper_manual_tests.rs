@@ -346,3 +346,39 @@ fn opening_takes_the_card_first_and_needs_the_network_only_to_fetch() {
     assert!(matches!(open(&net, &data, "snes", &rom, "en", false, &|| false, &|_| {}), Opened::Pages(p) if p.len() == 2));
     assert!(net.asked.lock().unwrap().is_empty(), "no request");
 }
+
+/// The manuals' folder, or a game's folder in it, made a link (to the saves, to another card) never lets a manual be
+/// written or a folder removed through it. Red before: the paths were only compared after resolving every link, so a
+/// linked manuals' folder resolved to its target and everything below it counted as inside.
+#[test]
+fn a_linked_manuals_folder_is_never_written_or_removed_through() {
+    let t = TestDir::new("manual-linked-root");
+    let data = t.join("data");
+    let rom = t.join("roms/snes/Game.sfc");
+    let elsewhere = t.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("snes/Game/us")).unwrap();
+    std::fs::write(elsewhere.join("snes/Game/us/keep.txt"), b"precious").unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, data.join(FOLDER)).unwrap();
+    let pdf = crate::manual_pdf::tests::scans(&[(20, 20, [9, 9, 9])]);
+    let dir = dir_of(&data, "snes", &rom, "us");
+    assert!(save_pages(&pdf, &dir).is_err(), "no manual written through the linked folder");
+    assert!(remove_inside(&data, &dir).is_err(), "no removal through it");
+    assert_eq!(std::fs::read(elsewhere.join("snes/Game/us/keep.txt")).unwrap(), b"precious");
+    assert_eq!(files(&elsewhere), ["snes/Game/us/keep.txt"], "nothing added out there");
+
+    // A real manuals' folder with a game's folder made a link.
+    std::fs::remove_file(data.join(FOLDER)).unwrap();
+    std::fs::create_dir_all(data.join(FOLDER).join("snes")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("snes/Game"), data.join(FOLDER).join("snes/Game")).unwrap();
+    assert!(save_pages(&pdf, &dir).is_err());
+    assert!(remove_inside(&data, &dir).is_err());
+    assert_eq!(files(&elsewhere), ["snes/Game/us/keep.txt"]);
+
+    // Real folders: written and removed as always.
+    std::fs::remove_file(data.join(FOLDER).join("snes/Game")).unwrap();
+    assert_eq!(save_pages(&pdf, &dir).unwrap(), Some(1));
+    assert!(kept(&data, "snes", &rom, "us").is_some());
+    remove_inside(&data, &dir).unwrap();
+    assert!(!dir.exists());
+}

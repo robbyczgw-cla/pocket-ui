@@ -87,6 +87,12 @@ impl App {
         let (x, y) = touch::to_px((ev.x, ev.y), w, h);
         // The page in front takes the finger (`app_where`, the page `paint` painted): never one under it.
         let place = self.where_now().place;
+        // Spin the box: a finger on the box turns it, as on the lower screen (`app_box_spin::inspect_touch`); one on the
+        // hint bar is the bar's.
+        if matches!(place, Place::Card(_)) && self.card.as_ref().is_some_and(|o| o.card.inspect().is_some())
+            && self.inspect_touch(ev.phase, (x, y), (w, h), std::time::Instant::now()) {
+            return self.request_redraw();
+        }
         // The game's manual swipes sideways by pages (`ManualView::touch`), every other page by its rows.
         let pitch = if place == Place::GameManual { pocket_ui::manual_view::ManualView::swipe_pitch(w) } else { self.hits.pitch() };
         // The 3D box turns with the finger, pixel by pixel (`touch::box_pitch`), only while the box itself is in front.

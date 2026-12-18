@@ -454,6 +454,97 @@ fn our_player_s_lower_display_shows_continue_and_the_save_slots_from_the_shelf_s
     }
 }
 
+/// While a one-screen game of our player runs, the lower panel's companion deck (`companion_deck`): the game's first
+/// four save slots with their own pictures (the game's files as the player reads them) and Save and Load, Fast-forward,
+/// Screenshot, Mute, Pause menu and Screen off, and tabs for the game's reading and its achievements. Every place a
+/// thumb's 9 mm at least, on the panel and clear of the others, every word whole, on the Retroid Pocket Duo's lower
+/// panel and a 16:9 one in Normal and Large, Retro and Barlow, and in German. Screen off is black, every pixel.
+#[test]
+fn the_companion_deck_shows_the_games_slots_and_its_buttons_while_it_plays() {
+    let tmp = library();
+    let stub = wayland(tmp.path());
+    // Slot 1 holds a save with its picture (pure green), slot 3 one without; slots 2 and 4 are empty.
+    let states = tmp.path().join("states");
+    let base = states.join("snes").join("Chrono Trigger (USA)");
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::write(format!("{}.pstate", base.display()), b"state").unwrap();
+    plain_png(Path::new(&format!("{}.pstate.png", base.display())), 64, 56, [0, 255, 0]);
+    std::fs::write(format!("{}.pstate2", base.display()), b"state").unwrap();
+    let states = states.to_str().unwrap().to_string();
+    let names = ["companion-deck", "companion-reading", "companion-achievements", "companion-off", "companion-ff", "companion-screenshot", "companion-mute", "companion-pause"];
+    for (size, dpi) in [ANDROID_LOWER[0], ("1280x960", "320.0,320.0,320"), ("1920x1080", "398.0,398.0,400")] {
+        let (w, h): (i32, i32) = (size.split_once('x').unwrap().0.parse().unwrap(), size.split_once('x').unwrap().1.parse().unwrap());
+        let mm = dpi.split(',').next().unwrap().parse::<f32>().unwrap() / 25.4;
+        for (style, text) in [("retro", "normal"), ("barlow", "large"), ("retro", "large"), ("barlow", "normal")] {
+            let at = format!("{size} at {dpi} {style} {text}");
+            let look = if style == "retro" { ("POCKETUI_RETRO", "cocoa") } else { ("POCKETUI_FONT", "barlow") };
+            let envs = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", dpi), ("POCKETUI_SHARES", "1"), ("POCKETUI_STATES", states.as_str()), ("POCKETUI_TEXT_SIZE", text), look];
+            let (seen, problems, pic) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono", "en", size, &envs);
+            assert!(problems.trim().is_empty(), "{at}: {problems}");
+            for words in ["Deck", "Manual & notes", "Achievements", "Screen off", "Save slots", "Chrono Trigger", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Fast-forward", "Screenshot", "Mute", "Pause menu", "Empty"] {
+                assert!(seen.contains(words), "{at}: no \"{words}\"\n{seen}");
+            }
+            let (cw, ch) = canvas().unwrap_or((w, h));
+            assert_eq!((cw, ch), (w, h), "{at}: the deck is painted at the panel's own pixels");
+            let mut places: Vec<(String, [i32; 4])> = names.iter().map(|n| (n.to_string(), mark(n).unwrap_or_else(|| panic!("{at}: no {n}")))).collect();
+            for i in 1..=4 {
+                for kind in ["save", "load"] {
+                    let n = format!("companion-{kind}{i}");
+                    places.push((n.clone(), mark(&n).unwrap_or_else(|| panic!("{at}: no {n}"))));
+                }
+            }
+            let apart = |a: &[i32; 4], b: &[i32; 4]| a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+            for (i, (n, r)) in places.iter().enumerate() {
+                assert!(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= w && r[1] + r[3] <= h, "{at}: {n} {r:?} off the panel");
+                assert!(r[2] as f32 >= 8.9 * mm && r[3] as f32 >= 8.9 * mm, "{at}: {n} {r:?} smaller than a thumb ({mm:.1} px a mm)");
+                for (m, o) in &places[i + 1..] {
+                    assert!(apart(r, o), "{at}: {n} {r:?} meets {m} {o:?}");
+                }
+            }
+            // Slot 1's card shows its save's own picture (green), above its buttons; slot 2's none.
+            let green = |r: [i32; 4], up: i32| {
+                let (x0, x1, y1) = (r[0].max(0) as usize, (r[0] + r[2]).min(w) as usize, r[1].max(0) as usize);
+                let y0 = (r[1] - up).max(0) as usize;
+                (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| pic.at(x, y) == [0, 255, 0]).count()
+            };
+            let save1 = mark("companion-save1").unwrap();
+            let save2 = mark("companion-save2").unwrap();
+            assert!(green(save1, h / 3) > 2000, "{at}: slot 1 doesn't show its saved picture");
+            assert_eq!(green(save2, h / 3), 0, "{at}: slot 2 is empty");
+        }
+    }
+    let duo = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", ANDROID_LOWER[0].1), ("POCKETUI_STATES", states.as_str()), ("POCKETUI_TEXT_SIZE", "large"), ("POCKETUI_RETRO", "cocoa")];
+    // German, Large, Retro: every word in German and whole.
+    let (seen, problems, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono", "de", "1280x960", &duo);
+    assert!(problems.trim().is_empty(), "de: {problems}");
+    for words in ["Spielstände", "Platz 2", "Vorspulen", "Pausenmenü", "Bildschirm aus", "Leer", "Erfolge"] {
+        assert!(seen.contains(words), "de: no \"{words}\"\n{seen}");
+    }
+    assert!(!seen.contains('…'), "de: a word cut on the deck\n{seen}");
+    // A first Load tap lights it and says what the second does; Hardcore says why slots are off.
+    let (seen, problems, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:lit", "en", "1280x960", &duo);
+    assert!(problems.trim().is_empty() && seen.contains("Load?") && seen.contains("Tap Load again to go back to slot 1."), "lit: {problems}\n{seen}");
+    let (seen, _, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:hardcore", "en", "1280x960", &duo);
+    assert!(seen.contains("Save states are off in Hardcore"), "hardcore:\n{seen}");
+    // Fast-forward and Mute on: lit, and Mute says Muted.
+    let (seen, _, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:on", "en", "1280x960", &duo);
+    assert!(seen.contains("Muted"), "on:\n{seen}");
+    // The achievements page: the tally and the list; before the session knows the game, what it is doing.
+    for size in ["1280x960", "1920x1080"] {
+        let (seen, problems, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:achievements", "en", size, &duo);
+        assert!(problems.trim().is_empty(), "achievements {size}: {problems}");
+        assert!(seen.contains(" / ") && seen.contains("points"), "achievements {size}: no tally\n{seen}");
+    }
+    let (seen, _, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:achievements-loading", "en", "1280x960", &duo);
+    assert!(seen.contains("Looking up this game on RetroAchievements"), "loading:\n{seen}");
+    // A game with nothing to read and no RetroAchievements: no tabs for them.
+    let (seen, _, _) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:bare", "en", "1280x960", &duo);
+    assert!(!seen.contains("Manual & notes") && !seen.contains("Achievements") && seen.contains("Save slots"), "bare:\n{seen}");
+    // Screen off: every pixel black.
+    let (_, _, off) = shot_with(tmp.path(), stub.as_ref(), "second:companion:snes:chrono:off", "en", "1280x960", &duo);
+    assert!((0..off.h).all(|y| (0..off.w).all(|x| off.at(x, y) == [0, 0, 0])), "Screen off must be pure black");
+}
+
 /// A DS game split over two displays: under the pause the lower display shows that game's lower screen dimmed, the
 /// deck's controls over it, and Swap screens beside the slots' caption, on its own place (the player swaps the two
 /// screens when it is tapped). The dimmed screen shows where the game stands; no console hides it.
@@ -1500,4 +1591,132 @@ fn console_deck_and_shelf_keep_the_medium_inside_the_frame() {
         checked += 1;
     }
     assert_eq!(checked, 35, "console and rear-slot fixtures");
+}
+
+/// Real pixel guard for Light appearance: every in-game lower-screen image (`lower-pause.deck` calm/controls/swap,
+/// playing desk, Linux pause deck, and companion deck) MUST stay dark even when the handheld shelf uses Light
+/// appearance, while keeping the active Retro/Barlow style. Meanwhile the shelf's own at-rest deck stays light,
+/// proving Light appearance is genuinely active during the test.
+#[test]
+fn in_game_lower_pause_and_desk_stay_dark_in_light_appearance() {
+    let tmp = library();
+    let stub = wayland(tmp.path());
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("settings.json"), r#"{"appearance":"light"}"#).unwrap();
+
+    let luma = |rgb: [u8; 3]| (rgb[0] as u32 * 299 + rgb[1] as u32 * 587 + rgb[2] as u32 * 114) / 1000;
+    let avg_corner_luma = |pic: &Picture| -> u32 {
+        let pts = [(12, 12), (pic.w - 13, 12), (12, pic.h - 13), (pic.w - 13, pic.h - 13)];
+        pts.into_iter().map(|(x, y)| luma(pic.at(x, y))).sum::<u32>() / pts.len() as u32
+    };
+
+    // Sanity check: the shelf's at-rest lower deck IS bright in Light appearance (proving Light mode is active).
+    let base_envs = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", ANDROID_LOWER[0].1)];
+    let (_, _, shelf_light) = shot_with(tmp.path(), stub.as_ref(), "second:game:snes:chrono", "en", "1280x960", &base_envs);
+    assert!(
+        luma(shelf_light.at(24, 24)) > 170,
+        "sanity check: shelf lower deck should be light in Light appearance, got {:?}",
+        shelf_light.at(24, 24)
+    );
+
+    // Every in-game lower-screen asset (paused deck, DS split pause, playing desk, Linux pause, companion deck)
+    // must remain dark in both Barlow and Retro, with zero text layout problems.
+    for style in ["barlow", "retro"] {
+        let look = if style == "retro" { ("POCKETUI_RETRO", "cocoa") } else { ("POCKETUI_FONT", "barlow") };
+        let envs = [
+            ("POCKETUI_ANDROID_PROFILE", "1"),
+            ("POCKETUI_ANDROID_SECOND_DISPLAY", ANDROID_LOWER[0].1),
+            ("POCKETUI_SHARES", "1"),
+            look,
+        ];
+        for state in [
+            "second:lower:snes:chrono:continue",
+            "second:lower:nds:chrono:continue:swap",
+            "second:lower:snes:chrono:desk",
+            "second:pause:snes:chrono",
+            "second:companion:snes:chrono",
+        ] {
+            let (_, problems, pic) = shot_with(tmp.path(), stub.as_ref(), state, "en", "1280x960", &envs);
+            assert!(problems.trim().is_empty(), "{style} {state} in Light appearance: {problems}");
+            let corner = avg_corner_luma(&pic);
+            assert!(
+                corner < 70,
+                "{style} {state} flashed bright in Light appearance (avg corner luma {corner}, top-left {:?})",
+                pic.at(12, 12)
+            );
+            // Also verify no large bright white wash across the top-quarter background of paused decks.
+            if state.contains(":continue") || state.contains(":pause:") {
+                let top_mid = luma(pic.at(pic.w / 2, 18));
+                assert!(top_mid < 75, "{style} {state}: top background too bright ({top_mid}) in Light appearance");
+            }
+        }
+    }
+}
+
+/// Dual-screen live update-tour sync: while the 0.12.0 update tour is open above, the lower screen live-tracks
+/// `While playing` (`Off` -> `Console desk` -> `Manual & notes`) in dark palette even under Light appearance, shows
+/// calm companion cards on `Headphone pause` and `Also new`, and immediately restores the normal shelf console deck
+/// when the tour closes.
+#[test]
+fn dual_screen_update_tour_drives_lower_screen_live_and_restores_shelf_on_close() {
+    let tmp = library();
+    let stub = wayland(tmp.path());
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("settings.json"), r#"{"appearance":"light"}"#).unwrap();
+
+    let tour = "while_playing,headphone_pause,spin_the_box_012";
+    let envs = [
+        ("POCKETUI_ANDROID_PROFILE", "1"),
+        ("POCKETUI_ANDROID_SECOND_DISPLAY", ANDROID_LOWER[0].1),
+        ("POCKETUI_SHARES", "1"),
+        ("POCKETUI_RETRO", "cocoa"),
+    ];
+    let luma = |rgb: [u8; 3]| (rgb[0] as u32 * 299 + rgb[1] as u32 * 587 + rgb[2] as u32 * 114) / 1000;
+
+    // 1. Page 1 (While playing = Off): pure OLED dark panel with Screen off hint.
+    let (seen_off, prob_off, pic_off) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}"), "en", "1280x960", &envs);
+    assert!(prob_off.trim().is_empty(), "tour Off: {prob_off}");
+    assert!(seen_off.contains("Screen off"), "tour Off should name Screen off:\n{seen_off}");
+    let black_px = (0..pic_off.h)
+        .step_by(4)
+        .flat_map(|y| (0..pic_off.w).step_by(4).map(move |x| (x, y)))
+        .filter(|&(x, y)| pic_off.at(x, y) == [0, 0, 0])
+        .count();
+    let total_samples = ((pic_off.h + 3) / 4) * ((pic_off.w + 3) / 4);
+    assert!(black_px * 100 >= total_samples * 75, "tour Off must stay dark OLED ({black_px}/{total_samples})");
+
+    // 2. Right -> Console desk: real dark Console Deck live on the lower panel (even in Light appearance).
+    let (seen_desk, prob_desk, pic_desk) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}:r"), "en", "1280x960", &envs);
+    assert!(prob_desk.trim().is_empty(), "tour Console desk: {prob_desk}");
+    for word in ["Deck", "Save slots", "Slot 1", "Fast-forward", "Pause menu", "Screen off"] {
+        assert!(seen_desk.contains(word), "tour Console desk missing {word:?}:\n{seen_desk}");
+    }
+    assert!(luma(pic_desk.at(10, 10)) < 70, "tour Console desk must stay dark even in Light appearance");
+
+    // 3. Right again -> Manual & notes: full-panel dark Manual & notes live preview.
+    let (seen_manual, prob_manual, pic_manual) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}:rr"), "en", "1280x960", &envs);
+    assert!(prob_manual.trim().is_empty(), "tour Manual & notes: {prob_manual}");
+    for word in ["Manual", "Notes", "CONTROLS & MAP"] {
+        assert!(seen_manual.contains(word), "tour Manual & notes missing {word:?}:\n{seen_manual}");
+    }
+    assert!(luma(pic_manual.at(10, 10)) < 70, "tour Manual & notes must stay dark even in Light appearance");
+
+    // 4. A -> Headphone pause companion & A -> Also new companion.
+    let (seen_hp, prob_hp, _) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}:a"), "en", "1280x960", &envs);
+    assert!(prob_hp.trim().is_empty(), "tour Headphone pause companion: {prob_hp}");
+    assert!(seen_hp.contains("Headphone pause") && seen_hp.contains("Audio muted"), "tour Headphone pause:\n{seen_hp}");
+    assert!(mark("deck-card").is_none(), "no stale shelf deck while tour is open");
+
+    let (seen_also, prob_also, _) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}:aa"), "en", "1280x960", &envs);
+    assert!(prob_also.trim().is_empty(), "tour Also new companion: {prob_also}");
+    assert!(seen_also.contains("Also new"), "tour Also new:\n{seen_also}");
+    assert!(mark("deck-card").is_none(), "no stale shelf deck on Also new");
+
+    // 5. B on page 1 skips/closes the tour: the normal shelf console deck returns immediately.
+    let (_seen_closed, prob_closed, pic_closed) = shot_with(tmp.path(), stub.as_ref(), &format!("second:tour-live:{tour}:b"), "en", "1280x960", &envs);
+    assert!(prob_closed.trim().is_empty(), "after closing tour: {prob_closed}");
+    assert!(mark("deck-card").is_some(), "closing tour must immediately restore the normal shelf console deck");
+    assert!(luma(pic_closed.at(24, 24)) > 170, "restored shelf deck resumes Light appearance cleanly");
 }

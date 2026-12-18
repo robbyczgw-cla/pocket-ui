@@ -28,6 +28,9 @@ static SLOT: Mutex<sd::SurfaceSlot<ndk::native_window::NativeWindow>> = Mutex::n
 /// posted into a surface Android has taken back.
 static PAINT: Mutex<()> = Mutex::new(());
 
+/// Tracks the primary lower-display touch pointer on the JNI boundary (`second_display::TouchGate`).
+static TOUCH_GATE: Mutex<sd::TouchGate> = Mutex::new(sd::TouchGate::new());
+
 /// Where the event loop listens (set when the view is in front, `android_resumed`).
 static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 
@@ -37,6 +40,9 @@ pub(crate) enum Note {
     Displays,
     Surface,
     Touch(pocket_ui::touch::TouchEvent),
+    /// Android took the touch back (`ACTION_CANCEL`): a drag on the Game box ends without a tap or a flick, a key below
+    /// types nothing.
+    TouchCancel,
     /// Android moved the pad's focus to another display's window (`SecondDisplay.focusLost`): the view still resumed or
     /// not, the deck shown or not.
     FocusLost { resumed: bool, deck: bool },
@@ -120,6 +126,12 @@ impl App {
         self.android_second_displays();
     }
 
+    /// The second display is a panel built into the handheld (the Duo's, the Thor's): a touch screen, where the search's
+    /// keys go while it is typed (`app_lower_keys`). A TV or a monitor never is.
+    pub(crate) fn android_second_built_in(&self) -> bool {
+        STATE.with(|s| s.borrow().pair.as_ref().is_some_and(|p| p.built_in))
+    }
+
     /// Sets the lower screen on/off state for the active Android display pair (built-in vs external) and updates the plan.
     pub(crate) fn android_second_set_on(&mut self, on: bool) {
         let built_in = STATE.with(|s| s.borrow().pair.as_ref().is_none_or(|p| p.built_in));
@@ -141,6 +153,10 @@ impl App {
                 if let Some(why) = self.second_touch(el, t) {
                     self.touch_ignored(why);
                 }
+            }
+            Note::TouchCancel => {
+                self.lower_keys_cancel();
+                self.box_spin_cancel(std::time::Instant::now());
             }
             Note::FocusLost { resumed, deck } => self.android_second_focus_lost(resumed, deck),
         }
@@ -328,13 +344,17 @@ impl App {
         if slot.turn == sec.window.turn.get() {
             return;
         }
+        let slot_window = slot.window.clone();
+        let slot_size = slot.size;
+        let slot_turn = slot.turn;
+        drop(slot);
         // The shelf's system cases show their console while the deck has no picture (`case_console_shown`): repaint.
         self.request_redraw();
         let Some(sec) = self.second.as_mut() else { return };
-        sec.window.turn.set(slot.turn);
-        sec.window.size.set(slot.size);
+        sec.window.turn.set(slot_turn);
+        sec.window.size.set(slot_size);
         sec.surface = pocket_ui::frame::Presenter::empty();
-        if let Some(window) = slot.window.clone() {
+        if let Some(window) = slot_window {
             if sec.eject_wait_surface {
                 sec.eject_wait_surface = false;
                 if let Some((_, cozy)) = sec.eject {
@@ -343,7 +363,14 @@ impl App {
             }
             sec.surface.set_factory(move || Ok(pocket_ui::native_surface::NativeSurface::from_window(window.clone())));
             sec.window.request_redraw();
-            log::info!("second display: surface {}x{}", slot.size.0, slot.size.1);
+            log::info!("second display: surface {}x{}", slot_size.0, slot_size.1);
+            self.lower_keys_tick();
+        } else {
+            // Surface lost: halt any in-flight 3D box spin so 60 Hz wakeups stop, cancel any pressed lower key,
+            // and let search immediately fall back to the upper on-screen keyboard.
+            self.box_spin.spin.stop_for_surface_loss();
+            self.lower_keys_cancel();
+            self.lower_keys_tick();
         }
     }
 
@@ -420,6 +447,7 @@ pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeSurfaceGone(_: 
         SLOT.lock().unwrap_or_else(|p| p.into_inner()).gone(presentation.max(0) as u64)
     };
     if gone {
+        TOUCH_GATE.lock().unwrap_or_else(|p| p.into_inner()).reset();
         send(Note::Surface);
     }
 }
@@ -432,19 +460,26 @@ pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeFocusLost(
     send(Note::FocusLost { resumed: (resumed as u8) != 0, deck: (deck as u8) != 0 });
 }
 
-/// A touch on the Presentation: `MotionEvent`'s action (0 down, 1 up, 2 move, 3 cancel) at a fraction of its width and height.
+/// A touch on the Presentation: `MotionEvent`'s action (0 down, 1 up, 2 move, 3 cancel, 5 pointer down, 6 pointer up)
+/// with `pointer_id` at a fraction of its width and height.
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeTouch(
-    _: *mut jni::sys::JNIEnv, _: jni::sys::jclass, action: jni::sys::jint, x: jni::sys::jfloat, y: jni::sys::jfloat,
+    _: *mut jni::sys::JNIEnv, _: jni::sys::jclass, action: jni::sys::jint, pointer_id: jni::sys::jint,
+    x: jni::sys::jfloat, y: jni::sys::jfloat,
 ) {
-    use pocket_ui::touch::{Phase, TouchEvent};
-    let phase = match action {
-        0 => Phase::Down,
-        2 => Phase::Move,
-        1 => Phase::Up,
-        // Cancel (Android took the touch back) is no lift: a lift would be a tap where the finger went down. The next
-        // touch's down starts afresh (`touch::Recognizer`).
-        _ => return,
-    };
-    send(Note::Touch(TouchEvent { phase, x, y }));
+    let out = TOUCH_GATE.lock().unwrap_or_else(|p| p.into_inner()).step(action, pointer_id, x, y);
+    match out {
+        Some(sd::TouchOut::Touch { phase, x, y }) => {
+            let phase = match phase {
+                sd::TouchPhase::Down => pocket_ui::touch::Phase::Down,
+                sd::TouchPhase::Move => pocket_ui::touch::Phase::Move,
+                sd::TouchPhase::Up => pocket_ui::touch::Phase::Up,
+            };
+            send(Note::Touch(pocket_ui::touch::TouchEvent { phase, x, y }));
+        }
+        // Cancel (Android took the touch back) is no lift: a lift would be a tap where the finger went down. A drag on the
+        // Game box ends where it is (`App::box_spin_cancel`); the next touch's down starts afresh (`touch::Recognizer`).
+        Some(sd::TouchOut::Cancel) => send(Note::TouchCancel),
+        None => {}
+    }
 }

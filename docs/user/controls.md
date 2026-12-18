@@ -41,6 +41,18 @@ Both L1/R1 and L2/R2 jump by starting letter. SELECT opens [search](playing.md#f
 B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
 emulator there: X on a game, then **Play & options** › **Console page** and START, or Settings › Playing › [Emulators](settings-playing.md#emulators).
 
+## Picking several games
+
+After **Pick several games** on a game's card (under **Cozy extras**, see [Change several games at once](library.md#change-several-games-at-once)):
+
+| Button | What it does |
+|---|---|
+| D-pad, L1/R1, L2/R2 | Move along the shelf as usual. |
+| A | Mark or unmark the game. |
+| START | What to do with the marked games: a label, Favourites, a status or Hide from the shelf. |
+| B | Stop picking. Nothing changes. |
+| SELECT | Search (tap) and Recent games (hold), as always. |
+
 ## In the search
 
 | Button | What it does |

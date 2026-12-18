@@ -1057,10 +1057,10 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
 }
 
 /// The handheld view's settings (`settings.json`) that the player shows too: its language, the look of its menus, Console
-/// boot screen (`boot_screen`), Mono audio (`mono_audio`), where the pads' A sits in games (`game_buttons`), and Lower
+/// boot screen (`boot_screen`), Mono audio (`mono_audio`), Headphone pause (`headphone_pause_off`), where the pads' A sits in games (`game_buttons`), and Lower
 /// screen (`second_screen_off`, `second_screen_external`: a DS game on two displays, `ds_dual`). The same names and
 /// shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
-const VIEW_KEYS: [&str; 15] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons", "second_screen_off", "second_screen_external"];
+const VIEW_KEYS: [&str; 16] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "headphone_pause_off", "game_buttons", "second_screen_off", "second_screen_external"];
 
 /// A game's settings for the player (`launch_settings`): their effective values (`options::GameSettings::effective`) and
 /// the folder and ROM whose `game_settings` files hold them.
@@ -1481,7 +1481,7 @@ mod tests {
         let launcher = r#"{"language":"de","colours":"Cool","text_size":"large","gameboy_gambatte":true,"muted":true,"cozy":false}"#;
         let out: serde_json::Value = serde_json::from_str(&launch_settings(
             launcher,
-            &view(r#"{"language":"es","font":"Pixel","animations":"Cozy","boot_screen":true,"mono_audio":true,"game_buttons":"nintendo"}"#),
+            &view(r#"{"language":"es","font":"Pixel","animations":"Cozy","boot_screen":true,"mono_audio":true,"headphone_pause_off":true,"game_buttons":"nintendo"}"#),
             Some(GamePicture { values: [("scaling".to_string(), "native".to_string()), ("effect".to_string(), "crt".to_string())].into_iter().collect(), dir: "/data/files/handheld".into(), rom: "/storage/emulated/0/ROMs/gba/Golden Sun.gba".into() }),
             "cheat0_desc = \"x\"",
             true,
@@ -1499,6 +1499,7 @@ mod tests {
         assert_eq!((out["settings_dir"].as_str(), out["settings_rom"].as_str()), (Some("/data/files/handheld"), Some("/storage/emulated/0/ROMs/gba/Golden Sun.gba")));
         assert_eq!(out["boot_screen"], true, "Console boot screen: the player runs it (`boot_screen`)");
         assert_eq!(out["mono_audio"], true, "Settings › Screen & sound › Mono audio: the player mixes to mono (`mono_audio`)");
+        assert_eq!(out["headphone_pause_off"], true, "Settings › Screen & sound › Headphone pause: forwarded to player (`headphone_pause_off`)");
         assert_eq!(out["game_buttons"], "nintendo", "Settings › Controls › Buttons › Game buttons: the player's pads follow it");
         assert_eq!(out["cheat_text"], "cheat0_desc = \"x\"");
         assert_eq!(out["frozen_shown"], true, "the shelf showed the case open: no old-TV switch-on in the player");

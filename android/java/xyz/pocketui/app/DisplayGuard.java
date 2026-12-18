@@ -539,4 +539,77 @@ final class DisplayGuard {
             attached = false;
         }
     }
+
+    /**
+     * Single-pointer filter for the lower Presentation surface (`SecondDisplay.Deck`): tracks the first finger's
+     * pointer id across `ACTION_DOWN` -> `ACTION_MOVE` -> `ACTION_POINTER_UP` / `ACTION_UP` / `ACTION_CANCEL`.
+     * When the primary finger lifts while another finger remains down, the gesture ends at the primary finger's
+     * position and remaining fingers cannot take over a box drag or tap an unintended key until a fresh `ACTION_DOWN`.
+     */
+    static final class PrimaryTouch {
+        static final int ACTION_DOWN = 0;
+        static final int ACTION_UP = 1;
+        static final int ACTION_MOVE = 2;
+        static final int ACTION_CANCEL = 3;
+        static final int ACTION_POINTER_DOWN = 5;
+        static final int ACTION_POINTER_UP = 6;
+
+        static final class Event {
+            final int action;
+            final int pointerId;
+            final float x;
+            final float y;
+
+            Event(int action, int pointerId, float x, float y) {
+                this.action = action;
+                this.pointerId = pointerId;
+                this.x = x;
+                this.y = y;
+            }
+        }
+
+        private int activePointerId = -1;
+
+        int activePointerId() {
+            return activePointerId;
+        }
+
+        void reset() {
+            activePointerId = -1;
+        }
+
+        Event onDown(int pointerId, float x, float y) {
+            activePointerId = pointerId;
+            return new Event(ACTION_DOWN, pointerId, x, y);
+        }
+
+        Event onPointerDown(int pointerId, float x, float y) {
+            return null;
+        }
+
+        Event onMove(int pointerId, float x, float y) {
+            if (activePointerId < 0 || pointerId != activePointerId) return null;
+            return new Event(ACTION_MOVE, pointerId, x, y);
+        }
+
+        Event onPointerUp(int pointerId, float x, float y) {
+            if (activePointerId < 0 || pointerId != activePointerId) return null;
+            activePointerId = -1;
+            return new Event(ACTION_UP, pointerId, x, y);
+        }
+
+        Event onUp(int pointerId, float x, float y) {
+            int expected = activePointerId;
+            activePointerId = -1;
+            if (expected < 0 || pointerId != expected) return null;
+            return new Event(ACTION_UP, pointerId, x, y);
+        }
+
+        Event onCancel() {
+            int expected = activePointerId;
+            activePointerId = -1;
+            if (expected < 0) return null;
+            return new Event(ACTION_CANCEL, expected, 0f, 0f);
+        }
+    }
 }

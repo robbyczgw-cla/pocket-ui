@@ -78,8 +78,28 @@ case $IN in
     ;;
 esac
 
+VERIFIED_REF_SHA=
+VERIFIED_REF_MODEL=
+if [ "${FORCE_PER_MODEL_GROW:-0}" != 1 ] && [ -n "${POCKET_GROW_CHECK_REF_SHA256:-}" ]; then
+  REF_MODEL=${POCKET_GROW_CHECK_REF_MODEL:-}
+  REF_RECEIPT=${POCKET_GROW_CHECK_REF_RECEIPT:-$(dirname "$IN")/pocket-ui-$VERSION-$REF_MODEL.img.xz.receipt.json}
+  if [ -n "$REF_MODEL" ] && [ "$REF_MODEL" != "$MODEL" ] \
+     && python3 -I "$ROOT/scripts/image/storage-fingerprint.py" verify-ref \
+          --receipt "$REF_RECEIPT" --version "$VERSION" --model "$REF_MODEL" \
+          --expected-sha256 "$POCKET_GROW_CHECK_REF_SHA256" >/dev/null 2>&1; then
+    VERIFIED_REF_SHA=$POCKET_GROW_CHECK_REF_SHA256
+    VERIFIED_REF_MODEL=$REF_MODEL
+  else
+    echo "note reference grow-check proof unavailable or invalid for ${REF_MODEL:-unknown} -> running full per-model grow-check"
+  fi
+fi
+
 # shellcheck disable=SC2086
-docker run --rm -e MODEL="$MODEL" $MOUNT_IN -v "$W:/w" -v "$ROOT:/repo:ro" -e CHECK_OWNER="$(id -u):$(id -g)" "$TOOLS" sh /repo/scripts/image/check.sh "$RAW" "$VERSION" /w ||
+docker run --rm -e MODEL="$MODEL" $MOUNT_IN -v "$W:/w" -v "$ROOT:/repo:ro" -e CHECK_OWNER="$(id -u):$(id -g)" \
+  -e FORCE_PER_MODEL_GROW="${FORCE_PER_MODEL_GROW:-0}" \
+  -e POCKET_GROW_CHECK_REF_SHA256="$VERIFIED_REF_SHA" \
+  -e POCKET_GROW_CHECK_REF_MODEL="$VERIFIED_REF_MODEL" \
+  "$TOOLS" sh /repo/scripts/image/check.sh "$RAW" "$VERSION" /w ||
   fails=$((fails + 1))
 
 echo "== the programs"

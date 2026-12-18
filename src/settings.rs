@@ -201,6 +201,10 @@ pub struct Settings {
     /// (falling back to the 3D console desk when a game has no achievements). False/unset keeps the 3D console desk.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub second_screen_achievements: bool,
+    /// Settings > Screen & sound > Lower screen: Game box, the selected game's box turned by a finger (`box_spin`). Only
+    /// On is written; unset keeps the console desk.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen_box: bool,
     /// Settings > Screen & sound > While playing (`lower_deck::LowerPlayMode`, Android with a built-in lower panel and
     /// Lower screen on): what that panel shows while a one-screen game runs. Off (black) unless chosen; only Console desk
     /// ("desk") and Manual & notes ("manual") are written, so older settings.json files read the same.
@@ -219,6 +223,10 @@ pub struct Settings {
     /// 24 hours when unset or wrong; only "12h" is written. Linux only: Android follows its own system setting.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::status_corner::ClockFormat::is_24")]
     pub clock: crate::status_corner::ClockFormat,
+    /// Settings > Screen & sound > Headphone pause (`audio::set_headphone_pause`): stored as its opposite so unset is
+    /// On (pause and mute right away when headphones disconnect); only Off is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub headphone_pause_off: bool,
     /// Read, never written: Easy began as a switch of this name. `load` turns it into the look.
     #[serde(default, deserialize_with = "lenient", skip_serializing)]
     pub big_shelf: bool,
@@ -577,6 +585,17 @@ pub fn clock_format(data_dir: &Path) -> crate::status_corner::ClockFormat {
     std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().clock
 }
 
+/// Settings → Screen & sound → Headphone pause alone (pocket-core and Android's player read it on start and reload):
+/// On when the file or the field is missing or unreadable.
+pub fn headphone_pause(data_dir: &Path) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    struct Only {
+        #[serde(default, deserialize_with = "lenient")]
+        headphone_pause_off: bool,
+    }
+    !std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().headphone_pause_off
+}
+
 /// Settings → Playing → Console boot screen alone (pocket-core reads it once at a game's start, `boot_screen`): Off when the
 /// file or the field is missing or unreadable.
 pub fn boot_screen(data_dir: &Path) -> bool {
@@ -653,10 +672,12 @@ mod tests {
             second_screen_off: true,
             second_screen_external: true,
             second_screen_achievements: true,
+            second_screen_box: true,
             lower_play: crate::lower_deck::LowerPlayMode::ManualNotes,
             mono_audio: true,
             romm_states_off: true,
             clock: crate::status_corner::ClockFormat::H12,
+            headphone_pause_off: true,
             big_shelf: false,
             button_layout: crate::button_layout::ButtonLayout::Xbox,
             prompts: crate::button_prompts::PromptStyle::PlayStation,
@@ -1360,6 +1381,19 @@ mod tests {
         assert!(!mono_audio(&d));
     }
 
+    #[test]
+    fn headphone_pause_defaults_on_and_pocket_core_reads_it_alone() {
+        let d = dir("headphone-pause");
+        assert!(!Settings::load(&d).headphone_pause_off && headphone_pause(&d), "a new device: On by default");
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true, "headphone_pause_off": "no"}"#).unwrap();
+        assert!(!Settings::load(&d).headphone_pause_off && headphone_pause(&d), "invalid value falls back to On");
+        Settings { headphone_pause_off: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).headphone_pause_off && !headphone_pause(&d), "Off is written and kept");
+        Settings { headphone_pause_off: false, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("headphone_pause_off"), "On is not written");
+        assert!(headphone_pause(&d));
+    }
+
     /// Settings > Screen & sound > Lower screen (two screens): Game info unless switched off; only Off is written.
     #[test]
     fn lower_screen_shows_game_info_until_switched_off() {
@@ -1381,6 +1415,12 @@ mod tests {
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_achievements"));
         Settings { second_screen_achievements: true, ..chosen() }.save(&d);
         assert!(Settings::load(&d).second_screen_achievements);
+        // Game box: unset/false keeps the console desk and is omitted; On reads back.
+        Settings { second_screen_box: false, ..chosen() }.save(&d);
+        assert!(!Settings::load(&d).second_screen_box);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_box"));
+        Settings { second_screen_box: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).second_screen_box);
     }
 
     /// Settings > Screen & sound > While playing: Off unless chosen and Off never written (settings.json from before reads

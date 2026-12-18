@@ -5,7 +5,8 @@
 //! Not paired: the server's address (typed once with the gamepad keyboard), **Pair with QR code** (RomM's device flow: the
 //! code and its QR code on screen, approved on the phone) and **Pair with a code** (RomM 4.8 and newer: the 8 digits of a
 //! Client API Token's pairing). Paired: the address, **Refresh the games**, **Show games** and **Box art for** (all, or
-//! downloaded games only, `romm_shelf`), **Delete art** of games not on the card (while Box art is for downloaded games
+//! downloaded games only, `romm_shelf`), **Box art from RomM first** (RomM's covers before the other sources, off until
+//! switched on, `romm::covers_first`), **Delete art** of games not on the card (while Box art is for downloaded games
 //! and there is some; asks once more with the size), **Sync saves** (`romm_saves`: on, off, or "Pair again" for a
 //! pairing that may only read), **Sync Continue states** (`romm_states`: on or off on its own, the in-game saves sync
 //! either way), **Download BIOS files** (`romm_bios`: the BIOS files RomM has that this Pocket lacks, or
@@ -29,6 +30,8 @@ pub enum Row {
     ShowGames,
     /// Box art and pictures for all games, or for downloaded games only.
     ArtFor,
+    /// Box art from RomM first: RomM's covers before the libretro collection's and ScreenScraper's (`romm::covers_first`).
+    ArtFirst,
     /// Deletes the art of games not on the card (asks once more, with the size).
     FreeArt,
     /// RomM save sync: A switches it (a pairing that may only read pairs again by QR code).
@@ -41,9 +44,9 @@ pub enum Row {
 }
 
 const UNPAIRED: [Row; 3] = [Row::Server, Row::PairQr, Row::PairCode];
-const PAIRED: [Row; 8] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
-const PAIRED_FREE: [Row; 9] =
-    [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
+const PAIRED: [Row; 9] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::ArtFirst, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
+const PAIRED_FREE: [Row; 10] =
+    [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::ArtFirst, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
 
 /// What the RomM games take on the card, counted on a thread when the page opens (`romm_shelf`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,7 +122,7 @@ pub enum Action {
     SetSaves(bool),
     /// The Sync Continue states switch, set to this (settings.json, `settings::romm_states`).
     SetStates(bool),
-    /// Show games or Box art for changed: keep these.
+    /// Show games, Box art for or Box art from RomM first changed: keep these.
     SetShelf(crate::romm_shelf::Prefs),
     /// Delete art confirmed.
     FreeArt,
@@ -254,6 +257,7 @@ impl RommPage {
             Row::Refresh => "Refresh the games",
             Row::ShowGames => "Show games",
             Row::ArtFor => "Box art for",
+            Row::ArtFirst => "Box art from RomM first",
             Row::FreeArt if self.confirm_free => "Press A again to delete",
             Row::FreeArt => "Delete art of other games",
             Row::SyncSaves => "Sync saves",
@@ -276,6 +280,7 @@ impl RommPage {
             },
             Row::ArtFor if self.shelf.art_downloaded_only() => "Downloaded games".into(),
             Row::ArtFor => "All games".into(),
+            Row::ArtFirst => if self.shelf.romm_first { "On" } else { "Off" }.into(),
             Row::FreeArt => self.sizes.map(|z| crate::storage::size_localized(z.art_bytes)).unwrap_or_default(),
             Row::SyncSaves if !self.may_sync_saves() => "Pair again".into(),
             Row::SyncSaves => if self.saves.on { "On" } else { "Off" }.into(),
@@ -297,6 +302,8 @@ impl RommPage {
             Row::ShowGames => SHOW_ALL_LINE,
             Row::ArtFor if self.shelf.art_downloaded_only() => "Box art comes only for games on this Pocket.",
             Row::ArtFor => "Box art for every RomM game. Takes SD card space.",
+            Row::ArtFirst if self.shelf.romm_first => "Your RomM covers come first, then the usual sources.",
+            Row::ArtFirst => "Off: box art from the usual sources first.",
             Row::FreeArt => "Deletes pictures of RomM games not on this Pocket.",
             Row::SyncSaves if !self.may_sync_saves() => "Pair again by QR code to sync saves (RomM 5.0 and newer).",
             Row::SyncSaves if !self.saves.on => "Off: your saves stay on this Pocket.",
@@ -420,6 +427,10 @@ impl RommPage {
                     crate::romm_shelf::Games::All => crate::romm_shelf::Games::Downloaded,
                     crate::romm_shelf::Games::Downloaded => crate::romm_shelf::Games::All,
                 };
+                Action::SetShelf(self.shelf)
+            }
+            Row::ArtFirst => {
+                self.shelf.romm_first = !self.shelf.romm_first;
                 Action::SetShelf(self.shelf)
             }
             Row::ArtFor => {
@@ -996,7 +1007,7 @@ mod tests {
         assert!(matches!(&p.view, View::Pairing { code: Some(c) } if c.user_code == "M9JXERPY"));
         p.event(Event::Paired(Ok(account())));
         assert!(matches!(p.view, View::List));
-        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair]);
+        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::ArtFirst, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair]);
         assert_eq!(p.busy, Some("Reading the list of games"));
         assert_eq!(p.value(Row::SyncSaves), "On", "saves sync by default after a pairing that allows it");
         assert_eq!(saves_lines(&p, 0), ["Saves sync with RomM after you play. Switch it off above anytime."], "and the page says so once");
@@ -1076,7 +1087,7 @@ mod tests {
         assert_eq!(age_line(1000, 1000 + 3 * 3600), "Read 3 h ago");
         assert_eq!(age_line(1000, 1000 + 3 * 86_400), "Read 3 days ago");
         let p = RommPage::new(None, None, None);
-        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair] {
+        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::ArtFirst, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair] {
             assert!(!p.describe(r).is_empty() && !p.label(r).is_empty());
         }
         assert_eq!(synced_line(1000, 1030), "Saves synced just now");
@@ -1196,6 +1207,28 @@ mod tests {
         assert_eq!(p.sizes, None, "what Delete art would remove is counted again");
         let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!() };
         assert_eq!(prefs.art, Art::All);
+    }
+
+    /// Box art from RomM first: only on a paired page, Off until the player switches it, and A switches it and asks for it
+    /// to be kept with Show games and Box art for as they are.
+    #[test]
+    fn box_art_from_romm_first_is_off_until_switched_and_only_while_paired() {
+        use crate::romm_shelf::{Art, Games};
+        assert!(!RommPage::new(None, Some("http://nas:8080".into()), None).rows().contains(&Row::ArtFirst), "not paired: no row");
+        let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 40, systems: 2, ..Summary::default() }));
+        p.shelf.games = Games::Downloaded;
+        p.shelf.art = Art::Downloaded;
+        assert_eq!((p.label(Row::ArtFirst), p.value(Row::ArtFirst).as_str()), ("Box art from RomM first", "Off"));
+        assert!(p.describe(Row::ArtFirst).starts_with("Off:"));
+        p.sel = at(&p, Row::ArtFirst);
+        let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!("Box art from RomM first changes") };
+        assert!(prefs.romm_first);
+        assert_eq!((prefs.games, prefs.art), (Games::Downloaded, Art::Downloaded), "the other choices stay as they are");
+        assert_eq!(p.value(Row::ArtFirst), "On");
+        assert!(p.describe(Row::ArtFirst).contains("RomM covers come first"));
+        assert_eq!(p.row(), Row::ArtFirst, "the selection stays on the row");
+        let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!() };
+        assert!(!prefs.romm_first && p.value(Row::ArtFirst) == "Off");
     }
 
     /// Delete art is there only while Box art is for downloaded games and there is something to delete; its first A asks

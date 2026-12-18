@@ -675,6 +675,211 @@ mod fifo {
         ui.wait(|d| place(d) == "console");
     }
 
+    /// Four Game Boy games, a label of the player's own and, with `recent`, one recent game (so SELECT held has Recent
+    /// games to show), in the look `theme`.
+    fn pick_card(name: &str, theme: &str, recent: bool) -> Driver {
+        let theme = theme.to_string();
+        Driver::start(name, true, move |tmp, _| {
+            let folder = tmp.join("gb");
+            let _ = std::fs::remove_file(folder.join("Tobu Tobu Girl (World).gb"));
+            for game in ["Alpha Quest", "Beta Quest", "Gamma Quest", "Zeta Quest"] {
+                std::fs::write(folder.join(format!("{game}.gb")), "x").unwrap();
+            }
+            let recents = serde_json::json!([
+                {"system": "segacd", "name": "Pocket CD Demo", "path": tmp.join("segacd/Pocket CD Demo (USA).cue"), "last_played": 1794000000u64, "play_secs": 60},
+            ]);
+            if recent {
+                std::fs::write(tmp.join("data/recents.json"), recents.to_string()).unwrap();
+            }
+            std::fs::write(tmp.join("data/library.json"), r#"{"version":2,"games":{},"stickers":[{"id":7,"name":"Couch co-op","pinned":false}]}"#).unwrap();
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                format!(r#"{{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"{theme}"}}"#),
+            )
+            .unwrap();
+        })
+    }
+
+    fn place_of(d: &Driver) -> String {
+        status_of(d).split('\t').find_map(|f| f.strip_prefix("place=").map(str::to_string)).unwrap_or_default()
+    }
+
+    /// The game in front's card, Cozy extras, "Pick several games" (after Note, Favourite and Stickers): back on the shelf
+    /// with that game marked.
+    fn start_picking(d: &mut Driver) {
+        d.send("x");
+        d.sees("Game details");
+        d.send("up\na");
+        d.sees("Pick several games");
+        d.send("down\ndown\ndown\na");
+        d.sees("1 selected");
+        assert!(place_of(d).starts_with("shelf:"), "back on the shelf: {}", place_of(d));
+    }
+
+    fn library_json(d: &Driver) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(d.card.tmp.join("data/library.json")).unwrap()).unwrap()
+    }
+
+    fn game_key(d: &Driver, name: &str) -> String {
+        d.card.tmp.join(format!("gb/{name}.gb")).to_string_lossy().into_owned()
+    }
+
+    /// Cozy extras → Pick several games: three games marked with A change together. Favourites, a status (no
+    /// keepsake card for each) and a label land in the player's files at once, Hide takes two off the shelf with one toast.
+    /// B ends picking with nothing changed; X and Y open nothing while picking; SELECT held still opens Recent games and
+    /// the marks wait behind it; START opens the actions, never Settings.
+    #[test]
+    fn three_games_picked_on_the_shelf_change_together_and_b_changes_nothing() {
+        let mut ui = pick_card("pick-several", "split", true);
+        // Home opens on Continue: down to Game Boy, the one system with four games.
+        ui.sees("Game Boy");
+        for _ in 0..8 {
+            if ui.frame().contains("4 games") {
+                break;
+            }
+            ui.send("down");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        ui.sees("4 games");
+        ui.send("a");
+        ui.sees("Alpha Quest");
+        let shelf = place_of(&ui);
+        start_picking(&mut ui);
+
+        // A marks the next two; A again unmarks and marks; X and Y open no card and star nothing.
+        ui.send("down\na\ndown\na");
+        ui.sees("3 selected");
+        ui.send("a");
+        ui.sees("2 selected");
+        ui.send("a");
+        ui.sees("3 selected");
+        ui.send("x\ny");
+        std::thread::sleep(Duration::from_millis(300));
+        let f = ui.sees("3 selected");
+        assert!(!f.contains("Game details") && place_of(&ui) == shelf, "X while picking: {f}");
+        assert!(!std::fs::read_to_string(ui.card.tmp.join("data/favorites.json")).unwrap_or_default().contains("Quest"), "Y while picking");
+
+        // SELECT held: Recent games as always; B there comes back to the marks.
+        ui.send("selecthold");
+        ui.wait(|d| place_of(d) == "recent games");
+        ui.send("b");
+        ui.wait(|d| place_of(d) == shelf);
+        ui.sees("3 selected");
+
+        // START: the actions for all three, over the shelf (its release opens no Settings).
+        ui.send("start");
+        let sheet = ui.sees("Add to Favourites");
+        assert!(sheet.contains("3 games") && sheet.contains("Set status") && sheet.contains("Add a label") && sheet.contains("Hide from the shelf"), "{sheet}");
+        assert!(!sheet.contains("Delete"), "no delete for several games: {sheet}");
+        assert_eq!(place_of(&ui), "curator:Pick");
+        ui.send("down\na");
+        let done = ui.sees("Added 3 games to Favourites.");
+        assert!(!done.contains("selected"), "picking ends: {done}");
+        assert_eq!(place_of(&ui), shelf, "no Settings after START");
+        let favs = std::fs::read_to_string(ui.card.tmp.join("data/favorites.json")).unwrap();
+        assert!(favs.contains("Alpha Quest") && favs.contains("Beta Quest") && favs.contains("Gamma Quest") && !favs.contains("Zeta Quest"), "{favs}");
+
+        // A status for the same three: one save, no keepsake card coming up for each.
+        start_picking(&mut ui);
+        ui.send("up\na\nup\na");
+        ui.sees("3 selected");
+        ui.send("start");
+        let sheet = ui.sees("Remove from Favourites");
+        assert!(!sheet.contains("Add to Favourites"), "all three are starred: {sheet}");
+        ui.send("down\ndown\na");
+        ui.sees("Playing now");
+        ui.send("down\ndown\ndown\na");
+        ui.sees("Status for 3 games: Completed");
+        assert_eq!(place_of(&ui), shelf, "no keepsake card");
+        let lib = library_json(&ui);
+        for game in ["Alpha Quest", "Beta Quest", "Gamma Quest"] {
+            assert_eq!(lib["games"][game_key(&ui, game)]["status"], "completed", "{game}: {lib}");
+        }
+        assert!(lib["games"].get(game_key(&ui, "Zeta Quest")).is_none(), "{lib}");
+
+        // A label of the player's own on the same three.
+        start_picking(&mut ui);
+        ui.send("down\na\ndown\na");
+        ui.sees("3 selected");
+        ui.send("start");
+        ui.sees("Add a label");
+        ui.send("a");
+        ui.sees("Couch co-op");
+        ui.send("a");
+        ui.sees("Label on 3 games: Couch co-op");
+        let lib = library_json(&ui);
+        for game in ["Alpha Quest", "Beta Quest", "Gamma Quest"] {
+            assert_eq!(lib["games"][game_key(&ui, game)]["stickers"], serde_json::json!([7]), "{game}: {lib}");
+        }
+
+        // B: picking ends, nothing written, even after the actions were opened and left.
+        let before = (std::fs::read(ui.card.tmp.join("data/library.json")).unwrap(), std::fs::read(ui.card.tmp.join("data/favorites.json")).unwrap());
+        start_picking(&mut ui);
+        // Nothing marked: START says what to do and opens neither the actions nor Settings (its release is picking's).
+        ui.send("a");
+        ui.sees("0 selected");
+        ui.send("start");
+        ui.sees("Mark a game with A first.");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(place_of(&ui), shelf, "START with nothing marked");
+        ui.send("a\ndown\na");
+        ui.sees("2 selected");
+        ui.send("start");
+        ui.sees("Set status");
+        ui.send("b");
+        ui.sees("2 selected");
+        ui.send("b");
+        ui.wait_frame(|f| f.contains("Game Boy") && !f.contains("selected"));
+        assert_eq!(place_of(&ui), shelf);
+        std::thread::sleep(Duration::from_millis(300));
+        let after = (std::fs::read(ui.card.tmp.join("data/library.json")).unwrap(), std::fs::read(ui.card.tmp.join("data/favorites.json")).unwrap());
+        assert!(before == after, "B changed the player's files");
+
+        // Hide: two games leave the shelf with one toast; the file stays on the card.
+        ui.send("up\nup\nup");
+        start_picking(&mut ui);
+        ui.send("down\na");
+        ui.sees("2 selected");
+        ui.send("start");
+        ui.sees("Hide from the shelf");
+        ui.send("down\ndown\ndown\na");
+        let hidden = ui.sees("2 games hidden.");
+        assert!(!hidden.contains("Alpha Quest") && !hidden.contains("Beta Quest") && hidden.contains("Gamma Quest"), "{hidden}");
+        let lib = library_json(&ui);
+        assert_eq!(lib["games"][game_key(&ui, "Alpha Quest")]["hidden"], true, "{lib}");
+        assert_eq!(lib["games"][game_key(&ui, "Beta Quest")]["hidden"], true, "{lib}");
+        assert!(ui.card.tmp.join("gb/Alpha Quest.gb").exists());
+    }
+
+    /// Picking works the same in the Shelf look and the Cabinet: A marks along the row, START's Favourites reach the file,
+    /// B ends it with nothing changed.
+    #[test]
+    fn picking_several_games_works_in_the_shelf_and_the_cabinet() {
+        for theme in ["shelf", "cabinet"] {
+            let mut ui = pick_card(&format!("pick-several-{theme}"), theme, false);
+            if theme == "shelf" {
+                ui.sees("Game Boy");
+                ui.send("a");
+            }
+            ui.sees("Alpha Quest");
+            let shelf = place_of(&ui);
+            start_picking(&mut ui);
+            ui.send("right\na\nright\na");
+            ui.sees("3 selected");
+            ui.send("start");
+            ui.sees("Add to Favourites");
+            ui.send("down\na");
+            ui.sees("Added 3 games to Favourites.");
+            assert_eq!(place_of(&ui), shelf, "{theme}: no Settings after START");
+            let favs = std::fs::read_to_string(ui.card.tmp.join("data/favorites.json")).unwrap();
+            assert!(favs.contains("Alpha Quest") && favs.contains("Beta Quest") && favs.contains("Gamma Quest") && !favs.contains("Zeta Quest"), "{theme}: {favs}");
+            start_picking(&mut ui);
+            ui.send("b");
+            ui.wait_frame(|f| !f.contains("selected"));
+            assert_eq!(place_of(&ui), shelf, "{theme}: B ends picking on the shelf");
+        }
+    }
+
     /// Holding X on game A in the Cabinet and moving to game B cancels the X hold so game B's box never opens;
     /// also R3 -> X (More) -> Details -> SELECT -> B returns to Details rather than jumping back to the shelf.
     #[test]
@@ -2050,6 +2255,167 @@ sleep 30
         d.wait(|d| settings_json(d)["extras"]["desk_charge_mode"] == true);
         let s = settings_json(&d);
         assert_eq!((s["companion"].as_str(), s["colours"].as_str()), (Some("off"), Some("blue-station")), "{s}");
+    }
+
+    /// Fresh install on 0.12.0 (`POCKETUI_NEW_IN=0.12.0`, no prior settings.json): first-start onboarding runs
+    /// cleanly to the shelf, records `seen_version: "0.12.0"`, never triggers "New in pocket-ui" after first start
+    /// or after restarting, keeps profile defaults intact, and `Settings -> Help & tools -> Tour` steps cleanly
+    /// through all 7 cards.
+    #[test]
+    fn fresh_install_on_0_12_completes_onboarding_without_update_tour_and_tour_in_settings_works() {
+        let env_012 = |_tmp: &Path, cmd: &mut Command| {
+            cmd.env("POCKETUI_NEW_IN", "0.12.0");
+        };
+        let mut ui = Driver::start("fresh-012", false, env_012);
+        assert!(!ui.card.tmp.join("data/settings.json").exists(), "fresh card starts without settings.json");
+        ui.sees("Welcome to your Pocket");
+        ui.first_start_to_games("Found ");
+        ui.send("a");
+        ui.sees("How your games stand");
+        ui.send("a");
+        ui.sees("How cozy should it be?");
+        ui.send("a");
+        ui.sees("Your 4 buttons");
+        ui.send("a");
+        ui.sees("Game Boy");
+        assert!(status_of(&ui).contains("\tplace=shelf:"), "fresh install lands on shelf: {}", status_of(&ui));
+
+        // Saved right away with onboarded: true and seen_version: "0.12.0".
+        ui.wait(|d| settings_json(d)["onboarded"] == true && settings_json(d)["seen_version"] == "0.12.0");
+        let saved = settings_json(&ui);
+        assert_ne!(saved["headphone_pause_off"], true, "fresh install keeps Headphone pause on by default: {saved}");
+        assert!(matches!(saved["lower_play"].as_str(), None | Some("off")), "fresh install keeps While playing off: {saved}");
+
+        // Wait past the idle delay: "New in pocket-ui" must never appear after a fresh install.
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!ui.frame().contains("New in pocket-ui"), "fresh install must not show update tour: {}", ui.frame());
+
+        // Reboot with the saved 0.12.0 settings: still lands straight on the shelf with no update tour.
+        ui.restart(env_012);
+        ui.sees("Game Boy");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!ui.frame().contains("New in pocket-ui"), "second boot after fresh install must not show update tour: {}", ui.frame());
+
+        // Open Settings -> Help & tools -> Tour and walk all 7 cards cleanly back to Settings.
+        ui.send("start");
+        ui.wait(|d| status_of(d).contains("place=settings:"));
+        for _ in 0..8 {
+            if ui.frame().contains("First-start setup") && ui.frame().contains("Tour") {
+                break;
+            }
+            ui.send("l1");
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        ui.sees("First-start setup");
+        // Help & tools rows: Shortcuts (0), Manual (1), Tour (2).
+        ui.send("down\ndown\na");
+        let card1 = ui.sees("The basics in 7 cards");
+        assert!(card1.contains("Play, and HOME is the menu") && card1.contains("1 of 7"), "{card1}");
+        for _ in 0..6 {
+            ui.send("a");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let card7 = ui.sees("Big text");
+        assert!(card7.contains("7 of 7"), "{card7}");
+        ui.send("a");
+        ui.sees("First-start setup");
+    }
+
+    /// Upgrade from 0.11.2 to 0.12.0 (`POCKETUI_NEW_IN=0.12.0`, mock only): shows device-tailored cards on
+    /// single-screen Linux, single-screen Android, and dual-screen Android; changing a choice saves real settings;
+    /// closing records `seen_version: "0.12.0"` so the next start opens directly on the shelf.
+    #[test]
+    fn upgrade_from_0_11_2_to_0_12_0_shows_device_tailored_tour_saves_choices_and_only_runs_once() {
+        let start_012 = |name: &str, android: bool, second: bool| {
+            Driver::start(name, true, move |tmp, cmd| {
+                std::fs::write(tmp.join("gb/Tobu Two.gb"), "game").unwrap();
+                std::fs::write(
+                    tmp.join("data/settings.json"),
+                    r#"{"onboarded":true,"seen_version":"0.11.2","motion":"off","art":"off"}"#,
+                )
+                .unwrap();
+                cmd.env("POCKETUI_NEW_IN", "0.12.0");
+                if android {
+                    cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                }
+                if second {
+                    cmd.env("POCKETUI_SECOND_OUTPUT", "mock-lower");
+                }
+            })
+        };
+
+        // 1) Single-screen Linux: Headphone pause (1 of 2), then Linux "Also new" (2 of 2).
+        // Toggle Headphone pause Off, finish, and verify the next boot does not show the tour again.
+        let mut linux = start_012("tour-012-linux", false, false);
+        let p1 = linux.sees("Headphone pause");
+        assert!(p1.contains("New in pocket-ui 0.12.0") && p1.contains("1 of 2"), "{p1}");
+        assert!(!p1.contains("While playing"), "single-screen Linux must not show While playing: {p1}");
+        linux.send("left");
+        linux.wait(|d| settings_json(d)["headphone_pause_off"] == true);
+        linux.send("a");
+        let p2 = linux.sees("Also new");
+        for want in ["Spin the box", "Bluetooth in the pause menu", "Move from another card", "Night volume"] {
+            assert!(p2.contains(want), "Linux Also new missing {want}: {p2}");
+        }
+        for forbid in ["Web companion on Android", "Memory card artwork & Save backup", "Lower Game box & touch keyboard"] {
+            assert!(!p2.contains(forbid), "Android/dual item {forbid} leaked onto single-screen Linux: {p2}");
+        }
+        linux.send("a");
+        linux.wait(|d| !d.frame().contains("New in pocket-ui"));
+        let saved = settings_json(&linux);
+        assert_eq!(saved["seen_version"], "0.12.0");
+        assert_eq!(saved["headphone_pause_off"], true);
+
+        // Next start with saved settings: shelf opens directly, tour does not repeat.
+        linux.restart(|_, cmd| {
+            cmd.env("POCKETUI_NEW_IN", "0.12.0");
+        });
+        linux.sees("Game Boy");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!linux.frame().contains("New in pocket-ui"), "0.12.0 tour must run only once: {}", linux.frame());
+        drop(linux);
+
+        // 2) Single-screen Android: Headphone pause (1 of 2), then Android "Also new" (no Linux or dual-screen items).
+        let mut android_single = start_012("tour-012-android-single", true, false);
+        let ap1 = android_single.sees("Headphone pause");
+        assert!(ap1.contains("New in pocket-ui 0.12.0") && ap1.contains("1 of 2"), "{ap1}");
+        android_single.send("a");
+        let ap2 = android_single.sees("Also new");
+        for want in ["Web companion on Android", "Memory card artwork & Save backup", "Spin the box", "Night volume"] {
+            assert!(ap2.contains(want), "Android single-screen Also new missing {want}: {ap2}");
+        }
+        for forbid in ["Bluetooth in the pause menu", "Move from another card", "Lower Game box & touch keyboard"] {
+            assert!(!ap2.contains(forbid), "Linux/dual item {forbid} leaked onto single-screen Android: {ap2}");
+        }
+        android_single.send("a");
+        android_single.wait(|d| !d.frame().contains("New in pocket-ui"));
+        assert_eq!(settings_json(&android_single)["seen_version"], "0.12.0");
+        assert_ne!(settings_json(&android_single)["headphone_pause_off"], true, "A through tour leaves Headphone pause on");
+        drop(android_single);
+
+        // 3) Dual-screen Android: While playing (1 of 3) -> choose Console desk -> Pair(Headphone pause) -> Also new.
+        let mut android_dual = start_012("tour-012-android-dual", true, true);
+        let dp1 = android_dual.sees("While playing");
+        assert!(dp1.contains("New in pocket-ui 0.12.0") && dp1.contains("1 of 3") && dp1.contains("Console desk"), "{dp1}");
+        android_dual.send("right");
+        android_dual.wait(|d| settings_json(d)["lower_play"] == "desk");
+        android_dual.send("a");
+        let dp2 = android_dual.sees("Headphone pause");
+        assert!(dp2.contains("2 of 3"), "{dp2}");
+        android_dual.send("a");
+        let dp3 = android_dual.sees("Also new");
+        assert!(dp3.contains("3 of 3"), "{dp3}");
+        for want in ["Lower Game box & touch keyboard", "Web companion on Android", "Memory card artwork & Save backup"] {
+            assert!(dp3.contains(want), "Android dual-screen Also new missing {want}: {dp3}");
+        }
+        for forbid in ["Bluetooth in the pause menu", "Move from another card"] {
+            assert!(!dp3.contains(forbid), "Linux item {forbid} leaked onto dual-screen Android: {dp3}");
+        }
+        android_dual.send("a");
+        android_dual.wait(|d| !d.frame().contains("New in pocket-ui"));
+        let dual_saved = settings_json(&android_dual);
+        assert_eq!(dual_saved["seen_version"], "0.12.0");
+        assert_eq!(dual_saved["lower_play"], "desk");
     }
 
     /// 0.8.3 to 0.9.0 (`POCKETUI_NEW_IN`, mock only): the update tour opens on Seasons (the showpiece, Off as set; A
@@ -6364,12 +6730,17 @@ raise SystemExit(1)
         assert!(!page.contains("Turn over"), "the info page, not the box: {page}");
         ui.send("select");
         ui.sees("3D Box");
+        // Info › About the game: the record, without the actions that live on the section pages.
         ui.send("a\ndown\na");
-        ui.sees("Artwork & match");
-        ui.send(&"down\n".repeat(10));
-        ui.sees("Hide from the shelf");
+        let record = ui.sees("Your game");
+        assert!(!record.contains("Artwork & match") && !record.contains("Hide from the shelf"), "{record}");
         ui.send("b");
         ui.sees("About the game");
+        // R1 turns to Manual & media, where Artwork & match is, then to Cozy extras with Hide from the shelf.
+        ui.send("r1");
+        ui.sees("Artwork & match");
+        ui.send("r1");
+        ui.sees("Hide from the shelf");
         ui.send("b");
         ui.sees("3D Box");
         ui.send("b");
@@ -7192,6 +7563,104 @@ raise SystemExit(1)
         for name in ["Picture", "Shortcuts", "Speed, rumble, fan", "Runs on"] {
             assert!(opened.iter().any(|o| o == name), "Options › {name} was opened: {opened:?}");
         }
+    }
+
+    /// B-006: headphones paired once in Settings switch in the middle of a game, as a player does it: the pause menu,
+    /// Options, Bluetooth (a page that opens, its angle and A Open), the paired devices with their state and nothing
+    /// found nearby. A on the connected headphones disconnects them while the menu keeps answering (Disconnecting shows
+    /// first: the work runs on a thread), the game is told to look at its sound again (`audio route` on its command
+    /// pipe), A again connects them; B goes back to Options on the Bluetooth row, B again to the main page, and
+    /// Continue lets the game play on.
+    #[test]
+    fn bluetooth_headphones_switch_in_the_pause_menu_and_the_game_follows_the_sound() {
+        let pipe = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = pipe.clone();
+        let mut d = Driver::start("pause-bluetooth", true, move |tmp, cmd| {
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            let host = tmp.join("pocket-core-stand-in");
+            std::fs::write(&host, "").unwrap();
+            // The game's command pipe in the card's folder (`control::pocket_core` with POCKET_CORE_TEST), read as
+            // pocket-core reads it: every line pocket-ui sends the game.
+            let fifo = tmp.join("pocket-core.cmd");
+            let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            std::thread::spawn(move || loop {
+                use std::io::Read;
+                let Ok(mut f) = std::fs::File::open(&fifo) else { break };
+                let mut text = String::new();
+                let _ = f.read_to_string(&mut text);
+                heard.lock().unwrap().push_str(&text);
+            });
+            cmd.env("POCKETUI_HOST_BIN", host).env("POCKETUI_STATES", tmp.join("states")).env("POCKETUI_NAV_PROBE", tmp.join("nav.txt"))
+                .env("POCKET_CORE_TEST", "1").env("TMPDIR", tmp);
+        });
+        let said = |line: &str| pipe.lock().unwrap().lines().filter(|l| *l == line).count();
+        // Paired once, in Settings › Connections › Bluetooth (the mock's speaker), and connected there.
+        d.sees("Game Boy");
+        d.send("start\nl1\ndown\na");
+        d.sees("Search for devices");
+        d.send("down\na");
+        d.sees("JBL Flip 5");
+        d.send(&"down\n".repeat(5));
+        d.send("a");
+        d.sees("JBL Flip 5 is connected");
+        d.send("b");
+        d.wait(|d| !d.frame().contains("Search for devices"));
+        d.send("b");
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Tobu Tobu Girl");
+        d.send("a");
+        d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
+        d.send("home");
+        d.sees("Continue");
+        let on = |at: &'static str| move |q: &Record| q.at == at && q.placed.iter().any(|(_, s)| s == "‹nav:focus›");
+        let walk_to = |d: &mut Driver, at: &'static str, name: &str| -> Record {
+            for _ in 0..16 {
+                let r = record_until(d, on(at)).unwrap_or_else(|| panic!("{at}\n{}", nav_record(d)));
+                if r.selected().first().is_some_and(|n| n == name) {
+                    return r;
+                }
+                d.send("down");
+            }
+            panic!("{name} is not on {at}: {}", nav_record(d));
+        };
+        walk_to(&mut d, "pause:Main", "Options");
+        d.send("a");
+        let row = walk_to(&mut d, "pause:Options", "Bluetooth");
+        assert!(row.selected().last().is_some_and(|m| m == ">") && row.says("Open"), "Options › Bluetooth opens a page: {:?}", row.selected());
+        d.send("a");
+        let page = record_until(&mut d, on("pause:Bluetooth")).unwrap_or_else(|| panic!("A opens Options › Bluetooth\n{}", nav_record(&mut d)));
+        assert!(page.says("Options › Bluetooth") || page.text().iter().any(|t| t.contains("Bluetooth")), "{:?}", page.text());
+        let text = d.sees("JBL Flip 5");
+        assert!(text.contains("Xbox Wireless Controller") && text.contains("Connected"), "the paired devices with their state: {text}");
+        for found in ["8BitDo Ultimate 2C Wireless", "DualSense Wireless Controller", "Search for devices"] {
+            assert!(!text.contains(found), "nothing found nearby, no search in the game: {found}: {text}");
+        }
+        let speaker = walk_to(&mut d, "pause:Bluetooth", "JBL Flip 5");
+        assert!(speaker.says("Disconnect"), "A's hint says what it does: {:?}", speaker.text());
+        let before = said("audio route");
+        d.send("a");
+        d.sees("Disconnecting");
+        d.sees("JBL Flip 5 is disconnected.");
+        d.wait(|_| said("audio route") == before + 1);
+        assert!(d.log().contains("disconnected, the game's sound follows (told the game: true)"), "{}", d.log());
+        let speaker = walk_to(&mut d, "pause:Bluetooth", "JBL Flip 5");
+        assert!(speaker.says("Connect"), "{:?}", speaker.text());
+        d.send("a");
+        d.sees("Connecting");
+        d.sees("JBL Flip 5 is connected.");
+        d.wait(|_| said("audio route") == before + 2);
+        // B: back on Options' Bluetooth row; B again: the main page; Continue: the game plays on.
+        d.send("b");
+        let back = record_until(&mut d, on("pause:Options")).unwrap_or_else(|| panic!("B goes back to Options\n{}", nav_record(&mut d)));
+        assert_eq!(back.selected().first().map(String::as_str), Some("Bluetooth"));
+        d.send("b");
+        walk_to(&mut d, "pause:Main", "Continue");
+        let resumes = said("resume");
+        d.send("a");
+        assert!(record_until(&mut d, |q| q.at == "game").is_some(), "Continue goes back to the game\n{}", nav_record(&mut d));
+        d.wait(|_| said("resume") > resumes);
     }
 
     /// Options → Picture → Mode 7 (`mode7_hd`), as a player reaches it in every language: a Super Nintendo game on a

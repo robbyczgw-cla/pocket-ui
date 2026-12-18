@@ -1657,6 +1657,33 @@ mod tests {
     }
 }
 
+/// A QR code of `data` for a phone to scan from across the room, at most `size` pixels square at (`x`, `y`): the standard
+/// white margin of four modules round it, every module the same whole number of the screen's pixels and every edge on
+/// the screen's pixels (`scaled_layout::grid`: a 960x720 panel shows four canvas pixels as three, so modules and margin
+/// come in fours there). Centred in `size` across. Returns the white square painted (x, y, w, h), None when `data` makes
+/// no code.
+pub fn qr_sharp(c: &mut Canvas, x: i32, y: i32, size: i32, data: &str) -> Option<[i32; 4]> {
+    use qrcode::{Color, EcLevel, QrCode};
+    const QUIET: i32 = 4;
+    let code = QrCode::with_error_correction_level(data, EcLevel::M).ok()?;
+    let g = crate::scaled_layout::grid() as i32;
+    let modules = code.width() as i32;
+    let up = |v: i32| (v + g - 1).div_euclid(g) * g;
+    // The room left once the corner is moved onto the grid.
+    let cell = ((size - (g - 1)) / (modules + 2 * QUIET)).max(1);
+    let cell = if cell >= g { cell - cell % g } else { cell };
+    let total = cell * (modules + 2 * QUIET);
+    let (x, y) = (up(x + (size - total) / 2), up(y));
+    c.round_rect(x, y, total, total, cell.min(12), 0xffffff);
+    for (i, color) in code.to_colors().into_iter().enumerate() {
+        if color == Color::Dark {
+            let (mx, my) = (i as i32 % modules, i as i32 / modules);
+            c.rect(x + (QUIET + mx) * cell, y + (QUIET + my) * cell, cell, cell, 0x000000);
+        }
+    }
+    Some([x, y, total, total])
+}
+
 /// A QR code of `data`, `size` pixels square including a white margin of `quiet` modules (4 is the standard's; the
 /// pairing codes use 2), dark modules in black, centred in `size` across, at `y`. `even`: each module an even number of
 /// pixels, so that a 640×480 panel (the logical canvas halved) keeps them sharp.

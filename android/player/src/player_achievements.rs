@@ -150,6 +150,12 @@ impl Achievements {
         Snapshot::read(&self.snapshot, &self.rom).unwrap_or(Snapshot { state: State::Loading, ..Default::default() })
     }
 
+    /// The session's list file and the game's path it names (`Snapshot::read`), for the lower display's companion deck,
+    /// which reads the list as the session wrote it.
+    pub fn files(&self) -> (PathBuf, PathBuf) {
+        (self.snapshot.clone(), self.rom.clone())
+    }
+
     /// Ends the session before the core unloads (it reads the core's memory).
     pub fn close(&mut self) {
         if let Some(s) = self.session.take() {

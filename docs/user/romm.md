@@ -104,6 +104,20 @@ that aren't on this Pocket take. Press A and the page asks once more with the si
 to keep them. Only pictures pocket-ui downloaded for those games are deleted. Covers you set yourself and the pictures of
 games on this Pocket stay.
 
+## Box art from RomM first
+
+Picked the perfect covers in RomM already? Switch on **Box art from RomM first** on the RomM page. It starts **Off**, so
+nothing changes until you switch it on.
+
+| Row | Choices | What it does |
+|---|---|---|
+| **Box art from RomM first** | Off, On | **On** gives every game RomM has a cover for that cover first, before pocket-ui looks anywhere else. Games RomM doesn't have, games without a cover in RomM and covers RomM can't send get their box art the usual way, from the libretro collection and ScreenScraper. **Off** keeps the usual order. |
+
+It works for the box art that comes by itself, for the download in Settings → Games → [Box art & downloads](extras.md)
+and for **Look up artwork again** on a game's card. Box art already on your Pocket stays as it is, and so does a cover
+you chose yourself. To swap a cover for RomM's, open the game's card and choose **Look up artwork again**. Only the cover
+comes from RomM. Screenshots and title screens come the usual way.
+
 ## Your saves on every Pocket
 
 Pair two handhelds with the same RomM and play a game on one, then go on where you left it on the other. Your in-game

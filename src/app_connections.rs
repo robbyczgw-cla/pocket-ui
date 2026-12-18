@@ -492,7 +492,7 @@ mod tests {
         let mut open = OpenCard {
             card: Card::new(CardData { facts: source_facts.clone(), plain: true, ..Default::default() }),
             source_facts, item: Item::Game(0, 0), system: "gb".into(), name: "Pocket 2".into(),
-            path: "/roms/0.gb".into(), article: None,
+            path: "/roms/0.gb".into(), article: None, keepsake: None,
         };
         open.card.show_info();
         let index = connections::Index::build(vec![entry(0, "Pocket 2"), entry(1, "Pocket 3")]);
@@ -512,7 +512,7 @@ mod tests {
         let mut open = OpenCard {
             card: Card::new(CardData { facts: source_facts.clone(), ..Default::default() }),
             source_facts, item: Item::Game(0, 0), system: "gb".into(), name: "Pocket 2".into(),
-            path: "/roms/0.gb".into(), article: None,
+            path: "/roms/0.gb".into(), article: None, keepsake: None,
         };
         open.card.show_info();
         assert_eq!(open.card.press(Button::Down), Out::None);

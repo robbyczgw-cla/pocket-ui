@@ -72,6 +72,8 @@ impl App {
             colours: pocket_ui::palette::colours(),
             colours_before: pocket_ui::palette::colours(),
             desk_charge: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::DeskCharge),
+            lower_play: self.lower_play,
+            headphone_pause: self.headphone_pause,
         }
     }
 
@@ -190,6 +192,17 @@ impl App {
             self.cases_look_changed();
             settings = true;
         }
+        // As Settings › Screen & sound › While playing does it: kept for the next game start.
+        if s.lower_play != self.lower_play {
+            self.lower_play = s.lower_play;
+            settings = true;
+        }
+        // As Settings › Screen & sound › Headphone pause does it: applied at once and kept.
+        if s.headphone_pause != self.headphone_pause {
+            self.headphone_pause = s.headphone_pause;
+            pocket_ui::audio::set_headphone_pause(s.headphone_pause);
+            settings = true;
+        }
         if settings {
             self.save_settings();
         }
@@ -205,6 +218,15 @@ impl App {
         ">".to_string()
     }
 
+    /// The running version for the update tour and first-start `seen_version` (in mock runs `POCKETUI_NEW_IN` stands
+    /// in for a newer build, so fresh installs and upgrades both see the same mocked release version).
+    pub(crate) fn tour_current_version(&self) -> String {
+        std::env::var_os("POCKETUI_MOCK")
+            .and_then(|_| std::env::var("POCKETUI_NEW_IN").ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| update::app_version().to_string())
+    }
+
     /// Called as the loop goes idle: once per run, on the shelf with nothing over it (not over a game that On start
     /// continued, not over Settings), notes this version and shows its new cards if it has any.
     pub(crate) fn tour_tick(&mut self) {
@@ -217,18 +239,16 @@ impl App {
             return;
         }
         self.tour.checked = true;
-        // The journey tests' stand-in for a newer build (a mock run only, as `POCKETUI_UPDATE_HINT`).
-        let stand_in = std::env::var_os("POCKETUI_MOCK").and_then(|_| std::env::var("POCKETUI_NEW_IN").ok()).filter(|v| !v.is_empty());
-        let current = stand_in.as_deref().unwrap_or(update::app_version());
-        if !features::unseen(self.tour.seen_version.as_deref(), current) {
+        let current = self.tour_current_version();
+        if !features::unseen(self.tour.seen_version.as_deref(), &current) {
             return;
         }
-        let due: Vec<usize> = features::due_all(self.tour.seen_version.as_deref(), current).into_iter().filter(|&i| self.tour_offers(i)).collect();
+        let due: Vec<usize> = features::due_all(self.tour.seen_version.as_deref(), &current).into_iter().filter(|&i| self.tour_offers(i)).collect();
         println!("new in {current}: {} features (last seen {:?})", due.len(), self.tour.seen_version);
         // Noted before it shows: never more than once, also if the Pocket goes off with the tour open.
-        self.tour.seen_version = Some(current.to_string());
+        self.tour.seen_version = Some(current.clone());
         self.save_settings();
-        if let Some(tour) = UpdateTour::new(current, &due, self.switches()) {
+        if let Some(tour) = UpdateTour::new(&current, &due, self.switches()) {
             self.tour.update = Some(tour);
             self.tour.shown_this_run = true;
             // The shelf's touch targets go with it: a tap on its START hint that lands before the cards' first frame must
@@ -237,17 +257,24 @@ impl App {
             // And a finger already down drops its gesture: its lift is not a tap on the cards.
             self.touch_rec.reset();
             self.request_redraw();
+            self.second_redraw();
         }
     }
 
     pub(crate) fn tour_input(&mut self, b: Button) {
         if let Some(tour) = self.tour.update.as_mut() {
+            let before = tour.lower_preview();
             let out = tour.press(b);
             if let Some(s) = tour.take_switches() {
                 self.adopt_switches(&s);
             }
             if matches!(out, Out::Done | Out::Back) {
                 self.tour.update = None;
+                self.second_redraw();
+                return;
+            }
+            if self.tour.update.as_ref().map(|t| t.lower_preview()) != Some(before) {
+                self.second_redraw();
             }
             return;
         }

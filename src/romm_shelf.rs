@@ -1,6 +1,7 @@
 //! Settings → Games → RomM, how much of a big RomM library comes onto the card: **Show games** (all of the server's, or only
 //! those downloaded to this handheld) and **Box art for** (all games, or downloaded games only; a not-downloaded game's
-//! pictures then come when its card is opened). Kept in `<data>/romm/shelf.json`.
+//! pictures then come when its card is opened), and **Box art from RomM first** (RomM's covers before the libretro
+//! collection's and ScreenScraper's, `romm::covers_first`). Kept in `<data>/romm/shelf.json`.
 //!
 //! * An existing pairing without the file keeps All and All: nothing changes by itself. A new pairing writes the file with
 //!   Box art undecided; the first list read decides it ([`Prefs::decide`]): Downloaded games for a list of more than
@@ -55,6 +56,11 @@ pub struct Prefs {
     /// The list decided Box art for by its size: the page says so (cleared once the player changes the row).
     #[serde(default)]
     pub art_by_size: bool,
+    /// **Box art from RomM first**: a box art download asks RomM for the cover of a game it has before the libretro
+    /// collection and ScreenScraper (`romm::covers_first`). Off unless the player switches it on; kept in the file only
+    /// while on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub romm_first: bool,
 }
 
 impl Prefs {
@@ -208,6 +214,9 @@ pub fn art_paths(data_dir: &Path, system: &str, rom: &Path) -> Vec<PathBuf> {
 
 /// A path is ours to delete: `<data>/<art folder>/<one folder>/<name>.png`, no `..`, no link, a plain file.
 pub fn owned_art(data_dir: &Path, path: &Path) -> bool {
+    // The art folders are where the artwork is kept (`media_place`: the data folder, or the card's folder on Android).
+    let root = crate::media_place::dir(data_dir);
+    let data_dir = root.as_path();
     let Ok(rest) = path.strip_prefix(data_dir) else { return false };
     let parts: Vec<&str> = rest.components().filter_map(|c| match c {
         std::path::Component::Normal(s) => s.to_str(),
@@ -325,6 +334,25 @@ mod tests {
         assert_eq!(Prefs::load(&dir), p);
         std::fs::write(file(&dir), "{broken").unwrap();
         assert_eq!(Prefs::load(&dir), Prefs::default());
+    }
+
+    /// Box art from RomM first is off for every existing and new pairing, and the file says nothing of it until it is on:
+    /// a file of an older version reads the same, and switching it off writes the file as it was.
+    #[test]
+    fn box_art_from_romm_first_is_off_and_unwritten_until_switched_on() {
+        let dir = TestDir::new("romm-shelf-first");
+        assert!(!Prefs::load(&dir).romm_first, "no file: off");
+        assert!(!Prefs::default().for_new_pairing().romm_first, "a new pairing: off");
+        std::fs::create_dir_all(crate::romm::dir(&dir)).unwrap();
+        std::fs::write(file(&dir), r#"{"games":"downloaded","art":"all","art_by_size":false}"#).unwrap();
+        assert_eq!(Prefs::load(&dir), Prefs { games: Games::Downloaded, ..Prefs::default() }, "an older file reads as before");
+        let on = Prefs::update(&dir, |p| p.romm_first = true).unwrap();
+        assert!(on.romm_first && Prefs::load(&dir).romm_first && on.games == Games::Downloaded);
+        assert!(std::fs::read_to_string(file(&dir)).unwrap().contains("\"romm_first\": true"));
+        assert!(Prefs::load(&dir).for_new_pairing().romm_first, "pairing again keeps the choice");
+        Prefs::update(&dir, |p| p.romm_first = false).unwrap();
+        assert!(!std::fs::read_to_string(file(&dir)).unwrap().contains("romm_first"), "off is not written");
+        assert!(!Prefs::load(&dir).romm_first);
     }
 
     #[test]

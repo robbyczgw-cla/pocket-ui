@@ -2089,7 +2089,7 @@ impl App {
 
     /// ScreenScraper's photo of the game's real spine, stood up (docs/SCREENSCRAPER.md): asked for the first time a
     /// spine of the game is made (read on the thread), None until it is there and for a game without one.
-    fn spine_photo(&mut self, system: &str, rom: &Path) -> Option<Rc<Image>> {
+    pub(crate) fn spine_photo(&mut self, system: &str, rom: &Path) -> Option<Rc<Image>> {
         // Real spines Off: the painted spine, exactly as without ScreenScraper.
         if rom.as_os_str().is_empty() || system == "curator" || system == "sticker" || !self.screenscraper_shows(pocket_ui::screenscraper::Face::BoxSide) {
             return None;
@@ -2116,7 +2116,7 @@ impl App {
 
     /// A spine with the game's real spine photo when there is one (`media::photo_spine`: the photo alone, whole), else
     /// the painted one with its title (`media::spine_with`).
-    fn spine_or_photo(&mut self, photo: Option<&Image>, m: Medium, k: f32, look: Look, title: &str, want: f32) -> Pic {
+    pub(crate) fn spine_or_photo(&mut self, photo: Option<&Image>, m: Medium, k: f32, look: Look, title: &str, want: f32) -> Pic {
         photo
             .and_then(|ph| media::photo_spine(m, k, look, ph))
             .unwrap_or_else(|| media::spine_with(&mut self.text, m, k, look, title, want))
@@ -3463,6 +3463,10 @@ impl App {
                 self.cabinet.last_ajar = ajar;
             }
             art::blit_sheared(c, &front, x, y, rock * front.h as f32, 256, (0, scene_bottom(c.h)));
+            // The selected case all the way out: RetroAchievements on its front's lower corner (`ra_badge`).
+            if (s, i) == self.cabinet_cursor().unwrap_or((usize::MAX, 0)) {
+                self.paint_achievements_badge(c, case.item, (x, y, front.w, front.h));
+            }
             (x, y, front.w, front.h)
         } else {
             let info = self.case_info(case.item);
@@ -3516,8 +3520,19 @@ impl App {
         }
     }
 
+    /// The cases painted this frame, where they stand, with what they hold (the ticks of `app_pick`).
+    pub(crate) fn cabinet_cases_drawn(&self) -> Vec<((i32, i32, i32, i32), Item)> {
+        self.cabinet
+            .drawn
+            .iter()
+            .filter_map(|&(x, y, w, h, s, i)| Some(((x, y, w, h), self.cabinet.cab.shelves.get(s)?.cases.get(i)?.item)))
+            .collect()
+    }
+
     fn paint_cabinet_title(&mut self, c: &mut Canvas, s: usize, item: Item) {
         let (shelf, _) = self.shelf_name(self.cabinet.cab.shelves[s].key);
+        // Picking several games: how many are marked, in place of the shelf's name (`app_pick`).
+        let shelf = self.picking().map_or(shelf, super::app_pick::selected_line);
         self.paint_top_line(c, Some(&shelf), pal().dust);
         let (title, _, _, meta) = self.describe(item);
         let fav = self.is_favorite(item);
@@ -5594,12 +5609,17 @@ impl App {
         // Settings → Look → Lived-in shelf: the row's poses (`pocket_ui::lived_in`). A row that fits the shelf standing
         // straight (its props after its end) never grows past it: no stack then, and if it still would, no wider spaces,
         // and last no leaning either (0.5.2, mixed rows at 1280x720 had to scroll only for their stacks).
-        // Record-store divider tabs on larger alphabetical game shelves (12+ games, 2+ letter groups).
+        // Record-store divider tabs on larger alphabetical game shelves (40+ games, 2+ letter groups, Cozy extras › Letter tabs).
         // Keep a row that already fits with room for its bookend and props from overflowing or losing that space.
         let mut tab_groups: Option<Vec<char>> = if matches!(self.screen, super::Screen::Games(_) | super::Screen::Favorites) {
             let favs = (self.favourites_first && matches!(self.screen, super::Screen::Games(_))).then(|| self.favorites.path_set());
             let groups: Vec<char> = self.items.iter().map(|&i| self.letter_group_with(i, favs.as_ref())).collect();
-            pocket_ui::shelf_tabs::should_show_tabs(&groups, view).then_some(groups)
+            pocket_ui::shelf_tabs::should_show_tabs_when(
+                pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::LetterTabs),
+                &groups,
+                view,
+            )
+            .then_some(groups)
         } else {
             None
         };
@@ -6370,6 +6390,8 @@ impl App {
                     let rock = if playful { pocket_ui::playful::wiggle(pocket_ui::playful::secs(self.moved_at, now) - SHELF_TURN.as_secs_f32()) } else { 0.0 };
                     self.paint_ajar_game(c, item, sm, &front, (fx, fy), show_clip);
                     art::blit_sheared(c, &front, fx, fy, rock * front.h as f32, 256, show_clip);
+                    // RetroAchievements: how far the player is, on the front's lower corner (`ra_badge`).
+                    self.paint_achievements_badge(c, item, (fx, fy, front.w, front.h));
                 }
                 // Going into the console, the case turns its spine to you again where it stands (`insert_scene::Home`), as it
                 // turned its front to you coming out.

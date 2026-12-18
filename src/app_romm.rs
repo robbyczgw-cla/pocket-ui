@@ -66,6 +66,8 @@ pub(crate) enum RommNews {
     Shelf(pocket_ui::romm_shelf::Prefs),
     /// Show games changed and is kept: the shelf is read again.
     Rescan,
+    /// Box art from RomM first was switched on and is kept: games without box art get RomM's covers now.
+    FirstOn,
     /// A card's art couldn't start (another art download ran): the card may ask again.
     CardArtLater(PathBuf),
     /// A count of the page (`App::romm_count`, its number): the sizes, and the pictures Delete art would remove.
@@ -923,11 +925,12 @@ impl App {
         let (proxy, data) = (self.proxy.clone(), self.data_dir.clone());
         let r = self.romm.get_mut();
         let art_changed = r.shelf.art != prefs.art;
+        let first_on = prefs.romm_first && !r.shelf.romm_first;
         r.shelf = prefs;
         if let Some(p) = r.page.as_mut().filter(|p| p.shelf != prefs) {
             p.event(Event::Shelf(prefs));
         }
-        println!("romm: show games {:?}, box art for {:?}", prefs.games, prefs.art);
+        println!("romm: show games {:?}, box art for {:?}, from RomM first {}", prefs.games, prefs.art, prefs.romm_first);
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mine = LAST.fetch_add(1, Ordering::AcqRel) + 1;
         spawn("romm-shelf", move || {
@@ -939,10 +942,15 @@ impl App {
                     *p = prefs;
                 }
             });
+            // The box art download reads Box art from RomM first from the file (`romm::covers_first`): it starts once
+            // the choice is written.
+            if first_on && kept.as_ref().is_ok_and(|p| p.romm_first) {
+                Self::send_romm(&proxy, RommNews::FirstOn);
+            }
             match (kept, before) {
                 // `library::load_with` reads Show games from the file: the shelf is read again once it is written.
                 (Ok(p), Some(b)) if b != p.games => Self::send_romm(&proxy, RommNews::Rescan),
-                (Err(e), _) => println!("romm: can't keep Show games and Box art for: {e}"),
+                (Err(e), _) => println!("romm: can't keep Show games, Box art for and Box art from RomM first: {e}"),
                 _ => {}
             }
         });
@@ -1158,6 +1166,7 @@ impl App {
                     self.romm.get_mut().rescan_again = true;
                 }
             }
+            RommNews::FirstOn => self.auto_covers("Box art from RomM first"),
             RommNews::Counted(gen, sizes, files) => {
                 let r = self.romm.get_mut();
                 if gen == r.count_gen {
@@ -2263,7 +2272,7 @@ impl App {
         }))
     }
 
-    /// `--snapshot romm[:paired|:pairing|:code|:typing|:error|:old|:signedout|:busy|:unpair|:nolist|:empty]` draws the page with
+    /// `--snapshot romm[:paired|:pairing|:code|:typing|:error|:old|:signedout|:busy|:unpair|:nolist|:empty|:artfirst|:artfirston]` draws the page with
     /// made-up data.
     pub(crate) fn romm_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("romm") else { return false };
@@ -2276,11 +2285,12 @@ impl App {
         // states (`romm_states`): `states` its row, `statesoff` switched off.
         // Show games and Box art for (`romm_shelf`): `big` a new pairing's list of 12,345 games (art for downloaded games, the
         // page says why), `free` Delete art asking with the size, `downloaded` Show games: Downloaded.
+        // Box art from RomM first (`romm::covers_first`): `artfirst` its row Off, `artfirston` switched on.
         // Download BIOS files (`romm_bios`): `bios` its row, `biosbusy` 2 of 5 files, `biosdone` 3 downloaded, `biosall` all
         // here already, `biosnone` RomM has none, `biosread` a pairing RomM refused them ("Pair again").
         let account = Account { server: "http://192.0.2.10:8080".into(), user: "sam".into(), device_id: None, saves: mode != "savesread" };
         let summary = Summary { games: 214, systems: 9, skipped: 12, fetched: now_secs().saturating_sub(300), cut: false };
-        let paired = matches!(mode, "paired" | "busy" | "unpair" | "signedout" | "nolist" | "empty" | "saves" | "savesoff" | "saveswait" | "savesread" | "states" | "statesoff" | "justpaired" | "big" | "free" | "downloaded" | "bios" | "biosbusy" | "biosdone" | "biosall" | "biosnone" | "biosread");
+        let paired = matches!(mode, "paired" | "busy" | "unpair" | "signedout" | "nolist" | "empty" | "saves" | "savesoff" | "saveswait" | "savesread" | "states" | "statesoff" | "justpaired" | "big" | "free" | "downloaded" | "artfirst" | "artfirston" | "bios" | "biosbusy" | "biosdone" | "biosall" | "biosnone" | "biosread");
         let server = (!mode.is_empty() && mode != "typing").then(|| account.server.clone());
         let summary = match mode {
             "nolist" => None,
@@ -2354,6 +2364,12 @@ impl App {
                 page.sel = 1;
                 page.just_paired = true;
             }
+            "artfirst" | "artfirston" => {
+                page.sel = at(&page, Row::ArtFirst);
+                if mode == "artfirston" {
+                    page.press(a, a, b);
+                }
+            }
             "bios" | "biosbusy" | "biosdone" | "biosall" | "biosnone" | "biosread" => {
                 page.sel = at(&page, Row::Bios);
                 let report = |downloaded: usize, already: usize| pocket_ui::romm_bios::Report { downloaded: vec![PathBuf::from("scph5501.bin"); downloaded], already, ..Default::default() };
@@ -2388,6 +2404,7 @@ impl App {
             parts: Vec::new(),
             launch: None,
             cover: None,
+            cover_url: None,
             summary: None,
         };
         let make_item = |id: u64, file: &str, name: &str, size: u64| romm_download::Item {
@@ -2484,6 +2501,7 @@ impl App {
                     parts: Vec::new(),
                     launch: None,
                     cover: None,
+                    cover_url: None,
                     summary: None,
                 };
                 let account = Account { server: "http://192.0.2.10:8080".into(), user: "sam".into(), device_id: None, saves: true };
@@ -2553,7 +2571,7 @@ impl App {
         let (pad, font) = (NU_PAD, 34u32);
         self.sheet_header(c, SETTINGS_NAME);
         let a = match page.row() {
-            Row::Server | Row::ShowGames | Row::ArtFor => "Change",
+            Row::Server | Row::ShowGames | Row::ArtFor | Row::ArtFirst => "Change",
             Row::SyncSaves if page.may_sync_saves() => "Change",
             Row::SyncSaves => "Pair",
             Row::SyncStates => "Change",
@@ -3035,7 +3053,7 @@ mod bios_start_tests {
             ("/api/firmware".into(), firmware.0, firmware.1.as_bytes().to_vec()),
             ("/api/firmware/7/content/gba_bios.bin".into(), 200, vec![2; 16]),
         ]);
-        let entry = Entry { id: 20, system: "gba".into(), file: "Voxelburg.gba".into(), name: "Voxelburg".into(), size: 6, parts: Vec::new(), launch: None, cover: None, summary: None };
+        let entry = Entry { id: 20, system: "gba".into(), file: "Voxelburg.gba".into(), name: "Voxelburg".into(), size: 6, parts: Vec::new(), launch: None, cover: None, cover_url: None, summary: None };
         let b = bios.clone();
         let fetch = RommFetch {
             progress: Progress::default(),

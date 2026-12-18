@@ -461,6 +461,63 @@ fn case9_android16_virtual_back_dedupes_trailing_system_back_in_game_and_in_paus
 }
 
 #[test]
+fn case10_hardware_centre_key_acts_as_pause_and_chord_default_on_classic_and_rotate() {
+    use crate::handheld_profile::HandheldCaps;
+    use player_speed::{is_centre_pause_key, is_chord_key_for, ASSIST_KEY, FUNCTION_KEY, MENU_KEY};
+
+    let rotate = HandheldCaps::from_android("Anbernic", "RG Rotate", "rgrotate", (720, 720));
+    let classic = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic", "rp_classic", (1240, 1080));
+    let duo = HandheldCaps::from_android("Retroid", "Retroid Pocket Duo", "", (1920, 1080));
+    let unknown = HandheldCaps::from_android("Google", "Pixel 9", "", (2424, 1080));
+
+    assert!(rotate.centre_pause_key && classic.centre_pause_key);
+    assert!(!duo.centre_pause_key && !unknown.centre_pause_key);
+
+    for key in [MENU_KEY, FUNCTION_KEY, ASSIST_KEY] {
+        assert!(is_centre_pause_key(key));
+        assert!(is_chord_key_for(5, key, rotate.centre_pause_key), "RG Rotate accepts centre key {key}");
+        assert!(is_chord_key_for(5, key, classic.centre_pause_key), "Retroid Classic accepts centre key {key}");
+        assert!(!is_chord_key_for(5, key, duo.centre_pause_key), "Retroid Duo leaves centre key {key} untouched");
+        assert!(!is_chord_key_for(5, key, unknown.centre_pause_key), "unknown device leaves centre key {key} untouched");
+        // DPAD_CENTER (23) and Android system HOME (3) are never stolen even with centre_pause_key enabled.
+        assert!(!is_chord_key_for(5, 23, true));
+        assert!(!is_chord_key_for(5, 3, true));
+
+        let mut s = Speed::with_centre_pause(classic.centre_pause_key);
+        // Clean tap pauses on release while holding back game buttons during press.
+        assert_eq!(s.in_game_key(5, key, true, 100), Outcome::Consumed);
+        assert!(s.home_held());
+        assert_eq!(s.in_game_key(5, key, false, 140), Outcome::Pause, "centre key {key} tap opens pause");
+        assert!(!s.home_held());
+
+        // Centre key + R2 toggles fast-forward without opening pause.
+        assert_eq!(s.in_game_key(5, key, true, 200), Outcome::Consumed);
+        assert_eq!(s.in_game_key(5, 105, true, 210), Outcome::Pass);
+        assert_eq!(s.in_game_key(5, 105, false, 220), Outcome::Pass);
+        assert!(s.ff_on, "centre key {key} + R2 toggles fast-forward");
+        assert_eq!(s.in_game_key(5, key, false, 240), Outcome::Consumed, "no pause after shortcut");
+
+        // Centre key + L2 axis rewinds while held without opening pause.
+        assert_eq!(s.in_game_key(5, key, true, 300), Outcome::Consumed);
+        s.trigger(false, true);
+        assert!(s.rewind_held(), "centre key {key} + L2 rewinds");
+        s.trigger(false, false);
+        assert_eq!(s.in_game_key(5, key, false, 340), Outcome::Consumed);
+
+        // Standard BACK and BUTTON_MODE continue working unchanged alongside the centre key.
+        assert_eq!(s.in_game_key(5, BACK_KEY, true, 400), Outcome::Consumed);
+        assert_eq!(s.in_game_key(5, BACK_KEY, false, 440), Outcome::Pause);
+        assert_eq!(s.in_game_key(5, HOME_KEY, true, 500), Outcome::Consumed);
+        assert_eq!(s.in_game_key(5, HOME_KEY, false, 540), Outcome::Pause);
+
+        // On an unknown device, FUNCTION_KEY and ASSIST_KEY pass straight through untouched.
+        let mut std_speed = Speed::with_centre_pause(unknown.centre_pause_key);
+        assert_eq!(std_speed.in_game_key(5, key, true, 100), Outcome::Pass);
+        assert!(!std_speed.home_held());
+    }
+}
+
+#[test]
 fn configurable_ff_single_buttons_toggle_and_hold_consume_only_bound_key() {
     use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
     use crate::play_speed::FastForward;

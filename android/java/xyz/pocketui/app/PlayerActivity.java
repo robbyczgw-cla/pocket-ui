@@ -35,6 +35,7 @@ public final class PlayerActivity extends Activity {
     private GLSurfaceView surface;
     private SemanticView semantics;
     private android.media.AudioFocusRequest focus;
+    private AudioRoute.DisconnectWatch audioDisconnect;
     private volatile boolean ready;
     private volatile boolean tornDown;
     private volatile boolean teardownStopped;
@@ -138,6 +139,8 @@ public final class PlayerActivity extends Activity {
     /** The lower display while this game runs, null without one (the view names it in the launch). */
     private PlayerSecond lower;
     private native void nativeQuietAudio();
+    private native void nativeHeadphonesDisconnectedNow();
+    private native void nativeHeadphonesDisconnected();
     private native boolean nativeForeground(boolean screenWasOff);
     private final java.util.concurrent.atomic.AtomicInteger foregroundRequest = new java.util.concurrent.atomic.AtomicInteger();
     private boolean deferredSuspend; // GL thread only
@@ -344,12 +347,16 @@ public final class PlayerActivity extends Activity {
         coreGate.close();
         ready=false;
         if(firstTeardown){
+            if(audioDisconnect!=null){
+                audioDisconnect.stop(this);
+                audioDisconnect=null;
+            }
             if(startError!=null){
                 try{startError.dismiss();}catch(RuntimeException ignored){}
                 startError=null;
             }
             if(lower!=null){
-                lower.stop();
+                lower.end();
                 lower=null;
             }
             rosterHandler.removeCallbacks(rosterJob);
@@ -654,7 +661,7 @@ public final class PlayerActivity extends Activity {
                     gameVisible = true;
                     runOnUiThread(below::gameVisible);
                 }
-                if(below!=null&&!below.mode.isEmpty()&&state!=2){final int shows=nativeLowerState();if(shows>=0){final String slots=(shows&PlayerSecond.SLOTS_CHANGED)!=0?nativeLowerSlots():null;runOnUiThread(()->below.show(shows&0xf,slots));}}
+                if(below!=null&&!below.mode.isEmpty()&&state!=2){final int shows=nativeLowerState();if(shows>=0){final String slots=(shows&PlayerSecond.SLOTS_CHANGED)!=0?nativeLowerSlots():null;final boolean lowerPaused=(shows&PlayerSecond.PAUSED)!=0;runOnUiThread(()->below.show(shows&0xf,slots,lowerPaused));if((shows&PlayerSecond.COMPANION)!=0)below.companionChanged();}}
                 if (state==2) {ready=false;coreGate.close();coreGate.tornDown();runOnUiThread(()->{endSecondarySession("quit", true);finish();});}
                 else if (state==1) surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
                 else if (state==3) surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
@@ -777,18 +784,28 @@ public final class PlayerActivity extends Activity {
         queuePlayer(()->{if(nativeSystemBack(uptimeMs))surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);if(surface!=null){surface.requestApplyInsets();surface.requestRender();}}
+    /** Immediate headphone or Bluetooth disconnect handler: silences PCM on this thread first, then pauses on the GL thread. */
+    private void onHeadphonesDisconnected(){
+        if(tornDown||!ready||paused)return;
+        nativeHeadphonesDisconnectedNow();
+        queuePlayer(this::nativeHeadphonesDisconnected);
+        GLSurfaceView s=surface;if(s!=null)s.requestRender();
+    }
     @Override protected void onResume(){super.onResume();if(tornDown)return;if(lower!=null)lower.resumed(true);
         final boolean wake=screenWentOff;screenWentOff=false;
         foregroundRequest.set(wake ? 2 : 1);
         glPaused=false;
         surface.onResume();immersive();
         inputs.registerInputDeviceListener(inputListener,null);surface.requestRender();
+        if(audioDisconnect!=null)audioDisconnect.stop(this);
+        audioDisconnect=AudioRoute.DisconnectWatch.start(this,this::onHeadphonesDisconnected);
         // Woken over a plain lock screen: it goes, so leaving the game later lands on the shelf, not on the lock screen.
         if(wake){android.app.KeyguardManager keyguard=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);if(keyguard!=null&&keyguard.isKeyguardLocked()&&!keyguard.isKeyguardSecure())keyguard.requestDismissKeyguard(this,null);}controllersChanged(false);
         AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
         focus=new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(change->{if(change<0){queueSuspend();surface.requestRender();}}).build();audio.requestAudioFocus(focus);
     }
     @Override protected void onPause(){volumeCombo.reset();if(lower!=null)lower.resumed(false);if(inputs!=null)inputs.unregisterInputDeviceListener(inputListener);
+        if(audioDisconnect!=null){audioDisconnect.stop(this);audioDisconnect=null;}
         if(tornDown){if(focus!=null)((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocusRequest(focus);super.onPause();return;}
         screenWentOff=!((android.os.PowerManager)getSystemService(POWER_SERVICE)).isInteractive();
         if(screenWentOff){wakeIntoGame();android.util.Log.i("PocketMvp","player: the screen went off");}

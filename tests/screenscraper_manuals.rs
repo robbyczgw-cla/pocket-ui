@@ -121,9 +121,8 @@ fn shot(tmp: &Path, lib: &Path, stub: &Option<Stub>, name: &str, state: &str, si
     buf
 }
 
-/// The Details page (`game_box` off) at 640x480 with Down pressed four times: the rows under the facts in view, Game
-/// manual selected where there is one.
-const CARD: &str = "curator:card:snes:Super Mario World:4";
+/// Game details' Manual & media page at 640x480: its rows, Game manual among them where there is one.
+const CARD: &str = "details:snes:Super Mario World:dra";
 
 #[test]
 fn without_a_manual_the_details_page_is_exactly_todays() {

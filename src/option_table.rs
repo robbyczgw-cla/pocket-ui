@@ -107,6 +107,7 @@ pub const GROUPS: &[Group] = &[
                     c("bloom", "Bloom"),
                     c("lcd", "LCD grid"),
                     c("simpletex", "SimpleTex"),
+                    c("pixeltrans", "Pixel Transparency"),
                     c("scanlines", "Scanlines"),
                     c("oldtv", "Old TV"),
                     c("trinitron", "Trinitron"),
@@ -128,7 +129,7 @@ pub const GROUPS: &[Group] = &[
                 key: "effect",
                 name: "Effect",
                 desc: "Shader overlay on the image.",
-                choices: &[c("none", "None"), c("grid", "LCD grid"), c("simpletex", "SimpleTex"), c("scanlines", "Scanlines"), c("crt", "Old TV"), c("trinitron", "Trinitron"), c("softglow", "Bloom"), c("smooth", "Smooth")],
+                choices: &[c("none", "None"), c("grid", "LCD grid"), c("simpletex", "SimpleTex"), c("pixeltrans", "Pixel Transparency"), c("scanlines", "Scanlines"), c("crt", "Old TV"), c("trinitron", "Trinitron"), c("softglow", "Bloom"), c("smooth", "Smooth")],
                 default: 0,
                 shown_when: Some((LOOK, "custom")),
             },
@@ -471,6 +472,7 @@ pub fn value_descs(key: &str) -> &'static [(&'static str, &'static str)] {
             ("none", "Clean image with no shader overlay."),
             ("grid", "Subtle pixel grid like a classic handheld LCD."),
             ("simpletex", "Bright LCD micro-texture with a fine pixel grid, sharp at any scale."),
+            ("pixeltrans", "Reflective LCD backing with soft pixel shadows and a fine grid."),
             ("scanlines", "Beam-style scanlines: deep gaps in shadows that bloom in highlights."),
             ("crt", "Scanlines with a soft CRT glow. Pair with a Screen frame for the full TV."),
             ("trinitron", "Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow."),
@@ -580,6 +582,7 @@ pub fn extra_descs(key: &str) -> Vec<&'static str> {
     let mut all: Vec<&'static str> = look::ALL.iter().map(|l| look::explain(*l, false)).collect();
     all.push(look::explain(look::Look::LcdGrid, true));
     all.push(look::explain(look::Look::SimpleTex, true));
+    all.push(look::explain(look::Look::PixelTransparency, true));
     all
 }
 
@@ -594,7 +597,7 @@ pub fn sub_choice_shown(setting: &Setting, parent_value: &str, effect: Option<&s
     }
     setting.key == "lcd_colour"
         && key == LOOK
-        && (parent_value == "simpletex" || (parent_value == "custom" && effect.is_some_and(|e| matches!(e, "grid" | "simpletex"))))
+        && (matches!(parent_value, "simpletex" | "pixeltrans") || (parent_value == "custom" && effect.is_some_and(|e| matches!(e, "grid" | "simpletex" | "pixeltrans"))))
 }
 
 
@@ -623,7 +626,7 @@ pub(crate) fn frame_systems(value: &str) -> Option<&'static [&'static str]> {
 /// handheld view offers these and no others: every other Linux value reads as the one that draws the same (`android_reading`).
 pub const ANDROID_VALUES: &[(&str, &[&str])] = &[
     ("scaling", &["native", "aspect", "fullscreen"]),
-    (LOOK, &["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "scanlines", "oldtv", "trinitron"]),
+    (LOOK, &["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "scanlines", "oldtv", "trinitron"]),
     ("frame", &["none", "auto", "console", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]),
 ];
 
@@ -650,6 +653,7 @@ pub fn android_look(sharpness: &str, effect: &str) -> look::Look {
         ("trinitron", _) => look::Look::Trinitron,
         ("grid", _) => look::Look::LcdGrid,
         ("simpletex", _) => look::Look::SimpleTex,
+        ("pixeltrans", _) => look::Look::PixelTransparency,
         ("softglow", _) => look::Look::Bloom,
         ("smooth", _) => look::Look::Smooth,
         (_, "soft") => look::Look::Soft,

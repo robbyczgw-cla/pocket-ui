@@ -277,6 +277,10 @@ Label	ラベル
 
 # --- My rating, sort orders, Surprise me (Curator)
 Status and rating	ステータスと評価
+Completed!	クリア！
+Finished	クリア日
+Well played!	おつかれさま！
+Keepsake	記念カード
 My rating	自分の評価
 Rating	評価
 None. Press Y	なし・Y
@@ -801,6 +805,21 @@ Pairing did not work. Put the device in pairing mode first, then try again.	ペ�
 Paired, but it could not be set to reconnect by itself. Forget it and pair it again.	ペアリングできましたが、自動再接続を設定できませんでした。登録解除して再ペアリングしてください。
 Paired, but it did not connect. Switch the device on and press A again.	ペアリングできましたが接続できませんでした。機器の電源を入れてもう一度 A を押してください。
 It did not disconnect. Switch the device off instead.	切断できませんでした。代わりに機器の電源を切ってください。
+Options › Bluetooth	オプション › Bluetooth
+Connect or disconnect paired headphones and controllers without leaving the game.	ゲームを終了せずに、ペアリング済みのヘッドホンやコントローラーを接続・切断します。
+Looking for paired devices	ペアリング済みの機器を確認中
+It did not answer. Switch the device off instead.	応答がありません。代わりに機器の電源を切ってください。
+A disconnects it. The sound goes back to the speaker.	A で切断します。音はスピーカーに戻ります。
+A connects it. The game's sound moves to it.	A で接続します。ゲームの音がこの機器に切り替わります。
+A disconnects it.	A で切断します。
+A connects it. Turn it on first.	A で接続します。先に機器の電源を入れてください。
+Bluetooth is off. A turns it on.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	Bluetooth はオフです。A でオンにします。\n新しいヘッドホンやコントローラーは 設定 › 接続 › Bluetooth でペアリングします。
+Pair headphones or a controller in Settings › Connections › Bluetooth first.	先に 設定 › 接続 › Bluetooth でヘッドホンかコントローラーをペアリングしてください。
+A turns Bluetooth off.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	A で Bluetooth をオフにします。\n新しいヘッドホンやコントローラーは 設定 › 接続 › Bluetooth でペアリングします。
+Bluetooth did not start	Bluetooth が起動しませんでした
+Bluetooth is starting	Bluetooth を起動中
+No paired devices yet	ペアリング済みの機器はまだありません
+Bluetooth is not available	Bluetooth は使用できません
 It could not be forgotten. Switch Bluetooth off and on, then try again.	登録解除できませんでした。Bluetooth を一度オフにしてからオンにし、もう一度お試しください。
 Connected	接続済み
 Trusted	信頼済み
@@ -3294,6 +3313,10 @@ Not listening	接続待ち停止
 {t} It tries again every 30 seconds.	{t}30 秒ごとに再試行します。
 Waiting for Wi-Fi	Wi-Fi 待機中
 It listens on your Wi-Fi and on Tailscale. Connect to Wi-Fi (Settings › Connections › Wi-Fi) or switch Tailscale on.	Wi-Fi と Tailscale 上で待ち受けます。Wi-Fi に接続する（設定 › 接続 › Wi-Fi）か、Tailscale をオンにしてください。
+Turn on to browse your library in any browser on your home network. The URL appears here.	オンにすると、ホームネットワーク上のどのブラウザでもライブラリを見られます。URL はここに表示されます。
+It listens on your home network. Connect to a network in Android's settings.	ホームネットワーク上で待機します。Android の設定でネットワークに接続してください。
+Every browser needs a code. Unencrypted, so use it on your home network only. Pauses while gaming.	どのブラウザにもコードが必要です。暗号化されないため、ホームネットワークでのみ使ってください。プレイ中は一時停止します。
+Another app is using port {n}.	別のアプリがポート {n} を使用しています。
 Pair a browser	ブラウザをペアリング
 No code: the Pocket gave no random numbers.	コードを生成できません：Pocket から乱数を取得できませんでした。
 1.  Scan this with your phone's camera,	1.  スマホのカメラで読み取るか、
@@ -4885,6 +4908,11 @@ Brighten Solar Sensor	太陽センサーを明るく
 Darken Solar Sensor	太陽センサーを暗く
 # Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
 Game info	ゲーム情報
+Game box	ゲームパッケージ
+Shows the selected game's box below, to turn with your finger.	選んだゲームのパッケージを下の画面に表示し、指で回せます。
+Front	表
+Spine	背
+Back​	裏
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Android ゲームパッド / タッチ操作：機種
@@ -5663,6 +5691,9 @@ Search all RomM games	RomMの全ゲームを検索
 Every game here and on RomM is searched, {n} in all. Small typos are fine.	ここと RomM にある全 {n} 本のゲームを検索します。多少の入力ミスがあっても見つかります。
 Box art comes only for games on this Pocket.	カバーはこの Pocket にあるゲームだけに付きます。
 Box art for every RomM game. Takes SD card space.	RomM の全ゲームにカバーを付けます。SD カードの容量を使います。
+Box art from RomM first	RomM のカバーを優先
+Your RomM covers come first, then the usual sources.	RomM のカバーを先に、次にいつもの取得元を使います。
+Off: box art from the usual sources first.	オフ：まずいつもの取得元からカバーを取得します。
 Deletes pictures of RomM games not on this Pocket.	この Pocket にない RomM ゲームの画像を削除します。
 Delete {s} of pictures?	画像（{s}）を削除しますか？
 Delete {s} of pictures? Press A again; B keeps them.	画像（{s}）を削除しますか？もう一度 A で削除、B で残します。
@@ -5783,6 +5814,10 @@ New save from {s}	{s} からの新しいセーブ
 Save given to {s}	{s} へセーブを送信
 Not synced with {s}: pair again	{s} と未同期：再ペアリングしてください
 Not synced with {s}: it did not answer right	{s} と未同期：応答が不正でした
+Not synced with {s}: update both handhelds	{s} と未同期：両方の端末を更新してください
+Update needed	アップデートが必要
+Update pocket-ui on both handhelds to sync.	同期するには両方の端末で pocket-ui を更新してください。
+Pair again to sync with this handheld.	この端末と同期するには再ペアリングしてください。
 1 save not synced with {s}	{s} と未同期のセーブ 1 件
 {n} saves not synced with {s}	{s} と未同期のセーブ {n} 件
 A: sync status and recent saves. X: unpair.	A：同期状況と最近のセーブ。X：ペアリング解除。
@@ -6814,6 +6849,12 @@ Wii U games play in Cemu's Android build, which isn't installed. Get it from git
 Custom LEDs	カスタムLED
 Set each light's colour, effect and brightness on its own under Custom LEDs.	カスタムLEDで各ライトの色、エフェクト、明るさを個別に設定します。
 The essential buttons at a glance, on one page.	よく使う基本ボタンを1ページで確認できます。
+Discord & feedback	Discordとフィードバック
+Join our community on Discord: scan a code with your phone.	Discordのコミュニティに参加しよう：スマホでコードを読み取ってください。
+Come say hi on Discord	Discordで気軽にあいさつを
+Ask questions, share your feedback and ideas, and meet other players.	質問したり、感想やアイデアを伝えたり、ほかのプレイヤーと交流しよう。
+Scan the code with your phone's camera, or type:	スマホのカメラでコードを読み取るか、次を入力：
+Found a bug? Report a problem in Help & tools gathers the details for a bug report.	バグを見つけたら、ヘルプとツールの問題を報告でバグ報告に必要な情報をまとめられます。
 Quick settings on the shelf; pause menu in a game.	棚ではクイック設定、ゲーム中はポーズメニューを開きます。
 Quick settings on the shelf; pause menu in a game (Back too).	棚ではクイック設定、ゲーム中はポーズメニュー（戻るボタンも可）。
 Quick settings on Home; back in menus; pause menu in a game.	ホームではクイック設定、メニューでは戻る、ゲーム中はポーズメニュー。
@@ -7294,6 +7335,30 @@ Game details	ゲームの詳細
 3D Box	3Dケース
 Play & options	プレイと設定
 Manual & media	説明書とメディア
+Start the game and choose how it runs.	ゲームを始めて、動かし方を選びます。
+Your progress, your save states and their backups.	進行状況、ステートセーブ、そのバックアップ。
+What the game is and how far you are.	どんなゲームか、どこまで進んだか。
+The manual, the 3D box and the pictures.	説明書、3Dケース、画像。
+Your own touches, and tidying up.	自分だけの工夫と、整理整頓。
+Continue right where you stopped.	前回やめたところから続けます。
+Start the game.	ゲームを始めます。
+The emulator this game starts in.	このゲームを動かすエミュレーター。
+The console's page and its emulators.	ゲーム機のページとエミュレーター。
+Pick up from one of your saved moments.	保存した場面から再開します。
+What the game is about.	どんなゲームか。
+Developer, publisher, genre and more.	開発元、発売元、ジャンルなど。
+How far you are and how much you like it.	進み具合とお気に入り度。
+Keep it close at hand in your Favourites.	お気に入りに入れて、いつでもすぐ遊べます。
+Turn the case over and read the back.	ケースを裏返して裏面を読みます。
+Spin the box	ケースを回す
+Turn the whole case round and look at every side.	ケースをぐるりと回して、すべての面を見ます。
+Show back	裏を見る
+Show front	表を見る
+Turn	回す
+Side	面
+Picture, controls and speed for this game.	このゲームの画面、操作、速度。
+Cover, game match and fresh pictures.	カバー、ゲームの照合、新しい画像。
+Switch section	セクション切替
 Remove from Favourites	お気に入りから削除
 Companion	仲間
 Cat	ネコ
@@ -7390,6 +7455,54 @@ Map	マップ
 Console desk	本体の机
 While playing	プレイ中の表示
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	ゲーム中の下画面：暗いまま、本体の机、または説明書とメモ。タップで切り替え。
+# Night volume & headphone disconnect auto-pause
+Night {n}%	ナイト {n}%
+Headphone pause	ヘッドホン一時停止
+Pause and mute the game right away if your headphones disconnect.	ヘッドホンが外れたらすぐにゲームを一時停止して消音します。
+Headphones disconnected. Game paused.	ヘッドホンが切断されました。一時停止しました。
+# --- Android: visible save mirror and standalone emulator save protection (android_save_mirror, app_save_backup)
+Save mirror	セーブミラー
+Emulator app saves	外部エミュレータのセーブ
+Mirror now	今すぐミラー
+Restore from folder	フォルダから復元
+Mirror saves, settings and emulator saves to pocket-ui/, or back up to a file.	セーブ、設定、エミュレータのセーブを pocket-ui/ にミラーするか、ファイルへバックアップします。
+Mirrors saves, save states and central settings to pocket-ui/ in visible storage. Newer saves are never overwritten.	セーブ、ステートセーブ、主な設定を可視ストレージの pocket-ui/ にミラーします。新しいセーブは決して上書きされません。
+Snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 and Azahar into pocket-ui/standalone-saves/.	Dolphin、DuckStation、PPSSPP、NetherSX2、Azahar の可視セーブを pocket-ui/standalone-saves/ にスナップショット保存します。
+Updates pocket-ui/ right now with your latest saves, settings and standalone emulator saves.	最新のセーブ、設定、外部エミュレータのセーブで今すぐ pocket-ui/ を更新します。
+Restores saves, save states and central settings from pocket-ui/. Newer saves on this device stay untouched.	pocket-ui/ からセーブ、ステートセーブ、主な設定を復元します。この端末にある新しいセーブはそのまま残ります。
+Updating your pocket-ui/ mirror folder.	pocket-ui/ ミラーフォルダを更新しています。
+Restoring saves and settings from pocket-ui/.	pocket-ui/ からセーブと設定を復元しています。
+Turn Save mirror on first to update your pocket-ui/ folder.	pocket-ui/ フォルダを更新するには、先にセーブミラーをオンにしてください。
+Allow access to all files in Android settings to use the save mirror.	セーブミラーを使うには、Android の設定ですべてのファイルへのアクセスを許可してください。
+The chosen storage is not available right now. Check that the card is inserted.	選択したストレージが現在使えません。カードが差し込まれているか確認してください。
+No pocket-ui/ folder with saves or settings was found on this device.	この端末にセーブや設定を含む pocket-ui/ フォルダが見つかりませんでした。
+Restored saves and settings from pocket-ui/.	pocket-ui/ からセーブと設定を復元しました。
+Mirroring…	ミラー中…
+Found	検出済み
+Internal storage	内部ストレージ
+Storage card ({s})	ストレージカード ({s})
+The mirror folder path is a symlink and was refused for safety.	ミラーフォルダのパスがシンボリックリンクのため、安全のため拒否しました。
+Could not open the pocket-ui/ mirror folder. Check that the storage is available.	pocket-ui/ ミラーフォルダを開けませんでした。ストレージが利用可能か確認してください。
+No pocket-ui/ folder was found on that storage.	そのストレージに pocket-ui/ フォルダが見つかりませんでした。
+No saves or settings were found in pocket-ui/.	pocket-ui/ 内にセーブや設定が見つかりませんでした。
+The pocket-ui/ folder manifest could not be read.	pocket-ui/ フォルダのマニフェストを読み取れませんでした。
+This mirror folder was made by a newer pocket-ui. Update the app first.	このミラーフォルダは新しいバージョンの pocket-ui で作成されています。先にアプリを更新してください。
+Mirrored saves for 1 game to pocket-ui/.	1 本のゲームのセーブを pocket-ui/ にミラーしました。
+Mirrored saves for {n} games to pocket-ui/.	{n} 本のゲームのセーブを pocket-ui/ にミラーしました。
+Updated pocket-ui/ mirror folder.	pocket-ui/ ミラーフォルダを更新しました。
+Your pocket-ui/ folder is already up to date.	pocket-ui/ フォルダはすでに最新です。
+Protected standalone saves for 1 emulator app.	1 つのエミュレータアプリの独立セーブを保護しました。
+Protected standalone saves for {n} emulator apps.	{n} つのエミュレータアプリの独立セーブを保護しました。
+Kept 1 newer or conflicting file in pocket-ui/ untouched.	pocket-ui/ 内の新しいまたは競合する 1 件のファイルはそのまま残しました。
+Kept {n} newer or conflicting files in pocket-ui/ untouched.	pocket-ui/ 内の新しいまたは競合する {n} 件のファイルはそのまま残しました。
+Some files could not be mirrored. Check storage space and permissions.	一部のファイルをミラーできませんでした。空き容量と権限を確認してください。
+Restored saves for 1 game from pocket-ui/.	pocket-ui/ から 1 本のゲームのセーブを復元しました。
+Restored saves for {n} games from pocket-ui/.	pocket-ui/ から {n} 本のゲームのセーブを復元しました。
+Restored pocket-ui settings from pocket-ui/.	pocket-ui/ から pocket-ui の設定を復元しました。
+Kept 1 newer or conflicting file on this device untouched.	この端末上の新しいまたは競合する 1 件のファイルはそのまま残しました。
+Kept {n} newer or conflicting files on this device untouched.	この端末上の新しいまたは競合する {n} 件のファイルはそのまま残しました。
+Some files in pocket-ui/ could not be restored. Existing saves were kept.	pocket-ui/ の一部ファイルを復元できませんでした。既存のセーブはそのまま残りました。
+Everything from pocket-ui/ is already on this device.	pocket-ui/ の内容はすでにこの端末にあります。
 # Android player configurable fast-forward and rewind hotkeys
 Fast-forward button	早送りボタン
 Fast-forward mode	早送りモード
@@ -7415,3 +7528,155 @@ Hold L3	L3 長押し
 Hold R3	R3 長押し
 Hold Select + R2	SELECT + R2 長押し
 Hold Select + L2	SELECT + L2 長押し
+# --- Settings › Games › Move from another card (app_card_import.rs, sd_import.rs)
+Move from another card	別のカードから引っ越す
+Copy games, saves, BIOS files and box art from another handheld's card. Nothing here is replaced.	別の携帯機のカードからゲーム、セーブ、BIOS ファイル、カバーをコピーします。ここにあるものは置き換えません。
+Looking for another card.	別のカードを探しています。
+No other card found. Put the card from your other handheld in the second slot or connect it by USB, then open this page again.	別のカードが見つかりません。もう一台の携帯機のカードを2つ目のスロットに入れるか USB で接続してから、このページをもう一度開いてください。
+Copy to this handheld	この携帯機にコピー
+Card	カード
+Copy	コピー
+Stopping after this file.	このファイルの後で止めます。
+A list of every copied file is in pocket-ui's card-imports folder.	コピーしたファイルの一覧は pocket-ui の card-imports フォルダにあります。
+Second card	2枚目のカード
+Copying {n} of {m} files.	{m} 件中 {n} 件のファイルをコピー中です。
+Not enough free space here: needs {s}, {s2} free. Settings › System › Storage shows what can go.	空き容量が足りません。必要 {s}、空き {s2}。設定 › システム › ストレージで消せるものを確認できます。
+Needs {s}, {s2} free here.	必要 {s}、ここの空き {s2}。
+Needs {s}.	必要 {s}。
+1 save here is different and stays as it is.	ここにあるセーブ 1 件は内容が異なるため、そのまま残ります。
+{n} saves here are different and stay as they are.	ここにあるセーブ {n} 件は内容が異なるため、そのまま残ります。
+1 file here is different and stays as it is.	ここにあるファイル 1 件は内容が異なるため、そのまま残ります。
+{n} files here are different and stay as they are.	ここにあるファイル {n} 件は内容が異なるため、そのまま残ります。
+1 game of this card is on the shelf already.	このカードのゲーム 1 本はすでに棚にあります。
+{n} games of this card are on the shelf already.	このカードのゲーム {n} 本はすでに棚にあります。
+1 save	セーブ 1 件
+{n} saves	セーブ {n} 件
+1 BIOS file	BIOS ファイル 1 件
+{n} BIOS files	BIOS ファイル {n} 件
+1 cover	カバー 1 枚
+{n} covers	カバー {n} 枚
+No games, saves or BIOS files found on the other card.	別のカードにゲーム、セーブ、BIOS ファイルが見つかりませんでした。
+That is this handheld's own games folder. Nothing to move.	それはこの携帯機自身のゲームフォルダです。引っ越すものはありません。
+Not enough free space here for everything. Nothing was copied.	すべてを入れる空き容量がありません。何もコピーしていません。
+Everything from the other card is here already.	別のカードの内容はすべてここにあります。
+Stopped before the end. Open it again to copy the rest.	途中で止めました。もう一度開くと残りをコピーします。
+The other card stayed untouched.	別のカードは変更していません。
+Nothing was copied.	何もコピーしていません。
+Copied 1 file from the other card.	別のカードからファイルを 1 件コピーしました。
+Copied {n} files from the other card.	別のカードからファイルを {n} 件コピーしました。
+1 save here was different and stayed as it was.	ここにあるセーブ 1 件は内容が異なったため、そのまま残しました。
+{n} saves here were different and stayed as they were.	ここにあるセーブ {n} 件は内容が異なったため、そのまま残しました。
+1 file here was different and stayed as it was.	ここにあるファイル 1 件は内容が異なったため、そのまま残しました。
+{n} files here were different and stayed as they were.	ここにあるファイル {n} 件は内容が異なったため、そのまま残しました。
+1 file could not be copied. Check the card and the free space.	1 件のファイルをコピーできませんでした。カードと空き容量を確認してください。
+{n} files could not be copied. Check the card and the free space.	{n} 件のファイルをコピーできませんでした。カードと空き容量を確認してください。
+Could not check free space here. Nothing was copied.	ここの空き容量を確認できませんでした。何もコピーされませんでした。
+A file on the other card is too large for this card's file system. Nothing was copied.	別のカード上のファイルがこのカードのファイルシステムに対して大きすぎます。何もコピーされませんでした。
+The card changed after the scan. Open this page again before copying.	スキャン後にカードが変わりました。コピーする前にこのページを開き直してください。
+Stopped because the card ran out of free space.	カードの空き容量がなくなったため停止しました。
+1 copied file could not be confirmed on the card.	コピーされた 1 件のファイルをカード上で確認できませんでした。
+{n} copied files could not be confirmed on the card.	コピーされた {n} 件のファイルをカード上で確認できませんでした。
+The import list could not be saved.	インポート一覧を保存できませんでした。
+By status	状況別
+Any status	すべての状況
+Filter by name	名前で絞り込み
+Favourites only	お気に入りのみ
+Added to favourites	お気に入りに追加しました
+Removed from favourites	お気に入りから外しました
+No game here matches these filters.	この条件に合うゲームはありません。
+On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.	Android ではプレイヤーがセーブを専用フォルダに保存します。Pocket の 設定 › システム › セーブバックアップ でバックアップしてください。
+Show more	もっと見る
+Another shelf has that name. Pick another one.	その名前は別の棚で使われています。別の名前にしてください。
+Two shelves have that name. Rename one on the Pocket first.	同じ名前の棚が2つあります。先にPocketでどちらかの名前を変えてください。
+Wait a second, then type the code again.	少し待ってから、もう一度コードを入力してください。
+Artwork storage	カバーの保存先
+Keep box art and manuals on internal storage or a memory card.	カバーと説明書を内部ストレージかメモリーカードに保存します。
+microSD card	microSD カード
+microSD card ({s})	microSD カード ({s})
+Box art, game pictures and manuals use {s} of internal storage. A microSD card can hold them instead.	カバー、ゲーム画像、説明書が内部ストレージを {s} 使っています。代わりに microSD カードに保存できます。
+Box art, game pictures and manuals use {s} on the microSD card, in pocket-ui-media.	カバー、ゲーム画像、説明書は microSD カードの pocket-ui-media に {s} あります。
+Saves and settings always stay on internal storage.	セーブデータと設定はいつも内部ストレージに残ります。
+Press A to move your artwork ({s}) to the microSD card.	A を押すとカバー ({s}) を microSD カードに移します。
+Press A to move your artwork ({s}) back to internal storage.	A を押すとカバー ({s}) を内部ストレージに戻します。
+No microSD card found. Insert one to keep your artwork there.	microSD カードが見つかりません。カバーを保存するにはカードを入れてください。
+Allow access to all files in Android settings to keep your artwork on a microSD card.	カバーを microSD カードに保存するには、Android の設定ですべてのファイルへのアクセスを許可してください。
+The microSD card is not inserted. Your box art shows again when you put it back.	microSD カードが入っていません。カードを戻すとカバーがまた表示されます。
+Moving your artwork: {s} of {s2}.	カバーを移動中: {s2} 中 {s}。
+B stops and keeps everything where it was.	B で中止して、すべて元のままにします。
+Done. Your artwork is on the microSD card now, and {s} of internal storage is free again.	完了。カバーは microSD カードに移り、内部ストレージが {s} 空きました。
+Done. Your artwork is on the microSD card now.	完了。カバーは microSD カードに移りました。
+Done. Your artwork is back on internal storage.	完了。カバーは内部ストレージに戻りました。
+Not enough room: your artwork needs {s} and only {s2} is free. Nothing was moved.	空き容量が足りません。カバーには {s} 必要ですが、空きは {s2} だけです。何も移動していません。
+Stopped. Your artwork stays where it was.	中止しました。カバーは元の場所のままです。
+The move didn't finish, so your artwork stays where it was. Check the card and try again.	移動が完了しなかったため、カバーは元の場所のままです。カードを確認して、もう一度お試しください。
+Artwork	カバー
+Free on internal storage	内部ストレージの空き
+Free on the microSD card	microSD カードの空き
+Not inserted	入っていません
+Keep artwork on	カバーの保存先
+Pick several games	複数のゲームを選ぶ
+Mark more games on the shelf, then change them all at once.	棚のゲームをさらに選んで、まとめて変更できます。
+{n} selected	{n} 本選択中
+Mark	選ぶ
+Unmark	選択解除
+Actions	操作
+Mark a game with A first.	まず A でゲームを選んでください。
+Add a label	ラベルを付ける
+Set status	ステータスを設定
+No labels yet. Make one on a game's card.	ラベルはまだありません。ゲームのカードで作れます。
+Removed 1 game from Favourites.	1 本のゲームをお気に入りから外しました。
+Removed {n} games from Favourites.	{n} 本のゲームをお気に入りから外しました。
+Status for {t}: {t2}	{t}のステータス：{t2}
+Label on {t}: {s}	{t}にラベル：{s}
+1 game hidden. Settings › Games › Hidden games brings it back.	1 本のゲームを非表示にしました。「設定 › ゲーム › 非表示のゲーム」から再表示できます。
+1 game hidden. Settings › System › Storage brings it back.	1 本のゲームを非表示にしました。「設定 › システム › ストレージ」から再表示できます。
+{n} games hidden. Settings › Games › Hidden games brings them back.	{n} 本のゲームを非表示にしました。「設定 › ゲーム › 非表示のゲーム」から再表示できます。
+{n} games hidden. Settings › System › Storage brings them back.	{n} 本のゲームを非表示にしました。「設定 › システム › ストレージ」から再表示できます。
+# --- 0.12.0 update tour ---
+Audio muted · Game paused	消音中 · 一時停止
+Night volume	夜間ボリューム
+a console desk or manual below while playing	プレイ中に下画面へ操作デスクや説明書を表示
+Keep save slots and quick buttons or your game's manual below while you play.	プレイ中も下画面にセーブ枠と大きな操作ボタン、または説明書を表示できます。
+pause and mute when headphones disconnect	ヘッドホン切断時に自動で消音と一時停止
+Mutes and pauses your game the moment headphones unplug. On by default.	ヘッドホンが抜けた瞬間に消音して一時停止します。標準でオンです。
+Lower Game box & touch keyboard	下画面のパッケージとタッチ入力
+Turn 3D boxes under Lower screen and search with big lower keys.	下画面 › ゲームパッケージで箱を回し、下画面の大きなキーで検索できます。
+Web companion on Android	Android の Web コンパニオン
+Browse, rate and upload games from a browser on your home network.	自宅ネットワークのブラウザから棚の閲覧、評価、ファイル転送ができます。
+Memory card artwork & Save backup	カードのカバー保存とセーブ保護
+Move covers to a memory card and mirror saves to pocket-ui/.	カバーをメモリーカードへ移し、セーブを pocket-ui/ フォルダに自動複製します。
+Turn any game's 3D box under Game details › Manual & media.	ゲームの詳細 › 説明書とメディアから 3D パッケージを手に取るように回せます。
+Calmer Game details & keepsakes	すっきりした詳細画面と記念カード
+Full-page sections with L1 and R1, plus a keepsake when finished.	L1/R1 で各項目を全画面表示でき、クリアしたゲームに記念カードが贈られます。
+Pick several games at once	複数のゲームをまとめて操作
+Mark games under Cozy extras, then press START to edit them together.	ゆったり演出から複数選び、START でラベル付けやお気に入り、非表示を一括変更。
+Bluetooth in the pause menu	ポーズ画面から Bluetooth 接続
+Connect paired audio and controllers under Options › Bluetooth.	プレイ中でも オプション › Bluetooth からペアリング済み機器を接続できます。
+Copy games, saves, BIOS and covers from another card or USB drive.	別のカードや USB からゲーム、セーブ、BIOS、カバーを安全にコピーできます。
+Three extra quiet steps below volume step 1 for late evenings.	音量 1 よりさらに静かな 3 段階で、深夜でも快適に遊べます。
+Volume down below step 1	音量 1 からさらに下げる
+The lower screen stays dark while you play.	プレイ中は下画面を消灯したままにします。
+Four save slots with pictures, Fast-forward, Screenshot, Mute and Screen off.	画像付きセーブ 4 枠、早送り、スクリーンショット、消音、画面オフを並べます。
+Read the game's manual, map, box back and notes while you play.	プレイしながら説明書、マップ、パッケージ裏面、メモを見られます。
+Your game keeps playing if headphones disconnect.	ヘッドホンが抜けてもゲームをそのまま続けます。
+Mutes and pauses right away when headphones disconnect.	ヘッドホンが抜けるとすぐに消音して一時停止します。
+Letter tabs	見出しタブ
+Letter dividers between alphabetical groups on large shelves (40+ games).	40本以上の大きなシェルフで頭文字ごとの見出し仕切りを表示します。
+Shelf look only.	「シェルフ」のみ対応です。
+Pixel Transparency	ピクセル透過
+Pixel Transparency, GBA colours	ピクセル透過・GBA カラー
+Reflective LCD backing with soft pixel shadows and a fine grid.	反射型 LCD の下地とやわらかな影、細い格子を重ねます。
+Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	反射型 LCD の下地と影、細い格子を GBA の色合いで再現します。
+A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	携帯機ごとに調整した紙質の反射下地、控えめなピクセルの影、細い格子を重ねる反射型 LCD 表示です。元の絵を損なわず質感を足します。
+Deck	パネル
+Fast-forward off	早送りオフ
+Fast-forward on	早送りオン
+Game sound off	ゲーム音声オフ
+Game sound on	ゲーム音声オン
+Load?	ロード？
+Mute	ミュート
+Replace?	上書き？
+Save slots are off in Kids mode	キッズモードではセーブ枠がオフです
+Tap Load again to go back to slot {n}.	もう一度「ロード」をタップしてスロット {n} に戻ります。
+Tap Save again to replace slot {n}.	もう一度「セーブ」をタップしてスロット {n} を上書きします。
+{n} of {n2} points	{n} / {n2} ポイント

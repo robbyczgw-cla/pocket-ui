@@ -13,6 +13,23 @@ until you switch it on.
 On dArkOS, copy games and BIOS files with dArkOS itself: the companion has no Upload tab there, and Add games has no
 phone upload. Saves still download from the Saves tab, and a game's page still puts a save back.
 
+## On Android
+
+The pocket-ui app has the web companion too: Settings › Connections › **Web companion**. It works the same way, with a
+few differences:
+
+- The address ends in **:8080** (for example `http://192.168.1.42:8080`). Android doesn't let apps use port 80. The
+  QR code on **Pair a browser** has the right address already.
+- It listens only on Wi-Fi or Ethernet, never on mobile data, a VPN or Tailscale. Every browser pairs once with the
+  code, so there is no **Your Tailscale devices** row.
+- It listens only while the app is on screen. When you switch to another app or the screen turns off, it stops, and it
+  starts again when you come back.
+- Uploads go into the first `ROMs` folder the app reads its games from: the one on internal storage, or the one at the
+  top of your SD card when internal storage has none. Give the app **All files access** first.
+- The **Saves** tab shows where your saves are instead of a list: the app's player keeps them in its own folder. Back
+  them up on the handheld under Settings › System › **Save backup**.
+- Games can't be deleted from the browser (as on the handheld itself).
+
 Just want to drop a few ROMs from your phone without enabling the web companion? Press Y inside Add games
 ([From your phone](phone-upload.md)) for a one-off upload page that closes as soon as you leave.
 
@@ -69,6 +86,12 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
 
 - **Library**: your systems with their games, a search over all games, and a page per game with its box art (a letter
   tile when there is none), facts from the offline game list, time played, status, your rating and note.
+  **By status** under the systems lists **All games** and each play status (Playing, Paused, Completed, Dropped, Not
+  started) with how many games have it.
+- **Filter any list**: a system, all games, a search, Favourites, a sticker or a smart shelf. Type part of a name, pick a
+  play status, or tick **Favourites only**; they combine, and **Clear filters** shows the whole list again. The filters
+  are part of the address, so the browser's Back button undoes them and a bookmark keeps them.
+- **Star a game from any list**: the star beside each game makes it a favourite (or not) on the Pocket at once.
   Status, rating (five stars; tap the stars you gave again to take the rating away), note and favourite
   change on the Pocket at once, as if you had pressed the buttons there. A game hidden on the Pocket
   ([Hide from the shelf](library.md#hide-or-delete-a-game)) is not listed; shown again, it is back at the next page.

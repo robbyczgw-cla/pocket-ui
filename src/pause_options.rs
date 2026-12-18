@@ -94,6 +94,9 @@ pub enum LinuxEntry {
     Cheats,
     /// Which emulator plays the game (`app_emu_choice`): a page with its own Save changes.
     RunsOn,
+    /// Headphones and controllers already paired: connect or disconnect them without leaving the game
+    /// (`bluetooth_page::BluetoothPage::in_game`). Only on a handheld with Bluetooth.
+    Bluetooth,
     /// Where the changes are kept: this game, or every game of the console (`options::GameSettings::keep`).
     Keep,
     /// Back to the defaults for the console and the game; asks for a second A.
@@ -102,8 +105,9 @@ pub enum LinuxEntry {
 
 /// Linux's Options page (not the Brick's) for a game with `groups` groups, an emulator whose options page has rows or
 /// not (`emulator`: None without pocket-core's snapshot), and cheats or not: the groups with Emulator and Controls after
-/// the first one (Picture), Cheats after Controls, then Zoom, Runs on, Keep for, Restore defaults.
-pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool) -> Vec<LinuxEntry> {
+/// the first one (Picture), Cheats after Controls, then Bluetooth on a handheld that has it (`bluetooth`), Zoom, Runs on,
+/// Keep for, Restore defaults.
+pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool, bluetooth: bool) -> Vec<LinuxEntry> {
     let mut v: Vec<LinuxEntry> = (0..groups).map(LinuxEntry::Group).collect();
     if let Some(has_options) = emulator {
         let at = 1.min(v.len());
@@ -119,9 +123,16 @@ pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool) -> Vec
     }
     // Zoom after what changes the game (`app_zoom`): it stood second, under Picture, and a niche help read as one of the
     // main things (0.5.1, the hand test: the Zoom row in Settings was too prominent too; it went down to Playing).
+    // Bluetooth before it: after what changes the game, the first of the pages about the handheld itself.
+    if bluetooth {
+        v.push(LinuxEntry::Bluetooth);
+    }
     v.extend([LinuxEntry::Zoom, LinuxEntry::Table, LinuxEntry::RunsOn, LinuxEntry::Keep, LinuxEntry::Restore]);
     v
 }
+
+/// Options › Bluetooth's line in the Options list.
+pub const BLUETOOTH_DESC: &str = "Connect or disconnect paired headphones and controllers without leaving the game.";
 
 /// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`), with Android's
 /// configurable fast-forward and rewind hotkey rows placed beside Fast-forward speed and Rewind.
@@ -581,10 +592,12 @@ mod tests {
         assert_eq!(keys("gb", &[("frame", "pocket")]), ["scaling", "look", "frame", "frame_pocket"]);
         assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "grid")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
         assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "simpletex")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
+        assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "pixeltrans")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
         assert_eq!(keys("snes", &[("effect", "grid")]), ["scaling", "look", "frame"], "no LCD grid on a TV console");
         assert_eq!(keys("snes", &[("effect", "simpletex")]), ["scaling", "look", "frame"], "no SimpleTex on a TV console");
+        assert_eq!(keys("snes", &[("effect", "pixeltrans")]), ["scaling", "look", "frame"], "no Pixel Transparency on a TV console");
         let looks = |system: &str| setting_choices(crate::option_table::LOOK, system, None).iter().map(|c| c.value).collect::<Vec<_>>();
-        assert_eq!(looks("gba"), ["clean", "smooth", "soft", "bloom", "lcd", "simpletex"]);
+        assert_eq!(looks("gba"), ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans"]);
         assert_eq!(looks("snes"), ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "trinitron"]);
         for system in ["gba", "gb", "snes", "psx", "nds"] {
             for key in ["scaling", crate::option_table::LOOK, "frame"] {
@@ -801,6 +814,7 @@ mod tests {
         ("fan", "Linux only: Android owns the fan"),
         // Linux's page outside the groups.
         ("Runs on", "Linux only: on Android the emulator is chosen before the start (Plays with)"),
+        ("Bluetooth", "Linux only: Android connects headphones and controllers in its own Bluetooth settings"),
     ];
 
     /// Linux's Options page on a handheld of `class` for `system`: the groups' rows it lists there (`options::applies_in`,
@@ -820,7 +834,7 @@ mod tests {
                 rows.insert(setting.key);
             }
         }
-        rows.extend(["Emulator", "Controls", "Zoom", "Cheats", "Runs on", "Keep for", "Restore defaults"]);
+        rows.extend(["Emulator", "Controls", "Zoom", "Cheats", "Runs on", "Bluetooth", "Keep for", "Restore defaults"]);
         rows
     }
 
@@ -1172,6 +1186,7 @@ mod tests {
         ("Shortcuts", "Linux only: HOME + a button; Android owns Home, the player's menu opens on Back / Mode"),
         ("Manual & notes", "feature missing on Android: the player has no Manual & notes page"),
         ("Runs on", "Linux only: on Android the emulator is chosen before the start (Plays with)"),
+        ("Bluetooth", "Linux only: Android connects headphones and controllers in its own Bluetooth settings"),
     ];
     /// The Controls page's rows Linux has and the player hasn't.
     const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → Controls → Controller setup; Android sets its controllers in Android's own settings")];
@@ -1199,6 +1214,7 @@ mod tests {
             LinuxEntry::Table => "Manual & notes",
             LinuxEntry::Cheats => "Cheats",
             LinuxEntry::RunsOn => "Runs on",
+            LinuxEntry::Bluetooth => "Bluetooth",
             LinuxEntry::Keep => "Keep for",
             LinuxEntry::Restore => "Restore defaults",
         };
@@ -1207,7 +1223,7 @@ mod tests {
         let only: Vec<&str> = TOP_ANDROID_ONLY.iter().map(|(k, _)| *k).collect();
         for emulator in [false, true] {
             for cheats in [false, true] {
-                let linux: Vec<LinuxEntry> = linux_entries(options::GROUPS.len(), Some(emulator), cheats).into_iter().filter(|e| !out.contains(&name(*e))).collect();
+                let linux: Vec<LinuxEntry> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true).into_iter().filter(|e| !out.contains(&name(*e))).collect();
                 let android: Vec<Entry> = top(Has { emulator, controls: true, cheats }).into_iter().filter(|e| !only.contains(&e.label())).collect();
                 let at = format!("emulator {emulator}, cheats {cheats}");
                 assert_eq!(android.iter().map(|e| e.label()).collect::<Vec<_>>(), linux.iter().map(|e| name(*e)).collect::<Vec<_>>(), "{at}");
@@ -1222,7 +1238,7 @@ mod tests {
                     }
                 }
                 // Each exception is a real row of its side, with a reason of the agreed kinds.
-                let all_linux: Vec<&str> = linux_entries(options::GROUPS.len(), Some(emulator), cheats).into_iter().map(name).collect();
+                let all_linux: Vec<&str> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true).into_iter().map(name).collect();
                 for (key, why) in TOP_NOT_ON_ANDROID {
                     assert!(all_linux.contains(key), "{key}: not a Linux row");
                     assert!(why.starts_with("Linux only") || why.starts_with("feature missing on Android"), "{key}: {why}");

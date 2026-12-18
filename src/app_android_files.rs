@@ -68,6 +68,9 @@ impl App {
         if ask != self.android_files_ask {
             println!("files access: {}", if ask { "not allowed, asking" } else { "allowed" });
             self.android_files_ask = ask;
+            if !ask {
+                self.android_save_mirror_check_fresh_restore();
+            }
             self.request_redraw();
         }
     }

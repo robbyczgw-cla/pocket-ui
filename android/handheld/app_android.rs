@@ -54,6 +54,8 @@ pub(crate) fn secondary_game_dark() -> bool {
     use std::sync::atomic::Ordering;
     SECONDARY_SESSION.is_secondary_active() && RELEASED.load(Ordering::SeqCst)
 }
+/// True once `android_main` restored saves/settings from an existing visible `pocket-ui/` mirror on a fresh install.
+static STARTUP_MIRROR_RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn bridge(name: &str, args: &[&str]) -> String {
     pocket_ui::platform::android::strings(name, args).unwrap_or_default()
@@ -93,6 +95,12 @@ fn android_main(app: AndroidApp) {
     }
     let data = files.join("handheld");
     let _ = std::fs::create_dir_all(&data);
+    // Settings › System › Artwork storage: the artwork on a microSD card when it was put there (`media_place`), before
+    // anything looks for a cover. A card that is out shows placeholders until it is back.
+    let artwork = pocket_ui::media_place::activate(&data, Path::new("/storage"));
+    if let Some(card) = artwork.card {
+        log::info!("artwork: on the card {card} ({:?})", pocket_ui::media_place::state(&data));
+    }
     // The folders picked with Android's folder picker (`picked`): a folder read through Android for the first time is listed
     // now, so the first shelf has its games; the others are listed again on a thread once the view is up.
     pocket_ui::android_handheld::picked::set_data(&data);
@@ -114,6 +122,24 @@ fn android_main(app: AndroidApp) {
     // Written only when it changes: the library's cache is kept while es_systems.cfg is the same (`library_cache`).
     if let Err(e) = pocket_ui::android_handheld::files::keep_system_list(&es, &systems) {
         log::error!("es_systems.cfg: {e}");
+    }
+    // Fresh install or new handheld with an existing visible `pocket-ui/` mirror: restore saves, states and central
+    // settings safely before recents and Settings load, never overwriting newer data.
+    if bridge("filesAccess", &[]) == "true" && pocket_ui::android_save_mirror::is_fresh_install(&files, &data) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let known = pocket_ui::android_save_mirror::known_from_es_systems(&es, &launcher_json());
+        if let Some(restored) = pocket_ui::android_save_mirror::startup_restore_if_fresh(&files, &data, Path::new("/storage"), &known, now) {
+            log::info!(
+                "save mirror: fresh-install restore from {} (games={}, settings={}, copied={})",
+                restored.target.mirror_dir.display(),
+                restored.report.restored_games,
+                restored.report.settings_files,
+                restored.report.copied_files
+            );
+            if restored.report.copied_files > 0 {
+                STARTUP_MIRROR_RESTORED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
     // What the Mobile view kept (its choices, favourites, case stickers), once, onto the same games here (`mobile`).
     let carried = pocket_ui::android_handheld::mobile::carry(&data, &files, &systems);
@@ -1198,6 +1224,16 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeViewInFront(
     }
 }
 
+/// The view in front (`HandheldActivity.onResume`) or behind (`onPause`: Home, another app, the screen off): the web
+/// companion listens only while it is in front (`App::web_in_front`). Without the loop yet (the view starting), the
+/// loop's first turn reads it (`app_web::VIEW_BEHIND` through `web_in_front` at `resumed`).
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeWebInFront(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject, front: jni::sys::jboolean) {
+    if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        let _ = proxy.send_event(UserEvent::Web(super::app_web::Event::InFront(front)));
+    }
+}
+
 /// Actual display/task launch result reported by `HandheldActivity.startGame` (including pre-check fallbacks,
 /// runtime `startActivity` fallbacks to display 0, and double-failure start errors).
 #[no_mangle]
@@ -1309,6 +1345,13 @@ impl App {
                     PhysicalKey::Code(KeyCode::AudioVolumeDown) => Some(Button::VolDown),
                     // The pad's menu button (KEYCODE_BUTTON_MODE): HOME on a Linux handheld, the quick settings.
                     PhysicalKey::Unidentified(NativeKeyCode::Android(110)) => Some(Button::Mode),
+                    // Dedicated hardware centre key on handhelds with one (Retroid Pocket Classic, RG Rotate).
+                    PhysicalKey::Code(KeyCode::ContextMenu) if pocket_ui::handheld_profile::current().centre_pause_key => Some(Button::Mode),
+                    PhysicalKey::Unidentified(NativeKeyCode::Android(key))
+                        if pocket_ui::handheld_profile::current().centre_pause_key && matches!(*key, 82 | 119 | 219) =>
+                    {
+                        Some(Button::Mode)
+                    }
                     // The pad's own keys, L2/R2/L3/R3 included (`pad::android`, the Mobile view's and the player's).
                     PhysicalKey::Unidentified(NativeKeyCode::Android(key)) => pocket_ui::pad::android::button(*key as i32),
                     _ => None,
@@ -1394,8 +1437,9 @@ impl App {
         APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
         // The home screen is what comes next (or a game): its Continue widget and shortcuts show the games of now.
         self.continue_feed_write();
-        // Pocket Sync listens only while this view is in front (`app_pocket_sync`).
+        // Pocket Sync listens only while this view is in front (`app_pocket_sync`), and so does the web companion.
         self.pocket_sync_background();
+        self.web_in_front(false);
         self.surface = pocket_ui::frame::Presenter::empty();
         self.window = None;
         // A button held as the view went (a start, Home): its repeat ends, the next press is a press.
@@ -1458,6 +1502,8 @@ impl App {
             self.request_redraw();
         }
         *PROXY.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.proxy.clone());
+        // In front: the web companion listens again when it is on (it stopped in `android_suspended`).
+        self.web_in_front(true);
         // The second display's notes reach the loop, and the list Java sent as the Activity started is read now.
         self.android_second_listen();
         // Back from Home or a dark screen: a look soon when the last is an hour old, and a version found meanwhile is said
@@ -1471,6 +1517,8 @@ impl App {
         if !installed.is_empty() {
             self.toast = Some((format!("Updated to {installed}"), std::time::Instant::now()));
             log::info!("update notice: {installed}");
+        } else if STARTUP_MIRROR_RESTORED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.toast = Some((pocket_ui::i18n::tr(super::app_save_backup::STARTUP_RESTORED), std::time::Instant::now()));
         }
         // Android's Home app may have changed (Settings → System → Home app, or Android's own settings).
         refresh_home_app();
@@ -1537,6 +1585,8 @@ impl App {
         log::info!("back from {} after {:?}: last picture {:?}", path.display(), started.elapsed(), note.as_ref().map(|n| (n.saved, n.picture.is_some())));
         // The end before the way back: the shelf after Quit first (`game_exited`), then its scene (`begin_eject`).
         self.game_exited(started.elapsed().as_secs(), true, Default::default(), false);
+        // Mirror updated saves, states, central settings and standalone emulator saves in the background.
+        self.android_save_mirror_background();
         // Back from Azahar at once: most likely it isn't set up yet and closed (night QA 27.11.2026); say what to do.
         let package = APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_default();
         if let Some(line) = pocket_ui::android_handheld::quick_return_hint(&package, started.elapsed()) {

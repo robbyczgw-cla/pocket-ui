@@ -5692,7 +5692,7 @@ impl Setup {
                 // Where to say it: Settings › Help & tools › Report a problem, or, where this view has no such row (Android's
                 // handheld view, `ANDROID_HIDES`), GitHub and Discord (walk 03.12.2026: the line pointed to a row that wasn't there).
                 let report_row = !crate::device::hides_in("report", false, false, crate::device::android_profile());
-                let untested = crate::device::current().model.filter(|m| m.experimental() && (m.beta() || !m.played_on())).map(|m| untested_line(m, report_row));
+                let untested = crate::device::current().model.filter(|m| shows_untested_notice(*m)).map(|m| untested_line(m, report_row));
                 // The rows under the words end above the hint bar: where the untested line and the third row (For a child)
                 // would run into it (1024x768), the page moves up by what is missing.
                 let step = crate::type_scale::line(28, 12);
@@ -8337,6 +8337,11 @@ pub fn hints(c: &mut Canvas, text: &mut Text, items: &[(&str, &str)]) -> Vec<(cr
     crate::kit::page_hints(c, text, items)
 }
 
+/// Whether the first-start welcome shows the one-time untested/beta device note.
+fn shows_untested_notice(m: crate::device::Model) -> bool {
+    m.experimental() && (m.beta() || !m.played_on())
+}
+
 /// The welcome's line on a handheld nobody on the project has played on (or a beta), with the way to say what doesn't work:
 /// Settings › Help & tools › Report a problem where this view has that row (`report_row`), else GitHub and Discord.
 fn untested_line(m: crate::device::Model, report_row: bool) -> String {
@@ -9348,6 +9353,32 @@ mod tests {
         for row in [true, false] {
             let said = crate::i18n::tr(&untested_line(Model::Rg556, row));
             assert!(said.starts_with("pocket-ui wurde auf einem Anbernic RG556"), "German: {said}");
+        }
+    }
+
+    #[test]
+    fn first_start_shows_no_untested_notice_on_h700_boards() {
+        use crate::device::{Model, H700_BOARDS, RK3326_BOARDS, RK3566_BOARDS};
+        for b in H700_BOARDS {
+            assert!(!shows_untested_notice(Model::H700(b)), "{}: supported H700 gets no untested first-start note", b.key);
+        }
+        assert!(!shows_untested_notice(Model::MiniV2));
+        assert!(!shows_untested_notice(Model::Odin2Mini), "played on real hardware");
+        assert!(shows_untested_notice(Model::Pocket5));
+        assert!(shows_untested_notice(Model::Rg556));
+        for b in RK3566_BOARDS {
+            assert!(shows_untested_notice(Model::Rk3566(b)), "{}", b.key);
+        }
+        for b in RK3326_BOARDS {
+            assert!(shows_untested_notice(Model::Rk3326(b)), "{}", b.key);
+        }
+        #[cfg(feature = "brick")]
+        {
+            for b in crate::darkos::BOARDS {
+                assert!(shows_untested_notice(Model::H700(b)), "{}: dArkOS stays experimental", b.key);
+            }
+            assert!(!shows_untested_notice(Model::Brick(crate::brick_profile::Board::Brick)));
+            assert!(shows_untested_notice(Model::Brick(crate::brick_profile::Board::SmartPro)));
         }
     }
 

@@ -384,7 +384,29 @@ that means shipping `assets/fonts/OFL.txt` with it.
 - **The film over a sealed case** (`assets/media/shrink-wrap/glare.png`): the glare of shrink film measured in the photo
   "Cellofan.jpg" by Holger.Ellgaard ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cellofan.jpg)), marked
   public domain; how in `assets/media/shrink-wrap/SOURCES.md`.
-- **Shaders** (`src/shaders/`): written for the project; they carry no third-party notice.
+- **Shaders** (`src/shaders/`, `src/picture_fx.rs`): written for the project. The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag` and constants in `src/picture_fx.rs`) is inspired by and adapted from [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by **SkyWalker541**, licensed under the **MIT License** (compatible with GPLv2):
+
+  > MIT License
+  >
+  > Copyright (c) 2026 SkyWalker541
+  >
+  > Permission is hereby granted, free of charge, to any person obtaining a copy
+  > of this software and associated documentation files (the "Software"), to deal
+  > in the Software without restriction, including without limitation the rights
+  > to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  > copies of the Software, and to permit persons to whom the Software is
+  > furnished to do so, subject to the following conditions:
+  >
+  > The above copyright notice and this permission notice shall be included in all
+  > copies or substantial portions of the Software.
+  >
+  > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  > IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  > FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  > AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  > SOFTWARE.
 - **Test ROMs:** `scripts/testroms.py` writes small original test ROMs (colour bars and a tone) for systems with
   no free game. They are generated, not stored, and are ours.
 - **Test store catalog** (`store/test-catalog/`): our own test pattern core (`testpattern.c`), a screen-frame

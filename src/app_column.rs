@@ -100,6 +100,7 @@ impl App {
         buf.clear();
         buf.resize((cw * c.h) as usize, pal().void);
         let first_hit = self.hits.areas_len();
+        let first_mark = pocket_ui::shares::count();
         {
             let mut col = Canvas::new(&mut buf, cw as u32, c.h as u32);
             paint(self, &mut col);
@@ -110,6 +111,7 @@ impl App {
         c.clear(side);
         c.copy_design(x0, 0, cw as usize, &buf, None);
         self.hits.shift_x(first_hit, x0);
+        pocket_ui::shares::shift_x(first_mark, x0);
         self.starter.shift_home_areas(x0);
         pocket_ui::text::boxes::moved(&buf, cw, c, x0);
         self.column_buf = buf;

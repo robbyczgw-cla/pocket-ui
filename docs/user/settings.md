@@ -21,12 +21,12 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 |---|---|
 | **Connections** | Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing, PC streaming. See [Connections](settings-system.md#connections) |
 | **Look** | Layout, Appearance, Style, Theme, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
-| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), While playing (two-screen Android handhelds), Menu sounds, Case sounds, Mono audio, Clock. See [Screen & sound](settings-sound.md#screen--sound) |
+| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), While playing (two-screen Android handhelds), Menu sounds, Case sounds, Mono audio, Clock, Headphone pause. See [Screen & sound](settings-sound.md#screen--sound) |
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
-| **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
-| **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Organize multi-disc games, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
+| **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Move from another card, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Artwork storage (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Organize multi-disc games, Discord & feedback, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
 dArkOS itself; Tailscale, Sync, RomM and Screen frames aren't available in that port yet; Wi-Fi displays your dArkOS
@@ -63,7 +63,7 @@ press **L2** during first start.
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
-| **Cozy extras** | Toggle individual touches on or off: cabinet TV (and live preview), case stickers, printed discs, playful cases, old-TV switch-on/off, handheld switch-on, power lights, time-of-day lighting, evening TV glow, shelf decorations, save progress, game connections, Rediscover, lived-in shelf and GBA model. See [Cozy extras](#cozy-extras) |
+| **Cozy extras** | Toggle individual touches on or off: cabinet TV (and live preview), case stickers, printed discs, playful cases, old-TV switch-on/off, handheld switch-on, power lights, time-of-day lighting, evening TV glow, shelf decorations, save progress, game connections, Rediscover, letter tabs, lived-in shelf and GBA model. See [Cozy extras](#cozy-extras) |
 | **Seasons** | Starts **Off**. **On** decorates the Shelf and the Cabinet for the time of year (December to February: a fir garland, a wreath, an advent wreath, candles and a snow globe); **Lights only** keeps just a string of warm lights. See [Seasons](#seasons) |
 
 ### Choose a look
@@ -184,6 +184,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
 | **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. Press a button to return | Off |
+| **Letter tabs** | Places record-store letter dividers between alphabetical groups on large shelves with 40 or more games. Off hides them on every shelf (Shelf layout only) | On |
 | **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |
 | **Mega Drive / Genesis** | Name the Sega console **Mega Drive** or **Genesis** on shelves, console pages and game cards. The games of all its folders (`megadrive`, `genesis`, `megadrive-japan`) share one shelf, and the Mega-CD follows the name (**Mega-CD** or **Sega CD**) ([One console, several folders](systems.md#one-console-several-folders)) | Mega Drive (Genesis in English with an American time zone) |

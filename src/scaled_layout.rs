@@ -114,8 +114,42 @@ pub fn set_step(logical: (u32, u32), panel: (u32, u32)) {
     STEP.store(step.max(1), std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     STEP.with(|s| s.store(step.max(1), std::sync::atomic::Ordering::Relaxed));
+    let grid = grid_for(logical, panel);
+    #[cfg(not(test))]
+    GRID.store(grid, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    GRID.with(|s| s.store(grid, std::sync::atomic::Ordering::Relaxed));
     // The same canvas and panel tell the type how many of its pixels make a millimetre there (`type_scale::set_screen`).
     crate::type_scale::set_screen(logical, panel);
+}
+
+#[cfg(not(test))]
+static GRID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+#[cfg(test)]
+thread_local! {
+    static GRID: std::sync::atomic::AtomicU32 = const { std::sync::atomic::AtomicU32::new(1) };
+}
+
+/// The fewest canvas pixels that make a whole number of screen pixels across and down when `logical` is shown on `panel`:
+/// 1 where they are the same size, 2 where a 640x480 panel shows 1280x960, 4 where a 960x720 panel shows 1280x960 (four
+/// canvas pixels make three of the screen's). A picture whose edges sit on multiples of it stays sharp after the reduction;
+/// 1 where the ratio is no small fraction (scaled up with whole source pixels, nothing to line up).
+pub fn grid_for(logical: (u32, u32), panel: (u32, u32)) -> u32 {
+    fn gcd(a: u32, b: u32) -> u32 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let axis = |l: u32, p: u32| if p == 0 || l <= p { 1 } else { l / gcd(l, p) };
+    let g = axis(logical.0, panel.0).max(axis(logical.1, panel.1));
+    if g <= 8 { g } else { 1 }
+}
+
+/// `grid_for` of the canvas and panel `set_step` was told last.
+pub fn grid() -> u32 {
+    #[cfg(not(test))]
+    let v = GRID.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let v = GRID.with(|s| s.load(std::sync::atomic::Ordering::Relaxed));
+    v.max(1)
 }
 
 pub fn step() -> u32 {
@@ -446,6 +480,20 @@ mod tests {
         let mut native = vec![0; 1240 * 1080];
         let native_pointer = native.as_ptr();
         frame.render_as(Paint::Scaled, &mut native, (1240, 1080), &mut |c| assert_eq!(c.pixels().as_ptr(), native_pointer));
+    }
+
+    /// The pixels a picture's edges must sit on to stay sharp on each panel the layouts reach.
+    #[test]
+    fn the_grid_is_the_fewest_canvas_pixels_that_make_whole_screen_pixels() {
+        for (panel, want) in [((640, 480), 2), ((720, 720), 2), ((720, 480), 2), ((960, 720), 4), ((1024, 768), 1), ((1280, 720), 1), ((1920, 1080), 1)] {
+            assert_eq!(grid_for(logical_size_for(panel, false), panel), want, "{panel:?}");
+        }
+        // Scaled up with whole source pixels (a tall Android screen): nothing to line up.
+        assert_eq!(grid_for((1728, 1080), (2560, 1600)), 1);
+        set_step((1280, 960), (960, 720));
+        assert_eq!(grid(), 4);
+        set_step((1280, 720), (1280, 720));
+        assert_eq!(grid(), 1);
     }
 
     #[test]

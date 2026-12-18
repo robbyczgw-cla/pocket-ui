@@ -31,8 +31,8 @@ const fn board(key: &'static str, name: &'static str, compatible: &'static [&'st
 }
 
 /// Every H700 model in ROCKNIX's image (`projects/ROCKNIX/config.xml`, H700). The two panel revisions of a model share
-/// a row. Experimental, all of them; the RG28XX has no Wi-Fi (owner), the RG35XX 2024 none either (maker). Sticks as
-/// ROCKNIX's device trees have them: the RG34XX's has none (`amux-count` 0 from the Plus tree).
+/// a row. Not experimental (`Model::experimental` is false); the RG28XX and RG35XX 2024 have no built-in Wi-Fi. Sticks
+/// as ROCKNIX's device trees have them: the RG34XX's has none (`amux-count` 0 from the Plus tree).
 pub const H700_BOARDS: &[H700Board] = &[
     board("rg28xx", "Anbernic RG28XX", &["anbernic,rg28xx"], (640, 480), false, false, false),
     board("rg35xx-2024", "Anbernic RG35XX 2024", &["anbernic,rg35xx-2024"], (640, 480), false, false, false),

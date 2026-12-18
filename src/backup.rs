@@ -113,7 +113,7 @@ pub fn allowed(rel: &str) -> bool {
 /// What a download keeps in a settings folder: Android's cheat database (`cheat_data::android_pack`, its description and
 /// a download's leftovers) lies right in `cheats/`, whose settings are one folder down (`cheats/<system>/<game>.json`).
 /// Like what the Store installed it is no choice: never in a backup, never written by a restore, kept by a reset.
-fn downloaded(rel: &str) -> bool {
+pub fn downloaded(rel: &str) -> bool {
     rel.strip_prefix("cheats/").is_some_and(|rest| !rest.contains('/'))
 }
 

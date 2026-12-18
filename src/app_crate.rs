@@ -599,6 +599,7 @@ impl App {
                 art::soft_shadow(c, fx + 10, fy + 12, front.w, front.h, 24, 0.45, (0, lay.floor));
             }
             art::blit(c, &front, fx, fy, 256, (sy, sy + sh));
+            self.paint_achievements_badge(c, item, (fx, fy, front.w, front.h));
             self.hits.row(Area::new(fx, fy, front.w, front.h), sel);
             let tx = fx + front.w + 48;
             self.paint_shelf_words(c, item, tx, fy.max(sy), sx + sw - tx, sy + sh);

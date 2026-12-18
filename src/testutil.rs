@@ -115,3 +115,138 @@ pub(crate) fn manifest_dir() -> std::path::PathBuf {
 #[path = "test_clock.rs"]
 pub(crate) mod clock;
 pub(crate) use clock::timeout;
+
+/// A small HTTP/1.1 server on 127.0.0.1 for one test: each request's path (with its query) is answered from a table,
+/// anything else with a 404, and every request's head (the request line and its headers) is kept, so a test can see what
+/// was sent where. Stops when dropped.
+pub(crate) struct HttpMock {
+    /// `http://127.0.0.1:<port>`.
+    pub(crate) url: String,
+    heads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// One answer of an [`HttpMock`]: a status, a `Location` (for a redirect) and a body.
+#[derive(Clone, Debug)]
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) location: Option<String>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Reply {
+    pub(crate) fn ok(body: Vec<u8>) -> Reply {
+        Reply { status: 200, location: None, body }
+    }
+    pub(crate) fn status(status: u16) -> Reply {
+        Reply { status, location: None, body: br#"{"detail":"error"}"#.to_vec() }
+    }
+    pub(crate) fn redirect(to: &str) -> Reply {
+        Reply { status: 302, location: Some(to.to_string()), body: Vec::new() }
+    }
+}
+
+impl HttpMock {
+    pub(crate) fn new(routes: Vec<(String, Reply)>) -> HttpMock {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, st) = (heads.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if st.load(Ordering::Acquire) {
+                    break;
+                }
+                let Ok(mut c) = conn else { continue };
+                let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 64 << 10 && c.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.lines().next().unwrap_or_default().split(' ').nth(1).unwrap_or_default().to_string();
+                kept.lock().unwrap().push(head);
+                let reply = routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone()).unwrap_or_else(|| Reply::status(404));
+                let location = reply.location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
+                let _ = write!(c, "HTTP/1.1 {} X\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n", reply.status, reply.body.len());
+                let _ = c.write_all(&reply.body);
+                let _ = c.flush();
+            }
+        });
+        HttpMock { url, heads, stop, thread: Some(thread) }
+    }
+
+    /// The heads of the requests for paths that start with `prefix`, in order.
+    pub(crate) fn heads(&self, prefix: &str) -> Vec<String> {
+        self.heads.lock().unwrap().iter().filter(|h| h.lines().next().and_then(|l| l.split(' ').nth(1)).is_some_and(|p| p.starts_with(prefix))).cloned().collect()
+    }
+
+    /// Every request it had.
+    pub(crate) fn asked(&self) -> usize {
+        self.heads.lock().unwrap().len()
+    }
+}
+
+impl Drop for HttpMock {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::net::TcpStream::connect(self.url.trim_start_matches("http://"));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Whether a request head carries a login of any kind: an `Authorization` header or a cookie.
+pub(crate) fn has_credentials(head: &str) -> bool {
+    head.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("authorization:") || l.starts_with("cookie:")
+    })
+}
+
+/// A real PNG of `w` x `h` in one colour.
+pub(crate) fn png_of(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let px: Vec<u8> = (0..w * h).flat_map(|_| rgb).collect();
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+    }
+    out
+}
+
+/// The token a test pairing keeps ([`romm_paired`]).
+pub(crate) const ROMM_TOKEN: &str = "rmm_test_token_0123456789abcdef";
+
+/// A data folder paired with the RomM at `server` (account, [`ROMM_TOKEN`], a list of `games`), with Settings → Games →
+/// RomM → Box art from RomM first as `first`.
+pub(crate) fn romm_paired(data: &Path, server: &str, games: Vec<crate::romm::Entry>, first: bool) {
+    let account = crate::romm::Account { server: server.to_string(), user: "player".into(), ..Default::default() };
+    crate::romm::save_account(data, &account, ROMM_TOKEN).unwrap();
+    crate::romm::save_catalog(data, &crate::romm::Catalog { server: server.to_string(), fetched: 1, games, ..Default::default() }).unwrap();
+    crate::romm_shelf::Prefs { romm_first: first, ..Default::default() }.save(data).unwrap();
+}
+
+/// A RomM list entry of one file: `cover` is its path on the server, `cover_url` an address elsewhere.
+pub(crate) fn romm_entry(id: u64, system: &str, file: &str, cover: Option<&str>, cover_url: Option<&str>) -> crate::romm::Entry {
+    crate::romm::Entry {
+        id,
+        system: system.into(),
+        file: file.into(),
+        name: file.rsplit_once('.').map_or(file, |(s, _)| s).into(),
+        size: 6,
+        parts: Vec::new(),
+        launch: None,
+        cover: cover.map(str::to_string),
+        cover_url: cover_url.map(str::to_string),
+        summary: None,
+    }
+}

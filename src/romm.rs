@@ -523,6 +523,10 @@ pub struct Entry {
     /// The cover's path on the server (`/assets/romm/resources/…`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+    /// The cover's address outside the server (RomM's `url_cover`) when the server has none of its own: https only
+    /// ([`outside_cover`]), and fetched without the token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
     /// RomM's description of the game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -689,6 +693,9 @@ struct RomJson {
     path_cover_large: Option<String>,
     #[serde(default)]
     path_cover_small: Option<String>,
+    /// The cover's address at RomM's metadata source, for a game the server keeps no cover of its own for.
+    #[serde(default)]
+    url_cover: Option<String>,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -748,13 +755,14 @@ fn entry_of(r: RomJson, system: &crate::library::SysInfo) -> Option<Entry> {
     exts.extend(crate::hostsys::shelf_extensions(&system.id).iter().map(|e| e.to_string()));
     let name = r.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| crate::library::display_name(r.fs_name.rsplit_once('.').map_or(r.fs_name.as_str(), |(s, _)| s)));
     let cover = r.path_cover_large.or(r.path_cover_small).map(|c| c.split('?').next().unwrap_or_default().to_string()).filter(|c| c.starts_with('/'));
+    let cover_url = r.url_cover.filter(|_| cover.is_none()).and_then(|u| outside_cover(&u).map(str::to_string));
     let summary = r.summary.filter(|s| !s.trim().is_empty());
     if !r.has_multiple_files {
         let ext = r.fs_name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
         if !exts.contains(&ext) {
             return None;
         }
-        return Some(Entry { id: r.id, system: system.id.clone(), file: r.fs_name, name, size: r.fs_size_bytes, parts: Vec::new(), launch: None, cover, summary });
+        return Some(Entry { id: r.id, system: system.id.clone(), file: r.fs_name, name, size: r.fs_size_bytes, parts: Vec::new(), launch: None, cover, cover_url, summary });
     }
     // A folder: every file directly in it (a game with folders inside stays on the server for now).
     let folder = r.fs_name.clone();
@@ -768,7 +776,7 @@ fn entry_of(r: RomJson, system: &crate::library::SysInfo) -> Option<Entry> {
     }
     let launch = start_file(&parts, &exts)?;
     let size = parts.iter().map(|p| p.size).sum();
-    Some(Entry { id: r.id, system: system.id.clone(), file: folder, name, size, parts, launch: Some(launch), cover, summary })
+    Some(Entry { id: r.id, system: system.id.clone(), file: folder, name, size, parts, launch: Some(launch), cover, cover_url, summary })
 }
 
 /// RomM's MD5 of each file of a game (by file name), as the list keeps them ([`Catalog::md5s`]).
@@ -1094,40 +1102,157 @@ fn hard_rename(from: &Path, to: &Path) -> Result<(), Failure> {
 
 // ---- covers -------------------------------------------------------------------------------------------------------
 
+/// The most a cover may be as it comes. Anything bigger is cut off by the transfer and then refused as a broken picture.
+pub const MAX_COVER: u64 = 8 << 20;
+
 /// RomM's cover of `entry` into the cover cache (`covers::cover_path`, PNG) when it has one and there is none yet. A
 /// JPEG is turned into a PNG; any other picture is left (the box art download finds one by name then). True when one was
 /// written.
+///
+/// From the server's own copy (`path_cover_large`, with the token), else from the address RomM's metadata source gave
+/// (`url_cover`: https only, never with the token). The file is cut off at [`MAX_COVER`], decoded whole as the shelf
+/// would read it (a broken or cut-off picture is never kept) and put in place with one rename, never over a cover that
+/// is there by then.
 pub fn fetch_cover(net: &dyn Net, server: &str, token: &str, data_dir: &Path, entry: &Entry, shelf_path: &Path) -> bool {
-    let Some(cover) = &entry.cover else { return false };
+    cover_into(net, server, token, data_dir, entry, shelf_path) == Cover::Got
+}
+
+/// How [`cover_into`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cover {
+    Got,
+    /// No cover to ask for, one there already, or one that isn't a picture we can show.
+    Not,
+    /// The server didn't answer, or doesn't accept the token any more: asking it for more covers now is no use.
+    Unreachable,
+}
+
+fn cover_into(net: &dyn Net, server: &str, token: &str, data_dir: &Path, entry: &Entry, shelf_path: &Path) -> Cover {
     let dest = crate::covers::cover_path(data_dir, &entry.system, shelf_path);
     if dest.exists() {
-        return false;
+        return Cover::Not;
     }
-    let path: String = cover.split('/').map(|s| if s.is_empty() { String::new() } else { encode_segment(&percent_decode(s)) }).collect::<Vec<_>>().join("/");
+    // The token goes only to the paired server: an address elsewhere is asked without it.
+    let (url, auth) = match (&entry.cover, &entry.cover_url) {
+        (Some(cover), _) => match server_path(cover) {
+            Some(path) => (api(server, &path), token),
+            None => return Cover::Not,
+        },
+        (None, Some(outside)) => match outside_cover(outside) {
+            Some(url) => (url.to_string(), ""),
+            None => return Cover::Not,
+        },
+        (None, None) => return Cover::Not,
+    };
     // Through a file, as a game is: the same on every platform, and a picture is bytes, not text.
-    let Some(dir) = dest.parent() else { return false };
+    let Some(dir) = dest.parent() else { return Cover::Not };
     if std::fs::create_dir_all(dir).is_err() {
-        return false;
+        return Cover::Not;
     }
     let tmp = dir.join(format!(".romm-{}.part", entry.id));
     let _ = std::fs::remove_file(&tmp);
-    let got = net.fetch(&api(server, &path), token, &tmp, 0, &AtomicBool::new(false), &|_| ());
-    let body = std::fs::read(&tmp).unwrap_or_default();
+    let got = net.fetch(&url, auth, &tmp, MAX_COVER, &AtomicBool::new(false), &|_| ());
+    let len = std::fs::metadata(&tmp).map_or(0, |m| m.len());
+    let body = if got == Fetched::Done && len > 0 && len <= MAX_COVER { std::fs::read(&tmp).unwrap_or_default() } else { Vec::new() };
     let _ = std::fs::remove_file(&tmp);
-    if got != Fetched::Done || body.len() > 8 << 20 {
-        return false;
+    match got {
+        Fetched::Done => {}
+        Fetched::Unreachable | Fetched::Status(401) => return Cover::Unreachable,
+        _ => return Cover::Not,
     }
     let png = if body.starts_with(b"\x89PNG\r\n\x1a\n") {
         body
     } else if body.starts_with(&[0xff, 0xd8, 0xff]) {
         match jpeg_to_png(&body) {
             Some(p) => p,
-            None => return false,
+            None => return Cover::Not,
         }
     } else {
-        return false;
+        return Cover::Not;
     };
-    crate::fsutil::write_atomic(&dest, &png).is_ok()
+    // Checked as the shelf reads it: a size it decodes, and every row there (a cut-off file stops part way).
+    let check = dir.join(format!(".romm-{}.check.png", entry.id));
+    let kept = crate::fsutil::write_atomic(&check, &png).is_ok()
+        && crate::game_pictures::acceptable(&check)
+        && crate::image::load_image_fitted(&check, 64, 64).is_some()
+        && !dest.exists()
+        && std::fs::rename(&check, &dest).is_ok();
+    let _ = std::fs::remove_file(&check);
+    if kept { Cover::Got } else { Cover::Not }
+}
+
+/// A cover's path on the server as it goes into the address: each part encoded once, nothing that climbs out of it.
+fn server_path(cover: &str) -> Option<String> {
+    let parts: Vec<String> = cover.split('/').map(percent_decode).collect();
+    if parts.iter().any(|p| p == "." || p == ".." || p.contains(['/', '\\'])) {
+        return None;
+    }
+    Some(parts.iter().map(|p| encode_segment(p)).collect::<Vec<_>>().join("/"))
+}
+
+/// An address outside the server a cover may come from (RomM's `url_cover`, a picture at its metadata source): https,
+/// a host and no login in it, nothing but plain characters. It is never sent the token.
+fn outside_cover(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let plain = url.len() <= 2048 && url.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
+    (!host.is_empty() && !host.contains('@') && plain).then_some(url)
+}
+
+/// Covers [`covers_first`] couldn't get, by server and game: not asked again until the program starts anew.
+static COVER_MISSES: Mutex<Option<std::collections::HashSet<(String, u64)>>> = Mutex::new(None);
+
+/// Settings → Games → RomM → **Box art from RomM first** (`romm_shelf::Prefs::romm_first`): before a box art download
+/// asks the libretro collection (`game_pictures::run_until`, `run_manual`) or ScreenScraper (`screenscraper::run_until`)
+/// for `games` (system id, path on the shelf), the ones the paired RomM has and that have no box art yet get RomM's cover
+/// ([`fetch_cover`]). What RomM can't give (a game it doesn't have, one without a cover, a failed download) is left to
+/// them as before; a server that doesn't answer ends this part at once. Off or not paired: nothing is asked. A worker's
+/// job. How many covers came.
+pub fn covers_first(data_dir: &Path, games: &[(String, PathBuf)], stop: &dyn Fn() -> bool) -> usize {
+    if games.is_empty() || !crate::romm_shelf::Prefs::load(data_dir).romm_first {
+        return 0;
+    }
+    covers_first_with(&*crate::romm_net::system(), data_dir, games, stop)
+}
+
+/// [`covers_first`] through `net` (the platform's, or a test's).
+pub fn covers_first_with(net: &dyn Net, data_dir: &Path, games: &[(String, PathBuf)], stop: &dyn Fn() -> bool) -> usize {
+    if !crate::romm_shelf::Prefs::load(data_dir).romm_first {
+        return 0;
+    }
+    let (Some(account), Some(token), Some(cat)) = (account(data_dir), token(data_dir), shelf_catalog(data_dir)) else { return 0 };
+    let mut got = 0;
+    for (system, rom) in games {
+        // `stop` is the caller's: a game that starts, a run stopped (`covers::game_on`, `background_io::paused`).
+        if stop() {
+            break;
+        }
+        // Box art there already, downloaded or the player's own (`covers::custom`), is never replaced.
+        if crate::background_io::exists(crate::covers::active_cover_path(data_dir, system, rom)) {
+            continue;
+        }
+        // A merged shelf (Mega Drive with Genesis) shows the game under another id than its folder's, the list's.
+        let own = crate::region_pairs::own_system(system, rom);
+        let Some(entry) = cat.find(own, rom).or_else(|| cat.find(system, rom)) else { continue };
+        if entry.cover.is_none() && entry.cover_url.is_none() {
+            continue;
+        }
+        let key = (account.server.clone(), entry.id);
+        if COVER_MISSES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains(&key)) {
+            continue;
+        }
+        match cover_into(net, &account.server, &token, data_dir, entry, rom) {
+            Cover::Got => got += 1,
+            Cover::Not => {
+                COVER_MISSES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key);
+            }
+            Cover::Unreachable => break,
+        }
+    }
+    if got > 0 {
+        println!("romm: {got} covers from RomM before the other sources");
+    }
+    got
 }
 
 fn percent_decode(s: &str) -> String {

@@ -419,13 +419,19 @@ pub struct Mapping {
 
 impl Mapping {
     pub fn defaults(system: &str) -> Mapping {
-        // The Android edition has no device table (`device_model` only): its handhelds bring their own pads, and the
-        // D-pad stays a D-pad until the player turns it on.
-        #[cfg(all(target_os = "android", not(feature = "handheld")))]
-        let has_sticks = true;
-        #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-        let has_sticks = crate::device::current().has_sticks();
-        Mapping::defaults_on(system, has_sticks)
+        Mapping::defaults_for(system, crate::handheld_profile::current())
+    }
+
+    /// `defaults` for a handheld profile: applies stickless D-pad fallback and 6-button Mega Drive C/Z bindings.
+    pub fn defaults_for(system: &str, caps: crate::handheld_profile::HandheldCaps) -> Mapping {
+        let mut m = Mapping::defaults_on(system, caps.has_sticks);
+        if caps.six_button && crate::handheld_profile::HandheldCaps::is_megadrive_system(system) {
+            // Physical C (slot 14 / KEYCODE_BUTTON_C / L3) -> Mega Drive C (RetroPad A, bit 8).
+            // Physical Z (slot 15 / KEYCODE_BUTTON_Z / R3) -> Mega Drive Z (RetroPad R1, bit 11).
+            m.target[14] = Some(8);
+            m.target[15] = Some(11);
+        }
+        m
     }
 
     /// `defaults` on a handheld with or without sticks.
@@ -437,7 +443,12 @@ impl Mapping {
 
     /// The default layout with the `ctl.*` entries of a settings map applied.
     pub fn from_values(system: &str, values: &BTreeMap<String, String>) -> Mapping {
-        let mut m = Mapping::defaults(system);
+        Mapping::from_values_for(system, values, crate::handheld_profile::current())
+    }
+
+    /// [`from_values`] starting from an explicit handheld profile; saved `ctl.*` overrides always win.
+    pub fn from_values_for(system: &str, values: &BTreeMap<String, String>, caps: crate::handheld_profile::HandheldCaps) -> Mapping {
+        let mut m = Mapping::defaults_for(system, caps);
         for (k, v) in values {
             if let Some(k) = k.strip_prefix(KEY_PREFIX) {
                 m.set(k, v);
@@ -1194,5 +1205,59 @@ mod controls_page_tests {
         assert!(split_rows[0].2.contains("Swap screens"), "{}", split_rows[0].2);
         let plain_rows = gba.rows_in(false);
         assert!(plain_rows.iter().all(|(_, _, d)| !d.contains("Swap screens")), "regular GBA must not mention Swap screens");
+    }
+
+    #[test]
+    fn six_button_handheld_maps_megadrive_c_and_z_and_yields_to_user_override() {
+        use crate::handheld_profile::HandheldCaps;
+        use crate::pad::android::{retro_bit_on, Arrangement};
+
+        let classic6 = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic 6", "", (1240, 1080));
+        let classic4 = HandheldCaps::from_android("Retroid", "Retroid Pocket Classic", "", (1240, 1080));
+        let rotate = HandheldCaps::from_android("Anbernic", "RG Rotate", "", (720, 720));
+        let duo = HandheldCaps::from_android("Retroid", "Retroid Pocket Duo", "", (1920, 1080));
+        let unknown = HandheldCaps::from_android("Google", "Pixel 9", "", (2424, 1080));
+
+        // Android KEYCODE_BUTTON_C (98) and KEYCODE_BUTTON_Z (101) land in slots 14 and 15 in both face arrangements.
+        for arr in [Arrangement::Xbox, Arrangement::Nintendo] {
+            assert_eq!(retro_bit_on(98, arr), Some(14), "KEYCODE_BUTTON_C");
+            assert_eq!(retro_bit_on(101, arr), Some(15), "KEYCODE_BUTTON_Z");
+        }
+        let bit_c = 1u16 << retro_bit_on(98, Arrangement::Xbox).unwrap();
+        let bit_z = 1u16 << retro_bit_on(101, Arrangement::Xbox).unwrap();
+
+        // Retroid Pocket Classic 6-button: C -> Mega Drive C (bit 8, RetroPad A), Z -> Mega Drive Z (bit 11, RetroPad R1).
+        for sys in ["megadrive", "genesis", "segacd", "sega32x"] {
+            let md = Mapping::defaults_for(sys, classic6);
+            assert_eq!(md.translate(bit_c), 1 << 8, "{sys}: physical C presses Mega Drive C");
+            assert_eq!(md.translate(bit_z), 1 << 11, "{sys}: physical Z presses Mega Drive Z");
+        }
+
+        // Non-Mega-Drive consoles on the 6-button handheld keep standard slot identity.
+        let snes = Mapping::defaults_for("snes", classic6);
+        assert_eq!(snes.translate(bit_c), 1 << 14);
+        assert_eq!(snes.translate(bit_z), 1 << 15);
+
+        // User ctl.* overrides always beat the 6-button profile default.
+        let mut saved = BTreeMap::new();
+        saved.insert("ctl.l3".into(), "y".into());
+        saved.insert("ctl.r3".into(), "none".into());
+        let overridden = Mapping::from_values_for("megadrive", &saved, classic6);
+        assert_eq!(overridden.translate(bit_c), 1 << 1, "user remap on C wins over 6-button default");
+        assert_eq!(overridden.translate(bit_z), 0, "user unbind on Z wins over 6-button default");
+
+        // 4-button handhelds and unknown devices never remap L3/R3 to Mega Drive C/Z.
+        for (label, caps) in [("Classic 4", classic4), ("RG Rotate", rotate), ("Retroid Duo", duo), ("Unknown", unknown)] {
+            let md = Mapping::defaults_for("megadrive", caps);
+            assert_eq!(md.translate(bit_c), 1 << 14, "{label} does not remap C/L3");
+            assert_eq!(md.translate(bit_z), 1 << 15, "{label} does not remap Z/R3");
+        }
+
+        // Stickless Android handhelds (RG Rotate, Retroid Pocket Classic) default D-pad as left stick on N64/PSP/Dreamcast.
+        assert!(Mapping::defaults_for("n64", rotate).dpad_stick);
+        assert!(Mapping::defaults_for("n64", classic4).dpad_stick);
+        assert!(Mapping::defaults_for("n64", classic6).dpad_stick);
+        assert!(!Mapping::defaults_for("n64", duo).dpad_stick);
+        assert!(!Mapping::defaults_for("n64", unknown).dpad_stick);
     }
 }

@@ -61,11 +61,11 @@ impl Kind {
 pub fn path(data_dir: &Path, kind: Kind, system: &str, rom: &Path) -> PathBuf {
     let system = crate::region_pairs::own_system(system, rom);
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
-    data_dir.join(kind.folder()).join(system).join(format!("{stem}.png"))
+    crate::media_place::dir(data_dir).join(kind.folder()).join(system).join(format!("{stem}.png"))
 }
 
 fn missing_file(data_dir: &Path, kind: Kind, system: &str) -> PathBuf {
-    data_dir.join(kind.folder()).join(system).join(".missing")
+    crate::media_place::dir(data_dir).join(kind.folder()).join(system).join(".missing")
 }
 
 /// The games a `.missing` list of this kind names, by ROM stem.
@@ -308,8 +308,9 @@ impl Outcome {
     }
 }
 
-/// The whole download: box art for `games` first (`covers::scrape_until`), then, when `pictures` is given, those
-/// games' screenshots and title screens. `progress(done, total, found)` counts the games of both parts.
+/// The whole download: box art for `games` first (with Box art from RomM first on, RomM's covers before the collection,
+/// `romm::covers_first`; then `covers::scrape_until`), then, when `pictures` is given, those games' screenshots and title
+/// screens. `progress(done, total, found)` counts the games of both parts.
 pub fn run_until(
     remote: &dyn Remote,
     data_dir: &Path,
@@ -334,6 +335,18 @@ pub fn run_manual(
     run_with_policy(remote, data_dir, games, wanted.as_deref(), true, progress, stop)
 }
 
+/// `romm::covers_first` where there is RomM (the shelf's builds). Android's player is built without it and downloads no box
+/// art of its own.
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+fn romm_first(data_dir: &Path, games: &[(String, PathBuf)], stop: &dyn Fn() -> bool) -> usize {
+    crate::romm::covers_first(data_dir, games, stop)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld"))))]
+fn romm_first(_: &Path, _: &[(String, PathBuf)], _: &dyn Fn() -> bool) -> usize {
+    0
+}
+
 fn run_with_policy(
     remote: &dyn Remote,
     data_dir: &Path,
@@ -343,16 +356,23 @@ fn run_with_policy(
     progress: impl Fn(usize, usize, usize),
     stop: impl Fn() -> bool,
 ) -> Outcome {
+    // The artwork's card is out or a move is on its way (`media_place`): nothing is asked, as with no answer.
+    if !crate::media_place::writable(data_dir) {
+        return Outcome { found: 0, covers_looked_up: Vec::new(), pictures_looked_up: Vec::new(), covers_total: covers_for.len(), pictures_total: pictures.map_or(0, <[_]>::len), unreachable: true };
+    }
+    // Settings → Games → RomM → Box art from RomM first: the paired RomM's covers come before the collection is asked,
+    // and only what RomM couldn't give is looked up below (`romm::covers_first`; off, nothing is asked).
+    let from_romm = romm_first(data_dir, covers_for, &stop);
     let covers_total = covers::todo(data_dir, covers_for).len();
     let pictures = pictures.unwrap_or_default();
     let pictures_total = pictures.len();
     let total = covers_total + pictures_total;
     let first = covers::scrape_from(remote, data_dir, covers_for, retry_missing, |done, _, found| progress(done, total, found), &stop);
-    let mut out = Outcome { found: first.found, covers_looked_up: first.looked_up, pictures_looked_up: Vec::new(), covers_total, pictures_total, unreachable: first.unreachable };
+    let mut out = Outcome { found: from_romm + first.found, covers_looked_up: first.looked_up, pictures_looked_up: Vec::new(), covers_total, pictures_total, unreachable: first.unreachable };
     if out.unreachable || out.covers_looked_up.len() < covers_total {
         return out;
     }
-    let second = scrape_with_policy(remote, data_dir, pictures, retry_missing, |done, _, found| progress(covers_total + done, total, first.found + found), stop);
+    let second = scrape_with_policy(remote, data_dir, pictures, retry_missing, |done, _, found| progress(covers_total + done, total, from_romm + first.found + found), stop);
     out.found += second.found;
     out.pictures_looked_up = second.looked_up;
     out.unreachable = second.unreachable;
@@ -610,5 +630,59 @@ mod tests {
         assert!(out.stopped() && seen.borrow().is_empty(), "stopped before the first file");
         let none = run_until(&fake, &d, &games, None, |_, _, _| {}, || true);
         assert_eq!(none.pictures_total, 0, "Box art only: no pictures");
+    }
+
+    /// Settings → Games → RomM → Box art from RomM first, through a real local server. On: a game the paired RomM has a
+    /// cover for gets RomM's cover (asked with the pairing's token), and the collection is not asked for its box art; a
+    /// cover RomM fails on (500), a game without one and a game RomM doesn't have get the collection's as before, and so
+    /// does a game whose box art the player chose themselves. Off: RomM is not asked at all.
+    #[test]
+    fn box_art_from_romm_first_comes_before_the_collection_and_leaves_the_rest_to_it() {
+        use crate::testutil::{png_of, romm_entry, romm_paired, HttpMock, Reply, ROMM_TOKEN};
+        let cover = |id: u64| format!("/assets/romm/resources/roms/{id}/cover/big.png");
+        let romms = png_of(40, 56, [200, 30, 30]);
+        let stems = ["Voxelburg", "Lost Cover", "No Cover", "Homebrew Hero", "Own Pick"];
+        let games: Vec<(String, PathBuf)> = stems.iter().map(|s| ("gba".to_string(), PathBuf::from(format!("/storage/roms/gba/{s}.gba")))).collect();
+        let server = HttpMock::new(vec![(cover(10), Reply::ok(romms.clone())), (cover(11), Reply::status(500)), (cover(14), Reply::ok(romms.clone()))]);
+        let list = || {
+            vec![
+                romm_entry(10, "gba", "Voxelburg.gba", Some(&cover(10)), None),
+                romm_entry(11, "gba", "Lost Cover.gba", Some(&cover(11)), None),
+                romm_entry(12, "gba", "No Cover.gba", None, None),
+                romm_entry(14, "gba", "Own Pick.gba", Some(&cover(14)), None),
+            ]
+        };
+        for first in [true, false] {
+            let d = dir(if first { "romm-first-on" } else { "romm-first-off" });
+            romm_paired(&d, &server.url, list(), first);
+            // The player's own box art for one game (`covers::custom`).
+            let own = crate::covers::custom::path(&d, "gba", &games[4].1);
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            std::fs::write(&own, png_of(8, 8, [1, 2, 3])).unwrap();
+            let before = server.asked();
+            let fake = Fake::new(&stems);
+            let out = run_until(&fake, &d, &games, None, |_, _, _| {}, || false);
+            let asked = fake.asked.borrow().clone();
+            let romm_asked = server.heads("/").split_off(before);
+            let voxelburg = std::fs::read(covers::cover_path(&d, "gba", &games[0].1)).unwrap();
+            if first {
+                assert_eq!(voxelburg, romms, "RomM's cover is the one on the shelf");
+                assert!(!asked.contains(&"Named_Boxarts Voxelburg".to_string()), "the collection is not asked for it: {asked:?}");
+                for s in ["Lost Cover", "No Cover", "Homebrew Hero"] {
+                    assert!(asked.contains(&format!("Named_Boxarts {s}")), "{s} falls back to the collection: {asked:?}");
+                    assert!(covers::cover_path(&d, "gba", &games[stems.iter().position(|x| *x == s).unwrap()].1).is_file());
+                }
+                assert_eq!(romm_asked.len(), 2, "only the covers RomM has for games without box art, not the own pick's: {romm_asked:?}");
+                assert!(romm_asked.iter().all(|h| h.contains(&format!("Authorization: Bearer {ROMM_TOKEN}"))), "the paired server gets the token");
+                assert_eq!(out.found, 5, "RomM's one and the collection's four (the own pick's download stays behind it)");
+            } else {
+                assert_ne!(voxelburg, romms, "off: the collection's");
+                assert!(asked.contains(&"Named_Boxarts Voxelburg".to_string()));
+                assert!(romm_asked.is_empty(), "off: RomM is not asked: {romm_asked:?}");
+            }
+            assert_eq!(std::fs::read(&own).unwrap(), png_of(8, 8, [1, 2, 3]), "the player's own box art stays");
+            let leftovers: Vec<_> = std::fs::read_dir(d.join("covers/gba")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".romm-")).collect();
+            assert!(leftovers.is_empty(), "{leftovers:?}");
+        }
     }
 }

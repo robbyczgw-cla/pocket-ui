@@ -2956,6 +2956,8 @@ lowerMap
 lowerBg
 lowerFg
 lowerAccent
+# src/quick.rs: internal pocket-core FIFO command for sub-floor night volume step
+night-volume {s}
 
 # src/android_psp_memstick.rs (PSP memory stick folder names, internal io::Error reasons and log summaries, never painted)
 PLUGINS
@@ -2968,9 +2970,64 @@ file size overflow
 mirrored file exceeds limit
 destination case collision
 save file exceeds limit
-file exceeds size limit
 source save changed during copy
 staged slot digest mismatch
+# src/handheld_profile.rs: libretro core option value literals matched against core declarations
+Pixel Aspect
+Uncorrected
+6 button pad
+# src/android_save_mirror.rs: internal emulator path fragments and io::Error reasons
+SAVEDATA
+sdmc/Nintendo 3DS
+symlink at root
+root is not a directory
+symlink parent
+invalid path component
+symlink directory
+file in place of directory
+symlink or non-regular file
+symlink destination
+# src/sd_import.rs (errors that end in a count of failed files, the receipt's own words)
+not a card import receipt
+the file changed while it was copied
+the copy reads back differently
+pocket-ui card import
+root mount identity changed
+unauthorized root
+missing destination filename
+missing root
+missing sram name
+missing rtc name
+missing quarantine name
+quarantine copy mismatch
+receipt must reside in card-imports
+invalid receipt path
+missing receipt name
+invalid receipt size
+not a valid card import receipt
+receipt line lacks root binding
+invalid relative path in receipt
+unauthorized target root in receipt
+
+# src/card_save_import.rs (internal io::Error reasons, never shown)
+file below edge sample size
+short edge read
+file grew during hash
+file changed during hash
+file exceeds size limit
+source file size changed during copy
+source file changed during copy
+staged copy identity mismatch
+staged copy read-back mismatch
+source file length changed
+invalid pair journal size
+corrupt pair journal: {s}
+invalid pair journal fields
+save pair length changed
+non-UTF8 save name
+invalid PSP relative file
+PSP save file size mismatch
+missing name
 
 # src/fsutil.rs (dirfd internal io::Error reasons, never shown)
 invalid directory entry name
@@ -2978,6 +3035,12 @@ invalid path
 non-normal relative path
 missing file name
 atomic directory publish unsupported
+
+# src/app_card_import.rs (why the library is read again, for the log)
+card import
+
+# src/fsutil.rs, src/pocket_sync/: io errors a sentence of the table wraps, HTTP status lines and headers of the
+# sync protocol, a Debug name
 file exceeds maximum size
 file grew past maximum size
 staged file identity mismatch
@@ -2988,3 +3051,44 @@ no existing ancestor directory
 missing filename
 missing backup name
 file too large
+HTTP/1.1 431 TooLarge
+X-Pocket-Proto
+HTTP/1.1 426 Upgrade
+HTTP/1.1 404 NotFound
+HTTP/1.1 413 TooLarge
+HTTP/1.1 409 Replay
+X-Pocket-SNonce
+X-Pocket-Challenge
+X-Pocket-Head-Sig
+wrong peer
+Peer
+bad path
+no game
+clock sidecar present
+game mismatch
+save unreadable
+expected existing save
+case collision
+appeared concurrently
+vector advanced
+X-Pocket-To
+X-Pocket-Nonce
+POST {s} HTTP/1.1
+invalid save path
+no save anchor
+save exceeds limit
+save grew past limit
+no path
+too large
+invalid backup name
+no free backup name
+no free conflict copy name
+pocket-sync could not find restored save {s}
+lanLinks
+audio route
+Failed to connect: org.bluez.Error.Failed br-connection-page-timeout
+outside the target
+not a plain path
+{s} is not a folder
+the copy of {s} differs
+{s} is in the way

@@ -51,7 +51,8 @@ fn library(tmp: &Path) -> PathBuf {
 }
 
 /// A copy of the made-up library's data with a history: "new" (twenty minutes on one game, nothing completed) or
-/// "long" (its own 66 hours with a completed game, 12 hours on Super Metroid, a "100 %" sticker on Burnout 3).
+/// "long" (its own 66 hours, 12 hours on Super Metroid, Burnout 3 completed with a "100 %" sticker so the SNES
+/// cases keep their identical status ribbons on the row under test).
 fn history(lib: &Path, tmp: &Path, which: &str) -> PathBuf {
     let data = tmp.join(format!("data-{which}"));
     let _ = std::fs::remove_dir_all(&data);
@@ -69,7 +70,10 @@ fn history(lib: &Path, tmp: &Path, which: &str) -> PathBuf {
     } else {
         let key = games.keys().find(|k| k.ends_with(METROID)).expect("Super Metroid in the made-up library").clone();
         games[&key]["secs"] = serde_json::json!(12 * 3600);
+        // Keep Super Metroid's status equal to "new" so its cloth bookmark ribbon does not flip colour on the SNES shelf.
+        games[&key]["status"] = serde_json::json!("playing");
         let key = games.keys().find(|k| k.ends_with(BURNOUT)).expect("Burnout 3 in the made-up library").clone();
+        games[&key]["status"] = serde_json::json!("completed");
         games[&key]["case"] = serde_json::json!({ "100": true });
     }
     std::fs::write(data.join("library.json"), json.to_string()).unwrap();

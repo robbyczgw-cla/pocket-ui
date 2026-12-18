@@ -59,14 +59,8 @@ pub fn turn_pixels<T: Copy>(w: u32, h: u32, px: &[T], turns: u32) -> (u32, u32, 
 pub use crate::video_basics::{dest_rect, Rect, Scaling};
 pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings};
 
-/// What only pocket-core's side reads: the files (`options::GameSettings`), Kids Mode, the GBA colours' rule.
+/// What only pocket-core's side reads: the files (`options::GameSettings`) and Kids Mode.
 impl VideoSettings {
-    /// Whether the picture gets the GBA screen's colours: LCD grid or SimpleTex with LCD colours on, on the GBA, and the
-    /// emulator not correcting them already.
-    pub fn lcd_colours(&self, system: &str) -> bool {
-        self.effect.supports_lcd_colour() && self.lcd_colour && !self.core_colour && crate::options::applies("lcd_colour", system)
-    }
-
     /// Reads the console's settings, or the game's own file when it has one (see `options.rs`).
     /// While Kids Mode is on (`kids.json`), the picture is the kids' picture (`for_kids`).
     pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Self {
@@ -591,7 +585,8 @@ impl Renderer {
         let (sx, sy) = if turned { (r.h as f32 / fw as f32, r.w as f32 / fh as f32) } else { (r.w as f32 / fw as f32, r.h as f32 / fh as f32) };
         let upscaled_3d = self.tex_size.2 == FORMAT_HW;
         let lines = crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system()));
-        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines };
+        let pt = crate::picture_fx::pt_profile(self.bezel.system());
+        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt };
         self.programs.get(&self.gl, variant).draw(&self.gl, &pass);
         if let (Some(q), Some(t)) = (timed, self.timer.as_mut()) {
             unsafe { gl.end_query(TIME_ELAPSED) };

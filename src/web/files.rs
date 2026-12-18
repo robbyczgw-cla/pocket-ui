@@ -71,6 +71,24 @@ fn own_saves_dir() -> Option<PathBuf> {
 pub const UPLOADS_DIR: &str = ".pocket-ui-uploads";
 
 impl Default for Roots {
+    /// Android: the ROMs folder of internal storage the handheld view reads (`android_handheld::roms_roots`), its `bios` folder
+    /// (where the view and the player look for BIOS files) and the app's screenshots (`POCKETUI_SCREENSHOTS`). Saves stay the
+    /// player's own (`api::android_saves`).
+    #[cfg(target_os = "android")]
+    fn default() -> Self {
+        let roms = crate::android_handheld::roms_roots(Path::new("/storage")).into_iter().next().unwrap_or_else(|| PathBuf::from("/storage/emulated/0/ROMs"));
+        Roots {
+            bios: roms.join("bios"),
+            ports: roms.join("ports"),
+            screenshots: crate::screenshot::dir(),
+            states: crate::slots::states_dir(),
+            saves: None,
+            uploads: roms.join(UPLOADS_DIR),
+            roms,
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn default() -> Self {
         Roots {
             roms: PathBuf::from("/storage/roms"),
@@ -792,6 +810,38 @@ fn piece_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// A picture for a browser (box art, a game's snap or title, a screenshot, an album photo): at most `max` bytes, read
+/// only when the file itself is no link (`O_NOFOLLOW`) and the file the kernel opened lies in `root` (the data or
+/// screenshots folder, resolved), so a link on the card never lets a browser read anything outside it. None otherwise.
+pub fn read_inside(path: &Path, root: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(path).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.len() > max {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    if !opened_path(&f, path)?.starts_with(&root) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(max).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Where the open file `f` really is: the kernel's own name for it (`/proc/self/fd`), so no link along the way and no
+/// folder swapped meanwhile can hide it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn opened_path(f: &std::fs::File, _path: &Path) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn opened_path(_f: &std::fs::File, path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+
 /// The target's folder, resolved now, is still the path it was written through: no folder on the way became a link.
 fn unchanged_folder(target: &Path) -> Result<(), Refused> {
     let dir = target.parent().unwrap_or(Path::new("/"));
@@ -866,8 +916,9 @@ fn place(tmp: &Path, target: &Path, overwrite: bool) -> Result<(), Refused> {
 
 /// Renames without replacing: `renameat2(RENAME_NOREPLACE)` (ext4, exFAT and FAT take it), else a hard link and an
 /// unlink. A file system with neither refuses: a check followed by a plain rename could replace a file that appeared
-/// in between.
-#[cfg(target_os = "linux")]
+/// in between. Android's shared storage takes neither flag nor link: there, and only there, the name is taken with
+/// `create_new` first and the rename replaces only that empty file (`shared_storage_rename`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
@@ -879,16 +930,42 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     }
     let e = io::Error::last_os_error();
     match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
-            std::fs::hard_link(from, to)?;
-            std::fs::remove_file(from)
-        }
+        Some(libc::EINVAL) | Some(libc::ENOSYS) => match std::fs::hard_link(from, to) {
+            Ok(()) => std::fs::remove_file(from),
+            #[cfg(target_os = "android")]
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS)) => shared_storage_rename(from, to),
+            Err(e) => Err(e),
+        },
         _ => Err(e),
     }
 }
 
+/// Android's shared storage (`/storage/emulated/0`, a FUSE file system) has no hard links and no RENAME_NOREPLACE: the
+/// name is taken first with `O_CREAT | O_EXCL` (`create_new`, atomic there too), and only the empty file this made is
+/// replaced by the rename. A file that is there already, or that another upload or app makes in the same moment, makes
+/// the take fail, so nothing anybody else wrote is ever replaced. When the rename fails, the empty file goes again.
+#[cfg(target_os = "android")]
+fn shared_storage_rename(from: &Path, to: &Path) -> io::Result<()> {
+    rename_reserving(from, to, || {})
+}
+
+/// [`shared_storage_rename`] with a moment between taking the name and the rename (`between`, for the test of a file
+/// made in that moment).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn rename_reserving(from: &Path, to: &Path, between: impl FnOnce()) -> io::Result<()> {
+    let reserved = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    drop(reserved);
+    between();
+    std::fs::rename(from, to).inspect_err(|_| {
+        // Only the empty file this made goes, never one that has content now.
+        if std::fs::symlink_metadata(to).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(to);
+        }
+    })
+}
+
 /// Elsewhere (a desktop, tests on macOS): a hard link fails over an existing name.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::hard_link(from, to)?;
     std::fs::remove_file(from)

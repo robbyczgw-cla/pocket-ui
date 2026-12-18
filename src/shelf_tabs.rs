@@ -1,6 +1,6 @@
 //! Record-store divider tabs and cloth bookmark ribbons for the Shelf look.
 //!
-//! Divider tabs separate letter groups on larger alphabetical game shelves (12+ games across 2+ letters)
+//! Divider tabs separate letter groups on larger alphabetical game shelves (40+ games across 2+ letters)
 //! without crowding small screens (`640x480`, `720x720`). Cloth bookmark ribbons peek quietly from the
 //! top of a spine to mark currently playing (warm tangerine) and completed (warm antique gold) games.
 
@@ -11,7 +11,7 @@ use crate::library_meta::Status;
 use crate::text::{Face, Text};
 
 /// Minimum number of games on a shelf before record-store divider tabs appear.
-pub const MIN_GAMES: usize = 12;
+pub const MIN_GAMES: usize = 40;
 
 /// Minimum distinct letter groups required for divider tabs to be useful.
 pub const MIN_GROUPS: usize = 2;
@@ -135,6 +135,11 @@ pub fn should_show_tabs(groups: &[char], view_w: i32) -> bool {
         }
     }
     false
+}
+
+/// Decides whether a row should show record-store divider tabs when the `Letter tabs` switch is considered.
+pub fn should_show_tabs_when(enabled: bool, groups: &[char], view_w: i32) -> bool {
+    enabled && should_show_tabs(groups, view_w)
 }
 
 /// Returns the active divider tab index for selected item `sel` (the last tab whose `first_item <= sel`).
@@ -338,12 +343,27 @@ mod tests {
     fn tabs_require_large_shelf_and_multiple_groups() {
         let short: Vec<char> = vec!['A', 'B', 'C', 'D', 'E'];
         assert!(!should_show_tabs(&short, 1280));
-        let single_letter = vec!['M'; 20];
+        let medium: Vec<char> = ['A', 'C', 'E', 'G', 'M', 'S', 'Z'].into_iter().cycle().take(15).collect();
+        assert!(!should_show_tabs(&medium, 1280), "15-game shelf must not crowd spines with letter tabs");
+        let mut just_below = vec!['A'; 20];
+        just_below.extend(std::iter::repeat_n('M', 19));
+        assert_eq!(just_below.len(), MIN_GAMES - 1);
+        assert!(!should_show_tabs(&just_below, 1280), "39 games is still below the 40-game threshold");
+        let single_letter = vec!['M'; 50];
         assert!(!should_show_tabs(&single_letter, 1280));
-        let mut full = vec!['A'; 6];
-        full.extend(std::iter::repeat_n('M', 6));
+        let mut full = vec!['A'; 20];
+        full.extend(std::iter::repeat_n('M', 20));
+        assert_eq!(full.len(), MIN_GAMES);
         assert!(should_show_tabs(&full, 1280));
         assert!(!should_show_tabs(&full, 320));
+    }
+
+    #[test]
+    fn tabs_respect_letter_tabs_switch() {
+        let mut large = vec!['A'; 24];
+        large.extend(std::iter::repeat_n('S', 24));
+        assert!(should_show_tabs_when(true, &large, 1280));
+        assert!(!should_show_tabs_when(false, &large, 1280), "switching Letter tabs off hides divider tabs on large shelves");
     }
 
     #[test]

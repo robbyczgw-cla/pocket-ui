@@ -41,12 +41,17 @@ mod bridge {
         Levels::parse(&ask("volumeLevels", &[])?)
     }
 
+    /// Sets the media volume directly to hardware step `index` (clamped by Android).
+    pub fn set_volume_index(index: u32) {
+        let _ = ask("setVolumeIndex", &[&index.to_string()]);
+    }
+
     /// Sets the media volume to the step nearest `pct` (at least one step away from where it is when `pct` differs).
     pub fn set_volume(pct: u8) {
         let Some(now) = levels() else { return };
         let to = index_for(pct, now);
         if to != now.index {
-            let _ = ask("setVolumeIndex", &[&to.to_string()]);
+            set_volume_index(to);
         }
     }
 

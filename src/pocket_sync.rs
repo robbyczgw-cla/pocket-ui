@@ -604,6 +604,9 @@ pub enum Origin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Versions(pub BTreeMap<String, Rec>, pub String);
 
+/// Maximum local `versions.json` size read into memory.
+pub const MAX_VERSIONS_BYTES: u64 = 4 << 20;
+
 impl Versions {
     /// The record at `path`: as written, else its whole copy, else nothing (a first start, or lost). A read error other
     /// than "not there" and a newer format are errors, so nothing is decided on a guess.
@@ -630,10 +633,31 @@ impl Versions {
 
     /// The file's content; `Ok(None)` when it is not there or not whole (damaged, cut off).
     fn read(path: &Path) -> Result<Option<Versions>, RecordError> {
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(RecordError::Unreadable),
+        let bytes = {
+            #[cfg(unix)]
+            {
+                let Some(parent) = path.parent() else { return Ok(None) };
+                let Some(name) = path.file_name() else { return Ok(None) };
+                let dir = match crate::fsutil::dirfd::DirFd::open_root_allow_mount(parent) {
+                    Ok(d) => d,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(RecordError::Unreadable),
+                };
+                match dir.read_file_bounded(name, MAX_VERSIONS_BYTES) {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(RecordError::Unreadable),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                match std::fs::read(path) {
+                    Ok(b) if b.len() as u64 <= MAX_VERSIONS_BYTES => b,
+                    Ok(_) => return Err(RecordError::Unreadable),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(RecordError::Unreadable),
+                }
+            }
         };
         let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return Ok(None) };
         if !v.is_object() || !v["saves"].is_object() {
@@ -661,7 +685,8 @@ impl Versions {
         Ok(Some(Versions(m, writer)))
     }
 
-    /// Written whole (`fsutil::write_atomic`), and its copy too, so a record damaged later comes back from the copy.
+    /// Written whole with checked directory sync, and its copy too, so a record damaged later comes
+    /// back from the copy.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let saves: serde_json::Map<String, Value> = self
             .0
@@ -672,8 +697,22 @@ impl Versions {
             })
             .collect();
         let bytes = json!({"format": FORMAT, "writer": self.1, "saves": saves}).to_string();
-        crate::fsutil::write_atomic(path, bytes.as_bytes())?;
-        crate::fsutil::write_atomic(&crate::fsutil::backup_path(path), bytes.as_bytes())
+        #[cfg(unix)]
+        {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing filename"))?;
+            let bak = crate::fsutil::backup_path(path);
+            let bak_name = bak.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing backup name"))?;
+            let (dir, created) = crate::fsutil::dirfd::open_or_create_root(parent)?;
+            dir.write_atomic_checked(name, bytes.as_bytes(), 0o644, false, false, &created)?;
+            dir.write_atomic_checked(bak_name, bytes.as_bytes(), 0o644, false, false, &[])?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            crate::fsutil::write_atomic(path, bytes.as_bytes())?;
+            crate::fsutil::write_atomic(&crate::fsutil::backup_path(path), bytes.as_bytes())
+        }
     }
 
     /// The id this record counts this device's changes under.
@@ -765,11 +804,30 @@ impl Layout {
     }
 
     /// The folder the saves' system folders are in: the games' folder, or the saves' own.
-    fn save_root(&self) -> &Path {
+    pub(crate) fn save_root(&self) -> &Path {
         match &self.saves {
             SavesAt::Root(r) => r,
             _ => &self.roms,
         }
+    }
+
+    /// Returns `(authorized_root, relative_dir_under_root, file_name)` for `rel` so callers can
+    /// open and traverse every component beneath the root with `O_NOFOLLOW` instead of trusting a
+    /// joined filesystem path.
+    pub(crate) fn save_anchor(&self, rel: &str) -> Option<(PathBuf, PathBuf, String)> {
+        let (system, stem, _) = split_rel(rel)?;
+        let rel_path = Path::new(rel);
+        let parent = rel_path.parent()?;
+        let name = rel_path.file_name()?.to_str()?.to_string();
+        if let Some(k) = self.keyed() {
+            let game = k.roots.iter().find_map(|root| game_named(&root.join(parent), &stem))?;
+            let key = (k.key)(&game, &system.to_ascii_lowercase())?;
+            if key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some((k.saves.clone(), PathBuf::from(key), name));
+            }
+            return None;
+        }
+        Some((self.save_root().to_path_buf(), parent.to_path_buf(), name))
     }
 
     /// The folder with the backups: `<roms>/sync-backups` (the "Two versions" page's), `<saves>/sync-backups` for saves in
@@ -1298,6 +1356,321 @@ pub fn collides(layout: &Layout, rel: &str) -> bool {
     })
 }
 
+/// Targeted single-game inspection result returned to authenticated v2 `GET /game` queries.
+#[derive(Clone, Debug)]
+pub struct GameStatus {
+    pub has_rom: bool,
+    pub ambiguous: bool,
+    pub has_rtc: bool,
+    pub unreadable: bool,
+    pub target_rel: Option<String>,
+    pub entry: Option<Entry>,
+}
+
+/// Checks whether a sibling `.rtc` sidecar exists (or its directory/entry cannot be cleanly
+/// inspected, which fails closed as `true`) next to `rel` under `layout`.
+pub fn has_rtc_sidecar(layout: &Layout, rel: &str) -> bool {
+    let Some((_, stem, ext)) = split_rel(rel) else { return true };
+    if ext == "rtc" {
+        return true;
+    }
+    let Some((root, parent_rel, _)) = layout.save_anchor(rel) else { return false };
+    let rtc_name = format!("{stem}.rtc");
+    #[cfg(unix)]
+    {
+        use crate::fsutil::dirfd::DirFd;
+        let root_fd = match DirFd::open_root_allow_mount(&root) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        };
+        let dir_fd = match root_fd.open_rel_dir(&parent_rel) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        };
+        match dir_fd.find_entry_ci(std::ffi::OsStr::new(&rtc_name)) {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = root.join(parent_rel);
+        std::fs::read_dir(&dir)
+            .ok()
+            .is_some_and(|rd| rd.flatten().any(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(&rtc_name))))
+    }
+}
+
+/// Checks whether a real matching ROM exists on disk for `rel` (used to avoid writing stray `.srm`
+/// files onto a Linux handheld that does not have the game).
+pub fn rom_exists_for_rel(layout: &Layout, rel: &str) -> bool {
+    let Some((_, stem, _)) = split_rel(rel) else { return false };
+    if layout.keyed().is_some() {
+        return layout.dir_of(rel).is_some();
+    }
+    let Some(parent) = Path::new(rel).parent() else { return false };
+    #[cfg(unix)]
+    {
+        use crate::fsutil::dirfd::{DirFd, EntryKind};
+        let Ok(root_fd) = DirFd::open_root_allow_mount(&layout.roms) else { return false };
+        let Ok(dir_fd) = root_fd.open_rel_dir(parent) else { return false };
+        let Ok(entries) = dir_fd.read_entries() else { return false };
+        entries.into_iter().any(|e| {
+            e.kind == EntryKind::File
+                && e.name
+                    .to_str()
+                    .is_some_and(|n| is_game(n) && n.rsplit_once('.').is_some_and(|(s, _)| s.eq_ignore_ascii_case(&stem)))
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        game_named(&layout.roms.join(parent), &stem).is_some()
+    }
+}
+
+/// Inspects a single game on this handheld for `GET /game`: checks ROM existence, ambiguity, `.rtc`
+/// sidecar presence (even when no `.srm` exists yet), unreadable existing saves, and the current
+/// bookkept `Entry`.
+pub fn inspect_single_game(
+    me: &str,
+    layout: &Layout,
+    versions: &mut Versions,
+    crcs: &mut CrcCache,
+    system: &str,
+    req_rel: Option<&str>,
+    req_stem: &str,
+    req_crc: Option<u32>,
+    ext: &str,
+) -> GameStatus {
+    let mut status = GameStatus {
+        has_rom: false,
+        ambiguous: false,
+        has_rtc: false,
+        unreadable: false,
+        target_rel: None,
+        entry: None,
+    };
+    if split_rel(&format!("{system}/x.{ext}")).is_none() || req_stem.is_empty() {
+        return status;
+    }
+
+    // 1. Collect all candidate games in `system` (via safe non-symlink traversal).
+    let mut matched_rels: Vec<(String, Option<u32>)> = Vec::new();
+    let mut rom_hits_by_crc: Vec<(String, u32)> = Vec::new();
+    let mut rom_hits_by_name: Vec<(String, Option<u32>)> = Vec::new();
+
+    if let Some(k) = layout.keyed() {
+        let sys_l = system.to_ascii_lowercase();
+        for (prefix, game, s) in keyed_games(k) {
+            if s != sys_l {
+                continue;
+            }
+            let Some(gstem) = game_stem(&game) else { continue };
+            let rel = format!("{prefix}{gstem}.{ext}");
+            if split_rel(&rel).is_none() {
+                continue;
+            }
+            let gcrc = crcs.crc(&game);
+            if let (Some(want), Some(have)) = (req_crc, gcrc) {
+                if want == have {
+                    rom_hits_by_crc.push((rel.clone(), have));
+                }
+            }
+            if gstem.eq_ignore_ascii_case(req_stem) && (req_crc.is_none() || gcrc.is_none() || gcrc == req_crc) {
+                rom_hits_by_name.push((rel, gcrc));
+            }
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            use crate::fsutil::dirfd::{DirFd, EntryKind};
+            if let Ok(roms_fd) = DirFd::open_root_allow_mount(&layout.roms) {
+                if let Ok(sys_entries) = roms_fd.read_entries() {
+                    let sys_dir_name = sys_entries
+                        .iter()
+                        .find(|e| e.kind == EntryKind::Dir && e.name.to_str() == Some(system))
+                        .or_else(|| sys_entries.iter().find(|e| e.kind == EntryKind::Dir && e.name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(system))))
+                        .map(|e| e.name.to_string_lossy().into_owned());
+                    if let Some(sys_actual) = sys_dir_name {
+                        if let Ok(sys_fd) = roms_fd.open_subdir(std::ffi::OsStr::new(&sys_actual)) {
+                            let mut dirs = vec![(String::new(), sys_fd)];
+                            while let Some((sub, dfd)) = dirs.pop() {
+                                let Ok(entries) = dfd.read_entries() else { continue };
+                                for e in entries {
+                                    let Some(n) = e.name.to_str() else { continue };
+                                    if e.kind == EntryKind::Dir && sub.is_empty() && !n.starts_with('.') && !SKIP_DIRS.contains(&n.to_ascii_lowercase().as_str()) {
+                                        if let Ok(sub_fd) = dfd.open_subdir(&e.name) {
+                                            dirs.push((format!("{n}/"), sub_fd));
+                                        }
+                                    } else if e.kind == EntryKind::File && is_game(n) {
+                                        let Some((gstem, _)) = n.rsplit_once('.') else { continue };
+                                        let rel = format!("{sys_actual}/{sub}{gstem}.{ext}");
+                                        if split_rel(&rel).is_none() {
+                                            continue;
+                                        }
+                                        let full_rom = layout.roms.join(&sys_actual).join(&sub).join(n);
+                                        let gcrc = crcs.crc(&full_rom);
+                                        if let (Some(want), Some(have)) = (req_crc, gcrc) {
+                                            if want == have {
+                                                rom_hits_by_crc.push((rel.clone(), have));
+                                            }
+                                        }
+                                        if gstem.eq_ignore_ascii_case(req_stem) && (req_crc.is_none() || gcrc.is_none() || gcrc == req_crc) {
+                                            rom_hits_by_name.push((rel, gcrc));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Deduplicate hits by lowercase rel (multiple ROM extensions for same stem count once if same save rel).
+    let dedup = |list: Vec<(String, Option<u32>)>| -> Vec<(String, Option<u32>)> {
+        let mut out: Vec<(String, Option<u32>)> = Vec::new();
+        for (r, c) in list {
+            if !out.iter().any(|(prev, _)| prev.eq_ignore_ascii_case(&r)) {
+                out.push((r, c));
+            }
+        }
+        out
+    };
+
+    let crc_dedup = dedup(rom_hits_by_crc.into_iter().map(|(r, c)| (r, Some(c))).collect());
+    let name_dedup = dedup(rom_hits_by_name);
+
+    // Exact path match among ROM hits wins only when unambiguous; otherwise CRC match; otherwise unique name match.
+    if let Some(rr) = req_rel {
+        if let Some(hit) = crc_dedup.iter().chain(name_dedup.iter()).find(|(r, _)| r.eq_ignore_ascii_case(rr)) {
+            matched_rels.push(hit.clone());
+        }
+    }
+    if matched_rels.is_empty() {
+        if !crc_dedup.is_empty() {
+            matched_rels = crc_dedup;
+        } else {
+            matched_rels = name_dedup;
+        }
+    }
+
+    if matched_rels.len() > 1 {
+        status.has_rom = true;
+        status.ambiguous = true;
+        return status;
+    }
+
+    let (target_rel, rom_crc) = match matched_rels.pop() {
+        Some((r, c)) => {
+            status.has_rom = true;
+            (r, c)
+        }
+        None => {
+            // No matching ROM found. Still check if a stray save or RTC exists at the requested path!
+            if let Some(rr) = req_rel.filter(|r| safe_rel(r).is_some()) {
+                status.has_rtc = has_rtc_sidecar(layout, rr);
+            }
+            return status;
+        }
+    };
+
+    status.target_rel = Some(target_rel.clone());
+    status.has_rtc = has_rtc_sidecar(layout, &target_rel);
+
+    // Probe the actual save file via DirFd (distinguishing Missing, Present, and Unreadable!).
+    #[cfg(unix)]
+    {
+        use crate::fsutil::dirfd::{DirFd, EntryKind};
+        let Some((root, parent_rel, fname)) = layout.save_anchor(&target_rel) else {
+            return status;
+        };
+        let root_fd = match DirFd::open_root_allow_mount(&root) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return status,
+            Err(_) => {
+                status.unreadable = true;
+                return status;
+            }
+        };
+        let dir_fd = match root_fd.open_rel_dir(&parent_rel) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return status,
+            Err(_) => {
+                status.unreadable = true;
+                return status;
+            }
+        };
+        match dir_fd.find_entry_ci(std::ffi::OsStr::new(&fname)) {
+            Ok(None) => return status,
+            Err(_) => {
+                status.unreadable = true;
+                return status;
+            }
+            Ok(Some(ent)) => {
+                if ent.kind != EntryKind::File || ent.size > MAX_SAVE {
+                    status.unreadable = true;
+                    return status;
+                }
+                let Ok(bytes) = dir_fd.read_file_bounded(&ent.name, MAX_SAVE) else {
+                    status.unreadable = true;
+                    return status;
+                };
+                let Ok((_, fid)) = dir_fd.open_file_read(&ent.name) else {
+                    status.unreadable = true;
+                    return status;
+                };
+                let actual_rel = {
+                    let parent = Path::new(&target_rel).parent().unwrap_or_else(|| Path::new(""));
+                    let actual_name = ent.name.to_string_lossy();
+                    if parent.as_os_str().is_empty() {
+                        actual_name.into_owned()
+                    } else {
+                        format!("{}/{actual_name}", parent.to_string_lossy())
+                    }
+                };
+                let Some((sys_s, stem_s, ext_s)) = split_rel(&actual_rel) else {
+                    status.unreadable = true;
+                    return status;
+                };
+                let copy_start = format!("{stem_s}.sync-conflict-");
+                let copy_end = format!(".{ext_s}");
+                let open_copy = dir_fd
+                    .read_entries()
+                    .map(|es| es.iter().any(|e| e.kind == EntryKind::File && e.name.to_str().is_some_and(|n| n.starts_with(&copy_start) && n.ends_with(&copy_end))))
+                    .unwrap_or(false);
+                let sha = sha256_hex(&bytes);
+                let writer = versions.writer(me).to_string();
+                let r = bookkeep(&writer, versions.0.get(&actual_rel), &sha, open_copy);
+                let entry = Entry {
+                    rel: actual_rel.clone(),
+                    system: sys_s,
+                    stem: stem_s,
+                    ext: ext_s,
+                    crc: rom_crc,
+                    size: bytes.len() as u64,
+                    mtime: fid.mtime_sec.max(0) as u64,
+                    sha,
+                    vv: r.vv.clone(),
+                    asking: r.asking.clone(),
+                    marks: r.marks.clone(),
+                    open_copy,
+                };
+                versions.0.insert(actual_rel.clone(), r);
+                status.target_rel = Some(actual_rel);
+                status.entry = Some(entry);
+            }
+        }
+    }
+    status
+}
+
+/// Cryptographic primitives (CPace-X25519 PAKE, RFC 8439 ChaCha20-Poly1305, bounded HTTP parser).
+pub mod crypto;
 /// The connection: pairing, the service, one sync with a paired Pocket (merge 2).
 pub mod log;
 pub mod net;

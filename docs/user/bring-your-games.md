@@ -20,7 +20,44 @@ Open the card on a computer and look at the folders at the top.
 | A `roms` folder with one folder per system inside: `gba`, `snes`, `psx` and so on | Nothing. Put the card in the second slot as it is. |
 | A `Roms` or `ROMS` folder with folders such as `GBA`, `SFC`, `MD`, `Game Boy Advance (GBA)` or `Nintendo Game Boy Advance` | Usually nothing. pocket-ui reads these names where they are ([Folder names](#folder-names)). |
 | The system folders right at the top of the card (`gba`, `psx`, `bios` …) and no `roms` folder | Nothing. pocket-ui OS reads the card as it is and only writes the saves your games make ([more about these cards](coming-from.md#coming-from-darkos-or-an-r36s-stock-card)). |
-| Saves or BIOS files in a folder of their own next to the games folder (`saves`, `Saves`, `bios`, `Bios`, `BIOS`) | Your games work as they are. The saves and BIOS files need a quick copy: [Moving your saves](#moving-your-saves) and [BIOS files](#bios-files). |
+| Saves or BIOS files in a folder of their own next to the games folder (`saves`, `Saves`, `bios`, `Bios`, `BIOS`) | Your games work as they are. The saves and BIOS files need a quick copy: [Move from another card](#move-from-another-card) does it in one go, or by hand: [Moving your saves](#moving-your-saves) and [BIOS files](#bios-files). |
+
+## Move from another card
+
+Want everything from your old card on this handheld, so you can put the old card away? pocket-ui OS copies it for you:
+
+1. Put the old card in the second slot, or connect it with a USB card reader.
+2. Open Settings → Games → **Move from another card**. pocket-ui looks at the card's folders and shows what it found
+   before anything is copied: games, saves, BIOS files and box art per system, the space it needs and the space that is
+   free.
+3. Press **A** on **Copy to this handheld**. **B** stops after the current file. Open the page again to copy the rest.
+
+What it does:
+
+- **Games** go into this handheld's own system folders (`roms/gba`, `roms/snes` …). A game in a folder of its own, like a
+  disc with its tracks, keeps that folder.
+- **Saves** go next to their games with the name pocket-ui looks for (`Pokemon Emerald.sav` becomes
+  `Pokemon Emerald.srm`), from saves next to the games, from a `saves` folder sorted by system or by emulator, and from
+  `PSP/SAVEDATA`.
+- **BIOS files** go into `roms/bios`. Files your old card sorts into a folder per system (`Bios/PS/scph1001.bin`) go
+  straight into `roms/bios`, Dreamcast files into `roms/bios/dc`.
+- **Box art** next to your games (`Imgs`, `.media`, `covers` …) or in `media/<system>/covers` becomes the game's cover.
+
+It never replaces anything:
+
+- A save or game that is already here and is different stays as it is. The page tells you how many, and they are listed
+  in the receipt (below). Copy the one you want by hand if you need it.
+- A file that is already here and is the same is skipped, so running it again only copies what is still missing.
+- When there isn't enough free space for everything, nothing is copied and the page says how much is needed.
+- The old card is only read. Folders that are links are left alone.
+- If the old card already is your games card in the second slot, its games are on the shelf already. The page says so
+  and only copies what is still missing: saves from its `saves` folder go next to its games on that card, where pocket-ui
+  keeps them, and BIOS files go into `roms/bios`.
+- A save never goes next to a different game of the same name that is already here.
+
+Every copy writes a receipt: a list of each copied file with its size and checksum, in the `card-imports` folder inside
+pocket-ui's data folder. Saves and BIOS files are read back and checked before they are put in place.
+
 
 ## Using your old card in the second slot
 

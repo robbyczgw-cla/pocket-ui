@@ -430,9 +430,12 @@ fn cabinet_shelf_space_edge_cases_boxing_last_game_game_return_and_layout_switch
     d.send("x");
     d.sees("Cozy extras");
     d.send("up\na");
+    d.sees("Your own touches, and tidying up.");
+    // Cozy extras' page ends with Into the crate, Delete from the card and Hide from the shelf: Up from its first row
+    // goes round to the last one, and the page scrolls with the selection.
+    d.send("up\nup\nup");
     d.sees("Into the crate");
-    // Inside Cozy extras, the last three rows are Into the crate, Delete from the card, and Hide from the shelf.
-    d.send("up\nup\nup\na");
+    d.send("a");
     let (f, _) = d.sees("Pocket GB 04 is in the crate now");
     assert!(!f.contains("No games yet"), "boxing the last game of a console must never show No games yet: {f}");
 

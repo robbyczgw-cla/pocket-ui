@@ -201,6 +201,10 @@ impl App {
         if e == Extra::ShelfProps && cozy_extras::on(e) {
             self.read_shelf_props();
         }
+        // Letter tabs switched: rebuild the cached shelf row right away so divider tabs appear or vanish immediately.
+        if e == Extra::LetterTabs {
+            self.forget_shelf_row();
+        }
     }
 
     /// Reads the `shelf-props` folders in the background (`shelf_props::load_for_data_dir`); a frame follows when the
@@ -357,7 +361,7 @@ mod tests {
         // with the TV's switch-off and evening glow (19.11.2026; the Window and the power switch taken off again), sixteen
         // with Handheld switch-on and Power lights, seventeen with Trophies (05.12.2026), eighteen with Soft lamp light (0.9);
         // the page scrolls.
-        assert!(r.len() < 20);
+        assert!(r.len() <= 20);
         assert!(r.iter().all(|e| e.home() == pocket_ui::cozy_extras::Home::Page));
     }
 }

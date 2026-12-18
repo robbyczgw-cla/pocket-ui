@@ -132,7 +132,7 @@ pub fn cover_path(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
     // A game in another folder of a merged shelf keeps its folder's covers (`covers/genesis/`, `region_pairs`).
     let system = crate::region_pairs::own_system(system, rom);
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
-    data_dir.join("covers").join(system).join(format!("{stem}.png"))
+    crate::media_place::dir(data_dir).join("covers").join(system).join(format!("{stem}.png"))
 }
 
 /// Box art to display. Downloaders continue to use the automatic cover's path.
@@ -604,7 +604,7 @@ pub fn busy() -> bool {
 
 /// The games a `.missing` list names, by ROM stem.
 pub fn listed_missing(data_dir: &Path, system: &str) -> std::collections::HashSet<String> {
-    let file = data_dir.join("covers").join(system).join(".missing");
+    let file = crate::media_place::dir(data_dir).join("covers").join(system).join(".missing");
     crate::background_io::read_to_string(file).unwrap_or_default().lines().map(str::to_string).collect()
 }
 
@@ -666,7 +666,7 @@ pub(crate) fn scrape_from(
         looked_up.push(rom.clone());
         let list = playlist(sys).unwrap_or_default();
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let missing_file = data_dir.join("covers").join(sys).join(".missing");
+        let missing_file = crate::media_place::dir(data_dir).join("covers").join(sys).join(".missing");
         let missing = crate::background_io::read_to_string(&missing_file).unwrap_or_default();
         if stop() { break; }
         if retry_missing || !missing.lines().any(|l| l == stem) {

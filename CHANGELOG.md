@@ -5,6 +5,61 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-18
+
+### Added
+
+#### Two screens (pocket-ui for Android)
+
+- **Console desk while playing** · On dual-screen Android handhelds, **Settings → Screen & sound → While playing → Console desk** shows your first four save slots with screenshots, two-tap **Load** and overwrite protection, plus big **Fast-forward**, **Screenshot**, **Mute**, **Pause menu** and **Screen off** buttons.
+- **Console desk live tabs** · Tabs on the lower screen open **Manual**, **Map**, **Box**, **Guide** and live **Trophies** while you play.
+- **Lower screen Game box** · Under **Settings → Screen & sound → Lower screen → Game box**, turn the selected game's 3D case below the shelf with your finger, double tap or jump directly to **Front**, **Spine** and **Back**.
+- **Lower touch search keyboard** · Searching on a built-in lower touch panel opens large thumb keys (**123**, **Shift**, **Space**, **Clear**, **Done**) below while the upper screen keeps the full game list.
+- **Dual-screen pause and Update tour** · Dual-screen pause keeps both panels uniformly dark and legible while paused, and the **Update tour** now syncs live previews onto the lower screen.
+
+#### Display looks
+
+- **Native Pixel Transparency** · Pick **Pause menu → Options → Picture → Look → Pixel Transparency** on handheld consoles for a reflective LCD backing (GB, GBC and GBA), subtle optical pixel drop shadows and fine paper grain, paired with GBA LCD colours across Linux, TrimUI and Android (adapted from SkyWalker541's MIT-licensed shader).
+
+#### Shelf and game details
+
+- **Spin the box** · Hold and turn any game's 3D box on every handheld under **Game details → Manual & media → Spin the box**. Hold the stick or D-pad to turn it all the way round or tilt it, press **L1** or **R1** to jump between **Front**, **Spine** and **Back**, press **A** to inspect the back, or drag, flick and tap on a touch screen.
+- **Pick several games at once** · Open a game's card, choose **Cozy extras → Pick several games**, mark games with **A** and press **START** to add a label, toggle Favourites, set a status or hide them together.
+- **Completed keepsake card** · Setting a game to **Completed** opens a framed keepsake card showing the day you finished it, play time, star rating and achievements. Reopen it any time with **Y → X Keepsake**.
+- **RetroAchievements on the selected case** · The selected game case shows your RetroAchievements progress (such as **12/40**) and a gold cup once every achievement is unlocked.
+
+#### Web companion, storage and saves
+
+- **Web companion on Android** · **Settings → Connections → Web companion** runs on Android over your Wi-Fi or Ethernet network at port **8080** while the app is open, with one-time browser code pairing for browsing, rating, notes and uploads.
+- **Android Artwork storage** · **Settings → System → Artwork storage** moves downloaded covers, game pictures and manuals to your microSD card (`pocket-ui-media/`), copying and checking every file before removing originals while saves and settings stay internal.
+- **Android Save backup mirror** · **Settings → System → Save backup** mirrors saves, save states, settings and standalone emulator saves (Dolphin, DuckStation, PPSSPP, NetherSX2 and Azahar) into a visible `pocket-ui/` folder with fresh-install restore.
+- **Move from another card (Linux)** · **Settings → Games → Move from another card** previews and copies games, saves, BIOS files and box art from another handheld's card or a USB drive without replacing existing files.
+
+#### Settings, audio and handhelds
+
+- **Night volume** · Three extra quiet volume steps (50%, 25% and 10%) below step 1 on headphones, Bluetooth, TrimUI Brick, Mini V2 and Android. On Anbernic H700 built-in speakers, pressing down from 5% mutes cleanly instead of dropping below the amplifier's noise floor.
+- **Headphone pause** · Mutes and pauses playback automatically the moment headphones disconnect (on by default under **Settings → Screen & sound**).
+- **In-game Bluetooth (Linux)** · On pocket-ui OS and the TrimUI Brick, **Pause menu → Options → Bluetooth** connects or disconnects paired headphones and controllers without leaving the game.
+- **Box art from RomM first** · **Settings → Games → RomM → Box art from RomM first** prefers covers from your own RomM server before usual sources.
+- **Discord & feedback** · **Settings → Help & tools → Discord & feedback** displays a sharp QR code for the pocket-ui Discord.
+- **Your handheld defaults** · Anbernic RG Rotate and Retroid Pocket Classic start NES, SNES and PC Engine in crisp 8:7, 6-button models map Mega Drive **C** and **Z** automatically, and the front centre key opens the pause menu.
+
+### Changed
+
+- **Game details section pages** · Each section of Game details opens as a calm full page with one row per action. **L1** and **R1** switch between sections and **B** returns with the same section still selected.
+- **Shelf letter tabs** · Record-store letter dividers now appear only on large shelves with 40 or more games and can be switched off anytime under **Settings → Look → Cozy extras → Letter tabs**.
+- **Pocket Sync v2** · Pocket Sync uses a safer pairing and transfer protocol. Update every handheld you sync with, as older versions cannot sync with 0.12, and pair again once when a handheld asks.
+- **Anbernic H700 out of experimental** · Anbernic H700 models no longer carry the experimental label in **About** or the first-start welcome.
+
+### Fixed
+
+- **ROCKNIX PSP `.PMF` movie freezes** · PSP games with `.PMF` videos (such as WipEout Pure and Jeanne d'Arc) no longer freeze at the end of movies on pocket-ui OS.
+- **H700 and Linux HDMI unplug audio recovery** · Unplugging HDMI now reliably restores audio to the built-in speaker instead of staying stuck on a phantom headphones profile.
+- **3D box spin and lower-screen polish** · Turning a 3D box never settles on the blank opening edge, losing the lower display surface stops the spin cleanly instead of waking at 60 Hz, and multi-touch lifts never hijack a drag or type an unintended key.
+- **Lower keyboard and bulk-hide resilience** · The upper search keyboard stays available if the lower display surface disconnects, and in-flight library scans never bring back games hidden by bulk-hide.
+
+**Thank you** to kubrick89, Bitter-Locksmith-223, controlaltnerd, thaBadfish, SkyWalker541 and all testers for the feedback, ideas and reports that shaped 0.12.
+
 ## [0.11.2] - 2026-12-16
 
 ### Added

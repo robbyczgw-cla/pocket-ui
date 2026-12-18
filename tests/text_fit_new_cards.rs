@@ -378,8 +378,10 @@ fn artwork_and_multi_disc_titles_fit_beside_their_neighbours() {
 #[test]
 fn game_card_paths_are_visible() {
     let scene = Scene::new();
-    let pages: [(&str, &[&str]); 5] = [
-        ("curator:card:snes:chrono", &["Your game", "Game options", "Artwork & match"]),
+    // Game options stays reachable by START from the record; Artwork & match has its one place on Manual & media.
+    let pages: [(&str, &[&str]); 6] = [
+        ("curator:card:snes:chrono", &["Your game", "Game options"]),
+        ("details:snes:chrono:dra", &["Manual & media", "Artwork & match"]),
         ("curator:card:snes:chrono:y", &["Status and rating", "My rating"]),
         ("this-game:snes:Chrono Trigger (USA).sfc", &["Game options", "Runs on"]),
         ("box:snes:chrono", &["Turn over", "START", "Game options"]),
@@ -409,6 +411,7 @@ fn game_card_paths_are_visible() {
             bad.push(format!("{at}: duplicate action in More"));
         }
         if page.ends_with(":y") && seen.contains("Wrong game?") { bad.push(format!("{at}: match in status")); }
+        if page == "curator:card:snes:chrono" && seen.contains("Artwork & match") { bad.push(format!("{at}: Artwork & match repeated in the record")); }
         if page.starts_with("this-game") && seen.find("Runs on") >= seen.find("Picture") {
             bad.push(format!("{at}: emulator below picture"));
         }
@@ -538,6 +541,52 @@ fn game_details_sections_and_box_hint_fit_in_every_language() {
                 assert_ne!(want, label, "{lang}: missing translation for {label}");
             }
             if !seen.lines().any(|line| line == want) { bad.push(format!("{at}: missing {want}: {seen}")); }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Each section's own page at the two smallest layouts (640x480, 720x720) in Large text, both type styles and every
+/// language: the section's name and the line under it whole, no row's name, line or value cut short with "…", nothing
+/// past an edge, and the hint bar still says how to turn to the next section.
+#[test]
+fn game_details_section_pages_fit_in_every_language() {
+    let scene = Scene::new();
+    let pages = [
+        ("a", "Play & options", "Start the game and choose how it runs."),
+        ("ra", "Saves", "Your progress, your save states and their backups."),
+        ("da", "Info", "What the game is and how far you are."),
+        ("dra", "Manual & media", "The manual, the 3D box and the pictures."),
+        ("ua", "Cozy extras", "Your own touches, and tidying up."),
+    ];
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
+    for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
+        for panel in ["640x480", "720x720"] {
+            for font in ["barlow", "retro"] {
+                for page in pages {
+                    specs.push(ShotSpec::new(format!("details:snes:chrono:{}", page.0), panel, lang, font, "large"));
+                    meta.push((lang, panel, font, page));
+                }
+            }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((lang, panel, font, (keys, title, line)), (seen, faults)) in meta.into_iter().zip(outputs) {
+        let at = format!("{lang}/{panel}/{font}/{keys}");
+        let l = Lang::from_locale(lang);
+        if !faults.trim().is_empty() { bad.push(format!("{at}: {faults}")); }
+        for want in [title, line, "Switch section"] {
+            let shown = i18n::tr_in(l, want);
+            // The section names are older lines, some the same word in a language ("Info", Portuguese "Saves").
+            if lang != "en" && want != title {
+                assert_ne!(shown, want, "{lang}: missing translation for {want}");
+            }
+            if !seen.lines().any(|s| s == shown) { bad.push(format!("{at}: missing {shown}")); }
+        }
+        for cut in seen.lines().filter(|s| s.ends_with('…')) {
+            bad.push(format!("{at}: cut short: {cut}"));
         }
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));

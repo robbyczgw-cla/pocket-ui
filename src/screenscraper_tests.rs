@@ -2074,3 +2074,44 @@ fn every_major_system_has_screenscraper_lookup_spine_and_real_label_target() {
         assert!(crate::real_label::Target::of(sys, rom).is_some(), "{sys}: missing real_label Target");
     }
 }
+
+/// Settings → Games → RomM → Box art from RomM first, through a real local RomM: on, a game RomM has a cover for gets it
+/// and ScreenScraper is asked nothing for it (not even the account); a game whose cover RomM can't give (404) is asked of
+/// ScreenScraper as before. Off: ScreenScraper's box art, RomM not asked.
+#[test]
+fn box_art_from_romm_first_leaves_screenscraper_only_what_romm_cant_give() {
+    use crate::testutil::{png_of, romm_entry, romm_paired, HttpMock, Reply};
+    let romms = png_of(30, 42, [20, 160, 40]);
+    let romm = HttpMock::new(vec![("/assets/romm/resources/roms/1/cover/big.png".into(), Reply::ok(romms.clone()))]);
+    let list = || {
+        vec![
+            romm_entry(1, "gba", "A (USA).gba", Some("/assets/romm/resources/roms/1/cover/big.png"), None),
+            romm_entry(2, "gba", "B (USA).gba", Some("/assets/romm/resources/roms/2/cover/big.png"), None),
+        ]
+    };
+    let clock = FakeClock::default();
+    // On, RomM has the cover: nothing for ScreenScraper.
+    let c = card("romm-first");
+    let a = c.game("gba", "A (USA).gba", &[1; 32]);
+    romm_paired(&c.data, &romm.url, list(), true);
+    let server = Server::usual();
+    run(&server, &clock, &c, std::slice::from_ref(&a), &[Face::Cover], &never);
+    assert!(server.asked().is_empty(), "{:?}", server.endpoints());
+    assert_eq!(std::fs::read(path(&c.data, Face::Cover, "gba", &a.1)).unwrap(), romms);
+    // On, RomM answers 404 for its cover: ScreenScraper's.
+    let b = c.game("gba", "B (USA).gba", &[2; 32]);
+    let server = Server::usual();
+    run(&server, &clock, &c, std::slice::from_ref(&b), &[Face::Cover], &never);
+    assert_eq!(server.media(), ["box-2D(eu)"], "ScreenScraper's box art");
+    assert_eq!(std::fs::read(path(&c.data, Face::Cover, "gba", &b.1)).unwrap(), png_bytes());
+    assert_eq!(romm.heads("/assets/romm/resources/roms/2/").len(), 1, "RomM was asked first");
+    // Off: ScreenScraper's, RomM not asked.
+    let off = card("romm-first-off");
+    let a = off.game("gba", "A (USA).gba", &[1; 32]);
+    romm_paired(&off.data, &romm.url, list(), false);
+    let before = romm.asked();
+    let server = Server::usual();
+    run(&server, &clock, &off, std::slice::from_ref(&a), &[Face::Cover], &never);
+    assert_eq!(server.media(), ["box-2D(eu)"], "ScreenScraper's box art");
+    assert_eq!(romm.asked(), before, "off: RomM is not asked");
+}

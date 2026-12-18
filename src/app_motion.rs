@@ -317,7 +317,7 @@ impl App {
             return Some(match page {
                 // Sheets over the card and over the Curator list: the page under them stays.
                 C::Stickers { .. } => card.unwrap_or(shelf),
-                C::Options { .. } => shelf,
+                C::Options { .. } | C::Pick { .. } => shelf,
                 // The order sheet over the Lens (the Lens stays) or over the Curator list.
                 C::Order { back: Some(_), .. } => Page::Curator(1, over),
                 C::Order { .. } => shelf,

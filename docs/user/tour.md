@@ -44,7 +44,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Big text** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size) and Settings → Look → [Motion](settings.md#motion) ([Big text](big-text.md#big-text)): On sets Large text + Reduced motion (and adds [Zoom](big-text.md#zoom) to the pause menu); Off restores Normal text + Full motion |
 | **Text size** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size): Normal or Large (the first start asks it on its welcome) |
 | **Seasons in your room** | As it is | As it is | Settings → Look → [Seasons](settings.md#seasons): Off, Lights only or On |
-| **Lower screen** | As it is | As it is | Settings → Screen & sound → [Lower screen](android-mvp.md#two-screens) (dual-screen handhelds only): Off, Game info or Achievements |
+| **Lower screen** | As it is | As it is | Settings → Screen & sound → [Lower screen](android-mvp.md#two-screens) (dual-screen handhelds only): Off, Game info, Game box or Achievements |
 | **Played games on TV** | As it is | As it is | Settings → Look → Cozy extras → [Played games on TV](settings.md#cozy-extras): Where you left off or Playing |
 | **Retro** | As it is | As it is | Settings → Look → [Style](theme.md#style) → Retro (Off returns to Barlow). |
 | **Menu sounds** | As it is | As it is | Settings → Screen & sound → Menu sounds |
@@ -64,6 +64,8 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Room companion** | As it is | As it is | Settings → Look → Cozy extras → [Companion](settings.md#cozy-extras): Off, Cat, Jack Russell or Maltese. Off hides only the pet; plants, lamps and candles stay |
 | **Firefly theme** | As it is | As it is | Settings → Look → [Theme](theme.md#theme): Keep current or Firefly. Keep current gives back the theme you had when the tour opened |
 | **Desk charge mode** | As it is | As it is | Settings → Look → Cozy extras → [Desk charge mode](settings.md#cozy-extras): Off or On (Off until you switch it on) |
+| **While playing** | As it is | As it is | Settings → Screen & sound → [While playing](android-mvp.md#two-screens) (dual-screen Android handhelds only): Off, Console desk or Manual & notes |
+| **Headphone pause** | As it is | As it is | Settings → Screen & sound → [Headphone pause](settings-sound.md#screen--sound): Off or On (On by default) |
 
 Info-only cards that follow: **80s, 90s and 2000s rooms**, **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
 **RetroAchievements**, **Syncthing**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
@@ -78,8 +80,19 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **ROM hacks & patches** ([Patches](patches-msu1.md#way-1-soft-patch-on-your-pocket-recommended)),
 **RomM shelf downloads & save sync** ([RomM](romm.md#playing-a-romm-game)),
 **Ten new console colours** ([Console colours](settings.md#console-colours)),
-**Import saves from your card** ([Moving your saves](bring-your-games.md#moving-your-saves)) and
-**Sharper small screens & polished frames** ([Screen frame](options-screen.md#screen-frame)).
+**Import saves from your card** ([Moving your saves](bring-your-games.md#moving-your-saves)),
+**Sharper small screens & polished frames** ([Screen frame](options-screen.md#screen-frame)),
+**Game Details & 3D Box**, **60 pixel-art consoles & 9 new colours**, **RomM 5.5.2 save sync**, **Dual-screen console table**,
+**Achievements on the game card**, **Organize multi-disc games & DS mic**,
+**Lower Game box & touch keyboard** ([Two screens](android-mvp.md#two-screens)),
+**Web companion on Android** ([Web companion](web-companion.md#on-android)),
+**Memory card artwork & Save backup** ([Artwork storage](android-mvp.md#artwork-storage)),
+**Spin the box** ([The game box](library.md#the-game-box)),
+**Calmer Game details & keepsakes** ([Your keepsake card](library.md#your-keepsake-card)),
+**Pick several games at once** ([Change several games at once](library.md#change-several-games-at-once)),
+**Bluetooth in the pause menu** ([Pause menu](pause-menu.md#the-pause-menu-home)),
+**Move from another card** ([Move from another card](bring-your-games.md#move-from-another-card)) and
+**Night volume** ([Screen & sound](settings-sound.md#screen--sound)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -98,23 +111,25 @@ It has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
-   so you see what you would get. In 0.11.0 the first choice is **Room companion**.
-2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). In 0.11.0 these are
-   **Firefly theme** and **Desk charge mode**.
-3. **Also new**: up to six entries for what has nothing to switch, each the new thing's name with one short line on what
-   it does (in 0.11.0: **Game Details & 3D Box**, **60 pixel-art consoles & 9 new colours**, **RomM 5.5.2 save sync**,
-   **Dual-screen console table**, **Achievements on the game card** and **Organize multi-disc games & DS mic**). Where
-   Large text leaves too little room, it shows the names alone.
+   so you see what you would get. In 0.12.0 this is **While playing** on dual-screen Android handhelds, or **Headphone pause**
+   on single-screen Linux and Android handhelds.
+2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). On dual-screen Android in
+   0.12.0 this shows **Headphone pause** (single-screen handhelds skip straight to Also new).
+3. **Also new**: up to six entries for what has nothing to switch, filtered to match your handheld, each with its name and
+   one short line on what it does. Where Large text leaves too little room, it shows the names alone.
 
-When you upgrade from 0.10.0, the 0.11.0 tour has three pages. Every choice starts on what you have set, and A only
-goes on.
+When you upgrade from 0.11.x to 0.12.0, the tour adapts to your handheld so it only shows features your device has. Every
+choice starts on your current setting, and **A** only moves forward.
 
-1. **Room companion**, large: Off, Cat, Jack Russell or Maltese, with a picture of your pet on a Firefly shelf. Off hides
-   only the pet; plants, lamps and candles stay. A device without a choice yet starts on Cat.
-2. **Firefly theme** and **Desk charge mode** as rows. Right on Firefly theme switches to Firefly at once, Left gives
-   back the theme you had. Desk charge mode starts on Off.
-3. **Also new**: **Game Details & 3D Box**, **60 pixel-art consoles & 9 new colours**, **RomM 5.5.2 save sync**,
-   **Dual-screen console table**, **Achievements on the game card** and **Organize multi-disc games & DS mic**.
+- **Single-screen Linux & TrimUI Brick:** **Headphone pause** (large, On by default), followed by **Also new**: **Spin the box**,
+  **Calmer Game details & keepsakes**, **Pick several games at once**, **Bluetooth in the pause menu** (on handhelds with Bluetooth),
+  **Move from another card** and **Night volume**.
+- **Single-screen Android:** **Headphone pause** (large, On by default), followed by **Also new**: **Web companion on Android**,
+  **Memory card artwork & Save backup**, **Spin the box**, **Calmer Game details & keepsakes**, **Pick several games at once**
+  and **Night volume**.
+- **Dual-screen Android:** **While playing** (large: Off, Console desk or Manual & notes), **Headphone pause** (second page),
+  and **Also new**: **Lower Game box & touch keyboard**, **Web companion on Android**, **Memory card artwork & Save backup**,
+  **Spin the box**, **Calmer Game details & keepsakes** and **Pick several games at once**.
 
 **Real box pictures** (ScreenScraper) is never switched on from the tour: it is a line there, and you switch it on under
 Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper), where it says what it sends.

@@ -393,7 +393,13 @@ impl Sys {
                 Row::Volume => {
                     let vol = self.volume_now(now);
                     let mut v = RowView::new(Row::Volume.label(), self.level_label(Row::Volume, now));
-                    v.bar = Some((vol.unwrap_or(0) as f32 / 100.0, false));
+                    let muted = self.view.muted == Some(true) || vol == Some(0);
+                    let frac = if !muted && self.night_volume > 0 {
+                        crate::volume_steps::night_frac(self.night_volume)
+                    } else {
+                        vol.unwrap_or(0) as f32 / 100.0
+                    };
+                    v.bar = Some((frac, false));
                     v.note = Some(sound_label(self.view.sound.as_ref()));
                     v
                 }
@@ -861,7 +867,15 @@ impl Sys {
     pub fn level_label(&self, row: Row, now: Instant) -> String {
         match row {
             Row::Brightness => self.look.dim_label().or_else(|| self.brightness_now(now).map(|b| format!("{b}%"))),
-            Row::Volume => self.volume_now(now).map(|v| volume_label(v, self.view.muted == Some(true))),
+            Row::Volume => self.volume_now(now).map(|v| {
+                let muted = self.view.muted == Some(true);
+                if !muted && v > 0 {
+                    if let Some(label) = crate::volume_steps::night_label(self.night_volume) {
+                        return label;
+                    }
+                }
+                volume_label(v, muted)
+            }),
             _ => None,
         }
         .unwrap_or_else(|| NOT_YET.to_string())

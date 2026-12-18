@@ -40,6 +40,24 @@ public final class NetworkRuleTest {
         };
         for (Net n : yes) require(NetworkRule.allows(n.wifi, n.ethernet, n.unmetered, n.internet), "allowed: " + n.name);
         for (Net n : no) require(!NetworkRule.allows(n.wifi, n.ethernet, n.unmetered, n.internet), "refused: " + n.name);
+        // The web companion listens only on a home network by Android's own word (NetworkRule.lan): Wi-Fi or Ethernet,
+        // metered or offline included, never mobile data or a VPN's tunnel.
+        Net[] lanYes = {
+            new Net("home Wi-Fi", true, false, false, false, true, true),
+            new Net("Ethernet dock", false, true, false, false, true, false),
+            new Net("phone hotspot (metered Wi-Fi)", true, false, false, false, false, true),
+            new Net("Wi-Fi without internet", true, false, false, false, true, false),
+        };
+        Net[] lanNo = {
+            new Net("mobile data", false, false, true, false, false, true),
+            new Net("VPN over Wi-Fi (the tunnel)", true, false, false, true, true, true),
+            new Net("VPN over Ethernet (the tunnel)", false, true, false, true, true, true),
+            new Net("unmetered mobile plan", false, false, true, false, true, true),
+            new Net("Wi-Fi and cellular at once", true, false, true, false, true, true),
+            new Net("unknown transport", false, false, false, false, true, true),
+        };
+        for (Net n : lanYes) require(NetworkRule.lan(n.wifi, n.ethernet, n.cellular, !n.vpn), "listens: " + n.name);
+        for (Net n : lanNo) require(!NetworkRule.lan(n.wifi, n.ethernet, n.cellular, !n.vpn), "never listens: " + n.name);
         System.out.println("NetworkRuleTest: ok");
     }
 }

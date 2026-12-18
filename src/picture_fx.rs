@@ -24,6 +24,12 @@
 //!   whose average linear transmission stays 1.0 at every integer and fractional scale, and a subtle procedural
 //!   matte-paper micro-texture (a seamless tile baked once, one lookup per display pixel) modulated by luminance
 //!   (pure black stays black). Also combines with the Game Boy Advance screen's colours.
+//! - **Pixel Transparency**: reflective handheld LCD look inspired by SkyWalker541's PT-SkyWalker541 shader (MIT).
+//!   Bright and white LCD cells become translucent to reveal a system-tinted reflective backing material (Game Boy,
+//!   Game Boy Color, Game Boy Advance) with the baked seamless paper-LCD micro-texture, subtle directional optical
+//!   drop shadows cast by opaque pixels onto the backing, an analytical Moiré-free pixel grid filled with the backing
+//!   material, and a gentle recessed-bezel edge shadow. Preserves custom Game Boy palettes, keeps dark text and
+//!   outlines crisp, and combines with Game Boy Advance LCD colours without double colour correction.
 //! - **Trinitron**: bright, flat high-end CRT monitor look inspired by a Sony Trinitron. Computes brightness-adaptive
 //!   trapezoid scanlines in linear light (deeper dark gaps in shadows, wider blooming beams in highlights, exact
 //!   pixel-averaged energy conservation for zero fractional-scale Moiré), luminance-aware brightness compensation so
@@ -81,6 +87,81 @@ pub const SIMPLETEX_PAPER: f32 = 0.22;
 pub const SIMPLETEX_COARSE: f32 = 0.65;
 pub const SIMPLETEX_SHADOW: f32 = 0.35;
 
+/// Pixel Transparency: reflective handheld LCD look inspired by SkyWalker541's PT-SkyWalker541 shader (MIT).
+/// Bright/white cells reveal a system-tinted paper-LCD backing with subtle down-right drop shadows and a fine,
+/// analytically averaged pixel grid filled with the backing material (zero Moiré at integer and fractional scales).
+pub const PT_GAP: f32 = 0.16;
+pub const PT_GRID_OPACITY: f32 = 0.44;
+pub const PT_GRID_SHADE: f32 = 0.92;
+pub const PT_GRID_DARK_SHADE: f32 = 0.82;
+pub const PT_GRAIN: f32 = 0.18;
+pub const PT_BASE_ALPHA: f32 = 0.14;
+pub const PT_WHITE_ALPHA: f32 = 0.46;
+pub const PT_SAT_BACKING: f32 = 0.90;
+pub const PT_SAT_KEEP: f32 = 1.25;
+pub const PT_SHADOW_DX: f32 = 0.58;
+pub const PT_SHADOW_DY: f32 = 0.58;
+pub const PT_SHADOW_OPACITY: f32 = 0.48;
+pub const PT_SHADOW_CONTRAST: f32 = 1.25;
+pub const PT_SHADOW_REVEAL: f32 = 0.56;
+pub const PT_BEZEL_SHADOW: f32 = 0.16;
+
+/// System-specific reflective LCD backing profile for `Effect::PixelTransparency`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PtProfile {
+    /// Original Game Boy / Pocket reflective sage-grey backing.
+    Gb,
+    /// Game Boy Color warm-silver reflective LCD backing.
+    Gbc,
+    /// Game Boy Advance bright silvery reflective LCD backing.
+    Gba,
+    /// Balanced reflective handheld LCD backing for other portable systems.
+    #[default]
+    Neutral,
+}
+
+impl PtProfile {
+    /// Reflective backing tint (encoded RGB, 0..1) revealed through white/bright pixels and pixel gaps.
+    pub fn backing_tint(self) -> [f32; 3] {
+        match self {
+            Self::Gb => [0.75, 0.79, 0.62],
+            Self::Gbc => [0.81, 0.84, 0.78],
+            Self::Gba => [0.88, 0.89, 0.87],
+            Self::Neutral => [0.84, 0.85, 0.82],
+        }
+    }
+
+    /// Raw luminance threshold above which low-saturation pixels count as fully transparent "off" LCD cells.
+    pub fn white_threshold(self) -> f32 {
+        match self {
+            Self::Gb => 0.88,
+            Self::Gbc => 0.84,
+            Self::Gba => 0.78,
+            Self::Neutral => 0.84,
+        }
+    }
+
+    /// Tightness of the subtle recessed-bezel edge shadow (higher = narrower border).
+    pub fn bezel_scale(self) -> f32 {
+        match self {
+            Self::Gb => 34.0,
+            Self::Gbc => 44.0,
+            Self::Gba => 60.0,
+            Self::Neutral => 50.0,
+        }
+    }
+}
+
+/// Picks the reflective LCD backing profile for a console id (`gb`, `gbc`, `gba`, etc.).
+pub fn pt_profile(system: &str) -> PtProfile {
+    match system {
+        "gb" | "gbh" | "pokemini" => PtProfile::Gb,
+        "gbc" | "gbch" => PtProfile::Gbc,
+        "gba" | "gbah" | "gbav" => PtProfile::Gba,
+        _ => PtProfile::Neutral,
+    }
+}
+
 /// Trinitron: flat, bright Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical 3-column RGB
 /// aperture grille, luminance-aware brightness compensation and subtle horizontal phosphor halation.
 /// Beam half-heights and focus edge satisfy `EDGE <= 2 * DARK` and `BRIGHT + EDGE / 2 + 0.25 < 1.0` so only two
@@ -116,6 +197,10 @@ pub fn defines() -> String {
          #define BEAM_EDGE {}\n#define MASK {}\n#define HALO {}\n#define HALO_LINES {}\n\
          #define LCD_GAP {}\n#define LCD_DARK {}\n#define LCD_GAIN {}\n#define LCD_FADE_LO {}\n#define LCD_FADE_HI {}\n\
          #define SIMPLETEX_GAP {}\n#define SIMPLETEX_DARK {}\n#define SIMPLETEX_PAPER {}\n#define SIMPLETEX_SHADOW {}\n#define SIMPLETEX_GRAIN_SIZE {}\n#define SIMPLETEX_GRAIN_MID {}\n\
+         #define PT_GAP {}\n#define PT_GRID_OPACITY {}\n#define PT_GRID_SHADE {}\n#define PT_GRID_DARK_SHADE {}\n#define PT_GRAIN {}\n\
+         #define PT_BASE_ALPHA {}\n#define PT_WHITE_ALPHA {}\n#define PT_SAT_BACKING {}\n#define PT_SAT_KEEP {}\n\
+         #define PT_SHADOW_DX {}\n#define PT_SHADOW_DY {}\n#define PT_SHADOW_OPACITY {}\n#define PT_SHADOW_CONTRAST {}\n\
+         #define PT_SHADOW_REVEAL {}\n#define PT_BEZEL_SHADOW {}\n\
          #define TRINITRON_BEAM_DARK {}\n#define TRINITRON_BEAM_BRIGHT {}\n#define TRINITRON_BEAM_EDGE {}\n\
          #define TRINITRON_H_SHARP {}\n#define TRINITRON_HALO {}\n#define TRINITRON_HALO_DX {}\n\
          #define TRINITRON_MASK {}\n#define TRINITRON_MASK_FADE_LO {}\n#define TRINITRON_MASK_FADE_HI {}\n\
@@ -142,6 +227,21 @@ pub fn defines() -> String {
         f(SIMPLETEX_SHADOW),
         f(SIMPLETEX_GRAIN_SIZE as f32),
         f(SIMPLETEX_GRAIN_MID as f32 / 255.0),
+        f(PT_GAP),
+        f(PT_GRID_OPACITY),
+        f(PT_GRID_SHADE),
+        f(PT_GRID_DARK_SHADE),
+        f(PT_GRAIN),
+        f(PT_BASE_ALPHA),
+        f(PT_WHITE_ALPHA),
+        f(PT_SAT_BACKING),
+        f(PT_SAT_KEEP),
+        f(PT_SHADOW_DX),
+        f(PT_SHADOW_DY),
+        f(PT_SHADOW_OPACITY),
+        f(PT_SHADOW_CONTRAST),
+        f(PT_SHADOW_REVEAL),
+        f(PT_BEZEL_SHADOW),
         f(TRINITRON_BEAM_DARK),
         f(TRINITRON_BEAM_BRIGHT),
         f(TRINITRON_BEAM_EDGE),
@@ -398,6 +498,68 @@ pub fn simpletex_apply(c: [f32; 3], cx: f32, cy: f32, scale: f32, out_px: [f32; 
     let paper_weight = SIMPLETEX_SHADOW + (1.0 - SIMPLETEX_SHADOW) * lum.sqrt();
     let tex = 1.0 + fade * SIMPLETEX_PAPER * grain * paper_weight;
     c.map(|ch| ch * grid * tex)
+}
+
+/// CPU reference for `Effect::PixelTransparency` matching `src/shaders/video.frag` (`EFFECT 8`).
+/// Takes the raw encoded game pixel `raw_e`, the upper-left neighbour `nb_e` (for the optical drop shadow),
+/// gap coverages `cx`, `cy`, minimum axis scale `scale`, output pixel coordinates `out_px`, normalised picture UV `uv`
+/// (`0..1`), system backing `profile`, and whether GBA `lcd_colour` is active. Returns encoded RGB (`0..1`).
+#[allow(clippy::too_many_arguments)]
+pub fn pixel_transparency_apply(
+    raw_e: [f32; 3],
+    nb_e: [f32; 3],
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    out_px: [f32; 2],
+    uv: [f32; 2],
+    profile: PtProfile,
+    lcd_colour: bool,
+) -> [f32; 3] {
+    let raw_luma = luma(raw_e);
+    let max_ch = raw_e[0].max(raw_e[1]).max(raw_e[2]);
+    let min_ch = raw_e[0].min(raw_e[1]).min(raw_e[2]);
+    let sat = max_ch - min_ch;
+
+    let pix = if lcd_colour { gba_colour(raw_e).map(enc) } else { raw_e };
+    let fade = smoothstep(LCD_FADE.0, LCD_FADE.1, scale);
+
+    let nb_luma = luma(nb_e);
+    let shadow_diff = ((raw_luma - nb_luma) * PT_SHADOW_CONTRAST).clamp(0.0, 1.0);
+    let shadow_k = shadow_diff * fade * PT_SHADOW_OPACITY;
+
+    let grain = simpletex_grain(out_px[0], out_px[1]);
+    let sys_tint = profile.backing_tint();
+    let sat_w = (sat * PT_SAT_KEEP).clamp(0.0, 0.80);
+    let grain_m = 1.0 + fade * PT_GRAIN * grain;
+    let shadow_m = 1.0 - shadow_k;
+    let bg = [0, 1, 2].map(|ch| {
+        let base = sys_tint[ch] + (pix[ch] * PT_SAT_BACKING - sys_tint[ch]) * sat_w;
+        (base * grain_m * shadow_m).clamp(0.0, 1.0)
+    });
+
+    let white_th = profile.white_threshold();
+    let white_mask = smoothstep(white_th - 0.12, white_th, raw_luma) * (1.0 - smoothstep(0.08, 0.28, sat));
+    let bright_t = smoothstep(0.10, 1.0, raw_luma);
+    let mut alpha = PT_BASE_ALPHA * bright_t * bright_t;
+    alpha = alpha + (alpha.max(PT_WHITE_ALPHA) - alpha) * white_mask;
+    alpha = alpha.max(shadow_diff * bright_t * PT_SHADOW_REVEAL);
+
+    let mut res = [0, 1, 2].map(|ch| pix[ch] + (bg[ch] - pix[ch]) * alpha);
+
+    let cover = cx + cy - cx * cy;
+    let grid_bright = smoothstep(0.28, 0.62, raw_luma);
+    let gap_mix = cover * fade * PT_GRID_OPACITY;
+    res = [0, 1, 2].map(|ch| {
+        let dark_gap = res[ch] * PT_GRID_DARK_SHADE;
+        let gap = dark_gap + (bg[ch] * PT_GRID_SHADE - dark_gap) * grid_bright;
+        res[ch] + (gap - res[ch]) * gap_mix
+    });
+
+    let edge_x = ((1.0 - (uv[0] * 2.0 - 1.0).abs()) * profile.bezel_scale()).clamp(0.0, 1.0);
+    let edge_y = ((1.0 - (uv[1] * 2.0 - 1.0).abs()) * profile.bezel_scale()).clamp(0.0, 1.0);
+    let bezel_m = (1.0 - PT_BEZEL_SHADOW) + PT_BEZEL_SHADOW * edge_x * edge_y;
+    res.map(|ch| (ch * bezel_m).clamp(0.0, 1.0))
 }
 
 /// Trinitron beam half-height (in lines) from a channel's linear intensity `lin_c` (0..1): narrow in shadows for deep
@@ -927,5 +1089,51 @@ mod tests {
             assert!(v.starts_with("mat3(") || v.contains('.'), "{line}");
         }
         assert_eq!(f(1.0), "1.0");
+    }
+
+    #[test]
+    fn pixel_transparency_reveals_system_backing_casts_shadows_keeps_black_and_preserves_custom_gb_palettes() {
+        // System-specific profiles map handhelds cleanly and have distinct reflective tints.
+        assert_eq!(pt_profile("gb"), PtProfile::Gb);
+        assert_eq!(pt_profile("gbc"), PtProfile::Gbc);
+        assert_eq!(pt_profile("gba"), PtProfile::Gba);
+        assert_eq!(pt_profile("wonderswan"), PtProfile::Neutral);
+        let (t_gb, t_gbc, t_gba) = (PtProfile::Gb.backing_tint(), PtProfile::Gbc.backing_tint(), PtProfile::Gba.backing_tint());
+        assert!(t_gb[1] > t_gb[2] + 0.10, "GB backing must carry a warm sage-green tint: {t_gb:?}");
+        assert!(t_gba[1] > t_gbc[1] && t_gbc[1] > t_gb[1], "GBA brightest, GBC middle, GB warmest: {t_gb:?} {t_gbc:?} {t_gba:?}");
+
+        // Pure black stays strictly black, and dark cave/outline pixels keep deep dark seams instead of silver haze.
+        for prof in [PtProfile::Gb, PtProfile::Gbc, PtProfile::Gba, PtProfile::Neutral] {
+            let blk = pixel_transparency_apply([0.0; 3], [0.0; 3], 0.5, 0.5, 5.0, [42.5, 77.5], [0.5, 0.5], prof, false);
+            assert_eq!(blk, [0.0, 0.0, 0.0], "{prof:?}: pure black must stay black");
+            let dark_cave = [0.10, 0.13, 0.18];
+            let seam = pixel_transparency_apply(dark_cave, dark_cave, 1.0, 0.0, 5.0, [42.5, 77.5], [0.5, 0.5], prof, false);
+            assert!(seam[1] <= dark_cave[1] + 0.005, "{prof:?}: dark scenes must never get milky bright grid lines: {seam:?}");
+        }
+
+        // White pixel reveals reflective backing (not pure #ffffff) and varies by console profile.
+        let white_gb = pixel_transparency_apply([1.0; 3], [1.0; 3], 0.0, 0.0, 5.0, [10.5, 10.5], [0.5, 0.5], PtProfile::Gb, false);
+        let white_gbc = pixel_transparency_apply([1.0; 3], [1.0; 3], 0.0, 0.0, 5.0, [10.5, 10.5], [0.5, 0.5], PtProfile::Gbc, false);
+        let white_gba = pixel_transparency_apply([1.0; 3], [1.0; 3], 0.0, 0.0, 5.0, [10.5, 10.5], [0.5, 0.5], PtProfile::Gba, false);
+        assert!(white_gb[2] < white_gb[1] - 0.04, "GB white reveals sage-olive backing: {white_gb:?}");
+        assert!(white_gbc[1] < 0.96 && white_gbc[1] > 0.85, "GBC white shows subtle reflective silver backing: {white_gbc:?}");
+        assert!(white_gba[1] > white_gbc[1] && white_gbc[1] > white_gb[1], "distinct per-system white backing");
+
+        // Drop shadow: dark upper-left neighbour darkens a white pixel; bright neighbour leaves flat white alone.
+        let unshadowed = pixel_transparency_apply([1.0; 3], [1.0; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, false);
+        let shadowed = pixel_transparency_apply([1.0; 3], [0.0; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, false);
+        assert!(shadowed[1] < unshadowed[1] - 0.10, "drop shadow must darken backing visibly: unshadowed={unshadowed:?}, shadowed={shadowed:?}");
+        // Flat mid-grey does NOT self-shadow.
+        let flat_mid = pixel_transparency_apply([0.5; 3], [0.5; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, false);
+        let flat_mid_white_nb = pixel_transparency_apply([0.5; 3], [1.0; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, false);
+        assert_eq!(flat_mid, flat_mid_white_nb, "flat mid-tones must not self-darken from matching neighbours");
+
+        // Custom 4-green DMG palette (#9BBC0F) preserves its lush green hue (G >> B) AND shows drop shadows from #0F380F.
+        let dmg_light = [0x9b as f32 / 255.0, 0xbc as f32 / 255.0, 0x0f as f32 / 255.0];
+        let dmg_dark = [0x0f as f32 / 255.0, 0x38 as f32 / 255.0, 0x0f as f32 / 255.0];
+        let dmg_plain = pixel_transparency_apply(dmg_light, dmg_light, 0.0, 0.0, 5.0, [16.5, 16.5], [0.5, 0.5], PtProfile::Gb, false);
+        let dmg_shadow = pixel_transparency_apply(dmg_light, dmg_dark, 0.0, 0.0, 5.0, [16.5, 16.5], [0.5, 0.5], PtProfile::Gb, false);
+        assert!(dmg_plain[1] > dmg_plain[2] + 0.55, "DMG green palette must keep strong green chroma: {dmg_plain:?}");
+        assert!(dmg_shadow[1] < dmg_plain[1] - 0.025, "DMG dark shade must cast visible shadow onto light shade: {dmg_plain:?} vs {dmg_shadow:?}");
     }
 }

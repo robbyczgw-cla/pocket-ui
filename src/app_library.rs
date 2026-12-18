@@ -112,6 +112,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Updates
         | SettingsPage::Battery(_)
         | SettingsPage::Shortcuts(_)
+        | SettingsPage::Community
         | SettingsPage::Manual
         | SettingsPage::About
         | SettingsPage::Sync
@@ -141,6 +142,8 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Emulators
         | SettingsPage::AndroidExtras
         | SettingsPage::SaveBackup
+        | SettingsPage::MediaPlace
+        | SettingsPage::CardImport
         | SettingsPage::SleepPower => false,
     }
 }
@@ -187,6 +190,18 @@ impl KeepSelection {
             *prev_sel = at;
         }
     }
+}
+
+/// Re-applies the current hidden game set to a scanned library list (for example when an in-flight rescan completes
+/// after bulk-hide or single-hide). Returns how many hidden games were stripped so callers can refresh the cache.
+pub(crate) fn reapply_hidden(systems: &mut Vec<System>, hidden: &std::collections::HashSet<PathBuf>) -> usize {
+    if hidden.is_empty() {
+        return 0;
+    }
+    let before: usize = systems.iter().map(|s| s.games.len()).sum();
+    pocket_ui::library::without_hidden(systems, hidden);
+    let after: usize = systems.iter().map(|s| s.games.len()).sum();
+    before.saturating_sub(after)
 }
 
 impl App {
@@ -372,10 +387,15 @@ impl App {
     }
 
     /// A rescan found another list: it goes in now or at the next moment it can (`library_apply_pending`).
-    pub(crate) fn library_rescanned(&mut self, fresh: Vec<System>, key: Option<Key>) {
+    pub(crate) fn library_rescanned(&mut self, mut fresh: Vec<System>, key: Option<Key>) {
         #[cfg(all(target_os = "android", feature = "handheld"))]
         super::app_android::forget_keys();
         self.library_ui.key = key;
+        // An in-flight scan started before a bulk-hide or single-hide must never resurrect hidden games.
+        let hidden: std::collections::HashSet<PathBuf> = self.library.hidden().into_iter().collect();
+        if reapply_hidden(&mut fresh, &hidden) > 0 {
+            pocket_ui::library_cache::store_soon(&self.data_dir, &self.es_systems, fresh.clone());
+        }
         // Pictures may have come with the games: the covers' folder lists are checked again (`dir_index`).
         pocket_ui::dir_index::changed();
         let added = pocket_ui::library_cache::games_added(self.library_ui.pending.as_deref().unwrap_or(&self.systems), &fresh);
@@ -465,7 +485,11 @@ impl App {
         if self.library_ui.pending.is_none() || !self.library_swap_allowed() {
             return;
         }
-        let Some(fresh) = self.library_ui.pending.take() else { return };
+        let Some(mut fresh) = self.library_ui.pending.take() else { return };
+        let hidden: std::collections::HashSet<PathBuf> = self.library.hidden().into_iter().collect();
+        if reapply_hidden(&mut fresh, &hidden) > 0 {
+            pocket_ui::library_cache::store_soon(&self.data_dir, &self.es_systems, fresh.clone());
+        }
         let was = KeepSelection::note(&self.items, self.sel, &self.systems);
         let in_front = self.big_in_front();
         self.library_replace_systems(fresh);
@@ -581,6 +605,19 @@ mod tests {
 
         let added = vec![sys("gb", &["a", "b", "e"]), sys("gba", &["c", "d"])];
         assert!(!catalog_content_same(&old, &added), "an added game invalidates the catalog");
+    }
+
+    #[test]
+    fn in_flight_rescan_never_resurrects_bulk_hidden_games() {
+        // Shelf after bulk-hiding gb/b, gb/c and gba/d while a background scan was already in flight.
+        let shown = vec![sys("gb", &["a"])];
+        let mut stale_rescan = vec![sys("gb", &["a", "b", "c"]), sys("gba", &["d"])];
+        let hidden: std::collections::HashSet<PathBuf> = ["/roms/gb/b", "/roms/gb/c", "/roms/gba/d"].into_iter().map(PathBuf::from).collect();
+        let removed = reapply_hidden(&mut stale_rescan, &hidden);
+        assert_eq!(removed, 3, "every game hidden during the scan is stripped");
+        assert_eq!(stale_rescan.len(), 1, "system whose games were all hidden is removed");
+        assert_eq!(stale_rescan[0].games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(pocket_ui::library_cache::games_added(&shown, &stale_rescan), 0, "stripped hidden games must not count as newly added");
     }
 }
 

@@ -57,6 +57,26 @@ public final class ExtrasKeysTest {
         c.key(P1, PadChord.MODE, D, 0);
         check(!c.heldByGame(), "HOME/MODE: the focus at once");
 
+        // Hardware centre key (Retroid Pocket Classic, Anbernic RG Rotate): opens pause only on profiles that have one.
+        check(HandheldProfile.hasCentrePauseKey("Anbernic", "RG Rotate", "rgrotate"), "RG Rotate has centre pause key");
+        check(HandheldProfile.hasCentrePauseKey("Retroid", "Retroid Pocket Classic", "rp_classic"), "Retroid Classic has centre pause key");
+        check(HandheldProfile.hasCentrePauseKey("Retroid", "Retroid Pocket Classic 6", ""), "Retroid Classic 6 has centre pause key");
+        check(!HandheldProfile.hasCentrePauseKey("Retroid", "Retroid Pocket Duo", ""), "Retroid Duo does not use centre pause key");
+        check(!HandheldProfile.hasCentrePauseKey("Anbernic", "RG556", ""), "RG556 does not use centre pause key");
+        check(!HandheldProfile.hasCentrePauseKey("Google", "Pixel 9", ""), "unknown device does not use centre pause key");
+        check(HandheldProfile.isKnownDualScreen("Retroid", "Retroid Pocket Duo", ""), "Retroid Duo is dual screen");
+        check(!HandheldProfile.isKnownDualScreen("Anbernic", "RG Rotate", ""), "RG Rotate is single screen");
+        check(HandheldProfile.isSquarePanel(720, 720) && !HandheldProfile.isSquarePanel(1240, 1080), "square panel rule");
+        for (int centreKey : new int[]{PadChord.MENU, PadChord.FUNCTION, PadChord.ASSIST}) {
+            PadChord plain = new PadChord(false);
+            check(plain.key(P1, centreKey, D, 0) == PadChord.PASS, "standard handheld leaves centre key alone: " + centreKey);
+            check(plain.key(P1, centreKey, U, 0) == PadChord.PASS, "standard handheld release passes: " + centreKey);
+            PadChord withCentre = new PadChord(true);
+            check(withCentre.key(P1, centreKey, D, 0) == PadChord.OPEN, "centre key opens pause on Classic/Rotate: " + centreKey);
+            check(withCentre.key(P1, centreKey, U, 0) == PadChord.KEEP, "centre key release stays ours: " + centreKey);
+            check(new PadMenu(true).press(centreKey) == PadMenu.CLOSE, "centre key closes overlay menu: " + centreKey);
+        }
+
         // A delayed press goes out only into the same game in the same moment.
         PressGate g = new PressGate();
         g.window("org.ppsspp.ppsspp");

@@ -18,6 +18,7 @@ pub enum Look {
     Bloom,
     LcdGrid,
     SimpleTex,
+    PixelTransparency,
     Scanlines,
     OldTv,
     Trinitron,
@@ -26,7 +27,7 @@ pub enum Look {
 }
 
 /// The order of the Look row's choices, one axis from clean and modern to heavily worked and retro, Custom last.
-pub const ALL: [Look; 10] = [Look::Clean, Look::Smooth, Look::Soft, Look::Bloom, Look::LcdGrid, Look::SimpleTex, Look::Scanlines, Look::OldTv, Look::Trinitron, Look::Custom];
+pub const ALL: [Look; 11] = [Look::Clean, Look::Smooth, Look::Soft, Look::Bloom, Look::LcdGrid, Look::SimpleTex, Look::PixelTransparency, Look::Scanlines, Look::OldTv, Look::Trinitron, Look::Custom];
 
 impl Look {
     /// The value of the Look row's choice (never saved).
@@ -38,6 +39,7 @@ impl Look {
             Look::Bloom => "bloom",
             Look::LcdGrid => "lcd",
             Look::SimpleTex => "simpletex",
+            Look::PixelTransparency => "pixeltrans",
             Look::Scanlines => "scanlines",
             Look::OldTv => "oldtv",
             Look::Trinitron => "trinitron",
@@ -67,6 +69,8 @@ impl Look {
             Look::Bloom => Some(("crisp", "softglow")),
             Look::LcdGrid => Some(("sharp", "grid")),
             Look::SimpleTex => Some(("crisp", "simpletex")),
+            Look::PixelTransparency if small_gpu => Some(("sharp", "pixeltrans")),
+            Look::PixelTransparency => Some(("crisp", "pixeltrans")),
             Look::Scanlines => Some(("crisp", "scanlines")),
             Look::OldTv => Some(("crisp", "crt")),
             Look::Trinitron => Some(("crisp", "trinitron")),
@@ -78,7 +82,7 @@ impl Look {
 /// What a console is: decides which Looks the row offers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// The handhelds (`options::HANDHELDS`), DS, 3DS, PSP and PS Vita: LCD grid and SimpleTex.
+    /// The handhelds (`options::HANDHELDS`), DS, 3DS, PSP and PS Vita: LCD grid, SimpleTex and Pixel Transparency.
     Handheld,
     /// Everything else (TV consoles, arcade, computers): Scanlines, Old TV and Trinitron.
     Tv,
@@ -124,7 +128,7 @@ pub fn offered(look: Look, system: Option<&str>) -> bool {
 /// `offered` for a GPU of the kind given.
 pub fn offered_for(look: Look, system: Option<&str>, small_gpu: bool) -> bool {
     let full_speed = look.canonical_for(small_gpu).is_none_or(|(_, effect)| effect_full_speed(effect, small_gpu));
-    full_speed && !matches!((look, system.map(kind)), (Look::LcdGrid | Look::SimpleTex, Some(Kind::Tv)) | (Look::Scanlines | Look::OldTv | Look::Trinitron, Some(Kind::Handheld)))
+    full_speed && !matches!((look, system.map(kind)), (Look::LcdGrid | Look::SimpleTex | Look::PixelTransparency, Some(Kind::Tv)) | (Look::Scanlines | Look::OldTv | Look::Trinitron, Some(Kind::Handheld)))
 }
 
 /// The Look that shows for the values in use. Sharp and Crisp count as the same (they are, at Integer scaling and under
@@ -138,6 +142,7 @@ pub fn derive(sharpness: &str, effect: &str, system: Option<&str>) -> Look {
         ("sharp" | "crisp", "softglow") => Look::Bloom,
         ("sharp" | "crisp", "grid") => Look::LcdGrid,
         ("sharp" | "crisp", "simpletex") => Look::SimpleTex,
+        ("sharp" | "crisp", "pixeltrans") => Look::PixelTransparency,
         ("sharp" | "crisp", "scanlines") => Look::Scanlines,
         ("sharp" | "crisp", "crt") => Look::OldTv,
         ("sharp" | "crisp", "trinitron") => Look::Trinitron,
@@ -161,6 +166,8 @@ pub fn explain(look: Look, gba_colours: bool) -> &'static str {
         Look::LcdGrid => "Thin lines between the pixels, like a handheld's screen.",
         Look::SimpleTex if gba_colours => "Bright LCD texture and fine pixel grid, in the GBA screen's colours.",
         Look::SimpleTex => "Bright LCD texture and fine pixel grid, sharp at any scale.",
+        Look::PixelTransparency if gba_colours => "Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.",
+        Look::PixelTransparency => "Reflective LCD backing with soft pixel shadows and a fine grid.",
         Look::Scanlines => "Dark lines between the rows, like a TV. Fades out in hi-res menus.",
         Look::OldTv => "Scanlines plus the glow of a tube TV. The TV around it is a Screen frame.",
         Look::Trinitron => "Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.",
@@ -173,7 +180,7 @@ mod tests {
     use super::*;
 
     const SHARPNESS: [&str; 3] = ["sharp", "crisp", "soft"];
-    const EFFECTS: [&str; 8] = ["none", "grid", "simpletex", "scanlines", "crt", "trinitron", "softglow", "smooth"];
+    const EFFECTS: [&str; 9] = ["none", "grid", "simpletex", "pixeltrans", "scanlines", "crt", "trinitron", "softglow", "smooth"];
 
     #[test]
     fn every_look_but_custom_has_its_canonical_pair_and_derives_back_to_itself() {
@@ -221,14 +228,14 @@ mod tests {
         for system in ["gb", "gbc", "gba", "gamegear", "atarilynx", "ngp", "ngpc", "wonderswan", "pokemini", "nds", "3ds", "psp", "psvita"] {
             assert_eq!(kind(system), Kind::Handheld, "{system}");
             let offered: Vec<_> = ALL.into_iter().filter(|l| offered(*l, Some(system))).map(Look::value).collect();
-            assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "custom"], "{system}");
+            assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "custom"], "{system}");
         }
         for system in ["nes", "snes", "megadrive", "psx", "n64", "dreamcast", "arcade", "fbneo", "scummvm"] {
             assert_eq!(kind(system), Kind::Tv, "{system}");
             let offered: Vec<_> = ALL.into_iter().filter(|l| offered(*l, Some(system))).map(Look::value).collect();
             assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "trinitron", "custom"], "{system}");
         }
-        assert_eq!(ALL.into_iter().filter(|l| offered(*l, None)).count(), 10, "no console: all of them");
+        assert_eq!(ALL.into_iter().filter(|l| offered(*l, None)).count(), 11, "no console: all of them");
     }
 
     /// Most SNES Looks ran at half speed on an RG40XXV. On a Mali-G31 only what held 60 fps on the
@@ -237,7 +244,7 @@ mod tests {
     fn a_small_gpu_is_offered_only_the_looks_that_hold_full_speed() {
         for system in ["gb", "gba", "nds", "psp", "nes", "snes", "megadrive", "psx", "n64", "arcade"] {
             let offered: Vec<_> = ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)).map(Look::value).collect();
-            let want: &[&str] = if kind(system) == Kind::Handheld { &["clean", "soft", "bloom", "lcd", "simpletex", "custom"] } else { &["clean", "soft", "bloom", "custom"] };
+            let want: &[&str] = if kind(system) == Kind::Handheld { &["clean", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "custom"] } else { &["clean", "soft", "bloom", "custom"] };
             assert_eq!(offered, want, "{system}");
             for look in ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)) {
                 if let Some((sharpness, effect)) = look.canonical_for(true) {
@@ -248,10 +255,12 @@ mod tests {
         }
         assert_eq!(Look::Bloom.canonical_for(true), Some(("sharp", "softglow")), "Crisp under Bloom missed 60 fps");
         assert_eq!(Look::Bloom.canonical_for(false), Some(("crisp", "softglow")), "elsewhere as before");
+        assert_eq!(Look::PixelTransparency.canonical_for(true), Some(("sharp", "pixeltrans")), "small GPU uses Sharp nearest for Pixel Transparency");
+        assert_eq!(Look::PixelTransparency.canonical_for(false), Some(("crisp", "pixeltrans")));
         for effect in HEAVY_EFFECTS {
             assert!(!effect_full_speed(effect, true) && effect_full_speed(effect, false), "{effect}");
         }
-        for effect in ["none", "grid", "simpletex", "softglow"] {
+        for effect in ["none", "grid", "simpletex", "pixeltrans", "softglow"] {
             assert!(effect_full_speed(effect, true), "{effect}");
         }
         // Other GPUs keep every Look of their kind.
@@ -262,11 +271,14 @@ mod tests {
     fn a_pair_the_kind_does_not_offer_shows_custom() {
         assert_eq!(derive("sharp", "grid", Some("psx")), Look::Custom, "an LCD grid on a PlayStation");
         assert_eq!(derive("crisp", "simpletex", Some("psx")), Look::Custom, "SimpleTex on a PlayStation");
+        assert_eq!(derive("crisp", "pixeltrans", Some("psx")), Look::Custom, "Pixel Transparency on a PlayStation");
         assert_eq!(derive("crisp", "crt", Some("gba")), Look::Custom, "Old TV on a Game Boy Advance");
         assert_eq!(derive("crisp", "trinitron", Some("gba")), Look::Custom, "Trinitron on a Game Boy Advance");
         assert_eq!(derive("crisp", "scanlines", Some("gb")), Look::Custom);
         assert_eq!(derive("sharp", "grid", Some("gba")), Look::LcdGrid);
         assert_eq!(derive("crisp", "simpletex", Some("gba")), Look::SimpleTex);
+        assert_eq!(derive("crisp", "pixeltrans", Some("gba")), Look::PixelTransparency);
+        assert_eq!(derive("sharp", "pixeltrans", Some("gb")), Look::PixelTransparency);
         assert_eq!(derive("crisp", "trinitron", Some("snes")), Look::Trinitron);
     }
 }

@@ -383,6 +383,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         case_meter: None,
         links: Vec::new(),
         plain: false,
+        pick_several: false,
         album: None,
         rows: vec![
             CuratorRow {
@@ -1633,4 +1634,1169 @@ pub fn game_table(c: &mut Canvas, text: &mut Text) {
 
         hints(c, text, &[("L1/R1", "Page"), ("A", "Zoom"), ("B", "Back")]);
     });
+}
+
+// ---- 0.12.0 ---------------------------------------------------------------------------------------------------
+
+/// Draws a framed card in the current style (notched pixel window in Retro, crisp rounded card in Barlow).
+fn preview_card(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), radius: i32, fill: u32, border: u32) {
+    if w <= 2 || h <= 2 {
+        return;
+    }
+    if crate::retro::on() {
+        crate::retro::window(c, x, y, w, h, radius.min(14), fill);
+        let t = (crate::retro::U / 2).max(2);
+        c.rect(x + t, y, (w - 2 * t).max(1), t, border);
+        c.rect(x + t, y + h - t, (w - 2 * t).max(1), t, border);
+        c.rect(x, y + t, t, (h - 2 * t).max(1), border);
+        c.rect(x + w - t, y + t, t, (h - 2 * t).max(1), border);
+    } else {
+        let r = radius.min(w / 2).min(h / 2).max(2);
+        c.round_rect(x, y, w, h, r, border);
+        c.round_rect(x + 2, y + 2, (w - 4).max(1), (h - 4).max(1), (r - 2).max(1), fill);
+    }
+}
+
+/// Draws a pill/button in the current style (pixel pill in Retro, smooth pill in Barlow).
+fn preview_pill(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), fill: u32) {
+    if w <= 1 || h <= 1 {
+        return;
+    }
+    if crate::retro::on() {
+        crate::retro::pill(c, x, y, w, h, (h / 4).min(12), fill);
+    } else {
+        c.round_rect(x, y, w, h, (h / 3).clamp(4, 18), fill);
+    }
+}
+
+/// Draws a crisp geometric crescent moon (Screen off icon) centred at `(cx, cy)` with radius `r`.
+fn paint_moon_icon(c: &mut Canvas, cx: i32, cy: i32, r: i32, color: u32, back: u32) {
+    let r = r.max(4);
+    c.disc(cx, cy, r, color);
+    c.disc(cx + (r * 2 / 5).max(2), cy - (r / 4).max(1), r, back);
+}
+
+/// Draws a crisp geometric companion action glyph (`0` Fast-forward, `1` Screenshot, `2` Mute/speaker, `3` Pause)
+/// inside `(x, y, s, s)`.
+fn paint_action_glyph(c: &mut Canvas, kind: usize, x: i32, y: i32, s: i32, color: u32, back: u32, muted: bool) {
+    let s = s.max(8);
+    let u = (s / 10).max(2);
+    let tri = |c: &mut Canvas, x0: i32, w: i32| {
+        let half = (s / 2).max(1);
+        for row in 0..s {
+            let reach = w * (half - (row - half).abs()) / half;
+            if reach > 0 {
+                c.rect(x0, y + row, reach, 1, color);
+            }
+        }
+    };
+    match kind {
+        0 => {
+            tri(c, x, s / 2);
+            tri(c, x + s / 2, s / 2);
+        }
+        1 => {
+            c.rect(x + s / 3, y + s / 8, s / 3, (s / 8).max(2), color);
+            c.rect(x, y + s / 4, s, (s * 5 / 8).max(4), color);
+            let r = (s / 5).max(2);
+            c.disc(x + s / 2, y + s / 4 + s * 5 / 16, r + u, back);
+            c.disc(x + s / 2, y + s / 4 + s * 5 / 16, (r - u / 2).max(1), color);
+        }
+        2 => {
+            c.rect(x, y + s / 3, (s / 4).max(2), (s / 3).max(3), color);
+            for i in 0..(s / 3).max(2) {
+                c.rect(x + s / 4 + i, y + s / 3 - i, 1, s / 3 + 2 * i, color);
+            }
+            let ox = x + s * 2 / 3;
+            if muted {
+                let d = (s / 3).max(4);
+                for i in 0..d {
+                    c.rect(ox + i, y + s / 3 + i, u, u, color);
+                    c.rect(ox + d - i - u.min(d), y + s / 3 + i, u, u, color);
+                }
+            } else {
+                c.rect(ox, y + s * 3 / 8, u, (s / 4).max(2), color);
+                c.rect(ox + 2 * u + 1, y + s / 4, u, (s / 2).max(4), color);
+            }
+        }
+        _ => {
+            let bw = (s / 4).max(2);
+            c.rect(x + s / 5, y, bw, s, color);
+            c.rect(x + s - s / 5 - bw, y, bw, s, color);
+        }
+    }
+}
+
+/// Draws text centred horizontally and vertically in `(x, y, w, h)` only if it fits cleanly without ellipsis.
+fn draw_centred_fit(c: &mut Canvas, text: &mut Text, face: Face, px: u32, (x, y, w, h): (i32, i32, i32, i32), color: u32, label: &str) -> bool {
+    let tw = text.width(face, px, label);
+    if tw > w - 6 || px as i32 > h - 2 {
+        return false;
+    }
+    let baseline = y + h / 2 + (px as i32 * 7 / 20);
+    text.draw(c, face, px, x + (w - tw) / 2, baseline, color, label);
+    true
+}
+
+/// Picks the largest font size in `sizes` where `label` fits inside `max_w` without ellipsis.
+fn pick_fit_px(text: &mut Text, face: Face, label: &str, max_w: i32, sizes: &[u32]) -> Option<u32> {
+    sizes.iter().copied().find(|&px| text.width(face, px, label) <= max_w)
+}
+
+/// Paints what the lower display shows for a chosen `While playing` mode inside `(sx, sy, sw, sh)`, always in the
+/// active theme's dark palette. Used both in the upper update-tour close-up and on the real lower display during the
+/// live dual-screen tour.
+fn paint_lower_mode_screen(
+    c: &mut Canvas,
+    text: &mut Text,
+    (sx, sy, sw, sh): (i32, i32, i32, i32),
+    mode: crate::lower_deck::LowerPlayMode,
+    full_panel: bool,
+) {
+    crate::type_scale::unscaled(|| paint_lower_mode_screen_unscaled(c, text, (sx, sy, sw, sh), mode, full_panel));
+}
+
+fn paint_lower_mode_screen_unscaled(
+    c: &mut Canvas,
+    text: &mut Text,
+    (sx, sy, sw, sh): (i32, i32, i32, i32),
+    mode: crate::lower_deck::LowerPlayMode,
+    full_panel: bool,
+) {
+    use crate::lower_deck::LowerPlayMode;
+    let p = pal();
+    match mode {
+        LowerPlayMode::Off => {
+            c.rect(sx, sy, sw, sh, 0x000000);
+            let r = (sh / 8).clamp(14, 48);
+            let title_px = ((sh / 10) as u32).clamp(16, 38);
+            let sub_px = ((sh / 16) as u32).clamp(14, 26);
+            let sub_text = "The lower screen stays dark while you play.";
+            let sub_lines = if sh >= 220 {
+                let w = text.wrap_prose(Face::Body, sub_px, sub_text, (sw - 48).max(80));
+                if w.len() <= 2 && w.iter().all(|l| text.width(Face::Body, sub_px, l) <= sw - 40) {
+                    w
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let title_h = title_px as i32 + 10;
+            let sub_h = if sub_lines.is_empty() { 0 } else { 10 + sub_lines.len() as i32 * (sub_px as i32 + 10) };
+            let block_h = 2 * r + 18 + title_h + sub_h;
+            let top = sy + (sh - block_h) / 2;
+            let moon_col = mix(p.dust, 0x000000, 90);
+            paint_moon_icon(c, sx + sw / 2, top + r, r, moon_col, 0x000000);
+            let title_y = top + 2 * r + 18 + title_px as i32;
+            if let Some(tpx) = pick_fit_px(text, Face::Title, "Screen off", sw - 32, &[title_px, (title_px * 4 / 5).max(14), 14]) {
+                let tw = text.width(Face::Title, tpx, "Screen off");
+                text.draw(c, Face::Title, tpx, sx + (sw - tw) / 2, title_y, p.dust, "Screen off");
+            }
+            if !sub_lines.is_empty() {
+                let mut ly = title_y + 16 + sub_px as i32;
+                let translating = text.translating();
+                text.set_translate(false);
+                for line in &sub_lines {
+                    let lw = text.width(Face::Body, sub_px, line);
+                    text.draw(c, Face::Body, sub_px, sx + (sw - lw) / 2, ly, p.quiet, line);
+                    ly += sub_px as i32 + 10;
+                }
+                text.set_translate(translating);
+            }
+        }
+        LowerPlayMode::ConsoleDesk => {
+            c.rect(sx, sy, sw, sh, p.void);
+            let pad = (sh / 24).clamp(8, 24);
+            let gap = (pad * 2 / 3).max(5);
+            let ix = sx + pad;
+            let iw = (sw - 2 * pad).max(40);
+            let ih = (sh - 2 * pad).max(40);
+
+            // Top bar: Deck | Manual | Trophies ... Screen off.
+            let bar_h = (ih * 15 / 100).clamp(24, 52);
+            let tab_px = ((bar_h as f32 * 0.46) as u32).clamp(12, 24);
+            let moon_r = (bar_h / 4).clamp(5, 11);
+            let off_label = "Screen off";
+            let off_text_w = text.width(Face::Title, tab_px, off_label);
+            let show_off_text = iw >= 340 && off_text_w + moon_r * 2 + 28 < iw * 36 / 100;
+            let off_w = if show_off_text { off_text_w + moon_r * 2 + 28 } else { (bar_h * 5 / 4).max(32) };
+            let off_r = (ix + iw - off_w, sy + pad, off_w, bar_h);
+            preview_pill(c, off_r, p.pill);
+            if show_off_text {
+                paint_moon_icon(c, off_r.0 + 12 + moon_r, off_r.1 + bar_h / 2, moon_r, p.dust, p.pill);
+                let lr = (off_r.0 + 16 + moon_r * 2, off_r.1, off_r.2 - 20 - moon_r * 2, bar_h);
+                draw_centred_fit(c, text, Face::Title, tab_px, lr, p.chalk, off_label);
+            } else {
+                paint_moon_icon(c, off_r.0 + off_r.2 / 2, off_r.1 + bar_h / 2, moon_r, p.dust, p.pill);
+            }
+            let room_tabs = (off_r.0 - gap - ix).max(40);
+            let mut tx = ix;
+            for (k, name) in ["Deck", "Manual", "Achievements"].into_iter().enumerate() {
+                let tw = (text.width(Face::Title, tab_px, name) + (pad * 2).clamp(16, 36)).max(bar_h * 5 / 4);
+                if tx - ix + tw > room_tabs {
+                    if k == 0 {
+                        let r = (tx, sy + pad, room_tabs, bar_h);
+                        preview_pill(c, r, p.select);
+                        draw_centred_fit(c, text, Face::Title, tab_px, r, p.ink, name);
+                    }
+                    break;
+                }
+                let r = (tx, sy + pad, tw, bar_h);
+                preview_pill(c, r, if k == 0 { p.select } else { p.pill });
+                draw_centred_fit(c, text, Face::Title, tab_px, r, if k == 0 { p.ink } else { p.chalk }, name);
+                tx += tw + gap;
+            }
+
+            // Bottom action row: Fast-forward, Screenshot, Mute, Pause menu.
+            let act_h = (ih * 22 / 100).clamp(30, 86);
+            let act_y = sy + sh - pad - act_h;
+            let aw = (iw - 3 * gap) / 4;
+            let act_px = ((act_h as f32 * 0.28) as u32).clamp(12, 22);
+            let act_labels = ["Fast-forward", "Screenshot", "Mute", "Pause menu"];
+            let show_act_text = act_h >= 48 && act_labels.iter().all(|l| text.width(Face::Title, act_px, l) <= aw - 10);
+            let glyph_s = if show_act_text { (act_h * 38 / 100).clamp(12, 32) } else { (act_h * 52 / 100).clamp(14, 34) };
+            for (k, label) in act_labels.iter().enumerate() {
+                let rx = ix + k as i32 * (aw + gap);
+                let r = (rx, act_y, aw, act_h);
+                let lit = k == 0;
+                let (fill, ink) = if lit { (p.amber, p.ink) } else { (p.pill, p.chalk) };
+                preview_pill(c, r, fill);
+                if show_act_text {
+                    let block = glyph_s + 4 + act_px as i32;
+                    let gy = r.1 + (r.3 - block) / 2;
+                    paint_action_glyph(c, k, r.0 + (r.2 - glyph_s) / 2, gy, glyph_s, ink, fill, false);
+                    let lr = (r.0 + 4, gy + glyph_s + 2, r.2 - 8, act_px as i32 + 6);
+                    draw_centred_fit(c, text, Face::Title, act_px, lr, ink, label);
+                } else {
+                    paint_action_glyph(c, k, r.0 + (r.2 - glyph_s) / 2, r.1 + (r.3 - glyph_s) / 2, glyph_s, ink, fill, false);
+                }
+            }
+
+            // Middle: 4 Save slot cards with thumbnails & Save/Load buttons.
+            let slots_top = sy + pad + bar_h + gap;
+            let slots_h = (act_y - gap - slots_top).max(32);
+            let card_w = (iw - 3 * gap) / 4;
+            let inset = (card_w / 18).clamp(4, 10);
+            let scene = sample_scene(160, 120);
+            let raised = mix(p.spine, p.chalk, 36);
+            let sunk = mix(p.spine, p.void, 90);
+            let btn_h_want = (slots_h * 22 / 100).clamp(16, 40);
+            let name_px = ((slots_h as f32 * 0.11) as u32).clamp(11, 22);
+            let show_name = slots_h >= 100;
+            let bw = ((card_w - 3 * inset) / 2).max(8);
+            let want_btn_px = ((btn_h_want as f32 * 0.56) as u32).clamp(11, 20);
+            let btn_px = [want_btn_px, 14, 12, 11].into_iter().find(|&px| {
+                btn_h_want >= 20
+                    && text.width(Face::Title, px, "Save") <= bw - 4
+                    && text.width(Face::Title, px, "Load") <= bw - 4
+            });
+            let btn_h = if btn_px.is_some() { btn_h_want } else { (slots_h * 15 / 100).clamp(10, 18) };
+
+            for i in 0..4 {
+                let cx = ix + i * (card_w + gap);
+                let filled = i < 2;
+                preview_card(c, (cx, slots_top, card_w, slots_h), 12, p.spine, mix(p.spine, p.chalk, 35));
+                let by = slots_top + slots_h - inset - btn_h;
+                let name_space = if show_name { name_px as i32 + 8 } else { 4 };
+                let pic_h = (by - (slots_top + inset) - name_space - 4).max(12);
+                let pic_w = (card_w - 2 * inset).max(12);
+                let pic_r = (cx + inset, slots_top + inset, pic_w, pic_h);
+                if filled {
+                    c.blit_scaled(&scene, pic_r.0, pic_r.1, pic_r.2, pic_r.3);
+                } else {
+                    c.rect(pic_r.0, pic_r.1, pic_r.2, pic_r.3, mix(p.spine, p.void, 110));
+                    if pic_h >= 28 && pic_w >= 64 {
+                        let epx = ((pic_h / 4) as u32).clamp(12, 20);
+                        draw_centred_fit(c, text, Face::Body, epx, pic_r, p.quiet, "Empty");
+                    }
+                }
+                if show_name {
+                    let sname = format!("Slot {}", i + 1);
+                    let nr = (cx + inset, pic_r.1 + pic_r.3 + 2, pic_w, name_px as i32 + 6);
+                    if text.width(Face::Title, name_px, &sname) <= pic_w {
+                        text.draw(c, Face::Title, name_px, nr.0, nr.1 + name_px as i32, p.chalk, &sname);
+                    }
+                }
+                let save_r = (cx + inset, by, bw, btn_h);
+                let load_r = (cx + 2 * inset + bw, by, (card_w - 3 * inset - bw).max(8), btn_h);
+                let (sf, si) = if filled { (raised, p.chalk) } else { (p.select, p.ink) };
+                let (lf, li) = if filled { (p.select, p.ink) } else { (sunk, p.quiet) };
+                preview_pill(c, save_r, sf);
+                preview_pill(c, load_r, lf);
+                if let Some(bpx) = btn_px {
+                    draw_centred_fit(c, text, Face::Title, bpx, save_r, si, "Save");
+                    draw_centred_fit(c, text, Face::Title, bpx, load_r, li, "Load");
+                }
+            }
+        }
+        LowerPlayMode::ManualNotes => {
+            c.rect(sx, sy, sw, sh, p.void);
+            let pad = (sh / 22).clamp(8, 28);
+            let gap = (pad * 3 / 4).max(6);
+            let ix = sx + pad;
+            let iw = (sw - 2 * pad).max(40);
+            let ih = (sh - 2 * pad).max(40);
+
+            // Bottom reading bar matching LowerManualView.java.
+            let bar_h = (ih * 14 / 100).clamp(24, 56);
+            let bar_y = sy + sh - pad - bar_h;
+            c.rect(sx, bar_y - gap / 2 - 1, sw, 1, mix(p.void, p.chalk, 38));
+
+            let bar_px = ((bar_h as f32 * 0.48) as u32).clamp(12, 24);
+            let next_w = (text.width(Face::Title, bar_px, "Next") + (pad * 2).clamp(16, 36)).max(bar_h * 5 / 4);
+            let next_r = (ix + iw - next_w, bar_y, next_w, bar_h);
+            preview_pill(c, next_r, p.select);
+            draw_centred_fit(c, text, Face::Title, bar_px, next_r, p.ink, "Next");
+
+            let tabs_room = (next_r.0 - gap - ix).max(40);
+            let mut tx = ix;
+            for (k, name) in ["Deck", "Manual", "Map", "Box", "Guide"].into_iter().enumerate() {
+                let tw = (text.width(Face::Title, bar_px, name) + (pad * 2).clamp(14, 34)).max(bar_h);
+                if tx - ix + tw > tabs_room {
+                    break;
+                }
+                let r = (tx, bar_y, tw, bar_h);
+                let active = k == 1;
+                preview_pill(c, r, if active { p.select } else { p.pill });
+                draw_centred_fit(c, text, Face::Title, bar_px, r, if active { p.ink } else { p.chalk }, name);
+                tx += tw + gap;
+            }
+
+            // Main reading area: warm cream manual page left (~56%), dark Notes & Controls right (~44%).
+            let body_y = sy + pad;
+            let body_h = (bar_y - gap - body_y).max(40);
+            let left_w = iw * 56 / 100;
+            let right_x = ix + left_w + gap;
+            let right_w = (ix + iw - right_x).max(32);
+
+            // Left: illustrated scanned manual page on warm paper.
+            c.round_rect(ix, body_y, left_w, body_h, (pad / 2).clamp(6, 16), 0xf2ead8);
+            let mp = (left_w / 18).clamp(8, 24);
+            let banner_h = (body_h * 14 / 100).clamp(16, 48);
+            c.rect(ix + mp, body_y + mp, (left_w - 2 * mp).max(12), banner_h, 0x2d4878);
+            let banner_px = ((banner_h as f32 * 0.56) as u32).clamp(11, 26);
+            draw_centred_fit(
+                c,
+                text,
+                Face::Title,
+                banner_px,
+                (ix + mp, body_y + mp, (left_w - 2 * mp).max(12), banner_h),
+                0xf8f4ea,
+                "CONTROLS & MAP",
+            );
+            let art_y = body_y + mp + banner_h + (mp * 2 / 3).max(4);
+            let art_h = (body_h * 38 / 100).max(20);
+            let scene = sample_scene(180, 120);
+            c.blit_scaled(&scene, ix + mp, art_y, (left_w - 2 * mp).max(12), art_h);
+
+            // Clean printed manual paragraphs under the illustration.
+            let lines_top = art_y + art_h + (mp * 2 / 3).max(5);
+            let foot_h = if body_h >= 180 { 28 } else { 10 };
+            let lines_bot = body_y + body_h - mp - foot_h;
+            let bar_thick = (body_h / 42).clamp(4, 12);
+            let bar_step = (bar_thick * 5 / 2).max(10);
+            let mut ly = lines_top;
+            let mut k = 0;
+            while ly + bar_thick <= lines_bot && k < 6 {
+                let trim = if k % 3 == 2 { (left_w - 2 * mp) / 4 } else { 0 };
+                c.rect(ix + mp, ly, (left_w - 2 * mp - trim).max(16), bar_thick, 0x6b6255);
+                ly += bar_step;
+                k += 1;
+            }
+            if body_h >= 180 {
+                let ppx = if full_panel { 22 } else { ((body_h / 20) as u32).clamp(12, 20) };
+                let page_lbl = "Page 4 / 24";
+                if text.width(Face::Body, ppx, page_lbl) <= left_w - 2 * mp {
+                    text.draw_right(c, Face::Body, ppx, ix + left_w - mp, body_y + body_h - mp, 0x6e665a, page_lbl);
+                }
+            }
+
+            // Right: dark Notes & Controls companion card.
+            preview_card(c, (right_x, body_y, right_w, body_h), 12, p.pill, mix(p.pill, p.chalk, 36));
+            let np = (right_w / 14).clamp(10, 26);
+            let head_px = ((body_h / 13) as u32).clamp(14, 32);
+            let body_px = ((body_h / 18) as u32).clamp(12, 24);
+            let mut ny = body_y + np + head_px as i32;
+            if text.width(Face::Title, head_px, "Notes") <= right_w - 2 * np {
+                text.draw(c, Face::Title, head_px, right_x + np, ny, p.chalk, "Notes");
+            }
+            ny += (np / 2).max(6);
+            c.rect(right_x + np, ny, (right_w - 2 * np).max(8), 2, p.spine);
+            ny += (np * 2 / 3).max(8);
+
+            let note_lines = ["Boss is weak to ice.", "Hidden key behind the", "waterfall in stage 3."];
+            let show_note_text = body_h >= 180
+                && note_lines.iter().all(|l| text.width(Face::Body, body_px, l) <= right_w - 2 * np);
+            if show_note_text {
+                for line in note_lines {
+                    ny += body_px as i32 + 4;
+                    if ny > body_y + body_h - np {
+                        break;
+                    }
+                    text.draw(c, Face::Body, body_px, right_x + np, ny, p.soft, line);
+                    ny += (body_px as i32 / 3).max(4);
+                }
+            } else {
+                // Compact visual note lines when the preview box is short (e.g. 1280x720).
+                let lt = (body_h / 42).clamp(4, 10);
+                for j in 0..3 {
+                    if ny + lt > body_y + body_h - np {
+                        break;
+                    }
+                    let lw = (right_w - 2 * np - (j % 2) * (right_w / 5)).max(16);
+                    c.rect(right_x + np, ny, lw, lt, p.dust);
+                    ny += lt * 5 / 2;
+                }
+            }
+
+            // Lower Controls section when there is comfortable height.
+            let ctrl_top = ny + (np * 4 / 3).max(16);
+            if body_y + body_h - ctrl_top >= head_px as i32 * 3 {
+                c.rect(right_x + np, ctrl_top - 8, (right_w - 2 * np).max(8), 2, p.spine);
+                let cy = ctrl_top + head_px as i32;
+                if text.width(Face::Title, head_px, "Controls") <= right_w - 2 * np {
+                    text.draw(c, Face::Title, head_px, right_x + np, cy, p.chalk, "Controls");
+                }
+                let mut ky = cy + (np * 2 / 3).max(10);
+                let kh = (body_px as i32 + 12).clamp(20, 36);
+                let kw = (kh * 4 / 3).max(26);
+                for cap in ["A", "B", "L1"] {
+                    if ky + kh > body_y + body_h - np {
+                        break;
+                    }
+                    preview_pill(c, (right_x + np, ky, kw, kh), p.spine);
+                    text.literal(|t| {
+                        draw_centred_fit(c, t, Face::Title, body_px, (right_x + np, ky, kw, kh), p.amber, cap);
+                    });
+                    let bar_x = right_x + np + kw + 12;
+                    let bar_w = (right_x + right_w - np - bar_x).max(12);
+                    c.rect(bar_x, ky + kh / 2 - 4, bar_w * 3 / 4, 8, p.dust);
+                    ky += kh + 8;
+                }
+            }
+        }
+    }
+}
+
+/// Paints a sleek dual-screen handheld clamshell silhouette inside `(hx, hy, hw, hh)` with gameplay on the upper
+/// screen and a miniature reflection of `mode` on the amber-highlighted lower screen. Returns the lower screen's
+/// `(right_x, mid_y)` for connecting to a side-by-side close-up.
+fn paint_dual_handheld_diagram(
+    c: &mut Canvas,
+    (hx, hy, hw, hh): (i32, i32, i32, i32),
+    mode: crate::lower_deck::LowerPlayMode,
+) -> (i32, i32) {
+    use crate::lower_deck::LowerPlayMode;
+    let p = pal();
+    let shell = mix(p.pill, p.chalk, 18);
+    let shell_edge = mix(p.band, p.chalk, 50);
+    let hinge_h = (hh * 7 / 100).clamp(8, 22);
+    let lid_h = (hh - hinge_h) * 47 / 100;
+    let base_h = (hh - hinge_h - lid_h).max(24);
+    let lid_w = (hw * 88 / 100).max(32);
+    let lid_x = hx + (hw - lid_w) / 2;
+    let lid_y = hy;
+    let hinge_y = lid_y + lid_h;
+    let base_y = hinge_y + hinge_h;
+
+    // Upper clamshell lid + vivid gameplay screen.
+    preview_card(c, (lid_x, lid_y, lid_w, lid_h), 14, shell, shell_edge);
+    let bpad = (lid_h / 10).clamp(5, 16);
+    let us = (lid_x + bpad, lid_y + bpad, (lid_w - 2 * bpad).max(16), (lid_h - 2 * bpad).max(12));
+    c.rect(us.0 - 2, us.1 - 2, us.2 + 4, us.3 + 4, 0x090808);
+    let scene = sample_scene(160, 100);
+    c.blit_scaled(&scene, us.0, us.1, us.2, us.3);
+
+    // Hinge bar with green LED.
+    let hinge_w = (lid_w * 78 / 100).max(24);
+    c.round_rect(hx + (hw - hinge_w) / 2, hinge_y + 2, hinge_w, (hinge_h - 4).max(4), (hinge_h / 2).max(2), mix(shell, 0x000000, 90));
+    let led_r = (hinge_h / 4).clamp(2, 5);
+    c.disc(hx + (hw + hinge_w) / 2 - led_r * 3, hinge_y + hinge_h / 2, led_r, 0x6cd47a);
+
+    // Lower deck body (wider for subtle D-pad & ABXY wings) + amber-framed lower screen.
+    preview_card(c, (hx, base_y, hw, base_h), 14, shell, shell_edge);
+    let wing = (hw * 14 / 100).clamp(10, 34);
+    let ls_pad = (base_h / 10).clamp(5, 14);
+    let ls = (hx + wing, base_y + ls_pad, (hw - 2 * wing).max(20), (base_h - 2 * ls_pad).max(14));
+
+    // Subtle D-pad on left wing and 4 face-button dots on right wing.
+    let d_cx = hx + wing / 2;
+    let d_cy = base_y + base_h / 2;
+    let d_arm = (wing / 3).clamp(4, 12);
+    let d_th = (d_arm * 2 / 3).clamp(2, 6);
+    let ctrl_col = mix(shell, p.chalk, 55);
+    c.rect(d_cx - d_arm, d_cy - d_th / 2, 2 * d_arm, d_th, ctrl_col);
+    c.rect(d_cx - d_th / 2, d_cy - d_arm, d_th, 2 * d_arm, ctrl_col);
+    let b_cx = hx + hw - wing / 2;
+    let b_off = (wing / 4).clamp(4, 10);
+    let b_r = (b_off / 2).clamp(2, 4);
+    for (dx, dy) in [(0, -b_off), (0, b_off), (-b_off, 0), (b_off, 0)] {
+        c.disc(b_cx + dx, d_cy + dy, b_r, ctrl_col);
+    }
+
+    // Highlighted lower mini-screen.
+    let rim = (ls.3 / 28).clamp(2, 4);
+    c.round_rect(ls.0 - rim, ls.1 - rim, ls.2 + 2 * rim, ls.3 + 2 * rim, 6, p.amber);
+    match mode {
+        LowerPlayMode::Off => {
+            c.rect(ls.0, ls.1, ls.2, ls.3, 0x040405);
+            paint_moon_icon(c, ls.0 + ls.2 / 2, ls.1 + ls.3 / 2, (ls.3 / 5).clamp(4, 14), mix(p.dust, 0x000000, 100), 0x040405);
+        }
+        LowerPlayMode::ConsoleDesk => {
+            c.rect(ls.0, ls.1, ls.2, ls.3, p.void);
+            let m = (ls.3 / 14).max(3);
+            let g = (m / 2).max(2);
+            let iw = (ls.2 - 2 * m).max(8);
+            let th = (ls.3 / 7).max(4);
+            c.rect(ls.0 + m, ls.1 + m, iw / 4, th, p.select);
+            c.rect(ls.0 + m + iw / 4 + g, ls.1 + m, iw / 4, th, p.pill);
+            c.rect(ls.0 + m + iw * 3 / 4, ls.1 + m, iw / 4, th, p.pill);
+            let sy = ls.1 + m + th + g;
+            let sh = (ls.3 * 46 / 100).max(8);
+            let cw = (iw - 3 * g) / 4;
+            for i in 0..4 {
+                let sx = ls.0 + m + i * (cw + g);
+                c.rect(sx, sy, cw, sh, p.spine);
+                if i < 2 {
+                    c.rect(sx + 2, sy + 2, (cw - 4).max(2), (sh / 2).max(3), 0x5a7fd0);
+                }
+                c.rect(sx + 2, sy + sh - (sh / 4).max(3), (cw - 4).max(2), (sh / 5).max(2), if i < 2 { p.select } else { p.amber });
+            }
+            let ay = sy + sh + g;
+            let ah = (ls.1 + ls.3 - m - ay).max(4);
+            for i in 0..4 {
+                c.rect(ls.0 + m + i * (cw + g), ay, cw, ah, if i == 0 { p.amber } else { p.pill });
+            }
+        }
+        LowerPlayMode::ManualNotes => {
+            c.rect(ls.0, ls.1, ls.2, ls.3, p.void);
+            let m = (ls.3 / 14).max(3);
+            let g = (m / 2).max(2);
+            let iw = (ls.2 - 2 * m).max(8);
+            let bh = (ls.3 / 7).max(4);
+            let body_h = (ls.3 - 2 * m - bh - g).max(8);
+            let lw = iw * 56 / 100;
+            c.rect(ls.0 + m, ls.1 + m, lw, body_h, 0xf2ead8);
+            c.rect(ls.0 + m + 2, ls.1 + m + 2, (lw - 4).max(4), (body_h / 5).max(3), 0x2d4878);
+            c.rect(ls.0 + m + 2, ls.1 + m + body_h / 4 + 2, (lw - 4).max(4), (body_h / 3).max(4), 0x5a7fd0);
+            c.rect(ls.0 + m + lw + g, ls.1 + m, (iw - lw - g).max(4), body_h, p.pill);
+            c.rect(ls.0 + m, ls.1 + ls.3 - m - bh, iw / 3, bh, p.select);
+            c.rect(ls.0 + m + iw / 3 + g, ls.1 + ls.3 - m - bh, iw / 3, bh, p.pill);
+        }
+    }
+    (hx + hw, ls.1 + ls.3 / 2)
+}
+
+/// Settings › Screen & sound › While playing (`while_playing`): adaptive dual-screen preview painted natively at
+/// `(rx, ry, rw, rh)` showing the upper game screen + the currently selected lower-screen mode (`Off`,
+/// `Console desk`, `Manual & notes`) with zero overlapping labels.
+pub fn while_playing_in(c: &mut Canvas, text: &mut Text, (rx, ry, rw, rh): (i32, i32, i32, i32), mode: crate::lower_deck::LowerPlayMode) {
+    if rw < 64 || rh < 64 {
+        return;
+    }
+    let outer_border = if pal().is_light() { mix(pal().band, pal().ink, 60) } else { mix(pal().band, pal().chalk, 45) };
+    palette::scoped(0, || {
+        crate::type_scale::unscaled(|| {
+            let p = pal();
+            let frame_bg = mix(p.void, 0x0c0a09, 130);
+            preview_card(c, (rx, ry, rw, rh), 20, frame_bg, outer_border);
+            let pad = (rh / 18).clamp(10, 24);
+            let ix = rx + pad;
+            let iy = ry + pad;
+            let iw = (rw - 2 * pad).max(40);
+            let ih = (rh - 2 * pad).max(40);
+
+            if rw * 100 >= rh * 155 {
+                // Wide layout (1920x1080, 1280x720, 1024x768, 640x480): dual-screen clamshell left, large close-up right.
+                let gap = (iw / 28).clamp(16, 36);
+                let left_zone = iw * 36 / 100;
+                let hh = ih;
+                let hw = left_zone.min(hh * 92 / 100).max(60);
+                let hx = ix + (left_zone - hw) / 2;
+                let (conn_x, conn_y) = paint_dual_handheld_diagram(c, (hx, iy, hw, hh), mode);
+
+                let right_x = ix + left_zone + gap;
+                let right_w = (ix + iw - right_x).max(60);
+                // Crisp amber connector arrow pointing from the handheld's lower screen to the close-up.
+                let mid_x = (conn_x + right_x) / 2;
+                let tri_h = (gap * 3 / 5).clamp(10, 22);
+                let half = (tri_h / 2).max(1);
+                for row in 0..tri_h {
+                    let reach = (half - (row - half).abs()).max(0);
+                    if reach > 0 {
+                        c.rect(mid_x - half / 2, conn_y - half + row, reach, 1, p.amber);
+                    }
+                }
+
+                // Close-up of the lower screen framed cleanly.
+                let bezel = (ih / 36).clamp(4, 10);
+                preview_card(c, (right_x, iy, right_w, ih), 16, 0x090808, mix(p.band, p.amber, 140));
+                paint_lower_mode_screen(
+                    c,
+                    text,
+                    (right_x + bezel, iy + bezel, (right_w - 2 * bezel).max(32), (ih - 2 * bezel).max(32)),
+                    mode,
+                    false,
+                );
+            } else {
+                // Tall/square layout (720x720, 1240x1080): full-width stacked dual-screen clamshell.
+                let hinge_h = (ih * 4 / 100).clamp(10, 24);
+                let top_h = (ih - hinge_h) * 35 / 100;
+                let bot_h = (ih - hinge_h - top_h).max(40);
+                let bezel = (ih / 48).clamp(5, 12);
+
+                // Upper screen: live game.
+                let top_w = (iw * 90 / 100).max(60);
+                let top_x = ix + (iw - top_w) / 2;
+                preview_card(c, (top_x, iy, top_w, top_h), 16, 0x0a0909, mix(p.band, p.chalk, 50));
+                let scene = sample_scene(240, 140);
+                c.blit_scaled(&scene, top_x + bezel, iy + bezel, (top_w - 2 * bezel).max(20), (top_h - 2 * bezel).max(16));
+
+                // Sleek hinge bar.
+                let hy = iy + top_h;
+                let hw = (top_w * 72 / 100).max(40);
+                c.round_rect(ix + (iw - hw) / 2, hy + 2, hw, (hinge_h - 4).max(4), (hinge_h / 2).max(2), mix(p.pill, p.chalk, 35));
+                c.disc(ix + (iw + hw) / 2 - 14, hy + hinge_h / 2, (hinge_h / 4).clamp(3, 5), 0x6cd47a);
+
+                // Lower screen: large live view of the selected mode.
+                let bot_y = hy + hinge_h;
+                preview_card(c, (ix, bot_y, iw, bot_h), 16, 0x090808, mix(p.band, p.amber, 160));
+                paint_lower_mode_screen(
+                    c,
+                    text,
+                    (ix + bezel, bot_y + bezel, (iw - 2 * bezel).max(32), (bot_h - 2 * bezel).max(32)),
+                    mode,
+                    false,
+                );
+            }
+        });
+    });
+}
+
+/// Registry wrapper for `while_playing` (`1240 x 1080` default).
+pub fn while_playing(c: &mut Canvas, text: &mut Text) {
+    while_playing_in(c, text, (0, 0, c.w, c.h), crate::lower_deck::LowerPlayMode::ConsoleDesk);
+}
+
+/// Paints a crisp geometric headphone-unplug icon centred at `(cx, cy)` with radius `r`.
+fn paint_headphones_icon(c: &mut Canvas, cx: i32, cy: i32, r: i32, slash: bool, card_bg: u32) {
+    let p = pal();
+    let r = r.max(20);
+    let thick = (r / 6).clamp(4, 14);
+    c.ring(cx, cy + r / 8, r, thick, p.chalk);
+    // Clear lower half of headband ring so it reads cleanly as an arch.
+    c.rect(cx - r - thick - 2, cy + r / 6, 2 * (r + thick + 2), r + thick + 4, card_bg);
+    // Cushioned left and right earcups.
+    let cw = (r * 38 / 100).clamp(10, 32);
+    let ch = (r * 92 / 100).clamp(24, 76);
+    let cr = (cw / 2).max(4);
+    c.round_rect(cx - r - cw / 3, cy + r / 10, cw, ch, cr, p.chalk);
+    c.round_rect(cx + r - cw * 2 / 3, cy + r / 10, cw, ch, cr, p.chalk);
+    // Inner cushion accent.
+    let pad_w = (cw / 4).max(3);
+    c.rect(cx - r + cw * 2 / 3 - pad_w, cy + r / 10 + ch / 6, pad_w, ch * 2 / 3, p.dust);
+    c.rect(cx + r - cw * 2 / 3, cy + r / 10 + ch / 6, pad_w, ch * 2 / 3, p.dust);
+    // Small detached 3.5 mm plug below-right to make "unplugged" unmistakable at a glance.
+    let px = cx + r + cw / 3 + (r / 5).max(4);
+    let py = cy + r / 2 + ch / 3;
+    let pw = (r / 4).clamp(6, 16);
+    let ph = (r / 2).clamp(12, 32);
+    c.round_rect(px, py - ph / 2, pw, ph, (pw / 3).max(2), p.dust);
+    c.rect(px + pw / 3, py - ph / 2 - ph * 2 / 5, (pw / 3).max(2), ph * 2 / 5, p.amber);
+    if slash {
+        let span = (r * 86 / 100).max(16);
+        let sw = (r / 7).clamp(5, 13);
+        for i in -span..=span {
+            c.rect(cx + i - sw / 2, cy + r / 4 - i - sw / 2, sw, sw, p.amber);
+        }
+    }
+}
+
+/// Settings › Screen & sound › Headphone pause (`headphone_pause`): adaptive preview painted natively at
+/// `(rx, ry, rw, rh)` showing the full game backdrop, unplugged headphone illustration, pause/mute status and
+/// volume strip cleanly proportioned to every resolution.
+pub fn headphone_pause_in(c: &mut Canvas, text: &mut Text, (rx, ry, rw, rh): (i32, i32, i32, i32), on: bool) {
+    if rw < 64 || rh < 64 {
+        return;
+    }
+    let outer_border = if pal().is_light() { mix(pal().band, pal().ink, 60) } else { mix(pal().band, pal().chalk, 45) };
+    palette::scoped(0, || {
+        crate::type_scale::unscaled(|| {
+            let p = pal();
+            preview_card(c, (rx, ry, rw, rh), 20, 0x0b0a09, outer_border);
+            let inset = (rh / 40).clamp(4, 10);
+            let (ix, iy, iw, ih) = (rx + inset, ry + inset, (rw - 2 * inset).max(32), (rh - 2 * inset).max(32));
+
+            // Full-bleed gameplay scene behind the overlay.
+            let scene = sample_scene(240, 160);
+            c.blit_scaled(&scene, ix, iy, iw, ih);
+            // Dim clearly when Headphone pause is On; stay bright and live when Off.
+            c.shade_rect(ix, iy, iw, ih, 0x0d0b0a, if on { 176 } else { 78 });
+
+            // Spacious centered status card filling most of the preview cleanly.
+            let card_w = (iw * 84 / 100).min(ih * 22 / 10).max(iw * 72 / 100);
+            let card_h = (ih * 78 / 100).clamp(100, ih - 20);
+            let card_x = ix + (iw - card_w) / 2;
+            let card_y = iy + (ih - card_h) / 2;
+            let card_bg = mix(p.void, 0x181412, 190);
+            let card_border = if on { mix(p.band, p.amber, 130) } else { mix(p.band, p.chalk, 65) };
+            preview_card(c, (card_x, card_y, card_w, card_h), 20, card_bg, card_border);
+
+            let title_text = if on { "Headphone pause" } else { "Game sound on" };
+            let sub_text = if on {
+                "Audio muted · Game paused"
+            } else {
+                "Your game keeps playing if headphones disconnect."
+            };
+            let wide = card_w * 100 >= card_h * 155;
+
+            if wide {
+                // Horizontal two-column layout for wide screens (1920x1080, 1280x720, 1024x768, 640x480).
+                let pad = (card_h / 10).clamp(12, 32);
+                let left_w = card_w * 34 / 100;
+                let r = (left_w * 28 / 100).min(card_h * 30 / 100).clamp(24, 72);
+                paint_headphones_icon(c, card_x + left_w / 2 - r / 10, card_y + card_h / 2 - r / 5, r, on, card_bg);
+
+                // Vertical divider.
+                let div_x = card_x + left_w;
+                c.rect(div_x, card_y + pad, 2, (card_h - 2 * pad).max(16), mix(card_bg, p.chalk, 36));
+
+                // Right column: title + status line + volume strip.
+                let tx = div_x + pad;
+                let tw_max = (card_x + card_w - pad - tx).max(60);
+                let t_want = ((card_h / 6) as u32).clamp(20, 46);
+                let s_want = ((card_h / 10) as u32).clamp(15, 28);
+                let tpx = pick_fit_px(text, Face::Title, title_text, tw_max, &[t_want, t_want * 4 / 5, 22, 18, 15]).unwrap_or(15);
+                let spx = pick_fit_px(text, Face::Body, sub_text, tw_max, &[s_want, s_want * 4 / 5, 18, 15, 13]).unwrap_or(13);
+                let sub_lines = if text.width(Face::Body, spx, sub_text) <= tw_max {
+                    vec![crate::i18n::tr(sub_text)]
+                } else {
+                    text.wrap_prose_at_most(Face::Body, spx, sub_text, tw_max, 2)
+                };
+                let vol_h = (card_h / 5).clamp(24, 48);
+                let block_h = tpx as i32 + 12 + sub_lines.len() as i32 * (spx as i32 + 8) + 18 + vol_h;
+                let top = card_y + (card_h - block_h) / 2;
+
+                // Pause/Play badge beside the title.
+                let badge_s = (tpx as i32 * 7 / 10).clamp(14, 30);
+                let badge_gap = (badge_s / 2).max(8);
+                let title_room = (tw_max - badge_s - badge_gap).max(40);
+                let tpx = pick_fit_px(text, Face::Title, title_text, title_room, &[tpx, (tpx * 4 / 5).max(14), 14]).unwrap_or(14);
+                let title_base = top + tpx as i32;
+                if on {
+                    paint_action_glyph(c, 3, tx, title_base - badge_s + 2, badge_s, p.amber, card_bg, false);
+                } else {
+                    // Live play triangle.
+                    let half = (badge_s / 2).max(1);
+                    for row in 0..badge_s {
+                        let reach = badge_s * (half - (row - half).abs()) / half;
+                        if reach > 0 {
+                            c.rect(tx, title_base - badge_s + 2 + row, reach, 1, p.amber);
+                        }
+                    }
+                }
+                text.draw(c, Face::Title, tpx, tx + badge_s + badge_gap, title_base, p.chalk, title_text);
+
+                let mut sy = title_base + 14 + spx as i32;
+                let translating = text.translating();
+                text.set_translate(false);
+                for line in &sub_lines {
+                    if text.width(Face::Body, spx, line) <= tw_max {
+                        text.draw(c, Face::Body, spx, tx, sy, if on { p.amber } else { p.soft }, line);
+                    }
+                    sy += spx as i32 + 8;
+                }
+                text.set_translate(translating);
+
+                // Volume strip.
+                let vy = (sy + 4).min(card_y + card_h - pad - vol_h);
+                let vw = tw_max.min(480);
+                preview_pill(c, (tx, vy, vw, vol_h), mix(card_bg, p.chalk, 18));
+                let spk_s = (vol_h * 56 / 100).clamp(14, 28);
+                paint_action_glyph(c, 2, tx + 14, vy + (vol_h - spk_s) / 2, spk_s, p.amber, mix(card_bg, p.chalk, 18), on);
+                let seg_x0 = tx + 24 + spk_s;
+                let seg_room = (tx + vw - 14 - seg_x0).max(40);
+                let n = 10;
+                let sg = (seg_room / (n * 4)).clamp(3, 10);
+                let sw = ((seg_room - (n - 1) * sg) / n).max(4);
+                let sh = (vol_h * 42 / 100).clamp(8, 20);
+                for k in 0..n {
+                    let col = if on {
+                        if k < 3 { mix(p.amber, card_bg, 185) } else { mix(card_bg, p.chalk, 24) }
+                    } else if k < 7 {
+                        p.amber
+                    } else {
+                        mix(card_bg, p.chalk, 36)
+                    };
+                    c.round_rect(seg_x0 + k * (sw + sg), vy + (vol_h - sh) / 2, sw, sh, (sh / 3).max(2), col);
+                }
+            } else {
+                // Vertical stack for square / tall / Pair preview boxes (720x720, 1240x1080, Pair row):
+                // center the whole icon + title + subtitle + volume block vertically so tall square cards stay balanced.
+                let pad = (card_h / 12).clamp(12, 32);
+                let r = (card_h * 17 / 100).min(card_w * 18 / 100).clamp(24, 78);
+                let tw_max = (card_w - 2 * pad).max(60);
+                let t_want = ((card_h / 9) as u32).clamp(22, 52);
+                let s_want = ((card_h / 15) as u32).clamp(16, 30);
+                let tpx = pick_fit_px(text, Face::Title, title_text, tw_max, &[t_want, t_want * 4 / 5, 24, 20, 16]).unwrap_or(16);
+                let spx = pick_fit_px(text, Face::Body, sub_text, tw_max, &[s_want, s_want * 4 / 5, 18, 15, 13]).unwrap_or(13);
+                let sub_lines = if text.width(Face::Body, spx, sub_text) <= tw_max {
+                    vec![crate::i18n::tr(sub_text)]
+                } else {
+                    text.wrap_prose_at_most(Face::Body, spx, sub_text, tw_max, 2)
+                };
+                let vol_h = (card_h / 9).clamp(28, 52);
+                let icon_h = r * 2 + r / 6;
+                let gap1 = (card_h / 16).clamp(14, 34);
+                let gap2 = (card_h / 28).clamp(10, 20);
+                let gap3 = (card_h / 16).clamp(16, 36);
+                let sub_h = sub_lines.len() as i32 * (spx as i32 + 8);
+                let block_h = icon_h + gap1 + tpx as i32 + gap2 + sub_h + gap3 + vol_h;
+                let top = card_y + ((card_h - block_h) / 2).max(pad / 2);
+
+                let icon_cy = top + r;
+                paint_headphones_icon(c, card_x + card_w / 2, icon_cy, r, on, card_bg);
+
+                let title_y = top + icon_h + gap1 + tpx as i32;
+                let tw = text.width(Face::Title, tpx, title_text);
+                text.draw(c, Face::Title, tpx, card_x + (card_w - tw) / 2, title_y, p.chalk, title_text);
+
+                let mut sy = title_y + gap2 + spx as i32;
+                let translating = text.translating();
+                text.set_translate(false);
+                for line in &sub_lines {
+                    let lw = text.width(Face::Body, spx, line);
+                    if lw <= tw_max {
+                        text.draw(c, Face::Body, spx, card_x + (card_w - lw) / 2, sy, if on { p.amber } else { p.soft }, line);
+                    }
+                    sy += spx as i32 + 8;
+                }
+                text.set_translate(translating);
+
+                let vw = (tw_max * 82 / 100).min(560).max(160);
+                let vx = card_x + (card_w - vw) / 2;
+                let vy = (sy + gap3 - 8).min(card_y + card_h - pad - vol_h);
+                if vy + vol_h <= card_y + card_h - 6 {
+                    preview_pill(c, (vx, vy, vw, vol_h), mix(card_bg, p.chalk, 18));
+                    let spk_s = (vol_h * 56 / 100).clamp(14, 28);
+                    paint_action_glyph(c, 2, vx + 14, vy + (vol_h - spk_s) / 2, spk_s, p.amber, mix(card_bg, p.chalk, 18), on);
+                    let seg_x0 = vx + 24 + spk_s;
+                    let seg_room = (vx + vw - 14 - seg_x0).max(40);
+                    let n = 10;
+                    let sg = (seg_room / (n * 4)).clamp(3, 10);
+                    let sw = ((seg_room - (n - 1) * sg) / n).max(4);
+                    let sh = (vol_h * 42 / 100).clamp(8, 20);
+                    for k in 0..n {
+                        let col = if on {
+                            if k < 3 { mix(p.amber, card_bg, 185) } else { mix(card_bg, p.chalk, 24) }
+                        } else if k < 7 {
+                            p.amber
+                        } else {
+                            mix(card_bg, p.chalk, 36)
+                        };
+                        c.round_rect(seg_x0 + k * (sw + sg), vy + (vol_h - sh) / 2, sw, sh, (sh / 3).max(2), col);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Registry wrapper for `headphone_pause` (`1240 x 1080` default).
+pub fn headphone_pause(c: &mut Canvas, text: &mut Text) {
+    headphone_pause_in(c, text, (0, 0, c.w, c.h), true);
+}
+
+/// Paints the live lower-screen companion view on a dual-screen handheld while the update tour is open above.
+pub fn paint_lower_tour_preview(c: &mut Canvas, text: &mut Text, preview: &crate::update_tour::LowerTourPreview) {
+    use crate::lower_deck::LowerPlayMode;
+    use crate::update_tour::LowerTourPreview;
+    match preview {
+        LowerTourPreview::WhilePlaying(LowerPlayMode::Off) => {
+            palette::scoped(0, || {
+                paint_lower_mode_screen(c, text, (0, 0, c.w, c.h), LowerPlayMode::Off, true);
+            });
+        }
+        LowerTourPreview::WhilePlaying(LowerPlayMode::ConsoleDesk) => {
+            // Paint the real dark companion deck live on the lower panel so the player sees the exact in-game experience.
+            palette::scoped(0, || {
+                use crate::companion_deck::{self as deck, Model, Page, Reading, SlotCard, Trophies};
+                let scene = sample_scene(240, 160);
+                let now_secs = 1_760_000_000u64;
+                let slots = [
+                    SlotCard { filled: true, picture: Some(scene.clone()), saved_at: Some(now_secs - 180) },
+                    SlotCard { filled: true, picture: Some(scene), saved_at: Some(now_secs - 3600) },
+                    SlotCard::default(),
+                    SlotCard::default(),
+                ];
+                let model = Model {
+                    page: Page::Deck,
+                    title: crate::i18n::tr("Sample game"),
+                    slots,
+                    fast_forward: false,
+                    muted: false,
+                    message: "Console desk".into(),
+                    reading: Some(Reading::Manual),
+                    trophies: Some(Trophies::Kept(crate::trophy_browser::demo_game_set(false))),
+                    now_secs,
+                    ..Model::default()
+                };
+                let touch = deck::touch_px(crate::type_scale::second_ppi(), 0.0, c.h);
+                deck::paint(c, text, &model, touch, 0);
+            });
+        }
+        LowerTourPreview::WhilePlaying(LowerPlayMode::ManualNotes) => {
+            palette::scoped(0, || {
+                paint_lower_mode_screen(c, text, (0, 0, c.w, c.h), LowerPlayMode::ManualNotes, true);
+            });
+        }
+        LowerTourPreview::Companion { version, feature_id, title, detail, enabled, step, total } => {
+            let paint = |c: &mut Canvas, text: &mut Text| {
+                let p = pal();
+                c.clear(p.void);
+                let (w, h) = (c.w, c.h);
+
+                let pad = (w.min(h) / 14).clamp(28, 72);
+                let header = format!("New in pocket-ui {version}");
+                text.draw(c, Face::Body, 26, pad, pad + 26, p.dust, &header);
+
+                // Step progress dots in the top-right corner.
+                if *total > 1 {
+                    let dot_r = 6;
+                    let dot_gap = 22;
+                    let start_x = w - pad - (*total as i32 - 1) * dot_gap;
+                    let cy = pad + 18;
+                    for k in 0..*total {
+                        let col = if k == *step { p.amber } else { mix(p.void, p.chalk, 55) };
+                        c.disc(start_x + k as i32 * dot_gap, cy, if k == *step { dot_r + 1 } else { dot_r }, col);
+                    }
+                }
+
+                // Centered calm companion card.
+                if *feature_id == Some("headphone_pause") {
+                    let card_w = (w - 2 * pad).min(1380);
+                    let card_h = (h * 64 / 100).clamp(260, 680);
+                    let card_x = (w - card_w) / 2;
+                    let card_y = (h - card_h) / 2 + 12;
+                    headphone_pause_in(c, text, (card_x, card_y, card_w, card_h), enabled.unwrap_or(true));
+                    return;
+                }
+                let card_w = (w - 2 * pad).min(980);
+                let card_h = (h * 56 / 100).clamp(240, 560);
+                let card_x = (w - card_w) / 2;
+                let card_y = (h - card_h) / 2 + 12;
+
+                preview_card(c, (card_x, card_y, card_w, card_h), 24, p.pill, mix(p.band, p.chalk, 45));
+                let ip = (card_w / 14).clamp(24, 56);
+                let tw_max = (card_w - 2 * ip).max(120);
+                let tpx = pick_fit_px(text, Face::Title, title, tw_max, &[54, 44, 36, 28]).unwrap_or(28);
+                let note = detail.unwrap_or("Change any of it in Settings.");
+                let nlines = text.wrap_prose_at_most(Face::Body, 26, note, tw_max, 3);
+                let line_step = crate::type_scale::line(26, 10);
+                let block_h = crate::type_scale::px(tpx) as i32 + 24 + nlines.len() as i32 * line_step;
+                let top = card_y + (card_h - block_h) / 2;
+                let tw = text.width(Face::Title, tpx, title);
+                text.draw(c, Face::Title, tpx, card_x + (card_w - tw) / 2, top + crate::type_scale::px(tpx) as i32, p.chalk, title);
+
+                let mut ny = top + crate::type_scale::px(tpx) as i32 + 26 + crate::type_scale::px(26) as i32;
+                let translating = text.translating();
+                text.set_translate(false);
+                for line in &nlines {
+                    let lw = text.width(Face::Body, 26, line);
+                    text.draw(c, Face::Body, 26, card_x + (card_w - lw) / 2, ny, p.soft, line);
+                    ny += line_step;
+                }
+                text.set_translate(translating);
+            };
+            if *feature_id == Some("headphone_pause") {
+                palette::scoped(0, || paint(c, text));
+            } else {
+                paint(c, text);
+            }
+        }
+    }
+}
+
+/// Game details › Manual & media › Spin the box (`spin_the_box_012`): a 3D sample case turned in space using the
+/// real cuboid painter, with Front, Spine and Back pills beneath.
+pub fn spin_the_box(c: &mut Canvas, text: &mut Text) {
+    use crate::box_spin::{self, Faces, Side, Tex};
+    c.clear(pal().void);
+    let (fw, fh) = (260, 360);
+    let scene = sample_scene(180, 130);
+    let mut fpx = vec![0x22385e; (fw * fh) as usize];
+    {
+        let mut fc = Canvas::new(&mut fpx, fw as u32, fh as u32);
+        fc.rect(0, 0, fw, 26, stripe("snes"));
+        fc.blit_scaled(&scene, 20, 44, fw - 40, 190);
+        fc.rect(20, 254, fw - 40, 22, 0xf2ece0);
+        fc.rect(20, 290, fw - 110, 14, 0xb8c4dc);
+    }
+    let (sw, sh) = (36, 360);
+    let mut spx = vec![0x1c2c48; (sw * sh) as usize];
+    {
+        let mut sc = Canvas::new(&mut spx, sw as u32, sh as u32);
+        sc.rect(0, 0, sw, 40, stripe("snes"));
+        sc.rect(10, 80, 16, 180, 0xf2ece0);
+    }
+    let mut bpx = vec![0x18253d; (fw * fh) as usize];
+    {
+        let mut bc = Canvas::new(&mut bpx, fw as u32, fh as u32);
+        bc.blit_scaled(&scene, 20, 26, (fw - 52) / 2, 92);
+        bc.blit_scaled(&scene, 32 + (fw - 52) / 2, 26, (fw - 52) / 2, 92);
+        for k in 0..5 {
+            bc.rect(20, 142 + k * 28, fw - 40 - (k % 2) * 50, 12, 0xc8d0e4);
+        }
+    }
+    let faces = Faces {
+        front: Tex::solid(fw, fh, fpx),
+        spine: Tex::solid(sw, sh, spx),
+        back: Tex::solid(fw, fh, bpx),
+        edge: 0x162034,
+        size: (fw as f32, fh as f32, sw as f32),
+    };
+    let (room, buttons) = box_spin::layout(c.w, c.h, 76, 150);
+    box_spin::paint(c, &faces, room, 0.55, 0.14);
+    let px = readable(28);
+    for (side, (x, y, bw, bh)) in Side::ALL.into_iter().zip(buttons) {
+        let on = side == Side::Front;
+        c.round_rect(x, y, bw, bh, bh / 2, if on { pal().label } else { pal().pill });
+        let w = text.width(Face::Body, px, side.label());
+        text.draw(c, Face::Body, px, x + (bw - w) / 2, y + bh / 2 + px as i32 * 7 / 20, if on { pal().ink } else { pal().chalk }, side.label());
+    }
+}
+
+/// Completed keepsake card (`game_details_pages_012`): a framed keepsake card celebrating a finished game.
+pub fn keepsake_card(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let (cw, ch) = (860, 740);
+    let (cx, cy) = ((c.w - cw) / 2, (c.h - ch) / 2);
+    c.round_rect(cx, cy, cw, ch, 26, pal().amber);
+    c.round_rect(cx + 6, cy + 6, cw - 12, ch - 12, 22, pal().label);
+    c.rect(cx + 6, cy + 6, 16, ch - 12, stripe("snes"));
+    let scene = sample_scene(240, 160);
+    c.blit_scaled(&scene, cx + 56, cy + 56, cw - 112, 340);
+    text.draw(c, Face::Body, 28, cx + 56, cy + 452, pal().label_dust, "Completed");
+    text.draw(c, Face::Title, 56, cx + 56, cy + 528, pal().ink, "Sample game");
+    text.draw(c, Face::Body, 28, cx + 56, cy + 592, pal().label_dust, "14h 20m · 5/5 · 12/12");
+    game_card::paint_mark(c, cx + cw - 92, cy + 444, Status::Completed, pal().ink);
+}
+
+/// Pick several games (`pick_several_012`): spines with amber ticks and the bulk actions sheet beside them.
+pub fn pick_several(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    text.draw(c, Face::Body, 28, MARGIN, 72, pal().amber, "3 selected");
+    let games = [
+        ("Sample game", "snes", true),
+        ("Sample game 2", "snes", false),
+        ("Sample game 3", "gba", true),
+        ("Sample game 4", "gba", true),
+        ("Sample game 5", "megadrive", false),
+    ];
+    let lw = 540;
+    for (k, (name, sys, picked)) in games.iter().enumerate() {
+        let y = 136 + k as i32 * 92;
+        c.rect(MARGIN, y, lw, 76, if k == 0 { pal().label } else { pal().spine });
+        c.rect(MARGIN, y, STRIPE, 76, stripe(sys));
+        text.draw(c, Face::Title, 34, MARGIN + 34, y + 50, if k == 0 { pal().ink } else { pal().chalk }, name);
+        if *picked {
+            c.disc(MARGIN + lw - 40, y + 38, 18, pal().amber);
+            game_card::paint_mark(c, MARGIN + lw - 40, y + 39, Status::Completed, pal().ink);
+        }
+    }
+    let (sx, sw) = (MARGIN + lw + 36, c.w - MARGIN - (MARGIN + lw + 36));
+    c.round_rect(sx, 136, sw, 460, 20, pal().pill);
+    text.draw(c, Face::Title, 40, sx + 28, 198, pal().chalk, "3 games");
+    for (k, act) in ["Add a label", "Add to Favourites", "Set status", "Hide from the shelf"].iter().enumerate() {
+        let y = 236 + k as i32 * 82;
+        if k == 0 {
+            c.round_rect(sx + 16, y, sw - 32, 68, 14, pal().label);
+        }
+        text.draw(c, Face::Body, 30, sx + 32, y + 44, if k == 0 { pal().ink } else { pal().chalk }, act);
+    }
+}
+
+/// Web companion on Android (`web_android_012`): a clean browser preview showing the library on port 8080.
+pub fn web_android(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let (bx, by, bw, bh) = (MARGIN, 84, c.w - 2 * MARGIN, c.h - 168);
+    c.round_rect(bx, by, bw, bh, 24, pal().pill);
+    c.round_rect(bx + 24, by + 24, bw - 48, 64, 32, pal().keycap);
+    text.literal(|t| {
+        t.draw(c, Face::Body, 28, bx + 54, by + 66, pal().chalk, "http://handheld.local:8080");
+    });
+    text.draw(c, Face::Title, 48, bx + 36, by + 162, pal().chalk, "Web companion");
+    let scene = sample_scene(160, 120);
+    let card_w = (bw - 120) / 3;
+    for k in 0..3 {
+        let cx = bx + 36 + k * (card_w + 24);
+        let cy = by + 204;
+        c.round_rect(cx, cy, card_w, 400, 16, pal().spine);
+        c.blit_scaled(&scene, cx + 16, cy + 16, card_w - 32, 210);
+        c.rect(cx + 16, cy + 252, card_w - 60, 20, pal().chalk);
+        c.rect(cx + 16, cy + 290, card_w - 110, 14, pal().dust);
+        c.round_rect(cx + 16, cy + 336, 110, 36, 18, pal().amber);
+    }
+    text.draw(c, Face::Body, 28, bx + 36, by + bh - 44, pal().dust, "Settings › Connections › Web companion");
+}
+
+/// Android memory card artwork & Save backup (`android_media`): clean storage settings list preview.
+pub fn android_media(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let rows = [
+        ("Artwork storage", "microSD card >".to_string()),
+        ("Save backup", "On >".to_string()),
+        ("Pocket Sync", ">".to_string()),
+        ("Updates", ">".to_string()),
+    ];
+    list_page(c, text, "System", &rows, 0, 132);
+    hints(c, text, &[("B", "Back"), ("A", "Open")]);
+}
+
+/// Pause menu › Options › Bluetooth (`bluetooth`): paired audio & controllers over a paused game.
+pub fn pause_bluetooth(c: &mut Canvas, text: &mut Text) {
+    palette::scoped(0, || {
+        paused_game(c);
+        let rows = [
+            ("Bluetooth", "On".to_string()),
+            ("Headphones", "Connected".to_string()),
+            ("Controller", "Paired".to_string()),
+        ];
+        list_page(c, text, "Bluetooth", &rows, 1, 160);
+        hints(c, text, &[("A", "Connect"), ("B", "Back")]);
+    });
+}
+
+/// Settings › Games › Move from another card (`card_import`): preview of items to copy safely.
+pub fn card_import(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let rows = [
+        ("Games", "124".to_string()),
+        ("Saves", "38".to_string()),
+        ("BIOS", "12".to_string()),
+        ("Box art", "110".to_string()),
+    ];
+    list_page(c, text, "Move from another card", &rows, 0, 132);
+    hints(c, text, &[("A", "Copy"), ("B", "Back")]);
+}
+
+/// Night volume (`night_volume_012`): quiet evening volume strip below volume step 1.
+pub fn night_volume(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    text.draw(c, Face::Title, 56, MARGIN, 160, pal().chalk, "Night volume");
+    let (bx, by, bw, bh) = (MARGIN, 420, c.w - 2 * MARGIN, 120);
+    c.round_rect(bx, by, bw, bh, 24, pal().pill);
+    let labels = ["10%", "25%", "50%"];
+    let step_w = (bw - 120) / 6;
+    for (k, lbl) in labels.iter().enumerate() {
+        let sx = bx + 36 + k as i32 * (step_w + 14);
+        c.round_rect(sx, by + 24, step_w, 72, 14, pal().amber);
+        let lw = text.width(Face::Body, 28, lbl);
+        text.draw(c, Face::Body, 28, sx + (step_w - lw) / 2, by + 70, pal().ink, lbl);
+    }
+    for k in 3..6 {
+        let sx = bx + 36 + k as i32 * (step_w + 14);
+        c.round_rect(sx, by + 24, step_w, 72, 14, pal().spine);
+    }
 }

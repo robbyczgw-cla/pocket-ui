@@ -3,6 +3,10 @@
 //! Every call into the system runs on a thread (`bluetooth::spawn`): the UI thread only hands work over and paints.
 //! A controller that connects is picked up by the pad supervisor (`pad::linux::supervise`) within a second.
 //! Headphones and speakers get Low latency (`bt_latency`): kept per device, applied by a watcher thread when they connect.
+//!
+//! The pause menu's Options › Bluetooth is the same page with paired devices only (`BluetoothPage::in_game`), painted as
+//! the pause menu's other pages (`pause_page::paint_options`). Its work runs on threads too, while the game waits; after
+//! headphones came or went it waits for the sound to follow and tells the game (`bluetooth::toggle_in_game`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,12 +19,20 @@ use pocket_ui::bt_latency::{self, Choices, MockProfiles, Pactl, Profiles};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::kept::Kept;
 use pocket_ui::pad::Button;
+use pocket_ui::control;
 use pocket_ui::palette::*;
+use pocket_ui::pause_page::OptRow;
 use pocket_ui::system_ctl::SharedHw;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
-use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
+use super::{App, OptEntry, Page, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
+
+/// Options › Bluetooth in the pause menu: on a Linux handheld with Bluetooth (`system_ctl::no_bluetooth`, as Settings'
+/// row). Not on Android, whose Bluetooth is Android's own and whose player has no such page.
+pub(crate) fn in_pause_menu() -> bool {
+    cfg!(target_os = "linux") && !pocket_ui::system_ctl::no_bluetooth()
+}
 
 /// How often the open page looks at the devices.
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -48,6 +60,28 @@ pub(crate) struct BluetoothUi {
     /// The Low latency choices, shared with the watcher.
     choices: Arc<Mutex<Choices>>,
     data_dir: PathBuf,
+    /// Headphones connected or disconnected from the pause menu whose game still has to hear of it.
+    routes: Routes,
+}
+
+/// Connects and disconnects of headphones from the pause menu, each with the game it was started under: the game
+/// is told (`audio route`) when the work is done, and only if that same game still runs. A game that ended, or the
+/// next one, is never told about a switch it did not ask for (its own route keeper looks for itself).
+#[derive(Default)]
+pub(crate) struct Routes(Vec<(u64, Instant)>);
+
+impl Routes {
+    /// The work `op` switches headphones in the game that started at `game` (`Running::started`).
+    pub(crate) fn wait(&mut self, op: u64, game: Instant) {
+        self.0.push((op, game));
+    }
+
+    /// The work `op` ended (`done`: it switched the device), with `game` running now: whether to tell the game.
+    pub(crate) fn take(&mut self, op: u64, done: bool, game: Option<Instant>) -> bool {
+        let Some(i) = self.0.iter().position(|(o, _)| *o == op) else { return false };
+        let (_, started) = self.0.swap_remove(i);
+        done && game == Some(started)
+    }
 }
 
 impl BluetoothUi {
@@ -80,6 +114,7 @@ impl BluetoothUi {
             profiles,
             choices,
             data_dir,
+            routes: Routes::default(),
         }
     }
 }
@@ -179,6 +214,13 @@ impl App {
     pub(crate) fn open_bluetooth(&mut self) -> Option<SettingsPage> {
         let mut page = BluetoothPage::new();
         page.latency = self.latency_choices();
+        self.watch_bluetooth(&page);
+        self.bluetooth.page = Some(page);
+        Some(SettingsPage::Bluetooth)
+    }
+
+    /// The page's poller: a look at the switch and the devices every `POLL_EVERY` until the page goes (`alive`).
+    fn watch_bluetooth(&self, page: &BluetoothPage) {
         let (alive, proxy, hw, bt) = (page.alive.clone(), self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone());
         // Every call is bounded by a timeout, and the UI never waits for one.
         std::thread::spawn(move || {
@@ -198,8 +240,6 @@ impl App {
                 }
             }
         });
-        self.bluetooth.page = Some(page);
-        Some(SettingsPage::Bluetooth)
     }
 
     /// The Low latency choices for a new page, `None` where codecs can't be switched.
@@ -212,6 +252,11 @@ impl App {
         let _ = proxy.send_event(UserEvent::Bluetooth(e));
     }
 
+    /// `e` from the work numbered `op` (`BluetoothPage::op_for`): believed only by the page that still waits for it.
+    fn send_from(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, op: u64, e: Event) {
+        Self::send_bluetooth(proxy, Event::From { op, event: Box::new(e) });
+    }
+
     pub(crate) fn bluetooth_input(&mut self, b: Button) -> Option<SettingsPage> {
         let (proxy, hw, bt) = (self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone());
         let (profiles, choices, data_dir) = (self.bluetooth.profiles.clone(), self.bluetooth.choices.clone(), self.bluetooth.data_dir.clone());
@@ -220,6 +265,7 @@ impl App {
         };
         let was_searching = page.searching.is_some();
         let action = page.press(b, CONFIRM, CANCEL);
+        let op = page.op_for(&action);
         let connect = matches!(action, Action::Connect(_));
         match action {
             Action::Nothing | Action::StopSearch => {}
@@ -233,7 +279,7 @@ impl App {
                 bluetooth::spawn(
                     "bt-switch",
                     move || switch(&hw, &*bt, on),
-                    move |result| Self::send_bluetooth(&proxy, Event::Switched { on, result }),
+                    move |result| Self::send_from(&proxy, op, Event::Switched { on, result }),
                 );
             }
             Action::Search { switch_on } => {
@@ -244,8 +290,9 @@ impl App {
                     move || {
                         if switch_on {
                             let result = switch(&hw, &*bt, true);
-                            Self::send_bluetooth(
+                            Self::send_from(
                                 &tx,
+                                op,
                                 Event::Switched {
                                     on: true,
                                     result: result.clone(),
@@ -255,7 +302,7 @@ impl App {
                         }
                         search(&*bt, &stop)
                     },
-                    move |result| Self::send_bluetooth(&proxy, Event::SearchDone(result)),
+                    move |result| Self::send_from(&proxy, op, Event::SearchDone(result)),
                 );
             }
             Action::Pair(address) => {
@@ -269,8 +316,9 @@ impl App {
                         }
                         let progress = address.clone();
                         let result = bluetooth::pair_trust_connect(&*bt, &address, Pace::default(), &mut |step| {
-                            Self::send_bluetooth(
+                            Self::send_from(
                                 &tx,
+                                op,
                                 Event::Progress {
                                     address: progress.clone(),
                                     step,
@@ -279,31 +327,23 @@ impl App {
                         });
                         (address, result)
                     },
-                    move |(address, result)| Self::send_bluetooth(&proxy, Event::Paired { address, result }),
+                    move |(address, result)| Self::send_from(&proxy, op, Event::Paired { address, result }),
                 );
             }
             Action::Connect(address) | Action::Disconnect(address) => {
                 bluetooth::spawn(
                     "bt-connect",
                     move || {
-                        let result = if connect {
-                            if was_searching {
-                                std::thread::sleep(Duration::from_millis(500));
-                            }
-                            match bt.connect(&address) {
-                                Err(e) if !e.contains("AlreadyConnected") && !bt.info(&address).is_some_and(|d| d.connected) => {
-                                    Err(bluetooth::explain(Step::Connecting, &e))
-                                }
-                                _ => Ok(()),
-                            }
-                        } else {
-                            bt.disconnect(&address).map_err(|e| bluetooth::explain(Step::Disconnecting, &e))
-                        };
+                        if connect && was_searching {
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                        let result = bluetooth::connect_or_disconnect(&*bt, &address, connect);
                         (address, result)
                     },
                     move |(address, result)| {
-                        Self::send_bluetooth(
+                        Self::send_from(
                             &proxy,
+                            op,
                             Event::Connected {
                                 address,
                                 connected: connect,
@@ -338,7 +378,7 @@ impl App {
                         let result = bt.remove(&address).map_err(|e| bluetooth::explain(Step::Forgetting, &e));
                         (address, result)
                     },
-                    move |(address, result)| Self::send_bluetooth(&proxy, Event::Forgotten { address, result }),
+                    move |(address, result)| Self::send_from(&proxy, op, Event::Forgotten { address, result }),
                 );
             }
         }
@@ -346,8 +386,18 @@ impl App {
     }
 
     pub(crate) fn bluetooth_event(&mut self, e: Event) {
+        // Headphones switched from the pause menu: the game they were switched in hears of it, if it still runs.
+        if let Event::From { op, event } = &e {
+            if let Event::Connected { address, connected, result } = &**event {
+                let game = self.running.as_ref().map(|r| r.started);
+                if self.bluetooth.get_mut().routes.take(*op, result.is_ok(), game) {
+                    let sent = control::pocket_core(pocket_ui::core_command::AUDIO_ROUTE);
+                    println!("bluetooth: {address} {}, the game's sound follows (told the game: {sent})", if *connected { "connected" } else { "disconnected" });
+                }
+            }
+        }
         // Headphones connected from the page get their Low latency choice at once (the watcher would a little later).
-        if let Event::Paired { address, result: Ok(()) } | Event::Connected { address, connected: true, result: Ok(()) } = &e {
+        if let Event::Paired { address, result: Ok(()) } | Event::Connected { address, connected: true, result: Ok(()) } = e.inner() {
             let ui = self.bluetooth.get_mut();
             let audio = ui.page.as_ref().and_then(|p| p.shown.iter().find(|d| d.address == *address)).is_some_and(|d| d.kind() == bluetooth::Kind::Audio);
             if let (true, Some(profiles)) = (audio, ui.profiles.clone()) {
@@ -363,7 +413,7 @@ impl App {
         }
         // A forgotten controller gives up its player number (`players::Order::forget`); its button layout stays, for
         // when it is paired again. Off the UI thread, in the same serialized transaction as the other order writes.
-        if let Event::Forgotten { address, result: Ok(()) } = &e {
+        if let Event::Forgotten { address, result: Ok(()) } = e.inner() {
             let (dir, key) = (self.data_dir.clone(), format!("bt:{}", address.to_lowercase()));
             std::thread::spawn(move || {
                 if let Err(err) = pocket_ui::players::Order::forget(&dir, &key) {
@@ -371,7 +421,7 @@ impl App {
                 }
             });
         }
-        let open = self.settings_page == Some(SettingsPage::Bluetooth);
+        let open = self.settings_page == Some(SettingsPage::Bluetooth) || self.menu.as_ref().is_some_and(|m| m.page == Page::Bluetooth);
         let ui = self.bluetooth.get_mut();
         if !open && ui.page.is_some() {
             // Left without B (HOME, another page): the page and its poller end here.
@@ -487,6 +537,170 @@ impl App {
         self.bluetooth.page = Some(page);
         self.settings_page = Some(SettingsPage::Bluetooth);
         true
+    }
+
+    /// Options › Bluetooth: the page with the paired devices over the paused game.
+    pub(crate) fn open_pause_bluetooth(&mut self) {
+        let page = BluetoothPage::in_game();
+        self.watch_bluetooth(&page);
+        self.bluetooth.page = Some(page);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.page = Page::Bluetooth;
+        }
+    }
+
+    /// Back to Options, on its Bluetooth row; the page's poller ends with it.
+    fn close_pause_bluetooth(&mut self) {
+        self.bluetooth.page = None;
+        self.bluetooth.seen.stale();
+        if let Some(menu) = self.menu.as_mut() {
+            let sel = super::opt_pos(menu.emu.as_ref(), menu.cheats.is_some(), OptEntry::Bluetooth);
+            menu.page = Page::Options { sel };
+        }
+    }
+
+    /// A button on Options › Bluetooth. A on a paired device connects or disconnects it on a thread (the game stays
+    /// paused, the menu answers meanwhile); headphones that came or went are followed by the game's sound before the
+    /// page says so (`bluetooth::toggle_in_game`).
+    pub(crate) fn pause_bluetooth_input(&mut self, b: Button) {
+        let (proxy, hw, bt, real) = (self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone(), self.bluetooth.real);
+        let Some(page) = self.bluetooth.page.as_mut() else {
+            self.close_pause_bluetooth();
+            return;
+        };
+        let action = page.press(b, CONFIRM, CANCEL);
+        let op = page.op_for(&action);
+        let audio = |address: &str| page.shown.iter().any(|d| d.address == address && d.kind() == bluetooth::Kind::Audio);
+        let connect = matches!(action, Action::Connect(_));
+        match action {
+            Action::Close => self.close_pause_bluetooth(),
+            Action::SetEnabled(on) => {
+                bluetooth::spawn(
+                    "bt-switch",
+                    move || switch(&hw, &*bt, on),
+                    move |result| Self::send_from(&proxy, op, Event::Switched { on, result }),
+                );
+            }
+            Action::Connect(address) | Action::Disconnect(address) => {
+                let audio = audio(&address);
+                // The game is told on the UI thread once the work is back (`bluetooth_event`), and only if it is
+                // still the game this was started in.
+                if let (true, Some(game)) = (audio, self.running.as_ref().map(|r| r.started)) {
+                    self.bluetooth.routes.wait(op, game);
+                }
+                bluetooth::spawn(
+                    "bt-connect",
+                    move || {
+                        let result = bluetooth::toggle_in_game(
+                            &*bt,
+                            &address,
+                            connect,
+                            audio,
+                            // The mock has no PipeWire to wait for.
+                            |a, on| !real || pocket_ui::audio_route::settle_real(a, on),
+                            || {},
+                        );
+                        (address, result)
+                    },
+                    move |(address, result)| Self::send_from(&proxy, op, Event::Connected { address, connected: connect, result }),
+                );
+            }
+            // The pause menu's page has no search, no pairing, no forgetting and no Low latency rows.
+            Action::Nothing | Action::Search { .. } | Action::StopSearch | Action::Pair(_) | Action::Forget(_) | Action::SetLowLatency { .. } => {}
+        }
+    }
+
+    /// What can change on Options › Bluetooth, for the redraw: the selection, every row's words, the line under them.
+    pub(crate) fn pause_bluetooth_mark(&self) -> Option<(usize, Vec<String>, Option<String>, Option<String>)> {
+        let page = self.bluetooth.loaded()?.page.as_ref().filter(|p| p.paired_only)?;
+        let rows = page.rows().into_iter().map(|r| format!("{}\t{}", page.label(r), page.value(r))).collect();
+        Some((page.sel, rows, page.error.clone(), page.notice.clone()))
+    }
+
+    /// Options › Bluetooth painted as the pause menu's other pages: the switch, the paired devices with what they are
+    /// doing, the selected row's line (or the last result) at the bottom left, and what A does in the hints.
+    pub(crate) fn paint_pause_bluetooth(&mut self, c: &mut Canvas) {
+        let Some(page) = self.bluetooth.page.take() else { return };
+        let accent = self.running.as_ref().map_or(DUST, |r| super::stripe(&r.system));
+        let mut rows: Vec<OptRow> = page
+            .rows()
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let action = if i == page.sel { page.in_game_action() } else { None };
+                OptRow { fixed: true, action, ..OptRow::new(page.label(r), page.value(r), page.describe(r)) }
+            })
+            .collect();
+        // Nothing to show under the switch: a line says why (still looking, starting, nothing paired yet).
+        if let Some(note) = page.in_game_note() {
+            rows.push(OptRow { fixed: true, ..OptRow::new(note, "", "") });
+        }
+        if page.snap.is_none() {
+            rows.push(OptRow { fixed: true, ..OptRow::new("Looking for paired devices", "", "") });
+        }
+        let footer = match (&page.error, &page.notice) {
+            (Some(e), _) => Some(e.clone()),
+            (None, Some(n)) => Some(n.clone()),
+            _ => None,
+        };
+        let corner = self.status_corner();
+        let view = pocket_ui::pause_page::OptionsPage {
+            heading: Some("Options \u{203a} Bluetooth"),
+            counts: None,
+            rows: &rows,
+            sel: page.sel,
+            footer: footer.as_deref(),
+            description_above_hints: false,
+            explanation: false,
+            accent,
+            corner: &corner,
+            picture: None,
+        };
+        pocket_ui::pause_page::paint_options(c, &mut self.text, &mut self.hits, &view);
+        self.bluetooth.page = Some(page);
+    }
+
+    /// `--snapshot pause-bluetooth[:<case>]`: Options › Bluetooth over the paused game with the mock's devices. Cases:
+    /// `connected` (a controller and headphones paired, the headphones connected and selected), `paired` (both paired,
+    /// none connected), `connecting` (A pressed on the headphones), `done` (they just connected), `error` (a connect that
+    /// failed), `off`, `empty` (on, nothing paired), `starting` (the adapter not ready yet), `looking` (the first look
+    /// not back yet).
+    pub(crate) fn pause_bluetooth_snapshot(&mut self, state: &str) {
+        let case = state.split(':').nth(1).unwrap_or("connected");
+        let mut devices: Vec<_> = bluetooth::demo_devices().into_iter().map(|d| d.device).collect();
+        let speaker = "A0:5A:5D:11:22:33";
+        for d in devices.iter_mut().filter(|d| d.address == speaker) {
+            (d.paired, d.trusted, d.connected) = (true, true, case == "connected");
+        }
+        let (on, devices, error) = match case {
+            "off" => (false, Vec::new(), None),
+            "empty" => (true, Vec::new(), None),
+            "starting" => (true, Vec::new(), Some("No default controller available".to_string())),
+            _ => (true, devices, None),
+        };
+        let mut page = BluetoothPage::in_game();
+        page.alive.store(false, Ordering::Relaxed);
+        if case != "looking" {
+            page.event(Event::Poll(Snapshot { on: Some(on), devices, error }));
+        }
+        if let Some(i) = page.shown.iter().position(|d| d.address == speaker) {
+            page.select(Row::Device(i));
+        }
+        match case {
+            "connecting" | "done" | "error" => {
+                page.press(CONFIRM, CONFIRM, CANCEL);
+                let result = if case == "error" { Err(bluetooth::explain(Step::Connecting, "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout")) } else { Ok(()) };
+                if case != "connecting" {
+                    page.event(Event::Connected { address: speaker.into(), connected: true, result });
+                }
+            }
+            _ => {}
+        }
+        self.bluetooth.page = Some(page);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.saved = None;
+            menu.page = Page::Bluetooth;
+        }
     }
 
     pub(crate) fn paint_bluetooth(&mut self, c: &mut Canvas) {
@@ -771,6 +985,25 @@ mod tests {
         assert!(!enabled_in("controllers.bluetooth.enabled=0\n"));
         assert!(!enabled_in("#controllers.bluetooth.enabled=1\n"));
         assert!(!enabled_in(""));
+    }
+
+    /// Headphones switched from the pause menu: the game they were switched in is told when the work is back; a game
+    /// that ended meanwhile, or the next game started since, is never told, and neither is anyone after a failure.
+    #[test]
+    fn a_late_switch_tells_only_the_game_it_was_started_in() {
+        let game = Instant::now();
+        let next = game + Duration::from_secs(90);
+        let mut routes = Routes::default();
+        routes.wait(1, game);
+        routes.wait(2, game);
+        routes.wait(3, game);
+        routes.wait(4, game);
+        assert!(!routes.take(1, true, None), "the game ended: nobody is told");
+        assert!(!routes.take(2, true, Some(next)), "another game started since: it is not told");
+        assert!(!routes.take(3, false, Some(game)), "the switch failed: nothing to tell");
+        assert!(routes.take(4, true, Some(game)), "the same game still runs: it is told");
+        assert!(!routes.take(4, true, Some(game)), "once");
+        assert!(!routes.take(9, true, Some(game)), "work that was not a pause menu switch of headphones");
     }
 }
 

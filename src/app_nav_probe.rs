@@ -46,6 +46,9 @@ impl App {
         if self.about_report_writing() {
             out += "@busy\treport\n";
         }
+        if self.settings_page == Some(super::SettingsPage::CardImport) && self.card_import_busy() {
+            out += "@busy\tcard_import\n";
+        }
         // The quick settings, the power menu and the Date and time page keep their own touch map: the App's is the covered
         // page's (the explorer took the Settings list's row under Date and time for the page's own, 2026-11-08).
         let covered = self.sys.is_open();

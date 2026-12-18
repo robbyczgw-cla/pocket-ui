@@ -11,7 +11,7 @@ You can read this guide right on your handheld under Settings → Help & tools �
 while the menus support English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese
 ([Settings → System → Language](language.md)).
 
-pocket-ui is tested daily on the Retroid Pocket Mini V2 alongside several other handhelds. These
+pocket-ui is in active alpha and tested daily on the Retroid Pocket Mini V2 alongside several other handhelds. These
 pages cover what works today and clearly flag anything that is still experimental or untested on real hardware.
 
 ## What you need
@@ -78,7 +78,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 
 ## Pages
 
-1. **Setup & adding games:** [Quick manual](quick-manual.md) (games, buttons, saving, box art and updates in two minutes), [Getting started](getting-started.md) (installing, first start, Wi-Fi and adding games), [Other handhelds](other-handhelds.md) (other Retroid models, SM8550, Anbernic H700 and R36S), [The GAMES drive](games-drive.md) (copying games from a computer), [Second card](copy-games.md) (games without Wi-Fi), [Game check](game-check.md) (checking whether your games will start), [Games from your phone](phone-upload.md) (sending files over Wi-Fi), [RomM](romm.md) (downloading games from your RomM server on first launch) and [Kids mode](kids-mode.md) (a big, simple shelf for a child).
+1. **Setup & adding games:** [Quick manual](quick-manual.md) (games, buttons, saving, box art and updates in two minutes), [Your handheld](your-handheld.md) (per-handheld defaults and tips for RG Rotate, Retroid Pocket Duo, Retroid Pocket Classic, RG556, TrimUI Brick and RG35XX), [Getting started](getting-started.md) (installing, first start, Wi-Fi and adding games), [Other handhelds](other-handhelds.md) (other Retroid models, SM8550, Anbernic H700 and R36S), [The GAMES drive](games-drive.md) (copying games from a computer), [Second card](copy-games.md) (games without Wi-Fi), [Game check](game-check.md) (checking whether your games will start), [Games from your phone](phone-upload.md) (sending files over Wi-Fi), [RomM](romm.md) (downloading games from your RomM server on first launch) and [Kids mode](kids-mode.md) (a big, simple shelf for a child).
 2. [How to](how-to.md): quick guides to updating over Wi-Fi, fixing a game that won't start, pairing a controller, backing up saves and syncing with a second device.
 3. **Switching over:** [Coming from ROCKNIX, dArkOS or Android](coming-from.md) (what carries over for your saves, states, favourites and settings) and [Bringing your games and saves from another setup](bring-your-games.md) (a games card from another system: folders, saves and BIOS files).
 4. **Playing:** [Playing](playing.md) (Home, searching for a game, shelf layouts and Recent games), [Console pages](console-pages.md) (console facts and credits), [Easy](easy.md) (one big game at a time), [Big text, Zoom and Hold to toggle](big-text.md) (larger text, pause-menu magnifier and toggleable buttons) and [Continue](continue.md) (how open cases let you pick up right where you left off).

@@ -864,8 +864,8 @@ fn restoring_back_to_previously_synced_bytes_never_lets_peer_silently_overwrite(
 
     // 1. An in-flight Push (`put_one`) from peer B expecting `sha(A)` MUST return 409 because A's
     //    recorded vector advanced past B's planned vector!
-    let put_res = a.store.versions(|vs| put_one(&a.store, vs, &mut CrcCache::default(), &b_entry_c, "gba/Zelda.srm", &a_sha, b"VERSION-C")).unwrap();
-    assert_eq!(put_res, Err(409), "in-flight push must not overwrite restored A");
+    let put_res = a.store.versions(|vs| put_one(&a.store, vs, &mut CrcCache::default(), &b_entry_c, "gba/Zelda.srm", &a_sha, b"VERSION-C", false, false)).unwrap();
+    assert_eq!(put_res.map_err(|(st, _)| st), Err(409), "in-flight push must not overwrite restored A");
     assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
 
     // 2. An in-flight Pull (`apply(Action::Pull)` / `pull_many`) planned before the restore MUST
@@ -1039,7 +1039,7 @@ fn hardened_crc_swap_cannot_redirect_a_first_save_or_overwrite_by_name() {
             let e = a.store.index().remove(0);
             b.write("gb/B.srm", b"keep");
             let old = sha256_hex(b"keep");
-            let result = b.store.versions(|v| put_one(&b.store, v, &mut crcs, &e, "gb/B.srm", &old, b"new save")).unwrap();
+            let result = b.store.versions(|v| put_one(&b.store, v, &mut crcs, &e, "gb/B.srm", &old, b"new save", false, false)).unwrap();
             assert!(result.is_err());
             assert_eq!(b.read("gb/B.srm").unwrap(), b"keep");
         }
@@ -1057,4 +1057,388 @@ fn hardened_crc_equal_sized_updates_survive_in_either_order() {
     a.store.keep_crcs(&x);
     a.store.keep_crcs(&y);
     assert_eq!(a.store.crcs().0.len(), 2);
+}
+
+#[test]
+fn legacy_plaintext_pair_is_rejected_and_peer_debug_redacts_key() {
+    let b = Pocket::new("B");
+    let p = Pairing::new().unwrap();
+    let code = p.code.clone();
+    *b.svc.pairing.lock().unwrap() = Some(p);
+    let mut s = TcpStream::connect(b.addr()).unwrap();
+    let body = json!({"id": "ATTACKER01", "name": "Evil", "code": code, "port": 1234}).to_string();
+    write!(
+        s,
+        "POST /pair HTTP/1.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 426 "), "legacy /pair must be rejected: {resp}");
+    assert!(b.svc.peers.lock().unwrap().0.is_empty());
+
+    let peer = Peer { id: "ID1".into(), name: "P".into(), addr: "127.0.0.1:1".into(), key: [0xab; 32], proto: PROTO_VERSION };
+    let dbg = format!("{peer:?}");
+    assert!(!dbg.contains("171") && !dbg.contains("abab"), "Peer Debug must redact key: {dbg}");
+}
+
+#[test]
+fn server_rejects_oversized_headers_ambiguous_framing_and_unauth_large_body() {
+    let b = Pocket::new("B-guard");
+    // 1. Oversized header (> 16 KiB without CRLF) -> 431.
+    let mut s = TcpStream::connect(b.addr()).unwrap();
+    let big_line = format!("GET /index HTTP/1.1\r\nX-Pad: {}\r\n\r\n", "a".repeat(20 * 1024));
+    let _ = s.write_all(big_line.as_bytes());
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    assert!(resp.starts_with("HTTP/1.1 431 "), "oversized header must return 431: {resp}");
+
+    // 2. Duplicate Content-Length -> 400.
+    let mut s = TcpStream::connect(b.addr()).unwrap();
+    let _ = s.write_all(b"POST /pair/v2/init HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}");
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    assert!(resp.starts_with("HTTP/1.1 400 "), "duplicate Content-Length must return 400: {resp}");
+
+    // 3. Transfer-Encoding -> 400.
+    let mut s = TcpStream::connect(b.addr()).unwrap();
+    let _ = s.write_all(b"POST /pair/v2/init HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    assert!(resp.starts_with("HTTP/1.1 400 "), "Transfer-Encoding must return 400: {resp}");
+
+    // 4. Unauthenticated PUT /file claiming huge Content-Length is rejected 401 BEFORE body arrives.
+    let mut s = TcpStream::connect(b.addr()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let _ = s.write_all(
+        b"PUT /file?rel=gba/A.srm&vv=X:1&mtime=1&expect=none HTTP/1.1\r\nContent-Length: 10000000\r\nX-Pocket-Proto: 2\r\nX-Pocket-Id: STRANGER\r\nX-Pocket-Nonce: 00000000000000000000000000000001\r\nX-Pocket-Head-Sig: 0000000000000000000000000000000000000000000000000000000000000000\r\n\r\n",
+    );
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    assert!(resp.starts_with("HTTP/1.1 401 "), "unauth huge PUT must fail before body read: {resp}");
+}
+
+#[cfg(unix)]
+#[test]
+fn server_refuses_to_overwrite_unreadable_save_and_blocks_orphan_rtc() {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b) = (Pocket::new("A-unr"), Pocket::new("B-unr"));
+    paired(&a, &b);
+    b.write("gba/Emerald.gba", b"emerald rom");
+    // 1. Oversize existing save (> MAX_SAVE, sparse so instant & works even as uid 0):
+    //    `probe_save` MUST report Unreadable (never Missing), refusing `expect=none` without overwriting!
+    let save_path = b.roms.join("gba/Emerald.srm");
+    {
+        let mut f = std::fs::File::create(&save_path).unwrap();
+        f.write_all(b"precious oversize save").unwrap();
+        f.set_len(super::super::MAX_SAVE + 1).unwrap();
+    }
+    let peer = a.peer(&b);
+    let c = Conn { peer: &peer, me: &a.store.me.id };
+    let target = "/file?rel=gba/Emerald.srm&vv=A:1&mtime=1&expect=none";
+    let (st, _, _) = c.call("PUT", target, b"replacement").unwrap();
+    assert_eq!(st, 409, "unreadable/oversize existing save must NEVER be overwritten");
+    assert_eq!(std::fs::metadata(&save_path).unwrap().len(), super::super::MAX_SAVE + 1);
+    let mut head = [0u8; 22];
+    std::fs::File::open(&save_path).unwrap().read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"precious oversize save");
+
+    // 2. Permission-denied save (when not running as root): also refused with 409 and untouched.
+    if unsafe { libc::geteuid() } != 0 {
+        b.write("gba/Perm.gba", b"perm rom");
+        b.write("gba/Perm.srm", b"precious perm save");
+        let perm_path = b.roms.join("gba/Perm.srm");
+        std::fs::set_permissions(&perm_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (st, _, _) = c.call("PUT", "/file?rel=gba/Perm.srm&vv=A:1&mtime=1&expect=none", b"replacement").unwrap();
+        assert_eq!(st, 409, "chmod 000 existing save must NEVER be overwritten");
+        std::fs::set_permissions(&perm_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(b.read("gba/Perm.srm").as_deref(), Some(&b"precious perm save"[..]));
+    }
+
+    // 3. Symlink at save path: refused (never replaced, target untouched).
+    let outside = b._dir.join("outside.txt");
+    std::fs::write(&outside, b"outside data").unwrap();
+    b.write("gba/Link.gba", b"link rom");
+    std::os::unix::fs::symlink(&outside, b.roms.join("gba/Link.srm")).unwrap();
+    let (st, _, _) = c.call("PUT", "/file?rel=gba/Link.srm&vv=A:1&mtime=1&expect=none", b"replacement").unwrap();
+    assert_eq!(st, 409, "symlinked save must NEVER be overwritten");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside data");
+
+    // 4. Orphan `.rtc` on server (no `.srm` yet): PUT with `no_rtc=1` MUST refuse with 409.
+    b.write("gba/Ruby.gba", b"ruby rom");
+    b.write("gba/Ruby.rtc", b"live clock");
+    let rtc_target = "/file?rel=gba/Ruby.srm&vv=A:1&mtime=1&expect=none&no_rtc=1&require_rom=1";
+    let (st, _, body) = c.call("PUT", rtc_target, b"sram without rtc").unwrap();
+    assert_eq!(st, 409, "orphan .rtc must block SRAM-only push");
+    assert_eq!(body, b"clock sidecar present");
+    assert!(b.read("gba/Ruby.srm").is_none());
+}
+
+#[test]
+fn server_rejects_replayed_mutating_request() {
+    let (a, b) = (Pocket::new("A-rep"), Pocket::new("B-rep"));
+    paired(&a, &b);
+    b.write("gba/Game.gba", b"rom");
+    let peer = a.peer(&b);
+    let c = Conn { peer: &peer, me: &a.store.me.id };
+    let (st, h, _) = c.call_raw("GET", "/challenge", b"", "").unwrap();
+    assert_eq!(st, 200);
+    let ch = h.get("x-pocket-challenge").unwrap().clone();
+
+    let target = "/file?rel=gba/Game.srm&vv=A:1&mtime=1&expect=none";
+    let cnonce = "11223344556677889900aabbccddeeff";
+    let (ct, head_sig) = seal_req_v2(&peer.key, &a.store.me.id, &peer.id, "PUT", target, cnonce, &ch, b"v1");
+    let send_once = || {
+        let mut s = TcpStream::connect(b.addr()).unwrap();
+        write_msg(
+            &mut s,
+            &format!("PUT {target} HTTP/1.1"),
+            &[
+                ("X-Pocket-Proto", PROTO_V2.to_string()),
+                ("X-Pocket-Id", a.store.me.id.clone()),
+                ("X-Pocket-To", peer.id.clone()),
+                ("X-Pocket-Nonce", cnonce.to_string()),
+                ("X-Pocket-Challenge", ch.clone()),
+                ("X-Pocket-Head-Sig", head_sig.clone()),
+            ],
+            &ct,
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        let _ = s.read_to_end(&mut resp);
+        String::from_utf8_lossy(&resp).lines().next().unwrap_or("").to_string()
+    };
+    assert!(send_once().starts_with("HTTP/1.1 200 "));
+    assert!(send_once().starts_with("HTTP/1.1 409 "), "replayed PUT with same challenge/nonce must be rejected");
+}
+
+#[test]
+fn discovery_announces_proto_v2_and_incompatible_peers_report_upgrade_needed() {
+    // 1. Live v2 responder advertises both `"pocket-sync": 2` and `"proto": 2`.
+    let b = Pocket::new("B-disc");
+    *b.svc.pairing.lock().unwrap() = Some(Pairing::new().unwrap());
+    let u = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let uaddr = u.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, st2) = (b.svc.clone(), stop.clone());
+    let h = std::thread::spawn(move || answer_discovery(u, s2, st2));
+
+    // Check raw UDP JSON payload directly.
+    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+    probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    probe.send_to(DISCOVERY_ASK, uaddr).unwrap();
+    let mut raw = [0u8; 512];
+    let n = probe.recv(&mut raw).unwrap();
+    let v: Value = serde_json::from_slice(&raw[..n]).unwrap();
+    assert_eq!(v["pocket-sync"].as_u64(), Some(PROTO_VERSION as u64));
+    assert_eq!(v["proto"].as_u64(), Some(PROTO_VERSION as u64));
+
+    // 2. Simulated legacy v1 responder (`"pocket-sync": 1`, no `"proto"`) and future v3 responder.
+    let u_old = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let old_addr = u_old.local_addr().unwrap();
+    let u_fut = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let fut_addr = u_fut.local_addr().unwrap();
+    let t_old = std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        if let Ok((_, from)) = u_old.recv_from(&mut buf) {
+            let reply = json!({"pocket-sync": 1, "id": "OLDPEER1", "name": "Old Brick", "port": 47811, "pairing": true});
+            let _ = u_old.send_to(reply.to_string().as_bytes(), from);
+        }
+    });
+    let t_fut = std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        if let Ok((_, from)) = u_fut.recv_from(&mut buf) {
+            let reply = json!({"pocket-sync": 3, "proto": 3, "id": "FUTPEER3", "name": "Future Pocket", "port": 47811, "pairing": true});
+            let _ = u_fut.send_to(reply.to_string().as_bytes(), from);
+        }
+    });
+
+    let found = discover_at(&[uaddr, old_addr, fut_addr], Duration::from_millis(400));
+    stop.store(true, Ordering::Relaxed);
+    let _ = h.join();
+    let _ = t_old.join();
+    let _ = t_fut.join();
+
+    let cur = found.iter().find(|f| f.id == b.store.me.id).expect("v2 peer discovered");
+    assert_eq!(cur.proto, PROTO_VERSION);
+    assert!(cur.compatible());
+    let old = found.iter().find(|f| f.id == "OLDPEER1").expect("legacy v1 peer discovered");
+    assert_eq!(old.proto, 1);
+    assert!(!old.compatible());
+    let fut = found.iter().find(|f| f.id == "FUTPEER3").expect("future v3 peer discovered");
+    assert_eq!(fut.proto, 3);
+    assert!(!fut.compatible());
+
+    // 3. Pairing and syncing against a legacy v1 server (bare 401 without X-Pocket-Proto) or a 426 server
+    //    must report `SyncError::Incompatible` and log `Last::Incompatible`.
+    let a = Pocket::new("A-compat");
+    for raw_reply in [
+        "HTTP/1.1 401 Unpaired\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 426 Upgrade\r\nX-Pocket-Proto: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let reply = raw_reply.to_string();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut c, _)) = l.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = c.read(&mut buf);
+                    let _ = c.write_all(reply.as_bytes());
+                }
+            }
+        });
+        let mut peers = Peers::default();
+        assert_eq!(pair(&a.store, &mut peers, addr, "123456", a.port), Err(SyncError::Incompatible));
+        let p = Peer { id: "OLD1".into(), name: "Old".into(), addr: addr.to_string(), key: [7; 32], proto: PROTO_VERSION };
+        assert_eq!(sync_with(&a.store, &p, &|| false), Err(SyncError::Incompatible));
+        assert_eq!(crate::pocket_sync::log::Log::load(&a.store.dir).state("OLD1").last, crate::pocket_sync::log::Last::Incompatible);
+        let _ = srv.join();
+    }
+}
+
+#[test]
+fn put_many_and_get_many_transfer_valid_saves_up_to_max_save() {
+    let (a, b, c) = (Pocket::new("A-big"), Pocket::new("B-big"), Pocket::new("C-big"));
+    paired(&a, &b);
+    paired(&b, &c);
+    a.write("nds/Huge.nds", b"rom");
+    b.write("nds/Huge.nds", b"rom");
+    c.write("nds/Huge.nds", b"rom");
+
+    // 10 MiB save (larger than BATCH_BYTES = 8 MiB, previously aborted /put-many with 413!)
+    // plus a full MAX_SAVE (16 MiB) save.
+    for size in [10 * 1024 * 1024usize, super::super::MAX_SAVE as usize] {
+        let mut big = vec![0u8; size];
+        for (i, byte) in big.iter_mut().enumerate().take(4096) {
+            *byte = (i as u8).wrapping_mul(31).wrapping_add((size >> 20) as u8);
+        }
+        big[size - 1] = 0x5a;
+        a.write("nds/Huge.sav", &big);
+
+        let r_push = a.sync(&b).unwrap();
+        assert_eq!(r_push.sent, vec!["nds/Huge.sav"], "push of {size} B save must succeed");
+        assert!(r_push.failed.is_empty(), "{r_push:?}");
+        assert_eq!(b.read("nds/Huge.sav").as_deref(), Some(big.as_slice()));
+
+        let r_pull = c.sync(&b).unwrap();
+        assert_eq!(r_pull.fetched, vec!["nds/Huge.sav"], "pull of {size} B save must succeed");
+        assert!(r_pull.failed.is_empty(), "{r_pull:?}");
+        assert_eq!(c.read("nds/Huge.sav").as_deref(), Some(big.as_slice()));
+    }
+}
+
+#[test]
+fn legacy_v1_peer_keys_require_repair_without_deleting_data() {
+    let (a, b) = (Pocket::new("A-v1"), Pocket::new("B-v1"));
+    a.write("gba/Emerald.gba", b"rom");
+    b.write("gba/Emerald.gba", b"rom");
+    a.write("gba/Emerald.srm", b"precious-save");
+
+    // Write legacy v1 peers.json (no "v" field) on both A and B.
+    let key = [0x33u8; 32];
+    let write_legacy = |dir: &Path, id: &str, name: &str, addr: SocketAddr| {
+        std::fs::create_dir_all(dir).unwrap();
+        let raw = json!({"peers": [{"id": id, "name": name, "addr": addr.to_string(), "key": hex(&key)}]});
+        std::fs::write(dir.join("peers.json"), raw.to_string()).unwrap();
+    };
+    write_legacy(&a.store.dir, &b.store.me.id, "B-v1", b.addr());
+    write_legacy(&b.store.dir, &a.store.me.id, "A-v1", a.addr());
+
+    // 1. Legacy entries load with proto=1 (!is_v2()) and files on disk stay untouched.
+    let loaded_a = Peers::load(&a.store.dir);
+    assert_eq!(loaded_a.0.len(), 1);
+    assert_eq!(loaded_a.0[0].proto, 1);
+    assert!(!loaded_a.0[0].is_v2());
+
+    // 2. Client sync_with refuses legacy v1 peer locally as Unpaired and keeps peers.json & saves intact.
+    assert_eq!(sync_with(&a.store, &loaded_a.0[0], &|| false), Err(SyncError::Unpaired));
+    assert_eq!(crate::pocket_sync::log::Log::load(&a.store.dir).state(&b.store.me.id).last, crate::pocket_sync::log::Last::Unpaired);
+    assert!(a.store.dir.join("peers.json").exists(), "peers.json must not be deleted");
+    assert_eq!(a.read("gba/Emerald.srm").as_deref(), Some(&b"precious-save"[..]));
+
+    // 3. Even if a client claims proto=2 with the old v1 key, server B rejects its own legacy v1 entry
+    //    with 401 + X-Pocket-Proto: 2 -> SyncError::Unpaired (NOT Incompatible, and NOT synced!).
+    let mut forged_v2 = loaded_a.0[0].clone();
+    forged_v2.proto = PROTO_VERSION;
+    assert_eq!(sync_with(&a.store, &forged_v2, &|| false), Err(SyncError::Unpaired));
+    assert!(b.read("gba/Emerald.srm").is_none(), "legacy key must never authenticate on server");
+
+    // 4. Re-pairing via CPace v2 upgrades peers.json to "v": 2 and restores sync cleanly.
+    a.pair_with(&b);
+    let upgraded = Peers::load(&a.store.dir);
+    assert_eq!(upgraded.0[0].proto, PROTO_VERSION);
+    assert!(upgraded.0[0].is_v2());
+    let rep = a.sync(&b).unwrap();
+    assert_eq!(rep.sent, vec!["gba/Emerald.srm"]);
+    assert_eq!(b.read("gba/Emerald.srm").as_deref(), Some(&b"precious-save"[..]));
+}
+
+#[test]
+fn android_and_linux_v2_conflict_survives_mixed_version_refusals_and_resolves_cleanly() {
+    let (linux, android) = (Pocket::new("Linux-v2"), Pocket::android("Android-v2"));
+    paired(&linux, &android);
+    linux.write("gba/Metroid.gba", b"metroid rom");
+    android.write("GBA/Metroid Fusion.gba", b"metroid rom");
+    linux.write("gba/Metroid.srm", b"common-base");
+    let r = linux.sync(&android).unwrap();
+    assert_eq!(r.sent, ["gba/Metroid.srm"]);
+    assert_eq!(android.read("GBA/Metroid Fusion.srm").as_deref(), Some(&b"common-base"[..]));
+
+    // Both sides advance independently to create an open Two versions conflict.
+    linux.write("gba/Metroid.srm", b"linux-branch");
+    android.write("GBA/Metroid Fusion.srm", b"android-branch");
+    let r = android.sync(&linux).unwrap();
+    assert_eq!(r.asked, ["GBA/Metroid Fusion.srm"]);
+    assert_eq!(android.store.copies("GBA/Metroid Fusion.srm").len(), 1);
+    let asking_before = android.store.index().into_iter().find(|e| e.rel == "GBA/Metroid Fusion.srm").unwrap().asking;
+    assert!(asking_before.is_some());
+
+    // A legacy v1 peer entry and an incompatible v1 server must both refuse cleanly without clearing
+    // the open conflict copy or modifying either side's save.
+    let legacy_peer = Peer {
+        id: "OLDV1".into(),
+        name: "Legacy v1".into(),
+        addr: linux.addr().to_string(),
+        key: [0x44; 32],
+        proto: 1,
+    };
+    assert_eq!(sync_with(&android.store, &legacy_peer, &|| false), Err(SyncError::Unpaired));
+
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = l.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut c, _)) = l.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(b"HTTP/1.1 401 Unpaired\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let incompat_peer = Peer {
+        id: "OLDSRV".into(),
+        name: "Old Server".into(),
+        addr: old_addr.to_string(),
+        key: [0x55; 32],
+        proto: PROTO_VERSION,
+    };
+    assert_eq!(sync_with(&android.store, &incompat_peer, &|| false), Err(SyncError::Incompatible));
+    let _ = srv.join();
+
+    // Open conflict and both saves are untouched after mixed-version refusals.
+    assert_eq!(android.read("GBA/Metroid Fusion.srm").as_deref(), Some(&b"android-branch"[..]));
+    assert_eq!(linux.read("gba/Metroid.srm").as_deref(), Some(&b"linux-branch"[..]));
+    assert_eq!(android.store.copies("GBA/Metroid Fusion.srm").len(), 1);
+    assert_eq!(
+        android.store.index().into_iter().find(|e| e.rel == "GBA/Metroid Fusion.srm").unwrap().asking,
+        asking_before
+    );
+
+    // Resolving the conflict on Android propagates cleanly to Linux over v2 with a verified backup.
+    android.choose_copy("GBA/Metroid Fusion.srm");
+    let r = android.sync(&linux).unwrap();
+    assert!(r.asked.is_empty() && r.failed.is_empty(), "{r:?}");
+    assert_eq!(android.read("GBA/Metroid Fusion.srm").as_deref(), Some(&b"linux-branch"[..]));
+    assert_eq!(linux.read("gba/Metroid.srm").as_deref(), Some(&b"linux-branch"[..]));
+    assert!(android.store.copies("GBA/Metroid Fusion.srm").is_empty());
 }

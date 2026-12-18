@@ -1070,7 +1070,13 @@ static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 pub fn start() {
     TX.get_or_init(|| {
         let (tx, rx) = sync_channel(16);
-        if let Err(e) = std::thread::Builder::new().name("ui-sound".into()).spawn(move || mixer(rx)) {
+        #[cfg(test)]
+        let test_gain = crate::audio::current_test_gain_state();
+        if let Err(e) = std::thread::Builder::new().name("ui-sound".into()).spawn(move || {
+            #[cfg(test)]
+            let _test_gain = crate::audio::bind_test_gain_state(test_gain);
+            mixer(rx);
+        }) {
             eprintln!("ui-sound: no mixer thread: {e}");
         }
         tx
@@ -1271,13 +1277,17 @@ fn keep_their_moment<O: MixerOutput>(voices: &mut [Voice], o: &mut O) {
 }
 
 /// Fills `chunk` (interleaved stereo) with the voices and moves them on; finished ones are dropped.
+/// Scales by the active sub-floor night volume gain (`audio::software_gain`) so menu clicks stay
+/// quiet in step with game audio at late-night levels.
 fn mix(chunk: &mut [i16], voices: &mut Vec<Voice>, bank: &[Vec<i16>]) {
+    let night = crate::audio::software_gain();
     for (i, frame) in chunk.chunks_exact_mut(2).enumerate() {
         let sum: f32 = voices
             .iter()
             .filter_map(|v| (v.pos + i).checked_sub(v.wait).and_then(|at| bank[v.sound].get(at)).map(|s| *s as f32 * v.gain))
             .sum();
-        let s = sum.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        let scaled = if night >= 0.9999 { sum } else { sum * night };
+        let s = scaled.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         frame[0] = s;
         frame[1] = s;
     }
@@ -2999,6 +3009,20 @@ mod tests {
                 assert_eq!(bytes, wav(sound), "{needle}: player_wav must match full wav");
                 assert!(!decode_wav(bytes, WAV_RATE).is_empty(), "{needle}: player_wav must decode to samples");
             }
+        }
+    }
+
+    #[test]
+    fn ui_sounds_follow_night_volume_gain_synchronously() {
+        let _guard = crate::audio::GainTestGuard::lock();
+        let bank = vec![vec![16_000i16; 64]];
+        for (step, expected) in [(0u8, 16_000i16), (1, 8_000), (2, 4_000), (3, 1_600)] {
+            crate::audio::set_night_step(step);
+            let mut voices = vec![Voice { sound: 0, pos: 0, gain: 1.0, wait: 0 }];
+            let mut chunk = vec![0i16; 2 * 64];
+            mix(&mut chunk, &mut voices, &bank);
+            let peak = chunk.iter().map(|s| s.saturating_abs()).max().unwrap_or(0);
+            assert!((peak - expected).abs() <= 4, "UI sound at night step {step}: expected ~{expected}, got {peak}");
         }
     }
 }

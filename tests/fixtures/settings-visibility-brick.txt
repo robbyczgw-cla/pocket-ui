@@ -1,105 +1,105 @@
 [card/smartpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
-Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance
 
 [card-gpu/smartpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
-Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance
 
 [card/brick, card/brickpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
-Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance
 
 [card-gpu/brick, card-gpu/brickpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
-Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance
 
 [darkos-no-motor/darkos-a10mini, darkos-no-motor/darkos-g350, darkos-no-motor/darkos-generic, darkos-no-motor/darkos-generic-720, darkos-no-motor/darkos-miniloong, darkos-no-motor/darkos-r36max, darkos-no-motor/darkos-r36s, darkos-no-motor/darkos-r36splus, darkos-no-motor/darkos-r36ultra, darkos-no-motor/darkos-rg351mp, darkos-no-motor/darkos-rg353m, darkos-no-motor/darkos-rg353v, darkos-no-motor/darkos-rgb30, darkos-no-motor/darkos-rk2023]
 Connections | Wi-Fi | Web companion | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
-Games | Shelf space | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Back to EmulationStation | Updates | Language | Sleep & power | Battery | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance | From EmulationStation | Tools
 
 [darkos/darkos-a10mini, darkos/darkos-g350, darkos/darkos-generic, darkos/darkos-generic-720, darkos/darkos-miniloong, darkos/darkos-r36max, darkos/darkos-r36s, darkos/darkos-r36splus, darkos/darkos-r36ultra, darkos/darkos-rg351mp, darkos/darkos-rg353m, darkos/darkos-rg353v, darkos/darkos-rgb30, darkos/darkos-rk2023]
 Connections | Wi-Fi | Web companion | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
-Games | Shelf space | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
+Games | Shelf space | Add games | Box art & downloads | Game check | Move from another card | Import saves | Systems on the shelf | Curator | Screenshots
 System | Back to EmulationStation | Updates | Language | Sleep & power | Battery | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Over the game | Zoom in the pause menu | Performance | From EmulationStation | Tools
 
 [nextui/smartpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments
-Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
+Games | Shelf space | RomM | Game check | Move from another card | Import saves | Systems on the shelf | Curator
 System | Language | Battery | Storage | Pocket Sync | Backup & reset | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Zoom in the pause menu
 
 [nextui-gpu/smartpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments
-Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
+Games | Shelf space | RomM | Game check | Move from another card | Import saves | Systems on the shelf | Curator
 System | Language | Battery | Storage | Pocket Sync | Backup & reset | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Zoom in the pause menu
 
 [nextui/brick, nextui/brickpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments
-Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
+Games | Shelf space | RomM | Game check | Move from another card | Import saves | Systems on the shelf | Curator
 System | Language | Battery | Storage | Pocket Sync | Backup & reset | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Zoom in the pause menu
 
 [nextui-gpu/brick, nextui-gpu/brickpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock | Headphone pause
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments
-Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
+Games | Shelf space | RomM | Game check | Move from another card | Import saves | Systems on the shelf | Curator
 System | Language | Battery | Storage | Pocket Sync | Backup & reset | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Report a problem | About
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Organize multi-disc games | Discord & feedback | Report a problem | About
 System › Advanced | Screen colour | Console boot screen | Zoom in the pause menu

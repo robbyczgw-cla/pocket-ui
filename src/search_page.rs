@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::keyboard::{Key, Keyboard, Outcome, Special};
 use crate::pad::Button;
 use crate::search::{fold, Hit, Index, Recent};
+use crate::touch_keys::Edit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Focus {
@@ -343,6 +344,35 @@ impl SearchPage {
         self.kb.row = row;
         self.kb.col = col;
         self.press(confirm, confirm, cancel)
+    }
+
+    /// What the touch keyboard on the lower screen typed (`touch_keys`, a handheld with two screens): as the keys above
+    /// would type it. The last time's query goes with the first letter or Delete; Clear empties the query; Done goes to
+    /// the list as START does (refused while it is empty). Delete on nothing typed does nothing: B closes the search.
+    pub fn edit(&mut self, edit: Edit) -> Action {
+        self.focus = Focus::Keys;
+        let kept = std::mem::take(&mut self.kept);
+        match edit {
+            Edit::Char(c) => {
+                if kept {
+                    self.kb.text.clear();
+                }
+                self.kb.text.push(c);
+            }
+            Edit::Delete if kept => self.kb.text.clear(),
+            Edit::Delete => {
+                self.kb.text.pop();
+            }
+            Edit::Clear => self.kb.text.clear(),
+            Edit::Done => {
+                let action = self.open_results();
+                // Refused: the last time's query stays marked.
+                self.kept = kept && action == Action::Refuse;
+                return action;
+            }
+        }
+        self.refilter();
+        Action::Nothing
     }
 
     /// A row was tapped: selected, or (when it was already) chosen as A would.
@@ -672,6 +702,42 @@ mod tests {
         p.set_index(index());
         assert!(!p.waiting());
         assert_eq!(p.hits.len(), 1, "what was typed is searched once the index is there");
+    }
+
+    /// The touch keyboard below types into the same query: each key filters at once, the last time's query goes with the
+    /// first letter, Delete, Clear and Done as the keys above, Done refused while there is nothing to list.
+    #[test]
+    fn the_lower_touch_keyboard_types_deletes_clears_and_goes_to_the_results() {
+        let mut p = reopened();
+        assert_eq!(p.edit(Edit::Char('m')), Action::Nothing);
+        assert_eq!((p.kb.text.as_str(), p.kept), ("m", false), "the first letter replaces the last query");
+        for c in "etroid".chars() {
+            p.edit(Edit::Char(c));
+        }
+        assert_eq!((p.kb.text.as_str(), p.hits.len()), ("metroid", 1), "each key filters");
+        p.edit(Edit::Delete);
+        assert_eq!(p.kb.text, "metroi");
+        p.edit(Edit::Clear);
+        assert!(p.kb.text.is_empty() && p.showing_recent(), "Clear empties it: the recent searches again");
+        assert_eq!(p.edit(Edit::Delete), Action::Nothing, "Delete on nothing never closes the search");
+        for c in "mario".chars() {
+            p.edit(Edit::Char(c));
+        }
+        assert_eq!(p.hits.len(), 3);
+        assert_eq!(p.edit(Edit::Done), Action::Nothing);
+        assert_eq!(p.focus, Focus::Results, "Done goes to the list");
+        assert!(p.recent.list.contains(&"mario".to_string()), "and remembers the search");
+        // A key below while the list has the buttons: back to typing.
+        p.edit(Edit::Char(' '));
+        assert_eq!(p.focus, Focus::Keys);
+        // Delete clears a kept query at once; Done with nothing to list is refused and keeps it marked.
+        let mut p = reopened();
+        p.edit(Edit::Delete);
+        assert_eq!((p.kb.text.as_str(), p.kept), ("", false));
+        let mut empty = SearchPage::new(Recent { list: vec![], last: "zzzz".into() }, Some(index()), vec![true; 3]);
+        assert!(empty.kept && empty.is_empty());
+        assert_eq!(empty.edit(Edit::Done), Action::Refuse);
+        assert!(empty.kept && empty.focus == Focus::Keys);
     }
 
     #[test]

@@ -133,11 +133,11 @@ pub fn path(data: &Path, system: &str, rom: &Path) -> PathBuf {
     key.update(system.as_bytes());
     key.update([0]);
     key.update(rom.as_os_str().as_encoded_bytes());
-    data.join("covers").join(FOLDER).join(format!("{:x}.png", key.finalize()))
+    crate::media_place::dir(data).join("covers").join(FOLDER).join(format!("{:x}.png", key.finalize()))
 }
 
 pub fn existing(data: &Path, system: &str, rom: &Path) -> Option<PathBuf> {
-    let covers = data.join("covers");
+    let covers = crate::media_place::dir(data).join("covers");
     if ![covers.join(FOLDER), covers].iter().all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) {
         return None;
     }
@@ -162,6 +162,10 @@ pub fn apply(data: &Path, system: &str, rom: &Path, png: Option<&[u8]>) -> io::R
     let covers = dir.parent().unwrap();
     if png.is_none() && !covers.exists() {
         return Ok(());
+    }
+    // The artwork's place may be a card's folder that is not made yet (`media_place`); a missing card refuses here.
+    if let Some(root) = covers.parent() {
+        fs::create_dir_all(root)?;
     }
     plain_dir(covers)?;
     if png.is_none() && !dir.exists() {

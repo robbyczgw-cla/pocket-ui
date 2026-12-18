@@ -276,6 +276,10 @@ Label	标签
 
 # --- My rating, sort orders, Surprise me (Curator)
 Status and rating	状态与评分
+Completed!	通关！
+Finished	通关日期
+Well played!	玩得漂亮！
+Keepsake	纪念卡
 My rating	我的评分
 Rating	评分
 None. Press Y	无，按 Y
@@ -800,6 +804,21 @@ Pairing did not work. Put the device in pairing mode first, then try again.	配�
 Paired, but it could not be set to reconnect by itself. Forget it and pair it again.	已配对，但无法设为自动重连。请取消配对后重新配对。
 Paired, but it did not connect. Switch the device on and press A again.	已配对，但未连接。请打开设备并再按一次 A。
 It did not disconnect. Switch the device off instead.	未能断开连接。请直接关闭设备。
+Options › Bluetooth	选项 › 蓝牙
+Connect or disconnect paired headphones and controllers without leaving the game.	无需退出游戏，即可连接或断开已配对的耳机和手柄。
+Looking for paired devices	正在查找已配对设备
+It did not answer. Switch the device off instead.	设备没有响应。请直接关闭设备。
+A disconnects it. The sound goes back to the speaker.	按 A 断开连接。声音会回到扬声器。
+A connects it. The game's sound moves to it.	按 A 连接。游戏声音会切换到该设备。
+A disconnects it.	按 A 断开连接。
+A connects it. Turn it on first.	按 A 连接。请先打开设备。
+Bluetooth is off. A turns it on.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	蓝牙已关闭。按 A 开启。\n新的耳机或手柄请在 设置 › 连接 › 蓝牙 中配对。
+Pair headphones or a controller in Settings › Connections › Bluetooth first.	请先在 设置 › 连接 › 蓝牙 中配对耳机或手柄。
+A turns Bluetooth off.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	按 A 关闭蓝牙。\n新的耳机或手柄请在 设置 › 连接 › 蓝牙 中配对。
+Bluetooth did not start	蓝牙未能启动
+Bluetooth is starting	蓝牙正在启动
+No paired devices yet	还没有已配对的设备
+Bluetooth is not available	蓝牙不可用
 It could not be forgotten. Switch Bluetooth off and on, then try again.	无法取消配对。请关闭再打开蓝牙后重试。
 Connected	已连接
 Trusted	已信任
@@ -3293,6 +3312,10 @@ Not listening	未在监听
 {t} It tries again every 30 seconds.	{t} 每 30 秒会重试一次。
 Waiting for Wi-Fi	等待连接 Wi-Fi
 It listens on your Wi-Fi and on Tailscale. Connect to Wi-Fi (Settings › Connections › Wi-Fi) or switch Tailscale on.	它在你的 Wi-Fi 和 Tailscale 上监听。请连接 Wi-Fi（设置 › 连接 › Wi-Fi）或开启 Tailscale。
+Turn on to browse your library in any browser on your home network. The URL appears here.	开启后，可在家庭网络中的任意浏览器浏览你的游戏库。网址会显示在这里。
+It listens on your home network. Connect to a network in Android's settings.	在你的家庭网络上提供访问。请在 Android 设置中连接网络。
+Every browser needs a code. Unencrypted, so use it on your home network only. Pauses while gaming.	每个浏览器都需要代码。未加密，请只在家庭网络中使用。游戏时暂停。
+Another app is using port {n}.	另一个应用正在占用端口 {n}。
 Pair a browser	配对浏览器
 No code: the Pocket gave no random numbers.	无法生成配对码：Pocket 未能提供随机数。
 1.  Scan this with your phone's camera,	1.  用手机相机扫描此二维码，
@@ -4884,6 +4907,11 @@ Brighten Solar Sensor	调亮太阳传感器
 Darken Solar Sensor	调暗太阳传感器
 # Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
 Game info	游戏信息
+Game box	游戏包装盒
+Shows the selected game's box below, to turn with your finger.	在下屏显示所选游戏的包装盒，可用手指转动。
+Front	正面
+Spine	侧面
+Back​	背面
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Android 手柄 / 触控：主机按键
@@ -5662,6 +5690,9 @@ Search all RomM games	搜索 RomM 全部游戏
 Every game here and on RomM is searched, {n} in all. Small typos are fine.	将搜索本机和 RomM 上的全部 {n} 款游戏，允许少量拼写误差。
 Box art comes only for games on this Pocket.	只为此 Pocket 上的游戏获取封面。
 Box art for every RomM game. Takes SD card space.	为每款 RomM 游戏获取封面，会占用 SD 卡空间。
+Box art from RomM first	优先使用 RomM 封面
+Your RomM covers come first, then the usual sources.	先用你的 RomM 封面，再用常用来源。
+Off: box art from the usual sources first.	关闭：先从常用来源获取封面。
 Deletes pictures of RomM games not on this Pocket.	删除不在此 Pocket 上的 RomM 游戏的图片。
 Delete {s} of pictures?	要删除 {s} 图片吗？
 Delete {s} of pictures? Press A again; B keeps them.	要删除 {s} 图片吗？再按 A 确认，按 B 保留。
@@ -5782,6 +5813,10 @@ New save from {s}	来自 {s} 的新存档
 Save given to {s}	已发送存档至 {s}
 Not synced with {s}: pair again	未与 {s} 同步：请重新配对
 Not synced with {s}: it did not answer right	未与 {s} 同步：对方响应异常
+Not synced with {s}: update both handhelds	未与 {s} 同步：请更新两台掌机
+Update needed	需要更新
+Update pocket-ui on both handhelds to sync.	请在两台掌机上更新 pocket-ui 后再同步。
+Pair again to sync with this handheld.	请重新配对以与此掌机同步。
 1 save not synced with {s}	有 1 份存档未与 {s} 同步
 {n} saves not synced with {s}	有 {n} 份存档未与 {s} 同步
 A: sync status and recent saves. X: unpair.	按 A 查看同步状态与近期存档，按 X 取消配对。
@@ -6812,6 +6847,12 @@ Wii U games play in Cemu's Android build, which isn't installed. Get it from git
 Custom LEDs	自定义灯光
 Set each light's colour, effect and brightness on its own under Custom LEDs.	在自定义灯光中单独设置每盏灯的颜色、效果和亮度。
 The essential buttons at a glance, on one page.	一页速览最常用的核心按键。
+Discord & feedback	Discord 与反馈
+Join our community on Discord: scan a code with your phone.	加入我们的 Discord 社区：用手机扫描二维码。
+Come say hi on Discord	来 Discord 打个招呼吧
+Ask questions, share your feedback and ideas, and meet other players.	提问、分享你的反馈和想法，认识其他玩家。
+Scan the code with your phone's camera, or type:	用手机相机扫描二维码，或输入：
+Found a bug? Report a problem in Help & tools gathers the details for a bug report.	发现问题？帮助与工具中的反馈问题会整理好报告所需的信息。
 Quick settings on the shelf; pause menu in a game.	在书架打开快捷设置；在游戏内打开暂停菜单。
 Quick settings on the shelf; pause menu in a game (Back too).	在书架打开快捷设置；在游戏内打开暂停菜单（返回键也可）。
 Quick settings on Home; back in menus; pause menu in a game.	在主页打开快捷设置；在菜单中返回；在游戏内打开暂停菜单。
@@ -7292,6 +7333,30 @@ Game details	游戏详情
 3D Box	3D 包装盒
 Play & options	游玩与选项
 Manual & media	说明书与媒体
+Start the game and choose how it runs.	开始游戏，并选择运行方式。
+Your progress, your save states and their backups.	你的进度、即时存档及其备份。
+What the game is and how far you are.	游戏简介和你的进度。
+The manual, the 3D box and the pictures.	说明书、3D 包装盒和图片。
+Your own touches, and tidying up.	你的个性点缀，以及整理。
+Continue right where you stopped.	从上次停下的地方继续。
+Start the game.	开始游戏。
+The emulator this game starts in.	这款游戏使用的模拟器。
+The console's page and its emulators.	主机页面及其模拟器。
+Pick up from one of your saved moments.	从你保存的某个时刻继续。
+What the game is about.	游戏讲的是什么。
+Developer, publisher, genre and more.	开发商、发行商、类型等。
+How far you are and how much you like it.	你的进度和喜爱程度。
+Keep it close at hand in your Favourites.	放进收藏，随时取用。
+Turn the case over and read the back.	翻转包装盒，阅读背面。
+Spin the box	旋转包装盒
+Turn the whole case round and look at every side.	把整个包装盒转一圈，看看每一面。
+Show back	看背面
+Show front	看正面
+Turn	旋转
+Side	面
+Picture, controls and speed for this game.	这款游戏的画面、操作和速度。
+Cover, game match and fresh pictures.	封面、游戏匹配和新图片。
+Switch section	切换分区
 Remove from Favourites	从收藏中移除
 Companion	小伙伴
 Cat	猫咪
@@ -7388,6 +7453,54 @@ Map	地图
 Console desk	主机桌面
 While playing	游玩时
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	游戏时的下屏：保持黑暗、主机桌面，或说明书与笔记。轻触即可切换。
+# Night volume & headphone disconnect auto-pause
+Night {n}%	夜间 {n}%
+Headphone pause	耳机断开暂停
+Pause and mute the game right away if your headphones disconnect.	耳机断开时立即暂停游戏并静音。
+Headphones disconnected. Game paused.	耳机已断开。游戏已暂停。
+# --- Android: visible save mirror and standalone emulator save protection (android_save_mirror, app_save_backup)
+Save mirror	存档镜像
+Emulator app saves	独立模拟器存档
+Mirror now	立即镜像
+Restore from folder	从文件夹恢复
+Mirror saves, settings and emulator saves to pocket-ui/, or back up to a file.	将存档、设置和模拟器存档镜像到 pocket-ui/，或备份为单个文件。
+Mirrors saves, save states and central settings to pocket-ui/ in visible storage. Newer saves are never overwritten.	将存档、即时存档和核心设置镜像到可见存储中的 pocket-ui/。绝不会覆盖更新的存档。
+Snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 and Azahar into pocket-ui/standalone-saves/.	为 Dolphin、DuckStation、PPSSPP、NetherSX2 和 Azahar 的可见存档创建快照并保存到 pocket-ui/standalone-saves/。
+Updates pocket-ui/ right now with your latest saves, settings and standalone emulator saves.	立即用最新的存档、设置和独立模拟器存档更新 pocket-ui/。
+Restores saves, save states and central settings from pocket-ui/. Newer saves on this device stay untouched.	从 pocket-ui/ 恢复存档、即时存档和核心设置。本机更新的存档会原样保留。
+Updating your pocket-ui/ mirror folder.	正在更新 pocket-ui/ 镜像文件夹。
+Restoring saves and settings from pocket-ui/.	正在从 pocket-ui/ 恢复存档和设置。
+Turn Save mirror on first to update your pocket-ui/ folder.	请先开启存档镜像，再更新 pocket-ui/ 文件夹。
+Allow access to all files in Android settings to use the save mirror.	请在 Android 设置中允许访问所有文件，以使用存档镜像。
+The chosen storage is not available right now. Check that the card is inserted.	所选存储当前不可用，请检查存储卡是否已插入。
+No pocket-ui/ folder with saves or settings was found on this device.	未在此设备上找到包含存档或设置的 pocket-ui/ 文件夹。
+Restored saves and settings from pocket-ui/.	已从 pocket-ui/ 恢复存档和设置。
+Mirroring…	正在镜像…
+Found	已找到
+Internal storage	内部存储
+Storage card ({s})	存储卡 ({s})
+The mirror folder path is a symlink and was refused for safety.	镜像文件夹路径为符号链接，出于安全原因已拒绝。
+Could not open the pocket-ui/ mirror folder. Check that the storage is available.	无法打开 pocket-ui/ 镜像文件夹，请检查存储是否可用。
+No pocket-ui/ folder was found on that storage.	在该存储中未找到 pocket-ui/ 文件夹。
+No saves or settings were found in pocket-ui/.	在 pocket-ui/ 中未找到存档或设置。
+The pocket-ui/ folder manifest could not be read.	无法读取 pocket-ui/ 文件夹清单。
+This mirror folder was made by a newer pocket-ui. Update the app first.	此镜像文件夹由更新版本的 pocket-ui 创建，请先更新应用。
+Mirrored saves for 1 game to pocket-ui/.	已将 1 款游戏的存档镜像到 pocket-ui/。
+Mirrored saves for {n} games to pocket-ui/.	已将 {n} 款游戏的存档镜像到 pocket-ui/。
+Updated pocket-ui/ mirror folder.	已更新 pocket-ui/ 镜像文件夹。
+Your pocket-ui/ folder is already up to date.	你的 pocket-ui/ 文件夹已是最新。
+Protected standalone saves for 1 emulator app.	已保护 1 款模拟器应用的独立存档。
+Protected standalone saves for {n} emulator apps.	已保护 {n} 款模拟器应用的独立存档。
+Kept 1 newer or conflicting file in pocket-ui/ untouched.	保留了 pocket-ui/ 中 1 个更新或冲突的文件未做改动。
+Kept {n} newer or conflicting files in pocket-ui/ untouched.	保留了 pocket-ui/ 中 {n} 个更新或冲突的文件未做改动。
+Some files could not be mirrored. Check storage space and permissions.	部分文件无法镜像，请检查存储空间和权限。
+Restored saves for 1 game from pocket-ui/.	已从 pocket-ui/ 恢复 1 款游戏的存档。
+Restored saves for {n} games from pocket-ui/.	已从 pocket-ui/ 恢复 {n} 款游戏的存档。
+Restored pocket-ui settings from pocket-ui/.	已从 pocket-ui/ 恢复 pocket-ui 设置。
+Kept 1 newer or conflicting file on this device untouched.	保留了本机上 1 个更新或冲突的文件未做改动。
+Kept {n} newer or conflicting files on this device untouched.	保留了本机上 {n} 个更新或冲突的文件未做改动。
+Some files in pocket-ui/ could not be restored. Existing saves were kept.	pocket-ui/ 中的部分文件无法恢复，现有存档已保留。
+Everything from pocket-ui/ is already on this device.	pocket-ui/ 中的内容已全部在此设备上。
 # Android player configurable fast-forward and rewind hotkeys
 Fast-forward button	快进按键
 Fast-forward mode	快进模式
@@ -7413,3 +7526,155 @@ Hold L3	按住 L3
 Hold R3	按住 R3
 Hold Select + R2	按住 SELECT + R2
 Hold Select + L2	按住 SELECT + L2
+# --- Settings › Games › Move from another card (app_card_import.rs, sd_import.rs)
+Move from another card	从另一张卡迁移
+Copy games, saves, BIOS files and box art from another handheld's card. Nothing here is replaced.	从另一台掌机的存储卡复制游戏、存档、BIOS 文件和封面。这里的内容不会被替换。
+Looking for another card.	正在寻找另一张卡。
+No other card found. Put the card from your other handheld in the second slot or connect it by USB, then open this page again.	未找到另一张卡。请把另一台掌机的存储卡插入第二个卡槽或通过 USB 连接，然后重新打开此页面。
+Copy to this handheld	复制到这台掌机
+Card	存储卡
+Copy	复制
+Stopping after this file.	将在此文件后停止。
+A list of every copied file is in pocket-ui's card-imports folder.	所有已复制文件的列表位于 pocket-ui 的 card-imports 文件夹中。
+Second card	第二张卡
+Copying {n} of {m} files.	正在复制第 {n} 个，共 {m} 个文件。
+Not enough free space here: needs {s}, {s2} free. Settings › System › Storage shows what can go.	这里空间不足：需要 {s}，可用 {s2}。在 设置 › 系统 › 存储空间 中可以看到能删除的内容。
+Needs {s}, {s2} free here.	需要 {s}，这里可用 {s2}。
+Needs {s}.	需要 {s}。
+1 save here is different and stays as it is.	这里有 1 个存档内容不同，将保持不变。
+{n} saves here are different and stay as they are.	这里有 {n} 个存档内容不同，将保持不变。
+1 file here is different and stays as it is.	这里有 1 个文件内容不同，将保持不变。
+{n} files here are different and stay as they are.	这里有 {n} 个文件内容不同，将保持不变。
+1 game of this card is on the shelf already.	这张卡上有 1 款游戏已在书架上。
+{n} games of this card are on the shelf already.	这张卡上有 {n} 款游戏已在书架上。
+1 save	1 个存档
+{n} saves	{n} 个存档
+1 BIOS file	1 个 BIOS 文件
+{n} BIOS files	{n} 个 BIOS 文件
+1 cover	1 张封面
+{n} covers	{n} 张封面
+No games, saves or BIOS files found on the other card.	另一张卡上未找到游戏、存档或 BIOS 文件。
+That is this handheld's own games folder. Nothing to move.	这是这台掌机自己的游戏文件夹，没有需要迁移的内容。
+Not enough free space here for everything. Nothing was copied.	这里空间不足以放下全部内容。未复制任何内容。
+Everything from the other card is here already.	另一张卡上的内容都已在这里。
+Stopped before the end. Open it again to copy the rest.	在完成前已停止。重新打开即可复制剩余内容。
+The other card stayed untouched.	另一张卡保持不变。
+Nothing was copied.	未复制任何内容。
+Copied 1 file from the other card.	已从另一张卡复制 1 个文件。
+Copied {n} files from the other card.	已从另一张卡复制 {n} 个文件。
+1 save here was different and stayed as it was.	这里有 1 个存档内容不同，已保持不变。
+{n} saves here were different and stayed as they were.	这里有 {n} 个存档内容不同，已保持不变。
+1 file here was different and stayed as it was.	这里有 1 个文件内容不同，已保持不变。
+{n} files here were different and stayed as they were.	这里有 {n} 个文件内容不同，已保持不变。
+1 file could not be copied. Check the card and the free space.	有 1 个文件无法复制。请检查存储卡和可用空间。
+{n} files could not be copied. Check the card and the free space.	有 {n} 个文件无法复制。请检查存储卡和可用空间。
+Could not check free space here. Nothing was copied.	无法检查这里的可用空间。未复制任何内容。
+A file on the other card is too large for this card's file system. Nothing was copied.	另一张卡上的文件超出了此卡文件系统的限制。未复制任何内容。
+The card changed after the scan. Open this page again before copying.	扫描后存储卡发生了变化。请重新打开此页面后再复制。
+Stopped because the card ran out of free space.	由于存储卡可用空间不足，已停止复制。
+1 copied file could not be confirmed on the card.	有 1 个已复制的文件无法在存储卡上确认。
+{n} copied files could not be confirmed on the card.	有 {n} 个已复制的文件无法在存储卡上确认。
+The import list could not be saved.	无法保存导入列表。
+By status	按状态
+Any status	任意状态
+Filter by name	按名称筛选
+Favourites only	仅收藏
+Added to favourites	已加入收藏
+Removed from favourites	已移出收藏
+No game here matches these filters.	这里没有符合筛选条件的游戏。
+On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.	在 Android 上，播放器把存档放在自己的文件夹里。请在 Pocket 的 设置 › 系统 › 存档备份 中备份。
+Show more	显示更多
+Another shelf has that name. Pick another one.	已有书架使用这个名称。请换一个。
+Two shelves have that name. Rename one on the Pocket first.	有两个书架同名。请先在 Pocket 上重命名其中一个。
+Wait a second, then type the code again.	请稍等一秒，然后重新输入代码。
+Artwork storage	封面存储位置
+Keep box art and manuals on internal storage or a memory card.	把封面和说明书放在内部存储或存储卡上。
+microSD card	microSD 卡
+microSD card ({s})	microSD 卡 ({s})
+Box art, game pictures and manuals use {s} of internal storage. A microSD card can hold them instead.	封面、游戏图片和说明书占用了 {s} 内部存储。可以改放到 microSD 卡上。
+Box art, game pictures and manuals use {s} on the microSD card, in pocket-ui-media.	封面、游戏图片和说明书在 microSD 卡的 pocket-ui-media 中，占用 {s}。
+Saves and settings always stay on internal storage.	存档和设置始终留在内部存储。
+Press A to move your artwork ({s}) to the microSD card.	按 A 把封面（{s}）移到 microSD 卡。
+Press A to move your artwork ({s}) back to internal storage.	按 A 把封面（{s}）移回内部存储。
+No microSD card found. Insert one to keep your artwork there.	没有找到 microSD 卡。插入一张卡即可把封面放在上面。
+Allow access to all files in Android settings to keep your artwork on a microSD card.	请在 Android 设置中允许访问所有文件，才能把封面放到 microSD 卡上。
+The microSD card is not inserted. Your box art shows again when you put it back.	microSD 卡没有插入。插回卡后封面会重新显示。
+Moving your artwork: {s} of {s2}.	正在移动封面：{s} / {s2}。
+B stops and keeps everything where it was.	按 B 停止，一切保持原样。
+Done. Your artwork is on the microSD card now, and {s} of internal storage is free again.	完成。封面已在 microSD 卡上，内部存储又空出了 {s}。
+Done. Your artwork is on the microSD card now.	完成。封面已在 microSD 卡上。
+Done. Your artwork is back on internal storage.	完成。封面已回到内部存储。
+Not enough room: your artwork needs {s} and only {s2} is free. Nothing was moved.	空间不足：封面需要 {s}，但只剩 {s2}。没有移动任何文件。
+Stopped. Your artwork stays where it was.	已停止。封面留在原处。
+The move didn't finish, so your artwork stays where it was. Check the card and try again.	移动没有完成，封面留在原处。请检查存储卡后再试一次。
+Artwork	封面
+Free on internal storage	内部存储可用空间
+Free on the microSD card	microSD 卡可用空间
+Not inserted	未插入
+Keep artwork on	封面存放位置
+Pick several games	选择多款游戏
+Mark more games on the shelf, then change them all at once.	在架子上再勾选几款游戏，然后一次全部修改。
+{n} selected	已选 {n} 款
+Mark	勾选
+Unmark	取消勾选
+Actions	操作
+Mark a game with A first.	请先用 A 勾选一款游戏。
+Add a label	添加标签
+Set status	设置状态
+No labels yet. Make one on a game's card.	还没有标签。可在游戏卡片上新建一个。
+Removed 1 game from Favourites.	已将 1 款游戏移出收藏。
+Removed {n} games from Favourites.	已将 {n} 款游戏移出收藏。
+Status for {t}: {t2}	{t}的状态：{t2}
+Label on {t}: {s}	{t}已贴上标签：{s}
+1 game hidden. Settings › Games › Hidden games brings it back.	已隐藏 1 款游戏。可在“设置 › 游戏 › 已隐藏的游戏”中恢复显示。
+1 game hidden. Settings › System › Storage brings it back.	已隐藏 1 款游戏。可在“设置 › 系统 › 存储空间”中恢复显示。
+{n} games hidden. Settings › Games › Hidden games brings them back.	已隐藏 {n} 款游戏。可在“设置 › 游戏 › 已隐藏的游戏”中恢复显示。
+{n} games hidden. Settings › System › Storage brings them back.	已隐藏 {n} 款游戏。可在“设置 › 系统 › 存储空间”中恢复显示。
+# --- 0.12.0 update tour ---
+Audio muted · Game paused	已静音 · 游戏已暂停
+Night volume	夜间音量
+a console desk or manual below while playing	游玩时在下屏显示控制台或说明书
+Keep save slots and quick buttons or your game's manual below while you play.	游玩时在下屏显示存档位和快捷按钮，或随时查阅游戏说明书。
+pause and mute when headphones disconnect	耳机断开时自动静音并暂停
+Mutes and pauses your game the moment headphones unplug. On by default.	耳机断开瞬间立刻静音并暂停游戏。默认开启。
+Lower Game box & touch keyboard	下屏包装盒与触控键盘
+Turn 3D boxes under Lower screen and search with big lower keys.	在下屏 › 游戏包装盒中旋转盒子，并用下屏大按键搜索游戏。
+Web companion on Android	Android 网页助手
+Browse, rate and upload games from a browser on your home network.	在家庭网络的浏览器中浏览书架、给游戏评分并上传文件。
+Memory card artwork & Save backup	存储卡封面与存档备份
+Move covers to a memory card and mirror saves to pocket-ui/.	将封面移至存储卡，并将存档镜像到可见的 pocket-ui/ 文件夹。
+Turn any game's 3D box under Game details › Manual & media.	在游戏详情 › 说明书与媒体中亲手转动任意游戏的 3D 包装盒。
+Calmer Game details & keepsakes	更从容的游戏详情与纪念卡
+Full-page sections with L1 and R1, plus a keepsake when finished.	用 L1 和 R1 全页浏览各分区，通关游戏还可收获专属纪念卡。
+Pick several games at once	一次多选多款游戏
+Mark games under Cozy extras, then press START to edit them together.	在舒适细节中标记多款游戏，按 START 批量加标签、收藏或隐藏。
+Bluetooth in the pause menu	暂停菜单中的蓝牙
+Connect paired audio and controllers under Options › Bluetooth.	在游戏中打开选项 › 蓝牙，直接连接已配对的耳机和手柄。
+Copy games, saves, BIOS and covers from another card or USB drive.	从另一张存储卡或 U 盘安全复制游戏、存档、BIOS 与封面。
+Three extra quiet steps below volume step 1 for late evenings.	在音量 1 级之下新增三档超轻音量，适合深夜游玩。
+Volume down below step 1	在 1 级之下继续调低音量
+The lower screen stays dark while you play.	游玩时下屏保持熄灭。
+Four save slots with pictures, Fast-forward, Screenshot, Mute and Screen off.	四个带缩略图的存档位，加上快进、截图、静音与关闭屏幕按钮。
+Read the game's manual, map, box back and notes while you play.	游玩时随时查看说明书、地图、包装盒背面和个人笔记。
+Your game keeps playing if headphones disconnect.	耳机断开时游戏继续运行。
+Mutes and pauses right away when headphones disconnect.	耳机断开时立即静音并暂停游戏。
+Letter tabs	字母分隔签
+Letter dividers between alphabetical groups on large shelves (40+ games).	在 40 款以上游戏的大书架上按首字母显示分隔签。
+Shelf look only.	仅限“书架”外观。
+Pixel Transparency	像素透底
+Pixel Transparency, GBA colours	像素透底，GBA 色彩
+Reflective LCD backing with soft pixel shadows and a fine grid.	反射式 LCD 底纹、柔和像素阴影与细密网格。
+Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	反射式 LCD 底纹、像素阴影与网格，采用 GBA 屏幕色彩。
+A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	按掌机调校的纸质反射式 LCD 底纹、细腻像素投影与细密网格。在保留画面细节的同时增添实体质感。
+Deck	面板
+Fast-forward off	快进已关闭
+Fast-forward on	快进已开启
+Game sound off	游戏声音已关闭
+Game sound on	游戏声音已开启
+Load?	读取？
+Mute	静音
+Replace?	替换？
+Save slots are off in Kids mode	儿童模式下存档槽已关闭
+Tap Load again to go back to slot {n}.	再次点按“读取”以回到槽位 {n}。
+Tap Save again to replace slot {n}.	再次点按“保存”以替换槽位 {n}。
+{n} of {n2} points	{n}/{n2} 分

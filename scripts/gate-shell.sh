@@ -17,7 +17,7 @@ case $lane in
     bash scripts/test-check-core-licences.sh >"$C" 2>&1; echo $? >"$RCD/c"
     sh deploy/package/test-package.sh >"$P" 2>&1; echo $? >"$RCD/p"
     sh deploy/test-grub-quiet.sh >"$Q" 2>&1; echo $? >"$RCD/q"
-    { sh scripts/image/test-grub-checks.sh && sh scripts/image/test-bios-checks.sh && sh scripts/test-check-release-tree.sh && sh scripts/image/test-rocknix-source.sh && sh scripts/image/test-h700-pins.sh && sh scripts/image/test-storage-budget.sh && python3 -I scripts/image/test-receipts.py; } >"$G" 2>&1; echo $? >"$RCD/g"
+    { sh scripts/image/test-grub-checks.sh && sh scripts/image/test-bios-checks.sh && sh scripts/test-check-release-tree.sh && sh scripts/image/test-rocknix-source.sh && sh scripts/image/test-h700-pins.sh && sh scripts/image/test-storage-budget.sh && python3 -I scripts/image/test-receipts.py && { [ ! -f scripts/test-image-storage-once.sh ] || sh scripts/test-image-storage-once.sh; }; } >"$G" 2>&1; echo $? >"$RCD/g"
     { sh deploy/fat/test-hook.sh && sh deploy/image/test-mount-storage.sh && bash scripts/image/test-first-boot-sim.sh && sh deploy/darkos/test-make-port.sh; } >"$F" 2>&1; echo $? >"$RCD/f"
     # The Brick card's whole suite (its start and boot scripts: recovery after a power cut, restarts, rollback, power,
     # licences; about 20 minutes): the nightly run and the release check (GATE_FULL=1). The merge gate runs its slider

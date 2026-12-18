@@ -228,6 +228,7 @@ fn now_and_offset() -> (u64, i32) {
 fn outcome(name: &str, r: &Result<Report, SyncError>, game: &dyn Fn(&str) -> String) -> Option<Outcome> {
     let fault = match r {
         Err(SyncError::Unpaired) => Some(Fault::Unpaired),
+        Err(SyncError::Incompatible) => Some(Fault::Incompatible),
         Err(SyncError::Bad) => Some(Fault::Bad),
         _ => None,
     };
@@ -360,7 +361,12 @@ impl App {
         page.pockets = peers
             .iter()
             .map(|p| {
-                let (mark, status) = page::status(&ui.log.state(&p.id), ui.syncing.contains(&p.id), now, offset);
+                let st = ui.log.state(&p.id);
+                let (mark, status) = if !p.is_v2() && !ui.syncing.contains(&p.id) && st.last != pocket_ui::pocket_sync::log::Last::Incompatible {
+                    (Mark::Bad, page::UNPAIRED.into())
+                } else {
+                    page::status(&st, ui.syncing.contains(&p.id), now, offset)
+                };
                 Known { id: p.id.clone(), name: p.name.clone(), status, mark }
             })
             .collect();
@@ -371,7 +377,7 @@ impl App {
             }
         }
         page.sel = page.sel.min(page.rows().len() - 1);
-        page.nearby = ui.nearby.iter().map(|f| Nearby { id: f.id.clone(), name: f.name.clone() }).collect();
+        page.nearby = ui.nearby.iter().map(|f| Nearby { id: f.id.clone(), name: f.name.clone(), compatible: f.compatible() }).collect();
         if let View::Pairing { sel } = &mut page.view {
             *sel = (*sel).min(page.nearby.len().saturating_sub(1));
         }
@@ -399,8 +405,17 @@ impl App {
     pub(crate) fn pocket_sync_input(&mut self, b: Button) -> Option<SettingsPage> {
         let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
         let Some(p) = self.pocket_sync.page.as_mut() else { return back };
-        match p.press(b, CONFIRM, CANCEL) {
-            Action::Nothing => {}
+        let action = p.press(b, CONFIRM, CANCEL);
+        let page_line = p.line.clone();
+        match action {
+            Action::Nothing => {
+                if page_line.as_deref() == Some(page::UPDATE_BOTH) {
+                    self.pocket_sync.line = page_line;
+                    pocket_ui::ui_sound::refuse();
+                } else if self.pocket_sync.line.as_deref() == Some(page::UPDATE_BOTH) && page_line.is_none() {
+                    self.pocket_sync.line = None;
+                }
+            }
             Action::Close => {
                 self.pocket_sync_stop_pairing();
                 self.pocket_sync.page = None;
@@ -426,6 +441,12 @@ impl App {
                     pocket_ui::ui_sound::refuse();
                     return Some(SettingsPage::Pockets);
                 };
+                if !found.compatible() {
+                    self.pocket_sync.line = Some(page::UPDATE_BOTH.into());
+                    pocket_ui::ui_sound::refuse();
+                    self.pocket_sync_refresh();
+                    return Some(SettingsPage::Pockets);
+                }
                 self.pocket_sync.line = Some(format!("Pairing with {}…", found.name));
                 let proxy = self.proxy.clone();
                 let _ = std::thread::Builder::new().name("pocket-sync-pair".into()).spawn(move || {
@@ -472,6 +493,7 @@ impl App {
             *svc.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
         }
         ui.nearby.clear();
+        ui.line = None;
         let looking = Arc::new(AtomicBool::new(true));
         ui.looking = Some(looking.clone());
         let proxy = self.proxy.clone();
@@ -506,6 +528,7 @@ impl App {
             *s.pairing.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         ui.nearby.clear();
+        ui.line = None;
     }
 
     /// A sync with one paired Pocket, on a thread.
@@ -527,6 +550,7 @@ impl App {
                 self.pocket_sync.line = Some(match r {
                     Ok(name) => format!("Paired with {name}."),
                     Err(SyncError::Unpaired) => "Wrong code, or it no longer shows one.".into(),
+                    Err(SyncError::Incompatible) => page::UPDATE_BOTH.into(),
                     Err(SyncError::Unreachable) => "That Pocket did not answer.".into(),
                     Err(_) => "Not paired.".into(),
                 });
@@ -740,7 +764,10 @@ impl App {
             }
         }
         p.sel = row.min(p.rows().len() - 1);
-        let nearby = vec![Nearby { id: "N1".into(), name: "TrimUI Brick".into() }, Nearby { id: "N2".into(), name: "RG35XX Plus".into() }];
+        let nearby = vec![
+            Nearby { id: "N1".into(), name: "TrimUI Brick".into(), compatible: true },
+            Nearby { id: "N2".into(), name: "RG35XX Plus".into(), compatible: true },
+        ];
         match mode {
             "pair" => {
                 p.view = View::Pairing { sel: 0 };
@@ -913,17 +940,31 @@ impl App {
             let ry = y + (i - first) as i32 * row;
             self.hits.row(Area::new(pad, ry, right - pad, row), i);
             let base = ry + row / 2 + pocket_ui::type_scale::mid(font);
-            let name = self.text.fit(Face::Body, font, &n.name, width);
+            let tag = if n.compatible { "" } else { page::UPDATE_NEEDED };
+            let tag_w = if tag.is_empty() { 0 } else { self.text.width(Face::Body, 28, tag) + 20 };
+            let name = self.text.fit(Face::Body, font, &n.name, (width - tag_w).max(60));
             if i == sel {
                 pocket_ui::kit::selection(c, pad, ry, right - pad, row);
                 self.text.draw(c, Face::Body, font, left, base, pal().ink, &name);
+                if !tag.is_empty() {
+                    self.text.draw_right(c, Face::Body, 28, right - NU_BTN_PAD, base, pal().ink, tag);
+                }
             } else {
                 self.text.draw(c, Face::Body, font, left, base, pal().text, &name);
+                if !tag.is_empty() {
+                    self.text.draw_right(c, Face::Body, 28, right - NU_BTN_PAD, base, pal().alert, tag);
+                }
             }
         }
         self.hits.list(sel, p.nearby.len(), 0.0, row as f32);
         let line = p.line.clone().unwrap_or_default();
-        let desc = if line.is_empty() { "Pick the other Pocket, enter its code." } else { line.as_str() };
+        let desc = if !line.is_empty() {
+            line.as_str()
+        } else if p.nearby.get(sel).is_some_and(|n| !n.compatible) {
+            page::UPDATE_BOTH
+        } else {
+            "Pick the other Pocket, enter its code."
+        };
         let hints = p.hints();
         self.nu_foot(c, &hints, desc, pal().text);
     }

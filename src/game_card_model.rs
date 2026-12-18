@@ -200,6 +200,9 @@ pub struct CardData {
     pub links: Vec<(usize, CardLink)>,
     /// Opened from Easy: only the picture, the sentence, year, players and time played, and nothing to change here.
     pub plain: bool,
+    /// Opened from a game on a shelf list: Cozy extras offers "Pick several games", which marks more games on that shelf
+    /// to change together (`app_pick`).
+    pub pick_several: bool,
     /// The photos of big moments in its case (`album`): Down on the box's front opens the case. None where there is
     /// no case to open (a page without a box).
     pub album: Option<crate::album::AlbumData>,

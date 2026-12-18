@@ -484,7 +484,7 @@ impl App {
         self.search_action(action);
     }
 
-    fn search_action(&mut self, action: Action) {
+    pub(crate) fn search_action(&mut self, action: Action) {
         // A search to remember: kept for the next opening and saved (a few hundred bytes).
         if let Some(page) = self.find.page.as_mut().filter(|p| p.recent_changed) {
             page.recent_changed = false;
@@ -637,20 +637,7 @@ impl App {
         // The query: paper while it is being typed, a spine while the results have the buttons.
         let (field, ink, dim) = if typing { (pal().label, pal().ink, pal().label_dust) } else { (pal().spine, pal().chalk, pal().dust) };
         c.rect(MARGIN, field_y, width, field_h, field);
-        let count = if page.waiting() {
-            "Getting the list ready…".to_string()
-        } else if page.showing_recent() || page.hits.is_empty() {
-            // Nothing typed, or nothing found (the list says so in words).
-            String::new()
-        } else {
-            // Only the closest matches (a typo in the first letter was forgiven): said quietly, where the count is.
-            match (page.hits.len(), page.closest) {
-                (1, false) => "1 game".to_string(),
-                (n, false) => format!("{n} games"),
-                (1, true) => "1 close match".to_string(),
-                (n, true) => format!("{n} close matches"),
-            }
-        };
+        let count = search_count(page);
         let count_w = if count.is_empty() { 0 } else { self.text.width(Face::Body, 28, &count) + 28 };
         if !count.is_empty() {
             self.text.draw_right(c, Face::Body, 28, right - 28, count_base, dim, &count);
@@ -684,14 +671,16 @@ impl App {
             c.rect(text_x + w + 4, field_y + caret_inset, 4, caret_h, ink);
         }
 
-        let bottom = if typing { kb_top(c.w, c.h) - 16 } else { pocket_ui::kit::content_bottom(c.h) };
+        // The keys are on the lower touch screen (`app_lower_keys`): the list keeps the whole screen above.
+        let keys_here = typing && !self.lower_keys_below();
+        let bottom = if keys_here { kb_top(c.w, c.h) - 16 } else { pocket_ui::kit::content_bottom(c.h) };
         if page.showing_recent() {
             self.paint_recent(c, page, bottom);
         } else if page.hits.is_empty() && !page.waiting() {
             // A magnifying glass by an empty box (`ui_art`), right of the words: the keyboard may take the room below.
             let k = pocket_ui::ui_art::empty_scale(c.h);
             let (aw, ah) = pocket_ui::ui_art::size(pocket_ui::ui_art::Art::Search, k);
-            let width = if list_top + 16 + ah <= bottom && aw * 3 < width && !(typing && pocket_ui::kit::short_screen(c.h)) {
+            let width = if list_top + 16 + ah <= bottom && aw * 3 < width && !(keys_here && pocket_ui::kit::short_screen(c.h)) {
                 pocket_ui::ui_art::paint(c, pocket_ui::ui_art::Art::Search, c.w - MARGIN - aw, list_top + 16, k);
                 width - aw - 40
             } else {
@@ -700,7 +689,7 @@ impl App {
             let q = self.text.fit(Face::Title, 37, &format!("No game matches “{}”", page.kb.text.trim()), width);
             // Over the keyboard of a short screen (768 lines) the heading stands higher and the reason is set smaller, so
             // that its two lines stay above the keys.
-            let over_keys = typing && pocket_ui::kit::short_screen(c.h);
+            let over_keys = keys_here && pocket_ui::kit::short_screen(c.h);
             self.text.draw(c, Face::Title, 37, MARGIN, list_top + if over_keys { 44 } else { 60 }, pal().chalk, &q);
             let mut y = list_top + if over_keys { 82 } else { 106 } + pocket_ui::type_scale::grow(28);
             let font = if over_keys { 24 } else { 28 };
@@ -715,7 +704,7 @@ impl App {
         } else {
             self.paint_hits(c, page, bottom);
         }
-        if typing {
+        if keys_here {
             self.paint_search_keys(c, page);
         }
 
@@ -796,15 +785,17 @@ impl App {
     /// The games found, a window of them around the selection.
     fn paint_hits(&mut self, c: &mut Canvas, page: &SearchPage, bottom: i32) {
         let typing = page.focus == Focus::Keys;
+        // The rows of the results while the keys are on the lower screen (`app_lower_keys`): the list has the whole screen.
+        let compact = typing && !self.lower_keys_below();
         let scale = |px| pocket_ui::kit::chrome(px, c.h);
         let top = scale(LIST_TOP);
-        let (row_h, thumb) = if typing { (scale(TYPING_ROW.0), scale(TYPING_ROW.1)) } else { RESULTS_ROW };
-        let gap = if typing { scale(ROW_GAP) } else { ROW_GAP };
+        let (row_h, thumb) = if compact { (scale(TYPING_ROW.0), scale(TYPING_ROW.1)) } else { RESULTS_ROW };
+        let gap = if compact { scale(ROW_GAP) } else { ROW_GAP };
         let pitch = row_h + gap;
         let visible = ((bottom - top + gap) / pitch).max(1) as usize;
         let first = window_start(page.sel, visible, page.hits.len());
         // The results scroll smoothly under their edges (`app_motion`); new results start at rest.
-        let key = (page.hits.len() as u64) << 1 | typing as u64;
+        let key = (page.hits.len() as u64) << 1 | compact as u64;
         let first_f = self.motion.scroll_at(5, key, first, Instant::now());
         let w = c.w - 2 * MARGIN;
         let mut band = c.rows(top, top + visible as i32 * pitch - gap);
@@ -959,7 +950,7 @@ impl App {
     }
 
     /// `--snapshot search:<home|continue>[:<look>]`, `search:<fresh|empty|typing|results|none|romm>[:<text>[:<downs>]]`,
-    /// `search:kept[:<query>]` and
+    /// `search:kept[:<query>]` (any of them with `:below`: the keys on a lower touch screen) and
     /// `--snapshot letters:<system>:<R2 presses>[:<look>]`: the search screen, Home's Search row, the letter of a jump.
     pub(crate) fn find_snapshot(&mut self, state: &str) -> bool {
         if let Some(rest) = state.strip_prefix("letters:") {
@@ -983,6 +974,8 @@ impl App {
             return true;
         }
         let Some(rest) = state.strip_prefix("search:") else { return false };
+        // "…:below": the keys on a lower touch screen (`app_lower_keys`), the list on the whole screen above.
+        self.lower_keys.forced = rest.split(':').any(|p| p == "below");
         let mut parts = rest.split(':');
         let mut mode = parts.next().unwrap_or_default();
         self.find.inline = true;
@@ -1119,15 +1112,38 @@ fn snapshot_theme(name: Option<&str>) -> Theme {
     }
 }
 
+/// What the query found, said where the count stands (the field above, the line over the keys below): empty while
+/// nothing is typed or nothing is found (the list says so in words).
+pub(crate) fn search_count(page: &SearchPage) -> String {
+    if page.waiting() {
+        "Getting the list ready…".to_string()
+    } else if page.showing_recent() || page.hits.is_empty() {
+        String::new()
+    } else {
+        // Only the closest matches (a typo in the first letter was forgiven): said quietly, where the count is.
+        match (page.hits.len(), page.closest) {
+            (1, false) => "1 game".to_string(),
+            (n, false) => format!("{n} games"),
+            (1, true) => "1 close match".to_string(),
+            (n, true) => format!("{n} close matches"),
+        }
+    }
+}
+
 /// The end of `s` that fits in `max` pixels, with an ellipsis in front when something was left out.
 fn tail_fit(text: &mut pocket_ui::text::Text, s: &str, max: i32) -> String {
-    if text.width(Face::Title, 50, s) <= max {
+    tail_fit_at(text, 50, s, max)
+}
+
+/// `tail_fit` at type of `px`.
+pub(crate) fn tail_fit_at(text: &mut pocket_ui::text::Text, px: u32, s: &str, max: i32) -> String {
+    if text.width(Face::Title, px, s) <= max {
         return s.to_string();
     }
     let chars: Vec<char> = s.chars().collect();
     for start in 1..chars.len() {
         let tail: String = std::iter::once('…').chain(chars[start..].iter().copied()).collect();
-        if text.width(Face::Title, 50, &tail) <= max {
+        if text.width(Face::Title, px, &tail) <= max {
             return tail;
         }
     }

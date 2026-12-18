@@ -2,14 +2,15 @@
 // Variants are picked by the host with defines inserted after the version line (`video_program.rs`), followed by the
 // constants of `picture_fx.rs` (GAMMA, BEAM_*, MASK, HALO*, LCD_*, GBA_*):
 //   SHARPNESS n  0 sharp (NEAREST), 1 crisp, 2 soft (LINEAR)
-//   EFFECT n     0 none, 1 LCD grid, 2 scanlines, 3 CRT, 4 soft glow, 5 smooth pixels, 6 SimpleTex, 7 Trinitron
-//   LCD_COLOUR   the Game Boy Advance screen's colours (with EFFECT 1 or 6)
+//   EFFECT n     0 none, 1 LCD grid, 2 scanlines, 3 CRT, 4 soft glow, 5 smooth pixels, 6 SimpleTex, 7 Trinitron,
+//                8 Pixel Transparency (inspired by PT-SkyWalker541 by SkyWalker541, MIT)
+//   LCD_COLOUR   the Game Boy Advance screen's colours (with EFFECT 1, 6 or 8)
 // Every effect works from the picture's own pixel and line positions, so it stays locked to the game at any
 // scale, and mixes light in linear light (decode, mix, encode). Coordinates stay highp (FP32) while colour,
 // beam, grid and mask maths run in mediump (FP16) so small mobile GPUs execute at full rate without banding.
 // One pass:
 //   none, sharp/crisp/soft: 1 tap (crisp steers hardware bilinear); LCD: 1 tap; SimpleTex: 1 + 1 grain tile tap;
-//   scanlines: 1-2 taps; CRT: 2-3 taps; soft glow: 2 taps (mip blend);
+//   Pixel Transparency: 2 + 1 grain tile tap; scanlines: 1-2 taps; CRT: 2-3 taps; soft glow: 2 taps (mip blend);
 //   smooth pixels: 5-9 nearest fetches (plus 1 when Crisp/Soft); Trinitron: 3-4 linear taps (no mipmaps).
 precision mediump float;
 precision highp int;
@@ -51,7 +52,7 @@ mediump vec3 sw(mediump vec3 c) { return swizzle == 1 ? c.bgr : c; }
 mediump vec3 lin(mediump vec3 c) { return c * c; }
 mediump vec3 enc(mediump vec3 c) { return sqrt(clamp(c, 0.0, 1.0)); }
 
-#if EFFECT < 2 || (EFFECT >= 4 && EFFECT <= 6)
+#if EFFECT < 2 || (EFFECT >= 4 && EFFECT <= 6) || EFFECT == 8
 // The game's colour at this pixel, encoded (before BGR swizzle), by sharpness.
 mediump vec3 base_raw() {
 #if SHARPNESS == 1
@@ -68,7 +69,7 @@ mediump vec3 base_raw() {
 }
 #endif
 
-#if EFFECT == 1 || EFFECT == 6
+#if EFFECT == 1 || EFFECT == 6 || EFFECT == 8
 // Share of this output pixel the LCD gaps cover, per axis: gaps `gap` of a texel wide at each texel's start.
 mediump vec2 gap_cover(highp vec2 p, mediump float gap) {
     highp vec2 a = p - 0.5 * inv_scale;
@@ -172,11 +173,13 @@ mediump vec3 smooth_pixels() {
 }
 #endif
 
-#if EFFECT == 6
+#if EFFECT == 6 || EFFECT == 8
 // Matte-paper / LCD diffuser micro-texture: a seamless tile baked once on the CPU (`picture_fx::simpletex_grain_tile`:
 // 2-pixel soft fibre mixed with 1-pixel fine grain), one nearest, repeating lookup per display pixel.
 uniform mediump sampler2D grain_tex;
+#endif
 
+#if EFFECT == 6
 mediump vec3 simpletex() {
     mediump vec3 e = sw(base_raw());
     mediump vec2 cv = gap_cover(v * src, SIMPLETEX_GAP);
@@ -278,6 +281,63 @@ mediump vec3 trinitron() {
 }
 #endif
 
+#if EFFECT == 8
+// Pixel Transparency: reflective handheld LCD look inspired by PT-SkyWalker541 by SkyWalker541 (MIT).
+// Single pass, branchless FP16 colour math, reuses the baked grain tile on texture unit 1, and reads one
+// upper-left neighbour for subtle down-right optical drop shadows on the reflective backing.
+//   fx_a: rgb = system backing tint, w = scale-faded grid opacity
+//   fx_b: x = white threshold, y = bezel edge scale, z = scale-faded grain strength, w = scale-faded shadow opacity
+mediump vec3 pixel_transparency() {
+    mediump vec3 raw_e = sw(base_raw());
+    mediump float raw_luma = dot(raw_e, vec3(0.2126, 0.7152, 0.0722));
+    mediump float max_ch = max(raw_e.r, max(raw_e.g, raw_e.b));
+    mediump float min_ch = min(raw_e.r, min(raw_e.g, raw_e.b));
+    mediump float sat = max_ch - min_ch;
+
+#ifdef LCD_COLOUR
+    mediump vec3 pix = enc(lcd_linear(raw_e));
+#else
+    mediump vec3 pix = raw_e;
+#endif
+
+    // Directional optical drop shadow cast down-right from opaque pixels onto the reflective backing.
+    mediump vec3 nb_e = sw(sample_rgb(v - vec2(PT_SHADOW_DX, PT_SHADOW_DY) * inv_src, 0.0));
+    mediump float nb_luma = dot(nb_e, vec3(0.2126, 0.7152, 0.0722));
+    mediump float shadow_diff = clamp((raw_luma - nb_luma) * PT_SHADOW_CONTRAST, 0.0, 1.0);
+    mediump float shadow_k = shadow_diff * fx_b.w;
+
+    // System-tinted reflective LCD backing preserving custom palettes and saturated colours, with stable paper grain.
+    mediump float grain = texture(grain_tex, (floor(v * out_size) + 0.5) * (1.0 / SIMPLETEX_GRAIN_SIZE)).r - SIMPLETEX_GRAIN_MID;
+    mediump vec3 backing_base = mix(fx_a.rgb, pix * PT_SAT_BACKING, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
+    mediump vec3 bg = clamp(backing_base * (1.0 + fx_b.z * grain) * (1.0 - shadow_k), 0.0, 1.0);
+
+    // Brightness-dependent transparency: dark outlines/text stay opaque, bright/white pixels reveal backing & shadows.
+    mediump float white_th = fx_b.x;
+    mediump float white_mask = smoothstep(white_th - 0.12, white_th, raw_luma) * (1.0 - smoothstep(0.08, 0.28, sat));
+    mediump float bright_t = smoothstep(0.10, 1.0, raw_luma);
+    mediump float alpha = PT_BASE_ALPHA * bright_t * bright_t;
+    alpha = mix(alpha, max(alpha, PT_WHITE_ALPHA), white_mask);
+    alpha = max(alpha, shadow_diff * bright_t * PT_SHADOW_REVEAL);
+
+    mediump vec3 res = mix(pix, bg, alpha);
+
+    // Analytical Moire-free pixel grid: dark pixels keep a subtle darkened physical seam so dark scenes and
+    // outlines never wash out; mid/bright pixels reveal the reflective backing between cells.
+    mediump vec2 cv = gap_cover(v * src, PT_GAP);
+    mediump float cover = cv.x + cv.y - cv.x * cv.y;
+    mediump float grid_bright = smoothstep(0.28, 0.62, raw_luma);
+    mediump vec3 gap_col = mix(res * PT_GRID_DARK_SHADE, bg * PT_GRID_SHADE, grid_bright);
+    res = mix(res, gap_col, cover * fx_a.w);
+
+    // Subtle recessed-bezel edge shadow along the outer screen perimeter.
+    mediump vec2 edge_uv = v * 2.0 - 1.0;
+    mediump vec2 edge_s = clamp((1.0 - abs(edge_uv)) * fx_b.y, 0.0, 1.0);
+    res *= mix(1.0 - PT_BEZEL_SHADOW, 1.0, edge_s.x * edge_s.y);
+
+    return clamp(res, 0.0, 1.0);
+}
+#endif
+
 void main() {
 #if EFFECT == 0
     o = vec4(sw(base_raw()), 1.0);
@@ -300,6 +360,8 @@ void main() {
     o = vec4(simpletex(), 1.0);
 #elif EFFECT == 7
     o = vec4(trinitron(), 1.0);
+#elif EFFECT == 8
+    o = vec4(pixel_transparency(), 1.0);
 #else
     // Scanlines in the picture's line space: line k's centre at y = k, this pixel between lines k0 and k0 + 1.
     highp float y = v.y * lines - 0.5;

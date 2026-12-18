@@ -273,8 +273,11 @@ async function route() {
   // A broken escape in the address ("%E0%A4%A") stays as it is instead of stopping the page.
   const decode = (p) => { try { return decodeURIComponent(p); } catch (e) { return p; } };
   const fallback = location.pathname === "/table" ? "#/table" : "#/library";
-  const parts = (location.hash || fallback).slice(2).split("/").map(decode);
+  // "#/system/gba?st=playing&fav=1": the list's filters after "?" (a searched "?" is escaped, "%3F").
+  const [hashPath, hashQuery] = (location.hash || fallback).slice(2).split("?");
+  const parts = hashPath.split("/").map(decode);
   const [where, arg] = parts;
+  const filters = listFilters(hashQuery);
   try {
     if (where === "table") {
       tab("");
@@ -282,12 +285,13 @@ async function route() {
     }
     if (!S.lib || where === "library") S.lib = await api("/api/library");
     switch (where) {
-      case "system": tab("library"); return await listView({ system: arg });
+      case "system": tab("library"); return await listView({ system: arg }, filters);
+      case "all": tab("library"); return await listView({ all: 1 }, filters);
       case "game": tab(""); return await gameView(arg);
-      case "search": tab("library"); return await listView({ q: arg });
-      case "favorites": tab("shelves"); return await listView({ favorites: 1 });
-      case "sticker": tab("shelves"); return await listView({ sticker: arg });
-      case "shelf": tab("shelves"); return await listView({ shelf: arg });
+      case "search": tab("library"); return await listView({ q: arg }, filters);
+      case "favorites": tab("shelves"); return await listView({ favorites: 1 }, filters);
+      case "sticker": tab("shelves"); return await listView({ sticker: arg }, filters);
+      case "shelf": tab("shelves"); return await listView({ shelf: arg }, filters);
       case "shelves": tab("shelves"); return shelvesView();
       case "upload":
         if (!canUploadGames()) { tab("library"); return libraryView(); }
@@ -374,26 +378,115 @@ function libraryView() {
           const src = "/api/shot?shelf=1&at=" + encodeURIComponent(at);
           return h("a", { href: src, target: "_blank", rel: "noopener", download: "pocket-ui shelf " + at + ".png", title: at.replace(/^(\d+-\d+-\d+ \d+)-(\d+)-(\d+)/, "$1:$2:$3") }, h("img", { src, alt: t("Shelf picture") + " " + at, loading: "lazy" }));
         }))] : null);
-  view(searchBox(), lib.systems.length ? list : h("p", { class: "quiet" }, canUploadGames() ? t("No games on the Pocket yet. Add some under Upload.") : t("No games on the Pocket yet.")), pics);
+  view(searchBox(), lib.systems.length ? list : h("p", { class: "quiet" }, canUploadGames() ? t("No games on the Pocket yet. Add some under Upload.") : t("No games on the Pocket yet.")), byStatus(lib), pics);
+}
+
+/// The library by play status: All games, then each status with its count (a status no game has is left out).
+function byStatus(lib) {
+  if (!lib.systems.length || !lib.statuses) return null;
+  const rows = STATUS().filter(([k]) => lib.statuses[k] > 0).map(([k, l]) =>
+    h("li", {}, h("a", { class: "spine", href: "#/all?st=" + k, stripe: "var(--line)" },
+      h("span", { class: "name" }, mark(k), " ", l), h("span", { class: "side" }, String(lib.statuses[k])))));
+  return [h("h3", {}, t("By status")), h("ul", { class: "shelf" },
+    h("li", {}, h("a", { class: "spine", href: "#/all", stripe: "var(--line)" }, h("span", { class: "name" }, t("All games")), h("span", { class: "side" }, String(lib.games || 0)))),
+    rows)];
+}
+
+/// The filters of a list from the address after "?": play status, favourites only, words in the name. Anything else is
+/// dropped, so a list address can't carry other parameters to the Pocket.
+function listFilters(query) {
+  const p = new URLSearchParams(query || "");
+  const f = {};
+  const st = p.get("st");
+  if (st && STATUS().some(([k]) => k === st)) f.st = st;
+  if (p.get("fav") === "1") f.fav = "1";
+  const find = (p.get("find") || "").trim().slice(0, 80);
+  if (find) f.find = find;
+  return f;
+}
+
+/// The address of the list on screen with other filters (the list itself stays).
+function withFilters(f) {
+  const base = (location.hash || "#/library").split("?")[0];
+  const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+  return base + (q ? "?" + q : "");
+}
+
+/// Status, favourites only and a name filter over any list; each change is a new address, so Back undoes it.
+function filterBar(f) {
+  const status = h("select", { "aria-label": t("Play status"), onchange: () => { location.hash = withFilters({ ...f, st: status.value }); } },
+    h("option", { value: "" }, t("Any status")),
+    STATUS().map(([k, l]) => h("option", { value: k, selected: f.st === k }, l)));
+  const fav = h("input", { type: "checkbox", checked: f.fav === "1", onchange: () => { location.hash = withFilters({ ...f, fav: fav.checked ? "1" : "" }); } });
+  const find = h("input", { type: "search", value: f.find || "", placeholder: t("Filter by name"), "aria-label": t("Filter by name"), maxlength: "80", enterkeyhint: "search" });
+  let timer;
+  const go = () => { location.hash = withFilters({ ...f, find: find.value.trim() }); };
+  find.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(go, 400); });
+  const clear = f.st || f.fav || f.find ? h("a", { class: "button", href: withFilters({}) }, t("Clear filters")) : null;
+  return h("form", { class: "filters", role: "search", onsubmit: (e) => { e.preventDefault(); clearTimeout(timer); go(); } },
+    find, status, h("label", { class: "check" }, fav, " ", t("Favourites only")), clear);
 }
 
 function gameSpine(g) {
   const art = g.cover ? h("img", { src: boxArtUrl(g), alt: "", loading: "lazy" }) : h("span", { class: "tile", stripe: g.stripe }, (g.name || "?").slice(0, 1));
-  const side = h("span", { class: "side" }, mark(g.status), g.favorite ? h("span", { class: "star", title: t("Favourite") }, "★") : null, g.secs ? duration(g.secs) : "");
-  return h("li", {}, h("a", { class: "spine", href: "#/game/" + g.id, stripe: g.stripe }, art, h("span", { class: "name" }, g.name), side));
+  const side = h("span", { class: "side" }, mark(g.status), g.secs ? duration(g.secs) : "");
+  // The favourite star beside the spine: a tap changes it on the Pocket at once, as Y on the shelf does.
+  const star = h("button", { class: "fav-toggle" + (g.favorite ? " on" : ""), type: "button" });
+  const paint = () => {
+    star.textContent = g.favorite ? "★" : "☆";
+    star.className = "fav-toggle" + (g.favorite ? " on" : "");
+    star.setAttribute("aria-pressed", g.favorite ? "true" : "false");
+    star.setAttribute("aria-label", t("Favourite") + ": " + g.name);
+    star.title = t("Favourite");
+  };
+  star.addEventListener("click", async () => {
+    star.disabled = true;
+    try {
+      await post("/api/game/favorite", { id: g.id, on: !g.favorite });
+      g.favorite = !g.favorite;
+      paint();
+      toast(g.favorite ? t("Added to favourites") : t("Removed from favourites"));
+    } catch (e) { toast(e.message, true); }
+    star.disabled = false;
+  });
+  paint();
+  return h("li", {}, h("div", { class: "row game-row" }, h("a", { class: "spine", href: "#/game/" + g.id, stripe: g.stripe }, art, h("span", { class: "name" }, g.name), side), star));
 }
 
-async function listView(q) {
-  const params = new URLSearchParams(q).toString();
+async function listView(q, f) {
+  f = f || {};
+  const params = new URLSearchParams({ ...q, ...f }).toString();
   const r = await api("/api/games?" + params);
   const head = q.q !== undefined ? searchBox(q.q) : null;
-  const shown = r.games.length < r.total ? " · " + t("first {n}", { n: r.games.length }) : "";
+  const shownText = (n) => n < r.total ? " · " + t("first {n}", { n }) : "";
+  const inLibrary = q.system || q.all || q.q !== undefined;
+  const filtered = f.st || f.fav || f.find;
+  // The Pocket names the favourites and all games in English; a system's, a shelf's and a sticker's names are theirs.
+  const title = q.favorites ? t("Favourites") : r.title === "All games" ? t("All games") : r.title;
+  const empty = filtered ? t("No game here matches these filters.") : q.q !== undefined ? t("No game matches “{s}”.", { s: q.q }) : t("Nothing here yet.");
+  const count = h("span", { class: "count" }, (r.total === 1 ? t("1 game") : t("{n} games", { n: r.total })) + shownText(r.games.length));
+  const shelf = h("ul", { class: "shelf" }, r.games.map(gameSpine));
+  // A long list comes a page at a time (the Pocket sends 600 at most): the next page is added below, nothing is cut off.
+  let loaded = r.games.length;
+  const more = h("button", { type: "button", class: "more" }, t("Show more"));
+  more.addEventListener("click", async () => {
+    more.disabled = true;
+    try {
+      const next = await api("/api/games?" + new URLSearchParams({ ...q, ...f, offset: String(loaded) }).toString());
+      next.games.forEach((g) => shelf.append(gameSpine(g)));
+      loaded += next.games.length;
+      count.textContent = (r.total === 1 ? t("1 game") : t("{n} games", { n: r.total })) + shownText(loaded);
+      if (!next.games.length || loaded >= r.total) more.remove();
+    } catch (e) { toast(e.message, true); }
+    more.disabled = false;
+  });
   view(
     head,
-    h("a", { class: "back", href: q.system || q.q !== undefined ? "#/library" : "#/shelves" }, q.system || q.q !== undefined ? t("Library") : t("Shelves")),
-    // The Pocket names the favourites "Favourites" in English; a system's, a shelf's and a sticker's names are theirs.
-    h("h2", {}, q.favorites ? t("Favourites") : r.title, " ", h("span", { class: "count" }, (r.total === 1 ? t("1 game") : t("{n} games", { n: r.total })) + shown)),
-    r.games.length ? h("ul", { class: "shelf" }, r.games.map(gameSpine)) : h("p", { class: "quiet" }, q.q !== undefined ? t("No game matches “{s}”.", { s: q.q }) : t("Nothing here yet.")));
+    h("a", { class: "back", href: inLibrary ? "#/library" : "#/shelves" }, inLibrary ? t("Library") : t("Shelves")),
+    h("h2", {}, title, " ", count),
+    filterBar(f),
+    r.games.length ? shelf : h("p", { class: "quiet" }, empty),
+    r.games.length > 0 && loaded < r.total ? more : null);
 }
 
 async function gameView(id) {

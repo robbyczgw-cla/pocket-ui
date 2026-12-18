@@ -163,6 +163,10 @@ pub(crate) struct Polled {
     pub ram_booted: Option<bool>,
     pub boot_menu: Option<bool>,
     pub volume: Option<u8>,
+    /// Android media volume steps (`Hw::volume_levels`), read with the volume.
+    pub volume_levels: Option<crate::volume_steps::Levels>,
+    /// Sub-floor night step reported back by an async volume worker (`step_volume`).
+    pub night_volume: Option<u8>,
     /// The output is muted (`Hw::muted`), read with the volume.
     pub muted: Option<bool>,
     /// Where the sound goes (`Hw::sound`), read with the volume: the Volume row's note. None: not looked at yet ("…");
@@ -283,8 +287,14 @@ pub struct Sys {
     /// The quick settings were opened from the pause menu: drawn over the paused game, dark in both appearances.
     pub(crate) over_game: bool,
     observe: Option<Observe>,
+    /// Detected handheld model (`device::current().model`), overridable in tests.
+    model: Option<crate::device::Model>,
     /// Levels we set ourselves, trusted for a moment (a read right after a write can lag).
     pub(crate) levels: Levels,
+    /// Sub-floor software attenuation step below the lowest hardware volume step (`0..=volume_steps::NIGHT_STEPS`).
+    pub(crate) night_volume: u8,
+    /// Suppresses external-poll night-step reconciliation briefly while a ROCKNIX `input_sense` floor restore settles.
+    night_lock_until: Option<Instant>,
     /// Kids Mode's ceiling for the volume keys.
     volume_cap: Option<u8>,
     /// Kids Mode: what `rocknix_keys` is outside it, and with Some, the mode is on (`kids_enter`).
@@ -364,6 +374,7 @@ pub struct Sys {
 pub(crate) struct Levels {
     brightness: Option<(u8, Instant)>,
     volume: Option<(u8, Instant)>,
+    android_volume: Option<(crate::volume_steps::Levels, Instant)>,
 }
 
 pub(crate) fn unix_now() -> i64 {
@@ -401,6 +412,10 @@ impl Sys {
         // The night light by the clock, in the very first look: no flash of the plain colours at night, no fade.
         let night_prefs = crate::night_light::Prefs::load(&data_dir);
         look.night = crate::night_light::level_now(&night_prefs);
+        let night_volume = crate::volume_steps::load_night_step(&crate::volume_steps::night_volume_dir(&data_dir));
+        if night_volume != 0 {
+            crate::audio::set_night_step(night_volume);
+        }
         let mut sys = Sys {
             net: NetState::new(Arc::new(HwNet::new(hw.clone()))),
             net_sub: None,
@@ -432,7 +447,10 @@ impl Sys {
             held: None,
             over_game: false,
             observe: None,
+            model: crate::device::current().model,
             levels: Levels::default(),
+            night_volume,
+            night_lock_until: None,
             brightness_stale: false,
             volume_cap: None,
             kids_rocknix_keys: None,
@@ -523,6 +541,11 @@ impl Sys {
         self.rocknix_keys = on;
     }
 
+    #[cfg(test)]
+    pub fn set_model_for_test(&mut self, model: Option<crate::device::Model>) {
+        self.model = model;
+    }
+
     /// The sleep module's entry point; without one Sleep calls `systemctl suspend`.
     pub fn set_sleep_handler(&mut self, f: impl Fn() + Send + Sync + 'static) {
         self.sleep = Some(std::sync::Arc::new(f));
@@ -550,7 +573,13 @@ impl Sys {
         if self.inline {
             job();
         } else {
-            self.worker.submit(key, job);
+            #[cfg(test)]
+            let test_gain = crate::audio::current_test_gain_state();
+            self.worker.submit(key, move || {
+                #[cfg(test)]
+                let _test_gain = crate::audio::bind_test_gain_state(test_gain);
+                job();
+            });
         }
     }
 
@@ -712,6 +741,85 @@ impl Sys {
         }
     }
 
+    fn android_volume_now(&self, now: Instant) -> Option<crate::volume_steps::Levels> {
+        match self.levels.android_volume {
+            Some((lv, at)) if now < at + Duration::from_millis(1500) => Some(lv),
+            _ => self.view.volume_levels,
+        }
+    }
+
+    /// Active sub-floor night volume step (`0..=volume_steps::NIGHT_STEPS`).
+    pub fn night_volume(&self) -> u8 {
+        self.night_volume
+    }
+
+    /// Known active audio route from the live H700 worker (when running) or the last hardware poll (`None` before first poll).
+    fn known_route(&self) -> Option<crate::audio_route::RouteKind> {
+        if self.model.is_some_and(crate::device::Model::is_h700) {
+            if let Some(route) = crate::h700_volume::live_route() {
+                return Some(route);
+            }
+        }
+        self.view.sound.as_ref().map(Sound::route_kind)
+    }
+
+    /// Whether sub-floor night volume steps are allowed on this device and active audio route.
+    fn allow_subfloor_night_steps(&self) -> bool {
+        let route = self.known_route().unwrap_or(crate::audio_route::RouteKind::Unknown);
+        crate::volume_steps::allow_subfloor_night_steps(self.model, route)
+    }
+
+    /// Applies and persists sub-floor night volume step `step`, updating live game and UI audio gain together.
+    fn apply_night_volume(&mut self, step: u8) {
+        let step = step.min(crate::volume_steps::NIGHT_STEPS);
+        let changed = self.night_volume != step;
+        self.night_volume = step;
+        self.polled.lock().unwrap().night_volume = None;
+        crate::audio::set_night_step(step);
+        if changed {
+            let _ = (self.game_osd)(&format!("night-volume {step}"));
+            let dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+            self.spawn("night-vol-save", move || crate::volume_steps::save_night_step(&dir, step));
+        }
+    }
+
+    /// Volume OSD pill for hardware percentage `pct` and mute state, including any active sub-floor night step.
+    pub(crate) fn volume_data(&self, pct: u8, muted: bool) -> Data {
+        if !muted && pct > 0 && self.night_volume > 0 {
+            Data::volume_night(self.night_volume)
+        } else {
+            Data::percent("Volume", if muted { 0 } else { pct })
+        }
+    }
+
+    /// Clears a stale night step if the active route disallows sub-floor night steps (H700 built-in speaker)
+    /// or external volume controls moved hardware off the lowest audible step.
+    fn reconcile_night(&mut self, now: Instant) {
+        if let Some(route) = self.known_route() {
+            if !crate::volume_steps::allow_subfloor_night_steps(self.model, route) {
+                self.night_lock_until = None;
+                if self.night_volume != 0 {
+                    self.apply_night_volume(0);
+                }
+                return;
+            }
+        }
+        if self.night_lock_until.is_some_and(|until| now < until) {
+            return;
+        }
+        let allow_night = self.allow_subfloor_night_steps();
+        let want = if let Some(lv) = self.view.volume_levels {
+            crate::volume_steps::reconcile_android_night(lv, self.night_volume)
+        } else if let Some(v) = self.view.volume {
+            crate::volume_steps::reconcile_percent_night(v, self.view.muted == Some(true), self.night_volume, allow_night)
+        } else {
+            return;
+        };
+        if want != self.night_volume {
+            self.apply_night_volume(want);
+        }
+    }
+
     /// One step of the backlight; the new level, or None when it wasn't known yet: then the worker reads it, steps
     /// and reports (`pending_osd`), and the UI thread never waits for the read.
     ///
@@ -835,10 +943,10 @@ impl Sys {
         { false }
     }
 
-    fn step_volume(&mut self, dir: i32, now: Instant) -> Option<u8> {
+    fn step_volume(&mut self, dir: i32, now: Instant) -> Option<Data> {
         let cap = self.volume_cap.unwrap_or(100);
         let fine = crate::device::current().fine_volume_steps();
-        let step = move |v: u8| crate::system_ctl::volume_step(v, dir, fine).min(cap);
+        let model = self.model;
         let (hw, polled) = (self.hw.clone(), self.polled.clone());
         let bump_volume_gen = |polled: &Mutex<Polled>| -> u64 {
             let mut p = polled.lock().unwrap();
@@ -850,52 +958,184 @@ impl Sys {
             // Slider moves happen outside this process, even with the shelf hidden. Read its live state
             // on the controls worker; cached view.muted alone can stay stale indefinitely between keys.
             let my_gen = bump_volume_gen(&polled);
+            let cur_night = self.night_volume;
+            let night_dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+            let game_osd = self.game_osd.clone();
             self.spawn("volume", move || {
-                if hw.muted() != Some(true) { hw.set_volume(step(hw.volume().unwrap_or(50))); }
+                let route = hw.sound().map_or(crate::audio_route::RouteKind::Unknown, |s| s.route_kind());
+                let allow_night = crate::volume_steps::allow_subfloor_night_steps(model, route);
+                let mut next_night = cur_night;
+                if hw.muted() != Some(true) {
+                    let cur = hw.volume().unwrap_or(50);
+                    let (next_pct, night) = crate::volume_steps::step_percent_with_night(
+                        cur, cur_night, dir, fine, cap, allow_night, crate::system_ctl::volume_step,
+                    );
+                    next_night = night;
+                    // Apply software attenuation BEFORE raising hardware from 0 to avoid any loud pop.
+                    crate::audio::set_night_step(next_night);
+                    if next_night != cur_night {
+                        crate::volume_steps::save_night_step(&night_dir, next_night);
+                        let _ = game_osd(&format!("night-volume {next_night}"));
+                    }
+                    if next_pct != cur {
+                        hw.set_volume(next_pct);
+                    }
+                }
                 // Read back after the helper's slider/key lock, so a racing mute never invents a hidden level.
                 let (volume, muted) = (hw.volume(), hw.muted());
+                let reconciled = volume.map_or(next_night, |v| crate::volume_steps::reconcile_percent_night(v, muted == Some(true), next_night, allow_night));
+                if reconciled != next_night {
+                    crate::audio::set_night_step(reconciled);
+                    crate::volume_steps::save_night_step(&night_dir, reconciled);
+                    let _ = game_osd(&format!("night-volume {reconciled}"));
+                }
                 let mut p = polled.lock().unwrap();
                 if p.volume_gen == my_gen {
                     p.volume = volume;
                     p.muted = muted;
+                    p.night_volume = Some(reconciled);
                     p.seq += 1;
                 }
             });
             return None;
         }
+        // Android media volume uses discrete hardware steps (`Levels`): keep step 1 exact for sub-floor night steps.
+        if let Some(lv) = self.android_volume_now(now) {
+            let (next_lv, next_night) = crate::volume_steps::step_android_with_night(lv, self.night_volume, dir > 0);
+            let next_pct = if next_lv.muted { 0 } else { next_lv.percent() };
+            self.apply_night_volume(next_night);
+            self.levels.android_volume = Some((next_lv, now));
+            self.levels.volume = Some((next_pct, now));
+            let my_gen = bump_volume_gen(&polled);
+            let night_dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+            let game_osd = self.game_osd.clone();
+            self.spawn("volume", move || {
+                if next_lv.index != lv.index {
+                    hw.set_volume_index(next_lv.index);
+                }
+                let after = hw.volume_levels().unwrap_or(next_lv);
+                let reconciled = crate::volume_steps::reconcile_android_night(after, next_night);
+                if reconciled != next_night {
+                    crate::audio::set_night_step(reconciled);
+                    crate::volume_steps::save_night_step(&night_dir, reconciled);
+                    let _ = game_osd(&format!("night-volume {reconciled}"));
+                }
+                let mut p = polled.lock().unwrap();
+                if p.volume_gen == my_gen {
+                    p.volume_levels = Some(after);
+                    p.volume = Some(if after.muted { 0 } else { after.percent() });
+                    p.muted = Some(after.muted);
+                    p.night_volume = Some(reconciled);
+                    p.seq += 1;
+                }
+            });
+            return Some(self.volume_data(next_pct, next_lv.muted));
+        }
         // Kids Mode has no quick settings keeping `view` fresh: the worker reads it, unless a step has just set it.
         let known = if self.kids_rocknix_keys.is_some() { self.levels.volume.filter(|(_, at)| now < *at + Duration::from_millis(1500)).map(|(v, _)| v) } else { self.volume_now(now) };
         let Some(v) = known else {
             let my_gen = bump_volume_gen(&polled);
+            let cur_night = self.night_volume;
+            let night_dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+            let game_osd = self.game_osd.clone();
             self.spawn("volume", move || {
-                let next = step(hw.volume().unwrap_or(50));
-                hw.set_volume(next);
+                if let Some(lv) = hw.volume_levels() {
+                    let (next_lv, next_night) = crate::volume_steps::step_android_with_night(lv, cur_night, dir > 0);
+                    crate::audio::set_night_step(next_night);
+                    if next_night != cur_night {
+                        crate::volume_steps::save_night_step(&night_dir, next_night);
+                        let _ = game_osd(&format!("night-volume {next_night}"));
+                    }
+                    if next_lv.index != lv.index {
+                        hw.set_volume_index(next_lv.index);
+                    }
+                    let after = hw.volume_levels().unwrap_or(next_lv);
+                    let reconciled = crate::volume_steps::reconcile_android_night(after, next_night);
+                    if reconciled != next_night {
+                        crate::audio::set_night_step(reconciled);
+                        crate::volume_steps::save_night_step(&night_dir, reconciled);
+                        let _ = game_osd(&format!("night-volume {reconciled}"));
+                    }
+                    let mut p = polled.lock().unwrap();
+                    if p.volume_gen == my_gen {
+                        p.volume_levels = Some(after);
+                        p.volume = Some(if after.muted { 0 } else { after.percent() });
+                        p.muted = Some(after.muted);
+                        p.night_volume = Some(reconciled);
+                        p.seq += 1;
+                    }
+                    return;
+                }
+                let sound = hw.sound();
+                let route = if model.is_some_and(crate::device::Model::is_h700) {
+                    crate::h700_volume::live_route()
+                        .or_else(|| sound.as_ref().map(Sound::route_kind))
+                        .unwrap_or(crate::audio_route::RouteKind::Unknown)
+                } else {
+                    sound.as_ref().map(Sound::route_kind).unwrap_or(crate::audio_route::RouteKind::Unknown)
+                };
+                let allow_night = crate::volume_steps::allow_subfloor_night_steps(model, route);
+                let cur = hw.volume().unwrap_or(50);
+                let (next_pct, next_night) = crate::volume_steps::step_percent_with_night(
+                    cur, cur_night, dir, fine, cap, allow_night, crate::system_ctl::volume_step,
+                );
+                crate::audio::set_night_step(next_night);
+                if next_night != cur_night {
+                    crate::volume_steps::save_night_step(&night_dir, next_night);
+                    let _ = game_osd(&format!("night-volume {next_night}"));
+                }
+                if next_pct != cur {
+                    hw.set_volume(next_pct);
+                }
                 // Where it really went (Android has steps of its own), as after a known step below.
-                let after = hw.volume().or(Some(next));
+                let after = hw.volume().or(Some(next_pct));
+                let reconciled = after.map_or(next_night, |a| crate::volume_steps::reconcile_percent_night(a, false, next_night, allow_night));
+                if reconciled != next_night {
+                    crate::audio::set_night_step(reconciled);
+                    crate::volume_steps::save_night_step(&night_dir, reconciled);
+                    let _ = game_osd(&format!("night-volume {reconciled}"));
+                }
                 let mut p = polled.lock().unwrap();
                 if p.volume_gen == my_gen {
                     p.volume = after;
+                    if let Some(sound) = sound {
+                        p.sound = Some(sound);
+                    }
+                    p.night_volume = Some(reconciled);
                     p.seq += 1;
                 }
             });
             return None;
         };
-        let next = step(v);
-        self.levels.volume = Some((next, now));
+        let allow_night = self.allow_subfloor_night_steps();
+        let (next_pct, next_night) = crate::volume_steps::step_percent_with_night(
+            v, self.night_volume, dir, fine, cap, allow_night, crate::system_ctl::volume_step,
+        );
+        // Set software gain BEFORE raising hardware volume from 0 so waking from mute never pops loudly.
+        self.apply_night_volume(next_night);
+        self.levels.volume = Some((next_pct, now));
         let my_gen = bump_volume_gen(&polled);
+        let night_dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+        let game_osd = self.game_osd.clone();
         self.spawn("volume", move || {
-            hw.set_volume(next);
-            // Where the volume now stands, read back: the next press steps from there once this one's 1.5 s are over. The
-            // view was the level of the last look before (Android's handheld view looks only when a page opens), so a press
-            // a moment later stepped from that old level again: Vol+ did nothing, Vol- went two of Android's steps (26.11.).
-            let after = hw.volume().or(Some(next));
+            if next_pct != v {
+                hw.set_volume(next_pct);
+            }
+            let after = hw.volume().or(Some(next_pct));
+            let reconciled = after.map_or(next_night, |a| crate::volume_steps::reconcile_percent_night(a, false, next_night, allow_night));
+            if reconciled != next_night {
+                crate::audio::set_night_step(reconciled);
+                crate::volume_steps::save_night_step(&night_dir, reconciled);
+                let _ = game_osd(&format!("night-volume {reconciled}"));
+            }
             let mut p = polled.lock().unwrap();
             if p.volume_gen == my_gen {
                 p.volume = after;
+                p.night_volume = Some(reconciled);
                 p.seq += 1;
             }
         });
-        Some(next)
+        Some(self.volume_data(next_pct, false))
     }
 
     fn step_warmth(&mut self, dir: i32, game: Game) -> bool {
@@ -951,7 +1191,10 @@ impl Sys {
         }
         let osd = self.game_osd.clone();
         (self.volume_feed)(Box::new(move |pct| {
-            let _ = osd(&format!("osd {}", Data::percent("Volume", pct).to_wire()));
+            // The level the worker read, with a night step on the floor shown as that step (`volume_data`).
+            let night = crate::audio::night_step();
+            let d = if night > 0 && (1..=crate::volume_steps::LINUX_FLOOR).contains(&pct) { Data::volume_night(night) } else { Data::percent("Volume", pct) };
+            let _ = osd(&format!("osd {}", d.to_wire()));
         }))
     }
 
@@ -962,7 +1205,7 @@ impl Sys {
 
     fn data_for(&self, what: What, now: Instant) -> Data {
         match what {
-            What::Volume => Data::percent("Volume", self.volume_now(now).unwrap_or(50)),
+            What::Volume => self.volume_data(self.volume_now(now).unwrap_or(50), self.view.muted == Some(true)),
             What::Brightness => self.brightness_data(self.brightness_now(now).unwrap_or(50)),
             What::Warmth => self.warmth_data(),
         }
@@ -1033,7 +1276,7 @@ impl Sys {
         }
         match mode {
             Mode::Act(What::Volume) => match self.step_volume(dir, now) {
-                Some(v) => self.show(Data::percent("Volume", v), ctx, now),
+                Some(d) => self.show(d, ctx, now),
                 None => self.pending_osd = Some((What::Volume, now + PENDING_FOR)),
             },
             Mode::Act(What::Brightness) => match self.step_brightness(dir, now, ctx.game) {
@@ -1045,6 +1288,7 @@ impl Sys {
                 let d = self.warmth_data();
                 self.show(d, ctx, now);
             }
+            Mode::Observe(What::Volume) if self.observe_night_volume(dir, now, ctx, first) => {}
             Mode::Observe(What::Volume) if self.quiet_game_controls(ctx) && !self.is_open() && self.feed_game_volume(ctx) => {}
             Mode::Observe(What::Brightness) if self.observe_dim(dir, now, ctx) => {}
             Mode::Observe(what) => {
@@ -1066,6 +1310,106 @@ impl Sys {
                 }
             }
         }
+    }
+
+    /// Vol+/Vol- where ROCKNIX's `input_sense` steps hardware volume directly: at the lowest audible floor (`LINUX_FLOOR`),
+    /// step through the sub-floor night volume levels and keep the hardware sink pinned at `LINUX_FLOOR` (matching `observe_dim`).
+    fn observe_night_volume(&mut self, dir: i32, now: Instant, ctx: &Ctx, first: bool) -> bool {
+        let handled = self.observe_night_volume_step(dir, now, ctx, first);
+        // On H700 the volume worker reads the sink at once (as for any observed key), and a bar it was feeding stops: it
+        // would show the plain percentage over the night step (`h700_volume::key_activity`).
+        #[cfg(target_os = "linux")]
+        if handled {
+            crate::h700_volume::key_activity();
+        }
+        handled
+    }
+
+    fn observe_night_volume_step(&mut self, dir: i32, now: Instant, ctx: &Ctx, first: bool) -> bool {
+        if !self.allow_subfloor_night_steps() {
+            if self.night_volume > 0 {
+                self.apply_night_volume(0);
+            }
+            self.night_lock_until = None;
+            return false;
+        }
+        if ctx.game == Game::Other || self.view.muted == Some(true) {
+            return false;
+        }
+        let floor = crate::volume_steps::LINUX_FLOOR;
+        let known = self.volume_now(now);
+        let at_floor = known.is_some_and(|v| v > 0 && v <= floor);
+        let at_zero = known == Some(0);
+        // A real 0 % has no night step: it is the silent level (on H700 the worker keeps the speaker route off or Line
+        // Out muted, `h700_volume`). A step left from before never brings the floor back on a press there, and neither
+        // does one while the level is not known yet: only ROCKNIX's own step moves the sink then.
+        if at_zero && self.night_volume > 0 {
+            self.apply_night_volume(0);
+        }
+        if self.night_volume > 0 && !at_floor {
+            return false;
+        }
+        let restore_floor = |this: &mut Self| {
+            let (hw, polled) = (this.hw.clone(), this.polled.clone());
+            let my_gen = {
+                let mut p = polled.lock().unwrap();
+                p.volume_gen += 1;
+                p.volume_gen
+            };
+            let inline = this.inline;
+            this.spawn("volume-floor", move || {
+                if !inline {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                hw.set_volume(floor);
+                let mut p = polled.lock().unwrap();
+                if p.volume_gen == my_gen {
+                    p.volume = Some(floor);
+                    p.seq += 1;
+                }
+            });
+            this.levels.volume = Some((floor, now));
+            this.night_lock_until = Some(now + Duration::from_millis(450));
+        };
+        if self.night_volume > 0 {
+            if dir < 0 {
+                if self.night_volume < crate::volume_steps::NIGHT_STEPS {
+                    let next = self.night_volume + 1;
+                    self.apply_night_volume(next);
+                    restore_floor(self);
+                    self.show(Data::volume_night(next), ctx, now);
+                    return true;
+                }
+                // Past the quietest night step: let ROCKNIX drop hardware to 0 (Muted) and clear software attenuation.
+                self.apply_night_volume(0);
+                self.night_lock_until = None;
+                self.levels.volume = Some((0, now));
+                self.show(Data::percent("Volume", 0), ctx, now);
+                return true;
+            }
+            if dir > 0 {
+                let next = self.night_volume - 1;
+                self.apply_night_volume(next);
+                restore_floor(self);
+                self.show(self.volume_data(floor, false), ctx, now);
+                return true;
+            }
+        }
+        if first && dir < 0 && at_floor {
+            self.apply_night_volume(1);
+            restore_floor(self);
+            self.show(Data::volume_night(1), ctx, now);
+            return true;
+        }
+        if first && dir > 0 && at_zero {
+            let step = crate::volume_steps::NIGHT_STEPS;
+            self.apply_night_volume(step);
+            self.levels.volume = Some((floor, now));
+            self.night_lock_until = Some(now + Duration::from_millis(450));
+            self.show(Data::volume_night(step), ctx, now);
+            return true;
+        }
+        false
     }
 
     /// HOME + Vol where ROCKNIX moves the backlight: it stops at its lowest level, and extra dim goes on from there as with our
@@ -1122,12 +1466,18 @@ impl Sys {
                 let hw = self.hw.clone();
                 let polled = self.polled.clone();
                 let v_gen = polled.lock().unwrap().volume_gen;
+                let read_sound = self.model.is_some_and(crate::device::Model::is_h700)
+                    && crate::h700_volume::live_route().is_none();
                 self.spawn("poll-vol", move || {
                     let (v, muted) = (hw.volume(), hw.muted());
+                    let sound = read_sound.then(|| hw.sound()).flatten();
                     let mut p = polled.lock().unwrap();
                     if p.volume_gen == v_gen {
                         p.volume = v;
                         p.muted = muted;
+                        if let Some(sound) = sound {
+                            p.sound = Some(sound);
+                        }
                         p.seq += 1;
                     }
                 });
@@ -1215,10 +1565,15 @@ impl Sys {
 
     /// Copies the background's newest answer into `view` (memory only); true when there was a new one.
     fn take_polled(&mut self) -> bool {
-        let p = self.polled.lock().unwrap().clone();
-        if p.seq == self.seen {
-            return false;
-        }
+        let p = {
+            let mut g = self.polled.lock().unwrap();
+            if g.seq == self.seen {
+                return false;
+            }
+            let snap = g.clone();
+            g.night_volume = None;
+            snap
+        };
         self.seen = p.seq;
         // Read after the game handed its level back (the levels are read on a thread after this mark): it is the level now.
         if p.brightness.is_some() {
@@ -1230,7 +1585,12 @@ impl Sys {
             Screen::Quick { sel } => self.rows().get(sel).copied(),
             _ => None,
         };
+        let worker_night = p.night_volume;
         self.view = p;
+        if let Some(night) = worker_night {
+            self.night_volume = night.min(crate::volume_steps::NIGHT_STEPS);
+        }
+        self.reconcile_night(Instant::now());
         if let Some(row) = held {
             let rows = self.rows();
             let now = rows.iter().position(|r| *r == row).unwrap_or(0).min(rows.len().saturating_sub(1));
@@ -1700,13 +2060,25 @@ impl Sys {
         // Date and time set by hand: its answer (before the look below takes the rest).
         changed |= self.take_clock_done(now);
         // What the background looks found.
-        let p = self.polled.lock().unwrap().clone();
+        let p = {
+            let mut g = self.polled.lock().unwrap();
+            let snap = g.clone();
+            if snap.seq != self.seen {
+                g.night_volume = None;
+            }
+            snap
+        };
         if p.seq != self.seen {
             self.seen = p.seq;
             let (volume_moved, brightness_moved) = (p.volume != self.view.volume, p.brightness != self.view.brightness);
             let mute_moved = p.muted != self.view.muted;
             let had_volume = self.view.volume.is_some() || self.view.muted.is_some();
+            let worker_night = p.night_volume;
             self.view = p;
+            if let Some(night) = worker_night {
+                self.night_volume = night.min(crate::volume_steps::NIGHT_STEPS);
+            }
+            self.reconcile_night(now);
             if had_volume && (volume_moved || mute_moved) {
                 crate::ui_sound::recheck_mute();
             }
@@ -1729,8 +2101,8 @@ impl Sys {
                 Some((What::Volume, _)) if self.view.volume.is_some() => {
                     let v = self.view.volume.unwrap_or(0);
                     self.levels.volume = Some((v, now));
-                    let shown = if self.brick_muted() { 0 } else { v };
-                    self.show(Data::percent("Volume", shown), ctx, now);
+                    let muted = self.brick_muted() || self.view.muted == Some(true);
+                    self.show(self.volume_data(v, muted), ctx, now);
                 }
                 Some((What::Brightness, _)) if self.view.brightness.is_some() => {
                     let v = self.view.brightness.unwrap_or(0);
@@ -1750,6 +2122,12 @@ impl Sys {
             {
                 self.view = p;
                 changed = true;
+            }
+            if self.night_volume > 0
+                && self.known_route().is_some_and(|r| !crate::volume_steps::allow_subfloor_night_steps(self.model, r))
+            {
+                self.reconcile_night(now);
+                changed |= self.is_open() || self.levels_watch.is_some_and(|at| now < at + REFRESH_EVERY);
             }
         }
         // A Wi-Fi switch that did not work: said once, calmly; the row already shows what the radio really does.
@@ -1843,7 +2221,7 @@ fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<
         let p = polled.lock().unwrap();
         (p.brightness_gen, p.volume_gen)
     };
-    let (brightness, volume, muted, bluetooth) = (hw.brightness(), hw.volume(), hw.muted(), hw.bluetooth());
+    let (brightness, volume, volume_levels, muted, bluetooth) = (hw.brightness(), hw.volume(), hw.volume_levels(), hw.muted(), hw.bluetooth());
     // The radio is the shared picture's: looked at there (a look that a switch or connect overtook is dropped).
     net.poll();
     let sound = hw.sound().unwrap_or(Sound::Unknown);
@@ -1868,6 +2246,7 @@ fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<
     }
     if p.volume_gen == v_gen {
         p.volume = volume;
+        p.volume_levels = volume_levels;
         p.muted = muted;
     }
     p.sound = Some(sound);
@@ -2035,10 +2414,22 @@ impl Sys {
     /// after a game could step from the level before it, down.
     pub fn volume_changed_elsewhere(&mut self) {
         self.levels.volume = None;
+        self.levels.android_volume = None;
         self.view.volume = None;
+        self.view.volume_levels = None;
         let mut p = self.polled.lock().unwrap();
         p.volume = None;
+        p.volume_levels = None;
+        p.night_volume = None;
         p.volume_gen += 1;
+        drop(p);
+        let night_dir = crate::volume_steps::night_volume_dir(&self.data_dir);
+        let night = match self.known_route() {
+            Some(route) => crate::volume_steps::reconcile_night_volume(&night_dir, self.model, route),
+            None => crate::volume_steps::load_night_step(&night_dir),
+        };
+        self.night_volume = night;
+        crate::audio::set_night_step(night);
     }
 
     /// Android: a game from this view moved the brightness (START or HOME + Vol in the player, which hands its level back):
@@ -4361,5 +4752,323 @@ mod tests {
         assert_eq!(android_rows(all.clone(), true, None), vec![Row::Brightness, Row::Volume], "before the first look both rows stand, with \"…\"");
         assert_eq!(android_rows(all.clone(), false, None), vec![Row::Brightness], "no volume steps from Android: no row, no pretend level");
         assert_eq!(android_rows(vec![Row::Wifi, Row::Power], false, Some(5)), Vec::<Row>::new());
+    }
+
+    #[test]
+    fn night_volume_steps_below_5_percent_updates_osd_and_notifies_pocket_core() {
+        let _guard = crate::audio::GainTestGuard::lock();
+        let (mut s, hw) = sys();
+        let lines = record_game_osd(&mut s, true);
+        hw.set_volume(5);
+        let t0 = Instant::now();
+        s.poll(false);
+        s.tick(&SHELF, t0 + Duration::from_millis(5));
+        assert_eq!(s.view.volume, Some(5));
+        assert_eq!(s.night_volume(), 0);
+
+        // Step down past 5%: Night 50% -> Night 25% -> Night 10% -> Muted (hardware 0%).
+        let expected_down = [
+            (1u8, "Night 50%", 5u8, "night-volume 1"),
+            (2u8, "Night 25%", 5u8, "night-volume 2"),
+            (3u8, "Night 10%", 5u8, "night-volume 3"),
+            (0u8, "Muted", 0u8, "night-volume 0"),
+        ];
+        for (i, (want_step, want_label, want_hw, want_cmd)) in expected_down.into_iter().enumerate() {
+            let at = t0 + Duration::from_millis(50 + i as u64 * 40);
+            tap(&mut s, Button::VolDown, &SHELF, at);
+            assert_eq!(s.night_volume(), want_step, "down #{i}: night step");
+            assert_eq!(crate::audio::night_step(), want_step, "down #{i}: global audio night step");
+            assert_eq!(hw.volume(), Some(want_hw), "down #{i}: hardware volume");
+            assert_eq!(s.osd.as_ref().unwrap().data.value, want_label, "down #{i}: OSD label");
+            assert_eq!(s.level_label(Row::Volume, at), want_label, "down #{i}: quick panel label");
+            let sent_lines = sent(&lines);
+            assert!(sent_lines.iter().any(|l| l == want_cmd), "down #{i}: expected {want_cmd} in {sent_lines:?}");
+        }
+
+        // Step up from Muted: wakes gently at Night 10% (never jumping straight to loud 5%!).
+        let expected_up = [
+            (3u8, "Night 10%", 5u8),
+            (2u8, "Night 25%", 5u8),
+            (1u8, "Night 50%", 5u8),
+            (0u8, "5%", 5u8),
+            (0u8, "10%", 10u8),
+        ];
+        for (i, (want_step, want_label, want_hw)) in expected_up.into_iter().enumerate() {
+            let at = t0 + Duration::from_millis(300 + i as u64 * 40);
+            tap(&mut s, Button::VolUp, &SHELF, at);
+            assert_eq!(s.night_volume(), want_step, "up #{i}: night step");
+            assert_eq!(crate::audio::night_step(), want_step, "up #{i}: global audio night step");
+            assert_eq!(hw.volume(), Some(want_hw), "up #{i}: hardware volume");
+            assert_eq!(s.osd.as_ref().unwrap().data.value, want_label, "up #{i}: OSD label");
+        }
+    }
+
+    /// The seam of the 0.11.1 H700 zero-volume fix and the night steps, over a pocket-core game where ROCKNIX's
+    /// `input_sense` moves the sink (observed keys) and the H700 worker feeds the bar. 0 % stays the silent level: no
+    /// night step, no gain, and no press ever brings the floor back (a stale step included). Night steps only damp the
+    /// floor in software, the hardware level stays at it. A headphone disconnect mutes the PCM at once without
+    /// touching the sink, which the H700 worker alone owns (its route, Line Out and DAC), and resuming restores the step.
+    #[test]
+    fn h700_zero_volume_stays_silent_while_night_steps_damp_only_above_it() {
+        let _guard = crate::audio::GainTestGuard::lock();
+        let (mut s, hw) = sys();
+        hw.with(|st| st.sound = Sound::Headphones);
+        s.quiet_game_osd = true;
+        s.set_rocknix_keys(true);
+        let lines = record_game_osd(&mut s, true);
+        let fed = record_volume_feed(&mut s, true);
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let night_cmds = |lines: &[String]| lines.iter().filter(|l| l.starts_with("night-volume ")).cloned().collect::<Vec<_>>();
+        let gain = || crate::audio::software_gain();
+
+        // 0 % with a night step left over (a file from before, a reconcile still held back): Vol- never raises it.
+        hw.set_volume(0);
+        s.poll(false);
+        s.tick(&POCKET_CORE, at(5));
+        s.night_volume = 2;
+        crate::audio::set_night_step(2);
+        s.night_lock_until = Some(at(10_000));
+        for i in 0..3 {
+            tap(&mut s, Button::VolDown, &POCKET_CORE, at(20 + i * 40));
+            assert_eq!(hw.volume(), Some(0), "Vol- #{i} at 0 %: the sink stays at 0");
+            assert_eq!((s.night_volume(), crate::audio::night_step()), (0, 0), "Vol- #{i} at 0 %: no night step");
+            assert_eq!(gain(), 1.0, "Vol- #{i} at 0 %: no night gain at the silent level");
+        }
+        let after_zero = sent(&lines);
+        assert!(night_cmds(&after_zero).iter().all(|l| l == "night-volume 0"), "pocket-core is told no night step: {after_zero:?}");
+
+        // Vol+ from 0 %: ROCKNIX raises the sink to its floor as the key goes down; the night step takes the quietest gain.
+        s.night_lock_until = None;
+        hw.set_volume(crate::volume_steps::LINUX_FLOOR);
+        tap(&mut s, Button::VolUp, &POCKET_CORE, at(400));
+        assert_eq!(s.night_volume(), crate::volume_steps::NIGHT_STEPS, "waking from 0 % starts at Night 10%");
+        assert!((gain() - 0.10).abs() < 1e-6, "Night 10% gain, got {}", gain());
+        let woke = sent(&lines);
+        assert!(woke.iter().any(|l| l == "night-volume 3") && woke.iter().any(|l| l.starts_with("osd ") && l.contains("Night 10%")), "{woke:?}");
+
+        // Night steps up and down damp only in software: the sink stays at the floor (restored after ROCKNIX's step).
+        s.poll(false);
+        s.tick(&POCKET_CORE, at(1_000));
+        hw.set_volume(10);
+        tap(&mut s, Button::VolUp, &POCKET_CORE, at(1_040));
+        assert_eq!((s.night_volume(), hw.volume()), (2, Some(crate::volume_steps::LINUX_FLOOR)), "Night 25% on the floor");
+        assert!((gain() - 0.25).abs() < 1e-6);
+        s.poll(false);
+        s.tick(&POCKET_CORE, at(1_600));
+        hw.set_volume(10);
+        tap(&mut s, Button::VolUp, &POCKET_CORE, at(1_640));
+        assert_eq!((s.night_volume(), hw.volume()), (1, Some(crate::volume_steps::LINUX_FLOOR)), "Night 50% on the floor");
+        assert!((gain() - 0.50).abs() < 1e-6);
+
+        // The H700 worker's bar from the keys at 0 % above: the floor it reads now is shown as the night step, not "5%".
+        let _ = sent(&lines);
+        {
+            let fed = fed.lock().unwrap();
+            let show = fed.first().expect("the keys at 0 % went to the worker's bar");
+            show(crate::volume_steps::LINUX_FLOOR);
+        }
+        let bar = sent(&lines);
+        assert!(bar.len() == 1 && bar[0].contains("Night 50%"), "the worker's bar shows the night step on the floor: {bar:?}");
+
+        // Headphones gone mid-game: PCM silent at once, the sink untouched (the H700 worker owns route, Line Out and DAC).
+        crate::audio::set_disconnect_mute(true);
+        assert_eq!(crate::audio::effective_gain(), 0.0, "disconnect mute silences the game PCM at once");
+        assert_eq!(hw.volume(), Some(crate::volume_steps::LINUX_FLOOR), "the mute writes no volume");
+        assert_eq!(hw.muted(), Some(false), "the mute is no sink mute (the worker would read it as the player's)");
+        assert_eq!(crate::audio::night_step(), s.night_volume(), "the night step survives the pause");
+        crate::audio::set_disconnect_mute(false);
+        assert!((crate::audio::effective_gain() - crate::volume_steps::night_gain(s.night_volume())).abs() < 1e-6, "resume restores the night gain");
+
+        // Night 10% and one more Vol-: ROCKNIX drops the sink to 0 and it stays there, silent, without a night step.
+        while s.night_volume() < crate::volume_steps::NIGHT_STEPS {
+            s.poll(false);
+            s.tick(&POCKET_CORE, at(2_000));
+            hw.set_volume(0);
+            tap(&mut s, Button::VolDown, &POCKET_CORE, at(2_040));
+        }
+        assert_eq!(hw.volume(), Some(crate::volume_steps::LINUX_FLOOR));
+        s.poll(false);
+        s.tick(&POCKET_CORE, at(3_000));
+        hw.set_volume(0);
+        tap(&mut s, Button::VolDown, &POCKET_CORE, at(3_040));
+        assert_eq!((hw.volume(), s.night_volume(), crate::audio::night_step()), (Some(0), 0, 0), "past Night 10%: 0 %, the silent level");
+        assert_eq!(gain(), 1.0);
+        s.poll(false);
+        s.tick(&POCKET_CORE, at(4_000));
+        assert_eq!((hw.volume(), s.night_volume()), (Some(0), 0), "nothing brings the floor back after the step to 0 %");
+        crate::audio::set_night_step(0);
+    }
+
+    #[test]
+    fn android_volume_levels_step_through_night_substeps_and_reconcile() {
+        let _guard = crate::audio::GainTestGuard::lock();
+        let hw = Arc::new(MockHw::new(crate::system_ctl::MockState {
+            volume_levels: Some(crate::volume_steps::Levels { index: 1, max: 15, muted: false }),
+            ..Default::default()
+        }));
+        let dir = TestDir::new("quick-android-night");
+        let mut s = Sys::for_test(hw.clone(), dir.to_path_buf());
+        let t0 = Instant::now();
+        s.poll(false);
+        s.tick(&SHELF, t0 + Duration::from_millis(5));
+        assert_eq!(hw.volume_levels().unwrap().index, 1);
+
+        // Down from Android step 1 -> Night 50% -> Night 25% -> Night 10% -> step 0 (Muted).
+        for (i, (want_step, want_idx, want_label)) in [(1, 1, "Night 50%"), (2, 1, "Night 25%"), (3, 1, "Night 10%"), (0, 0, "Muted")].into_iter().enumerate() {
+            tap(&mut s, Button::VolDown, &SHELF, t0 + Duration::from_millis(40 + i as u64 * 40));
+            assert_eq!((s.night_volume(), hw.volume_levels().unwrap().index, s.osd.as_ref().unwrap().data.value.as_str()), (want_step, want_idx, want_label));
+        }
+        // Up from Muted -> wakes gently at step 1 + Night 10%.
+        tap(&mut s, Button::VolUp, &SHELF, t0 + Duration::from_millis(240));
+        assert_eq!((s.night_volume(), hw.volume_levels().unwrap().index, s.osd.as_ref().unwrap().data.value.as_str()), (3, 1, "Night 10%"));
+
+        // External Android volume change to step 5 clears stale night step on next poll.
+        hw.set_volume_index(5);
+        s.volume_changed_elsewhere();
+        s.poll(false);
+        s.tick(&SHELF, t0 + Duration::from_secs(3) + Duration::from_millis(5));
+        assert_eq!(s.night_volume(), 0, "external jump to step 5 must clear night step");
+        assert_eq!(crate::audio::night_step(), 0);
+    }
+
+    #[test]
+    fn h700_speaker_skips_night_steps_and_clears_stale_night_step_while_headphones_and_other_devices_keep_them() {
+        let _guard = crate::audio::GainTestGuard::lock();
+        let rg40xxv = crate::device::H700_BOARDS.iter().find(|b| b.key == "rg40xx-v").expect("RG40XX V");
+        let h700 = Some(crate::device::Model::H700(rg40xxv));
+
+        // 1. H700 built-in speaker in Quick settings / Act mode: 5% -> down -> 0% (night=0), 0% -> up -> 5% (night=0).
+        let (mut s, hw) = sys();
+        s.set_model_for_test(h700);
+        let lines = record_game_osd(&mut s, true);
+        hw.with(|st| {
+            st.sound = Sound::Speaker;
+            st.volume = 5;
+        });
+        let t0 = Instant::now();
+        s.poll(false);
+        s.tick(&SHELF, t0 + Duration::from_millis(5));
+        assert_eq!((s.view.volume, s.night_volume()), (Some(5), 0));
+
+        tap(&mut s, Button::VolDown, &SHELF, t0 + Duration::from_millis(40));
+        assert_eq!((hw.volume(), s.night_volume(), crate::audio::night_step()), (Some(0), 0, 0), "H700 speaker 5% -> down -> 0%");
+        assert_eq!(s.osd.as_ref().unwrap().data.value, "Muted");
+
+        tap(&mut s, Button::VolUp, &SHELF, t0 + Duration::from_millis(80));
+        assert_eq!((hw.volume(), s.night_volume(), crate::audio::night_step()), (Some(5), 0, 0), "H700 speaker 0% -> up -> 5%");
+        assert_eq!(s.osd.as_ref().unwrap().data.value, "5%");
+
+        // 2. H700 built-in speaker with ROCKNIX hardware keys (`observe_night_volume_step`):
+        //    5% -> down lets ROCKNIX drop directly to 0% (no floor restore, no night step);
+        //    0% -> up lets ROCKNIX step directly to 5% (no night step).
+        s.set_rocknix_keys(true);
+        hw.set_volume(5);
+        s.poll(false);
+        s.tick(&POCKET_CORE, t0 + Duration::from_millis(120));
+        hw.set_volume(0); // ROCKNIX input_sense steps hardware 5% -> 0% on VolDown
+        tap(&mut s, Button::VolDown, &POCKET_CORE, t0 + Duration::from_millis(160));
+        s.tick(&POCKET_CORE, t0 + Duration::from_millis(170));
+        assert_eq!((hw.volume(), s.night_volume(), crate::audio::night_step()), (Some(0), 0, 0), "H700 ROCKNIX Vol- at 5% goes directly to 0%");
+
+        hw.set_volume(5); // ROCKNIX input_sense steps hardware 0% -> 5% on VolUp
+        tap(&mut s, Button::VolUp, &POCKET_CORE, t0 + Duration::from_millis(220));
+        s.tick(&POCKET_CORE, t0 + Duration::from_millis(230));
+        assert_eq!((hw.volume(), s.night_volume(), crate::audio::night_step()), (Some(5), 0, 0), "H700 ROCKNIX Vol+ at 0% goes directly to 5%");
+
+        // 3. H700 headphones (wired, Bluetooth, USB): all 3 night steps remain active; unplugging back to
+        //    Speaker immediately resets night_step=2 to 0, clears the persisted file, and notifies pocket-core.
+        s.set_rocknix_keys(false);
+        for (hp_idx, hp_sound) in [
+            Sound::Headphones,
+            Sound::Bluetooth(Some("Earbuds".into())),
+            Sound::Usb,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = t0 + Duration::from_secs(1 + hp_idx as u64);
+            hw.with(|st| {
+                st.sound = hp_sound.clone();
+                st.volume = 5;
+            });
+            s.poll(false);
+            s.tick(&SHELF, base);
+            assert_eq!(s.night_volume(), 0, "H700 {hp_sound:?}: previously cleared night step must not resurrect");
+            for (i, (want_step, want_label, want_hw)) in [
+                (1u8, "Night 50%", 5u8),
+                (2u8, "Night 25%", 5u8),
+                (3u8, "Night 10%", 5u8),
+                (0u8, "Muted", 0u8),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let at = base + Duration::from_millis(40 + i as u64 * 40);
+                tap(&mut s, Button::VolDown, &SHELF, at);
+                assert_eq!((s.night_volume(), hw.volume(), s.osd.as_ref().unwrap().data.value.as_str()), (want_step, Some(want_hw), want_label), "H700 {hp_sound:?} down #{i}");
+            }
+            // Wake from Muted -> Night 10% -> Night 25%.
+            tap(&mut s, Button::VolUp, &SHELF, base + Duration::from_millis(240));
+            assert_eq!((s.night_volume(), hw.volume()), (3, Some(5)), "H700 {hp_sound:?} wake at Night 10%");
+            tap(&mut s, Button::VolUp, &SHELF, base + Duration::from_millis(280));
+            assert_eq!((s.night_volume(), hw.volume()), (2, Some(5)), "H700 {hp_sound:?} Night 25%");
+            assert_eq!(crate::volume_steps::load_night_step(&s.data_dir), 2);
+
+            // Switch route back to H700 Speaker (headphones unplugged) even with night_lock_until active:
+            // stored night_step=2 must be cleared immediately to 0.
+            let _ = sent(&lines);
+            s.night_lock_until = Some(base + Duration::from_secs(60));
+            hw.with(|st| st.sound = Sound::Speaker);
+            s.poll(false);
+            s.tick(&SHELF, base + Duration::from_millis(320));
+            assert_eq!((s.night_volume(), crate::audio::night_step()), (0, 0), "H700 {hp_sound:?} -> Speaker must reset night_step to 0");
+            assert_eq!(crate::volume_steps::load_night_step(&s.data_dir), 0, "persisted night-volume cleared on H700 Speaker");
+            let cmds = sent(&lines);
+            assert!(cmds.iter().any(|l| l == "night-volume 0"), "pocket-core notified on H700 {hp_sound:?} -> Speaker: {cmds:?}");
+        }
+
+        // 4. Persisted night_step=2 loaded at startup on H700 Speaker is cleared on first poll.
+        let dir = TestDir::new("h700-boot-night-clear");
+        crate::volume_steps::save_night_step(&dir, 2);
+        let boot_hw = Arc::new(MockHw::new(crate::system_ctl::MockState {
+            volume: 5,
+            sound: Sound::Speaker,
+            ..Default::default()
+        }));
+        let mut boot_sys = Sys::for_test(boot_hw, dir.to_path_buf());
+        boot_sys.set_model_for_test(h700);
+        assert_eq!(boot_sys.night_volume(), 2);
+        boot_sys.poll(false);
+        boot_sys.tick(&SHELF, t0 + Duration::from_secs(2));
+        assert_eq!((boot_sys.night_volume(), crate::audio::night_step()), (0, 0), "H700 boot on Speaker clears saved night step");
+        assert_eq!(crate::volume_steps::load_night_step(&dir), 0);
+
+        // 5. Non-H700 handhelds (Mini V2, Odin 2, RK3566, Brick) keep all 3 night steps on built-in Speaker.
+        #[allow(unused_mut)]
+        let mut non_h700_models = vec![
+            Some(crate::device::Model::MiniV2),
+            Some(crate::device::Model::Odin2),
+            Some(crate::device::Model::Rk3566(&crate::device::RK3566_BOARDS[0])),
+        ];
+        #[cfg(feature = "brick")]
+        non_h700_models.push(Some(crate::device::Model::Brick(crate::brick_profile::Board::Brick)));
+        for model in non_h700_models {
+            let (mut other, other_hw) = sys();
+            other.set_model_for_test(model);
+            other_hw.with(|st| {
+                st.sound = Sound::Speaker;
+                st.volume = 5;
+            });
+            other.poll(false);
+            other.tick(&SHELF, t0 + Duration::from_secs(3));
+            for (i, want_step) in [1u8, 2, 3, 0].into_iter().enumerate() {
+                tap(&mut other, Button::VolDown, &SHELF, t0 + Duration::from_secs(3) + Duration::from_millis(40 + i as u64 * 40));
+                assert_eq!(other.night_volume(), want_step, "{model:?} Speaker down #{i}");
+            }
+            tap(&mut other, Button::VolUp, &SHELF, t0 + Duration::from_secs(4));
+            assert_eq!((other.night_volume(), other_hw.volume()), (3, Some(5)), "{model:?} Speaker wakes at Night 10%");
+        }
+        crate::audio::set_night_step(0);
     }
 }

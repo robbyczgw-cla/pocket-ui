@@ -11,12 +11,15 @@ On Home, small title cards without box art scale down or use short console names
 ## Opening a card
 
 Press **X** on a game in Continue, a console list or Favourites. Every look opens **Game details**.
-Choose a section with the D-pad and press **A**. Press **A** again on the action you want.
+Choose a section with the D-pad and press **A**. The section opens as its own page, with one row per action. Each row
+says what it does and shows its current value on the right, such as your play time, your save states or your status.
+Press **A** on the row you want. **L1** and **R1** turn to the previous or next section, and **B** goes back to Game
+details with that section still picked. When you close something you opened from a row, you land back on the same row.
 
 - **Play & options** lets you play or resume, choose an emulator under **Runs on**, and open **Game options**.
 - **Saves** shows your save states. When available, **Sync saves**, **Older saves** and save conflicts appear here too.
 - **Info** opens the description, the full record under **About the game**, your status and rating, and achievements.
-- **Manual & media** has [Artwork & match](#artwork--match), plus the game's manual and screenshots when available.
+- **Manual & media** has [Artwork & match](#artwork--match), the **3D Box**, [Spin the box](#spin-the-box), plus the game's manual and screenshots when available.
 - **Cozy extras** has your note and favourite switch. Look here for Similar games, Stickers, Hide and Delete.
 
 If a ROM file is empty and can't launch, a **Problem** notice on the info page, box front/back and full card explains
@@ -25,11 +28,12 @@ why and tells you to recopy it (scrolling cleanly even with Large text or long t
 | Button | On the card |
 |---|---|
 | A | Open the highlighted section or action. |
-| B | Close the current view. From Game details, return to the same game on the shelf. |
+| B | Close the current view. From a section page, return to Game details. From Game details, return to the same game on the shelf. |
+| L1 / R1 | On a section page, turn to the previous or next section. |
 | Y | Set your play status or [star rating](#my-rating). |
 | X | Write or edit your personal note. |
 | START | Open [Game options](options.md#game-options) to tweak picture, frame, performance, controls or emulator before launching (or [Performance & fan](performance.md#portmaster-ports) for PortMaster ports). |
-| D-pad | Move between sections or actions. On Just Play, Right on Play & options suggests another game. |
+| D-pad | Move between sections, or up and down through a section page's rows. On Just Play, Right on Play & options suggests another game. |
 | SELECT | Open the full **3D Box**. You can also tap the case beside the title. |
 
 ## The info page (Split)
@@ -85,6 +89,22 @@ The back mirrors a real retail box: title banner up top, gameplay screenshot and
 and your play stats underneath, and the console logo at the bottom. If no description is cached yet, it tells you why
 ("No Wikipedia article for this game" vs "Offline: the description comes with Wi-Fi", which fetches automatically next
 time you're online).
+
+## Spin the box
+
+Under **Manual & media**, choose **Spin the box** to hold the game's case in your hands. The whole case stands on a calm
+page, and you can turn it all the way round to see its front, its spine and its back.
+
+| Button | In Spin the box |
+|---|---|
+| D-pad Left / Right | Hold to turn the box. Let go and it slows down softly. |
+| D-pad Up / Down | Hold to tilt the box and see its top or its bottom. |
+| L1 / R1 | Step to the previous or next side: front, spine, back. |
+| A | Show the back, or the front again when the box is turned away. |
+| B | Return to Manual & media. |
+
+The side you are looking at is lit in the row of **Front**, **Spine** and **Back** under the box. On a touch screen, drag
+the box with your finger, flick it to let it spin, double tap it to see the front, or tap **Front**, **Spine** or **Back**.
 
 ## Where you are in the game
 
@@ -152,6 +172,12 @@ the cartridge comes back out onto the table. DS games keep their lower DS screen
 
 The lower screen is a touch screen. Tap the console or the strip to open the game's card above, tap again to close it,
 and tap **Continue** under the pause menu to play on. A tap never starts a game; everything also works with the buttons.
+
+When you search for a game, the keyboard moves to the lower screen: big keys for your thumbs, with **123** for digits,
+**Shift**, **Space**, **Delete**, **Clear** and **Done**, and a line above them with what you typed and how many games it
+found. The upper screen keeps the whole list, and it changes with every key. The buttons still type too: the key under
+your cursor lights up below. **Done** shows the list, **B** closes the search, and the lower screen goes back to what it
+showed before.
 
 ## Photos of big moments
 
@@ -253,6 +279,14 @@ Marks show on the right edge of spines and lead your game subtitle ("Playing, la
 After your **second session** (at least 1 minute each) of an unmarked game, the card gently prompts "Playing? Press Y" with
 Playing highlighted; picking any status (including Not started) clears the prompt.
 
+### Your keepsake card
+
+When you set a game to **Completed**, a keepsake card comes up over its card: the cover, the game's name and system, and
+what pocket-ui knows of your play. That is the day you finished it, your total play time, your stars and your
+RetroAchievements count (gold when you have them all). A line only shows when it is known, and the day needs Play
+history on. Press **A** or **B** to put the card away. It only comes up when the status changes to Completed. To see it
+again later, press **Y** on the game's card and then **X Keepsake**.
+
 ## My rating
 
 Rate any game 1 to 5 stars under **Y → My rating** (all the way left clears back to "Not rated"). Feeds into
@@ -286,6 +320,27 @@ to see **Look up artwork again**. The next ScreenScraper scan fetches the new pi
 
 Press **X** on a card to jot down an 80-character note (like "after the first boss") using the on-screen keyboard (START
 saves; clear text + START removes it).
+
+## Change several games at once
+
+Want to give ten games the same label or mark a whole series as Completed? Pick them on the shelf and change them
+together.
+
+1. Open a game's card with **X**, go to **Cozy extras** and choose **Pick several games**. You are back on the shelf with
+   that game marked, and the top line counts your picks ("3 selected").
+2. Move along the shelf as usual and press **A** to mark or unmark a game. Every marked game wears a tick.
+3. Press **START** for what to do with all of them:
+   - **Add a label:** puts one of your labels on every marked game (make labels on a game's card under **Stickers**).
+   - **Add to Favourites** or **Remove from Favourites**.
+   - **Set status:** Not started, Playing, Paused, Completed or Dropped, for all of them in one go. No keepsake card pops
+     up for each one.
+   - **Hide from the shelf:** hides them all, with one message saying how many. Bring them back under Settings → System →
+     Storage → **Hidden games** (on Android: Settings → Games → **Hidden games**).
+
+**B** leaves picking without changing anything. **SELECT** works as always while you pick (tap for Search, hold for
+Recent games). There is no way to delete several games at once, on purpose: delete a game from its own card.
+
+Picking works in the Shelf, Split and Cabinet looks. Easy shows one game at a time and has no picking.
 
 ## Hide or delete a game
 

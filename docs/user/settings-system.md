@@ -67,7 +67,8 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
 | **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
 | **Storage** | Space breakdown across games, saves, states, art and hidden games on pocket-ui OS and TrimUI Brick (shows free space, e.g. "41.2 GB free"). On pocket-ui for Android, **Hidden games** sits directly under Settings → Games. See [Storage](storage.md) |
-| **Save backup** | pocket-ui for Android only: **Export saves** writes the saves and save states of the games you play in pocket-ui (not those of other emulator apps) into one `pocket-ui-saves-<date>.zip` where you choose (Android asks), **Import saves** brings them back from one. Android deletes an app's saves when it is removed, so make one first. See [Save backup](android-mvp.md#save-backup) |
+| **Save backup** | pocket-ui for Android only: **Save mirror** atomically mirrors saves, save states and central settings to a visible `pocket-ui/` folder on internal storage or a removable card (Syncthing and backup friendly, with safe fresh-install restore that never overwrites newer saves), **Emulator app saves** adds read-safe snapshots of visible Dolphin, DuckStation, PPSSPP, NetherSX2 / AetherSX2 and Azahar / Citra saves under `pocket-ui/standalone-saves/`, and **Export saves** / **Import saves** write and restore a single `pocket-ui-saves-<date>.zip`. See [Save backup](android-mvp.md#save-backup) |
+| **Artwork storage** | pocket-ui for Android only: keeps box art, game pictures and manuals on **Internal storage** (the default) or a **microSD card**. Saves and settings always stay on internal storage. See [Artwork storage](android-mvp.md#artwork-storage) |
 | **Pocket Sync** | Sync saves directly between your Pockets using a 6-digit code, with no PC, account or cloud. Off by default. See [Your other Pockets](sync.md#your-other-pockets) |
 | **Backup & reset** | Back up or restore saves and settings to your SD card, or reset settings to defaults. See [Backup & reset](#backup--reset) |
 | **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume (pocket-ui OS and TrimUI Brick). See [Kids mode](kids-mode.md) |
@@ -220,16 +221,24 @@ live under Settings → System → [Advanced](#advanced).
 | **How you like to play** | One-click presets (The shelf, Easy, Enthusiast or Choose for yourself) for pocket-ui's extras. See [How you like to play](#how-you-like-to-play) |
 | **First-start setup** | Re-run the welcome wizard (language, Wi-Fi on Linux, games, layout) without touching games, saves or settings. See [Getting started](getting-started.md#3-first-start) |
 | **Organize multi-disc games** | Finds disc sets and offers to create a single `.m3u` playlist for each set. Existing playlists and disc files stay in place. On Android, the folder must allow writing. |
+| **Discord & feedback** | A QR code that opens our Discord on your phone, with the short address `discord.gg/sDqUV4M49g` to type instead. Say hi, ask questions and share feedback and ideas. The same page on every handheld and on Android. See [Discord & feedback](#discord--feedback) |
 | **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `pocket-ui/reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
 | **Last restart** | Only after an unexpected restart, for 30 days: its six-character code (for example `D140AK`). Press A to read what happened, on which version and day. See [Last restart code](safe-mode.md#last-restart-code) |
 | **Licences** | Android only: pocket-ui's licence and each emulator's, with where its source is, its commit and its patches, as a page of this manual (on pocket-ui OS the texts are in `/storage/pocket-ui/licences`, named under About) |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.11.2 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.12.0 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### Shortcuts
 
 Settings → Help & tools → **Shortcuts** (or press **X** on any Settings list or category bar, right after **START**) puts
 the everyday buttons on one calm screen, tailored to your handheld and active look (Easy omits letter jumps that do not
 exist there). Press **B** to return to the exact row you opened it from, or **HOME** to go straight back to your shelf.
+
+### Discord & feedback
+
+Settings → Help & tools → **Discord & feedback** shows a QR code for the pocket-ui community on Discord. Point your
+phone's camera at it to join, or type `discord.gg/sDqUV4M49g` in a browser. It's the place to say hi, ask questions and
+share feedback and ideas. Found a bug? **Report a problem** gathers the details a bug report needs; the QR code there
+downloads that report file, this one only opens Discord. Press **B** to go back.
 
 ### How you like to play
 

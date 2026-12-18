@@ -29,7 +29,7 @@ use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 use pocket_ui::trophy_browser::{self, BrowserAction, BrowserState, Filter, LowerTrophiesData, PaintLayout, TrophyBrowser};
 
-use super::{App, QuickMenu, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
+use super::{App, Item, QuickMenu, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 use pocket_ui::achievements::hardcore;
 use pocket_ui::achievements::snapshot::State;
 use pocket_ui::pause_saves::Saves;
@@ -153,6 +153,17 @@ impl AchievementsUi {
     pub fn tally(&self, data_dir: &Path, system: &str, rom: &Path) -> Option<Summary> {
         let user = self.user.as_deref()?;
         self.tallies.borrow_mut().entry(rom.to_path_buf()).or_insert_with(|| Summary::load_for(data_dir, Some(user), system, rom)).clone()
+    }
+
+    /// The badge of a game while browsing (`ra_badge`): signed in, a console RetroAchievements knows, and the kept tally
+    /// ([`AchievementsUi::tally`]: memory after the first look). Nothing is asked for here, whatever the tally's age.
+    pub fn badge(&self, data_dir: &Path, system: &str, rom: &Path) -> Option<pocket_ui::ra_badge::Badge> {
+        self.signed_in.as_ref()?;
+        pocket_ui::achievements::consoles::console_id(system)?;
+        if let Some(m) = &self.made_up {
+            return pocket_ui::ra_badge::Badge::of(m);
+        }
+        self.tally(data_dir, system, rom).as_ref().and_then(pocket_ui::ra_badge::Badge::of)
     }
 
     /// The game's cached full trophy list of the signed-in account (its list, else its offline play-session copy, with its
@@ -837,6 +848,23 @@ impl App {
         known.as_ref().and_then(case_line::line)
     }
 
+    /// The badge on the selected case while browsing ("12/40", gold once mastered; `ra_badge`): signed in, a console
+    /// RetroAchievements knows, and the game's kept tally with a set and an unlock. Only reads the tally kept in memory
+    /// (its file once, at the first look, as the case line does); never asks RetroAchievements, so scrolling stays
+    /// offline and smooth.
+    pub(crate) fn achievements_badge(&self, item: Item) -> Option<pocket_ui::ra_badge::Badge> {
+        self.achievements.signed_in.as_ref()?;
+        let (system, path) = self.item_rom(item)?;
+        self.achievements.badge(&self.data_dir, &system, &path)
+    }
+
+    /// Paints the selected case's badge on its front `(x, y, w, h)` ([`App::achievements_badge`]), when it has one.
+    pub(crate) fn paint_achievements_badge(&mut self, c: &mut Canvas, item: Item, front: (i32, i32, i32, i32)) {
+        if let Some(badge) = self.achievements_badge(item) {
+            pocket_ui::ra_badge::paint_on_front(c, &mut self.text, badge, front);
+        }
+    }
+
     /// A game ended: its tally is read again and asked fresh (`AchievementsUi::forget`).
     pub(crate) fn achievements_forget(&self, rom: &Path) {
         self.achievements.forget(rom);
@@ -1255,6 +1283,35 @@ mod tests {
 
     fn tally(unlocked: u32, updated: u64) -> Summary {
         Summary { game_id: 7, hash: "ab".into(), total: 60, unlocked, updated, ..Default::default() }
+    }
+
+    /// The badge while browsing reads the kept tally from memory after its first look: with its file gone it still says
+    /// the same (no file read per frame), and nothing is asked for or looked up, however old the numbers are. Signed out,
+    /// for a console RetroAchievements doesn't know, without a set or with nothing unlocked: no badge.
+    #[test]
+    fn the_browse_badge_reads_memory_only_and_never_asks() {
+        use pocket_ui::ra_badge::Badge;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let (rom, mastered, none, empty) = (Path::new("/roms/gba/Fusion.gba"), Path::new("/roms/gba/Zero.gba"), Path::new("/roms/gba/Kirby.gba"), Path::new("/roms/gba/Wars.gba"));
+        let ui = signed_in(data);
+        // Old numbers (updated at 1): `achievements_line` would ask for them again; the badge never does.
+        Summary { total: 40, unlocked: 12, ..tally(12, 1) }.save_for(data, Some("RetroFan"), "gba", rom);
+        Summary { total: 40, unlocked: 40, ..tally(40, 1) }.save_for(data, Some("RetroFan"), "gba", mastered);
+        Summary { total: 40, unlocked: 0, ..tally(0, 1) }.save_for(data, Some("RetroFan"), "gba", empty);
+        assert_eq!(ui.badge(data, "gba", rom), Some(Badge { unlocked: 12, total: 40 }));
+        assert!(ui.badge(data, "gba", mastered).is_some_and(Badge::mastered));
+        assert_eq!(ui.badge(data, "gba", none), None, "no tally kept");
+        assert_eq!(ui.badge(data, "gba", empty), None, "nothing unlocked: never 0/40");
+        std::fs::remove_dir_all(data.join("achievements")).unwrap();
+        for _ in 0..1000 {
+            assert_eq!(ui.badge(data, "gba", rom), Some(Badge { unlocked: 12, total: 40 }), "read from memory");
+        }
+        assert!(ui.asked_tallies.borrow().is_empty() && ui.looking_up.borrow().is_empty(), "nothing asked while browsing");
+        assert!(ui.set_fetch.borrow().is_empty() && ui.asked_sets.borrow().is_empty(), "no list fetched while browsing");
+        assert_eq!(ui.badge(data, "nosuchconsole", rom), None, "a console RetroAchievements doesn't know");
+        let out = AchievementsUi::load(data);
+        assert_eq!(out.badge(data, "gba", rom), None, "signed out");
     }
 
     /// Without Wi-Fi nothing is asked, whatever else; signed out, Wi-Fi isn't even looked at. On Wi-Fi a game is asked

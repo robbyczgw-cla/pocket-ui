@@ -780,7 +780,18 @@ pub struct OptRow {
     pub indent: bool,
     /// Left/Right change it (a cheat's line that only explains doesn't).
     pub fixed: bool,
+    /// What A does on a row that neither opens a page nor steps a value (Bluetooth's Connect, Disconnect, Turn on, Turn
+    /// off: one of `ACTION_HINTS`); its hints say so. None: the row's value decides (`hints_for`).
+    pub action: Option<&'static str>,
 }
+
+/// The hints of a row whose A does one thing (`OptRow::action`), by that word.
+pub const ACTION_HINTS: &[&[(&str, &str)]] = &[
+    &[("B", "Back"), ("A", "Connect")],
+    &[("B", "Back"), ("A", "Disconnect")],
+    &[("B", "Back"), ("A", "Turn on")],
+    &[("B", "Back"), ("A", "Turn off")],
+];
 
 impl OptRow {
     pub fn new(name: impl Into<String>, value: impl Into<String>, desc: impl Into<String>) -> OptRow {
@@ -996,6 +1007,11 @@ fn list_bottom(text: &mut Text, w: i32, h: i32, rows: &[OptRow], shown: (&str, &
 /// What B, A and Left/Right do on an options page's selected row: a page's row opens, a value changes, any other row
 /// is chosen; a row that only explains has Back alone.
 pub fn hints_for(row: Option<&OptRow>, explanation: bool) -> &'static [(&'static str, &'static str)] {
+    if let Some(hints) = row.and_then(|r| r.action).and_then(|a| ACTION_HINTS.iter().find(|h| h[1].1 == a)) {
+        if !explanation {
+            return hints;
+        }
+    }
     match row.map(|r| r.value.as_str()) {
         _ if explanation => &[("B", "Back")],
         // A row Left/Right don't change (an achievement, a cheat's line that only explains) promises no "< > Change"
@@ -1134,6 +1150,13 @@ mod tests {
         assert_eq!(hints_for(Some(&hardcore), false), VALUE_HINTS);
         let page = OptRow { fixed: true, ..OptRow::new("Emulator", ">", "") };
         assert_eq!(hints_for(Some(&page), false), [("B", "Back"), ("A", "Open")]);
+        // A row whose A does one thing (Options › Bluetooth): its word, no "< > Change" for its state ("Connected").
+        for (word, value) in [("Connect", "Paired"), ("Disconnect", "Connected"), ("Turn on", "Off"), ("Turn off", "On")] {
+            let device = OptRow { fixed: true, action: Some(word), ..OptRow::new("JBL Flip 5", value, "") };
+            assert_eq!(hints_for(Some(&device), false), [("B", "Back"), ("A", word)], "{word}");
+        }
+        let working = OptRow { fixed: true, ..OptRow::new("JBL Flip 5", "Connecting", "") };
+        assert_eq!(hints_for(Some(&working), false), [("B", "Back")], "nothing to press while it works");
     }
 
     #[test]

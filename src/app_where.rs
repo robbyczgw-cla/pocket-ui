@@ -119,6 +119,7 @@ fn settings_name(page: SettingsPage) -> String {
         Updates => "Updates",
         Battery(_) => "Battery",
         Shortcuts(_) => "Shortcuts",
+        Community => "Discord & feedback",
         Manual => "Manual",
         About => "About",
         Sync => "Sync",
@@ -148,6 +149,8 @@ fn settings_name(page: SettingsPage) -> String {
         Emulators => "Emulators",
         AndroidExtras => "Android extras",
         SaveBackup => "Save backup",
+        MediaPlace => "Artwork storage",
+        CardImport => "Card import",
         SleepPower => "SleepPower",
     }
     .into()
@@ -179,6 +182,7 @@ pub(crate) fn curator_name(page: &CuratorPage) -> &'static str {
         CuratorPage::Name(_) => "Name",
         CuratorPage::History(_) => "History",
         CuratorPage::Review(_) => "Review",
+        CuratorPage::Pick { .. } => "Pick",
     }
 }
 
@@ -195,6 +199,7 @@ fn card_mode(mode: &CardMode) -> Option<&'static str> {
         CardMode::Artwork(_) => Some("Artwork & match"),
         CardMode::More { .. } => Some("More"),
         CardMode::Patch { .. } => Some("Patch"),
+        CardMode::Inspect(_) => Some("Spin the box"),
     }
 }
 
@@ -218,6 +223,7 @@ fn pause_name(page: Page) -> String {
         Page::Table => "Table".into(),
         Page::PortPerf => "PortPerf".into(),
         Page::ShortcutList { sel } => format!("ShortcutList {sel}"),
+        Page::Bluetooth => "Bluetooth".into(),
         Page::QuitUnsaved { .. } => "QuitUnsaved".into(),
         Page::PowerOffUnsaved { .. } => "PowerOffUnsaved".into(),
     }
@@ -647,7 +653,8 @@ impl App {
                 (self.updates.sel, self.sleep_page.sel, self.about_mark(), self.sync_row(), self.tailscale_row(), self.romm_row(), self.bluetooth_row(), self.perf_fan_row(), self.achievements_row(), self.starter.mark()).hash(h);
                 self.pocket_sync_row().hash(h);
                 (self.tools_row(), self.pc_streaming_row(), self.backup_row(), self.web_row(), self.night_light_row(), self.storage_row(), self.gamelist_row(), self.gallery_row(), self.game_check_mark(), self.conflicts_mark(), self.curator_mark()).hash(h);
-                (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten(), self.multidisc_mark()).hash(h);
+                (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.card_import_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten(), self.multidisc_mark()).hash(h);
+                self.media_place_row().hash(h);
             }
             Place::Tour => self.tour_mark().hash(h),
             Place::Setup { .. } => self.setup.as_ref().map(|s| s.ui_mark()).hash(h),
@@ -688,6 +695,7 @@ impl App {
                 }
                 // The Big shelf's and Kids Mode's three-row pause (Continue, Stop, More).
                 (self.emu_choice_mark(), self.port_perf_mark(), self.kids.stop_selected, self.big_more_selected()).hash(h);
+                self.pause_bluetooth_mark().hash(h);
             }
             Place::Shelf(screen) => (screen, self.sel, self.starter.home_focus, self.starter.looking_around).hash(h),
         }

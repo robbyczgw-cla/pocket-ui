@@ -19,6 +19,23 @@ impl Section {
         }
     }
 
+    /// The one line under the section's name on its page.
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Play => "Start the game and choose how it runs.",
+            Saves => "Your progress, your save states and their backups.",
+            Info => "What the game is and how far you are.",
+            Media => "The manual, the 3D box and the pictures.",
+            Extras => "Your own touches, and tidying up.",
+        }
+    }
+
+    /// The section after this one (`forward`) or before it, as L1 and R1 step through the pages, round at the ends.
+    pub fn beside(self, forward: bool) -> Self {
+        let at = GRID.iter().position(|s| *s == self).unwrap_or(0);
+        GRID[(at + if forward { 1 } else { GRID.len() - 1 }) % GRID.len()]
+    }
+
     fn of(kind: RowKind) -> Self {
         use RowKind::*;
         match kind {
@@ -51,6 +68,13 @@ impl Section {
         }
         if self == Media {
             actions.push(BoxView);
+            actions.push(Inspect);
+        }
+        // "Pick several games" after the game's own touches, before the tidying rows (Into the crate, Delete, Hide),
+        // which stay the page's last ones.
+        if self == Extras && d.pick_several {
+            let at = actions.iter().position(|a| matches!(a, Row(RowKind::Crate | RowKind::Delete | RowKind::Hide))).unwrap_or(actions.len());
+            actions.insert(at, PickSeveral);
         }
         actions
     }
@@ -58,7 +82,7 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    Launch, Runner, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, BoxView, Row(RowKind),
+    Launch, Runner, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, PickSeveral, BoxView, Inspect, Row(RowKind),
 }
 
 impl Action {
@@ -76,10 +100,141 @@ impl Action {
             Self::Note => "Note",
             Self::Favourite if d.favorite => "Remove from Favourites",
             Self::Favourite => "Add to Favourites",
+            Self::PickSeveral => "Pick several games",
             Self::BoxView => "3D Box",
+            Self::Inspect => "Spin the box",
             Self::Row(kind) => d.rows.iter().find(|r| r.kind == kind).map_or("", |r| r.title.as_str()),
         }
     }
+
+    /// The line under the action's name on its section page: what it does, or what it holds now.
+    pub(super) fn page_line(self, d: &CardData) -> Option<Say> {
+        let words = |s: &str| Some(Say::Words(s.to_string()));
+        match self {
+            Self::Launch if d.hardcore => words(crate::achievements::hardcore::CARD_LINE),
+            Self::Launch if d.continue_at.is_some() => words("Continue right where you stopped."),
+            Self::Launch => words("Start the game."),
+            Self::Runner => words("The emulator this game starts in."),
+            Self::Performance => d.port.as_ref().map(|(line, _)| Say::Words(line.clone())),
+            Self::Console => words("The console's page and its emulators."),
+            Self::Slots => words("Pick up from one of your saved moments."),
+            Self::Description => words("What the game is about."),
+            Self::Facts => words("Developer, publisher, genre and more."),
+            Self::Rating => words("How far you are and how much you like it."),
+            Self::Note => match d.note.lines().map(str::trim).find(|l| !l.is_empty()) {
+                Some(first) => Some(Say::Name(first.to_string())),
+                None => words("No note yet. Press A to write one."),
+            },
+            Self::Favourite => words("Keep it close at hand in your Favourites."),
+            Self::PickSeveral => words("Mark more games on the shelf, then change them all at once."),
+            Self::BoxView => words("Turn the case over and read the back."),
+            Self::Inspect => words("Turn the whole case round and look at every side."),
+            // Game options' own line names its emulator, which "Runs on" shows beside it.
+            Self::Row(RowKind::GameOptions) => words("Picture, controls and speed for this game."),
+            Self::Row(kind) => match d.rows.iter().find(|r| r.kind == kind) {
+                Some(r) if !r.line.is_empty() => Some(Say::Words(r.line.clone())),
+                _ if kind == RowKind::Artwork => words("Cover, game match and fresh pictures."),
+                _ => None,
+            },
+        }
+    }
+
+    /// The value at the right of the action's row on its section page, where it has one.
+    pub(super) fn page_value(self, d: &CardData) -> Option<Say> {
+        match self {
+            Self::Launch => d.played.map(|(_, secs)| Say::Words(crate::recents::duration(secs))),
+            Self::Runner => d.rows.iter().find(|r| r.kind == RowKind::GameOptions).filter(|r| !r.line.is_empty()).map(|r| Say::Words(r.line.clone())),
+            Self::Slots => Some(Say::Words(d.saves.as_ref().map_or_else(|| "None".to_string(), |s| s.summary().0))),
+            Self::Facts => d.year.map(|y| Say::Name(y.to_string())),
+            Self::Rating if !d.plain => Some(Say::Words(d.status.label().to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// A line on a section page: words the table translates, or a name (a note, a year) painted as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Say {
+    Words(String),
+    Name(String),
+}
+
+impl Say {
+    fn name(&self) -> bool {
+        matches!(self, Say::Name(_))
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Say::Words(s) | Say::Name(s) => s,
+        }
+    }
+
+    fn fit(&self, text: &mut Text, px: u32, room: i32) -> String {
+        if self.name() { text.fit_name(Face::Body, px, self.text(), room) } else { text.fit(Face::Body, px, self.text(), room) }
+    }
+
+    fn wrap(&self, text: &mut Text, px: u32, room: i32) -> Vec<String> {
+        if self.name() { text.wrap_name(Face::Body, px, self.text(), room) } else { text.wrap_prose(Face::Body, px, self.text(), room) }
+    }
+
+    /// The width of `shown` (a piece fitted or wrapped from this line).
+    fn width(&self, text: &mut Text, px: u32, shown: &str) -> i32 {
+        if self.name() { text.literal(|t| t.width(Face::Body, px, shown)) } else { text.width(Face::Body, px, shown) }
+    }
+
+    fn draw(&self, c: &mut Canvas, text: &mut Text, px: u32, (x, base): (i32, i32), color: u32, shown: &str) -> i32 {
+        if self.name() { text.draw_name(c, Face::Body, px, x, base, color, shown) } else { text.draw(c, Face::Body, px, x, base, color, shown) }
+    }
+}
+
+/// The type sizes of a page row's name, largest first.
+const PAGE_TITLE: [u32; 4] = [37, 32, 28, 24];
+/// The value at the right of a row.
+const PAGE_VALUE: u32 = 28;
+/// The space round a row's words, and between the rows.
+const PAGE_PAD: i32 = 14;
+const PAGE_GAP: i32 = 8;
+
+/// One row of a section page, measured: its name, value and up to two lines under the name, and its height.
+struct PageRow {
+    title: (u32, String),
+    value: Option<(Say, String)>,
+    line: Option<(Say, u32, Vec<String>)>,
+    h: i32,
+}
+
+/// Measures `action`'s row `w` wide: the value takes what the name leaves (two fifths at least), the name the rest;
+/// the line under it wraps over two lines at most, a size smaller before it is cut.
+fn lay_row(text: &mut Text, d: &CardData, action: Action, w: i32) -> PageRow {
+    let inner = w - STRIPE - 56;
+    let name_w = text.width(Face::Title, PAGE_TITLE[0], action.label(d));
+    let value = action.page_value(d).map(|v| {
+        let shown = v.fit(text, PAGE_VALUE, (inner - name_w - 28).max(inner * 2 / 5));
+        (v, shown)
+    });
+    let value_w = value.as_ref().map_or(0, |(v, shown)| v.width(text, PAGE_VALUE, shown) + 28);
+    let title = text.fit_sizes(Face::Title, &PAGE_TITLE, action.label(d), inner - value_w);
+    let line = action.page_line(d).map(|say| {
+        let mut px = 26;
+        let mut lines = say.wrap(text, px, inner);
+        if lines.len() > 2 {
+            px = 24;
+            lines = say.wrap(text, px, inner);
+        }
+        if lines.len() > 2 {
+            let rest = lines[1..].join(" ");
+            lines.truncate(1);
+            lines.push(if say.name() { text.fit_name(Face::Body, px, &rest, inner) } else { text.fit(Face::Body, px, &rest, inner) });
+        }
+        (say, px, lines)
+    });
+    let tp = type_scale::px(title.0) as i32;
+    let h = match &line {
+        Some((_, px, lines)) if !lines.is_empty() => 2 * PAGE_PAD + tp + 6 + lines.len() as i32 * type_scale::line(*px, 6),
+        _ => type_scale::row(76, 37),
+    };
+    PageRow { title, value, line, h }
 }
 
 pub(super) struct Overview {
@@ -243,8 +398,14 @@ impl Card {
         if let Mode::Section { section, sel, actions } = &mut self.mode {
             let count = actions.len();
             match b {
-                Button::Up | Button::Left => *sel = (*sel + count - 1) % count,
-                Button::Down | Button::Right => *sel = (*sel + 1) % count,
+                Button::Up => *sel = (*sel + count - 1) % count,
+                Button::Down => *sel = (*sel + 1) % count,
+                // L1 and R1 (and the D-pad's sides) turn to the section before or after, its first row picked.
+                Button::L1 | Button::R1 | Button::Left | Button::Right => {
+                    let next = section.beside(matches!(b, Button::R1 | Button::Right));
+                    self.open_section_at(next, 0);
+                }
+                // B: back to the overview, the card of this section picked.
                 Button::South => self.mode = Mode::View,
                 Button::East => {
                     let (section, sel, pick) = (*section, *sel, actions[*sel]);
@@ -331,6 +492,11 @@ impl Card {
                 Out::None
             }
             Action::Favourite => Out::Favourite,
+            Action::PickSeveral => {
+                self.mode = Mode::View;
+                self.clear_return_section();
+                Out::PickSeveral
+            }
             Action::BoxView => {
                 if self.data.plain { return Out::None; }
                 self.mode = Mode::View;
@@ -339,6 +505,10 @@ impl Card {
                 self.box_from_shelf = false;
                 self.focus = None;
                 Out::Details { boxed: true }
+            }
+            Action::Inspect => {
+                if self.data.plain { return Out::None; }
+                self.open_inspect(section, sel)
             }
             Action::Row(kind) => {
                 if !self.data.rows.iter().any(|r| r.kind == kind) {
@@ -391,6 +561,18 @@ impl Card {
         if matches!(self.mode, Mode::Note(_)) {
             return self.paint(c, text, None, corner);
         }
+        // A section's own page, also under a sheet opened from one of its rows (B on the sheet comes back to it).
+        let page = match &self.mode {
+            Mode::Section { section, sel, .. } => Some((*section, *sel, true)),
+            Mode::View => None,
+            _ => self.overview.as_ref().and_then(|v| v.return_section).map(|(section, sel)| (section, sel, false)),
+        };
+        if let Some((section, sel, active)) = page {
+            self.paint_page(c, text, section, sel, active, corner);
+            if active { self.paint_hints(c, text) } else { self.paint_sheet(c, text) }
+            self.sheet_targets(hits);
+            return;
+        }
         let p = pal();
         c.clear(p.void);
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 72, p.dust));
@@ -431,6 +613,111 @@ impl Card {
         }
         self.paint_sheet(c, text);
         self.sheet_targets(hits);
+    }
+}
+
+impl Card {
+    /// A section's page (0.12): the game's name, the section's name and what it is for, then a calm row per action in
+    /// the Settings manner, its name, a line under it and its value at the right. Rows that don't fit scroll with the
+    /// selection. `active`: the page has the controls (else a sheet over it does, and nothing on it is operable).
+    fn paint_page(&self, c: &mut Canvas, text: &mut Text, section: Section, sel: usize, active: bool, corner: Option<&crate::status_corner::Corner>) {
+        let p = pal();
+        let d = &self.data;
+        c.clear(p.void);
+        let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 72, p.dust));
+        let room = crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN;
+        let game = text.fit_name(Face::Body, 32, &d.title, room);
+        text.draw_name(c, Face::Body, 32, MARGIN, 72, p.amber, &game);
+
+        // The section's name, and five marks at the right: where this page stands among them (L1 and R1).
+        let w = c.w - 2 * MARGIN;
+        let dot = type_scale::wide(12, 37);
+        let marks_w = 5 * dot + 4 * dot;
+        // Retro's letters come in whole steps: at 50 its name stood on the rows' step on the 1280x960 layouts and on
+        // 1080 lines, so the page had no heading. One step larger there, where it fits.
+        let sizes: &[u32] = if crate::retro::on() { &[64, 50, 42, 37] } else { &[50, 42, 37] };
+        let (px, title) = text.fit_sizes(Face::Title, sizes, section.title(), w - marks_w - 32);
+        let title_base = 72 + type_scale::px(px) as i32 + 18;
+        text.draw(c, Face::Title, px, MARGIN, title_base, p.chalk, &title);
+        let mid = title_base - type_scale::mid(px);
+        for (i, s) in GRID.into_iter().enumerate() {
+            let x = c.w - MARGIN - marks_w + i as i32 * 2 * dot;
+            let (color, inset) = if s == section { (p.amber, 0) } else { (mix(p.spine, p.dust, 90), dot / 4) };
+            if crate::retro::on() {
+                c.rect(x + inset, mid - dot / 2 + inset, dot - 2 * inset, dot - 2 * inset, color);
+            } else {
+                c.disc(x + dot / 2, mid, dot / 2 - inset, color);
+            }
+        }
+        let sub_base = title_base + type_scale::line(28, 16);
+        let (spx, sub) = text.fit_sizes(Face::Body, &[28, 26, 24], section.subtitle(), w);
+        text.draw(c, Face::Body, spx, MARGIN, sub_base, p.dust, &sub);
+
+        let top = sub_base + 30;
+        let bottom = crate::kit::content_bottom(c.h) - 8;
+        let rows: Vec<PageRow> = section.actions(d).into_iter().map(|a| lay_row(text, d, a, w)).collect();
+        let sel = sel.min(rows.len().saturating_sub(1));
+        let span = |from: usize, to: usize| rows[from..=to].iter().map(|r| r.h + PAGE_GAP).sum::<i32>() - PAGE_GAP;
+        // The first row shown: the earliest one from which the selection is still in view.
+        let mut first = 0;
+        while first < sel && span(first, sel) > bottom - top {
+            first += 1;
+        }
+        let mut last = first;
+        while last + 1 < rows.len() && span(first, last + 1) <= bottom - top {
+            last += 1;
+        }
+        self.sheet_rows.borrow_mut().clear();
+        let mut y = top;
+        for (i, row) in rows.iter().enumerate().take(last + 1).skip(first) {
+            let area = Area::new(MARGIN, y, w, row.h);
+            if active {
+                self.sheet_rows.borrow_mut().push((i, area));
+                probe_row(c, (area.x, area.y, area.w, area.h), i == sel);
+            }
+            paint_page_row(c, text, d.stripe, area, row, active && i == sel);
+            y += row.h + PAGE_GAP;
+        }
+        if rows.len() > last + 1 - first {
+            crate::kit::scrollbar(c, top, bottom - top, first, last + 1 - first, rows.len());
+        }
+        c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), p.void);
+    }
+}
+
+/// A row of a section page, the selected one on the label's paper as Settings' rows are.
+fn paint_page_row(c: &mut Canvas, text: &mut Text, stripe: u32, a: Area, row: &PageRow, selected: bool) {
+    let p = pal();
+    let (x, y, w, h) = (a.x, a.y, a.w, a.h);
+    if crate::retro::on() {
+        if selected { crate::retro::bar(c, x, y, w, h) } else { crate::retro::notched(c, x, y, w, h, p.spine) }
+    } else {
+        c.rect(x, y, w, h, if selected { p.label } else { p.spine });
+        if selected { lift_shadow(c, x, y + h, w, p.t); }
+    }
+    c.rect(x, y, STRIPE, h, if selected { stripe } else { mix(stripe, p.spine, 150) });
+    let (fg, dim, value_fg) = if selected { (p.ink, p.label_dust, p.ink) } else { (p.chalk, p.dust, p.amber) };
+    let tx = x + STRIPE + 28;
+    let right = x + w - 28;
+    let (tpx, title) = &row.title;
+    let tp = type_scale::px(*tpx) as i32;
+    let title_base = match &row.line {
+        Some((_, _, lines)) if !lines.is_empty() => y + PAGE_PAD + tp * 4 / 5,
+        _ => y + h / 2 + type_scale::mid(*tpx),
+    };
+    text.draw(c, Face::Title, *tpx, tx, title_base, fg, title);
+    if let Some((say, shown)) = &row.value {
+        let vw = say.width(text, PAGE_VALUE, shown);
+        let base = title_base - tp * 7 / 20 + type_scale::mid(PAGE_VALUE);
+        say.draw(c, text, PAGE_VALUE, (right - vw, base), value_fg, shown);
+    }
+    if let Some((say, px, lines)) = &row.line {
+        let step = type_scale::line(*px, 6);
+        let mut base = y + PAGE_PAD + tp + 6 + type_scale::px(*px) as i32 * 4 / 5;
+        for line in lines {
+            say.draw(c, text, *px, (tx, base), dim, line);
+            base += step;
+        }
     }
 }
 
@@ -535,6 +822,156 @@ mod tests {
         }
     }
 
+    /// What `card` paints at `w`x`h` as Game details: the strings with their ink, and how many pixels of the header's
+    /// case (magenta) show.
+    fn painted(card: &mut Card, w: u32, h: u32) -> (Vec<((i32, i32, i32, i32), String)>, usize) {
+        let mut text = Text::builtin();
+        let front = crate::cabinet_art::Pic::new(220, 240, 0xffff00ff);
+        let mut buf = vec![0; (w * h) as usize];
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| {
+            card.paint_details(&mut Canvas::new(&mut buf, w, h), &mut text, &front, 0x226644, &[], None, &mut HitMap::default());
+        });
+        let case = buf.iter().filter(|p| **p == 0xff00ff).count();
+        (drawn.into_iter().map(|(r, _, s)| (r, s)).collect(), case)
+    }
+
+    fn shows(drawn: &[((i32, i32, i32, i32), String)], s: &str) -> bool {
+        drawn.iter().any(|(_, d)| d == s)
+    }
+
+    /// Each of the five cards opens a page of its own over the whole screen: the overview (its case, the other cards) is
+    /// gone, the page names the game and the section, says what it is for, and lists every action of the section
+    /// with its line, full width.
+    #[test]
+    fn every_section_opens_as_a_full_page_with_every_action_and_its_line() {
+        for (keys, section) in [(&[][..], Play), (&[Button::Right][..], Saves), (&[Button::Down][..], Info),
+                                (&[Button::Down, Button::Right][..], Media), (&[Button::Down, Button::Down][..], Extras)] {
+            let mut card = card();
+            let (grid, case) = painted(&mut card, 1280, 960);
+            assert!(case > 0 && shows(&grid, "Cozy extras") && shows(&grid, "Play & options"), "the overview shows its cards");
+            for b in keys { card.press(*b); }
+            card.press(Button::East);
+            let (page, case) = painted(&mut card, 1280, 960);
+            assert_eq!(case, 0, "{section:?}: the case of the overview is not under the page");
+            assert!(shows(&page, "Lunar") && shows(&page, section.title()) && shows(&page, section.subtitle()), "{section:?}: {page:?}");
+            for other in GRID.into_iter().filter(|s| *s != section) {
+                assert!(!shows(&page, other.title()), "{section:?}: the {other:?} card is still painted");
+            }
+            for a in &section.actions(&card.data) {
+                let (_, label) = page.iter().find(|(_, s)| s == a.label(&card.data)).unwrap_or_else(|| panic!("{section:?}: no {a:?}"));
+                let ((x0, ..), _) = page.iter().find(|(_, s)| s == label).unwrap();
+                assert!(*x0 < 1280 / 4, "{section:?}: {a:?} starts at {x0}, not at the page's left");
+                if let Some(Say::Words(line)) = a.page_line(&card.data) {
+                    if !line.is_empty() { assert!(shows(&page, &line), "{section:?}: {a:?} has no line {line:?}"); }
+                }
+            }
+        }
+    }
+
+    /// L1 and R1 turn to the next and previous section's page (round at the ends) with its first row picked, the
+    /// D-pad's sides as well; B goes back to the overview with the card of the last page picked.
+    #[test]
+    fn l1_and_r1_turn_the_pages_and_b_returns_to_the_card_of_the_last_one() {
+        let mut card = card();
+        card.press(Button::Right);
+        card.press(Button::East);
+        card.press(Button::Down);
+        assert!(matches!(card.mode, Mode::Section { section: Saves, sel: 1, .. }));
+        assert!(card.hints().contains(&("L1 R1", "Switch section")), "{:?}", card.hints());
+        for (b, want) in [(Button::R1, Info), (Button::R1, Media), (Button::L1, Info), (Button::L1, Saves), (Button::L1, Play),
+                          (Button::L1, Extras), (Button::R1, Play), (Button::Left, Extras), (Button::Right, Play), (Button::R1, Saves),
+                          (Button::R1, Info), (Button::R1, Media)] {
+            assert_eq!(card.press(b), Out::None);
+            assert!(matches!(card.mode, Mode::Section { section, sel: 0, .. } if section == want), "{b:?} should open {want:?}");
+            let (page, _) = painted(&mut card, 1280, 960);
+            assert!(shows(&page, want.title()) && shows(&page, want.subtitle()));
+        }
+        assert!(!card.allows_repeat(Button::R1) && !card.allows_repeat(Button::Right) && card.allows_repeat(Button::Down));
+        card.press(Button::South);
+        assert!(matches!(card.mode, Mode::View) && card.on_grid());
+        assert_eq!(card.overview.as_ref().map(|v| v.selected), Some(Media), "B comes back to the card of the page last open");
+        // The grid goes on from there: up from Manual & media is Saves, A opens it again.
+        card.press(Button::Up);
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Section { section: Saves, sel: 0, .. }));
+    }
+
+    /// A sheet opened from a row of a page (Save states, Status and rating) is painted over that page, not over the
+    /// overview, and B on it comes back to the page on the same row.
+    #[test]
+    fn a_sheet_from_a_page_row_stands_over_that_page_and_b_comes_back_to_it() {
+        let mut card = card();
+        card.press(Button::Right);
+        card.press(Button::East);
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Slots));
+        let (under, case) = painted(&mut card, 1280, 960);
+        assert!(case == 0 && shows(&under, "Saves") && shows(&under, Saves.subtitle()) && !shows(&under, "Cozy extras"), "{under:?}");
+        card.press(Button::South);
+        assert!(matches!(card.mode, Mode::Section { section: Saves, sel: 0, .. }));
+        card.press(Button::R1);
+        card.press(Button::Down);
+        card.press(Button::Down);
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Status { .. }));
+        let (under, case) = painted(&mut card, 1280, 960);
+        assert!(case == 0 && shows(&under, Info.subtitle()) && !shows(&under, "Manual & media"), "{under:?}");
+        card.press(Button::South);
+        assert!(matches!(card.mode, Mode::Section { section: Info, sel: 2, .. }));
+    }
+
+    /// Info › About the game shows the record, not a second way to the sections' actions: no Game options, no
+    /// Artwork & match, no Stickers or Delete there, and Down on it never lands on such a row.
+    #[test]
+    fn about_the_game_lists_no_action_that_belongs_to_a_section_page() {
+        let mut card = card();
+        card.press(Button::Down);
+        card.press(Button::East);
+        card.press(Button::Down);
+        card.press(Button::East);
+        assert!(card.overview.as_ref().is_some_and(|v| v.report), "About the game is open");
+        let mut text = Text::builtin();
+        let mut buf = vec![0; 1280 * 960];
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| card.paint(&mut Canvas::new(&mut buf, 1280, 960), &mut text, None, None));
+        assert!(drawn.iter().any(|(_, _, s)| s == "Your game"), "the record is painted");
+        for row in &card.data.rows {
+            assert!(!drawn.iter().any(|(_, _, s)| *s == row.title), "About the game repeats {:?}", row.kind);
+        }
+        for _ in 0..4 { card.press(Button::Down); }
+        assert_eq!(card.focus, None, "Down scrolls the record, it picks no action row");
+    }
+
+    /// A page with more rows than its screen holds (Cozy extras with every row, 1280x720 in Large text) keeps the
+    /// picked row whole above the hints, the first one and the last one alike.
+    #[test]
+    fn a_long_page_keeps_the_picked_row_whole_on_a_short_screen_in_large_text() {
+        use crate::type_scale::{self, TextSize};
+        let mut d = CardData { title: "Lunar".into(), system: "Game Boy".into(), ..Default::default() };
+        for kind in [RowKind::Echoes, RowKind::Stickers, RowKind::Crate, RowKind::Delete, RowKind::Hide] {
+            d.rows.push(CuratorRow { kind, title: format!("{kind:?}"), line: "A line under the name".into() });
+        }
+        let mut card = Card::new(d);
+        card.show_details();
+        card.press(Button::Down);
+        card.press(Button::Down);
+        card.press(Button::East);
+        for size in [TextSize::Normal, TextSize::Large] {
+            type_scale::set(size);
+            let bottom = crate::kit::content_bottom(720);
+            for (presses, want) in [(0, "Note"), (1, "Hide")] {
+                for _ in 0..presses { card.press(Button::Up); }
+                let (page, _) = painted(&mut card, 1280, 720);
+                let ((_, y0, _, y1), _) = page.iter().find(|(_, s)| s == want).unwrap_or_else(|| panic!("{size:?}: {want} not shown"));
+                assert!(*y0 > 0 && *y1 < bottom, "{size:?}: {want} at {y0}..{y1}, the hints start at {bottom}");
+                let picked = card.sheet_rows.borrow().iter().find(|(i, _)| matches!(card.mode, Mode::Section { sel, .. } if sel == *i)).map(|(_, a)| *a);
+                let a = picked.expect("the picked row is in view");
+                assert!(a.y + a.h <= bottom, "{size:?}: the picked row ends at {} under the hints at {bottom}", a.y + a.h);
+            }
+            card.press(Button::Down);
+        }
+        type_scale::set(TextSize::Normal);
+    }
+
     #[test]
     fn header_case_eases_into_place_and_respects_motion() {
         use crate::{frame_clock, motion::{self, Motion}};
@@ -564,6 +1001,34 @@ mod tests {
         motion::set_level(Motion::Full);
     }
 
+    /// A card opened from a shelf list offers "Pick several games" on Cozy extras, after the game's own touches and before
+    /// the tidying rows (Hide stays the last one, Up from the first row); A on it closes the page and asks the shelf to
+    /// start picking. A card opened anywhere else does not offer it.
+    #[test]
+    fn cozy_extras_offers_picking_several_games_only_from_a_shelf() {
+        for offered in [true, false] {
+            let mut card = card();
+            card.data.pick_several = offered;
+            card.press(Button::Down);
+            card.press(Button::Down);
+            card.press(Button::East);
+            let Mode::Section { section: Extras, actions, .. } = &card.mode else { panic!("Cozy extras did not open") };
+            let at = actions.iter().position(|a| *a == Action::PickSeveral);
+            assert_eq!(at.is_some(), offered);
+            let Some(at) = at else { continue };
+            assert_eq!(actions[at - 1], Action::Row(RowKind::Stickers), "{actions:?}");
+            assert_eq!(actions[at + 1], Action::Row(RowKind::Hide), "{actions:?}");
+            let (drawn, _) = painted(&mut card, 1280, 720);
+            assert!(shows(&drawn, "Pick several games"), "{drawn:?}");
+            assert!(shows(&drawn, "Mark more games on the shelf, then change them all at once."), "{drawn:?}");
+            for _ in 0..at {
+                card.press(Button::Down);
+            }
+            assert_eq!(card.press(Button::East), Out::PickSeveral);
+            assert!(matches!(card.mode, Mode::View), "the page is gone for the shelf");
+        }
+    }
+
     #[test]
     fn play_and_extras_route_to_the_selected_game_action() {
         let mut card = card();
@@ -584,6 +1049,10 @@ mod tests {
         card.press(Button::Up);
         card.press(Button::East);
         assert!(matches!(card.mode, Mode::Section { section: Media, .. }));
+        // Up from the first row: the last, Spin the box; B back on it, and the 3D Box above it.
+        card.press(Button::Up);
+        assert_eq!(card.press(Button::East), Out::Inspect);
+        card.press(Button::South);
         card.press(Button::Up);
         assert_eq!(card.press(Button::East), Out::Details { boxed: true });
     }

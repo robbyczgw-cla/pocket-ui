@@ -184,3 +184,67 @@ fn textfit_031_description_is_reachable_below_the_facts() {
         assert!(all.split_whitespace().any(|w| w == rating), "{dimensions}: whole rating label {rating} missing");
     }
 }
+
+/// The keepsake card (`completed_card`): setting a game to Completed on its card brings it up with the game and the
+/// facts known; A or B puts it away; setting a completed game to Completed again does not bring it up; X in the status
+/// picker of a completed game shows it again. English at Normal and German at Large, at 640x480 and 720x720, nothing
+/// on it cut off or over other text.
+#[test]
+fn setting_a_game_to_completed_brings_up_its_keepsake_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let status = Command::new("python3").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .args(["-I", &format!("{ROOT}/scripts/curator-fake-library.py"), tmp.path().to_str().unwrap(), "dark"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("python3 for scripts/curator-fake-library.py");
+    assert!(status.success());
+    let stub = wayland(tmp.path());
+    // Y, all the way up, then down to Playing (one) or Completed (three), A.
+    let (playing, completed) = ("yuuuuuda", "yuuuuuddda");
+    let game = "info:split:gba:advance wars";
+    for (size, lang, text_size) in [("640x480", "en", "normal"), ("720x720", "de", "large"), ("1280x720", "en", "large")] {
+        let (heading, finished, today, keepsake) = if lang == "de" { ("Durchgespielt!", "Geschafft", "Heute", "Andenken") } else { ("Completed!", "Finished", "Today", "Keepsake") };
+        let at = |keys: &str| {
+            // Every shot from the same made-up data: the status set in one shot is not there for the next.
+            let data = tmp.path().join("data");
+            let keep = tmp.path().join("data-keep");
+            if !keep.exists() {
+                copy_dir(&data, &keep);
+            }
+            let _ = std::fs::remove_dir_all(&data);
+            copy_dir(&keep, &data);
+            shot(tmp.path(), stub.as_ref(), &format!("{game}:{keys}"), size, lang, text_size)
+        };
+        let name = format!("{size} {lang} {text_size}");
+        // Playing, then Completed: it comes up, with the name, the system and the day.
+        let (seen, problems) = at(&format!("{playing}{completed}"));
+        assert!(seen.contains(heading) && seen.contains("Advance Wars") && seen.contains(finished) && seen.contains(today), "{name}: no keepsake after Completed\n{seen}");
+        assert!(problems.trim().is_empty(), "{name}: {problems}");
+        // B or A puts it away.
+        for close in ["b", "a"] {
+            let (seen, _) = at(&format!("{playing}{completed}{close}"));
+            assert!(!seen.contains(heading), "{name}: {close} leaves it up\n{seen}");
+        }
+        // Completed again: not again by itself, but the picker offers it with X.
+        let (seen, _) = at(&format!("{playing}{completed}b{completed}"));
+        assert!(!seen.contains(heading), "{name}: Completed to Completed brought it up again\n{seen}");
+        let (seen, _) = at(&format!("{playing}{completed}by"));
+        assert!(seen.contains(keepsake), "{name}: the picker of a completed game has no X Keepsake\n{seen}");
+        let (seen, problems) = at(&format!("{playing}{completed}byX"));
+        assert!(seen.contains(heading) && seen.contains("Advance Wars"), "{name}: X didn't bring it back\n{seen}");
+        assert!(problems.trim().is_empty(), "{name}: {problems}");
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}

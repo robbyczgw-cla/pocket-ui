@@ -14,6 +14,7 @@ launching it? Press START on its card for [Game options](#game-options).
 | **Cheats** | Libretro cheat database plus your own `.cht` files (one-time Wi-Fi download on TrimUI). See [Cheats](options-cheats.md). |
 | **Shortcuts** | Toggle individual HOME + button in-game shortcuts. |
 | **Speed, rumble, fan** | Fast-forward speed, rewind, Earlier states, on-screen overlay, rumble, performance, fan and run-ahead. |
+| **Bluetooth** | Connect or disconnect headphones and controllers you already paired, without quitting the game ([Bluetooth in a game](bluetooth.md#in-a-game)). Only on handhelds with Bluetooth. |
 | **Zoom** | Magnify the paused frame 2x/3x for tiny text ([Zoom](big-text.md#zoom)). |
 | **Manual & notes** | Read the game manual, local guides or write a personal game note ([The pause menu](pause-menu.md)). |
 | **Runs on** | Pick which emulator/core runs this game or console (uses its own Save changes; see [Runs on](#runs-on)). |
@@ -30,7 +31,7 @@ not dimmed behind it as on the other pages):
 
 - **The whole screen**, large, as the game will show it: scaling, placement and screen frame.
 - **The 1:1 loupe** on its lower right corner: the pixels from the centre of the screen at their actual size, showing
-  scanlines, LCD grid, SimpleTex, Old TV mask, Trinitron grille and Smooth exactly as they look in motion. A small frame on the whole screen marks
+  scanlines, LCD grid, SimpleTex, Pixel Transparency, Old TV mask, Trinitron grille and Smooth exactly as they look in motion. A small frame on the whole screen marks
   where those pixels come from.
 
 The preview has the same size for every console: the list shows up to four rows (fewer with larger text) and scrolls when a
@@ -54,7 +55,7 @@ game leaves its other picture settings alone. Games that use both screens togeth
 
 ### Look
 
-Pick the vibe of your screen in one row. Handhelds include **LCD grid** and **SimpleTex**; TV consoles, arcade and computers include
+Pick the vibe of your screen in one row. Handhelds include **LCD grid**, **SimpleTex** and **Pixel Transparency**; TV consoles, arcade and computers include
 **Scanlines**, **Old TV** and **Trinitron**. **Custom** unlocks manual Sharpness and Effect combos below.
 
 | Choice | What it looks like |
@@ -65,6 +66,7 @@ Pick the vibe of your screen in one row. Handhelds include **LCD grid** and **Si
 | **Bloom** | Crisp image with gentle glow around bright highlights. |
 | **LCD grid** | Handhelds: fine dark pixel grid like a classic portable screen. |
 | **SimpleTex** | Handhelds: bright matte LCD micro-texture with a fine, non-darkening pixel grid and crisp edges at any scale. |
+| **Pixel Transparency** | Handhelds: reflective LCD backing with paper grain, subtle pixel drop shadows and a fine backing-filled pixel grid, tuned per handheld (inspired by [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by SkyWalker541, MIT). |
 | **Scanlines** | TV consoles, arcade and computers: subtle CRT scanlines that brighten naturally on light areas. |
 | **Old TV** | Scanlines plus a fine phosphor colour mask and soft glow (image only; pair with a [Screen frame](options-screen.md#screen-frame) for the TV cabinet). |
 | **Trinitron** | TV consoles, arcade and computers: bright flat CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and subtle horizontal phosphor glow. |
@@ -76,16 +78,16 @@ uses Sharp there for the same reason. One of the four that you picked before kee
 Picking a Look sets Sharpness and Effect together without touching scaling or frames. Any custom combo (like Soft +
 Scanlines, or LCD grid on PlayStation) displays under **Custom** automatically.
 
-Quick recommendations: **SimpleTex** or **LCD grid** on handhelds; **Trinitron** or **Old TV** + Integer scaling on NES, SNES, Mega Drive and PC Engine;
+Quick recommendations: **Pixel Transparency**, **SimpleTex** or **LCD grid** on handhelds; **Trinitron** or **Old TV** + Integer scaling on NES, SNES, Mega Drive and PC Engine;
 **Clean** on PlayStation, Saturn, N64, PSP, Dreamcast and DS.
 
-**LCD colours** *(GBA, shown with LCD grid and SimpleTex)*: **On** applies the richer, warmer palette GBA games were tuned for (turns
-on automatically with LCD grid or SimpleTex; hidden if the core's own colour correction is enabled under Options → Emulator).
+**LCD colours** *(GBA, shown with LCD grid, SimpleTex and Pixel Transparency)*: **On** applies the richer, warmer palette GBA games were tuned for (turns
+on automatically with LCD grid, SimpleTex or Pixel Transparency; hidden if the core's own colour correction is enabled under Options → Emulator).
 
 ### Custom: Sharpness and Effect
 
 Picking **Custom** reveals two sub-rows: **Sharpness** (**Sharp** hard pixels, **Crisp** balanced sub-pixels at any
-scale, **Soft** gentle blur) and **Effect** (**None**, **LCD grid**, **SimpleTex**, **Scanlines**, **Old TV**, **Trinitron**, **Bloom**, **Smooth**; all
+scale, **Soft** gentle blur) and **Effect** (**None**, **LCD grid**, **SimpleTex**, **Pixel Transparency**, **Scanlines**, **Old TV**, **Trinitron**, **Bloom**, **Smooth**; all
 available on any console, except the four above on H700 and RK3326 handhelds).
 
 ### Screen frame and Screen orientation

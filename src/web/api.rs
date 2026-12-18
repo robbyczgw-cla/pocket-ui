@@ -34,6 +34,8 @@ const WHOIS_FRESH: Duration = Duration::from_secs(60);
 pub const SHOT_EVERY: Duration = Duration::from_secs(10);
 /// Games in one list answer at most (a system of more pages through `offset`).
 const PAGE: usize = 600;
+/// A search lists at most this many of its best hits (after the filters).
+const SEARCH_MAX: usize = 200;
 /// What a pairing try that did not pair says, whatever the reason.
 pub const NOT_PAIRED: &str = "That code is not right, or no code is showing. On the Pocket: Settings › Connections › Web companion › Pair a browser.";
 /// A cover larger than this is not served (nor read).
@@ -44,6 +46,8 @@ const SHOT_MAX: u64 = 16 << 20;
 const SHOTS_MAX: usize = 60;
 /// Pairing tries are answered at most this often, whatever they were.
 pub const PAIR_SPACING: Duration = Duration::from_secs(1);
+/// A pairing try within [`PAIR_SPACING`] of the last one (status 429): not tried.
+pub const PAIR_WAIT: &str = "Wait a second, then type the code again.";
 /// The request line and headers must have arrived within this long (a client that sends a byte every few seconds
 /// would otherwise keep a worker).
 const HEAD_DEADLINE: Duration = Duration::from_secs(15);
@@ -389,9 +393,23 @@ fn same_origin(req: &Request) -> bool {
         Some(origin) => {
             let host = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).unwrap_or("");
             let probe = Request { headers: vec![("host".into(), host.to_string())], ..Request::default() };
-            probe.host().is_some() && probe.host() == req.host()
+            // The port too: another program on the same address (Android's 8080 beside anything else) is another site.
+            probe.host().is_some() && probe.host() == req.host() && port_of(host) == req.header("host").map_or(80, port_of)
         }
     }
+}
+
+/// The port of a Host header or an origin's authority ("192.168.1.42:8080"); 80 when none is written.
+fn port_of(authority: &str) -> u16 {
+    let after = match authority.trim().strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or("", |(_, tail)| tail),
+        None => authority.trim().rsplit_once(':').map_or("", |(_, p)| p).split('/').next().unwrap_or(""),
+    };
+    let digits = after.trim_start_matches(':');
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return 80;
+    }
+    digits.parse().unwrap_or(0)
 }
 
 pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -> Response {
@@ -474,7 +492,9 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
         ("POST", "/api/upload/part") => Ok(upload_part(ctx, req, body, &who)),
         ("POST", "/api/upload/cancel") => Ok(upload_cancel(ctx, req, &who)),
         ("POST", "/api/logout") => Ok(logout(ctx, &who)),
-        // Saves and states, Pocket Sync (`saves.rs`, `pockets.rs`).
+        // Saves and states, Pocket Sync (`saves.rs`, `pockets.rs`). Android's player keeps saves in its own folder
+        // (`pocket_sync::Layout::android`), not beside the games: there the lists say so and nothing is read or written.
+        (_, p) if p.starts_with("/api/saves") && crate::device::android_profile() => android_saves(p),
         (_, "/api/saves") => super::saves::list(ctx, req),
         (_, "/api/saves/file") => super::saves::download(ctx, req),
         (_, "/api/saves/zip") => super::saves::zip_of(ctx, req),
@@ -510,19 +530,19 @@ fn pair(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl Read) -> Response
         Ok(v) => v,
         Err(e) => return e,
     };
-    // A second after any try, for everybody: tries queue up behind this lock (also from several connections at once),
-    // so at most one a second is answered, whether a code is showing or not; five wrong ones end the code anyway.
-    let mut gate = ctx.wrong_code.lock().unwrap();
-    if let Some(at) = *gate {
-        let since = at.elapsed();
-        if since < PAIR_SPACING {
-            std::thread::sleep(PAIR_SPACING - since);
+    // At most one try a second, for everybody (also from several connections at once), whether a code is showing or
+    // not; five wrong ones end the code anyway. A try within the second is turned away at once, without being tried
+    // and without sleeping: no worker waits on the gate, so the three workers never starve behind tries.
+    let now = Instant::now();
+    {
+        let mut gate = ctx.wrong_code.lock().unwrap();
+        if gate.is_some_and(|at| now.saturating_duration_since(at) < PAIR_SPACING) {
+            return Response::error(429, PAIR_WAIT).with("Retry-After", "1");
         }
+        *gate = Some(now);
     }
     let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
-    let tried = auth::try_code(&mut ctx.shared.pairing.lock().unwrap(), code, Instant::now());
-    *gate = Some(Instant::now());
-    drop(gate);
+    let tried = auth::try_code(&mut ctx.shared.pairing.lock().unwrap(), code, now);
     match tried {
         Tried::Paired => {
             let mut name = auth::browser_name(req.header("user-agent").unwrap_or(""));
@@ -651,11 +671,18 @@ fn library_overview(ctx: &Ctx) -> Response {
     let have_index = ctx.shared.curator.lock().unwrap().is_some();
     let shelves: Vec<Value> = prefs.shelves.iter().enumerate().map(|(i, s)| json!({ "index": i, "name": s.name, "pinned": s.pinned })).collect();
     let favorites = lib.by_path.keys().filter(|p2| p.favorites.contains(*p2)).count();
+    // How many games of the library have each play status (for the library's "By status" lists).
+    let mut by_status: HashMap<&'static str, usize> = Status::ALL.iter().map(|st| (status_key(*st), 0)).collect();
+    for path in lib.by_path.keys() {
+        *by_status.entry(status_key(p.meta.status(path))).or_default() += 1;
+    }
     Response::json(
         200,
         &json!({
             "systems": systems,
             "favorites": favorites,
+            "statuses": by_status,
+            "games": lib.by_path.len(),
             "stickers": stickers,
             "shelves": shelves,
             "shelvesReady": have_index,
@@ -695,13 +722,65 @@ fn games(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     } else if let Some(q) = req.query("q") {
         let q: String = q.chars().take(80).collect();
         let hits = lib.search.search(&q, &|_| true);
-        (format!("“{q}”"), hits.into_iter().take(200).map(|h| (h.system, h.game)).collect())
+        // The filters first, then the best SEARCH_MAX: a game that matches both is never lost behind other hits.
+        let hits = filter(req, &lib, &p, hits.into_iter().map(|h| (h.system, h.game)).collect())?;
+        (format!("“{q}”"), hits.into_iter().take(SEARCH_MAX).collect())
+    } else if req.query("all").is_some() || filtered(req) {
+        // All games (`all=1`, or filters alone): every game of the library the filters keep, by name; filtered before
+        // the sort, so only what is shown is sorted. Pages of PAGE follow with `offset`.
+        let all: Vec<(usize, usize)> = lib.systems.iter().enumerate().flat_map(|(s, sys)| (0..sys.games.len()).map(move |g| (s, g))).collect();
+        let mut l = filter(req, &lib, &p, all)?;
+        l.sort_by_cached_key(|&(s, g)| lib.systems[s].games[g].name.to_lowercase());
+        ("All games".into(), l)
     } else {
         return Err(Response::error(400, "Which list?"));
     };
+    // Every list is filtered before its page is cut (a search and all games were filtered above already, before their
+    // cap and sort; filtering again keeps them as they are).
+    let list = filter(req, &lib, &p, list)?;
     let total = list.len();
     let rows: Vec<Value> = list.into_iter().skip(offset).take(PAGE).map(|(s, g)| row(ctx, &lib, &p, s, g)).collect();
     Ok(Response::json(200, &json!({ "title": title, "total": total, "offset": offset, "games": rows })))
+}
+
+/// The saves' answers in Android's handheld view: the two lists say `android` (the page names Settings › System › Save
+/// backup instead), every download and upload is refused.
+fn android_saves(path: &str) -> Result<Response, Response> {
+    match path {
+        "/api/saves" | "/api/saves/all" => Ok(Response::json(200, &json!({ "android": true }))),
+        _ => Err(Response::error(409, "On Android, back up saves on the Pocket: Settings › System › Save backup.")),
+    }
+}
+
+/// Whether the request narrows its list: `st` (a play status), `fav=1` (favourites only) or `find` (words in the name).
+fn filtered(req: &Request) -> bool {
+    req.query("st").is_some_and(|v| !v.is_empty()) || req.query("fav") == Some("1") || req.query("find").is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Narrows any list of `/api/games` (a system, a shelf, a search, or all games) by play status, favourites and words in the
+/// name, keeping its order. An unknown status is refused, never read as "any".
+fn filter(req: &Request, lib: &LibCache, p: &Player, list: Vec<(usize, usize)>) -> Result<Vec<(usize, usize)>, Response> {
+    let status = match req.query("st").filter(|v| !v.is_empty()) {
+        Some(k) => Some(parse_status(k).ok_or_else(|| Response::error(400, "Unknown status."))?),
+        None => None,
+    };
+    let fav = req.query("fav") == Some("1");
+    let words: Vec<String> = req.query("find").unwrap_or("").chars().take(80).collect::<String>().to_lowercase().split_whitespace().map(str::to_string).collect();
+    if status.is_none() && !fav && words.is_empty() {
+        return Ok(list);
+    }
+    Ok(list
+        .into_iter()
+        .filter(|&(s, g)| {
+            let game = &lib.systems[s].games[g];
+            status.is_none_or(|st| p.meta.status(&game.path) == st)
+                && (!fav || p.favorites.contains(&game.path))
+                && (words.is_empty() || {
+                    let name = game.name.to_lowercase();
+                    words.iter().all(|w| name.contains(w.as_str()))
+                })
+        })
+        .collect())
 }
 
 fn game(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
@@ -829,12 +908,12 @@ fn cover(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
         Some(_) if !crate::settings::game_pictures(&ctx.shared.data_dir) => return Err(Response::error(404, "No cover.")),
         Some(kind) => crate::game_pictures::path(&ctx.shared.data_dir, kind, system, rom),
     };
-    // The size first: a huge file in the covers folder is never read into memory.
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= COVER_MAX);
-    let mut bytes = Vec::new();
-    if !small || std::fs::File::open(&path).and_then(|f| f.take(COVER_MAX).read_to_end(&mut bytes)).is_err() {
-        return Err(Response::error(404, "No cover."));
-    }
+    // The size first (a huge file in the covers folder is never read into memory), and never through a link out of
+    // the artwork's place: the data folder, or the card's folder Android's Artwork storage moved it to
+    // (`media_place::dir`, where every picture path above starts).
+    let media = crate::media_place::dir(&ctx.shared.data_dir);
+    let root = if path.starts_with(&media) { media } else { ctx.shared.data_dir.clone() };
+    let bytes = super::files::read_inside(&path, &root, COVER_MAX).ok_or_else(|| Response::error(404, "No cover."))?;
     if !bytes.starts_with(b"\x89PNG") {
         return Err(Response::error(404, "No cover."));
     }
@@ -861,12 +940,9 @@ fn shot(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
         let stem = game.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         crate::screenshot::find(&ctx.roots.screenshots, &lib.systems[s].name, stem, at).ok_or_else(none)?
     };
-    // The size first, like the covers: a huge file in that folder is never read into memory.
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SHOT_MAX);
-    let mut bytes = Vec::new();
-    if !small || std::fs::File::open(&path).and_then(|f| f.take(SHOT_MAX).read_to_end(&mut bytes)).is_err() || !bytes.starts_with(b"\x89PNG") {
-        return Err(none());
-    }
+    // The size first, like the covers (a huge file in that folder is never read into memory), and never through a link
+    // out of the screenshots folder.
+    let bytes = super::files::read_inside(&path, &ctx.roots.screenshots, SHOT_MAX).filter(|b| b.starts_with(b"\x89PNG")).ok_or_else(none)?;
     // The name says when it was taken and never changes: the browser may keep it. A poster's name can come again (one
     // deleted, a clock set back): never kept.
     let cache = if req.query("poster").is_some() { "private, no-store" } else { "private, max-age=86400" };

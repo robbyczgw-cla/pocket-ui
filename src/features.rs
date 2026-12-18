@@ -63,7 +63,7 @@ pub struct Switches {
     pub seasons: u8,
     /// Settings › Look › Cozy extras › Played games on TV (settings.json's `tv_played`): saved spot by default.
     pub tv_played: crate::look_settings::TvPlayed,
-    /// Settings › Screen & sound › Lower screen: Game info, Achievements or Off.
+    /// Settings › Screen & sound › Lower screen: Game info, Game box, Achievements or Off.
     pub lower_screen: LowerMode,
     /// Settings › Look › Cozy extras › Companion (settings.json's `companion`): Cat on a new device, Off hides only the pet.
     pub companion: crate::room_props::Pet,
@@ -73,6 +73,10 @@ pub struct Switches {
     pub colours_before: crate::palette::Colours,
     /// Settings › Look › Cozy extras › Desk charge mode: off until the player turns it on.
     pub desk_charge: bool,
+    /// Settings › Screen & sound › While playing (settings.json's `lower_play`): Off, Console desk or Manual & notes.
+    pub lower_play: crate::lower_deck::LowerPlayMode,
+    /// Settings › Screen & sound › Headphone pause (settings.json's `headphone_pause_off` inverted): On by default.
+    pub headphone_pause: bool,
 }
 
 impl Default for Switches {
@@ -101,6 +105,8 @@ impl Default for Switches {
             colours: crate::palette::Colours::default(),
             colours_before: crate::palette::Colours::default(),
             desk_charge: false,
+            lower_play: crate::lower_deck::LowerPlayMode::Off,
+            headphone_pause: true,
         }
     }
 }
@@ -420,10 +426,10 @@ pub static FEATURES: &[Feature] = &[
         since: "0.10.0",
         switch: None,
         values: Some(Values {
-            names: &["Off", "Game info", "Achievements"],
+            names: &["Off", "Game info", "Game box", "Achievements"],
             preview_value: Some(1),
-            get: |s| match s.lower_screen { LowerMode::Off => 0, LowerMode::GameInfo => 1, LowerMode::Achievements => 2 },
-            set: |s, i| s.lower_screen = [LowerMode::Off, LowerMode::GameInfo, LowerMode::Achievements][i],
+            get: |s| match s.lower_screen { LowerMode::Off => 0, LowerMode::GameInfo => 1, LowerMode::GameBox => 2, LowerMode::Achievements => 3 },
+            set: |s, i| s.lower_screen = [LowerMode::Off, LowerMode::GameInfo, LowerMode::GameBox, LowerMode::Achievements][i],
         }),
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
@@ -1381,6 +1387,197 @@ pub static FEATURES: &[Feature] = &[
         todo: None,
         try_it: None,
     },
+    // ---- 0.12.0: choices (platform-filtered) and up to six platform-tailored lines on "Also new" ----
+    Feature {
+        id: "while_playing",
+        title: "While playing",
+        plain: "a console desk or manual below while playing",
+        line: "Keep save slots and quick buttons or your game's manual below while you play.",
+        place: "Settings › Screen & sound › While playing",
+        guide: "android-mvp.md#two-screens",
+        since: "0.12.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "Console desk", "Manual & notes"],
+            preview_value: None,
+            get: |s| crate::lower_deck::LowerPlayMode::ALL.iter().position(|m| *m == s.lower_play).unwrap_or(0),
+            set: |s, i| {
+                if let Some(m) = crate::lower_deck::LowerPlayMode::ALL.get(i) {
+                    s.lower_play = *m;
+                }
+            },
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::while_playing,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "headphone_pause",
+        title: "Headphone pause",
+        plain: "pause and mute when headphones disconnect",
+        line: "Mutes and pauses your game the moment headphones unplug. On by default.",
+        place: "Settings › Screen & sound › Headphone pause",
+        guide: "settings-sound.md#screen--sound",
+        since: "0.12.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "On"],
+            preview_value: None,
+            get: |s| usize::from(s.headphone_pause),
+            set: |s, i| s.headphone_pause = i == 1,
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::headphone_pause,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "lower_box_and_keys_012",
+        title: "Lower Game box & touch keyboard",
+        plain: "Lower Game box & touch keyboard",
+        line: "Turn 3D boxes under Lower screen and search with big lower keys.",
+        place: "Settings › Screen & sound › Lower screen",
+        guide: "android-mvp.md#two-screens",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::lower_screen,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "web_android_012",
+        title: "Web companion on Android",
+        plain: "Web companion on Android",
+        line: "Browse, rate and upload games from a browser on your home network.",
+        place: "Settings › Connections › Web companion",
+        guide: "web-companion.md#on-android",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::web_android,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "android_media_012",
+        title: "Memory card artwork & Save backup",
+        plain: "Memory card artwork & Save backup",
+        line: "Move covers to a memory card and mirror saves to pocket-ui/.",
+        place: "Settings › System › Artwork storage",
+        guide: "android-mvp.md#artwork-storage",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::android_media,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "spin_the_box_012",
+        title: "Spin the box",
+        plain: "Spin the box",
+        line: "Turn any game's 3D box under Game details › Manual & media.",
+        place: "Game details › Manual & media › Spin the box",
+        guide: "library.md#the-game-box",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::spin_the_box,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "game_details_pages_012",
+        title: "Calmer Game details & keepsakes",
+        plain: "Calmer Game details & keepsakes",
+        line: "Full-page sections with L1 and R1, plus a keepsake when finished.",
+        place: "Game card (X)",
+        guide: "library.md#your-keepsake-card",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::keepsake_card,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "pick_several_012",
+        title: "Pick several games at once",
+        plain: "Pick several games at once",
+        line: "Mark games under Cozy extras, then press START to edit them together.",
+        place: "Game card (X) › Cozy extras › Pick several games",
+        guide: "library.md#change-several-games-at-once",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::pick_several,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "bluetooth",
+        title: "Bluetooth in the pause menu",
+        plain: "Bluetooth in the pause menu",
+        line: "Connect paired audio and controllers under Options › Bluetooth.",
+        place: "Pause menu › Options › Bluetooth",
+        guide: "pause-menu.md#the-pause-menu-home",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::pause_bluetooth,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "card_import",
+        title: "Move from another card",
+        plain: "Move from another card",
+        line: "Copy games, saves, BIOS and covers from another card or USB drive.",
+        place: "Settings › Games › Move from another card",
+        guide: "bring-your-games.md#move-from-another-card",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::card_import,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "night_volume_012",
+        title: "Night volume",
+        plain: "Night volume",
+        line: "Three extra quiet steps below volume step 1 for late evenings.",
+        place: "Volume down below step 1",
+        guide: "settings-sound.md#screen--sound",
+        since: "0.12.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::night_volume,
+        todo: None,
+        try_it: None,
+    },
 ];
 
 /// The wired entries this device offers, as in Settings: no Stick lights without sticks, and services owned by
@@ -1560,24 +1757,54 @@ pub fn choose_list() -> Vec<usize> {
     available().filter(|(_, f)| f.switch.is_some() && !FIRST_START_ASKS.contains(&f.id)).map(|(i, _)| i).collect()
 }
 
-/// Whether this build has the card's feature: ScreenScraper only with pocket-ui's developer id, as its Settings row
-/// (`screenscraper::shown`). "New in this version" asks this; Settings › Tour shows no such card.
-pub fn in_this_build(f: &Feature) -> bool {
+/// Pure platform/hardware visibility check for `in_this_build` and release guards.
+pub fn in_this_build_for(
+    f: &Feature,
+    android: bool,
+    android_second_display: bool,
+    lower_play: bool,
+    two_screens_linux: bool,
+    has_bluetooth: bool,
+) -> bool {
     match f.id {
         "screenscraper" => crate::screenscraper::shown(),
         // Only where Game Boy Advance starts on armGBA: the Brick and the Smart Pro, Android (the H700 class keeps gpSP).
-        // On Android only where its core is in this app too, as the start decides (`play_route::own_core_here`).
         // On Android as the start decides for Game Boy Advance with nobody's choice (`play_route::own_core_here`): the APK's
         // default, and its core among the phone's (`Phone::cores`, the APK's own and downloaded ones).
         "armgba" => crate::h700_gba::armgba_default()
-            || (crate::device::android_profile()
+            || (android
                 && crate::play_route::armgba_default("gba")
                 && crate::play_route::phone().is_some_and(|p| p.own_core("gba") == Some(crate::armgba::CORE))),
         // Two screens arrived on dual-screen Android handhelds in 0.10.0; Linux single-screen devices have no lower
         // panel and RG DS Plus already had it before 0.10.0.
-        "lower_screen" => crate::device::android_profile() && crate::device::android_second_display(),
+        "lower_screen" => android && android_second_display,
+        // While playing (Console desk / Manual & notes) is Android dual-screen built-in panel only.
+        "while_playing" => android && lower_play,
+        // Lower Game box & touch keyboard apply only on handhelds with a built-in lower touch panel.
+        "lower_box_and_keys_012" => (android && lower_play) || (!android && two_screens_linux),
+        // Web companion already existed on Linux; 0.12 brings it to Android.
+        "web_android_012" => android,
+        // Android microSD artwork storage & visible pocket-ui/ save backup mirror are Android only.
+        "android_media_012" => android,
+        // In-game Pause menu › Options › Bluetooth applies only to Linux handhelds with a Bluetooth radio.
+        "bluetooth" => !android && has_bluetooth,
         _ => true,
     }
+}
+
+/// Whether this build has the card's feature: ScreenScraper only with pocket-ui's developer id, as its Settings row
+/// (`screenscraper::shown`). "New in this version" asks this; Settings › Tour shows no such card.
+pub fn in_this_build(f: &Feature) -> bool {
+    let android = crate::device::android_profile();
+    let mock_second = crate::proc::mock() && std::env::var_os(crate::second_screen::ENV).is_some_and(|v| !v.is_empty());
+    in_this_build_for(
+        f,
+        android,
+        crate::device::android_second_display() || (android && mock_second),
+        crate::second_display::lower_play_available() || (android && mock_second),
+        crate::device::current().model.is_some_and(|m| m.two_screens()) || (!android && mock_second),
+        !crate::system_ctl::no_bluetooth(),
+    )
 }
 
 /// A card's note under its line, across the page (the preview below gets smaller for it): what it sends where
@@ -1678,7 +1905,7 @@ pub fn check_release_has_tour(version: &str) -> Result<(), String> {
                     && !newer(f.since, core)
                     // Build/hardware-gated entries that do not appear on every handheld of this platform do not count
                     // toward the guaranteed minimum.
-                    && (android || f.id != "lower_screen")
+                    && in_this_build_for(f, android, false, false, false, false)
                     && f.id != "armgba"
             })
             .map(|(i, _)| i)
@@ -3168,8 +3395,8 @@ mod tests {
     fn every_minor_or_major_release_has_update_tour_entries() {
         // Guards Cargo.toml's current version automatically whenever it is bumped to a minor/major X.Y.0 release.
         check_release_has_tour(env!("CARGO_PKG_VERSION")).expect("current package version must satisfy release tour guard");
-        // Both shipped/planned minor releases from 0.9.0 onwards have entries on Linux and Android.
-        for v in ["0.9.0", "0.10.0"] {
+        // All shipped/planned minor releases from 0.9.0 onwards have entries on Linux and Android.
+        for v in ["0.9.0", "0.10.0", "0.11.0", "0.12.0"] {
             check_release_has_tour(v).unwrap_or_else(|e| panic!("{e}"));
         }
         // Patch releases are optional and never fail the minor/major guard.
@@ -3179,5 +3406,111 @@ mod tests {
             check_release_has_tour("99.0.0").is_err(),
             "release guard must reject a minor/major version with zero FEATURES entries"
         );
+    }
+
+    #[test]
+    fn the_0_12_update_is_platform_filtered_across_all_handhelds() {
+        let due_for = |seen: &str, current: &str, android: bool, android_second: bool, lower_play: bool, two_screens_linux: bool, has_bt: bool| -> Vec<&'static str> {
+            let seen = release_base(seen);
+            let current = release_base(current);
+            if !newer(current, seen) {
+                return Vec::new();
+            }
+            available_in(true, false, android)
+                .filter(|(_, f)| {
+                    newer(f.since, seen)
+                        && !newer(f.since, current)
+                        && in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt)
+                })
+                .map(|(_, f)| f.id)
+                .collect()
+        };
+
+        for prev in ["0.11.0", "0.11.1", "0.11.2"] {
+            for target in ["0.12.0", "0.12.0-rc.1", "0.12.0-android.1"] {
+                let linux = due_for(prev, target, false, false, false, false, true);
+                assert_eq!(
+                    linux,
+                    vec![
+                        "headphone_pause",
+                        "spin_the_box_012",
+                        "game_details_pages_012",
+                        "pick_several_012",
+                        "bluetooth",
+                        "card_import",
+                        "night_volume_012",
+                    ],
+                    "{prev} -> {target} Linux single-screen"
+                );
+                for forbidden in ["while_playing", "lower_box_and_keys_012", "web_android_012", "android_media_012"] {
+                    assert!(!linux.contains(&forbidden), "{forbidden} leaked onto single-screen Linux");
+                }
+
+                let linux_no_bt = due_for(prev, target, false, false, false, false, false);
+                assert!(!linux_no_bt.contains(&"bluetooth"), "Bluetooth card must stay hidden without a radio");
+                assert!(linux_no_bt.contains(&"card_import") && linux_no_bt.contains(&"headphone_pause"));
+
+                let linux_dual = due_for(prev, target, false, false, false, true, true);
+                assert!(linux_dual.contains(&"lower_box_and_keys_012"));
+                assert!(!linux_dual.contains(&"while_playing"));
+                assert!(!linux_dual.contains(&"web_android_012"));
+
+                let android_single = due_for(prev, target, true, false, false, false, false);
+                assert_eq!(
+                    android_single,
+                    vec![
+                        "headphone_pause",
+                        "web_android_012",
+                        "android_media_012",
+                        "spin_the_box_012",
+                        "game_details_pages_012",
+                        "pick_several_012",
+                        "night_volume_012",
+                    ],
+                    "{prev} -> {target} Android single-screen"
+                );
+                for forbidden in ["while_playing", "lower_box_and_keys_012", "bluetooth", "card_import"] {
+                    assert!(!android_single.contains(&forbidden), "{forbidden} leaked onto single-screen Android");
+                }
+
+                let android_dual = due_for(prev, target, true, true, true, false, false);
+                assert_eq!(
+                    android_dual,
+                    vec![
+                        "while_playing",
+                        "headphone_pause",
+                        "lower_box_and_keys_012",
+                        "web_android_012",
+                        "android_media_012",
+                        "spin_the_box_012",
+                        "game_details_pages_012",
+                        "pick_several_012",
+                        "night_volume_012",
+                    ],
+                    "{prev} -> {target} Android dual-screen"
+                );
+                assert!(!android_dual.contains(&"bluetooth") && !android_dual.contains(&"card_import"));
+            }
+        }
+
+        // Already on 0.12.0 or an 0.12.0 RC/Android build: never repeats the 0.12.0 tour.
+        for seen in ["0.12.0", "0.12.0-rc.1", "0.12.0-android.1"] {
+            assert!(due_all(Some(seen), "0.12.0").is_empty(), "seen {seen} should not re-trigger 0.12.0");
+            assert!(due_all(Some(seen), "0.12.0-android.2").is_empty(), "seen {seen} should not re-trigger 0.12.0-android.2");
+        }
+
+        // Every 0.12.0 entry follows registry hygiene and has translations across all shipped languages.
+        for f in FEATURES.iter().filter(|f| f.since == "0.12.0") {
+            assert_eq!((f.simple, f.enthusiast), (Pick::Keep, Pick::Keep), "{}: profiles must keep 0.12 choices", f.id);
+            assert!(f.switch.is_none(), "{}: 0.12 choices use Values or info-only", f.id);
+            assert!(f.line.len() <= 120, "{}: line too long ({})", f.id, f.line.len());
+            for text in [f.title, f.plain, f.line, f.place] {
+                assert!(!text.contains('—') && !text.contains('–'), "{}: dash in {text:?}", f.id);
+            }
+            for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
+                let tr_line = crate::i18n::tr_in(lang, f.line);
+                assert_ne!(tr_line, f.line, "{} missing {lang:?} translation for line", f.id);
+            }
+        }
     }
 }

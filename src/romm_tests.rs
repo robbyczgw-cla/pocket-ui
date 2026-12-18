@@ -502,7 +502,7 @@ fn covers_come_from_romm_into_the_cover_cache() {
     let dir = TestDir::new("romm-cover");
     let data = dir.join("data");
     let roms = dir.join("roms");
-    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let png = crate::testutil::png_of(20, 28, [10, 20, 30]);
     let fake = server().file(&format!("{S}/assets/romm/resources/roms/10/cover/big.png"), png.clone()).file(&format!("{S}/assets/romm/resources/roms/20/cover/big.png"), b"RIFF0000WEBP".to_vec());
     let cat = fetch_catalog(&fake, S, "t", &systems(&roms), &AtomicBool::new(false)).unwrap();
     let gb = &cat.games[0];
@@ -513,6 +513,118 @@ fn covers_come_from_romm_into_the_cover_cache() {
     let gba = &cat.games[1];
     assert!(!fetch_cover(&fake, S, "t", &data, gba, &gba.path_in(&roms.join("gba"))), "a picture we can't show is left to the box art download");
     assert!(std::fs::read_dir(data.join("covers/gb")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".part")));
+    // A picture cut off part way (a transfer that stopped at the size limit) starts like a PNG but never decodes whole:
+    // it is not kept, so the shelf never shows a broken cover and the other sources still get their turn.
+    let cut = &png[..png.len() - 20];
+    let fake = server().file(&format!("{S}/assets/romm/resources/roms/10/cover/big.png"), cut.to_vec());
+    let other = dir.join("data2");
+    assert!(!fetch_cover(&fake, S, "t", &other, gb, &path));
+    assert!(!crate::covers::cover_path(&other, "gb", &path).exists());
+    let left: Vec<_> = std::fs::read_dir(other.join("covers/gb")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "nothing left behind: {left:?}");
+}
+
+/// A Net that keeps the address and token of every file it is asked for and answers each with `body`.
+struct Recorder {
+    body: Vec<u8>,
+    asked: StdMutex<Vec<(String, String)>>,
+}
+
+impl Net for Recorder {
+    fn call(&self, _: &str, _: &str, _: Option<&str>, _: Option<&str>) -> Answer {
+        Answer::none()
+    }
+    fn fetch(&self, url: &str, token: &str, part: &Path, _size: u64, _stop: &AtomicBool, _progress: &(dyn Fn(u64) + Sync)) -> Fetched {
+        self.asked.lock().unwrap().push((url.to_string(), token.to_string()));
+        std::fs::write(part, &self.body).unwrap();
+        Fetched::Done
+    }
+}
+
+/// RomM's `url_cover` (a picture at its metadata source) is kept only when the server has no cover of its own, only as an
+/// https address with no login in it, and is fetched without the token: the pairing's token goes to the paired server
+/// and nowhere else. A server path that would climb out of itself is never asked.
+#[test]
+fn an_outside_cover_is_https_only_and_never_gets_the_token() {
+    let sys = SysInfo { id: "gba".into(), name: "Game Boy Advance".into(), folder: "roms/gba".into(), path: "/roms/gba".into(), extensions: vec!["gba".into()] };
+    let entry = |extra: &str| entry_from_json(format!(r#"{{"id":7,"fs_name":"Voxelburg.gba","fs_size_bytes":6{extra}}}"#).as_bytes(), &sys).unwrap().0;
+    let igdb = "https://images.igdb.example/igdb/image/upload/t_cover_big/co1abc.jpg";
+    assert_eq!(entry(&format!(r#","url_cover":"{igdb}""#)).cover_url.as_deref(), Some(igdb));
+    assert_eq!(entry(&format!(r#","url_cover":"{igdb}","path_cover_large":"/assets/romm/resources/roms/7/cover/big.png""#)).cover_url, None, "the server's own copy first");
+    // A login in the address (user and password before the host), made here so no such address stands in the source.
+    let with_login = ["https://player", ":pw", "@", "images.example/c.png"].concat();
+    for refused in ["http://images.example/c.png", with_login.as_str(), "https:///c.png", "javascript:alert(1)", "https://images.example/a b.png", "//images.example/c.png", ""] {
+        assert_eq!(entry(&format!(r#","url_cover":{}"#, serde_json::to_string(refused).unwrap())).cover_url, None, "{refused}");
+    }
+    let dir = TestDir::new("romm-outside-cover");
+    let data = dir.join("data");
+    let rom = Path::new("/roms/gba/Voxelburg.gba");
+    let net = Recorder { body: crate::testutil::png_of(12, 16, [9, 9, 9]), asked: StdMutex::new(Vec::new()) };
+    assert!(fetch_cover(&net, S, "secret-token", &data, &entry(&format!(r#","url_cover":"{igdb}""#)), rom));
+    assert_eq!(*net.asked.lock().unwrap(), [(igdb.to_string(), String::new())], "no token outside the server");
+    std::fs::remove_file(crate::covers::cover_path(&data, "gba", rom)).unwrap();
+    assert!(fetch_cover(&net, S, "secret-token", &data, &entry(r#","path_cover_large":"/assets/romm/resources/roms/7/cover/big.png?ts=1""#), rom));
+    assert_eq!(net.asked.lock().unwrap()[1], (format!("{S}/assets/romm/resources/roms/7/cover/big.png"), "secret-token".to_string()), "the paired server's own copy with it");
+    std::fs::remove_file(crate::covers::cover_path(&data, "gba", rom)).unwrap();
+    assert!(!fetch_cover(&net, S, "secret-token", &data, &entry(r#","path_cover_large":"/assets/../../api/users/me""#), rom));
+    assert!(!fetch_cover(&net, S, "secret-token", &data, &entry(r#","path_cover_large":"/assets/%2e%2e/%2e%2e/api/users/me""#), rom));
+    assert_eq!(net.asked.lock().unwrap().len(), 2, "a path out of the cover folder is never asked");
+}
+
+/// Through real sockets, both ways the Pocket talks (curl, and the plain-HTTP client Android uses at home): a cover asked
+/// without a token carries no Authorization header and no cookie, and a RomM cover that redirects to another server never
+/// takes the token along.
+#[test]
+fn the_token_never_reaches_another_server_on_any_way_to_it() {
+    use crate::testutil::{has_credentials, png_of, HttpMock, Reply};
+    let elsewhere = HttpMock::new(vec![("/c.png".into(), Reply::ok(png_of(10, 14, [1, 1, 1])))]);
+    // `localhost` and another port: another host and another origin than the paired `127.0.0.1` one.
+    let moved = format!("http://localhost:{}/c.png", elsewhere.url.rsplit(':').next().unwrap());
+    let romm = HttpMock::new(vec![("/assets/romm/resources/roms/7/cover/big.png".into(), Reply::redirect(&moved))]);
+    let curl = crate::romm_net::Curl::new();
+    let plain = crate::romm_net::Plain::new();
+    let nets: [(&str, &dyn Net); 2] = [("curl", &curl), ("plain", &plain)];
+    for (way, net) in nets {
+        let dir = TestDir::new("romm-token-stays");
+        let data = dir.join("data");
+        let rom = Path::new("/roms/gba/Voxelburg.gba");
+        let mut e = crate::testutil::romm_entry(7, "gba", "Voxelburg.gba", Some("/assets/romm/resources/roms/7/cover/big.png"), None);
+        fetch_cover(net, &romm.url, "secret-token", &data, &e, rom);
+        let at_romm = romm.heads("/assets/");
+        assert!(at_romm.last().is_some_and(|h| h.contains("Authorization: Bearer secret-token")), "{way}: the paired server gets it: {at_romm:?}");
+        // Asked without a token (an outside cover's way): nothing that logs in.
+        let _ = std::fs::remove_file(crate::covers::cover_path(&data, "gba", rom));
+        e.cover = Some("/c.png".into());
+        fetch_cover(net, &elsewhere.url, "", &data, &e, rom);
+        assert!(crate::covers::cover_path(&data, "gba", rom).is_file(), "{way}: the picture came");
+        let there = elsewhere.heads("/");
+        assert!(!there.is_empty() && there.iter().all(|h| !has_credentials(h) && !h.contains("secret-token")), "{way}: {there:?}");
+    }
+}
+
+/// A RomM that doesn't answer (the Pocket away from home) costs one try, not one per game, before the other sources
+/// take over; Off, not paired, or a game that has box art: RomM is not asked.
+#[test]
+fn box_art_from_romm_first_asks_a_silent_server_once_and_nothing_when_off() {
+    let server = "http://romm-first-silent.test:8080";
+    let games: Vec<(String, PathBuf)> = ["A", "B", "C"].iter().map(|s| ("gba".to_string(), PathBuf::from(format!("/roms/gba/{s}.gba")))).collect();
+    let list = || games.iter().enumerate().map(|(i, (_, p))| crate::testutil::romm_entry(i as u64 + 1, "gba", p.file_name().unwrap().to_str().unwrap(), Some("/assets/c.png"), None)).collect::<Vec<_>>();
+    let dir = TestDir::new("romm-first-silent");
+    let data = dir.join("data");
+    crate::testutil::romm_paired(&data, server, list(), true);
+    let offline = Fake { offline: true, ..Fake::default() };
+    assert_eq!(covers_first_with(&offline, &data, &games, &|| false), 0);
+    assert_eq!(offline.fetched.lock().unwrap().len(), 1, "one try, then the other sources");
+    let net = Recorder { body: crate::testutil::png_of(8, 8, [5, 5, 5]), asked: StdMutex::new(Vec::new()) };
+    assert_eq!(covers_first_with(&net, &data, &games, &|| true), 0, "a stopped run asks nothing");
+    assert_eq!(covers_first_with(&net, &data, &games, &|| false), 3);
+    assert_eq!(covers_first_with(&net, &data, &games, &|| false), 0, "box art there: nothing asked again");
+    assert_eq!(net.asked.lock().unwrap().len(), 3);
+    let off = dir.join("off");
+    crate::testutil::romm_paired(&off, server, list(), false);
+    assert_eq!(covers_first_with(&net, &off, &games, &|| false), 0);
+    assert_eq!(covers_first(&dir.join("not-paired"), &games, &|| false), 0);
+    assert_eq!(net.asked.lock().unwrap().len(), 3, "off or not paired: nothing asked");
 }
 
 /// RomM's description stands on the game card's back and info page, with its source named, as a gamelist's does.
@@ -617,6 +729,7 @@ fn find_by_index_matches_a_full_search() {
         parts: Vec::new(),
         launch: launch.map(str::to_string),
         cover: None,
+        cover_url: None,
         summary: None,
     };
     let mut cat = Catalog {
@@ -669,6 +782,7 @@ fn catalog_find_prefers_exact_case_and_falls_back_case_insensitively() {
         parts: Vec::new(),
         launch: launch.map(str::to_string),
         cover: None,
+        cover_url: None,
         summary: None,
     };
     let cat = Catalog {
@@ -702,6 +816,7 @@ fn catalog_find_refuses_an_ambiguous_case_insensitive_match() {
         parts: Vec::new(),
         launch: launch.map(str::to_string),
         cover: None,
+        cover_url: None,
         summary: None,
     };
     let mut cat = Catalog {

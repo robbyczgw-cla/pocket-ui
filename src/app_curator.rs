@@ -126,6 +126,8 @@ pub(crate) enum Page {
     History(Box<pocket_ui::history_page::HistoryPage>),
     /// The Year or Month in review (`app_history`).
     Review(Box<pocket_ui::history_page::ReviewPage>),
+    /// What to do with the games marked on the shelf, over it (`app_pick`).
+    Pick { sheet: Sheet, step: super::app_pick::Step },
 }
 
 /// What the App keeps for Curator.
@@ -1026,6 +1028,7 @@ impl App {
                     Some(name_page("New label", &name, Purpose::NewSticker(path), Some(back)))
                 }
             },
+            Page::Pick { sheet, step } => self.pick_sheet_press(sheet, step, b),
             Page::Options { mut sheet, item, acts } => match sheet.press(b) {
                 SheetOut::None | SheetOut::Adjust(..) => Some(Page::Options { sheet, item, acts }),
                 SheetOut::Back => None,
@@ -1080,6 +1083,8 @@ impl App {
                 let name = if name.is_empty() { "Shelf".to_string() } else { name };
                 let i = match over.filter(|i| *i < self.curator.prefs.shelves.len()) {
                     Some(i) => {
+                        // Every shelf's name is its own (a browser names a shelf by its place and name).
+                        let name = self.curator.prefs.unique_shelf_name(&name, Some(i));
                         let s = &mut self.curator.prefs.shelves[i];
                         s.lens = lens;
                         s.name = name;
@@ -1120,8 +1125,9 @@ impl App {
                 back
             }
             Purpose::RenameShelf(i) => {
-                if let Some(s) = self.curator.prefs.shelves.get_mut(i) {
-                    s.name = if name.is_empty() { s.name.clone() } else { name };
+                if !name.is_empty() && i < self.curator.prefs.shelves.len() {
+                    // Every shelf's name is its own (a browser names a shelf by its place and name).
+                    self.curator.prefs.shelves[i].name = self.curator.prefs.unique_shelf_name(&name, Some(i));
                 }
                 self.save_curator_prefs("Renamed");
                 None
@@ -1587,6 +1593,11 @@ impl App {
                 self.paint_sheet(c, sheet);
             }
             Page::Options { sheet, .. } => {
+                self.paint_home(c, false);
+                self.hits.clear();
+                self.paint_sheet(c, sheet);
+            }
+            Page::Pick { sheet, .. } => {
                 self.paint_home(c, false);
                 self.hits.clear();
                 self.paint_sheet(c, sheet);
@@ -2071,6 +2082,7 @@ impl App {
             Some(Page::Name(n)) => (6, n.kb.row * 16 + n.kb.col, n.kb.text.len(), n.kb.shift as usize, n.kb.symbols as usize),
             Some(Page::History(p)) => (7, p.sel, p.period.span as usize, p.period.first as usize, p.ready() as usize),
             Some(Page::Review(p)) => (8, p.card, p.period.first as usize, p.ready() as usize, 0),
+            Some(Page::Pick { sheet, step }) => (10, sheet.sel, sheet.rows.len(), matches!(step, super::app_pick::Step::Actions(_)) as usize, 0),
         }
     }
 
@@ -2314,7 +2326,7 @@ impl App {
             let keys: Vec<char> = match arg.parse::<usize>() {
                 Ok(downs) => vec!['d'; downs],
                 // Only a word of these keys ("battery=game" is the Battery line's, `battery_snapshot`).
-                Err(_) if !arg.chars().all(|k| "xydrlfcuab".contains(k)) => Vec::new(),
+                Err(_) if !arg.chars().all(|k| k == 'X' || "xydrlfcuab".contains(k)) => Vec::new(),
                 Err(_) => arg.chars().collect(),
             };
             for k in keys {
@@ -2327,8 +2339,9 @@ impl App {
                     'u' => Button::Up,
                     // A and B as the app takes them: A on a fact opens its list of games (Connections), B on that
                     // list comes back to the card.
-                    'a' | 'b' => {
-                        let b = if k == 'a' { CONFIRM } else { CANCEL };
+                    // X as the app takes it: in the status picker of a completed game, its keepsake (`app_completed_card`).
+                    'a' | 'b' | 'X' => {
+                        let b = match k { 'a' => CONFIRM, 'b' => CANCEL, _ => Button::North };
                         if self.card.is_some() {
                             self.card_input(b);
                         } else {

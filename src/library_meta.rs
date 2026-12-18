@@ -255,6 +255,52 @@ impl LibraryMeta {
         self.save()
     }
 
+    /// Several games at once (picked on the shelf, `app_pick`): each gets `status` as the player chose it, with one save.
+    /// When the card refuses the write, every game keeps what it had before.
+    pub fn set_status_many(&mut self, paths: &[PathBuf], status: Status) -> io::Result<()> {
+        self.batch(paths, |g| {
+            g.status = status;
+            g.status_set = true;
+        })
+    }
+
+    /// Several games hidden from every list at once, with one save; nothing changes when the card refuses the write.
+    pub fn set_hidden_many(&mut self, paths: &[PathBuf]) -> io::Result<()> {
+        self.batch(paths, |g| g.hidden = true)
+    }
+
+    /// The sticker `id` on each of `paths` that does not have it yet (none is taken off), with one save; returns how many
+    /// got it. Nothing changes when the card refuses the write.
+    pub fn add_sticker_many(&mut self, paths: &[PathBuf], id: u32) -> io::Result<usize> {
+        let mut added = 0;
+        self.batch(paths, |g| {
+            if !g.stickers.contains(&id) {
+                g.stickers.push(id);
+                added += 1;
+            }
+        })?;
+        Ok(added)
+    }
+
+    /// `change` on the entry of each game in `paths`, then one save; a failed save puts every entry back as it was.
+    fn batch(&mut self, paths: &[PathBuf], mut change: impl FnMut(&mut GameMeta)) -> io::Result<()> {
+        let before: Vec<(String, Option<GameMeta>)> = paths.iter().map(|p| (key(p), self.games.get(&key(p)).cloned())).collect();
+        for (k, _) in &before {
+            change(self.games.entry(k.clone()).or_default());
+        }
+        self.case_generation = next_case_generation();
+        let saved = self.save();
+        if saved.is_err() {
+            for (k, old) in before {
+                match old {
+                    Some(g) => self.games.insert(k, g),
+                    None => self.games.remove(&k),
+                };
+            }
+        }
+        saved
+    }
+
     /// The hidden games' paths, sorted.
     pub fn hidden(&self) -> Vec<PathBuf> {
         self.games.iter().filter(|(_, g)| g.hidden).map(|(k, _)| PathBuf::from(k)).collect()
@@ -474,6 +520,45 @@ mod tests {
     }
 
     const ZELDA: &str = "/storage/roms/gb/Legend of Zelda, The - Link's Awakening (USA, Europe) (Rev 2).gb";
+
+    /// Picked on the shelf (`app_pick`): three games get a status, a sticker and the hidden flag together, and a fresh
+    /// read of the file has all of it; a second sticker pass adds it to none twice.
+    #[test]
+    fn several_games_change_together_and_the_file_has_every_one() {
+        let d = dir("many");
+        let paths: Vec<PathBuf> = ["/roms/gb/A.gb", "/roms/gb/B.gb", "/roms/gb/C.gb"].iter().map(PathBuf::from).collect();
+        let mut m = LibraryMeta::load(&d);
+        let couch = m.add_sticker("Couch co-op").unwrap();
+        m.toggle_sticker(&paths[1], couch).unwrap();
+        m.set_status_many(&paths, Status::Completed).unwrap();
+        assert_eq!(m.add_sticker_many(&paths, couch).unwrap(), 2, "B had it already");
+        assert_eq!(m.add_sticker_many(&paths, couch).unwrap(), 0);
+        m.set_hidden_many(&paths[..2]).unwrap();
+        let read = LibraryMeta::load(&d);
+        for p in &paths {
+            let g = read.get(p);
+            assert_eq!(g.status, Status::Completed, "{p:?}");
+            assert!(g.status_set);
+            assert_eq!(g.stickers, vec![couch], "{p:?}");
+        }
+        assert_eq!(read.hidden(), paths[..2].to_vec());
+    }
+
+    /// The card refuses the write: no game of the batch shows a change the file does not have.
+    #[test]
+    fn a_batch_the_card_refuses_leaves_every_game_as_it_was() {
+        let d = dir("many-refused");
+        let paths: Vec<PathBuf> = ["/roms/gb/A.gb", "/roms/gb/B.gb"].iter().map(PathBuf::from).collect();
+        let mut m = LibraryMeta::load(&d);
+        m.set_status(&paths[0], Status::Playing).unwrap();
+        fs::remove_file(d.join("library.json")).unwrap();
+        fs::create_dir_all(d.join("library.json/blocked")).unwrap();
+        assert!(m.set_status_many(&paths, Status::Dropped).is_err());
+        assert!(m.set_hidden_many(&paths).is_err());
+        assert_eq!(m.status(&paths[0]), Status::Playing);
+        assert_eq!(m.get(&paths[1]), GameMeta::default());
+        assert!(!m.is_hidden(&paths[0]) && !m.is_hidden(&paths[1]));
+    }
 
     #[test]
     fn case_artwork_generation_tracks_edits_sync_access_and_a_fresh_load() {

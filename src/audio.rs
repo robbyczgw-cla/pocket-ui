@@ -14,10 +14,79 @@
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::ffi::{c_int,c_long,c_ulong,c_void};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 static MONO: AtomicBool = AtomicBool::new(false);
+/// Sub-floor night volume software gain (f32 bits, 0.0..=1.0), shared by game PCM (`Audio`) and UI sounds (`ui_sound`).
+/// Applies to pocket-ui's own player and UI mixer; external standalone emulators control their own mixers.
+#[cfg(not(test))]
+static SOFTWARE_GAIN: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+#[cfg(not(test))]
+static NIGHT_STEP: AtomicU8 = AtomicU8::new(0);
+/// Immediate safety mute latched when headphones disconnect while a game plays; cleared when playback resumes.
+#[cfg(not(test))]
+static DISCONNECT_MUTE: AtomicBool = AtomicBool::new(false);
+/// Settings › Screen & sound › Headphone pause: mute and pause at once when headphones disconnect (On by default).
+#[cfg(not(test))]
+static HEADPHONE_PAUSE: AtomicBool = AtomicBool::new(true);
+
+#[cfg(test)]
+pub(crate) struct TestGainState {
+    software_gain: AtomicU32,
+    night_step: AtomicU8,
+    disconnect_mute: AtomicBool,
+    headphone_pause: AtomicBool,
+}
+
+#[cfg(test)]
+impl Default for TestGainState {
+    fn default() -> Self {
+        Self {
+            software_gain: AtomicU32::new(1.0_f32.to_bits()),
+            night_step: AtomicU8::new(0),
+            disconnect_mute: AtomicBool::new(false),
+            headphone_pause: AtomicBool::new(true),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_GAIN_STATE: std::cell::RefCell<Arc<TestGainState>> =
+        std::cell::RefCell::new(Arc::new(TestGainState::default()));
+}
+
+#[cfg(test)]
+pub(crate) fn current_test_gain_state() -> Arc<TestGainState> {
+    TEST_GAIN_STATE.with(|cell| cell.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) struct TestGainScope {
+    prev: Arc<TestGainState>,
+}
+
+#[cfg(test)]
+impl Drop for TestGainScope {
+    fn drop(&mut self) {
+        TEST_GAIN_STATE.with(|cell| {
+            *cell.borrow_mut() = self.prev.clone();
+        });
+    }
+}
+
+/// Binds `state` as this thread's audio gain/mute/pause state until the returned scope drops.
+/// Worker threads spawned by `Audio`, `Quick`, `ui_sound`, and `audio_route` inherit their parent test's state so
+/// parallel unit tests never interfere with each other through process-wide atomics.
+#[cfg(test)]
+pub(crate) fn bind_test_gain_state(state: Arc<TestGainState>) -> TestGainScope {
+    let prev = TEST_GAIN_STATE.with(|cell| cell.replace(state));
+    TestGainScope { prev }
+}
+
+/// Quiet pause notice shown after headphones or Bluetooth audio disconnect during play.
+pub const HEADPHONES_DISCONNECTED_MSG: &str = "Headphones disconnected. Game paused.";
 
 /// Settings › Screen & sound › Mono audio: mix left and right channels into one mono signal on both outputs.
 pub fn mono() -> bool {
@@ -26,6 +95,116 @@ pub fn mono() -> bool {
 
 pub fn set_mono(on: bool) {
     MONO.store(on, Ordering::Relaxed);
+}
+
+/// Active sub-floor night volume software gain (0.0..=1.0) applied to both game PCM and UI sounds.
+pub fn software_gain() -> f32 {
+    #[cfg(not(test))]
+    let bits = SOFTWARE_GAIN.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = TEST_GAIN_STATE.with(|cell| cell.borrow().software_gain.load(Ordering::Relaxed));
+    f32::from_bits(bits).clamp(0.0, 1.0)
+}
+
+/// Active sub-floor night volume step (`0..=volume_steps::NIGHT_STEPS`, 0 = full hardware step).
+pub fn night_step() -> u8 {
+    #[cfg(not(test))]
+    { NIGHT_STEP.load(Ordering::Relaxed) }
+    #[cfg(test)]
+    { TEST_GAIN_STATE.with(|cell| cell.borrow().night_step.load(Ordering::Relaxed)) }
+}
+
+/// Sets the active sub-floor night volume step and updates the synchronized software gain for game PCM and UI sounds.
+pub fn set_night_step(step: u8) {
+    let clamped = step.min(crate::volume_steps::NIGHT_STEPS);
+    let gain_bits = crate::volume_steps::night_gain(clamped).to_bits();
+    #[cfg(not(test))]
+    {
+        NIGHT_STEP.store(clamped, Ordering::Relaxed);
+        SOFTWARE_GAIN.store(gain_bits, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    TEST_GAIN_STATE.with(|cell| {
+        let st = cell.borrow();
+        st.night_step.store(clamped, Ordering::Relaxed);
+        st.software_gain.store(gain_bits, Ordering::Relaxed);
+    });
+}
+
+/// Latches or clears the immediate game-audio mute triggered on headphone disconnect.
+pub fn set_disconnect_mute(muted: bool) {
+    #[cfg(not(test))]
+    DISCONNECT_MUTE.store(muted, Ordering::Release);
+    #[cfg(test)]
+    TEST_GAIN_STATE.with(|cell| cell.borrow().disconnect_mute.store(muted, Ordering::Release));
+}
+
+pub fn disconnect_muted() -> bool {
+    #[cfg(not(test))]
+    { DISCONNECT_MUTE.load(Ordering::Acquire) }
+    #[cfg(test)]
+    { TEST_GAIN_STATE.with(|cell| cell.borrow().disconnect_mute.load(Ordering::Acquire)) }
+}
+
+/// Settings › Screen & sound › Headphone pause (On unless switched off).
+pub fn headphone_pause() -> bool {
+    #[cfg(not(test))]
+    { HEADPHONE_PAUSE.load(Ordering::Relaxed) }
+    #[cfg(test)]
+    { TEST_GAIN_STATE.with(|cell| cell.borrow().headphone_pause.load(Ordering::Relaxed)) }
+}
+
+pub fn set_headphone_pause(on: bool) {
+    #[cfg(not(test))]
+    HEADPHONE_PAUSE.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    TEST_GAIN_STATE.with(|cell| cell.borrow().headphone_pause.store(on, Ordering::Relaxed));
+    if !on {
+        set_disconnect_mute(false);
+    }
+}
+
+/// Effective linear gain for game PCM output: 0.0 while disconnect-muted, otherwise [`software_gain`].
+pub fn effective_gain() -> f32 {
+    if disconnect_muted() { 0.0 } else { software_gain() }
+}
+
+/// RAII scope giving the current test thread (and any worker threads it spawns) an isolated, clean-default
+/// audio attenuation state, restoring the thread's previous state on drop.
+#[cfg(test)]
+pub(crate) struct GainTestGuard {
+    _scope: TestGainScope,
+}
+
+#[cfg(test)]
+impl GainTestGuard {
+    pub(crate) fn lock() -> Self {
+        Self { _scope: bind_test_gain_state(Arc::new(TestGainState::default())) }
+    }
+}
+
+/// Scales interleaved stereo `i16` frames in place from linear gain `from` to `to` with a smooth per-frame ramp
+/// to avoid clicks when stepping night volume or muting on headphone disconnect.
+pub fn apply_gain(samples: &mut [i16], from: f32, to: f32) {
+    let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+    if from >= 0.9999 && to >= 0.9999 {
+        return;
+    }
+    if from <= 0.0001 && to <= 0.0001 {
+        samples.fill(0);
+        return;
+    }
+    let frames = samples.len() / 2;
+    if frames == 0 {
+        return;
+    }
+    let constant = (to - from).abs() < 1e-6 || frames == 1;
+    let inv = if frames > 1 { 1.0 / (frames - 1) as f32 } else { 0.0 };
+    for (i, frame) in samples.chunks_exact_mut(2).enumerate() {
+        let g = if constant { to } else { from + (to - from) * (i as f32 * inv) };
+        frame[0] = (frame[0] as f32 * g).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        frame[1] = (frame[1] as f32 * g).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    }
 }
 
 /// Downmixes interleaved stereo `i16` frames in place to dual-mono (`(L + R) / 2` on both channels).
@@ -875,7 +1054,11 @@ impl Audio {
             startup::writer_target(base.max(cadence.load(Ordering::Relaxed)).max(target_grown.load(Ordering::Relaxed)),
                 startup_reserve.load(Ordering::Relaxed), first_queue.ever_played.load(Ordering::Relaxed))
         };
+        #[cfg(test)]
+        let test_gain = current_test_gain_state();
         std::thread::spawn(move || {
+            #[cfg(test)]
+            let _test_gain = bind_test_gain_state(test_gain);
             // Runs until the stream fails or `Audio` is dropped; then the stream is closed and the drop hears of it.
             let mut play = || {
                 let mut chunk = vec![0i16; CHUNK_FRAMES * 2];
@@ -942,18 +1125,29 @@ impl Audio {
                 // Back from a suspend (`hold`): the closed stream is replaced on the route of now, which may have changed meanwhile.
                 #[cfg(feature = "brick")]
                 let reopen_now = std::cell::Cell::new(false);
+                // Headphone pause latched its mute for the current Bluetooth drop (`set_disconnect_mute`).
+                #[cfg(feature = "brick")]
+                let bt_drop_latched = std::cell::Cell::new(false);
                 #[cfg(feature = "brick")]
                 let mut fit = |sink: &mut Sink, before_queue: bool| {
                     let want = Route::ring(&fl);
                     let bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
                     let moved = bt != on_bt;
                     if (sink.ring().is_some_and(|r| r != want) || moved || reopen_now.get()) && std::time::Instant::now() >= next_try.get() {
+                        // On Brick, Bluetooth headphones dropping falls back to the built-in speaker: latch immediate
+                        // silence before reopening on the speaker when Headphone pause is enabled. Once per drop: a
+                        // speaker stream that only opens on a later try must not mute again after the player resumed.
+                        if moved && on_bt && !bt && !bt_drop_latched.get() && !before_queue && headphone_pause() && !p.load(Ordering::Relaxed) {
+                            set_disconnect_mute(true);
+                            bt_drop_latched.set(true);
+                        }
                         if let Some(mut new) = reopen(want, &writer_stop) {
                             reopen_now.set(false);
                             new.observe(writer_diagnostics.clone());
                             println!("audio: {want:?} buffer ({} ms){}", want.us() / 1000, if moved { if bt { ", to the headphones" } else { ", to the speaker" } } else { "" });
                             *sink = new;
                             on_bt = bt;
+                            bt_drop_latched.set(false);
                             // A native PCM starts its hardware clock on these
                             // writes. Leave it prepared across the startup queue
                             // wait or while still paused; prefill runs once play
@@ -1012,6 +1206,8 @@ impl Audio {
                 // Startup uses the same short fade-in as resume, including after streaming a large
                 // restored SPU packet. A pause before the first sample stays silent too.
                 let mut was_paused = true;
+                // Track live gain across chunks so night-volume steps and disconnect mutes ramp without clicks.
+                let mut current_gain = effective_gain();
                 // This game's queue grew once already (a later game in the same process may grow again).
                 let mut grew = false;
                 while !stopped() {
@@ -1122,6 +1318,9 @@ impl Audio {
                             }
                         }
                     }
+                    let target_gain = effective_gain();
+                    apply_gain(&mut chunk, current_gain, target_gain);
+                    current_gain = target_gain;
                     crate::mark!("audio-write", "queued={} state={}", q.lock().unwrap().len() / 2,
                         health.state.load(Ordering::Relaxed));
                     // Blocks until the server has room: this thread runs at the sound card's pace.
@@ -1260,6 +1459,9 @@ impl Audio {
     /// Silences the output while the game is paused (pause menu); the stream itself keeps running.
     pub fn pause(&self, on: bool) {
         crate::mark!("audio-pause", "{on}");
+        if !on {
+            set_disconnect_mute(false);
+        }
         self.paused.store(on, Ordering::SeqCst);
         let _g = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
         self.wake.1.notify_all();
@@ -2764,6 +2966,7 @@ mod tests {
     #[cfg(feature = "brick")]
     #[test]
     fn the_brick_opens_the_game_stream_again_when_headphones_come_and_go() {
+        let _guard = GainTestGuard::lock();
         let bluetooth = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flags = Route { small: Arc::new(false.into()), decided: Arc::new(true.into()), bluetooth: bluetooth.clone() };
         let mut audio = Audio::start_with(bt_sink(), 48000.0, false, None, Some(flags), reopen_bt);
@@ -2794,6 +2997,7 @@ mod tests {
         bluetooth.store(false, Ordering::Relaxed);
         audio.push(&vec![100i16; 4800 * 2]);
         assert_eq!(wait(2), 2, "headphones gone: back to the speaker with one more");
+        assert!(disconnect_muted(), "Brick Bluetooth disconnect must latch disconnect mute before speaker playback");
         drop(audio);
     }
 
@@ -3864,6 +4068,125 @@ mod tests {
         drop(audio);
         *NATIVE_NEXT.lock().unwrap() = None;
     }
+
+    fn capturing_audio_pipeline() -> (Audio, Arc<Mutex<Vec<Vec<i16>>>>) {
+        struct Cap {
+            chunks: Arc<Mutex<Vec<Vec<i16>>>>,
+        }
+        unsafe extern "C" fn write(stream: *mut c_void, data: *const c_void, bytes: usize, _: *mut c_int) -> c_int {
+            let cap = unsafe { &*stream.cast::<Cap>() };
+            let samples = unsafe { std::slice::from_raw_parts(data.cast::<i16>(), bytes / 2) };
+            cap.chunks.lock().unwrap_or_else(|e| e.into_inner()).push(samples.to_vec());
+            0
+        }
+        unsafe extern "C" fn free(stream: *mut c_void) {
+            drop(unsafe { Box::from_raw(stream.cast::<Cap>()) });
+        }
+        let captured = Arc::new(Mutex::new(Vec::<Vec<i16>>::new()));
+        let sink = Sink::Pulse {
+            _lib: None,
+            stream: Box::into_raw(Box::new(Cap { chunks: captured.clone() })).cast(),
+            write,
+            latency: fake_latency,
+            free,
+            observation: Default::default(),
+        };
+        (Audio::start_with(sink, OUT_RATE as f64, false, None, None, |_| None), captured)
+    }
+
+    fn measure_settled_peak(audio: &mut Audio, captured: &Arc<Mutex<Vec<Vec<i16>>>>, tone: &[i16]) -> i16 {
+        for _ in 0..8 {
+            audio.push(tone);
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+        captured.lock().unwrap().clear();
+        for _ in 0..5 {
+            audio.push(tone);
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            let chunks = captured.lock().unwrap();
+            if chunks.len() >= 3 || std::time::Instant::now() >= deadline {
+                return chunks.iter().flat_map(|c| c.iter()).map(|s| s.saturating_abs()).max().unwrap_or(0);
+            }
+            drop(chunks);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn night_volume_scales_real_audio_pipeline_pcm() {
+        let _guard = GainTestGuard::lock();
+        let (mut audio, captured) = capturing_audio_pipeline();
+        let tone: Vec<i16> = (0..800).flat_map(|i| if i % 4 < 2 { [16_000, -16_000] } else { [-16_000, 16_000] }).collect();
+
+        set_night_step(0);
+        let p0 = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!((p0 - 16_000).abs() <= 400, "step 0 peak should be ~16000, got {p0}");
+
+        for (step, target) in [(1u8, 8_000i16), (2, 4_000), (3, 1_600)] {
+            set_night_step(step);
+            let peak = measure_settled_peak(&mut audio, &captured, &tone);
+            assert!((peak - target).abs() <= 350, "night step {step} peak should be ~{target}, got {peak}");
+        }
+    }
+
+    #[test]
+    fn disconnect_mute_silences_real_audio_pipeline_immediately() {
+        let _guard = GainTestGuard::lock();
+        let (mut audio, captured) = capturing_audio_pipeline();
+        let tone: Vec<i16> = (0..800).flat_map(|i| if i % 4 < 2 { [16_000, -16_000] } else { [-16_000, 16_000] }).collect();
+
+        // Playing at unity gain -> ~16,000 peak.
+        let before = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!((before - 16_000).abs() <= 400, "playing peak should be ~16000, got {before}");
+
+        // Headphone disconnect mute silences live PCM output immediately to exact zeros.
+        set_disconnect_mute(true);
+        let muted_peak = measure_settled_peak(&mut audio, &captured, &tone);
+        assert_eq!(muted_peak, 0, "disconnect mute must silence live PCM output completely, got peak {muted_peak}");
+        // Zeros keep flowing: the stream stays open and clocked (on H700 a game's blocking audio queue waits on that
+        // clock, `h700_volume`), the mute never closes or stalls it.
+        assert!(captured.lock().unwrap().len() >= 3, "disconnect mute must keep writing silence, not stall the stream");
+
+        // Resuming from pause clears disconnect mute and restores audio cleanly.
+        audio.pause(false);
+        assert!(!disconnect_muted(), "resuming from pause must clear disconnect mute");
+        let resumed_peak = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!((resumed_peak - 16_000).abs() <= 400, "resumed peak should be ~16000, got {resumed_peak}");
+    }
+
+    #[test]
+    fn parallel_tests_isolate_night_step_and_disconnect_mute_across_threads() {
+        let _guard = GainTestGuard::lock();
+        set_night_step(2);
+        set_disconnect_mute(false);
+        set_headphone_pause(true);
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let b2 = barrier.clone();
+        let noisy_sibling = std::thread::spawn(move || {
+            b2.wait();
+            for _ in 0..200 {
+                set_night_step(0);
+                set_night_step(3);
+                set_disconnect_mute(true);
+                set_headphone_pause(false);
+                std::thread::yield_now();
+            }
+        });
+
+        barrier.wait();
+        for _ in 0..200 {
+            assert_eq!(night_step(), 2, "sibling test thread must not overwrite this test's night_step");
+            assert!((software_gain() - crate::volume_steps::night_gain(2)).abs() < 1e-6, "sibling test thread must not overwrite software_gain");
+            assert!(!disconnect_muted(), "sibling test thread must not overwrite disconnect_muted");
+            assert!(headphone_pause(), "sibling test thread must not overwrite headphone_pause");
+            std::thread::yield_now();
+        }
+        noisy_sibling.join().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -3900,4 +4223,32 @@ fn downmix_mono_averages_channels_without_overflow_and_handles_odd_tail() {
     let mut empty: Vec<i16> = Vec::new();
     downmix_mono(&mut empty);
     assert!(empty.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn apply_gain_attenuates_real_pcm_to_50_25_10_percent_and_ramps_without_clicks() {
+    let base: Vec<i16> = (0..64).flat_map(|i| if i % 2 == 0 { [20_000, -20_000] } else { [-10_000, 10_000] }).collect();
+    for (step, expected_peak) in [(0u8, 20_000i16), (1, 10_000), (2, 5_000), (3, 2_000)] {
+        let g = crate::volume_steps::night_gain(step);
+        let mut buf = base.clone();
+        apply_gain(&mut buf, g, g);
+        assert_eq!(buf[0], expected_peak, "step {step} left peak");
+        assert_eq!(buf[1], -expected_peak, "step {step} right peak");
+        assert_eq!(buf[2], -expected_peak / 2, "step {step} second frame");
+    }
+    let mut muted = base.clone();
+    apply_gain(&mut muted, 0.0, 0.0);
+    assert!(muted.iter().all(|&s| s == 0), "0.0 gain must silence all PCM samples");
+
+    let mut ramp = vec![20_000i16; 256 * 2];
+    apply_gain(&mut ramp, 1.0, 0.5);
+    assert!(ramp[0] >= 19_900, "ramp starts near 1.0: {}", ramp[0]);
+    assert!((ramp[ramp.len() - 1] - 10_000).abs() <= 40, "ramp ends near 0.5: {}", ramp[ramp.len() - 1]);
+    for pair in ramp.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+        assert_eq!(pair[0][0], pair[0][1], "left and right scale identically per frame");
+        let delta = (pair[0][0] - pair[1][0]).abs();
+        assert!(delta <= 50, "per-frame ramp jump {delta} too steep");
+        assert!(pair[1][0] <= pair[0][0], "ramp must decrease monotonically");
+    }
 }

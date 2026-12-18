@@ -199,8 +199,8 @@ fn the_pause_controls_page_starts_with_the_stick_and_button_rows() {
     }
 }
 
-/// The game card has no Controls row any more (the controls card is gone): from its top down to its end, Hide from the shelf,
-/// no row says which button does what.
+/// The game card has no Controls row any more (the controls card is gone): neither its record from top to end nor any
+/// section page down to Hide from the shelf has a row that says which button does what.
 #[test]
 fn the_game_card_has_no_controls_row() {
     let card = Card::new();
@@ -209,7 +209,12 @@ fn the_game_card_has_no_controls_row() {
         seen += &card.screen(&format!("curator:card:snes:chrono:{downs}"), "640x480");
         seen.push('\n');
     }
-    assert!(seen.contains("Hide from the shelf"), "the card's end: {seen}");
+    // The rows of actions are on the five section pages; Cozy extras' ends with Hide from the shelf (Up from its first row).
+    for page in ["a", "ra", "da", "dra", "uau"] {
+        seen += &card.screen(&format!("details:snes:chrono:{page}"), "640x480");
+        seen.push('\n');
+    }
+    assert!(seen.contains("Hide from the shelf"), "the pages' end: {seen}");
     assert!(!seen.contains("Which button of the") && !seen.lines().any(|l| l.trim() == "Controls"), "no Controls row on the card: {seen}");
 }
 

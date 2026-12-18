@@ -117,6 +117,7 @@ UNIT_COVERAGE = {
     # The home screen's Continue list: missing, broken and unchanged lists, old pictures removed (docs/ANDROID-CONTINUE-WIDGET.md).
     'android_handheld/continue_feed.rs': [('src/android_handheld/continue_feed.rs','list_and_pictures_are_written_and_old_pictures_go'),('src/android_handheld/continue_feed.rs','pictures_get_a_new_name_when_the_case_changes')],
     'android_handheld/files.rs': [('src/android_handheld/files.rs','file_source_rule_handheld_activity_files'),('src/android_handheld/files.rs','file_source_rule_handheld_return_picture')],
+    'android_save_mirror.rs': [('src/android_save_mirror.rs','file_source_rule_mirror_prefs_state_and_manifest')],
     'android/player/src/play_cards.rs': [('src/android_player_tests.rs', 'file_source_rule_player_preferences_and_buttons')],
     'android/player/src/picture.rs': [('src/android_resolution_tests.rs', 'file_source_rule_android_core_options_migration')],
     'android_psp_memstick.rs': [('src/android_psp_memstick.rs', 'file_source_rule_psp_memstick_manifest_and_files')],
@@ -126,6 +127,7 @@ UNIT_COVERAGE = {
     'covers.rs': [('src/covers.rs', 'a_github_symlink_is_followed_to_the_picture_beside_it')],
     # Pocket-to-Pocket sync's connection; here, not at the end, where every new module's line lands.
     'pocket_sync_page.rs': [('src/pocket_sync_page.rs', 'file_source_rule_pocket_sync_prefs')],
+    'pocket_sync/crypto.rs': [('src/pocket_sync/crypto.rs', 'file_source_rule_http_framing')],
     'pocket_sync/net.rs': [('src/pocket_sync/net_tests.rs', 'file_source_rule_sync_peers_device_copies_and_saves')],
     'pocket_sync/log.rs': [('src/pocket_sync/log.rs', 'file_source_rule_pocket_sync_log')],
     'case_knows_art.rs': [('src/case_knows_art.rs', 'file_source_rule_case_rom_art')],
@@ -141,6 +143,8 @@ UNIT_COVERAGE = {
     'wifi.rs': [('src/wifi.rs', 'file_source_rule_wifi_configuration')],
     'android_games.rs': [('src/android_games.rs', 'file_source_rule_android_app_icons'), ('src/android_player_tests.rs', 'file_source_rule_player_preferences_and_buttons')],
     'platform/android_content.rs': [('src/platform/android_content.rs', 'file_source_rule_document_identity_cache')],
+    'volume_steps.rs': [('src/volume_steps.rs', 'night_volume_file_faults_and_roundtrip')],
+    'audio_route.rs': [('src/audio_route.rs', 'wired_jack_sysfs_faults_and_states')],
     'fn_keys.rs': [('src/fn_keys.rs', 'file_source_rule_kids_key_restore')],
     'core_prewarm.rs': [('src/core_prewarm.rs', 'file_source_rule_private_prefetch_elf')],
     'h700_gba.rs': [('src/h700_gba.rs', 'file_source_rule_gba_state_headers')],

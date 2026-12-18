@@ -26,6 +26,8 @@ pub mod n64_header;
 pub mod game_profiles_data;
 /// Automatic per-device and per-game compatibility profile resolution (`game_profiles`).
 pub mod game_profiles;
+/// Capability-based handheld profiles shared by Android and Linux (`handheld_profile`).
+pub mod handheld_profile;
 /// Screen scaling's start value per console and screen: Integer, or Aspect where Integer leaves much black (`smart_scale`).
 pub mod smart_scale;
 /// Options → Picture → Mode 7 for the Super Nintendo, the same on Linux and in Android's player (`mode7_hd`).
@@ -60,6 +62,8 @@ pub mod android_hotkeys;
 pub mod android_psp_memstick;
 /// A dual-screen Android handheld's lower display during a game of our player: black, or the paused deck (docs/ANDROID-DUAL-SCREEN.md).
 pub mod lower_deck;
+/// The companion deck on a dual-screen handheld's lower display while a one-screen game of our player runs: save slots, quick actions and live achievements.
+pub mod companion_deck;
 /// A game's start view (its cover, title and "Starting…" on black): Android's player and the Handheld view's hand-over to it.
 pub mod launch_start;
 #[cfg(any(target_os = "android", test))]
@@ -115,6 +119,8 @@ pub mod play_evidence;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "emscripten"))]
 pub mod storage_space;
+/// Where downloaded artwork is kept: the data folder, or a removable card on Android (`media_place`).
+pub mod media_place;
 #[cfg(unix)]
 pub mod stdio_log;
 

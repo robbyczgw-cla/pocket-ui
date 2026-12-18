@@ -58,3 +58,19 @@ next time they are. You find Low latency on ROCKNIX; the TrimUI Brick plays Blue
 
 Controllers always appear at the top of the scan list, followed by audio and other devices. Unnamed nearby Bluetooth
 beacons (phones, watches, TVs) are filtered out automatically, with a count shown at the bottom.
+
+## In a game
+
+You don't have to quit a game to switch headphones or wake up a controller. Open the pause menu, then **Options** →
+**Bluetooth**. It lists the Bluetooth switch and every device you already paired, each with its state (Paired or
+Connected).
+
+| Row | What A does |
+|---|---|
+| **Bluetooth** | Turns Bluetooth On or Off |
+| A paired device | Connects or disconnects it. The row says Connecting or Disconnecting while it works, and the menu keeps responding |
+
+When headphones or a speaker connect, the game's sound moves to them before the page says Connected. When they
+disconnect, the sound goes back to the handheld's speaker. Press B to go back to Options and Continue to play on.
+Pairing a new device, Search for devices, Low latency and forgetting a device stay here in Settings. If nothing is
+paired yet, the page says so and points you to Settings → Connections → Bluetooth.

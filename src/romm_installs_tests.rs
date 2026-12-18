@@ -236,7 +236,7 @@ fn a_game_sent_from_romms_page_lands_in_its_system_folder_and_romm_hears_it_is_d
 #[test]
 fn a_game_already_in_the_list_keeps_its_romm_name_and_one_on_the_card_is_never_replaced() {
     let dir = TestDir::new("romm-installs-listed");
-    let entry = Entry { id: 20, system: "gba".into(), file: "Attack on Voxelburg.gba".into(), name: "Voxelburg (list)".into(), size: 6, parts: vec![], launch: None, cover: None, summary: None };
+    let entry = Entry { id: 20, system: "gba".into(), file: "Attack on Voxelburg.gba".into(), name: "Voxelburg (list)".into(), size: 6, parts: vec![], launch: None, cover: None, cover_url: None, summary: None };
     let cat = Arc::new(Catalog { server: S.into(), games: vec![entry], ..Catalog::default() });
     let server = Server::new().queue("r-1", 20);
     let after = tick(&mut Asker::default(), quiet(), &server, &dir, Some(cat.clone())).unwrap();

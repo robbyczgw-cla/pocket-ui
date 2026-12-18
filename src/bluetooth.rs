@@ -385,6 +385,7 @@ pub fn explain(step: Step, raw: &str) -> String {
     ]) {
         match step {
             Step::Connecting => "The device did not answer. Switch it on (controllers: press the home button) and keep it close.",
+            Step::Disconnecting => "It did not answer. Switch the device off instead.",
             _ => "The device did not answer. Put it in pairing mode first (a controller's light flashes fast) and keep it close.",
         }
     } else {
@@ -485,6 +486,42 @@ pub fn connect_with_retries(bt: &dyn Bluetooth, addr: &str, pace: Pace) -> Resul
         }
     }
     Err(explain(Step::Connecting, &last))
+}
+
+/// Connects or disconnects a paired device; the error in plain words. Connected by itself in the meantime counts as
+/// connected (`AlreadyConnected`, or `info` says so).
+pub fn connect_or_disconnect(bt: &dyn Bluetooth, addr: &str, connect: bool) -> Result<(), String> {
+    if connect {
+        match bt.connect(addr) {
+            Err(e) if !e.contains("AlreadyConnected") && !bt.info(addr).is_some_and(|d| d.connected) => Err(explain(Step::Connecting, &e)),
+            _ => Ok(()),
+        }
+    } else {
+        bt.disconnect(addr).map_err(|e| explain(Step::Disconnecting, &e))
+    }
+}
+
+/// The pause menu's A on a paired device (`bluetooth_page::BluetoothPage::in_game`), run on a worker thread while the
+/// game stays paused: connects or disconnects it. For headphones or a speaker (`audio`) that changed, it then waits
+/// until the sound has followed (`settled`: PipeWire's default sink is the device, or no longer is; bounded by the
+/// caller) and tells the running game to look at its output again (`route`), so the game plays on the right output
+/// with the right quantum the moment the menu closes. A controller needs neither: the pad supervisor picks it up.
+pub fn toggle_in_game(
+    bt: &dyn Bluetooth,
+    addr: &str,
+    connect: bool,
+    audio: bool,
+    settled: impl FnOnce(&str, bool) -> bool,
+    route: impl FnOnce(),
+) -> Result<(), String> {
+    connect_or_disconnect(bt, addr, connect)?;
+    if audio {
+        if !settled(addr, connect) {
+            eprintln!("bluetooth: the sound did not follow {addr} yet; the game's route keeper follows it later");
+        }
+        route();
+    }
+    Ok(())
 }
 
 /// Runs `work` on its own thread and hands its result to `done` there. Never blocks the caller.
@@ -1393,5 +1430,58 @@ esac"#;
         assert!(err.contains("timed out"), "{err}");
         assert!(t0.elapsed() < ASK + Duration::from_secs(2));
         assert!(explain(Step::Pairing, &err).contains("did not answer"));
+    }
+
+    /// The pause menu's A on paired headphones, through a stand-in `bluetoothctl`: connecting waits for the sound to
+    /// follow the headphones and then tells the game; disconnecting the same the other way; a controller tells the
+    /// game nothing (no sound moves); a refused connect tells it nothing either and says why in plain words.
+    #[test]
+    fn in_game_headphones_move_the_sound_and_the_game_is_told_once_they_did() {
+        const SCRIPT: &str = r#"case "$*" in
+  "connect A0:5A:5D:11:22:33"|"connect 4C:B9:9B:0A:1B:2C") echo "Attempting to connect to $2"; echo "Connection successful" ;;
+  "disconnect "*) echo "Attempting to disconnect from $2"; echo "Successful disconnected"; echo "Disconnection successful" ;;
+  "connect 98:B6:E9:12:34:56") echo "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout"; exit 1 ;;
+  info*) cat $F/bluetoothctl-info-noise.txt ;;
+  *) echo "Invalid command"; exit 1 ;;
+esac"#;
+        let (_dir, prog, log) = fake_bluetoothctl("in-game", SCRIPT);
+        let bt = Bluetoothctl::with(&prog, None);
+        let speaker = "A0:5A:5D:11:22:33";
+        let (asked, told) = (std::cell::RefCell::new(Vec::new()), std::cell::Cell::new(0));
+        let settled = |a: &str, on: bool| {
+            asked.borrow_mut().push((a.to_string(), on));
+            true
+        };
+        toggle_in_game(&bt, speaker, true, true, settled, || told.set(told.get() + 1)).unwrap();
+        assert_eq!(*asked.borrow(), [(speaker.to_string(), true)], "the sound was awaited on the headphones");
+        assert_eq!(told.get(), 1, "the game was told after the headphones connected");
+        let settled = |a: &str, on: bool| {
+            asked.borrow_mut().push((a.to_string(), on));
+            false
+        };
+        // The sound took longer than the wait: the game is told all the same (its keeper follows on its own later).
+        toggle_in_game(&bt, speaker, false, true, settled, || told.set(told.get() + 1)).unwrap();
+        assert_eq!(asked.borrow().last(), Some(&(speaker.to_string(), false)));
+        assert_eq!(told.get(), 2, "the game was told after the headphones went");
+        // A controller: connected, nothing awaited, nothing told.
+        toggle_in_game(&bt, "4C:B9:9B:0A:1B:2C", true, false, |_, _| panic!("no sound to wait for"), || panic!("no sound moved")).unwrap();
+        // A refused connect: the reason in plain words, no wait, the game left alone.
+        let err = toggle_in_game(&bt, "98:B6:E9:12:34:56", true, true, |_, _| panic!("nothing connected"), || panic!("nothing moved")).unwrap_err();
+        assert!(!err.contains("org.bluez") && !err.is_empty(), "{err}");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.lines().any(|l| l == format!("connect {speaker}")) && calls.lines().any(|l| l == format!("disconnect {speaker}")), "{calls}");
+    }
+
+    /// A `bluetoothctl` that never answers (bluetoothd hung) ends at its own timeout with a plain error, and the game is
+    /// never told anything: the work runs on a thread, so the menu stays responsive meanwhile (`App::pause_bluetooth_input`).
+    #[test]
+    #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
+    fn timing_an_in_game_disconnect_that_hangs_ends_at_its_timeout() {
+        let (_dir, stuck, _) = fake_bluetoothctl("in-game-stuck", "sleep 60");
+        let bt = Bluetoothctl::with(&stuck, None);
+        let t0 = Instant::now();
+        let err = toggle_in_game(&bt, "A0:5A:5D:11:22:33", false, true, |_, _| panic!("nothing went"), || panic!("nothing moved")).unwrap_err();
+        assert!(t0.elapsed() < SHORT + Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert_eq!(err, "It did not answer. Switch the device off instead.");
     }
 }

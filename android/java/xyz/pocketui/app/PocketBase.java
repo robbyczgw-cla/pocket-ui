@@ -309,6 +309,11 @@ abstract class PocketBase extends NativeActivity {
         // The download rule shared with app updates and cores (NetworkRule).
         return Boolean.toString(NetworkRule.network(this) != null);
     }
+    /** The web companion's home networks (NetworkRule.lanLinks): Wi-Fi or Ethernet by Android's word, never mobile data
+     *  or a VPN's tunnel. Asked from the companion's own thread. */
+    public String lanLinks() {
+        return NetworkRule.lanLinks(this);
+    }
     public String librarySelection() {
         return folderPrefs().getString("tree", "") + "\n" + folderPrefs().getInt("revision", 0);
     }

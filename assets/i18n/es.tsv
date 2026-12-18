@@ -271,6 +271,10 @@ Label	Etiqueta
 
 # --- My rating, sort orders, Surprise me (Curator)
 Status and rating	Estado y puntuación
+Completed!	¡Completado!
+Finished	Terminado
+Well played!	¡Bien jugado!
+Keepsake	Recuerdo
 My rating	Mi puntuación
 Rating	Nota
 None. Press Y	Ninguna. Pulsa Y
@@ -795,6 +799,21 @@ Pairing did not work. Put the device in pairing mode first, then try again.	La v
 Paired, but it could not be set to reconnect by itself. Forget it and pair it again.	Vinculado, pero no se pudo configurar para reconectarse solo. Olvídalo y vincúlalo de nuevo.
 Paired, but it did not connect. Switch the device on and press A again.	Vinculado, pero no se conectó. Enciende el dispositivo y pulsa A otra vez.
 It did not disconnect. Switch the device off instead.	No se desconectó. Apaga el dispositivo.
+Options › Bluetooth	Opciones › Bluetooth
+Connect or disconnect paired headphones and controllers without leaving the game.	Conecta o desconecta auriculares y mandos vinculados sin salir del juego.
+Looking for paired devices	Buscando dispositivos vinculados
+It did not answer. Switch the device off instead.	No respondió. Apaga el dispositivo.
+A disconnects it. The sound goes back to the speaker.	A lo desconecta. El sonido vuelve al altavoz.
+A connects it. The game's sound moves to it.	A lo conecta. El sonido del juego pasa a él.
+A disconnects it.	A lo desconecta.
+A connects it. Turn it on first.	A lo conecta. Enciéndelo antes.
+Bluetooth is off. A turns it on.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	Bluetooth está desactivado. A lo activa.\nVincula auriculares o mandos nuevos en Ajustes › Conexiones › Bluetooth.
+Pair headphones or a controller in Settings › Connections › Bluetooth first.	Primero vincula unos auriculares o un mando en Ajustes › Conexiones › Bluetooth.
+A turns Bluetooth off.\nPair new headphones or controllers in Settings › Connections › Bluetooth.	A desactiva Bluetooth.\nVincula auriculares o mandos nuevos en Ajustes › Conexiones › Bluetooth.
+Bluetooth did not start	Bluetooth no se inició
+Bluetooth is starting	Bluetooth se está iniciando
+No paired devices yet	Aún no hay dispositivos vinculados
+Bluetooth is not available	Bluetooth no está disponible
 It could not be forgotten. Switch Bluetooth off and on, then try again.	No se pudo olvidar. Desactiva y activa Bluetooth, y vuelve a intentarlo.
 Connected	Conectado
 Trusted	De confianza
@@ -3295,6 +3314,10 @@ Not listening	Sin escuchar
 {t} It tries again every 30 seconds.	{t} Lo intenta de nuevo cada 30 segundos.
 Waiting for Wi-Fi	Esperando al Wi-Fi
 It listens on your Wi-Fi and on Tailscale. Connect to Wi-Fi (Settings › Connections › Wi-Fi) or switch Tailscale on.	Escucha en tu Wi-Fi y en Tailscale. Conéctate a Wi-Fi (Ajustes › Conexiones › Wi-Fi) o activa Tailscale.
+Turn on to browse your library in any browser on your home network. The URL appears here.	Actívalo para ver tu biblioteca en cualquier navegador de tu red doméstica. La dirección aparece aquí.
+It listens on your home network. Connect to a network in Android's settings.	Escucha en tu red doméstica. Conéctate a una red en los ajustes de Android.
+Every browser needs a code. Unencrypted, so use it on your home network only. Pauses while gaming.	Cada navegador necesita un código. Sin cifrar, así que úsalo solo en tu red doméstica. Se pausa mientras juegas.
+Another app is using port {n}.	Otra app está usando el puerto {n}.
 Pair a browser	Vincular un navegador
 No code: the Pocket gave no random numbers.	Sin código: el Pocket no dio números aleatorios.
 1.  Scan this with your phone's camera,	1.  Escanea esto con la cámara del teléfono,
@@ -4875,6 +4898,11 @@ Darken solar sensor	Sensor solar: menos luz
 Brighten Solar Sensor	Sensor solar: más luz
 Darken Solar Sensor	Sensor solar: menos luz
 Game info	Info del juego
+Game box	Caja del juego
+Shows the selected game's box below, to turn with your finger.	Muestra la caja del juego elegido abajo, para girarla con el dedo.
+Front	Frente
+Spine	Lomo
+Back​	Dorso
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Mando Android / Controles táctiles: Consola
@@ -5651,6 +5679,9 @@ Search all RomM games	Buscar en todo RomM
 Every game here and on RomM is searched, {n} in all. Small typos are fine.	Se busca en todos los juegos de aquí y de RomM, {n} en total. Los pequeños errores no importan.
 Box art comes only for games on this Pocket.	Solo los juegos de este Pocket reciben portada.
 Box art for every RomM game. Takes SD card space.	Portada para cada juego de RomM. Ocupa espacio en la SD.
+Box art from RomM first	Portadas de RomM primero
+Your RomM covers come first, then the usual sources.	Primero tus portadas de RomM, luego las fuentes habituales.
+Off: box art from the usual sources first.	Desactivado: portadas de las fuentes habituales primero.
 Deletes pictures of RomM games not on this Pocket.	Borra imágenes de juegos de RomM que no están aquí.
 Delete {s} of pictures?	¿Borrar {s} de imágenes?
 Delete {s} of pictures? Press A again; B keeps them.	¿Borrar {s} de imágenes? Pulsa A otra vez; B las conserva.
@@ -5771,6 +5802,10 @@ New save from {s}	Nueva partida de {s}
 Save given to {s}	Partida enviada a {s}
 Not synced with {s}: pair again	Sin sincronizar con {s}: vincula de nuevo
 Not synced with {s}: it did not answer right	Sin sincronizar con {s}: no respondió bien
+Not synced with {s}: update both handhelds	Sin sincronizar con {s}: actualiza ambas consolas
+Update needed	Actualización necesaria
+Update pocket-ui on both handhelds to sync.	Actualiza pocket-ui en ambas consolas para sincronizar.
+Pair again to sync with this handheld.	Vuelve a vincular para sincronizar con esta consola.
 1 save not synced with {s}	1 partida sin sincronizar con {s}
 {n} saves not synced with {s}	{n} partidas sin sincronizar con {s}
 A: sync status and recent saves. X: unpair.	A: estado y partidas. X: olvidar.
@@ -6801,6 +6836,12 @@ Wii U games play in Cemu's Android build, which isn't installed. Get it from git
 Custom LEDs	LEDs personalizados
 Set each light's colour, effect and brightness on its own under Custom LEDs.	Ajusta el color, efecto y brillo de cada luz por separado en LEDs personalizados.
 The essential buttons at a glance, on one page.	Los botones esenciales de un vistazo, en una página.
+Discord & feedback	Discord y opiniones
+Join our community on Discord: scan a code with your phone.	Únete a nuestra comunidad en Discord: escanea un código con tu móvil.
+Come say hi on Discord	Ven a saludar en Discord
+Ask questions, share your feedback and ideas, and meet other players.	Haz preguntas, comparte tus opiniones e ideas y conoce a otros jugadores.
+Scan the code with your phone's camera, or type:	Escanea el código con la cámara de tu móvil o escribe:
+Found a bug? Report a problem in Help & tools gathers the details for a bug report.	¿Un fallo? Informar de un problema en Ayuda y herramientas reúne los detalles para un informe.
 Quick settings on the shelf; pause menu in a game.	Ajustes rápidos en el estante; menú de pausa en un juego.
 Quick settings on the shelf; pause menu in a game (Back too).	Ajustes rápidos en el estante; menú de pausa en un juego (también Atrás).
 Quick settings on Home; back in menus; pause menu in a game.	Ajustes rápidos en Inicio; volver en los menús; menú de pausa en un juego.
@@ -7281,6 +7322,30 @@ Game details	Detalles del juego
 3D Box	Caja 3D
 Play & options	Jugar y opciones
 Manual & media	Manual y medios
+Start the game and choose how it runs.	Inicia el juego y elige cómo funciona.
+Your progress, your save states and their backups.	Tu progreso, tus estados guardados y sus copias.
+What the game is and how far you are.	Qué es el juego y cuánto has avanzado.
+The manual, the 3D box and the pictures.	El manual, la caja 3D y las imágenes.
+Your own touches, and tidying up.	Tus toques personales y un poco de orden.
+Continue right where you stopped.	Sigue justo donde lo dejaste.
+Start the game.	Inicia el juego.
+The emulator this game starts in.	El emulador con el que arranca este juego.
+The console's page and its emulators.	La página de la consola y sus emuladores.
+Pick up from one of your saved moments.	Retoma uno de tus momentos guardados.
+What the game is about.	De qué trata el juego.
+Developer, publisher, genre and more.	Desarrollador, editor, género y más.
+How far you are and how much you like it.	Cuánto has avanzado y cuánto te gusta.
+Keep it close at hand in your Favourites.	Tenlo siempre a mano en tus Favoritos.
+Turn the case over and read the back.	Dale la vuelta a la caja y lee la parte trasera.
+Spin the box	Girar la caja
+Turn the whole case round and look at every side.	Gira toda la caja y mira cada lado.
+Show back	Ver dorso
+Show front	Ver frente
+Turn	Girar
+Side	Lado
+Picture, controls and speed for this game.	Imagen, controles y velocidad para este juego.
+Cover, game match and fresh pictures.	Portada, ficha del juego e imágenes nuevas.
+Switch section	Cambiar sección
 Remove from Favourites	Quitar de favoritos
 Companion	Compañero
 Cat	Gato
@@ -7377,6 +7442,54 @@ Map	Mapa
 Console desk	Mesa de la consola
 While playing	Al jugar
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	La pantalla de abajo durante el juego: oscura, la mesa de la consola o su manual y notas. Toca ahí para cambiar.
+# Night volume & headphone disconnect auto-pause
+Night {n}%	Noche {n} %
+Headphone pause	Pausa por auriculares
+Pause and mute the game right away if your headphones disconnect.	Pausa y silencia el juego al instante si se desconectan tus auriculares.
+Headphones disconnected. Game paused.	Auriculares desconectados. Juego en pausa.
+# --- Android: visible save mirror and standalone emulator save protection (android_save_mirror, app_save_backup)
+Save mirror	Espejo de partidas
+Emulator app saves	Partidas de apps emuladoras
+Mirror now	Reflejar ahora
+Restore from folder	Restaurar desde carpeta
+Mirror saves, settings and emulator saves to pocket-ui/, or back up to a file.	Refleja partidas, ajustes y partidas de emuladores en pocket-ui/, o haz una copia en un archivo.
+Mirrors saves, save states and central settings to pocket-ui/ in visible storage. Newer saves are never overwritten.	Refleja partidas, estados guardados y ajustes principales en pocket-ui/ en almacenamiento visible. Nunca se sobrescriben partidas más recientes.
+Snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 and Azahar into pocket-ui/standalone-saves/.	Guarda copias de las partidas visibles de Dolphin, DuckStation, PPSSPP, NetherSX2 y Azahar en pocket-ui/standalone-saves/.
+Updates pocket-ui/ right now with your latest saves, settings and standalone emulator saves.	Actualiza pocket-ui/ ahora mismo con tus últimas partidas, ajustes y partidas de emuladores independientes.
+Restores saves, save states and central settings from pocket-ui/. Newer saves on this device stay untouched.	Restaura partidas, estados guardados y ajustes principales desde pocket-ui/. Las partidas más recientes de este dispositivo no se tocan.
+Updating your pocket-ui/ mirror folder.	Actualizando tu carpeta espejo pocket-ui/.
+Restoring saves and settings from pocket-ui/.	Restaurando partidas y ajustes desde pocket-ui/.
+Turn Save mirror on first to update your pocket-ui/ folder.	Activa primero Espejo de partidas para actualizar tu carpeta pocket-ui/.
+Allow access to all files in Android settings to use the save mirror.	Permite el acceso a todos los archivos en los ajustes de Android para usar el espejo de partidas.
+The chosen storage is not available right now. Check that the card is inserted.	El almacenamiento elegido no está disponible ahora mismo. Comprueba que la tarjeta esté insertada.
+No pocket-ui/ folder with saves or settings was found on this device.	No se encontró ninguna carpeta pocket-ui/ con partidas o ajustes en este dispositivo.
+Restored saves and settings from pocket-ui/.	Se restauraron las partidas y ajustes desde pocket-ui/.
+Mirroring…	Reflejando…
+Found	Encontrada
+Internal storage	Almacenamiento interno
+Storage card ({s})	Tarjeta de almacenamiento ({s})
+The mirror folder path is a symlink and was refused for safety.	La ruta de la carpeta espejo es un enlace simbólico y se rechazó por seguridad.
+Could not open the pocket-ui/ mirror folder. Check that the storage is available.	No se pudo abrir la carpeta espejo pocket-ui/. Comprueba que el almacenamiento esté disponible.
+No pocket-ui/ folder was found on that storage.	No se encontró ninguna carpeta pocket-ui/ en ese almacenamiento.
+No saves or settings were found in pocket-ui/.	No se encontraron partidas ni ajustes en pocket-ui/.
+The pocket-ui/ folder manifest could not be read.	No se pudo leer el manifiesto de la carpeta pocket-ui/.
+This mirror folder was made by a newer pocket-ui. Update the app first.	Esta carpeta espejo fue creada por una versión más nueva de pocket-ui. Actualiza primero la app.
+Mirrored saves for 1 game to pocket-ui/.	Se reflejaron las partidas de 1 juego en pocket-ui/.
+Mirrored saves for {n} games to pocket-ui/.	Se reflejaron las partidas de {n} juegos en pocket-ui/.
+Updated pocket-ui/ mirror folder.	Carpeta espejo pocket-ui/ actualizada.
+Your pocket-ui/ folder is already up to date.	Tu carpeta pocket-ui/ ya está al día.
+Protected standalone saves for 1 emulator app.	Se protegieron las partidas independientes de 1 app emuladora.
+Protected standalone saves for {n} emulator apps.	Se protegieron las partidas independientes de {n} apps emuladoras.
+Kept 1 newer or conflicting file in pocket-ui/ untouched.	Se dejó intacto 1 archivo más reciente o en conflicto en pocket-ui/.
+Kept {n} newer or conflicting files in pocket-ui/ untouched.	Se dejaron intactos {n} archivos más recientes o en conflicto en pocket-ui/.
+Some files could not be mirrored. Check storage space and permissions.	No se pudieron reflejar algunos archivos. Comprueba el espacio y los permisos.
+Restored saves for 1 game from pocket-ui/.	Se restauraron las partidas de 1 juego desde pocket-ui/.
+Restored saves for {n} games from pocket-ui/.	Se restauraron las partidas de {n} juegos desde pocket-ui/.
+Restored pocket-ui settings from pocket-ui/.	Se restauraron los ajustes de pocket-ui desde pocket-ui/.
+Kept 1 newer or conflicting file on this device untouched.	Se dejó intacto 1 archivo más reciente o en conflicto en este dispositivo.
+Kept {n} newer or conflicting files on this device untouched.	Se dejaron intactos {n} archivos más recientes o en conflicto en este dispositivo.
+Some files in pocket-ui/ could not be restored. Existing saves were kept.	No se pudieron restaurar algunos archivos de pocket-ui/. Se conservaron las partidas existentes.
+Everything from pocket-ui/ is already on this device.	Todo lo de pocket-ui/ ya está en este dispositivo.
 # Android player configurable fast-forward and rewind hotkeys
 Fast-forward button	Botón de avance rápido
 Fast-forward mode	Modo de avance rápido
@@ -7402,3 +7515,155 @@ Hold L3	Mantén L3
 Hold R3	Mantén R3
 Hold Select + R2	Mantén Select + R2
 Hold Select + L2	Mantén Select + L2
+# --- Settings › Games › Move from another card (app_card_import.rs, sd_import.rs)
+Move from another card	Mudarse desde otra tarjeta
+Copy games, saves, BIOS files and box art from another handheld's card. Nothing here is replaced.	Copia juegos, partidas, archivos BIOS y portadas desde la tarjeta de otra consola portátil. Aquí no se reemplaza nada.
+Looking for another card.	Buscando otra tarjeta.
+No other card found. Put the card from your other handheld in the second slot or connect it by USB, then open this page again.	No se encontró otra tarjeta. Pon la tarjeta de tu otra consola en la segunda ranura o conéctala por USB y vuelve a abrir esta página.
+Copy to this handheld	Copiar a esta consola
+Card	Tarjeta
+Copy	Copiar
+Stopping after this file.	Se detendrá después de este archivo.
+A list of every copied file is in pocket-ui's card-imports folder.	La lista de todos los archivos copiados está en la carpeta card-imports de pocket-ui.
+Second card	Segunda tarjeta
+Copying {n} of {m} files.	Copiando {n} de {m} archivos.
+Not enough free space here: needs {s}, {s2} free. Settings › System › Storage shows what can go.	No hay espacio suficiente aquí: hacen falta {s} y hay {s2} libres. Ajustes › Sistema › Almacenamiento muestra lo que puedes borrar.
+Needs {s}, {s2} free here.	Hacen falta {s}, hay {s2} libres aquí.
+Needs {s}.	Hacen falta {s}.
+1 save here is different and stays as it is.	1 partida de aquí es distinta y se queda como está.
+{n} saves here are different and stay as they are.	{n} partidas de aquí son distintas y se quedan como están.
+1 file here is different and stays as it is.	1 archivo de aquí es distinto y se queda como está.
+{n} files here are different and stay as they are.	{n} archivos de aquí son distintos y se quedan como están.
+1 game of this card is on the shelf already.	1 juego de esta tarjeta ya está en la estantería.
+{n} games of this card are on the shelf already.	{n} juegos de esta tarjeta ya están en la estantería.
+1 save	1 partida
+{n} saves	{n} partidas
+1 BIOS file	1 archivo BIOS
+{n} BIOS files	{n} archivos BIOS
+1 cover	1 portada
+{n} covers	{n} portadas
+No games, saves or BIOS files found on the other card.	No se encontraron juegos, partidas ni archivos BIOS en la otra tarjeta.
+That is this handheld's own games folder. Nothing to move.	Esa es la carpeta de juegos de esta consola. No hay nada que mudar.
+Not enough free space here for everything. Nothing was copied.	No hay espacio suficiente aquí para todo. No se copió nada.
+Everything from the other card is here already.	Todo lo de la otra tarjeta ya está aquí.
+Stopped before the end. Open it again to copy the rest.	Se detuvo antes del final. Ábrelo de nuevo para copiar el resto.
+The other card stayed untouched.	La otra tarjeta quedó intacta.
+Nothing was copied.	No se copió nada.
+Copied 1 file from the other card.	Se copió 1 archivo de la otra tarjeta.
+Copied {n} files from the other card.	Se copiaron {n} archivos de la otra tarjeta.
+1 save here was different and stayed as it was.	1 partida de aquí era distinta y se quedó como estaba.
+{n} saves here were different and stayed as they were.	{n} partidas de aquí eran distintas y se quedaron como estaban.
+1 file here was different and stayed as it was.	1 archivo de aquí era distinto y se quedó como estaba.
+{n} files here were different and stayed as they were.	{n} archivos de aquí eran distintos y se quedaron como estaban.
+1 file could not be copied. Check the card and the free space.	No se pudo copiar 1 archivo. Revisa la tarjeta y el espacio libre.
+{n} files could not be copied. Check the card and the free space.	No se pudieron copiar {n} archivos. Revisa la tarjeta y el espacio libre.
+Could not check free space here. Nothing was copied.	No se pudo comprobar el espacio libre aquí. No se copió nada.
+A file on the other card is too large for this card's file system. Nothing was copied.	Un archivo de la otra tarjeta es demasiado grande para el sistema de archivos de esta tarjeta. No se copió nada.
+The card changed after the scan. Open this page again before copying.	La tarjeta cambió después del análisis. Vuelve a abrir esta página antes de copiar.
+Stopped because the card ran out of free space.	Detenido porque la tarjeta se quedó sin espacio libre.
+1 copied file could not be confirmed on the card.	No se pudo confirmar 1 archivo copiado en la tarjeta.
+{n} copied files could not be confirmed on the card.	No se pudieron confirmar {n} archivos copiados en la tarjeta.
+The import list could not be saved.	No se pudo guardar la lista de importación.
+By status	Por estado
+Any status	Cualquier estado
+Filter by name	Filtrar por nombre
+Favourites only	Solo favoritos
+Added to favourites	Añadido a favoritos
+Removed from favourites	Quitado de favoritos
+No game here matches these filters.	Ningún juego de aquí coincide con estos filtros.
+On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.	En Android, el reproductor guarda las partidas en su propia carpeta. Haz una copia en el Pocket en Ajustes › Sistema › Copia de partidas.
+Show more	Mostrar más
+Another shelf has that name. Pick another one.	Otro estante ya tiene ese nombre. Elige otro.
+Two shelves have that name. Rename one on the Pocket first.	Dos estantes tienen ese nombre. Primero cambia el nombre de uno en el Pocket.
+Wait a second, then type the code again.	Espera un segundo y vuelve a escribir el código.
+Deck	Panel
+Fast-forward on	Avance rápido activado
+Fast-forward off	Avance rápido desactivado
+Game sound off	Sonido del juego apagado
+Game sound on	Sonido del juego activado
+Mute	Silenciar
+Replace?	¿Reemplazar?
+Load?	¿Cargar?
+Save slots are off in Kids mode	Las ranuras están desactivadas en el modo infantil
+Tap Load again to go back to slot {n}.	Toca Cargar otra vez para volver a la ranura {n}.
+Tap Save again to replace slot {n}.	Toca Guardar otra vez para reemplazar la ranura {n}.
+{n} of {n2} points	{n} de {n2} puntos
+Artwork storage	Ubicación de las carátulas
+Keep box art and manuals on internal storage or a memory card.	Guarda las carátulas y los manuales en el almacenamiento interno o en una tarjeta de memoria.
+microSD card	Tarjeta microSD
+microSD card ({s})	Tarjeta microSD ({s})
+Box art, game pictures and manuals use {s} of internal storage. A microSD card can hold them instead.	Las carátulas, las imágenes de juegos y los manuales ocupan {s} del almacenamiento interno. Una tarjeta microSD puede guardarlos en su lugar.
+Box art, game pictures and manuals use {s} on the microSD card, in pocket-ui-media.	Las carátulas, las imágenes de juegos y los manuales ocupan {s} en la tarjeta microSD, en pocket-ui-media.
+Saves and settings always stay on internal storage.	Las partidas guardadas y los ajustes siempre se quedan en el almacenamiento interno.
+Press A to move your artwork ({s}) to the microSD card.	Pulsa A para mover tus carátulas ({s}) a la tarjeta microSD.
+Press A to move your artwork ({s}) back to internal storage.	Pulsa A para devolver tus carátulas ({s}) al almacenamiento interno.
+No microSD card found. Insert one to keep your artwork there.	No se encontró ninguna tarjeta microSD. Inserta una para guardar ahí tus carátulas.
+Allow access to all files in Android settings to keep your artwork on a microSD card.	Permite el acceso a todos los archivos en los ajustes de Android para guardar tus carátulas en una tarjeta microSD.
+The microSD card is not inserted. Your box art shows again when you put it back.	La tarjeta microSD no está insertada. Tus carátulas vuelven a aparecer cuando la pongas.
+Moving your artwork: {s} of {s2}.	Moviendo tus carátulas: {s} de {s2}.
+B stops and keeps everything where it was.	B detiene y deja todo como estaba.
+Done. Your artwork is on the microSD card now, and {s} of internal storage is free again.	Listo. Tus carátulas ya están en la tarjeta microSD y se liberaron {s} del almacenamiento interno.
+Done. Your artwork is on the microSD card now.	Listo. Tus carátulas ya están en la tarjeta microSD.
+Done. Your artwork is back on internal storage.	Listo. Tus carátulas vuelven a estar en el almacenamiento interno.
+Not enough room: your artwork needs {s} and only {s2} is free. Nothing was moved.	No hay espacio suficiente: tus carátulas necesitan {s} y solo hay {s2} libres. No se movió nada.
+Stopped. Your artwork stays where it was.	Detenido. Tus carátulas se quedan donde estaban.
+The move didn't finish, so your artwork stays where it was. Check the card and try again.	No se terminó de mover, así que tus carátulas se quedan donde estaban. Revisa la tarjeta y vuelve a intentarlo.
+Artwork	Carátulas
+Free on internal storage	Libre en el almacenamiento interno
+Free on the microSD card	Libre en la tarjeta microSD
+Not inserted	No insertada
+Keep artwork on	Guardar carátulas en
+Pick several games	Elegir varios juegos
+Mark more games on the shelf, then change them all at once.	Marca más juegos en la estantería y cámbialos todos a la vez.
+{n} selected	{n} elegidos
+Mark	Marcar
+Unmark	Desmarcar
+Actions	Acciones
+Mark a game with A first.	Primero marca un juego con A.
+Add a label	Añadir una etiqueta
+Set status	Poner estado
+No labels yet. Make one on a game's card.	Aún no hay etiquetas. Crea una en la ficha de un juego.
+Removed 1 game from Favourites.	1 juego quitado de Favoritos.
+Removed {n} games from Favourites.	{n} juegos quitados de Favoritos.
+Status for {t}: {t2}	Estado de {t}: {t2}
+Label on {t}: {s}	Etiqueta en {t}: {s}
+1 game hidden. Settings › Games › Hidden games brings it back.	1 juego oculto. Ajustes › Juegos › Juegos ocultos lo recupera.
+1 game hidden. Settings › System › Storage brings it back.	1 juego oculto. Ajustes › Sistema › Almacenamiento lo recupera.
+{n} games hidden. Settings › Games › Hidden games brings them back.	{n} juegos ocultos. Ajustes › Juegos › Juegos ocultos los recupera.
+{n} games hidden. Settings › System › Storage brings them back.	{n} juegos ocultos. Ajustes › Sistema › Almacenamiento los recupera.
+# --- 0.12.0 update tour ---
+Audio muted · Game paused	Audio silenciado · Juego en pausa
+Night volume	Volumen nocturno
+a console desk or manual below while playing	una mesa de consola o manual abajo al jugar
+Keep save slots and quick buttons or your game's manual below while you play.	Ten ranuras de guardado y botones rápidos o el manual abajo mientras juegas.
+pause and mute when headphones disconnect	pausar y silenciar al desconectar auriculares
+Mutes and pauses your game the moment headphones unplug. On by default.	Silencia y pausa el juego al desconectar auriculares. Activado por defecto.
+Lower Game box & touch keyboard	Caja del juego y teclado abajo
+Turn 3D boxes under Lower screen and search with big lower keys.	Gira cajas en Pantalla de abajo › Caja del juego y busca con teclas grandes.
+Web companion on Android	Compañero web en Android
+Browse, rate and upload games from a browser on your home network.	Explora tu estante, puntúa y sube archivos desde un navegador en tu red local.
+Memory card artwork & Save backup	Carátulas en tarjeta y copia de partidas
+Move covers to a memory card and mirror saves to pocket-ui/.	Mueve carátulas a una tarjeta de memoria y refleja partidas en pocket-ui/.
+Turn any game's 3D box under Game details › Manual & media.	Gira la caja 3D de cualquier juego en Detalles del juego › Manual y medios.
+Calmer Game details & keepsakes	Detalles del juego y tarjeta recuerdo
+Full-page sections with L1 and R1, plus a keepsake when finished.	Cada sección se abre a página completa con L1 y R1, y al terminar ganas un recuerdo.
+Pick several games at once	Elegir varios juegos a la vez
+Mark games under Cozy extras, then press START to edit them together.	Marca juegos en Extras acogedores y pulsa START para editarlos juntos.
+Bluetooth in the pause menu	Bluetooth en el menú de pausa
+Connect paired audio and controllers under Options › Bluetooth.	Conecta auriculares y mandos vinculados en partida desde Opciones › Bluetooth.
+Copy games, saves, BIOS and covers from another card or USB drive.	Copia juegos, partidas, BIOS y carátulas desde otra tarjeta o unidad USB.
+Three extra quiet steps below volume step 1 for late evenings.	Tres pasos aún más bajos por debajo del nivel 1 para jugar de noche.
+Volume down below step 1	Bajar volumen del nivel 1
+The lower screen stays dark while you play.	La pantalla de abajo queda apagada mientras juegas.
+Four save slots with pictures, Fast-forward, Screenshot, Mute and Screen off.	Cuatro ranuras con vista previa, Avance rápido, Captura, Silenciar y Pantalla apagada.
+Read the game's manual, map, box back and notes while you play.	Consulta el manual, mapa, dorso de la caja y notas mientras juegas.
+Your game keeps playing if headphones disconnect.	El juego sigue en marcha si se desconectan los auriculares.
+Mutes and pauses right away when headphones disconnect.	Silencia y pausa al instante cuando se desconectan los auriculares.
+Letter tabs	Pestañas de letras
+Letter dividers between alphabetical groups on large shelves (40+ games).	Separadores de letras entre grupos en estantes grandes (40+ juegos).
+Shelf look only.	Solo en la vista Estante.
+Pixel Transparency	Transparencia píxel
+Pixel Transparency, GBA colours	Transparencia píxel, colores GBA
+Reflective LCD backing with soft pixel shadows and a fine grid.	Fondo LCD reflectante con suaves sombras de píxel y rejilla fina.
+Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Fondo LCD reflectante, sombras y rejilla, con los colores de la GBA.
+A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Fondo LCD reflectante con textura de papel, sutiles sombras de píxel y rejilla fina, ajustado a cada portátil. Añade al cuadro en lugar de quitarle.

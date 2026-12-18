@@ -200,12 +200,8 @@ pub fn photo(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
         .find(|p| p.file.file_name().and_then(|n| n.to_str()) == Some(file))
         .ok_or_else(none)?;
 
-    // Refuse symlinks and oversized files before reading a single byte.
-    let small = std::fs::symlink_metadata(&entry.file).is_ok_and(|m| m.is_file() && m.len() <= ALBUM_PHOTO_MAX);
-    let mut bytes = Vec::new();
-    if !small || std::fs::File::open(&entry.file).and_then(|f| f.take(ALBUM_PHOTO_MAX).read_to_end(&mut bytes)).is_err() || !is_jpeg(&bytes) {
-        return Err(none());
-    }
+    // Refuse links (also one swapped in after the album was listed) and oversized files before reading a single byte.
+    let bytes = super::files::read_inside(&entry.file, &ctx.shared.data_dir, ALBUM_PHOTO_MAX).filter(|b| is_jpeg(b)).ok_or_else(none)?;
     let mut resp = Response::new(200, "image/jpeg", bytes).with("Cache-Control", "private, max-age=86400");
     if req.query("download") == Some("1") {
         let dl = format!("{} - {file}", screenshot::clean(&gm.name));

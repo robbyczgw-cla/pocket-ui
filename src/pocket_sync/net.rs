@@ -1,27 +1,13 @@
-//! Pocket-to-Pocket sync, the connection (docs/SYNC-OWN.md, merge 2): pairing with a six-digit code, the service that
-//! answers another Pocket, and one sync with a paired Pocket, applying the core's plan (`pocket_sync::plan`) with the
-//! core's record functions. Plain std networking (no TLS, no extra crates), so the same code runs on ROCKNIX, the
-//! Brick, dArkOS and Android. Nothing in the App calls it yet (the Sync page and the triggers come next).
-//!
-//! - **Pairing** ([`Pairing`]): the Pocket that shows the code accepts one Pocket per code, five tries, five minutes,
-//!   a second's wait after a wrong try (the web companion's rules). Both keep a random 32-byte key ([`Peers`],
-//!   `<data>/pocket-sync/peers.json`, readable by root only).
-//! - **Every request and every answer is signed** (HMAC-SHA256 over method, path, body hash; the answer over the
-//!   request's signature, its status and its body hash), so nobody without the key reads or writes a save. Not
-//!   encrypted: saves are no secret, and the home Wi-Fi or Tailscale carries them. No clock is checked (the RG35XX Plus
-//!   has none that survives a restart); a replayed request can only write over the exact version it was made for.
-//! - **Only from home networks**: connections from other than private, link-local, loopback and Tailscale addresses
-//!   are closed at once ([`peer_allowed`]).
-//! - **Never while a game runs**: the service answers 423 to every write and reports `busy` in the index; a sync does
-//!   not start (the caller's `busy`, pocket-ui's game state).
-//! - **Nothing lost**: a save that is replaced goes to `<roms>/sync-backups/<date>/` first (the folder the "Two
-//!   versions" page uses); writes go through a temporary file (`fsutil::write_atomic`); a write is only taken over the
-//!   exact version the sender saw (409 otherwise); saves are never deleted by sync.
-//! - **Finding Pockets** ([`discover`], [`answer_discovery`]): one UDP broadcast on the Wi-Fi asks who is there; paired
-//!   Pockets are also tried at the address they had last time.
+//! Pocket-to-Pocket sync, the connection: CPace-X25519 password-authenticated pairing with mutual
+//! key confirmation, RFC 8439 ChaCha20-Poly1305 authenticated-encrypted transport with per-request
+//! nonces and one-time mutation challenges, bounded HTTP framing, handle-relative (`DirFd`) path
+//! confinement, 3-state save probing (never overwriting unreadable saves), verified backups, and
+//! targeted single-game queries.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
+use std::fmt;
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,13 +15,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
+use super::crypto::{
+    cpace_derive, cpace_generator, eq_ct, hex, open_req_v2, open_resp_v2,
+    read_http_body_bounded, read_http_head_bounded, seal_req_v2, seal_resp_v2, sign_req_head_v2,
+    sign_resp_head_v2, unhex, x25519, HttpReadError, AEAD_TAG_LEN, PROTO_V2, PROTO_VERSION,
+};
 use super::log::Log;
 use super::{
-    answered, conflict_name, conflict_found, index, mark, offered, plan, received, safe_rel, same, sha256_hex, vv_parse,
-    vv_str, Action, CrcCache, Entry, Layout, Versions,
+    answered, conflict_found, conflict_name, has_rtc_sidecar, index, inspect_single_game, mark,
+    offered, plan, received, rom_exists_for_rel, safe_rel, same, sha256_hex, vv_parse, vv_str,
+    Action, CrcCache, Entry, Layout, Versions,
 };
+#[cfg(unix)]
+use crate::fsutil::dirfd::{open_or_create_root, DirFd, EntryKind};
 
 /// The service's TCP port.
 pub const PORT: u16 = 47811;
@@ -47,14 +40,36 @@ pub const PAIRING_VALID: Duration = Duration::from_secs(5 * 60);
 pub const PAIRING_TRIES: u8 = 5;
 /// Paired Pockets kept at most.
 pub const MAX_PEERS: usize = 16;
-const MAX_HEAD: usize = 16 * 1024;
-const MAX_BODY: u64 = 32 << 20;
+/// Maximum unique handhelds accepted from a single discovery scan.
+const MAX_DISCOVERED: usize = 32;
+/// Maximum size of local `peers.json`.
+const MAX_PEERS_FILE: u64 = 64 << 10;
+/// Maximum size of local `device.json`.
+const MAX_DEVICE_FILE: u64 = 8 << 10;
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
+const CONN_DEADLINE: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const DISCOVERY_ASK: &[u8] = b"pocket-sync 1 who";
-/// At most this many saves per bundle (`/put-many`, `/get-many`), and about this many bytes.
+/// At most this many saves per bundle (`/put-many`, `/get-many`), and about this many bytes when packing multiple files.
 const MAX_BATCH: usize = 64;
 const BATCH_BYTES: usize = 8 << 20;
+/// Maximum raw save payload in one bundle: always large enough for any single valid save up to `MAX_SAVE`.
+const MAX_BUNDLE_PAYLOAD: usize = if (super::MAX_SAVE as usize) > BATCH_BYTES {
+    super::MAX_SAVE as usize
+} else {
+    BATCH_BYTES
+};
+/// Maximum encrypted bundle body for `/put-many` requests and `/get-many` / `/file` responses.
+const MAX_BUNDLE_BODY: usize = MAX_BUNDLE_PAYLOAD + 256 * 1024 + AEAD_TAG_LEN;
+const MAX_PAIR_BODY: usize = 4 * 1024;
+const MAX_CTRL_BODY: usize = 64 * 1024;
+const MAX_GET_BODY: usize = 64;
+const MAX_CHALLENGES: usize = 64;
+const CHALLENGE_TTL: Duration = Duration::from_secs(120);
+const MAX_SEEN_NONCES: usize = 512;
+const NONCE_TTL: Duration = Duration::from_secs(600);
+const MAX_HANDSHAKES: usize = 8;
+const HANDSHAKE_TTL: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------------------------------------------
 // This Pocket, the paired ones, pairing.
@@ -68,20 +83,53 @@ pub struct Me {
 
 impl Me {
     /// The id made on the first call; `name` replaces the stored one when given.
-    pub fn load_or_new(dir: &Path, name: Option<&str>) -> std::io::Result<Me> {
-        let path = dir.join("device.json");
-        let old: Option<Me> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| {
-            let id = v["id"].as_str()?.to_string();
-            super::valid_id(&id).then(|| Me { id, name: v["name"].as_str().unwrap_or("Pocket").to_string() })
-        });
+    pub fn load_or_new(dir: &Path, name: Option<&str>) -> io::Result<Me> {
+        let old: Option<Me> = read_local_bounded(dir, "device.json", MAX_DEVICE_FILE)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| {
+                let id = v["id"].as_str()?.to_string();
+                super::valid_id(&id).then(|| Me { id, name: v["name"].as_str().unwrap_or("Pocket").to_string() })
+            });
         let me = match (old, name) {
             (Some(m), None) => return Ok(m),
             (Some(m), Some(n)) if m.name == n => return Ok(m),
             (Some(m), Some(n)) => Me { id: m.id, name: clean_name(n) },
             (None, n) => Me { id: hex(&random::<8>()?).to_uppercase(), name: clean_name(n.unwrap_or("Pocket")) },
         };
-        crate::fsutil::write_atomic(&path, json!({"id": me.id, "name": me.name}).to_string().as_bytes())?;
+        let bytes = json!({"id": me.id, "name": me.name}).to_string();
+        write_local_atomic(dir, "device.json", bytes.as_bytes(), 0o644)?;
         Ok(me)
+    }
+}
+
+fn read_local_bounded(dir: &Path, name: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        let dfd = DirFd::open_root_allow_mount(dir)?;
+        dfd.read_file_bounded(OsStr::new(name), max_bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        let b = std::fs::read(dir.join(name))?;
+        if b.len() as u64 > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
+        }
+        Ok(b)
+    }
+}
+
+fn write_local_atomic(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let (dfd, created) = open_or_create_root(dir)?;
+        dfd.write_atomic_checked(OsStr::new(name), bytes, mode, false, false, &created)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        crate::fsutil::write_atomic(&dir.join(name), bytes)
     }
 }
 
@@ -91,35 +139,67 @@ fn clean_name(n: &str) -> String {
     if n.trim().is_empty() { "Pocket".to_string() } else { n.trim().to_string() }
 }
 
-/// A paired Pocket.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A paired Pocket. Its shared secret key is redacted in `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Peer {
     pub id: String,
     pub name: String,
     /// Where it answered last (`ip:port`).
     pub addr: String,
     pub key: [u8; 32],
+    /// Protocol version used when pairing (`1` for legacy plaintext pairing, `2` for CPace v2).
+    pub proto: u8,
 }
 
-/// The paired Pockets (`<data>/pocket-sync/peers.json`, root only: it holds the keys).
+impl Peer {
+    /// True only for keys derived via CPace v2 pairing (`proto >= PROTO_VERSION`).
+    pub fn is_v2(&self) -> bool {
+        self.proto >= PROTO_VERSION
+    }
+}
+
+impl fmt::Debug for Peer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Peer")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("addr", &self.addr)
+            .field("key", &"[redacted]")
+            .field("proto", &self.proto)
+            .finish()
+    }
+}
+
+/// The paired Pockets (`<data>/pocket-sync/peers.json`, created exclusively with mode 0600).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peers(pub Vec<Peer>);
 
 impl Peers {
     pub fn load(dir: &Path) -> Peers {
-        let v: Value = std::fs::read(dir.join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let v: Value = read_local_bounded(dir, "peers.json", MAX_PEERS_FILE)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let list = v["peers"]
             .as_array()
             .map(|a| {
                 a.iter()
+                    .take(MAX_PEERS)
                     .filter_map(|p| {
                         let id = p["id"].as_str()?.to_string();
                         let key = unhex(p["key"].as_str()?).and_then(|k| <[u8; 32]>::try_from(k).ok())?;
+                        // Legacy peers.json files without `"v"` come from v1 plaintext pairing and
+                        // must be re-paired under CPace v2 before syncing (without deleting user data).
+                        let proto = p["v"]
+                            .as_u64()
+                            .and_then(|n| u8::try_from(n).ok())
+                            .unwrap_or(1);
                         super::valid_id(&id).then(|| Peer {
                             id,
                             name: clean_name(p["name"].as_str().unwrap_or("")),
                             addr: p["addr"].as_str().unwrap_or("").to_string(),
                             key,
+                            proto,
                         })
                     })
                     .collect()
@@ -128,17 +208,15 @@ impl Peers {
         Peers(list)
     }
 
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let list: Vec<Value> =
-            self.0.iter().map(|p| json!({"id": p.id, "name": p.name, "addr": p.addr, "key": hex(&p.key)})).collect();
-        let path = dir.join("peers.json");
-        crate::fsutil::write_atomic(&path, json!({"peers": list}).to_string().as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(())
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let list: Vec<Value> = self
+            .0
+            .iter()
+            .map(|p| json!({"id": p.id, "name": p.name, "addr": p.addr, "key": hex(&p.key), "v": p.proto}))
+            .collect();
+        let bytes = json!({"peers": list}).to_string();
+        // Created exclusively with mode 0o600 from the first openat(2) call (never 0o644 + chmod).
+        write_local_atomic(dir, "peers.json", bytes.as_bytes(), 0o600)
     }
 
     pub fn get(&self, id: &str) -> Option<&Peer> {
@@ -170,7 +248,7 @@ pub struct Pairing {
 
 impl Pairing {
     /// A new code: six digits, uniform (rejection sampling over the kernel's random bytes).
-    pub fn new() -> std::io::Result<Pairing> {
+    pub fn new() -> io::Result<Pairing> {
         let code = loop {
             let v = u32::from_le_bytes(random::<4>()?);
             if v < 4_294_000_000 {
@@ -185,6 +263,27 @@ impl Pairing {
     }
 }
 
+struct PendingPair {
+    client_id: String,
+    client_name: String,
+    client_addr: SocketAddr,
+    code_sha: String,
+    cnonce: [u8; 16],
+    snonce: [u8; 16],
+    yb_scalar: [u8; 32],
+    yb_pub: [u8; 32],
+    created: Instant,
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Three-state save probe (never conflate an unreadable save with a missing save!).
+
+enum SaveProbe {
+    Missing,
+    Present { sha: String, bytes: Vec<u8>, mtime: u64 },
+    Unreadable(io::Error),
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The saves of this Pocket, guarded: the service and a sync started here share one record.
 
@@ -194,26 +293,15 @@ pub struct Store {
     pub layout: Layout,
     pub me: Me,
     lock: Mutex<()>,
-    /// The log of what came and went (`log.rs`), one writer at a time.
     log_lock: Mutex<()>,
-    /// Saves other Pockets sent here since the App last asked (by Pocket id): the shelf line for them.
     received: Mutex<Vec<(String, Vec<String>)>>,
-    /// Called when saves came that way (the App wakes up for its shelf line).
     on_received: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// Set when a local save-history restore left a pending journal on disk; blocks incoming
-    /// writes and outgoing syncs until recovery succeeds so replay checksums cannot be broken.
     restore_blocked: AtomicBool,
-    /// Set when Pocket Sync is switched off (`stop()`), so any already-running background sync
-    /// thread stops immediately instead of racing with subsequent local restores.
     stopped: AtomicBool,
-    /// Games whose saves another sync owns on this Pocket (RomM's games while RomM save sync is on, `romm_saves`), by
-    /// [`owned_key`]: left out of the index and never written, so one save never has two syncs.
-    owned_elsewhere: Mutex<std::collections::HashSet<String>>,
+    owned_elsewhere: Mutex<HashSet<String>>,
 }
 
-/// The [`owned_key`]s of games given by their files (RomM's games, `romm_saves`): each below the roms folder (Android:
-/// below the ROMs folder it is in). A game outside them has no save Pocket Sync could see: no key.
-pub fn owned_keys<'a>(layout: &Layout, games: impl Iterator<Item = &'a Path>) -> std::collections::HashSet<String> {
+pub fn owned_keys<'a>(layout: &Layout, games: impl Iterator<Item = &'a Path>) -> HashSet<String> {
     let roots: Vec<PathBuf> = match layout.keyed() {
         Some(k) => k.roots.clone(),
         None => vec![layout.roms.clone()],
@@ -223,8 +311,6 @@ pub fn owned_keys<'a>(layout: &Layout, games: impl Iterator<Item = &'a Path>) ->
         .collect()
 }
 
-/// A save's game as [`Store::set_owned_elsewhere`] names it: `gba/sub/stem`, small letters, without the ending (so
-/// `.srm` and `.rtc` of one game are one).
 pub fn owned_key(rel: &str) -> String {
     let no_ext = match rel.rsplit_once('.') {
         Some((stem, ext)) if !ext.contains('/') => stem,
@@ -245,17 +331,15 @@ impl Store {
             on_received: Mutex::new(None),
             restore_blocked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
-            owned_elsewhere: Mutex::new(std::collections::HashSet::new()),
+            owned_elsewhere: Mutex::new(HashSet::new()),
         }
     }
 
-    /// The games another sync owns now (see `owned_elsewhere`), as [`owned_key`]s; an empty set gives them all back.
-    pub fn set_owned_elsewhere(&self, keys: std::collections::HashSet<String>) {
+    pub fn set_owned_elsewhere(&self, keys: HashSet<String>) {
         *self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = keys;
     }
 
-    /// [`set_owned_elsewhere`](Store::set_owned_elsewhere) when `still` holds under its lock (the newest set only).
-    pub fn set_owned_elsewhere_if(&self, keys: std::collections::HashSet<String>, still: impl FnOnce() -> bool) {
+    pub fn set_owned_elsewhere_if(&self, keys: HashSet<String>, still: impl FnOnce() -> bool) {
         let mut owned = self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner());
         if still() {
             *owned = keys;
@@ -271,13 +355,11 @@ impl Store {
         self.restore_blocked.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire)
     }
 
-    /// The log of what came and went (`log.rs`), as it is now.
     pub fn log(&self) -> Log {
         let _g = self.log_lock.lock().unwrap_or_else(|e| e.into_inner());
         Log::load(&self.dir)
     }
 
-    /// A change to the log, read and written under its lock. A log that cannot be written only loses its news.
     pub fn note(&self, f: impl FnOnce(&mut Log)) {
         let _g = self.log_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut log = Log::load(&self.dir);
@@ -285,7 +367,6 @@ impl Store {
         let _ = log.save(&self.dir);
     }
 
-    /// Saves `peer` sent here: into the log, and waiting for the App's shelf line.
     fn note_received(&self, peer: &str, rels: Vec<String>) {
         if rels.is_empty() {
             return;
@@ -297,22 +378,22 @@ impl Store {
         }
     }
 
-    /// What to call when saves came from another Pocket's own sync ([`Store::take_received`] has them).
     pub fn on_received(&self, f: Box<dyn Fn() + Send>) {
         *self.on_received.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    /// The saves other Pockets sent here since the last call, by Pocket id.
     pub fn take_received(&self) -> Vec<(String, Vec<String>)> {
         std::mem::take(&mut *self.received.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Read-modify-write of the record, one at a time. A newer record than this pocket-ui knows is left alone: `None`.
+    /// Read-modify-write of the record under both in-process mutex and cooperative `flock`.
     fn versions<T>(&self, f: impl FnOnce(&mut Versions) -> T) -> Option<T> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
+        let _flock = open_or_create_root(&self.dir)
+            .ok()
+            .and_then(|(d, _)| d.flock_exclusive(OsStr::new(".sync.lock")).ok());
         let path = self.dir.join("versions.json");
-        // A lost history starts a new one under a new id (`Versions::open`); a card that does not give the record, or a
-        // newer record, stops sync this time.
         let salt = random::<2>().map(|b| hex(&b).to_uppercase()).unwrap_or_default();
         let mut v = Versions::open(&path, &self.me.id, &salt).ok()?;
         let before = v.clone();
@@ -346,121 +427,329 @@ impl Store {
         }
     }
 
-    /// This Pocket's index, its record brought up to date (`pocket_sync::index`). Empty when the record is newer.
-    pub fn index(&self) -> Vec<Entry> {
+    /// This Pocket's index, distinguishing a record-open failure (`None`) from an empty library.
+    fn index_checked(&self) -> Option<Vec<Entry>> {
         let mut crcs = self.crcs();
-        let out = self
-            .versions(|v| {
-                if self.sync_blocked() {
-                    return Vec::new();
-                }
-                let mut out = index(&self.me.id, &self.layout, v, &mut crcs);
-                out.retain(|e| !self.owned_by_another(&e.rel));
-                out
-            })
-            .unwrap_or_default();
+        let out = self.versions(|v| {
+            if self.sync_blocked() {
+                return Vec::new();
+            }
+            let mut out = index(&self.me.id, &self.layout, v, &mut crcs);
+            out.retain(|e| !self.owned_by_another(&e.rel));
+            out
+        })?;
         self.keep_crcs(&crcs);
-        out
+        Some(out)
     }
 
-    /// The file of a save here (`Layout::file`: beside the game, on Android in the player's folder by the game's key).
+    /// This Pocket's index, its record brought up to date (`pocket_sync::index`).
+    pub fn index(&self) -> Vec<Entry> {
+        self.index_checked().unwrap_or_default()
+    }
+
+    /// The file of a save here (`Layout::file`), strictly verified against `safe_rel`.
     pub fn path(&self, rel: &str) -> Option<PathBuf> {
         safe_rel(rel)?;
-        // Another sync's game (RomM's): no place here for Pocket Sync, as for a game this Pocket lacks.
         if self.owned_by_another(rel) {
             return None;
         }
         self.layout.file(rel)
     }
 
+    /// Probes a save via handle-relative `DirFd` (`O_NOFOLLOW`, `S_ISREG`, bounded read), strictly
+    /// distinguishing `Missing`, `Present`, and `Unreadable` so an existing unreadable save is
+    /// NEVER overwritten without a backup.
+    fn probe_save(&self, rel: &str) -> SaveProbe {
+        if safe_rel(rel).is_none() || self.owned_by_another(rel) {
+            return SaveProbe::Unreadable(io::Error::new(io::ErrorKind::InvalidInput, "invalid save path"));
+        }
+        let Some((root, parent_rel, fname)) = self.layout.save_anchor(rel) else {
+            return SaveProbe::Unreadable(io::Error::new(io::ErrorKind::NotFound, "no save anchor"));
+        };
+        #[cfg(unix)]
+        {
+            let root_fd = match DirFd::open_root_allow_mount(&root) {
+                Ok(d) => d,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return SaveProbe::Missing,
+                Err(e) => return SaveProbe::Unreadable(e),
+            };
+            let dir_fd = match root_fd.open_rel_dir(&parent_rel) {
+                Ok(d) => d,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return SaveProbe::Missing,
+                Err(e) => return SaveProbe::Unreadable(e),
+            };
+            let fname_os = OsStr::new(&fname);
+            match dir_fd.stat_entry(fname_os) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return SaveProbe::Missing,
+                Err(e) => return SaveProbe::Unreadable(e),
+                Ok(_) => {}
+            }
+            let (file, fid) = match dir_fd.open_file_read(fname_os) {
+                Ok(v) => v,
+                Err(e) => return SaveProbe::Unreadable(e),
+            };
+            if fid.size > super::MAX_SAVE {
+                return SaveProbe::Unreadable(io::Error::new(io::ErrorKind::InvalidData, "save exceeds limit"));
+            }
+            let mut bytes = Vec::with_capacity(fid.size as usize);
+            if let Err(e) = file.take(super::MAX_SAVE + 1).read_to_end(&mut bytes) {
+                return SaveProbe::Unreadable(e);
+            }
+            if bytes.len() as u64 > super::MAX_SAVE {
+                return SaveProbe::Unreadable(io::Error::new(io::ErrorKind::InvalidData, "save grew past limit"));
+            }
+            SaveProbe::Present { sha: sha256_hex(&bytes), bytes, mtime: fid.mtime_sec.max(0) as u64 }
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(p) = self.path(rel) else {
+                return SaveProbe::Unreadable(io::Error::new(io::ErrorKind::NotFound, "no path"));
+            };
+            match std::fs::read(&p) {
+                Ok(bytes) if bytes.len() as u64 <= super::MAX_SAVE => {
+                    let mtime = std::fs::metadata(&p)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    SaveProbe::Present { sha: sha256_hex(&bytes), bytes, mtime }
+                }
+                Ok(_) => SaveProbe::Unreadable(io::Error::new(io::ErrorKind::InvalidData, "too large")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => SaveProbe::Missing,
+                Err(e) => SaveProbe::Unreadable(e),
+            }
+        }
+    }
+
     fn sha_now(&self, rel: &str) -> Option<String> {
-        std::fs::read(self.path(rel)?).ok().map(|b| sha256_hex(&b))
+        match self.probe_save(rel) {
+            SaveProbe::Present { sha, .. } => Some(sha),
+            _ => None,
+        }
     }
 
-    /// Writes a save, the old one to the backup folder first. The file time is the version's (for showing).
-    fn replace(&self, rel: &str, bytes: &[u8], mtime: u64) -> std::io::Result<()> {
+    /// Writes a brand-new save atomically via `RENAME_NOREPLACE` anchored to `DirFd` (never
+    /// replacing an existing or concurrently created file, never following symlinks).
+    fn write_new_no_replace(&self, rel: &str, bytes: &[u8], mtime: u64) -> io::Result<bool> {
         if self.sync_blocked() {
-            return Err(std::io::Error::other("save-history restore pending"));
+            return Err(io::Error::other("save-history restore pending"));
         }
-        let dest = self.path(rel).ok_or_else(|| std::io::Error::other("not a save path"))?;
-        if let Ok(old) = std::fs::read(&dest) {
-            let b = unique(self.backup_dir().join(rel));
-            crate::fsutil::write_atomic(&b, &old)?;
+        if safe_rel(rel).is_none() || self.owned_by_another(rel) {
+            return Err(io::Error::other("not a save path"));
         }
-        if let Some(d) = dest.parent() {
-            // Android: a game's first save makes its folder in the player's saves.
-            std::fs::create_dir_all(d)?;
+        let (root, parent_rel, fname) = self.layout.save_anchor(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+        #[cfg(unix)]
+        {
+            let (root_fd, root_created) = open_or_create_root(&root)?;
+            let (dir_fd, mut created) = root_fd.ensure_rel_dir(&parent_rel)?;
+            created.splice(0..0, root_created);
+            // Refuse case-variant collision before publish.
+            if dir_fd.find_entry_ci(OsStr::new(&fname))?.is_some() {
+                return Ok(false);
+            }
+            let placed = dir_fd.write_atomic_checked(OsStr::new(&fname), bytes, 0o644, true, true, &created)?;
+            if placed {
+                if let Some(dest) = self.path(rel) {
+                    set_mtime(&dest, mtime);
+                }
+            }
+            Ok(placed)
         }
-        crate::fsutil::write_atomic(&dest, bytes)?;
-        set_mtime(&dest, mtime);
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            let dest = self.path(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+            crate::fsutil::write_atomic(&dest, bytes)?;
+            set_mtime(&dest, mtime);
+            Ok(true)
+        }
     }
 
-    /// `<roms>/sync-backups/<YYYY-MM-DD>` (UTC; Android: the app's own folder): where replaced saves and answered copies go.
+    /// Replaces an existing save ONLY AFTER writing a verified, durably synced backup of
+    /// `old_bytes` (including syncing all newly created backup ancestor directories!).
+    fn replace_with_verified_backup(&self, rel: &str, old_bytes: &[u8], new_bytes: &[u8], mtime: u64) -> io::Result<()> {
+        if self.sync_blocked() {
+            return Err(io::Error::other("save-history restore pending"));
+        }
+        if safe_rel(rel).is_none() || self.owned_by_another(rel) {
+            return Err(io::Error::other("not a save path"));
+        }
+        // 1. Durable, read-back verified backup FIRST (anchored to backups root via DirFd!).
+        self.write_backup_verified(rel, old_bytes)?;
+
+        // 2. Replace destination via DirFd with read-back verify + checked directory sync!
+        let (root, parent_rel, fname) = self.layout.save_anchor(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+        #[cfg(unix)]
+        {
+            let (root_fd, root_created) = open_or_create_root(&root)?;
+            let (dir_fd, mut created) = root_fd.ensure_rel_dir(&parent_rel)?;
+            created.splice(0..0, root_created);
+            dir_fd.write_atomic_checked(OsStr::new(&fname), new_bytes, 0o644, false, true, &created)?;
+            if let Some(dest) = self.path(rel) {
+                set_mtime(&dest, mtime);
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let dest = self.path(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+            crate::fsutil::write_atomic(&dest, new_bytes)?;
+            set_mtime(&dest, mtime);
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    fn replace(&self, rel: &str, bytes: &[u8], mtime: u64) -> io::Result<()> {
+        match self.probe_save(rel) {
+            SaveProbe::Missing => {
+                if self.write_new_no_replace(rel, bytes, mtime)? {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::AlreadyExists, "appeared concurrently"))
+                }
+            }
+            SaveProbe::Present { bytes: old, .. } => self.replace_with_verified_backup(rel, &old, bytes, mtime),
+            SaveProbe::Unreadable(e) => Err(e),
+        }
+    }
+
+    fn write_backup_verified(&self, rel: &str, bytes: &[u8]) -> io::Result<()> {
+        let backups_root = self.layout.backups();
+        let (y, m, d) = crate::civil_date::civil((now() / 86_400) as i64);
+        let day_rel = PathBuf::from(format!("{y:04}-{m:02}-{d:02}"));
+        let rel_path = safe_rel(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+        let parent_sub = rel_path.parent().unwrap_or_else(|| Path::new(""));
+        let full_sub = day_rel.join(parent_sub);
+        let base_name = rel_path.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("invalid backup name"))?;
+        let (stem, ext) = base_name.rsplit_once('.').map_or((base_name, String::new()), |(s, e)| (s, format!(".{e}")));
+
+        #[cfg(unix)]
+        {
+            let (root_fd, root_created) = open_or_create_root(&backups_root)?;
+            let (dir_fd, mut created) = root_fd.ensure_rel_dir(&full_sub)?;
+            created.splice(0..0, root_created);
+            for n in 1..256usize {
+                let cand = if n == 1 { base_name.to_string() } else { format!("{stem} ({n}){ext}") };
+                if dir_fd.write_atomic_checked(OsStr::new(&cand), bytes, 0o644, true, true, &created)? {
+                    return Ok(());
+                }
+            }
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free backup name"))
+        }
+        #[cfg(not(unix))]
+        {
+            let b = unique(self.backup_dir().join(rel));
+            crate::fsutil::write_atomic(&b, bytes)
+        }
+    }
+
+    /// `<roms>/sync-backups/<YYYY-MM-DD>` (UTC; Android: the app's own folder).
     pub fn backup_dir(&self) -> PathBuf {
         let (y, m, d) = crate::civil_date::civil((now() / 86_400) as i64);
         self.layout.backups().join(format!("{y:04}-{m:02}-{d:02}"))
     }
 
-    /// The `.sync-conflict-` copies beside a save, with their hashes.
+    /// The `.sync-conflict-` copies beside a save, with their hashes (via `DirFd`, no symlinks).
     fn copies(&self, rel: &str) -> Vec<(PathBuf, String)> {
-        let Some(p) = self.path(rel) else { return Vec::new() };
-        let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
-        let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+        if safe_rel(rel).is_none() || self.owned_by_another(rel) {
+            return Vec::new();
+        }
+        let Some((root, parent_rel, fname)) = self.layout.save_anchor(rel) else { return Vec::new() };
+        let (stem, ext) = fname.rsplit_once('.').map_or((fname.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
         let start = format!("{stem}.sync-conflict-");
-        let mut out: Vec<(PathBuf, String)> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let n = e.file_name().to_str()?.to_string();
-                (n.starts_with(&start) && n.ends_with(&ext)).then(|| e.path())
-            })
-            .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, sha256_hex(&b))))
-            .collect();
-        out.sort();
-        out
+        #[cfg(unix)]
+        {
+            let Ok(root_fd) = DirFd::open_root_allow_mount(&root) else { return Vec::new() };
+            let Ok(dir_fd) = root_fd.open_rel_dir(&parent_rel) else { return Vec::new() };
+            let Ok(entries) = dir_fd.read_entries() else { return Vec::new() };
+            let base_dir = root.join(&parent_rel);
+            let mut out: Vec<(PathBuf, String)> = entries
+                .into_iter()
+                .filter(|e| e.kind == EntryKind::File && e.size <= super::MAX_SAVE)
+                .filter_map(|e| {
+                    let n = e.name.to_str()?;
+                    (n.starts_with(&start) && n.ends_with(&ext)).then(|| e.name.clone())
+                })
+                .filter_map(|n| {
+                    let b = dir_fd.read_file_bounded(&n, super::MAX_SAVE).ok()?;
+                    Some((base_dir.join(&n), sha256_hex(&b)))
+                })
+                .collect();
+            out.sort();
+            out
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(p) = self.path(rel) else { return Vec::new() };
+            let Some(dir) = p.parent() else { return Vec::new() };
+            let mut out: Vec<(PathBuf, String)> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_str()?.to_string();
+                    (n.starts_with(&start) && n.ends_with(&ext)).then(|| e.path())
+                })
+                .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, sha256_hex(&b))))
+                .collect();
+            out.sort();
+            out
+        }
     }
 
-    /// Puts a version beside a save as a copy (the question here shows it); not twice with the same bytes.
-    fn add_copy(&self, rel: &str, bytes: &[u8], mtime: u64, from: &str) -> std::io::Result<()> {
+    fn add_copy(&self, rel: &str, bytes: &[u8], mtime: u64, from: &str) -> io::Result<()> {
         if self.sync_blocked() {
-            return Err(std::io::Error::other("save-history restore pending"));
+            return Err(io::Error::other("save-history restore pending"));
+        }
+        if safe_rel(rel).is_none() || self.owned_by_another(rel) {
+            return Err(io::Error::other("not a save path"));
         }
         let sha = sha256_hex(bytes);
         if self.copies(rel).iter().any(|(_, s)| *s == sha) {
             return Ok(());
         }
         let name = conflict_name(rel, mtime, from);
-        // Another sync's game (RomM's): no copy beside its save either.
-        if self.owned_by_another(rel) {
-            return Err(std::io::Error::other("not a save path"));
+        let cname = Path::new(&name).file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("not a save path"))?;
+        let (root, parent_rel, _) = self.layout.save_anchor(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+        #[cfg(unix)]
+        {
+            let (root_fd, root_created) = open_or_create_root(&root)?;
+            let (dir_fd, mut created) = root_fd.ensure_rel_dir(&parent_rel)?;
+            created.splice(0..0, root_created);
+            let (stem, ext) = cname.rsplit_once('.').map_or((cname, String::new()), |(s, e)| (s, format!(".{e}")));
+            for n in 1..64usize {
+                let cand = if n == 1 { cname.to_string() } else { format!("{stem} ({n}){ext}") };
+                if dir_fd.write_atomic_checked(OsStr::new(&cand), bytes, 0o644, true, false, &created)? {
+                    return Ok(());
+                }
+            }
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free conflict copy name"))
         }
-        let dir = self.layout.dir_of(rel).ok_or_else(|| std::io::Error::other("not a save path"))?;
-        let dest = dir.join(Path::new(&name).file_name().ok_or_else(|| std::io::Error::other("not a save path"))?);
-        crate::fsutil::write_atomic(&unique(dest.clone()), bytes)?;
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            let dir = self.layout.dir_of(rel).ok_or_else(|| io::Error::other("not a save path"))?;
+            let dest = dir.join(cname);
+            crate::fsutil::write_atomic(&unique(dest), bytes)
+        }
     }
 
-    /// A question here was answered on another Pocket: its copies go to the backup folder, as after a choice.
     fn clear_copies(&self, rel: &str) {
         for (p, _) in self.copies(rel) {
             if let Some(name) = p.file_name() {
-                let sub = Path::new(rel).parent().unwrap_or(Path::new(""));
-                let b = unique(self.backup_dir().join(sub).join(name));
-                if let Some(d) = b.parent() {
-                    let _ = std::fs::create_dir_all(d);
-                }
-                if std::fs::rename(&p, &b).is_err() && std::fs::copy(&p, &b).is_ok() {
-                    let _ = std::fs::remove_file(&p);
+                if let Ok(bytes) = std::fs::read(&p) {
+                    let sub = Path::new(rel).parent().unwrap_or(Path::new(""));
+                    let b = unique(self.backup_dir().join(sub).join(name));
+                    if let Some(d) = b.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    if std::fs::rename(&p, &b).is_err() && crate::fsutil::write_atomic(&b, &bytes).is_ok() {
+                        let _ = std::fs::remove_file(&p);
+                    }
                 }
             }
         }
     }
 
-    /// The player chose in the question asked here and the kept save is in place (the page moved the others away):
-    /// record it (`pocket_sync::chose`). Call [`Store::index`] before the page changes anything, so play before the
-    /// choice is counted as play and the choice itself is not.
     pub fn chose(&self, rel: &str) {
         if let Some(sha) = self.sha_now(rel) {
             self.versions(|v| {
@@ -472,19 +761,14 @@ impl Store {
         }
     }
 
-    /// Block or unblock Pocket Sync while a save-history restore journal is pending on disk.
     pub fn set_restore_blocked(&self, blocked: bool) {
         self.restore_blocked.store(blocked, Ordering::Release);
     }
 
-    /// Mark the service stopped or running so in-flight background sync workers abort on `stop()`.
     pub fn set_stopped(&self, stopped: bool) {
         self.stopped.store(stopped, Ordering::Release);
     }
 
-    /// Run a local save-history restore serialized under this store's lock when Pocket Sync is off
-    /// (so any lingering background worker from before `stop()` cannot race with the restore),
-    /// updating `restore_blocked` from `journal_pending` without touching `versions.json`.
     pub fn run_under_lock<T, E>(
         &self,
         journal_pending: impl FnOnce() -> bool,
@@ -506,11 +790,6 @@ impl Store {
         }
     }
 
-    /// Serializes a local save-history restore against incoming Pocket Sync writes, fails closed if
-    /// `versions.json` cannot be read or if any target has an open conflict (`asking.is_some()`),
-    /// and passes a `commit_versions` hook to `restore` that MUST run after files are committed on
-    /// disk and STRICTLY BEFORE removing `.restore-tx.json` so a power cut cannot drop the bumped
-    /// version vector.
     pub fn run_local_restore<T, E>(
         &self,
         paths: &[&Path],
@@ -536,16 +815,14 @@ impl Store {
                 if journal_pending() {
                     self.restore_blocked.store(true, Ordering::Release);
                 }
-                // Corrupt `versions.json` with no usable backup: fail closed instead of resetting to empty.
                 return Err(record_err("pocket-sync record damaged".into()));
             }
             v.1 = super::new_writer(&self.me.id, &salt);
         } else {
-            // Verify no save entries were silently dropped as invalid while loading `versions.json`.
             let src = if origin == super::Origin::Restored { crate::fsutil::backup_path(&vpath) } else { vpath.clone() };
             let raw_count = std::fs::read(&src)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                 .and_then(|val| val["saves"].as_object().map(|m| m.len()));
             if raw_count != Some(v.0.len()) {
                 if journal_pending() {
@@ -574,11 +851,6 @@ impl Store {
                 bookkeep_restore_paths(self, &mut next, &writer, paths, true)?;
                 if next != v {
                     next.save(&vpath).map_err(|e| format!("pocket-sync record not saved: {e}"))?;
-                    if let Some(dir) = vpath.parent() {
-                        std::fs::File::open(dir)
-                            .and_then(|d| d.sync_all())
-                            .map_err(|e| format!("pocket-sync record not saved: {e}"))?;
-                    }
                     v = next;
                 }
                 committed_in_hook = true;
@@ -593,11 +865,6 @@ impl Store {
                     bookkeep_restore_paths(self, &mut next, &writer, paths, false).map_err(&record_err)?;
                     if next != v {
                         next.save(&vpath).map_err(|e| record_err(format!("pocket-sync record not saved: {e}")))?;
-                        if let Some(dir) = vpath.parent() {
-                            std::fs::File::open(dir)
-                                .and_then(|d| d.sync_all())
-                                .map_err(|e| record_err(format!("pocket-sync record not saved: {e}")))?;
-                        }
                     }
                 }
                 self.restore_blocked.store(journal_pending(), Ordering::Release);
@@ -611,7 +878,6 @@ impl Store {
                     }
                 }
                 if journal_pending() {
-                    // Keep Pocket Sync from overwriting partially-committed files before journal replay.
                     self.restore_blocked.store(true, Ordering::Release);
                 }
                 Err(e)
@@ -671,25 +937,17 @@ fn bookkeep_restore_paths(
 ) -> Result<(), String> {
     for p in paths {
         let Some(rel) = store.layout.rel_of(p) else { continue };
-        // A game whose saves another sync owns (RomM's): Pocket Sync keeps no record of it, nothing to book.
         if store.owned_by_another(&rel) {
             continue;
         }
-        let Some(disk_path) = store.path(&rel) else {
-            if force_advance {
-                return Err(format!("pocket-sync could not resolve restored save {rel}"));
-            }
-            continue;
-        };
-        let bytes = match std::fs::read(&disk_path) {
-            Ok(b) => b,
-            Err(e) if !force_advance && e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("pocket-sync could not read restored save {rel}: {e}")),
+        let bytes = match store.probe_save(&rel) {
+            SaveProbe::Present { bytes, .. } => bytes,
+            SaveProbe::Missing if !force_advance => continue,
+            SaveProbe::Missing => return Err(format!("pocket-sync could not find restored save {rel}")),
+            SaveProbe::Unreadable(e) => return Err(format!("pocket-sync could not read restored save {rel}: {e}")),
         };
         let sha = sha256_hex(&bytes);
         let open_copy = !store.copies(&rel).is_empty();
-        // Unify any existing case-variant keys for the same physical file on FAT32/exFAT so the
-        // canonical on-disk key (matching `pocket_sync::scan`) carries the full prior vector.
         let matching = matching_version_keys(store, v, p, &rel);
         let mut merged_prev: Option<super::Rec> = None;
         for k in &matching {
@@ -734,6 +992,15 @@ fn set_mtime(p: &Path, unix: u64) {
     if unix == 0 {
         return;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(p) {
+            let t = UNIX_EPOCH + Duration::from_secs(unix);
+            let _ = f.set_times(std::fs::FileTimes::new().set_modified(t).set_accessed(t));
+        }
+    }
+    #[cfg(not(unix))]
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(p) {
         let t = UNIX_EPOCH + Duration::from_secs(unix);
         let _ = f.set_times(std::fs::FileTimes::new().set_modified(t).set_accessed(t));
@@ -745,51 +1012,15 @@ fn now() -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Keys, signatures, hex.
+// Randomness & network policy.
 
-fn random<const N: usize>() -> std::io::Result<[u8; N]> {
+fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(b)
 }
 
-fn hmac(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    k[..32].copy_from_slice(key);
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
-    inner.update(msg);
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().into()
-}
-
-fn eq_ct(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
-        return None;
-    }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
-
-fn sign_req(key: &[u8; 32], method: &str, target: &str, body: &[u8]) -> String {
-    hex(&hmac(key, format!("{method}\n{target}\n{}", sha256_hex(body)).as_bytes()))
-}
-
-fn sign_resp(key: &[u8; 32], status: u16, req_sig: &str, body: &[u8]) -> String {
-    hex(&hmac(key, format!("ANSWER\n{status}\n{req_sig}\n{}", sha256_hex(body)).as_bytes()))
-}
-
-/// Connections only from home networks: private, link-local, loopback, and Tailscale's shared address range (IPv4
-/// and IPv6).
+/// Connections only from home networks: private, link-local, loopback, and Tailscale's shared address range.
 pub fn peer_allowed(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
@@ -803,45 +1034,7 @@ pub fn peer_allowed(ip: IpAddr) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// HTTP, the smallest that works: one request per connection.
-
-struct Msg {
-    first: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
-}
-
-fn read_msg(s: &TcpStream) -> std::io::Result<Msg> {
-    let mut r = BufReader::new(s);
-    let mut first = String::new();
-    r.read_line(&mut first)?;
-    let mut headers = BTreeMap::new();
-    let mut head = first.len();
-    loop {
-        let mut l = String::new();
-        let n = r.read_line(&mut l)?;
-        head += n;
-        if n == 0 || l == "\r\n" || l == "\n" {
-            break;
-        }
-        if head > MAX_HEAD {
-            return Err(std::io::Error::other("head too large"));
-        }
-        if let Some((k, v)) = l.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    let len: u64 = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    if len > MAX_BODY {
-        return Err(std::io::Error::other("body too large"));
-    }
-    let mut body = vec![0; len as usize];
-    r.read_exact(&mut body)?;
-    Ok(Msg { first: first.trim_end().to_string(), headers, body })
-}
-
-fn write_msg(s: &mut TcpStream, first: &str, headers: &[(&str, String)], body: &[u8]) -> std::io::Result<()> {
+fn write_msg(s: &mut TcpStream, first: &str, headers: &[(&str, String)], body: &[u8]) -> io::Result<()> {
     let mut h = format!("{first}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
     for (k, v) in headers {
         h.push_str(&format!("{k}: {v}\r\n"));
@@ -889,34 +1082,95 @@ pub struct Service {
     pub pairing: Mutex<Option<Pairing>>,
     /// A game runs here: nothing is written, the index says so.
     pub busy: Box<dyn Fn() -> bool + Send + Sync>,
-    /// The port this Pocket's service listens on (told to a Pocket that pairs, so it can start a sync too).
+    /// The port this Pocket's service listens on.
     pub port: u16,
     /// Set by a pairing that just succeeded (the page shows "Paired with …").
     pub paired: Mutex<Option<String>>,
+    /// Active CPace v2 pairing handshakes keyed by handshake id.
+    handshakes: Mutex<HashMap<String, PendingPair>>,
+    /// One-time challenges issued to authenticated peers for mutating requests.
+    challenges: Mutex<HashMap<String, (String, Instant)>>,
+    /// Replay-detection window of `(peer_id, client_nonce)` pairs for mutating requests.
+    seen_nonces: Mutex<VecDeque<((String, String), Instant)>>,
 }
 
 impl Service {
     pub fn new(store: Arc<Store>, busy: Box<dyn Fn() -> bool + Send + Sync>, port: u16) -> Service {
         let peers = Peers::load(&store.dir);
-        Service { store, peers: Mutex::new(peers), pairing: Mutex::new(None), busy, port, paired: Mutex::new(None) }
+        Service {
+            store,
+            peers: Mutex::new(peers),
+            pairing: Mutex::new(None),
+            busy,
+            port,
+            paired: Mutex::new(None),
+            handshakes: Mutex::new(HashMap::new()),
+            challenges: Mutex::new(HashMap::new()),
+            seen_nonces: Mutex::new(VecDeque::new()),
+        }
     }
 
     fn peers(&self) -> std::sync::MutexGuard<'_, Peers> {
         self.peers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// "Forget this Pocket": its key is gone from memory and from the card, so its requests are refused from now on
-    /// (the service looks at the card again for a Pocket it doesn't know, so forgetting only in memory would not last).
-    pub fn forget(&self, id: &str) -> std::io::Result<()> {
+    /// "Forget this Pocket": its key is gone from memory and from the card, so its requests are refused from now on.
+    pub fn forget(&self, id: &str) -> io::Result<()> {
         let mut peers = self.peers();
         peers.forget(id);
         self.store.note(|l| l.forget(id));
         peers.save(&self.store.dir)
     }
+
+    fn issue_challenge(&self, peer_id: &str) -> String {
+        let token = random::<16>().map(|b| hex(&b)).unwrap_or_default();
+        if token.is_empty() {
+            return token;
+        }
+        let now_t = Instant::now();
+        let mut map = self.challenges.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, exp)| *exp > now_t);
+        if map.len() >= MAX_CHALLENGES {
+            if let Some(oldest) = map.iter().min_by_key(|(_, (_, exp))| *exp).map(|(k, _)| k.clone()) {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(token.clone(), (peer_id.to_string(), now_t + CHALLENGE_TTL));
+        token
+    }
+
+    fn consume_challenge(&self, peer_id: &str, token: &str) -> bool {
+        if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let now_t = Instant::now();
+        let mut map = self.challenges.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, exp)| *exp > now_t);
+        match map.remove(token) {
+            Some((owner, exp)) => owner == peer_id && exp > now_t,
+            None => false,
+        }
+    }
+
+    fn record_mutating_nonce(&self, peer_id: &str, cnonce: &str) -> bool {
+        let now_t = Instant::now();
+        let mut q = self.seen_nonces.lock().unwrap_or_else(|e| e.into_inner());
+        while q.front().is_some_and(|(_, exp)| *exp <= now_t) {
+            q.pop_front();
+        }
+        let key = (peer_id.to_string(), cnonce.to_string());
+        if q.iter().any(|(k, _)| *k == key) {
+            return false;
+        }
+        if q.len() >= MAX_SEEN_NONCES {
+            q.pop_front();
+        }
+        q.push_back((key, now_t + NONCE_TTL));
+        true
+    }
 }
 
-/// Accepts connections until `stop` is set (checked at least every 200 ms). One connection at a time: a save sync is
-/// a handful of small requests, and one at a time keeps the record simple.
+/// Accepts connections until `stop` is set (checked at least every 200 ms).
 pub fn serve(listener: TcpListener, svc: Arc<Service>, stop: Arc<AtomicBool>) {
     let _ = listener.set_nonblocking(true);
     while !stop.load(Ordering::Relaxed) {
@@ -930,76 +1184,343 @@ pub fn serve(listener: TcpListener, svc: Arc<Service>, stop: Arc<AtomicBool>) {
                 let _ = s.set_write_timeout(Some(IO_TIMEOUT));
                 handle_conn(s, from, &svc);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
     }
 }
 
+fn route_body_limit(method: &str, path: &str) -> Option<usize> {
+    match (method, path) {
+        ("POST", "/pair/v2/init") | ("POST", "/pair/v2/finish") => Some(MAX_PAIR_BODY),
+        ("GET", "/index") | ("GET", "/game") | ("GET", "/file") | ("GET", "/challenge") => Some(MAX_GET_BODY),
+        ("POST", "/same") | ("POST", "/mark") | ("POST", "/get-many") => Some(MAX_CTRL_BODY + AEAD_TAG_LEN),
+        ("PUT", "/file") | ("POST", "/offer") => Some(super::MAX_SAVE as usize + AEAD_TAG_LEN + 64),
+        ("POST", "/put-many") => Some(MAX_BUNDLE_BODY),
+        _ => None,
+    }
+}
+
 fn handle_conn(mut s: TcpStream, from: SocketAddr, svc: &Service) {
-    let Ok(m) = read_msg(&s) else {
-        let _ = write_msg(&mut s, "HTTP/1.1 400 Bad", &[], b"");
-        return;
+    let deadline = Instant::now() + CONN_DEADLINE;
+    let head = match read_http_head_bounded(&mut s, deadline, IO_TIMEOUT, || false) {
+        Ok(h) => h,
+        Err(HttpReadError::HeaderTooLarge) => {
+            let _ = write_msg(&mut s, "HTTP/1.1 431 TooLarge", &[], b"");
+            return;
+        }
+        Err(_) => {
+            let _ = write_msg(&mut s, "HTTP/1.1 400 Bad", &[], b"");
+            return;
+        }
     };
-    let mut parts = m.first.split(' ');
+    let mut parts = head.first.split(' ');
     let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     let path = target.split('?').next().unwrap_or("").to_string();
+    let proto_hdr = [("X-Pocket-Proto", PROTO_V2.to_string())];
+
+    // Legacy plaintext `/pair` is permanently disabled.
     if method == "POST" && path == "/pair" {
-        let (status, body) = handle_pair(svc, &m.body, from);
-        let _ = write_msg(&mut s, &format!("HTTP/1.1 {status} X"), &[], body.to_string().as_bytes());
+        let _ = write_msg(&mut s, "HTTP/1.1 426 Upgrade", &proto_hdr, b"{\"error\":\"upgrade required\"}");
         return;
     }
-    // A Pocket this service doesn't know may have been paired since it started, by this Pocket asking another one
-    // (`pair`, which stores the key on the card): look at the card once more before refusing.
-    let peer = m.headers.get("x-pocket-id").and_then(|id| {
+
+    // Password-authenticated CPace-X25519 pairing (v2), strictly bounded before reading body.
+    if method == "POST" && (path == "/pair/v2/init" || path == "/pair/v2/finish") {
+        let Ok(body) = read_http_body_bounded(&mut s, head.leftover, head.content_length, MAX_PAIR_BODY, deadline, IO_TIMEOUT, || false) else {
+            let _ = write_msg(&mut s, "HTTP/1.1 400 Bad", &proto_hdr, b"");
+            return;
+        };
+        let (status, resp) = if path == "/pair/v2/init" {
+            handle_pair_init(svc, &body, from)
+        } else {
+            handle_pair_finish(svc, &body, from)
+        };
+        let _ = write_msg(&mut s, &format!("HTTP/1.1 {status} X"), &proto_hdr, resp.to_string().as_bytes());
+        return;
+    }
+
+    // All non-pairing routes require v2 authentication verified BEFORE allocating any body buffer!
+    let Some(max_body) = route_body_limit(&method, &path) else {
+        let _ = write_msg(&mut s, "HTTP/1.1 404 NotFound", &proto_hdr, b"");
+        return;
+    };
+    if head.headers.get("x-pocket-proto").map(String::as_str) != Some(PROTO_V2) {
+        let _ = write_msg(&mut s, "HTTP/1.1 426 Upgrade", &proto_hdr, b"");
+        return;
+    }
+    let to_id = head.headers.get("x-pocket-to").map(String::as_str).unwrap_or("");
+    if to_id != svc.store.me.id {
+        let _ = write_msg(&mut s, "HTTP/1.1 401 Unpaired", &proto_hdr, b"");
+        return;
+    }
+    let Some(cnonce) = head.headers.get("x-pocket-nonce").filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())).cloned() else {
+        let _ = write_msg(&mut s, "HTTP/1.1 400 Bad", &proto_hdr, b"");
+        return;
+    };
+    let challenge = head.headers.get("x-pocket-challenge").cloned().unwrap_or_default();
+    let head_sig = head.headers.get("x-pocket-head-sig").cloned().unwrap_or_default();
+
+    let peer = head.headers.get("x-pocket-id").and_then(|id| {
         let mut peers = svc.peers();
         if peers.get(id).is_none() {
             *peers = Peers::load(&svc.store.dir);
         }
         peers.get(id).cloned()
     });
-    let sig = m.headers.get("x-pocket-sig").cloned().unwrap_or_default();
-    let Some(peer) = peer.filter(|p| eq_ct(sig.as_bytes(), sign_req(&p.key, &method, &target, &m.body).as_bytes())) else {
-        let _ = write_msg(&mut s, "HTTP/1.1 401 Unpaired", &[], b"");
+    // Legacy v1 plaintext-paired keys (`!p.is_v2()`) are rejected until re-paired via CPace v2.
+    let Some(peer) = peer.filter(|p| {
+        if !p.is_v2() {
+            return false;
+        }
+        let expected = sign_req_head_v2(
+            &p.key,
+            &p.id,
+            &svc.store.me.id,
+            &method,
+            &target,
+            &cnonce,
+            &challenge,
+            head.content_length,
+        );
+        eq_ct(head_sig.as_bytes(), expected.as_bytes())
+    }) else {
+        let _ = write_msg(&mut s, "HTTP/1.1 401 Unpaired", &proto_hdr, b"");
         return;
     };
-    // The address it reached us from is where it is now (its service port is the one it gave when pairing).
-    let (status, extra, body) = handle(svc, &peer, &method, &path, &target, &m.body);
-    let answer = sign_resp(&peer.key, status, &sig, &body);
-    let mut headers = vec![("X-Pocket-Sig", answer)];
+
+    // Header authentication passed BEFORE any body allocation! Now enforce per-route body limit.
+    if head.content_length < AEAD_TAG_LEN || head.content_length > max_body {
+        let _ = write_msg(&mut s, "HTTP/1.1 413 TooLarge", &proto_hdr, b"");
+        return;
+    }
+
+    // Mutating requests MUST present a fresh, unspent server challenge and unique client nonce.
+    let mutating = method != "GET";
+    if mutating && (!svc.consume_challenge(&peer.id, &challenge) || !svc.record_mutating_nonce(&peer.id, &cnonce)) {
+        let snonce = random::<16>().map(|b| hex(&b)).unwrap_or_default();
+        let next_challenge = svc.issue_challenge(&peer.id);
+        let (ct, rsig) = seal_resp_v2(
+            &peer.key,
+            &svc.store.me.id,
+            &peer.id,
+            409,
+            &method,
+            &target,
+            &cnonce,
+            &snonce,
+            &head_sig,
+            &next_challenge,
+            b"stale challenge",
+        );
+        let _ = write_msg(
+            &mut s,
+            "HTTP/1.1 409 Replay",
+            &[
+                ("X-Pocket-Proto", PROTO_V2.to_string()),
+                ("X-Pocket-SNonce", snonce),
+                ("X-Pocket-Challenge", next_challenge),
+                ("X-Pocket-Head-Sig", rsig),
+            ],
+            &ct,
+        );
+        return;
+    }
+
+    let ct_body = match read_http_body_bounded(&mut s, head.leftover, head.content_length, max_body, deadline, IO_TIMEOUT, || false) {
+        Ok(b) => b,
+        Err(HttpReadError::BodyTooLarge) => {
+            let _ = write_msg(&mut s, "HTTP/1.1 413 TooLarge", &proto_hdr, b"");
+            return;
+        }
+        Err(_) => {
+            let _ = write_msg(&mut s, "HTTP/1.1 400 Bad", &proto_hdr, b"");
+            return;
+        }
+    };
+
+    let Some(plain_body) = open_req_v2(&peer.key, &peer.id, &svc.store.me.id, &method, &target, &cnonce, &challenge, &ct_body) else {
+        let _ = write_msg(&mut s, "HTTP/1.1 401 Unpaired", &proto_hdr, b"");
+        return;
+    };
+
+    let (status, extra, resp_plain) = handle(svc, &peer, &method, &path, &target, &plain_body);
+    let snonce = random::<16>().map(|b| hex(&b)).unwrap_or_default();
+    let issued_challenge = if matches!(path.as_str(), "/index" | "/game" | "/challenge") || status == 200 {
+        svc.issue_challenge(&peer.id)
+    } else {
+        String::new()
+    };
+    let (resp_ct, rhead_sig) = seal_resp_v2(
+        &peer.key,
+        &svc.store.me.id,
+        &peer.id,
+        status,
+        &method,
+        &target,
+        &cnonce,
+        &snonce,
+        &head_sig,
+        &issued_challenge,
+        &resp_plain,
+    );
+    let mut headers = vec![
+        ("X-Pocket-Proto", PROTO_V2.to_string()),
+        ("X-Pocket-SNonce", snonce),
+        ("X-Pocket-Head-Sig", rhead_sig),
+    ];
+    if !issued_challenge.is_empty() {
+        headers.push(("X-Pocket-Challenge", issued_challenge));
+    }
     headers.extend(extra);
-    let _ = write_msg(&mut s, &format!("HTTP/1.1 {status} X"), &headers, &body);
+    let _ = write_msg(&mut s, &format!("HTTP/1.1 {status} X"), &headers, &resp_ct);
 }
 
-fn handle_pair(svc: &Service, body: &[u8], from: SocketAddr) -> (u16, Value) {
+fn handle_pair_init(svc: &Service, body: &[u8], from: SocketAddr) -> (u16, Value) {
+    let pairing = svc.pairing.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = pairing.as_ref().filter(|p| !p.expired(Instant::now())) else {
+        return (403, json!({"error": "no code"}));
+    };
+    let code = p.code.clone();
+    drop(pairing);
+
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    if v["v"].as_u64() != Some(2) {
+        return (400, json!({"error": "version"}));
+    }
+    let client_id = v["id"].as_str().unwrap_or("").to_string();
+    if !super::valid_id(&client_id) || client_id == svc.store.me.id {
+        return (400, json!({"error": "id"}));
+    }
+    if let Some(exp_id) = v["expected_id"].as_str() {
+        if exp_id != svc.store.me.id {
+            return (403, json!({"error": "wrong peer"}));
+        }
+    }
+    let Some(cnonce) = v["cnonce"].as_str().and_then(unhex).and_then(|b| <[u8; 16]>::try_from(b).ok()) else {
+        return (400, json!({"error": "nonce"}));
+    };
+    let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(PORT);
+    let client_name = clean_name(v["name"].as_str().unwrap_or(""));
+
+    let (Ok(snonce), Ok(yb_scalar), Ok(hs_raw)) = (random::<16>(), random::<32>(), random::<16>()) else {
+        return (500, json!({"error": "random"}));
+    };
+    let Some(gen) = cpace_generator(&code, &client_id, &svc.store.me.id, &cnonce, &snonce) else {
+        return (500, json!({"error": "crypto"}));
+    };
+    let Some(yb_pub) = x25519(&yb_scalar, &gen) else {
+        return (500, json!({"error": "crypto"}));
+    };
+    let hs_id = hex(&hs_raw);
+    let now_t = Instant::now();
+    let mut hs_map = svc.handshakes.lock().unwrap_or_else(|e| e.into_inner());
+    hs_map.retain(|_, st| now_t.saturating_duration_since(st.created) < HANDSHAKE_TTL);
+    if hs_map.len() >= MAX_HANDSHAKES {
+        if let Some(oldest) = hs_map.iter().min_by_key(|(_, st)| st.created).map(|(k, _)| k.clone()) {
+            hs_map.remove(&oldest);
+        }
+    }
+    hs_map.insert(
+        hs_id.clone(),
+        PendingPair {
+            client_id,
+            client_name,
+            client_addr: SocketAddr::new(from.ip(), port),
+            code_sha: sha256_hex(code.as_bytes()),
+            cnonce,
+            snonce,
+            yb_scalar,
+            yb_pub,
+            created: now_t,
+        },
+    );
+    (
+        200,
+        json!({
+            "v": 2,
+            "hs": hs_id,
+            "id": svc.store.me.id,
+            "name": svc.store.me.name,
+            "snonce": hex(&snonce),
+            "yb": hex(&yb_pub),
+        }),
+    )
+}
+
+fn handle_pair_finish(svc: &Service, body: &[u8], from: SocketAddr) -> (u16, Value) {
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    if v["v"].as_u64() != Some(2) {
+        return (400, json!({"error": "version"}));
+    }
+    let Some(hs_id) = v["hs"].as_str() else {
+        return (400, json!({"error": "hs"}));
+    };
+    let Some(ya) = v["ya"].as_str().and_then(unhex).and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+        return (400, json!({"error": "ya"}));
+    };
+    let Some(client_confirm) = v["confirm"].as_str().and_then(unhex).and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+        return (400, json!({"error": "confirm"}));
+    };
+
+    let pending = {
+        let mut hs_map = svc.handshakes.lock().unwrap_or_else(|e| e.into_inner());
+        let now_t = Instant::now();
+        hs_map.retain(|_, st| now_t.saturating_duration_since(st.created) < HANDSHAKE_TTL);
+        hs_map.remove(hs_id)
+    };
+    let Some(st) = pending else {
+        return (403, json!({"error": "no code"}));
+    };
+    if st.client_addr.ip() != from.ip() {
+        return (403, json!({"error": "wrong peer"}));
+    }
+
     let mut pairing = svc.pairing.lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = pairing.as_mut().filter(|p| !p.expired(Instant::now())) else {
         return (403, json!({"error": "no code"}));
     };
-    let v: Value = serde_json::from_slice(body).unwrap_or_default();
-    if !eq_ct(v["code"].as_str().unwrap_or("").as_bytes(), p.code.as_bytes()) {
+    if !eq_ct(sha256_hex(p.code.as_bytes()).as_bytes(), st.code_sha.as_bytes()) {
+        return (403, json!({"error": "no code"}));
+    }
+    let Some(shared_k) = x25519(&st.yb_scalar, &ya) else {
+        p.tries_left = p.tries_left.saturating_sub(1);
+        drop(pairing);
+        std::thread::sleep(Duration::from_secs(1));
+        return (403, json!({"error": "wrong code"}));
+    };
+    let (expected_client_confirm, server_confirm, peer_key) = cpace_derive(
+        &st.client_id,
+        &svc.store.me.id,
+        &st.cnonce,
+        &st.snonce,
+        &ya,
+        &st.yb_pub,
+        &shared_k,
+    );
+    if !eq_ct(&client_confirm, &expected_client_confirm) {
         p.tries_left = p.tries_left.saturating_sub(1);
         drop(pairing);
         std::thread::sleep(Duration::from_secs(1));
         return (403, json!({"error": "wrong code"}));
     }
-    let id = v["id"].as_str().unwrap_or("").to_string();
-    if !super::valid_id(&id) || id == svc.store.me.id {
-        return (400, json!({"error": "id"}));
-    }
-    let Ok(key) = random::<32>() else { return (500, json!({"error": "random"})) };
-    let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(PORT);
-    let name = clean_name(v["name"].as_str().unwrap_or(""));
-    let peer = Peer { id, name: name.clone(), addr: SocketAddr::new(from.ip(), port).to_string(), key };
+
+    let peer = Peer {
+        id: st.client_id,
+        name: st.client_name.clone(),
+        addr: st.client_addr.to_string(),
+        key: peer_key,
+        proto: PROTO_VERSION,
+    };
     let mut peers = svc.peers();
     peers.put(peer);
     if peers.save(&svc.store.dir).is_err() {
         return (500, json!({"error": "save"}));
     }
-    // One code, one Pocket.
     *pairing = None;
-    *svc.paired.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
-    (200, json!({"id": svc.store.me.id, "name": svc.store.me.name, "key": hex(&key)}))
+    svc.handshakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *svc.paired.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.client_name);
+    (200, json!({"v": 2, "confirm": hex(&server_confirm)}))
 }
 
 type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
@@ -1013,35 +1534,102 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
         return (423, vec![], b"a game is running".to_vec());
     }
     match (method, path) {
+        ("GET", "/challenge") => (200, vec![], b"ok".to_vec()),
         ("GET", "/index") => {
-            let idx = if busy { Vec::new() } else { store.index() };
-            let v = json!({"id": store.me.id, "name": store.me.name, "busy": busy,
-                           "saves": idx.iter().map(Entry::to_json).collect::<Vec<_>>()});
+            if busy {
+                let v = json!({"id": store.me.id, "name": store.me.name, "busy": true, "saves": []});
+                return (200, vec![], v.to_string().into_bytes());
+            }
+            match store.index_checked() {
+                Some(idx) => {
+                    let v = json!({"id": store.me.id, "name": store.me.name, "busy": false,
+                                   "saves": idx.iter().map(Entry::to_json).collect::<Vec<_>>()});
+                    (200, vec![], v.to_string().into_bytes())
+                }
+                None => (409, vec![], b"record unavailable".to_vec()),
+            }
+        }
+        // Targeted single-game status query (used by low-RAM clients like Miyoo Mini).
+        ("GET", "/game") => {
+            let Some(system) = query(target, "system").filter(|s| !s.is_empty()) else {
+                return (400, vec![], vec![]);
+            };
+            let Some(stem) = query(target, "stem").filter(|s| !s.is_empty()) else {
+                return (400, vec![], vec![]);
+            };
+            let req_rel = query(target, "rel");
+            let req_crc = query(target, "crc").filter(|c| !c.is_empty()).and_then(|c| u32::from_str_radix(&c, 16).ok());
+            let ext = query(target, "ext").unwrap_or_else(|| "srm".to_string());
+            if busy {
+                let v = json!({
+                    "id": store.me.id,
+                    "name": store.me.name,
+                    "busy": true,
+                    "has_rom": false,
+                    "ambiguous": false,
+                    "has_rtc": false,
+                    "unreadable": false,
+                    "owned_elsewhere": false,
+                    "writable": false,
+                    "target_rel": null,
+                    "format": ext,
+                    "save": null,
+                });
+                return (200, vec![], v.to_string().into_bytes());
+            }
+            let crc_path = store.dir.join("crc-cache.json");
+            let mut crcs = CrcCache::load(&crc_path);
+            let before_crcs = crcs.clone();
+            let inspected = store.versions(|v| {
+                inspect_single_game(&store.me.id, &store.layout, v, &mut crcs, &system, req_rel.as_deref(), &stem, req_crc, &ext)
+            });
+            if crcs != before_crcs {
+                let _ = crcs.save(&crc_path);
+            }
+            let Some(gs) = inspected else {
+                return (409, vec![], b"record unavailable".to_vec());
+            };
+            let owned = gs.target_rel.as_deref().is_some_and(|r| store.owned_by_another(r))
+                || req_rel.as_deref().is_some_and(|r| store.owned_by_another(r));
+            let writable = gs.has_rom && !gs.ambiguous && !gs.has_rtc && !gs.unreadable && !owned;
+            let save_json = if owned { None } else { gs.entry.as_ref().map(Entry::to_json) };
+            let v = json!({
+                "id": store.me.id,
+                "name": store.me.name,
+                "busy": false,
+                "has_rom": gs.has_rom,
+                "ambiguous": gs.ambiguous,
+                "has_rtc": gs.has_rtc,
+                "unreadable": gs.unreadable,
+                "owned_elsewhere": owned,
+                "writable": writable,
+                "target_rel": gs.target_rel,
+                "format": ext,
+                "save": save_json,
+            });
             (200, vec![], v.to_string().into_bytes())
         }
         ("GET", "/file") => {
             if restore_blocked {
                 return (423, vec![], b"restore pending".to_vec());
             }
-            let Some(p) = query(target, "rel").and_then(|r| store.path(&r)) else { return (400, vec![], vec![]) };
-            match std::fs::read(&p) {
-                Ok(b) if b.len() as u64 <= super::MAX_SAVE => {
-                    let mt = std::fs::metadata(&p)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs());
-                    (200, vec![("X-Pocket-Mtime", mt.to_string())], b)
-                }
-                _ => (404, vec![], vec![]),
+            let Some(rel) = query(target, "rel") else { return (400, vec![], vec![]) };
+            if safe_rel(&rel).is_none() || store.owned_by_another(&rel) {
+                return (400, vec![], vec![]);
+            }
+            match store.probe_save(&rel) {
+                SaveProbe::Present { bytes, mtime, .. } => (200, vec![("X-Pocket-Mtime", mtime.to_string())], bytes),
+                SaveProbe::Missing => (404, vec![], vec![]),
+                SaveProbe::Unreadable(_) => (500, vec![], b"unreadable".to_vec()),
             }
         }
-        // A save that contains ours (or one we have none of): it replaces ours, only over the version the sender saw.
         ("PUT", "/file") => {
             let (Some(rel), Some(e)) = (query(target, "rel"), entry_of(target, body)) else { return (400, vec![], vec![]) };
             let expect = query(target, "expect").unwrap_or_default();
+            let no_rtc = query(target, "no_rtc").as_deref() == Some("1");
+            let require_rom = query(target, "require_rom").as_deref() == Some("1");
             let mut crcs = store.crcs();
-            let res = store.versions(|v| put_one(store, v, &mut crcs, &e, &rel, &expect, body));
+            let res = store.versions(|v| put_one(store, v, &mut crcs, &e, &rel, &expect, body, no_rtc, require_rom));
             store.keep_crcs(&crcs);
             match res {
                 Some(Ok((rel, closed))) => {
@@ -1051,11 +1639,10 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                     store.note_received(&peer.id, vec![rel.clone()]);
                     (200, vec![], rel.into_bytes())
                 }
-                Some(Err(code)) => (code, vec![], vec![]),
+                Some(Err((code, msg))) => (code, vec![], msg.into_bytes()),
                 None => (409, vec![], b"newer record".to_vec()),
             }
         }
-        // Many saves in one request (the first sync of a big library): each as a PUT, one record write for all.
         ("POST", "/put-many") => {
             let Some((head, parts)) = unbundle(body) else { return (400, vec![], vec![]) };
             let files = head["files"].as_array().cloned().unwrap_or_default();
@@ -1066,9 +1653,9 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                     .iter()
                     .zip(&parts)
                     .map(|(f, bytes)| {
-                        let (Some(rel), Some(t)) = (f["rel"].as_str(), f["target"].as_str()) else { return Err(400) };
-                        let Some(e) = entry_of(t, bytes) else { return Err(400) };
-                        put_one(store, v, &mut crcs, &e, rel, f["expect"].as_str().unwrap_or("none"), bytes)
+                        let (Some(rel), Some(t)) = (f["rel"].as_str(), f["target"].as_str()) else { return Err((400, "bad".to_string())) };
+                        let Some(e) = entry_of(t, bytes) else { return Err((400, "bad".to_string())) };
+                        put_one(store, v, &mut crcs, &e, rel, f["expect"].as_str().unwrap_or("none"), bytes, false, false)
                     })
                     .collect::<Vec<_>>()
             });
@@ -1083,7 +1670,7 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                         }
                         json!({"status": 200, "rel": rel})
                     }
-                    Err(code) => json!({"status": code}),
+                    Err((code, _)) => json!({"status": code}),
                 })
                 .collect();
             store.note_received(&peer.id, results.iter().filter_map(|r| r.as_ref().ok().map(|(rel, _)| rel.clone())).collect());
@@ -1091,25 +1678,37 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
         }
         ("POST", "/get-many") => {
             let v: Value = serde_json::from_slice(body).unwrap_or_default();
-            let rels: Vec<String> = v["rels"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let rels: Vec<String> = v["rels"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
             let mut head = Vec::new();
             let mut parts: Vec<Vec<u8>> = Vec::new();
+            let mut total_bytes: usize = 0;
             for rel in rels.iter().take(MAX_BATCH) {
-                let p = store.path(rel);
-                let bytes = p.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() as u64 <= super::MAX_SAVE);
-                let mtime = p.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                head.push(json!({"rel": rel, "size": bytes.as_ref().map_or(0, Vec::len), "mtime": mtime, "found": bytes.is_some()}));
-                parts.push(bytes.unwrap_or_default());
+                match store.probe_save(rel) {
+                    SaveProbe::Present { bytes, mtime, .. } => {
+                        if total_bytes > 0 && total_bytes.saturating_add(bytes.len()) > MAX_BUNDLE_PAYLOAD {
+                            return (413, vec![], vec![]);
+                        }
+                        total_bytes = total_bytes.saturating_add(bytes.len());
+                        head.push(json!({"rel": rel, "size": bytes.len(), "mtime": mtime, "found": true}));
+                        parts.push(bytes);
+                    }
+                    _ => {
+                        head.push(json!({"rel": rel, "size": 0, "mtime": 0, "found": false}));
+                        parts.push(Vec::new());
+                    }
+                }
             }
             let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
             (200, vec![], bundle(&json!({"files": head}), &refs))
         }
-        // The peer's version joins the question open here (Action::Offer); the answer is the mark for it.
         ("POST", "/offer") => {
             let (Some(rel), Some(e)) = (query(target, "rel"), entry_of(target, body)) else { return (400, vec![], vec![]) };
+            let no_rtc = query(target, "no_rtc").as_deref() == Some("1");
             let res = store.versions(|v| {
-                if store.sync_blocked() {
+                if store.sync_blocked() || (no_rtc && has_rtc_sidecar(&store.layout, &rel)) {
                     return None;
                 }
                 let r = v.0.get_mut(&rel).filter(|r| r.asking.is_some())?;
@@ -1121,26 +1720,25 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                 None => (409, vec![], vec![]),
             }
         }
-        // A question found there shows our version: mark it.
         ("POST", "/mark") => {
             let v: Value = serde_json::from_slice(body).unwrap_or_default();
             let (Some(rel), Some(sha), Some(q)) = (v["rel"].as_str(), v["sha"].as_str(), v["q"].as_str().and_then(vv_parse)) else {
                 return (400, vec![], vec![]);
             };
-            let ok = store.versions(|vs| {
-                !store.sync_blocked()
-                    && vs.0.get_mut(rel).is_some_and(|r| mark(r, sha, &q))
-            });
+            let ok = store.versions(|vs| !store.sync_blocked() && vs.0.get_mut(rel).is_some_and(|r| mark(r, sha, &q)));
             (if ok == Some(true) { 200 } else { 409 }, vec![], vec![])
         }
-        // Same bytes there: take the union and the questions about these bytes.
         ("POST", "/same") => {
             let v: Value = serde_json::from_slice(body).unwrap_or_default();
             let (Some(rel), Some(e)) = (v["rel"].as_str().map(str::to_string), Entry::from_json(&v["entry"])) else {
                 return (400, vec![], vec![]);
             };
+            let no_rtc = v["no_rtc"].as_bool().unwrap_or(false);
             let res = store.versions(|vs| {
-                if store.sync_blocked() {
+                if store.sync_blocked() || (no_rtc && has_rtc_sidecar(&store.layout, &rel)) {
+                    return None;
+                }
+                if !matches!(store.probe_save(&rel), SaveProbe::Present { sha, .. } if sha == e.sha) {
                     return None;
                 }
                 let r = vs.0.get_mut(&rel).filter(|r| r.sha == e.sha)?;
@@ -1162,45 +1760,89 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
     }
 }
 
-/// One save that contains ours (or one we have none of), under the record's lock: it replaces ours only over the
-/// version the sender saw (`expect`, a hash or "none"). A save new here for a game we have under another name goes
-/// beside our game file. Returns where it went and whether a question here closed by it.
-fn put_one(store: &Store, v: &mut Versions, crcs: &mut CrcCache, e: &Entry, rel: &str, expect: &str, bytes: &[u8]) -> Result<(String, bool), u16> {
+/// One save under the record lock: distinguishes Missing / Present / Unreadable, enforces RTC
+/// sidecar lock at the final resolved destination, checks game CRC before commit, uses
+/// `RENAME_NOREPLACE` for `expect=none`, and requires a verified durable backup before any
+/// replacement.
+#[allow(clippy::too_many_arguments)]
+fn put_one(
+    store: &Store,
+    v: &mut Versions,
+    crcs: &mut CrcCache,
+    e: &Entry,
+    rel: &str,
+    expect: &str,
+    bytes: &[u8],
+    no_rtc: bool,
+    require_rom: bool,
+) -> Result<(String, bool), (u16, String)> {
     if store.sync_blocked() {
-        return Err(423);
+        return Err((423, "busy".into()));
     }
     let mut rel = rel.to_string();
     if expect == "none" {
         let t = e.crc.and_then(|c| super::target(&store.layout, crcs, &e.system, &e.ext, c));
-        if let Some(t) = t.filter(|t| store.path(t).is_some_and(|p| !p.exists())) {
+        if let Some(t) = t {
             rel = t;
         }
     }
-    // A save path, but no game for it here (Android): 404, the sender counts it as nowhere to go, not as failed.
-    store.path(&rel).ok_or(if safe_rel(&rel).is_some() { 404u16 } else { 400 })?;
-    if store.sha_now(&rel).unwrap_or_else(|| "none".into()) != expect {
-        return Err(409);
+    if safe_rel(&rel).is_none() {
+        return Err((400, "bad path".into()));
     }
-    // New here, but the card has it in other letters (one file on FAT): not over that one.
-    if expect == "none" && super::collides(&store.layout, &rel) {
-        return Err(409);
+    if store.path(&rel).is_none() {
+        return Err((404, "no game".into()));
     }
+    if require_rom && expect == "none" && !rom_exists_for_rel(&store.layout, &rel) {
+        return Err((404, "no game".into()));
+    }
+    // Check RTC sidecar at the FINAL resolved destination under the write lock (even on first SRAM!).
+    if no_rtc && has_rtc_sidecar(&store.layout, &rel) {
+        return Err((409, "clock sidecar present".into()));
+    }
+    if !crcs.matches_game(&store.layout, &rel, e.crc) {
+        return Err((409, "game mismatch".into()));
+    }
+
+    let probe = store.probe_save(&rel);
+    match probe {
+        SaveProbe::Unreadable(_) => {
+            // NEVER overwrite an existing unreadable save!
+            return Err((409, "save unreadable".into()));
+        }
+        SaveProbe::Missing => {
+            if expect != "none" {
+                return Err((409, "expected existing save".into()));
+            }
+            if super::collides(&store.layout, &rel) {
+                return Err((409, "case collision".into()));
+            }
+            match store.write_new_no_replace(&rel, bytes, e.mtime) {
+                Ok(true) => {}
+                Ok(false) => return Err((409, "appeared concurrently".into())),
+                Err(_) => return Err((500, "write failed".into())),
+            }
+        }
+        SaveProbe::Present { sha, bytes: old_bytes, .. } => {
+            if expect == "none" || sha != expect {
+                return Err((409, "version mismatch".into()));
+            }
+            let before = v.0.get(&rel).cloned();
+            if before.as_ref().is_some_and(|b| !super::le(&b.vv, &e.vv)) {
+                return Err((409, "vector advanced".into()));
+            }
+            store
+                .replace_with_verified_backup(&rel, &old_bytes, bytes, e.mtime)
+                .map_err(|_| (500u16, "backup or write failed".to_string()))?;
+        }
+    }
+
     let before = v.0.get(&rel).cloned();
-    // Refuse to overwrite if our recorded vector already advanced (e.g. a local save-history
-    // restore back to the same bytes `expect`), so `e` no longer dominates `before`.
-    if expect != "none" && before.as_ref().is_some_and(|b| !super::le(&b.vv, &e.vv)) {
-        return Err(409);
-    }
-    if !crcs.matches_game(&store.layout, &rel, e.crc) { return Err(409); }
-    store.replace(&rel, bytes, e.mtime).map_err(|_| 500u16)?;
     let r = received(before.as_ref(), e);
     let closed = answered(before.as_ref(), &r);
     v.0.insert(rel.clone(), r);
     Ok((rel, closed))
 }
 
-/// Several files in one body: the header's length, a newline, the JSON header (`files`, each with its `size`), then the
-/// files' bytes one after the other.
 fn bundle(head: &Value, parts: &[&[u8]]) -> Vec<u8> {
     let h = head.to_string();
     let mut out = format!("{}\n{h}", h.len()).into_bytes();
@@ -1224,7 +1866,6 @@ fn unbundle(body: &[u8]) -> Option<(Value, Vec<&[u8]>)> {
     (at == body.len()).then_some((head, parts))
 }
 
-/// The entry a PUT or an offer describes: its vector, marks and time in the query, its bytes in the body.
 fn entry_of(target: &str, body: &[u8]) -> Option<Entry> {
     let rel = query(target, "rel")?;
     let mut v = json!({"rel": rel, "sha": sha256_hex(body), "size": body.len(), "vv": query(target, "vv")?,
@@ -1251,18 +1892,16 @@ fn entry_query(e: &Entry) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The other side: this Pocket asks.
+// The other side: this Pocket asks (v2 PAKE + AEAD + one-time challenges).
 
 /// Why a sync with a Pocket did not happen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncError {
-    /// Not reachable (asleep, off, another network).
     Unreachable,
-    /// A game runs here or there.
     Busy,
-    /// It does not know this Pocket any more (forgotten there, or paired again elsewhere).
     Unpaired,
-    /// An answer that is not signed with the key, or not understood.
+    /// The other Pocket runs a different Pocket Sync protocol version: update both devices.
+    Incompatible,
     Bad,
 }
 
@@ -1271,14 +1910,11 @@ pub enum SyncError {
 pub struct Report {
     pub sent: Vec<String>,
     pub fetched: Vec<String>,
-    /// Questions put here (a copy beside the save).
     pub asked: Vec<String>,
-    /// Ours joined a question open there.
     pub offered: Vec<String>,
     pub waiting: usize,
     pub same: usize,
     pub failed: Vec<String>,
-    /// Saves of games the other side doesn't have (Android keeps a save only by its game): nothing failed, nothing to do.
     pub no_place: usize,
 }
 
@@ -1289,55 +1925,215 @@ struct Conn<'a> {
 
 impl Conn<'_> {
     fn call(&self, method: &str, target: &str, body: &[u8]) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), SyncError> {
+        let challenge = if method != "GET" {
+            let (st, h, _) = self.call_raw("GET", "/challenge", b"", "")?;
+            if st != 200 {
+                return Err(SyncError::Bad);
+            }
+            h.get("x-pocket-challenge").cloned().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.call_raw(method, target, body, &challenge)
+    }
+
+    fn call_raw(
+        &self,
+        method: &str,
+        target: &str,
+        body: &[u8],
+        challenge: &str,
+    ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), SyncError> {
         let addr: SocketAddr = self.peer.addr.parse().map_err(|_| SyncError::Unreachable)?;
         let mut s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| SyncError::Unreachable)?;
         let _ = s.set_read_timeout(Some(IO_TIMEOUT));
         let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-        let sig = sign_req(&self.peer.key, method, target, body);
-        write_msg(&mut s, &format!("{method} {target} HTTP/1.1"), &[("X-Pocket-Id", self.me.to_string()), ("X-Pocket-Sig", sig.clone())], body)
-            .map_err(|_| SyncError::Unreachable)?;
-        let m = read_msg(&s).map_err(|_| SyncError::Unreachable)?;
-        let status: u16 = m.first.split(' ').nth(1).and_then(|v| v.parse().ok()).ok_or(SyncError::Bad)?;
-        if status == 401 {
-            return Err(SyncError::Unpaired);
+
+        let cnonce = hex(&random::<16>().map_err(|_| SyncError::Bad)?);
+        let (ct, head_sig) = seal_req_v2(&self.peer.key, self.me, &self.peer.id, method, target, &cnonce, challenge, body);
+        let mut req_headers = vec![
+            ("X-Pocket-Proto", PROTO_V2.to_string()),
+            ("X-Pocket-Id", self.me.to_string()),
+            ("X-Pocket-To", self.peer.id.clone()),
+            ("X-Pocket-Nonce", cnonce.clone()),
+            ("X-Pocket-Head-Sig", head_sig.clone()),
+        ];
+        if !challenge.is_empty() {
+            req_headers.push(("X-Pocket-Challenge", challenge.to_string()));
         }
-        let answer = m.headers.get("x-pocket-sig").cloned().unwrap_or_default();
-        if !eq_ct(answer.as_bytes(), sign_resp(&self.peer.key, status, &sig, &m.body).as_bytes()) {
+        write_msg(&mut s, &format!("{method} {target} HTTP/1.1"), &req_headers, &ct)
+            .map_err(|_| SyncError::Unreachable)?;
+
+        let deadline = Instant::now() + CONN_DEADLINE;
+        let head = read_http_head_bounded(&mut s, deadline, IO_TIMEOUT, || false).map_err(|_| SyncError::Unreachable)?;
+        let status: u16 = head.first.split(' ').nth(1).and_then(|v| v.parse().ok()).ok_or(SyncError::Bad)?;
+        if status == 426 {
+            return Err(SyncError::Incompatible);
+        }
+        if status == 401 {
+            return if head.headers.get("x-pocket-proto").map(String::as_str) == Some(PROTO_V2) {
+                Err(SyncError::Unpaired)
+            } else {
+                Err(SyncError::Incompatible)
+            };
+        }
+        if head.headers.get("x-pocket-proto").map(String::as_str) != Some(PROTO_V2) {
+            return Err(if head.headers.contains_key("x-pocket-sig") {
+                SyncError::Incompatible
+            } else {
+                SyncError::Bad
+            });
+        }
+        let snonce = head.headers.get("x-pocket-snonce").cloned().unwrap_or_default();
+        let issued_challenge = head.headers.get("x-pocket-challenge").cloned().unwrap_or_default();
+        let resp_head_sig = head.headers.get("x-pocket-head-sig").cloned().unwrap_or_default();
+        let expected_sig = sign_resp_head_v2(
+            &self.peer.key,
+            &self.peer.id,
+            self.me,
+            status,
+            method,
+            target,
+            &cnonce,
+            &snonce,
+            &head_sig,
+            &issued_challenge,
+            head.content_length,
+        );
+        if !eq_ct(resp_head_sig.as_bytes(), expected_sig.as_bytes()) {
             return Err(SyncError::Bad);
         }
+        let ct_resp = read_http_body_bounded(&mut s, head.leftover, head.content_length, MAX_BUNDLE_BODY, deadline, IO_TIMEOUT, || false)
+            .map_err(|_| SyncError::Unreachable)?;
+        let plain = open_resp_v2(
+            &self.peer.key,
+            &self.peer.id,
+            self.me,
+            status,
+            method,
+            target,
+            &cnonce,
+            &snonce,
+            &head_sig,
+            &issued_challenge,
+            &ct_resp,
+        )
+        .ok_or(SyncError::Bad)?;
         if status == 423 {
             return Err(SyncError::Busy);
         }
-        Ok((status, m.headers, m.body))
+        Ok((status, head.headers, plain))
     }
 }
 
-/// Pairs with the Pocket at `addr` that shows `code`; returns it (also stored in `peers`).
-pub fn pair(store: &Store, peers: &mut Peers, addr: SocketAddr, code: &str, my_port: u16) -> Result<Peer, SyncError> {
-    let body = json!({"code": code, "id": store.me.id, "name": store.me.name, "port": my_port}).to_string();
+fn pair_http_json(addr: SocketAddr, path: &str, body: &Value) -> Result<(u16, Value), SyncError> {
     let mut s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| SyncError::Unreachable)?;
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
-    write_msg(&mut s, "POST /pair HTTP/1.1", &[], body.as_bytes()).map_err(|_| SyncError::Unreachable)?;
-    let m = read_msg(&s).map_err(|_| SyncError::Unreachable)?;
-    if !m.first.contains(" 200 ") {
-        return Err(SyncError::Unpaired);
+    let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+    write_msg(&mut s, &format!("POST {path} HTTP/1.1"), &[], body.to_string().as_bytes())
+        .map_err(|_| SyncError::Unreachable)?;
+    let deadline = Instant::now() + CONN_DEADLINE;
+    let head = read_http_head_bounded(&mut s, deadline, IO_TIMEOUT, || false).map_err(|_| SyncError::Unreachable)?;
+    let status: u16 = head.first.split(' ').nth(1).and_then(|v| v.parse().ok()).ok_or(SyncError::Bad)?;
+    let raw = read_http_body_bounded(&mut s, head.leftover, head.content_length, MAX_PAIR_BODY, deadline, IO_TIMEOUT, || false)
+        .map_err(|_| SyncError::Unreachable)?;
+    let v: Value = serde_json::from_slice(&raw).unwrap_or_default();
+    Ok((status, v))
+}
+
+/// Pairs with the Pocket at `addr` that shows `code` via CPace-X25519 PAKE v2 with mutual key
+/// confirmation; the PIN and permanent key never cross the network in plaintext.
+pub fn pair(store: &Store, peers: &mut Peers, addr: SocketAddr, code: &str, my_port: u16) -> Result<Peer, SyncError> {
+    pair_expected(store, peers, addr, code, my_port, None)
+}
+
+/// [`pair`] additionally binding the expected peer id learned from discovery.
+pub fn pair_expected(
+    store: &Store,
+    peers: &mut Peers,
+    addr: SocketAddr,
+    code: &str,
+    my_port: u16,
+    expected_id: Option<&str>,
+) -> Result<Peer, SyncError> {
+    let cnonce = random::<16>().map_err(|_| SyncError::Bad)?;
+    let mut init_req = json!({
+        "v": 2,
+        "id": store.me.id,
+        "name": store.me.name,
+        "port": my_port,
+        "cnonce": hex(&cnonce),
+    });
+    if let Some(eid) = expected_id {
+        init_req["expected_id"] = Value::from(eid);
     }
-    let v: Value = serde_json::from_slice(&m.body).map_err(|_| SyncError::Bad)?;
-    let id = v["id"].as_str().filter(|i| super::valid_id(i)).ok_or(SyncError::Bad)?.to_string();
-    let key = v["key"].as_str().and_then(unhex).and_then(|k| <[u8; 32]>::try_from(k).ok()).ok_or(SyncError::Bad)?;
-    let peer = Peer { id, name: clean_name(v["name"].as_str().unwrap_or("")), addr: addr.to_string(), key };
+    let (st1, v1) = pair_http_json(addr, "/pair/v2/init", &init_req)?;
+    if matches!(st1, 401 | 404 | 426) {
+        return Err(SyncError::Incompatible);
+    }
+    if st1 != 200 {
+        return Err(if st1 == 403 { SyncError::Unpaired } else { SyncError::Bad });
+    }
+    if v1["v"].as_u64() != Some(PROTO_VERSION as u64) {
+        return Err(SyncError::Incompatible);
+    }
+    let hs = v1["hs"].as_str().ok_or(SyncError::Bad)?;
+    let server_id = v1["id"].as_str().filter(|i| super::valid_id(i) && *i != store.me.id).ok_or(SyncError::Bad)?;
+    if let Some(eid) = expected_id {
+        if server_id != eid {
+            return Err(SyncError::Bad);
+        }
+    }
+    let snonce: [u8; 16] = v1["snonce"].as_str().and_then(unhex).and_then(|b| b.try_into().ok()).ok_or(SyncError::Bad)?;
+    let yb: [u8; 32] = v1["yb"].as_str().and_then(unhex).and_then(|b| b.try_into().ok()).ok_or(SyncError::Bad)?;
+    let gen = cpace_generator(code, &store.me.id, server_id, &cnonce, &snonce).ok_or(SyncError::Bad)?;
+    let ya_scalar = random::<32>().map_err(|_| SyncError::Bad)?;
+    let ya = x25519(&ya_scalar, &gen).ok_or(SyncError::Bad)?;
+    let shared_k = x25519(&ya_scalar, &yb).ok_or(SyncError::Bad)?;
+    let (client_confirm, expected_server_confirm, peer_key) =
+        cpace_derive(&store.me.id, server_id, &cnonce, &snonce, &ya, &yb, &shared_k);
+
+    let finish_req = json!({
+        "v": 2,
+        "hs": hs,
+        "ya": hex(&ya),
+        "confirm": hex(&client_confirm),
+    });
+    let (st2, v2) = pair_http_json(addr, "/pair/v2/finish", &finish_req)?;
+    if st2 == 426 {
+        return Err(SyncError::Incompatible);
+    }
+    if st2 != 200 {
+        return Err(if st2 == 403 { SyncError::Unpaired } else { SyncError::Bad });
+    }
+    let server_confirm: [u8; 32] =
+        v2["confirm"].as_str().and_then(unhex).and_then(|b| b.try_into().ok()).ok_or(SyncError::Bad)?;
+    if !eq_ct(&server_confirm, &expected_server_confirm) {
+        return Err(SyncError::Bad);
+    }
+
+    let peer = Peer {
+        id: server_id.to_string(),
+        name: clean_name(v1["name"].as_str().unwrap_or("")),
+        addr: addr.to_string(),
+        key: peer_key,
+        proto: PROTO_VERSION,
+    };
     peers.put(peer.clone());
     peers.save(&store.dir).map_err(|_| SyncError::Bad)?;
     Ok(peer)
 }
 
-/// One sync with a paired Pocket: its index, the plan, then each step with the core's record functions. A step that
-/// fails (the save changed meanwhile, the connection dropped) is left for the next sync; nothing half done stays.
-/// How it ended, and each save that came or went, goes into the log (`log.rs`); not when a game runs here.
 pub fn sync_with(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Report, SyncError> {
     let blocked = || busy() || store.sync_blocked();
     if blocked() {
         return Err(SyncError::Busy);
+    }
+    // Legacy v1 plaintext-paired keys are never sent over v2 transport; prompt clean re-pairing.
+    if !peer.is_v2() {
+        let r = Err(SyncError::Unpaired);
+        store.note(|l| l.synced(&peer.id, now_secs(), &r));
+        return r;
     }
     let r = sync_once(store, peer, &blocked);
     store.note(|l| l.synced(&peer.id, now_secs(), &r));
@@ -1355,13 +2151,12 @@ fn sync_once(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Repo
         return Err(SyncError::Busy);
     }
     let remote: Vec<Entry> = v["saves"].as_array().map(|a| a.iter().filter_map(Entry::from_json).collect()).unwrap_or_default();
-    let local = store.index();
+    let local = store.index_checked().ok_or(SyncError::Bad)?;
     if busy() {
         return Err(SyncError::Busy);
     }
     let mut rep = Report::default();
     let steps = plan(&local, &remote);
-    // Pushes and pulls go in bundles (a first sync can be hundreds of saves); the rest one by one.
     let (bulk, single): (Vec<_>, Vec<_>) =
         steps.into_iter().partition(|s| matches!(s.action, Action::Push { .. } | Action::Pull));
     let (pushes, pulls): (Vec<_>, Vec<_>) = bulk.into_iter().partition(|s| matches!(s.action, Action::Push { .. }));
@@ -1390,18 +2185,16 @@ fn sync_once(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Repo
     Ok(rep)
 }
 
-/// Sends the saves that contain the peer's (or that it lacks), in bundles; the peer takes each only over the version
-/// planned with.
 fn push_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, busy: &dyn Fn() -> bool) -> Result<(), SyncError> {
     let mut crcs = store.crcs();
     let mut queue: Vec<(Value, Vec<u8>, String)> = Vec::new();
     for s in steps {
         let (Some(l), Action::Push { expect }) = (s.local.as_ref(), &s.action) else { continue };
-        let Some(bytes) = store.path(&l.rel).and_then(|p| std::fs::read(p).ok()).filter(|b| sha256_hex(b) == l.sha) else {
+        let SaveProbe::Present { sha, bytes, .. } = store.probe_save(&l.rel) else {
             rep.failed.push(l.rel.clone());
             continue;
         };
-        if !crcs.matches_game(&store.layout, &l.rel, l.crc) {
+        if sha != l.sha || !crcs.matches_game(&store.layout, &l.rel, l.crc) {
             rep.failed.push(l.rel.clone());
             continue;
         }
@@ -1444,8 +2237,6 @@ fn push_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
     Ok(())
 }
 
-/// Fetches the saves that contain ours (or that we lack), in bundles, and puts each in place under the record's lock,
-/// only over the version planned with.
 fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, busy: &dyn Fn() -> bool) -> Result<(), SyncError> {
     let mut crcs = store.crcs();
     let wanted: Vec<(&Entry, Option<&Entry>, String)> = steps
@@ -1456,7 +2247,6 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
                 Some(l) => l.rel.clone(),
                 None => r.crc.and_then(|crc| super::target(&store.layout, &mut crcs, &r.system, &r.ext, crc)).unwrap_or_else(|| r.rel.clone()),
             };
-            // No game for it here (Android keeps saves by their game): it comes when the game does.
             if store.path(&to).is_none() {
                 rep.no_place += 1;
                 return None;
@@ -1495,12 +2285,21 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
                     (None, _) => true,
                     (Some(_), None) => false,
                 };
-                // Ours must still be the version planned with (both bytes and version vector: a local
-                // restore back to the same bytes bumps `vv`), and a save new here never goes over a
-                // file the card has in other letters.
-                let ours = store.sha_now(to) == l.map(|l| l.sha.clone()) && vv_ok && (l.is_some() || !super::collides(&store.layout, to));
-                if !fits || !ours || !crcs.matches_game(&store.layout, to, r.crc.or_else(|| l.and_then(|e| e.crc)))
-                    || store.replace(to, bytes, f["mtime"].as_u64().unwrap_or(r.mtime)).is_err() {
+                if !fits || !vv_ok || !crcs.matches_game(&store.layout, to, r.crc.or_else(|| l.and_then(|e| e.crc))) {
+                    rep.failed.push(to.clone());
+                    continue;
+                }
+                let mtime = f["mtime"].as_u64().unwrap_or(r.mtime);
+                let write_ok = match (l, store.probe_save(to)) {
+                    (None, SaveProbe::Missing) => {
+                        !super::collides(&store.layout, to) && store.write_new_no_replace(to, bytes, mtime).unwrap_or(false)
+                    }
+                    (Some(l), SaveProbe::Present { sha, bytes: old, .. }) if sha == l.sha => {
+                        store.replace_with_verified_backup(to, &old, bytes, mtime).is_ok()
+                    }
+                    _ => false,
+                };
+                if !write_ok {
                     rep.failed.push(to.clone());
                     continue;
                 }
@@ -1555,17 +2354,19 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
                 store.clear_copies(&l.rel);
             }
             let body = json!({"rel": r.rel, "entry": l.to_json()}).to_string();
-            c.call("POST", "/same", body.as_bytes()).map(|_| ())
+            let (st, _, _) = c.call("POST", "/same", body.as_bytes())?;
+            if st == 200 { Ok(()) } else { Err(SyncError::Bad) }
         }
         Action::Push { expect } => {
             let l = l.ok_or(SyncError::Bad)?;
-            let bytes = std::fs::read(store.path(&l.rel).ok_or(SyncError::Bad)?).map_err(|_| SyncError::Bad)?;
-            if sha256_hex(&bytes) != l.sha {
+            let SaveProbe::Present { sha, bytes, .. } = store.probe_save(&l.rel) else {
+                return Err(SyncError::Bad);
+            };
+            if sha != l.sha {
                 return Err(SyncError::Bad);
             }
             if !store.crcs().matches_game(&store.layout, &l.rel, l.crc) { return Err(SyncError::Bad); }
             let mut e = l.clone();
-            // There: their file for this game, else ours by name (they place it beside their game file by CRC).
             if let Some(r) = r {
                 e.rel = r.rel.clone();
             }
@@ -1598,18 +2399,24 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
                         (None, _) => true,
                         (Some(_), None) => false,
                     };
-                    // Ours must still be the version planned with (both bytes and version vector: a local
-                    // restore back to the same bytes bumps `vv`), and a save new here never goes over a
-                    // file the card has in other letters.
                     if store.sync_blocked()
                         || !vv_ok
-                        || store.sha_now(&to) != l.map(|l| l.sha.clone())
-                        || (l.is_none() && super::collides(&store.layout, &to))
                         || !crcs.matches_game(&store.layout, &to, r.crc.or_else(|| l.and_then(|e| e.crc)))
                     {
                         return None;
                     }
-                    store.replace(&to, &bytes, mtime).ok()?;
+                    let write_ok = match (l, store.probe_save(&to)) {
+                        (None, SaveProbe::Missing) => {
+                            !super::collides(&store.layout, &to) && store.write_new_no_replace(&to, &bytes, mtime).unwrap_or(false)
+                        }
+                        (Some(l), SaveProbe::Present { sha, bytes: old, .. }) if sha == l.sha => {
+                            store.replace_with_verified_backup(&to, &old, &bytes, mtime).is_ok()
+                        }
+                        _ => false,
+                    };
+                    if !write_ok {
+                        return None;
+                    }
                     let rec = received(before.as_ref(), r);
                     let closed = answered(before.as_ref(), &rec);
                     vs.0.insert(to.clone(), rec);
@@ -1631,9 +2438,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             let mtime = h.get("x-pocket-mtime").and_then(|m| m.parse().ok()).unwrap_or(r.mtime);
             let whole = store
                 .versions(|vs| {
-                    if store.sync_blocked()
-                        || store.sha_now(&l.rel).as_deref() != Some(l.sha.as_str())
-                    {
+                    if store.sync_blocked() || store.sha_now(&l.rel).as_deref() != Some(l.sha.as_str()) {
                         return None;
                     }
                     store.add_copy(&l.rel, &bytes, mtime, &c.peer.id).ok()?;
@@ -1644,12 +2449,15 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
                 .flatten()
                 .ok_or(SyncError::Bad)?;
             let body = json!({"rel": r.rel, "sha": r.sha, "q": vv_str(&whole)}).to_string();
-            c.call("POST", "/mark", body.as_bytes()).map(|_| ())
+            let (st, _, _) = c.call("POST", "/mark", body.as_bytes())?;
+            if st == 200 { Ok(()) } else { Err(SyncError::Bad) }
         }
         Action::Offer => {
             let (l, r) = (l.ok_or(SyncError::Bad)?, r.ok_or(SyncError::Bad)?);
-            let bytes = std::fs::read(store.path(&l.rel).ok_or(SyncError::Bad)?).map_err(|_| SyncError::Bad)?;
-            if sha256_hex(&bytes) != l.sha {
+            let SaveProbe::Present { sha, bytes, .. } = store.probe_save(&l.rel) else {
+                return Err(SyncError::Bad);
+            };
+            if sha != l.sha {
                 return Err(SyncError::Bad);
             }
             if store.sync_blocked() {
@@ -1673,7 +2481,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Finding Pockets on the Wi-Fi.
+// Finding Pockets on the Wi-Fi (bounded & set-deduplicated).
 
 /// A Pocket that answered "who is there?".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1683,9 +2491,17 @@ pub struct Found {
     pub addr: SocketAddr,
     /// It shows a pairing code right now.
     pub pairing: bool,
+    /// Protocol version advertised by this Pocket (`1` for legacy peers without `"proto"`, `2` for CPace/AEAD v2).
+    pub proto: u8,
 }
 
-/// Answers "who is there?" until `stop` (a thread of the service). `pairing`: whether a code is shown now.
+impl Found {
+    /// True when this Pocket speaks the same Pocket Sync protocol version as this device.
+    pub fn compatible(&self) -> bool {
+        self.proto == PROTO_VERSION
+    }
+}
+
 pub fn answer_discovery(sock: UdpSocket, svc: Arc<Service>, stop: Arc<AtomicBool>) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
     let mut buf = [0u8; 64];
@@ -1696,18 +2512,23 @@ pub fn answer_discovery(sock: UdpSocket, svc: Arc<Service>, stop: Arc<AtomicBool
         }
         let pairing = svc.pairing.lock().map(|p| p.as_ref().is_some_and(|p| !p.expired(Instant::now()))).unwrap_or(false);
         let me = &svc.store.me;
-        let answer = json!({"pocket-sync": 1, "id": me.id, "name": me.name, "port": svc.port, "pairing": pairing}).to_string();
+        let answer = json!({
+            "pocket-sync": PROTO_VERSION,
+            "proto": PROTO_VERSION,
+            "id": me.id,
+            "name": me.name,
+            "port": svc.port,
+            "pairing": pairing,
+        })
+        .to_string();
         let _ = sock.send_to(answer.as_bytes(), from);
     }
 }
 
-/// Asks the Wi-Fi (broadcast to `to`, normally `255.255.255.255:47812`) who is there; collects answers for `wait`.
 pub fn discover(to: SocketAddr, wait: Duration) -> Vec<Found> {
     discover_at(&[to], wait)
 }
 
-/// [`discover`] asking several addresses at once: the Wi-Fi's broadcast and each device of the tailnet (no broadcast
-/// crosses Tailscale, so a Pocket at work and one at home find each other only so).
 pub fn discover_at(to: &[SocketAddr], wait: Duration) -> Vec<Found> {
     let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) else { return Vec::new() };
     let _ = sock.set_broadcast(true);
@@ -1718,19 +2539,26 @@ pub fn discover_at(to: &[SocketAddr], wait: Duration) -> Vec<Found> {
     }
     let until = Instant::now() + wait;
     let mut out: Vec<Found> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut buf = [0u8; 512];
-    while Instant::now() < until {
+    while Instant::now() < until && out.len() < MAX_DISCOVERED {
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
-        let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
-        let (Some(id), Some(port)) = (v["id"].as_str(), v["port"].as_u64().and_then(|p| u16::try_from(p).ok())) else { continue };
-        if v["pocket-sync"].as_u64() != Some(1) || !super::valid_id(id) || out.iter().any(|f| f.id == id) {
+        if !peer_allowed(from.ip()) {
             continue;
         }
+        let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
+        let (Some(id), Some(port)) = (v["id"].as_str(), v["port"].as_u64().and_then(|p| u16::try_from(p).ok())) else { continue };
+        let Some(magic_v) = v["pocket-sync"].as_u64().filter(|&n| n >= 1) else { continue };
+        if !super::valid_id(id) || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let proto = v["proto"].as_u64().unwrap_or(magic_v).min(u8::MAX as u64) as u8;
         out.push(Found {
             id: id.to_string(),
             name: clean_name(v["name"].as_str().unwrap_or("")),
             addr: SocketAddr::new(from.ip(), port),
             pairing: v["pairing"].as_bool().unwrap_or(false),
+            proto,
         });
     }
     out
@@ -1740,7 +2568,6 @@ pub fn discover_at(to: &[SocketAddr], wait: Duration) -> Vec<Found> {
 #[path = "net_tests.rs"]
 mod tests;
 
-/// Unix seconds now.
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

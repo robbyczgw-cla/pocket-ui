@@ -233,6 +233,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::BackToEs => "darkos_es",
         Opens::Gamelist => "gamelist",
         Opens::ImportSaves => "import_saves",
+        Opens::CardImport => "card_import",
         Opens::Backup => "backup",
         Opens::TestButtons => "test_buttons",
         Opens::Report => "report",
@@ -251,6 +252,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::AndroidGames => "android_games",
         Opens::AndroidExtras => "android_extras",
         Opens::SaveBackup => "android_saves",
+        Opens::MediaPlace => "android_media",
         Opens::Licences => "android_licences",
         _ => return None,
     })
@@ -524,7 +526,7 @@ pub(crate) fn changes_in_place(opens: Opens) -> bool {
         opens,
         Opens::Appearance | Opens::Colours | Opens::Font | Opens::TextSize | Opens::Motion | Opens::Animations
             | Opens::Brightness | Opens::Volume | Opens::ScreenColour | Opens::Sounds | Opens::Extra(_)
-            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::SecondScreen | Opens::LowerPlay | Opens::MonoAudio | Opens::Clock | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
+            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::SecondScreen | Opens::LowerPlay | Opens::MonoAudio | Opens::Clock | Opens::HeadphonePause | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
             | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::Seasons | Opens::ShelfSpace | Opens::Language
     )
 }
@@ -627,6 +629,7 @@ impl App {
             Opens::LowerPlay => self.lower_play.label().to_string(),
             Opens::MonoAudio => values::on_off(self.mono_audio).to_string(),
             Opens::Clock => pocket_ui::status_corner::clock_format().label().to_string(),
+            Opens::HeadphonePause => values::on_off(self.headphone_pause).to_string(),
             Opens::RemindWhere => values::on_off(self.remind_where).to_string(),
             Opens::ZoomInPause => values::on_off(self.zoom_in_pause).to_string(),
             Opens::Seasons if i == sel => format!("‹ {} ›", self.seasons.label()),
@@ -1276,13 +1279,15 @@ mod tests {
         for (platform, android, darkos) in [("Linux", false, false), ("dArkOS", false, true), ("Android", true, false)] {
             // The port leaves out Cartridge mode and Time (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
             let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && matches!(k, "cartridge" | "time"));
-            let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown)).count();
+            // Last restart is there only for 30 days after an unexpected restart (`shown_on`): ten rows that are always
+            // there, and that one on top while it lasts.
+            let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown) && !matches!(r.1, Opens::LastRestart)).count();
             for c in SETTINGS_GROUPS.iter() {
                 assert!(seen(c) <= 10, "{} holds {} rows on {platform}: at most 10", c.0, seen(c));
             }
             assert!(!advanced_rows_in(true, false, android).is_empty(), "System › Advanced has rows on {platform}");
         }
-        // And no category is a one-row stub where every row is there (Android hides Connections completely).
+        // And no category is a one-row stub where every row is there (Android's Connections holds Web companion alone).
         assert!(SETTINGS_GROUPS.iter().all(|c| c.1.len() >= 2), "every category holds at least 2 rows");
         let large_row = pocket_ui::type_scale::grown_in(pocket_ui::type_scale::TextSize::Large, 36) as i32 - 36;
         assert!(9 * (66 + large_row * 6 / 5) <= 1080 - 268, "nine Large rows fit on the page");
@@ -1290,7 +1295,7 @@ mod tests {
         assert!(SETTINGS.iter().all(|r| seen.insert(r.0)), "no row twice: settings_row finds rows by name");
     }
 
-    /// Linux Connections holds Wi-Fi, Bluetooth and the five network services (and hides completely on Android);
+    /// Linux Connections holds Wi-Fi, Bluetooth and the five network services (Android shows only Web companion there);
     /// overlays and hardware tools sit inside `System › Advanced` (every row reachable and `settings_back` returns to its list).
     #[test]
     fn advanced_fold_holds_tinkerer_rows_and_connections_keeps_network_services() {
@@ -1301,7 +1306,7 @@ mod tests {
             ["Wi-Fi", "Bluetooth", app_web::SETTINGS_NAME, "Remote access (SSH)", "Tailscale", "Syncthing", app_moonlight::SETTINGS_NAME]
         );
         let android: Vec<&str> = rows_in(connections, true, false, true).iter().map(|r| SETTINGS[*r].0).collect();
-        assert!(android.is_empty(), "Android hides Connections completely: {android:?}");
+        assert_eq!(android, [app_web::SETTINGS_NAME], "Android's Connections holds only Web companion");
         for name in [app_web::SETTINGS_NAME, "Remote access (SSH)", "Tailscale", "Syncthing", app_moonlight::SETTINGS_NAME] {
             let at = settings_row(name);
             assert_eq!(SETTINGS[at].0, name, "{name} is a row of Settings");
@@ -1331,7 +1336,7 @@ mod tests {
             assert_eq!(group_of(at), owner, "{name} belongs in its direct category");
             assert_eq!(settings_back(name), SettingsPage::List(at), "{name}: B returns to its owning category row");
         }
-        for name in ["Tailscale", "Remote access (SSH)", "Syncthing", app_web::SETTINGS_NAME, app_moonlight::SETTINGS_NAME] {
+        for name in ["Tailscale", "Remote access (SSH)", "Syncthing", app_moonlight::SETTINGS_NAME] {
             assert!(!rows_in(connections, true, false, true).contains(&settings_row(name)), "Android hides {name}");
         }
         for name in ["Tailscale", "Remote access (SSH)", "Syncthing"] {
@@ -1345,10 +1350,10 @@ mod tests {
         assert_eq!(advanced_input(adv[0], Button::Down), Some(SettingsPage::Advanced(adv[1])));
     }
 
-    /// 0.10: Linux Connections holds all seven wireless & network service rows (and none remain in `ADVANCED_ROWS`),
-    /// while Android still hides the Connections tab completely and keeps Android extras + Pocket Sync in System.
+    /// 0.10: Linux Connections holds all seven wireless & network service rows (and none remain in `ADVANCED_ROWS`);
+    /// Android's Connections tab holds only Web companion (0.12) and Android keeps Android extras + Pocket Sync in System.
     #[test]
-    fn linux_connections_holds_all_seven_rows_and_android_still_hides_connections() {
+    fn linux_connections_holds_all_seven_rows_and_android_shows_only_web_companion() {
         let connections = category("Connections");
         let system = category("System");
         let want_connections = [
@@ -1371,8 +1376,9 @@ mod tests {
         }
 
         let android_groups = shown_groups_in(true, false, true);
-        assert!(!android_groups.contains(&connections), "Android hides Connections completely: {android_groups:?}");
-        assert!(rows_in(connections, true, false, true).is_empty(), "Android has 0 visible rows in Connections");
+        assert!(android_groups.contains(&connections), "Android shows Connections for Web companion: {android_groups:?}");
+        let android_connections: Vec<&str> = rows_in(connections, true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
+        assert_eq!(android_connections, [app_web::SETTINGS_NAME], "Android's Connections holds only Web companion");
 
         let android_system: Vec<&str> = rows_in(system, true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert!(android_system.contains(&app_android_extras::SETTINGS_NAME), "Android keeps Android extras in System: {android_system:?}");
@@ -1416,12 +1422,12 @@ mod tests {
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
             ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
-            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "While playing", "Menu sounds", "Case sounds", "Mono audio", "Clock"]),
+            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "While playing", "Menu sounds", "Case sounds", "Mono audio", "Clock", "Headphone pause"]),
             ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
-            ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Android extras", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
-            ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Organize multi-disc games", "Report a problem", "Last restart", "Licences", "About"]),
+            ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Move from another card", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Android extras", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Artwork storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
+            ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Organize multi-disc games", "Discord & feedback", "Report a problem", "Last restart", "Licences", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
         assert_eq!(tree, want);
@@ -1444,7 +1450,7 @@ mod tests {
         // Android: Controls keeps Buttons and Game rumble, Screen & sound is display & audio only, Playing has Emulators & photos, Games starts with Shelf space & RomM and exposes Hidden games directly.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
         assert_eq!(android(category("Controls")), ["Buttons", "Game rumble"]);
-        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio"]);
+        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio", "Headphone pause"]);
         assert_eq!(android(category("Playing")), ["Emulators", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]);
         assert_eq!(android(category("Games")), ["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]);
         // Controller setup's line names where pairing is, only where that row is.
@@ -1508,6 +1514,7 @@ mod tests {
         ("Menu sounds", "the UI sounds (AAudio)"),
         ("Case sounds", "the shelf"),
         ("Mono audio", "pocket-core and the app's own sounds (`audio::set_mono`, `android_handheld::launch_settings`)"),
+        ("Headphone pause", "the player's disconnect auto-pause and mute (`audio::set_headphone_pause`, `android_handheld::launch_settings`, `AudioRoute`)"),
         ("Remind me where I was", "the shelf's Where was I"),
         ("Console boot screen", "the player: its switch from this view's settings, the BIOS from its private folder (`boot_screen`)"),
         ("Buttons", "the hints; the prompts are handed to the player"),
@@ -1536,11 +1543,14 @@ mod tests {
         ("Shortcuts", "one-page core shortcuts cheat sheet"),
         ("Manual", "the manual"),
         ("About", "the page"),
+        ("Discord & feedback", "the page: the community's invite as a QR code, the same on every platform (`app_community`)"),
         ("Report a problem", "Android's share sheet or clipboard (`app_report::android_report`, as the Mobile view)"),
         ("Licences", "a page of the manual made from the APK's core list (`android_licences`, `manual::android_pages`)"),
         ("Last restart", "a crash of the handheld view's own process leaves its code (`crash::install` in `main`, `restart_code`); A says it in words"),
+        ("Web companion", "the companion's server in the shared library, on the Wi-Fi at port 8080 (`web::PORT`, `app_web`)"),
         ("Hidden games", "Android direct entry to Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
-        ("Save backup", "the player's saves and states into one ZIP and back (`app_save_backup`, SaveBackup.java, as the Mobile view)"),
+        ("Artwork storage", "where every cover, game picture and manual is looked up and downloaded to: internal storage or a microSD card's pocket-ui-media folder (`app_media_place`, `media_place`)"),
+        ("Save backup", "visible pocket-ui/ save mirror (saves, states, central settings and standalone emulator snapshots) plus ZIP export/import (`app_save_backup`, `android_save_mirror`, SaveBackup.java)"),
         ("Advanced", "System › Advanced: Console boot screen and Run in background"),
     ];
 
@@ -1616,6 +1626,7 @@ mod tests {
             ]),
             ("RetroAchievements", true, own(pocket_ui::achievements_page::about_in(true).into_iter().chain([pocket_ui::achievements_page::password_note_in(true)]).collect())),
             ("Shortcuts", true, own(crate::app_shortcuts::android_lines())),
+            ("Discord & feedback", true, own(crate::app_community::lines())),
             ("Your 4 buttons", true, own(pocket_ui::setup::buttons_android_lines())),
             ("Manual", false, own(pocket_ui::manual::ANDROID_PAGES.iter().map(|(_, md)| *md).collect())),
             ("First start: the welcome", true, vec![pocket_ui::setup::welcome_title(true).to_string()]),
@@ -1628,6 +1639,16 @@ mod tests {
             ("Read your games", true, {
                 use crate::app_android_files::*;
                 own(vec![TITLE, WHAT, SAVES, WITHOUT, ALLOW, PICK])
+            }),
+            // 0.12: the web companion on Android (its own notes: home network, port 8080, every browser pairs).
+            ("Web companion", true, crate::app_web::android_lines()),
+            ("Save backup", true, {
+                use crate::app_save_backup::*;
+                own(vec![
+                    SETTINGS_NAME, SETTINGS_LINE, ROW_MIRROR, ROW_STANDALONE, ROW_MIRROR_NOW, ROW_RESTORE_FOLDER,
+                    MIRROR_ABOUT, STANDALONE_ABOUT, MIRROR_NOW_ABOUT, RESTORE_ABOUT, MIRROR_BUSY, RESTORE_BUSY,
+                    MIRROR_OFF_NOTE, MIRROR_NO_ACCESS, MIRROR_UNAVAILABLE, MIRROR_NOT_FOUND, STARTUP_RESTORED,
+                ])
             }),
         ]
     }
@@ -1643,8 +1664,8 @@ mod tests {
             for text in &texts {
                 for lang in &langs {
                     let shown = if translated { pocket_ui::i18n::tr_in(*lang, text) } else { text.clone() };
-                    // A console's own name or the cross-platform Pocket Sync feature name is no Linux-only word.
-                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Pocket Sync", "");
+                    // A console's or handheld's own brand name or the cross-platform Pocket Sync feature name is no Linux-only word.
+                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Retroid Pocket", "Retroid").replace("Pocket Sync", "");
                     for word in LINUX_ONLY_WORDS.iter().filter(|w| names_word(&shown, w)) {
                         found.push(format!("{page} ({lang:?}) says {word:?}: {shown:?}"));
                     }
@@ -1899,23 +1920,23 @@ mod tests {
     }
 
 
-    /// Android hides Connections completely (no one-row stub tab), promotes Android extras to top-level System beside
-    /// Home app, and groups Pocket Sync in System on both Linux and Android while keeping Linux Connections intact.
+    /// Android's Connections holds Web companion alone (Look stays the first tab), Android extras sits in top-level System beside
+    /// Home app, and Pocket Sync is in System on both Linux and Android while Linux Connections stays intact.
     #[test]
-    fn android_hides_connections_stub_and_keeps_extras_and_pocket_sync_in_system() {
+    fn android_connections_holds_web_companion_and_keeps_extras_and_pocket_sync_in_system() {
         let connections = category("Connections");
         let look = category("Look");
         let system = category("System");
 
         let android_groups = shown_groups_in(true, false, true);
-        assert!(!android_groups.contains(&connections), "Android hides empty Connections tab: {android_groups:?}");
-        assert_eq!(android_groups.first().copied(), Some(look), "Look is the leftmost visible tab on Android");
+        assert!(android_groups.contains(&connections), "Android shows Connections for Web companion: {android_groups:?}");
+        assert_eq!(first_group_in(true), look, "START opens on Look on Android");
 
         let android_system: Vec<&str> = rows_in(system, true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert_eq!(
             android_system,
-            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Save backup", app_pocket_sync::SETTINGS_NAME, "Advanced"],
-            "Android System holds Android extras beside Home app and Pocket Sync beside Save backup, without Storage"
+            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Save backup", "Artwork storage", app_pocket_sync::SETTINGS_NAME, "Advanced"],
+            "Android System holds Android extras beside Home app, Save backup and Artwork storage together, without Storage"
         );
         let android_adv: Vec<&str> = advanced_rows_in(true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert!(!android_adv.contains(&app_android_extras::SETTINGS_NAME), "Android extras is no longer buried in Advanced: {android_adv:?}");

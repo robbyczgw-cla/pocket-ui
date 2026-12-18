@@ -46,6 +46,8 @@ pub mod big_shelf;
 pub mod frozen_phone;
 pub mod save_transfer;
 pub mod save_copy;
+/// Visible Android save mirror (`pocket-ui/`) with read-safe standalone emulator snapshots.
+pub mod android_save_mirror;
 pub mod recents;
 pub mod text;
 pub mod this_game_page;
@@ -419,6 +421,10 @@ pub mod disc_image;
 pub mod library_meta;
 pub mod library_sync;
 pub mod game_box;
+/// The game's box turned by a finger on a two-screen handheld's lower touch screen (Lower screen: Game box).
+pub mod box_spin;
+/// The touch keyboard on a two-screen handheld's lower touch screen while the search is typed above.
+pub mod touch_keys;
 pub mod game_info;
 pub mod game_card;
 pub mod consoles;
@@ -501,6 +507,10 @@ pub mod where_was_i;
 pub mod achievements;
 pub mod achievements_page;
 pub mod trophy_browser;
+/// The RetroAchievements badge on the selected case while browsing ("12/40", gold once mastered; `ra_badge`).
+pub mod ra_badge;
+/// The keepsake card for a game set to Completed: cover, name and what is known of the play (`completed_card`).
+pub mod completed_card;
 /// Find games fast: the search over the whole library and the letter jump of the lists.
 pub mod search;
 pub mod search_page;
@@ -524,6 +534,9 @@ pub mod backup_page;
 pub mod backup_saves;
 /// One-button safe save importer from separate SD-card saves folders (`Settings > Games > Import saves`).
 pub mod card_save_import;
+/// Moving from another card: games, saves, BIOS files and box art copied in without replacing anything (`Settings > Games >
+/// Move from another card`).
+pub mod sd_import;
 // Settings → System → Storage: what takes the room on the card, the clean-ups, the low-space warning.
 pub mod storage;
 // Storage's Card check: read-only mount, the file system's error count and the kernel's log say something is wrong.

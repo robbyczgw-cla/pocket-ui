@@ -7,6 +7,7 @@ set -u
 . /repo/scripts/image/grub-checks.sh
 . /repo/scripts/image/card-texts.sh
 . /repo/scripts/image/bios-checks.sh
+. /repo/scripts/image/grow-check-gate.sh
 sm8250_pins "${MODEL:-rp-mini-v2}"
 IMG=$1
 VERSION=$2
@@ -265,12 +266,12 @@ echo "== STORAGE partition"
 dd if="$IMG" of="$W/p2.ext4" bs=512 skip="$P2_START" count="$P2_SIZE" status=none
 check "label STORAGE (disk=LABEL=STORAGE)" '[ "$(e2label "$W/p2.ext4")" = STORAGE ]'
 check "file system clean (e2fsck -fn)" 'e2fsck -fn "$W/p2.ext4" >"$W/lists/e2fsck" 2>&1'
-check "STORAGE survives the first boot's resize on any card, 8 GB to 2 TB (grow-check.sh)" 'P2_START=$P2_START sh /repo/scripts/image/grow-check.sh "$W/p2.ext4"'
 # Dumped inside the container, not to the bind mount, so owners and modes are the ones in the image.
 S=/tmp/storage
 rm -rf "$S"
 mkdir -p "$S"
 debugfs -R "rdump / $S" "$W/p2.ext4" >/dev/null 2>&1
+run_storage_grow_check "$IMG" "$W/p2.ext4" "$S" SM8250 "$VERSION" "${SM8250_MODEL:-${MODEL:-rp-mini-v2}}" "$W/lists"
 (cd "$S" && find . -printf '%m %U:%G %y %p %l\n' | sed 's/ $//' | sort) >"$W/lists/storage"
 V=$VERSION
 sort >"$W/lists/storage.expected" <<EOF

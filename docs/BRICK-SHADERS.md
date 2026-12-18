@@ -24,14 +24,18 @@ and after, and the two must differ; the box of what is not black must be what th
 | Fullscreen | 1024 by 768 |
 | Sharpness Soft | differs from Sharp |
 | Sharpness Crisp | differs from Sharp at Aspect (at a whole-number scale Crisp is Sharp: the choice has nothing to add there) |
-| Effect LCD grid, Scanlines, CRT | each differs from None |
-| LCD colours (GBA, under the grid) | differs from the grid without it |
+| Effect LCD grid, SimpleTex, Pixel Transparency, Scanlines, CRT, Trinitron | each differs from None |
+| LCD colours (GBA, under LCD grid, SimpleTex or Pixel Transparency) | differs from the same effect without it |
 | Frame: Auto, Ambient, Shell, Brick, Pocket slim, Clamshell, Wide, Gloss, Swan, Watch, Goggles, CRT, Studio monitor, Portable TV, Woodgrain, Arcade, Glow | each differs from no frame |
 | Frame colours: shell (6), brick (5), pocket (1), clamshell (3), swan (1), watch (1), TV cabinet (1) | each differs from the frame's default |
 | Orientation left / right | picture stands up, 480 by 720 |
 
 The frame is prepared on a thread and drawn with the game's next picture (a running game sends one every frame); the test sends it again.
 The `Twin` frame is offered for the Nintendo DS only and is not in the GBA's menu.
+
+## Pixel Transparency (GE8300 optimization)
+
+The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag`, inspired by [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by SkyWalker541 under the MIT License) runs in a single fragment pass using compile-time `#define` variants (zero GPU cost when disabled), branchless `mediump` colour math, CPU-precomputed per-frame uniforms, and reuses the baked 128x128 R8 grain tile shared with SimpleTex alongside one upper-left neighbour tap for directional optical drop shadows.
 
 ## Only the device can confirm
 

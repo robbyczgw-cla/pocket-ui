@@ -1,8 +1,9 @@
 //! The game card's rows survive a refresh (VDEV-ROUND-2026-10-25): a new Curator index (after a rating or a sticker)
 //! and the sync conflicts' scan make an open card's rows again, and once did so from the Curator rows alone, so
 //! Screenshots and "Hide from the shelf" went off the card until it was opened again. Rendered with
-//! `pocket-ui --snapshot curator:card:…` on scripts/curator-fake-library.py's made-up library: the card scrolled to its
-//! end (Down onto its last row, "Hide from the shelf") looks the same with and without a refresh (`f`, `c`) before.
+//! `pocket-ui --snapshot details:…` on scripts/curator-fake-library.py's made-up library: Game details' Cozy extras page
+//! on its last row ("Hide from the shelf") and its Manual & media page look the same with and without a refresh (`f`,
+//! `c`) while they are open.
 //!
 //! Needs python3 for the made-up library and, on Linux without a compositor, scripts/wayland-stub.py (as
 //! tests/i18n_snapshots.rs).
@@ -89,13 +90,15 @@ fn a_refresh_keeps_every_row_of_the_card() {
     assert!(status.success(), "curator-fake-library.py failed");
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(&tmp);
-    let downs = "d".repeat(60);
-    let top = render(&bin, &tmp, "curator:card:snes:chrono", stub.as_ref());
-    let end = render(&bin, &tmp, &format!("curator:card:snes:chrono:{downs}"), stub.as_ref());
-    assert_ne!(top, end, "Down scrolls the card to its end");
-    // `f`: a new Curator index (after a rating, a sticker), `c`: the sync conflicts' scan.
+    // Cozy extras' page on its last row (Up from its first), and Manual & media's page.
+    let end = render(&bin, &tmp, "details:snes:chrono:uau", stub.as_ref());
+    let media = render(&bin, &tmp, "details:snes:chrono:dra", stub.as_ref());
+    assert_ne!(end, media, "two pages");
+    // `f`: a new Curator index (after a rating, a sticker), `c`: the sync conflicts' scan, both while the page is open.
     for refresh in ["f", "c", "fc"] {
-        let after = render(&bin, &tmp, &format!("curator:card:snes:chrono:{refresh}{downs}"), stub.as_ref());
-        assert!(after == end, "{refresh}: the card's end after a refresh is the same, Hide from the shelf included");
+        let after = render(&bin, &tmp, &format!("details:snes:chrono:uau{refresh}"), stub.as_ref());
+        assert!(after == end, "{refresh}: Cozy extras' page after a refresh is the same, Hide from the shelf included");
+        let after = render(&bin, &tmp, &format!("details:snes:chrono:dra{refresh}"), stub.as_ref());
+        assert!(after == media, "{refresh}: Manual & media's page after a refresh is the same, its rows included");
     }
 }

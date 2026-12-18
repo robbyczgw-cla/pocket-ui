@@ -1,4 +1,4 @@
-# pocket-ui for Android in detail
+# Android preview
 
 pocket-ui for Android brings the same cozy shelf and built-in game player to Android handhelds. It has one view, made
 for handhelds with a built-in pad or a controller: everything works with the buttons, and the hints at the bottom of each
@@ -185,9 +185,14 @@ game that has moments from the other core says so when it starts.
 
 On a handheld with two screens, such as the AYN Thor or the Retroid Pocket Duo, your shelf stays on the upper screen.
 The lower screen shows the selected game standing on a table: its console, its box and its cartridge or disc, in the
-same room as your shelf. Under Settings → Screen & sound → **Lower screen**, choose **Game info** for the table,
+same room as your shelf. Under Settings → Screen & sound → **Lower screen**, choose **Game info** for the table, **Game box** for the selected game's box to turn with your finger (front, spine and back),
 **Achievements** for the selected game's progress or **Off** to keep the screen dark. The update tour offers the same
-three choices.
+four choices.
+
+**Searching.** On a handheld whose lower screen is built in, like the Thor or the Duo, the search puts its keyboard on
+the lower screen: big keys for your thumbs, **123** for digits, and a line with what you typed and how many games it
+found. The list of games keeps the whole upper screen and follows every key. **Done** shows the list and **B** closes the
+search; the lower screen then shows what it showed before. A TV or a monitor never gets the keyboard.
 
 **In pocket-ui's own player** the lower screen goes dark while you play, so nothing glows or distracts you. Press
 **HOME** and it shows your game in its console with a **Continue** button: tap it to jump back in. Your pad stays with
@@ -195,8 +200,12 @@ the game the whole time. With Lower screen off it stays dark. DS and 3DS games i
 screens, with the touch screen below: Lower screen off only hides the table.
 
 **While you play.** Settings → Screen & sound → **While playing** keeps the lower screen useful during a game. Choose
-**Console desk** to keep your game's console on the table with a row of buttons below it: **Manual**, **Map**, **Box**,
-**Guide** (your note, the controls and what the game is about), **Achievements** and **Screen off**. Choose **Manual &
+**Console desk** to open on the game's deck: your first four save slots with their pictures and when you saved, and big
+buttons for **Fast-forward**, **Screenshot**, **Mute**, **Pause menu** and **Screen off** (the screen goes fully black;
+tap it to wake it). Tap **Save** on an empty slot and it saves. **Load**, and **Save** on a slot that already holds a
+save, light up first: tap again within a few seconds to go ahead, so a stray tap never costs you progress. Fast-forward
+and Mute stay lit while they are on. The tabs at the top open the game's **Manual & notes** (its manual, map, box back,
+your note and the controls) and its **Achievements**, live from RetroAchievements while you play. Choose **Manual &
 notes** to open straight on the game's manual, map, box back or your note. Flip the manual's pages with a tap on its left
 or right half. Taps there never pause the game and your pad stays with it. A map comes from ScreenScraper when it has
 one, or put your own picture in the `maps/<system>/` folder with the game's file name.
@@ -323,20 +332,23 @@ Good to know: some handhelds keep **HOME** for Android (**SELECT + START** still
 
 ## Save backup
 
-Android deletes an app's private data when you uninstall it, so back up your saves first. Settings → System → **Save
-backup** has **Export saves** and **Import saves** (Up and Down choose, **A** starts, **B** goes back; while Android's file
-picker is open the page waits for it):
+Android deletes an app's private data when you uninstall it. Settings → System → **Save backup** protects your progress with both an automatic visible folder mirror and single-file ZIP backups:
 
-- **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures)
-  into one `pocket-ui-saves-<date>.zip`, wherever you choose in Android's file picker (device storage, a memory card or a
-  cloud folder; it stops cleanly if a file disappears while it packs).
-- **Import saves:** reads such a file back. Games without saves here get theirs straight away; where saves already exist
-  you choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**.
-  Nothing is overwritten without asking, and a backup that was cut off while it was written (or misses files it lists) is
-  not used at all.
+- **Save mirror:** mirrors built-in player saves, save states and central settings (layout, theme, language, favourites, stickers, per-game picture options, cheat switches and emulator choices, never tokens or passwords, and never the downloaded cheat database, which you can download again) into a visible `pocket-ui/` folder on internal storage (`/storage/emulated/0/pocket-ui/`) or a removable memory card. Writes use atomic temp-file, fsync and rename steps, never follow symlinks, and never overwrite a newer or conflicting save. Ideal for Syncthing or copying to a computer.
+- **Emulator app saves:** takes read-safe snapshot copies of visible Android save folders from **Dolphin** (GC/Wii), **DuckStation** (PS1), **PPSSPP** (PSP), **NetherSX2 / AetherSX2** (PS2) and **Azahar / Citra** (3DS) into `pocket-ui/standalone-saves/<emulator>/` without locking or modifying any running emulator. Missing emulator folders are skipped cleanly.
+- **Fresh-install restore and Restore from folder:** on a fresh install (after a reset or on a new Android handheld) with access to all files enabled, pocket-ui detects an existing `pocket-ui/` folder and safely restores saves, save states and settings without overwriting anything newer. You can also trigger **Mirror now** or **Restore from folder** at any time.
+- **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures) into one `pocket-ui-saves-<date>.zip`, wherever you choose in Android's file picker (device storage, a memory card or a cloud folder; it stops cleanly if a file disappears while it packs).
+- **Import saves:** reads such a ZIP file back. Games without saves here get theirs straight away; where saves already exist you choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**. Nothing is overwritten without asking, and a backup that was cut off while it was written (or misses files it lists) is not used at all.
 
-Moving to another handheld? Put your games there, then import. Settings, favourites, stickers and the Continue list aren't
-part of a save backup (Continue fills again as you play).
+## Artwork storage
+
+Box art, game pictures and manuals can take several GB for a big library. Settings → System → **Artwork storage** moves them off a small internal storage:
+
+- **Keep artwork on**: **Left/Right** picks **Internal storage** or **microSD card**, and **A** moves your artwork there. The page shows how much your artwork takes and how much room is free on each side first.
+- pocket-ui copies every picture to `pocket-ui-media/` on the card and checks each copy. Only then does it remove the originals. If the card is too full, a copy fails or you press **B**, everything stays where it was.
+- Saves, save states, settings and your ScreenScraper sign-in always stay on internal storage. Your own screenshots stay there too.
+- Take the card out and the shelf shows plain cases, and nothing new is downloaded. Put it back and your box art is there again.
+- The card needs access to all files (Android settings). The folder stays when you remove the app. After a new install, choose **microSD card** again to use it.
 
 ## RetroAchievements
 
@@ -363,7 +375,8 @@ tokens, folder paths, device and controller names and game titles) are replaced 
 
 ## Help in the app
 
-Settings → Help & tools has **Shortcuts** (the essential buttons on one page), the **Manual**, the **Tour** and **Licences**.
+Settings → Help & tools has **Shortcuts** (the essential buttons on one page), the **Manual**, the **Tour**, **Discord & feedback** (a QR code
+that opens our Discord on your phone) and **Licences**.
 
 ## More systems
 

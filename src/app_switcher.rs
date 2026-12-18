@@ -90,6 +90,10 @@ impl App {
         if self.big_live() {
             return self.big_title();
         }
+        // Picking several games: how many are marked, in place of the shelf's name (`app_pick`).
+        if let Some(n) = self.picking() {
+            return Some(super::app_pick::selected_line(n));
+        }
         match self.screen {
             Screen::Home => None,
             Screen::Games(s) => Some(self.systems[s].fullname.clone()),

@@ -254,6 +254,10 @@ struct Player {
     /// The brightness START or HOME + Vol set last (`nativeBrightnessKey`): the next press steps from it, whatever the
     /// window has applied yet. None until the first such press, which asks the Activity.
     brightness: Option<u8>,
+    /// Active sub-floor night volume step below Android hardware step 1 (`0..=volume_steps::NIGHT_STEPS`).
+    night_volume: u8,
+    /// Settings › Screen & sound › Headphone pause (`headphone_pause_off` in launch prefs): auto-pause & mute on disconnect.
+    headphone_pause: bool,
     held: pocket_ui::controls::HoldToggle,
     ds_pad: pocket_ui::ds_pad::Pad,
     /// A DS game split over two displays (`player_dual`, `pocket_ui::ds_dual`).
@@ -280,6 +284,10 @@ struct Player {
     slot_icon: Option<pocket_ui::system_art::Sprite>,
     sounds: pocket_ui::ui_sound::Config,
     sounds_muted: bool,
+    /// The game's own sound is off (the companion deck's Mute): silence goes out instead, so the sound keeps its pace.
+    game_muted: bool,
+    /// The silence pushed for a muted frame, kept between frames.
+    silence: Vec<i16>,
     message: String,
     quit: bool,
     picture: picture::Settings,
@@ -542,7 +550,7 @@ impl Player {
         if picture::migrate_core_options(&settings_dir, &system, &legacy_options) {
             log::info!("player options: migrated legacy {} into game-settings", legacy_options.display());
         }
-        let picture = picture::Settings::load(&settings_dir, &system, &settings_rom, handed).with_legacy_options(legacy_options);
+        let mut picture = picture::Settings::load(&settings_dir, &system, &settings_rom, handed).with_legacy_options(legacy_options);
         let core_name = pocket_ui::core_options::core_id(Path::new(core_path));
         let saved_opt_pairs = picture.core_options();
         let mut selected: Vec<(&str, &str)> = saved_opt_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -725,6 +733,7 @@ impl Player {
             return Err("AAudio output unavailable".into());
         }
         let options = core.options_snapshot().1;
+        picture.sync_core_colour(&options);
         core.frontend_current();
         let shared = core.hw.as_ref().is_some_and(|hw| hw.shared());
         let mut gfx = Graphics::new(shared)?;
@@ -786,7 +795,7 @@ impl Player {
             }
             player_video::Opening::with_cover(player_video::launch_cover(&places, &system, 1200))
         });
-        let mut speed = player_speed::Speed::default();
+        let mut speed = player_speed::Speed::with_centre_pause(pocket_ui::handheld_profile::current().centre_pause_key);
         speed.set_config(picture.hotkeys);
         Ok(Self {
             ra,
@@ -840,6 +849,8 @@ impl Player {
             control_names,
             hold_button: None,
             brightness: None,
+            night_volume: pocket_ui::audio::night_step(),
+            headphone_pause: pocket_ui::audio::headphone_pause(),
             held: Default::default(),
             ds_pad: Default::default(),
             dual,
@@ -862,6 +873,8 @@ impl Player {
             slot_icon,
             sounds,
             sounds_muted: false,
+            game_muted: false,
+            silence: Vec::new(),
             message: String::new(),
             quit: false,
             picture,
@@ -1316,6 +1329,10 @@ impl Player {
         self.timeline.stop();
         self.timeline_paused = on.then(Instant::now);
         self.paused = on;
+        PLAYER_UNPAUSED.store(!on, std::sync::atomic::Ordering::Release);
+        if !on {
+            pocket_ui::audio::set_disconnect_mute(false);
+        }
         self.reminder = None;
         self.held = Default::default();
         self.zoom_fingers.clear();
@@ -1364,6 +1381,21 @@ impl Player {
         }
         log::info!("player paused={on}");
     }
+    /// Pause and mute immediately when wired or wireless headphones disconnect while playing.
+    /// Both the touch pause sheet and the handheld list menu keep the calm disconnect notice visible.
+    fn headphones_disconnected(&mut self) {
+        if !self.headphone_pause || self.paused || self.suspended {
+            pocket_ui::audio::set_disconnect_mute(false);
+            return;
+        }
+        pocket_ui::audio::set_disconnect_mute(true);
+        let quiet = std::mem::replace(&mut self.sounds_muted, true);
+        self.pause(true);
+        self.sounds_muted = quiet;
+        // Set after `pause(true)` because the handheld list menu clears stale messages when opening.
+        self.message = pocket_ui::i18n::tr(pocket_ui::audio::HEADPHONES_DISCONNECTED_MSG);
+        log::info!("player auto-paused: headphones disconnected");
+    }
     /// A key of one device. In the game a pad that plays player 2 to 4 only holds its own buttons; the keys that
     /// open the pause menu, and every key while a menu is open, are anybody's.
     fn key_of(&mut self, device: i32, key: i32, down: bool, now_ms: u64) -> bool {
@@ -1378,7 +1410,9 @@ impl Player {
                 return !self.paused;
             }
         }
-        if !self.paused && !matches!(key, 4 | 82 | 110) {
+        let is_pause_key = matches!(key, 4 | 82 | 110)
+            || (self.speed.centre_pause_enabled() && player_speed::is_centre_pause_key(key));
+        if !self.paused && !is_pause_key {
             match self.pads.player_of(device) {
                 Some(0) => (),
                 Some(_) => {
@@ -1547,7 +1581,9 @@ impl Player {
         } else {
             self.speed.note_handled_key(self.key_device, key, down, self.key_uptime_ms);
         }
-        if matches!(key, 4 | 82 | 110) || (self.paused && matches!(key, 97 | 111)) {
+        let is_pause_key = matches!(key, 4 | 82 | 110)
+            || (self.speed.centre_pause_enabled() && player_speed::is_centre_pause_key(key));
+        if is_pause_key || (self.paused && matches!(key, 97 | 111)) {
             if down {
                 self.back_or_pause();
             }
@@ -2027,6 +2063,16 @@ impl Player {
             None => self.live_pending = false,
         }
     }
+    /// Effective display aspect ratio: the core's reported geometry, or the handheld profile's 8:7 default
+    /// on square/near-square displays when the core declares no aspect option and the player has not saved one.
+    fn display_aspect(&self) -> f32 {
+        pocket_ui::handheld_profile::current().display_aspect(
+            &self.system,
+            self.core.av.geometry.aspect_ratio,
+            self.core.has_aspect_option(),
+            self.core.has_saved_aspect_option(),
+        )
+    }
     /// The paused game as the screen shows it in play, with the Picture choices as they are now: drawn offscreen at the
     /// window's size (`Graphics::render_preview`), as RGBA rows of the view (the window less the system bars), whether a
     /// frame asked for was drawn yet, and where the game itself is in it (x, y, w, h), without the black borders or the
@@ -2037,7 +2083,7 @@ impl Player {
         let (native, aspect, crop) = pocket_ui::ds_dual::main_screen_geometry(
             &self.dual.core,
             (image.w, image.h),
-            self.core.av.geometry.aspect_ratio as f64,
+            self.display_aspect() as f64,
             split_crop,
         );
         // The game's place and frame as the game shows them with a controller (no touch pad on screen).
@@ -2112,7 +2158,7 @@ impl Player {
     /// (Nestopia's NES frame was squashed to half its height there, night QA 27.11.2026). The slot pictures on the card
     /// stay as the core gave them; this is only how they are shown.
     fn shaped(&self, image: std::sync::Arc<Image>) -> std::sync::Arc<Image> {
-        image.shaped(self.core.av.geometry.aspect_ratio).map(std::sync::Arc::new).unwrap_or(image)
+        image.shaped(self.display_aspect()).map(std::sync::Arc::new).unwrap_or(image)
     }
     /// The paused game's picture for the window, made once per frame (the menu paints it every frame).
     fn shaped_frame(&mut self) -> Option<std::sync::Arc<Image>> {
@@ -2126,7 +2172,7 @@ impl Player {
     }
     fn preview(&mut self, state: &Path) -> Option<std::sync::Arc<Image>> {
         // Only a picture of the game's present shape: a DS moment saved in another screen layout has its own.
-        let aspect = self.core.av.geometry.aspect_ratio;
+        let aspect = self.display_aspect();
         let live = self.frame.as_ref().map(|f| (f.w, f.h));
         self.previews
             .entry(state.to_path_buf())
@@ -2322,6 +2368,138 @@ impl Player {
                 }
             }
         }
+    }
+    /// The game's picture now as a screenshot: Linux's names (`<system>/<game> <time>.png`) in the app's screenshots
+    /// folder, which Android's handheld view reads as its own (`POCKETUI_SCREENSHOTS`): the Screenshots page and the game
+    /// card show them. The pause menu's Screenshot and the companion deck's.
+    fn screenshot(&mut self) -> Result<(), String> {
+        let game = if self.rom_stem.is_empty() { &self.title } else { &self.rom_stem };
+        let path = pocket_ui::screenshot_name::target(&self.data.join("screenshots"), &self.system, game, &pocket_ui::screenshot_name::Stamp::now());
+        self.capture_picture();
+        self.frame.as_deref().ok_or_else(|| "No frame yet".into()).and_then(|image| png(&path, image))
+    }
+    /// Why the companion deck's slots can't save or load now (`slot_policy`), in the words the pause menu uses; None: they can.
+    pub(super) fn companion_no_states(&self) -> Option<&'static str> {
+        let policy = self.slot_policy();
+        if policy.allows_slots() {
+            return None;
+        }
+        Some(if policy.recovery {
+            moments::RECOVERY_MESSAGE
+        } else if policy.hardcore {
+            pocket_ui::achievements::hardcore::NO_SAVE
+        } else if let Some(line) = self.no_states {
+            line
+        } else {
+            "Save slots are off in Kids mode"
+        })
+    }
+    /// What the companion deck shows of the game now: Fast-forward on, the game's sound off, the slots' folder, the title.
+    pub(super) fn companion_state(&self) -> (bool, bool, &Path, &str) {
+        (self.speed.ff_on, self.game_muted, &self.base, &self.title)
+    }
+    /// The running game's achievements as the session last wrote them (`running.json`), and that file's path; None
+    /// without a session.
+    pub(super) fn companion_trophies_file(&self) -> Option<(PathBuf, PathBuf)> {
+        self.ra.as_ref().map(|ra| ra.files())
+    }
+    /// The Achievements tab opened on the companion deck: the session writes its list now, from what it holds (no request).
+    pub(super) fn companion_ask_achievements(&self) {
+        if let Some(ra) = &self.ra {
+            ra.menu_opened();
+        }
+    }
+    /// A save on the companion deck while the game plays: into slot `slot` when the slots still have fingerprint `print`,
+    /// the one the deck's cards were read at (`companion_deck::tap`; asked twice for a slot that holds a save), as the
+    /// pause menu's Save does. A save that came after the cards were read fails this check, never gets overwritten. The line says
+    /// what happened, for the deck and over the game.
+    pub(super) fn companion_save(&mut self, slot: usize, print: u64) -> Result<String, String> {
+        if let Some(why) = self.companion_no_states() {
+            return Err(why.into());
+        }
+        if pocket_ui::lower_deck::slot_fingerprint(&self.base) != print {
+            self.refresh_slots();
+            return Err("Slots changed. Check again.".into());
+        }
+        let path = pocket_ui::slots::state_path(&self.base, slot);
+        match self.state(&path) {
+            Ok(()) => {
+                self.sync_psp_memstick_out();
+                self.cur.save = slot;
+                self.cur.start = false;
+                self.sound(pocket_ui::ui_sound::Sound::Confirm);
+                let line = format!("Saved to slot {}", slot + 1);
+                self.companion_note(&line);
+                Ok(line)
+            }
+            Err(e) => {
+                self.sound(pocket_ui::ui_sound::Sound::Error);
+                Err(said(e, pocket_ui::save_trouble::MOMENT_FAILED))
+            }
+        }
+    }
+    /// A load on the companion deck (asked twice, `companion_deck::decide`): slot `slot`, when the slots still have
+    /// fingerprint `print`, as the pause menu's Load does (Hardcore's refusal and the recovery included).
+    pub(super) fn companion_load(&mut self, slot: usize, print: u64) -> Result<String, String> {
+        if let Some(why) = self.companion_no_states() {
+            return Err(why.into());
+        }
+        if pocket_ui::lower_deck::slot_fingerprint(&self.base) != print {
+            self.refresh_slots();
+            return Err("Slots changed. Check again.".into());
+        }
+        let path = pocket_ui::slots::state_path(&self.base, slot);
+        match self.load(&path) {
+            Ok(()) => {
+                pocket_ui::slots::set_last_loaded_slot(&self.data, &self.system, &self.key, slot);
+                self.cur.save = slot;
+                self.cur.load = slot;
+                self.cur.start = false;
+                self.sound(pocket_ui::ui_sound::Sound::Confirm);
+                let line = format!("Loaded slot {}", slot + 1);
+                self.companion_note(&line);
+                Ok(line)
+            }
+            Err(e) => {
+                self.sound(pocket_ui::ui_sound::Sound::Error);
+                Err(said(e, pocket_ui::save_trouble::LOAD_FAILED))
+            }
+        }
+    }
+    /// The companion deck's Fast forward: on or off as the hotkey's toggle does (its badge over the game included). The
+    /// state after.
+    pub(super) fn companion_fast_forward(&mut self) -> bool {
+        self.speed.toggle_fast_forward();
+        log::info!("lower display: fast forward {}", if self.speed.ff_on { "on" } else { "off" });
+        self.speed.ff_on
+    }
+    /// The companion deck's Screenshot, as the pause menu's (its shutter sound included).
+    pub(super) fn companion_screenshot(&mut self) -> Result<String, String> {
+        match self.screenshot() {
+            Ok(()) => {
+                self.sound(pocket_ui::ui_sound::Sound::Shutter);
+                Ok("Screenshot saved".into())
+            }
+            Err(e) => Err(said(e, pocket_ui::save_trouble::SCREENSHOT_FAILED)),
+        }
+    }
+    /// The companion deck's Mute: the game's own sound off or on again. The state after.
+    pub(super) fn companion_mute(&mut self) -> bool {
+        self.game_muted = !self.game_muted;
+        log::info!("lower display: game sound {}", if self.game_muted { "off" } else { "on" });
+        self.game_muted
+    }
+    /// The companion deck's Pause menu: the menu opens above as with the pad's pause key.
+    pub(super) fn companion_pause(&mut self) {
+        if !self.paused {
+            self.pause(true);
+        }
+    }
+    /// A line over the game for a while, as the hotkeys say theirs.
+    fn companion_note(&mut self, line: &str) {
+        self.note = vec![line.to_string()];
+        self.note_until = None;
+        self.overlay_size = None;
     }
     /// Swap screens: a DS, 3DS or GBA DS game split over two displays shows each screen on the other display. The one way for
     /// the layout button, a 3DS's L3, the pause menu's Swap screens row and the paused deck's Swap. False without a split.
@@ -2770,6 +2948,7 @@ impl Player {
         }
         self.core.reload_options(&reset_saved);
         (self.option_categories, self.options) = self.core.options_snapshot();
+        self.picture.sync_core_colour(&self.options);
         self.hold_button = None;
         self.held = Default::default();
         // Controls back to the console's own (their `ctl.*` went with the game's settings), as Linux's
@@ -2948,6 +3127,7 @@ impl Player {
                 }
                 self.message = said(e, pocket_ui::save_trouble::SETTING_FAILED);
             }
+            self.picture.sync_core_colour(&self.options);
         }
     }
     fn activate(&mut self) {
@@ -3024,19 +3204,13 @@ impl Player {
             }
             4 => {
                 (self.option_categories, self.options) = self.core.options_snapshot();
+                self.picture.sync_core_colour(&self.options);
                 self.menu = Menu::Options;
                 self.row = 0;
                 self.scroll = 0;
                 return;
             }
-            5 => {
-                // Linux's names (`<system>/<game> <time>.png`) in the app's screenshots folder, which Android's handheld view
-                // reads as its own (`POCKETUI_SCREENSHOTS`): the Screenshots page and the game card show them.
-                let game = if self.rom_stem.is_empty() { &self.title } else { &self.rom_stem };
-                let path = pocket_ui::screenshot_name::target(&self.data.join("screenshots"), &self.system, game, &pocket_ui::screenshot_name::Stamp::now());
-                self.capture_picture();
-                self.frame.as_deref().ok_or_else(|| "No frame yet".into()).and_then(|image| png(&path, image))
-            }
+            5 => self.screenshot(),
             6 => {
                 self.menu = Menu::Controls;
                 self.scroll = 0;
@@ -3483,6 +3657,7 @@ impl Player {
         self.density = density;
         self.view = view;
         self.window = (w.max(0) as u32, h.max(0) as u32);
+        pocket_ui::handheld_profile::set_android_screen(self.window.0, self.window.1);
         // The handhelds' pause menu is laid out as Android's handheld view lays it out (`logical_size_for(..., true)`:
         // 1440x1440 on 720x720, 1:1 on 1240x1080/1920x1080, 1080 lines on QHD+ tablets/phones); the game and touch
         // controls keep the density's layout.
@@ -3672,7 +3847,13 @@ impl Player {
                 }
                 if let Some(audio) = &mut self.audio {
                     audio.set_steady_pacing(self.pacer.steady_frame(due, ticks, core_time, call.elapsed()));
-                    audio.push(&samples);
+                    if self.game_muted {
+                        self.silence.clear();
+                        self.silence.resize(samples.len(), 0);
+                        audio.push(&self.silence);
+                    } else {
+                        audio.push(&samples);
+                    }
                 }
             }
             // A frame not shown and the sound once queued: their buffers serve the next frame (`Core::recycle`).
@@ -4062,17 +4243,18 @@ impl Player {
             let profile = if self.system == "3ds" { pocket_ui::ds_dual::DualProfile::N3ds } else { pocket_ui::ds_dual::DualProfile::Nds };
             self.lower_stylus(profile, -1, (0.0, 0.0), pocket_ui::ds_dual::phase::CANCEL, None);
         }
+        let display_aspect = self.display_aspect() as f64;
         let (picture_size, aspect) = match picture_size {
             Some(size) => {
                 let (native, aspect, _) = pocket_ui::ds_dual::main_screen_geometry(
                     &self.dual.core,
                     size,
-                    self.core.av.geometry.aspect_ratio as f64,
+                    display_aspect,
                     self.gfx.crop,
                 );
                 (Some(native), aspect)
             }
-            None => (None, self.core.av.geometry.aspect_ratio as f64),
+            None => (None, display_aspect),
         };
         let split = self.gfx.crop.is_some();
         let space = picture_size.map(|size| self.picture.place_for(
@@ -4235,6 +4417,7 @@ impl Player {
         let at_start = self.at_start() && on_load;
         let load_place = self.load_place();
         let ring_place = if on_load { load_place } else { self.cur.save };
+        let display_aspect = self.display_aspect();
         let mut c = if native_2x {
             Canvas::screen(&mut self.pixels, (tex_size.0 as u32, tex_size.1 as u32), 2)
         } else {
@@ -4334,7 +4517,7 @@ impl Player {
                         note,
                         hints: &hints,
                         // The game's shape from the core's geometry (its pictures are the game's alone, `shaped`), on every row.
-                        shape: pocket_ui::pause_page::aspect_shape(self.core.av.geometry.aspect_ratio),
+                        shape: pocket_ui::pause_page::aspect_shape(display_aspect),
                     };
                     let out = pocket_ui::pause_page::paint_main(&mut c, &mut self.text, &page);
                     // The slim row of slots under the picture (`save_media::paint_row`), the console's picture in each.
@@ -5067,6 +5250,19 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
         pocket_ui::cozy_extras::set(extras);
         pocket_ui::audio::set_mono(prefs["mono_audio"].as_bool().unwrap_or(false));
         pocket_ui::second_display::set_play_on_available(prefs["play_on_available"].as_bool().unwrap_or(false));
+        let headphone_pause = !prefs["headphone_pause_off"].as_bool().unwrap_or(false);
+        pocket_ui::audio::set_headphone_pause(headphone_pause);
+        pocket_ui::audio::set_disconnect_mute(false);
+        let night_dir = pocket_ui::volume_steps::night_volume_dir(&pocket_ui::platform::data_dir());
+        let saved_night = pocket_ui::volume_steps::load_night_step(&night_dir);
+        let night_volume = pocket_ui::platform::android::strings("volumeLevels", &[]).ok()
+            .as_deref()
+            .and_then(pocket_ui::volume_steps::Levels::parse)
+            .map_or(saved_night, |lv| pocket_ui::volume_steps::reconcile_android_night(lv, saved_night));
+        pocket_ui::audio::set_night_step(night_volume);
+        if night_volume != saved_night {
+            pocket_ui::volume_steps::save_night_step(&night_dir, night_volume);
+        }
         let core = string(env, &core);
         let rom = string(env, &rom);
         let system = string(env, &system);
@@ -5116,6 +5312,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                     let cozy = pocket_ui::cabinet::starts_cozy(prefs["cozy"].as_bool().unwrap_or(true), pocket_ui::motion::level());
                     player.crt_done = player.paused || !cozy || !extras.tv_switch_on || pocket_ui::platform::android::string("batterySaver") == "true";
                     player.core.frontend_current();
+                    player.night_volume = night_volume;
+                    player.headphone_pause = headphone_pause;
+                    PLAYER_UNPAUSED.store(!player.paused, std::sync::atomic::Ordering::Release);
                     *slot.borrow_mut() = Some(player);
                     player_battery::start();
                     String::new()
@@ -5192,6 +5391,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
 /// Drops the running core and save lock cleanly, settles pending disk writes, and marks saves pending for copy-back.
 /// Idempotent: a second call after the core is already dropped is a safe no-op.
 fn teardown_player(slot: &mut Option<Player>) {
+    // No game left to resume: neither the disconnect watch nor its mute may outlive it.
+    PLAYER_UNPAUSED.store(false, std::sync::atomic::Ordering::Release);
+    pocket_ui::audio::set_disconnect_mute(false);
     player_lower::clear();
     if let Some(player) = slot.take() {
         retire_player(player);
@@ -5242,10 +5444,29 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTeardown(_: En
 /// Android has an accessibility service listening (`PlayerActivity`'s `AccessibilityManager` state): the player then
 /// publishes what is on screen (`semantic_nodes`) whenever it changes.
 static ACCESSIBILITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True while the player is actively running a game (neither paused nor torn down), readable from the UI thread.
+static PLAYER_UNPAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAccessibility(_: EnvUnowned, _: JObject, on: jboolean) {
     // Any thread (Android's UI thread calls it): only the flag, the player lives on the GL thread.
     ACCESSIBILITY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// UI-thread immediate audio mute on headphone/wireless disconnect, before the GL thread finishes pausing.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeHeadphonesDisconnectedNow(_: EnvUnowned, _: JObject) {
+    if pocket_ui::audio::headphone_pause() && PLAYER_UNPAUSED.load(std::sync::atomic::Ordering::Acquire) {
+        pocket_ui::audio::set_disconnect_mute(true);
+    }
+}
+/// GL-thread pause and calm status notice after headphones or wireless audio disconnect.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeHeadphonesDisconnected(_: EnvUnowned, _: JObject) {
+    PLAYER.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.headphones_disconnected();
+            p.core.frontend_current();
+        }
+    });
 }
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeKey(
@@ -5413,6 +5634,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeIsAlive(_: Env
 /// or destroyed, freeing core memory and releasing its `GameLock` (`flock`) before the replacement starts.
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeStop(_: EnvUnowned, _: JObject, has_context: jboolean) {
+    PLAYER_UNPAUSED.store(false, std::sync::atomic::Ordering::Release);
+    pocket_ui::audio::set_disconnect_mute(false);
     player_lower::clear();
     let taken = PLAYER.with(|slot| slot.borrow_mut().take());
     let Some(mut player) = taken else { return };
@@ -5490,13 +5713,17 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_:
     }});
 }
 /// The device's Vol+ / Vol- in a game (PlayerActivity takes them from Android): one step of the media volume as the quick
-/// settings' row makes it (`volume_steps::key_step`), shown in pocket-ui's level bar. False when Android says nothing
-/// about its volume (the key then did nothing).
+/// settings' row makes it (`volume_steps::step_android_with_night`), including seamless sub-floor software gain steps
+/// (50% / 25% / 10%) below hardware step 1 for pocket-ui's own player and UI sounds. External standalone Android emulators
+/// manage their own mixers. False when Android says nothing about its volume (the key then did nothing).
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: EnvUnowned, _: JObject, up: jboolean) -> jboolean {
     let levels = pocket_ui::platform::android::strings("volumeLevels", &[]).ok();
     let Some(now) = levels.as_deref().and_then(pocket_ui::volume_steps::Levels::parse) else { return false };
-    let next = pocket_ui::volume_steps::key_step(now, up);
+    let cur_night = PLAYER.with(|slot| slot.borrow().as_ref().map_or(pocket_ui::audio::night_step(), |p| p.night_volume));
+    let (next, next_night) = pocket_ui::volume_steps::step_android_with_night(now, cur_night, up);
+    // Apply software attenuation BEFORE raising hardware volume from 0 so waking from mute never pops loudly.
+    pocket_ui::audio::set_night_step(next_night);
     if next.index != now.index {
         if let Err(e) = pocket_ui::platform::android::strings("setVolumeIndex", &[&next.index.to_string()]) {
             log::warn!("player volume: {e}");
@@ -5504,10 +5731,22 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: E
     }
     // The bar shows where Android really stands (it may refuse or limit a step, e.g. the headphones' safe volume).
     let after = pocket_ui::platform::android::strings("volumeLevels", &[]).ok().as_deref().and_then(pocket_ui::volume_steps::Levels::parse).unwrap_or(next);
+    let final_night = pocket_ui::volume_steps::reconcile_android_night(after, next_night);
+    pocket_ui::audio::set_night_step(final_night);
+    if final_night != cur_night {
+        let dir = pocket_ui::volume_steps::night_volume_dir(&pocket_ui::platform::data_dir());
+        pocket_ui::volume_steps::save_night_step(&dir, final_night);
+    }
     let pct = if after.muted { 0 } else { after.percent() };
+    let data = if !after.muted && after.index > 0 && final_night > 0 {
+        pocket_ui::osd::Data::volume_night(final_night)
+    } else {
+        pocket_ui::osd::Data::percent("Volume", pct)
+    };
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
-            p.level_bar = Some((pocket_ui::osd::Data::percent("Volume", pct), Instant::now() + pocket_ui::osd::SHOW_FOR));
+            p.night_volume = final_night;
+            p.level_bar = Some((data, Instant::now() + pocket_ui::osd::SHOW_FOR));
             p.overlay_size = None;
         }
     });
@@ -5559,6 +5798,18 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeForeground(_: 
         // is read often for the next seconds, as after a vote.
         if suspended {
             p.rate_watch_until = Instant::now() + Duration::from_secs(3);
+            if let Some(lv) = pocket_ui::platform::android::strings("volumeLevels", &[]).ok()
+                .as_deref()
+                .and_then(pocket_ui::volume_steps::Levels::parse)
+            {
+                let reconciled = pocket_ui::volume_steps::reconcile_android_night(lv, p.night_volume);
+                if reconciled != p.night_volume {
+                    p.night_volume = reconciled;
+                    pocket_ui::audio::set_night_step(reconciled);
+                    let dir = pocket_ui::volume_steps::night_volume_dir(&p.data);
+                    pocket_ui::volume_steps::save_night_step(&dir, reconciled);
+                }
+            }
         }
         let back = pocket_ui::android_wake::Back { screen_was_off, menu_was_open: p.menu_at_suspend, recovery: p.recovery_required };
         let goes_on = suspended && p.paused && pocket_ui::android_wake::game_goes_on(back);

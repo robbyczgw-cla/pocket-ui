@@ -79,8 +79,71 @@ pub fn is_home(ip: IpAddr) -> bool {
 /// Where to listen, given the interfaces: Tailscale's addresses on an interface called `tailscale…`, and the Wi-Fi's
 /// home-network IPv4 address (`wifi_iface`). Never an unspecified or loopback address, never IPv6 on the Wi-Fi (a
 /// global IPv6 address may be reachable from the internet), never another interface.
+///
+/// On Android it is [`plan_android`]: the home networks Android itself names Wi-Fi or Ethernet ([`android_links`]).
 pub fn plan(ifaces: &[Iface], port: u16) -> Vec<Listen> {
+    #[cfg(target_os = "android")]
+    return plan_android(ifaces, port, &android_links());
+    #[cfg(not(target_os = "android"))]
     plan_on(ifaces, port, &wifi_iface())
+}
+
+/// One network Android names Wi-Fi or Ethernet (never mobile data, never a VPN's tunnel): its interface and IPv4
+/// addresses, as `NetworkRule.lanLinks` (android/java) gives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LanLink {
+    pub iface: String,
+    pub addrs: Vec<Ipv4Addr>,
+}
+
+/// `NetworkRule.lanLinks`'s answer read: one line per network, the interface's name, a tab, its IPv4 addresses
+/// separated by spaces. Lines without a name or an address are left out; nothing readable gives no link.
+pub fn parse_lan_links(text: &str) -> Vec<LanLink> {
+    text.lines()
+        .filter_map(|line| {
+            let (iface, addrs) = line.split_once('\t')?;
+            let iface = iface.trim();
+            let addrs: Vec<Ipv4Addr> = addrs.split_whitespace().filter_map(|a| a.parse().ok()).collect();
+            (!iface.is_empty() && !addrs.is_empty()).then(|| LanLink { iface: iface.to_string(), addrs })
+        })
+        .collect()
+}
+
+/// The home networks Android names now (`PocketBase.lanLinks` over the bridge). Empty when Android can't say: then
+/// nothing listens (closed, never a guess by the interface's name).
+#[cfg(target_os = "android")]
+pub fn android_links() -> Vec<LanLink> {
+    match crate::platform::android::strings("lanLinks", &[]) {
+        Ok(text) => parse_lan_links(&text),
+        Err(e) => {
+            eprintln!("web: Android didn't name its networks: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Android's plan: the home-network IPv4 addresses of the networks Android itself names Wi-Fi or Ethernet (`links`,
+/// from `ConnectivityManager`'s transports: never mobile data, never a VPN's tunnel), each address also on that
+/// interface now (`getifaddrs`), every browser pairing with the code (`lan`). The Tailscale app's daemon has no socket
+/// an app can ask (`whois`), so nobody is let in as the owner's device and nothing listens on its tunnel.
+///
+/// An interface's name alone never counts: carriers hand out private and 100.64/10 addresses too, and vendors name
+/// their interfaces as they like. No link named by Android, nothing listens.
+pub fn plan_android(ifaces: &[Iface], port: u16, links: &[LanLink]) -> Vec<Listen> {
+    let usable = |a: IpAddr| a.is_ipv4() && !a.is_unspecified() && !a.is_loopback() && is_home(a);
+    let mut out: Vec<Listen> = Vec::new();
+    for i in ifaces {
+        let IpAddr::V4(v4) = i.addr else { continue };
+        let named = links.iter().any(|l| l.iface == i.name && l.addrs.contains(&v4));
+        if !named || !usable(i.addr) {
+            continue;
+        }
+        let l = Listen { addr: SocketAddr::new(i.addr, port), iface: i.name.clone(), index: i.index, lan: true };
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// `plan` with the Wi-Fi interface's name given (tests).
@@ -327,7 +390,8 @@ pub fn bind(l: &Listen) -> std::io::Result<TcpListener> {
     }
 }
 
-/// Elsewhere (a desktop, for development) the address alone.
+/// Elsewhere (Android, whose apps can't tie a socket to an interface; a desktop, for development) the address alone.
+/// Every connection is still checked against the plan's kind of address (`peer_allowed_on`).
 #[cfg(not(target_os = "linux"))]
 pub fn bind(l: &Listen) -> std::io::Result<TcpListener> {
     TcpListener::bind(l.addr)

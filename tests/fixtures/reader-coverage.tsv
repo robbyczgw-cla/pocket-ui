@@ -38,7 +38,7 @@ android/player/src/picture.rs	15	unit:file_source_rule_android_core_options_migr
 android/player/src/play_cards.rs	1	unit:file_source_rule_player_preferences_and_buttons
 android/player/src/player.rs	9	UNASSIGNED
 android/player/src/player_achievements.rs	1	UNASSIGNED
-android/player/src/player_lower.rs	1	UNASSIGNED
+android/player/src/player_lower.rs	3	UNASSIGNED
 android/player/src/ra_replay.rs	3	UNASSIGNED
 src/achievements/account.rs	4	ra-account
 src/achievements/lookup.rs	1	ra-console-progress
@@ -59,6 +59,7 @@ src/android_handheld/files.rs	8	unit:file_source_rule_handheld_activity_files,un
 src/android_handheld/mobile.rs	2	UNASSIGNED
 src/android_handheld/picked.rs	7	UNASSIGNED
 src/android_psp_memstick.rs	3	unit:file_source_rule_psp_memstick_manifest_and_files
+src/android_save_mirror.rs	47	unit:file_source_rule_mirror_prefs_state_and_manifest
 src/app_achievements.rs	2	UNASSIGNED
 src/app_album.rs	4	album-index,jpeg
 src/app_android_extras.rs	2	UNASSIGNED
@@ -108,7 +109,7 @@ src/armgba.rs	7	UNASSIGNED
 src/armsx2_launch.rs	1	UNASSIGNED
 src/audio.rs	18	UNASSIGNED
 src/audio_pw_stats.rs	1	UNASSIGNED
-src/audio_route.rs	6	UNASSIGNED
+src/audio_route.rs	12	unit:wired_jack_sysfs_faults_and_states
 src/auto_off.rs	5	auto-off
 src/background_io.rs	17	unit:file_source_rule_background_reads_have_the_same_bytes_and_errors,unit:r36s_readers_a_cancelled_job_cannot_read_seek_walk_or_stat
 src/backup.rs	12	backup
@@ -136,7 +137,7 @@ src/brick_profile.rs	6	unit:file_source_rule_brick_profile
 src/bt_latency.rs	2	UNASSIGNED
 src/cabinet_tv.rs	2	UNASSIGNED
 src/card_health.rs	6	UNASSIGNED
-src/card_save_import.rs	16	UNASSIGNED
+src/card_save_import.rs	3	UNASSIGNED
 src/cartridge.rs	1	UNASSIGNED
 src/case_knows.rs	2	case-knows,unit:file_source_rule_starts_with_a_recognised_save_of_every_layout
 src/case_knows_art.rs	10	case-art-gba-rom,unit:file_source_rule_case_rom_art
@@ -147,6 +148,7 @@ src/cheat_data.rs	5	unit:file_source_rule_cheat_download_status
 src/cheat_download.rs	8	cheat-pack
 src/cheat_pack.rs	7	cheat-pack
 src/cheats.rs	8	cheats,own-cheats
+src/companion_deck.rs	1	UNASSIGNED
 src/control.rs	7	UNASSIGNED
 src/core_options.rs	1	core-options
 src/core_pacing.rs	5	UNASSIGNED
@@ -232,6 +234,7 @@ src/manual_time.rs	1	UNASSIGNED
 src/manual_view.rs	1	UNASSIGNED
 src/md5.rs	2	UNASSIGNED
 src/media.rs	1	UNASSIGNED
+src/media_place.rs	28	UNASSIGNED
 src/moonlight.rs	5	moonlight-pcs
 src/multidisc.rs	13	UNASSIGNED
 src/n64_header.rs	4	unit:file_source_rule_n64_header_and_cache
@@ -259,9 +262,10 @@ src/play_history.rs	2	UNASSIGNED
 src/play_log.rs	12	play-log
 src/play_route_cfg.rs	2	UNASSIGNED
 src/players.rs	2	players-order,players-seats
-src/pocket_sync.rs	26	unit:file_source_rule_sync_record_crc_cache_and_saves
+src/pocket_sync.rs	27	unit:file_source_rule_sync_record_crc_cache_and_saves
+src/pocket_sync/crypto.rs	2	unit:file_source_rule_http_framing
 src/pocket_sync/log.rs	1	unit:file_source_rule_pocket_sync_log
-src/pocket_sync/net.rs	28	unit:file_source_rule_sync_peers_device_copies_and_saves
+src/pocket_sync/net.rs	16	unit:file_source_rule_sync_peers_device_copies_and_saves
 src/pocket_sync_page.rs	1	unit:file_source_rule_pocket_sync_prefs
 src/port_files.rs	6	port-game-files
 src/port_perf.rs	14	port-perf-game,port-perf-console,port-perf-notes
@@ -284,7 +288,7 @@ src/restart_code.rs	3	UNASSIGNED
 src/rg556_tuning.rs	11	UNASSIGNED
 src/rocknix_quiet.rs	3	UNASSIGNED
 src/rom_id.rs	7	checksums
-src/romm.rs	10	unit:file_source_rule_romm_account_token_catalog_device_id_and_parts
+src/romm.rs	11	unit:file_source_rule_romm_account_token_catalog_device_id_and_parts
 src/romm_bios.rs	4	UNASSIGNED
 src/romm_download.rs	1	UNASSIGNED
 src/romm_installs.rs	2	UNASSIGNED
@@ -302,13 +306,14 @@ src/save_trouble.rs	4	save-trouble
 src/screenscraper.rs	6	unit:file_source_rule_screenscraper_login_index_and_state
 src/screenscraper_disc.rs	4	UNASSIGNED
 src/screenscraper_facts.rs	1	UNASSIGNED
-src/screenscraper_manual.rs	4	UNASSIGNED
+src/screenscraper_manual.rs	7	UNASSIGNED
 src/screenshot.rs	2	UNASSIGNED
 src/screenshot_name.rs	1	UNASSIGNED
+src/sd_import.rs	4	UNASSIGNED
 src/search.rs	1	recent-searches
 src/second_screen.rs	6	UNASSIGNED
 src/secret.rs	5	secret
-src/settings.rs	11	settings
+src/settings.rs	12	settings
 src/settings_values.rs	1	UNASSIGNED
 src/settings_visibility_snapshot.rs	1	UNASSIGNED
 src/setup.rs	5	setup-resume
@@ -370,13 +375,14 @@ src/update/observation.rs	8	update-pending,update-known-good
 src/update/payload.rs	6	update-payload
 src/update_hint.rs	2	update-hint
 src/vfs.rs	2	UNASSIGNED
-src/web/api.rs	7	UNASSIGNED
+src/volume_steps.rs	1	unit:night_volume_file_faults_and_roundtrip
+src/web/api.rs	3	UNASSIGNED
 src/web/auth.rs	1	web-sessions
 src/web/cover_edit.rs	1	unit:cover_empty_state_and_edit_round_trip_with_backups
 src/web/diagnostics.rs	1	unit:the_diagnosis_zip_only_contains_version_model_and_safe_events,unit:diagnostic_empty_states_include_explanations_instead_of_blank_files
-src/web/files.rs	16	UNASSIGNED
+src/web/files.rs	22	UNASSIGNED
 src/web/http.rs	2	UNASSIGNED
-src/web/media.rs	12	UNASSIGNED
+src/web/media.rs	10	UNASSIGNED
 src/web/mod.rs	2	web-prefs
 src/web/net.rs	4	UNASSIGNED
 src/web/patches.rs	3	UNASSIGNED

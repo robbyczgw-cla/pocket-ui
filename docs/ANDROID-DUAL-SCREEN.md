@@ -122,7 +122,7 @@ A game in pocket-ui's own player (`PlayerActivity`, the `:player` process) owns 
 | One-screen game (built-in lower panel) | black (OLED pixels off: no light, no wear, no Android launcher) | paused deck: the game in its console, a large Continue card (tap resumes) and the first four save slots with their saved pictures (tap: load a slot that holds a save, save into an empty one) | the calm deck (the game in its console, its name), no controls |
 | DS or GBA DS game (built-in lower panel) | lower screen (DS touch screen at 60 Hz with stylus, or GBA DS map/HUD screen at 60 Hz) | the lower screen dimmed, the deck's controls over it: Continue, the four slots and **Swap screens** (tap swaps the two screens' displays) | the lower screen dimmed, no controls |
 | DS or GBA DS game (panel above, add-on) | upper screen on the add-on; lower screen on handheld (stylus touch on DS only) | upper screen stays on the add-on | upper screen stays on the add-on |
-| One-screen game, While playing Console desk (built-in lower panel) | the playing desk dimmed (the table at rest, the console large, no card) (`Shows::PlayDeck`, a `0x38000000` scrim) with a bar of tiles where the pause's controls go: Manual, Map, Box, Guide, Achievements (each only when the game has it) and Screen off (black; a tap on black brings the desk back) | paused deck as above | the calm deck |
+| One-screen game, While playing Console desk (built-in lower panel) | the companion deck (`Shows::PlayDeck`, `companion_deck`): the first four save slots, Fast-forward, Screenshot, Mute, Pause menu and Screen off (black; a tap on black brings the deck back), with tabs for the game's reading and its live achievements | paused deck as above | the calm deck |
 | One-screen game, While playing Manual & notes (built-in lower panel) | the game's page (`Shows::PlayManual`): its manual, map, box back or note, else the desk; the tiles under it | paused deck as above; Continue goes back to the page that was open | the calm deck |
 | One-screen game, Lower screen Off (built-in lower panel) | black | black | black |
 | DS, 3DS or GBA DS game, Lower screen Off (built-in panel) | the game's second screen as with Lower screen on (Off hides the console deck only) | as with Lower screen on | as with Lower screen on |
@@ -146,6 +146,34 @@ A game in pocket-ui's own player (`PlayerActivity`, the `:player` process) owns 
   achievements, in the translated words. It hides under the pause and comes back on Continue with the same tab, page
   and zoom; the window's end closes its PDF, worker thread and pictures. Its rules run on the JVM in
   `scripts/android/test/lower-manual-pager.sh`.
+- **The companion deck** (`src/companion_deck.rs`, `android/player/src/player_lower.rs`): the home of the companion
+  while a one-screen game plays (Console desk starts on it; Manual & notes starts on the reading and comes back to it).
+  The player paints it on its GL thread at the lower panel's own size and type (`type_scale::on_second_display` with the
+  panel's `xdpi`/`ydpi`/`densityDpi`, handed over by `nativeCompanionOpen`), only when what it shows changed: Fast
+  forward or Mute turned, the slots' files changed (looked at every 500 ms, `lower_deck::slot_fingerprint`), the
+  session's achievements file changed, a button lit or its answer timed out. `nativeLowerState` then sets `0x20`
+  (`PlayerSecond.COMPANION`), and `PlayerSecond` reads the pixels (`nativeCompanionPixels`) on a thread of its own and
+  hands them to `LowerManualView`, which shows them 1:1 where its desk would be.
+  - **Places:** the tabs (Deck, the game's first reading tab, Achievements while the game has RetroAchievements) and
+    Screen off on top; four slot cards (the save's own picture, `slots::own_preview`, and when it was saved) with Save
+    and Load; Fast forward, Screenshot, Mute and Pause menu below; one line for what the last tap did. Every place is at
+    least 9 mm and 48 dp in both directions (`companion_deck::touch_px`; 126 px on the Retroid Pocket Duo's 1280x960
+    panel), and a tap finds the nearest place within a quarter of that (`Layout::hit_at`).
+  - **Taps** go to the GL thread (`nativeCompanionTap`) and act through the player's own functions:
+    `companion_deck::decide`, then `Player::companion_save` / `companion_load` (the pause menu's Save and Load on that
+    slot, refused while `slot_policy` forbids slots: Hardcore, a core without states, Kids mode, a recovery), the
+    hotkey's Fast-forward toggle (`Speed::toggle_fast_forward`, its badge above included), the pause menu's Screenshot,
+    Mute (the game's samples replaced by silence of the same length, so the sound keeps its pace) and the pause.
+    Save into an empty slot acts at once. Load, and Save over a save, light first and act only on a second tap within
+    `ARM_FOR` (4 s) on the slots as they were when it lit (their fingerprint); a slot that changed in between lights
+    again. The tab for the reading and Screen off answer Java (`LowerManualView.companionAnswer`).
+  - **Achievements** come from the session's own list file (`achievements/running.json`, which it rewrites on unlocks,
+    progress and when asked: opening the tab asks once, `menu_opened`), read again only when the file changed. No
+    request is made for the deck. Without an account signed in there is no session and no tab; while the session looks
+    the game up, the page says so (`Snapshot::state_text`). The list shows what is still to earn first, a page at a
+    time, with Up and Down beside it.
+  - DS, 3DS and GBA DS games never get it: `nativeCompanionOpen` refuses them, and `PlayerSecond.show` keeps their play
+    codes at 0, so the panel stays the game's second screen.
 - **Which display:** `second_display::player_lower` gives our player the paused deck (or black when Lower screen is Off)
   for a built-in panel below the shelf (`Place::Below`), and `launch_targets` the same for a built-in panel above when the
   one-screen game stays on the main display below: one rule (`other_panel_mode`) for the panel without the game in every
@@ -273,7 +301,10 @@ A DS game (DSperate, melonDS DS) or a Game Boy Advance game running on **GBA DS*
   which display has the pad's keys.
 - `adb logcat -s PocketMvp | grep 'lower display'` shows the player's lower display: which display, the mode, a tap on
   Continue, a slot or Swap screens, the pad's focus taken back.
-- Snapshots: `--snapshot second:lower:<system>:<name>[:continue[:swap]]` is the player's paused deck read back from the
+- Snapshots: `--snapshot second:companion:<system>:<name>[:achievements|:achievements-loading|:lit|:on|:hardcore|:off|:bare]`
+  is the companion deck as the player paints it for that game (its slots as they are, `POCKETUI_STATES`), at the
+  snapshot's size with the lower panel's density (`POCKETUI_ANDROID_SECOND_DISPLAY`).
+  `--snapshot second:lower:<system>:<name>[:continue[:swap]]` is the player's paused deck read back from the
   file the view writes, drawn as the player draws it (`Picture::composed`): the game's slots as they are
   (`POCKETUI_STATES`), and with `swap` over the split DS game's lower screen (`POCKETUI_SNAPSHOT_DS_LOWER=<png>`). `--snapshot second:game:<system>:<name>` with `POCKETUI_ANDROID_PROFILE=1`,
   `POCKETUI_ANDROID_SECOND_DISPLAY=355.6,355.6,360` (the Duo's lower panel) and `POCKETUI_SNAPSHOT_SIZE=1280x960`

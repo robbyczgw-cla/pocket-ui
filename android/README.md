@@ -49,7 +49,7 @@ settings and record both orientations. `-no-audio` keeps the host silent. Stop o
 
 The earlier RetroArch fallback fixture remains separate: `prepare-retroarch-emulator.sh` requires an official APK and
 ARM64 Gearsystem core, uses root only in the emulator and never bundles RetroArch. It is not a handheld installer.
-Architecture and honest limits: [ANDROID-MVP.md](../docs/ANDROID-MVP.md). Controls: [pocket-ui for Android in detail](../docs/user/android-mvp.md).
+Architecture and honest limits: [ANDROID-MVP.md](../docs/ANDROID-MVP.md). Controls: [Android preview](../docs/user/android-mvp.md).
 
 The small bundle is pinned in `cores.lock.json`: mGBA, Nestopia, bsnes, Gearsystem, ClownMDEmu, Beetle WonderSwan, Stella, Gambatte, Beetle PCE Fast, Beetle NGP and Handy. `build-cores.sh` delegates to
 `build-cores.py`, uses the NDK compilers for C/C++ cores and emits stripped ARM64 libraries, source archives and licence

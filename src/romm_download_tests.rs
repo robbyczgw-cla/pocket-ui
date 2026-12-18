@@ -113,6 +113,7 @@ fn rom_item(id: u64, system: &str, file: &str, name: &str, bytes: &[u8], dir: &P
         parts: Vec::new(),
         launch: None,
         cover: None,
+        cover_url: None,
         summary: None,
     };
     let path = entry.path_in(dir);
@@ -359,6 +360,7 @@ fn batch_download_handles_multi_file_folder_game() {
         ],
         launch: Some("Ridge Racer.cue".into()),
         cover: None,
+        cover_url: None,
         summary: None,
     };
     let path = entry.path_in(&psx);

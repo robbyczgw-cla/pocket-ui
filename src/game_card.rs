@@ -2,7 +2,9 @@
 //! by kind, so a library refresh cannot turn a selection into a different action.
 
 mod details;
+mod inspect;
 pub use details::{Section, Action, detail_case_height};
+pub use inspect::Inspect;
 
 use std::time::{Duration, Instant};
 
@@ -150,6 +152,8 @@ pub enum Mode {
     More { sel: usize, rows: Vec<MoreRow> },
     /// Soft-patch picker: choose between the unmodified original and any discovered patch (`softpatch`).
     Patch { sel: usize, rows: Vec<PatchRow> },
+    /// Manual & media's Spin the box: the case as a solid box on the whole screen (`inspect`, `box_spin`).
+    Inspect(Box<Inspect>),
 }
 
 /// One row of the soft-patch picker (`Mode::Patch`).
@@ -298,6 +302,12 @@ pub enum Out {
     DeletePhoto(std::path::PathBuf),
     /// Down opened the case: what is in it is seen (`album::mark_seen`; its "New" marks stay for this look).
     AlbumOpened,
+    /// X in the status picker of a completed game: its keepsake card again (`completed_card`).
+    Keepsake,
+    /// A on Cozy extras' "Pick several games": the card closes, the shelf marks this game and more (`app_pick`).
+    PickSeveral,
+    /// A on Manual & media's Spin the box: the box is open (`Mode::Inspect`), its pictures are the app's to make.
+    Inspect,
 }
 
 pub struct Card {
@@ -524,6 +534,7 @@ impl Card {
             Mode::Artwork(sel) => (4, *sel, self.data.artwork.len(), 0),
             Mode::More { sel, rows } => (6, *sel, rows.len(), 0),
             Mode::Patch { sel, rows } => (7, *sel, rows.len(), 0),
+            Mode::Inspect(i) => (10, i.spin.nearest() as usize, 0, 0),
         }
     }
 
@@ -597,7 +608,8 @@ impl Card {
         let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
         let scroll = matches!(b, Button::Up | Button::Down | Button::L1 | Button::R1);
         match &self.mode {
-            Mode::Delete(_) | Mode::Slots => false,
+            // The box turns while a button is held (`Card::release` ends it), never by repeats.
+            Mode::Delete(_) | Mode::Slots | Mode::Inspect(_) => false,
             Mode::View => {
                 if let Some(bx) = &self.boxed {
                     if bx.album.is_some() {
@@ -616,8 +628,9 @@ impl Card {
                     scroll
                 }
             }
-            Mode::Section { .. }
-            | Mode::Status { .. }
+            // A section page: up and down walk its rows; its sides turn whole pages, one per press.
+            Mode::Section { .. } => matches!(b, Button::Up | Button::Down),
+            Mode::Status { .. }
             | Mode::Note(_)
             | Mode::Choose { .. }
             | Mode::Artwork(_)
@@ -630,6 +643,7 @@ impl Card {
         if self.data.plain && matches!(b, Button::West | Button::North | Button::Select | Button::Start) {
             return Out::None;
         }
+        if let Some(out) = self.inspect_input(b, now) { return out; }
         if let Some(out) = self.details_input(b, now) { return out; }
         // The info page: up and down scroll its description, SELECT shows the full page; the rest as on the page.
         // The short card goes nowhere from its facts.
@@ -746,7 +760,7 @@ impl Card {
             }
         }
         match &mut self.mode {
-            Mode::Slots | Mode::Section { .. } => unreachable!("section controls handled first"),
+            Mode::Slots | Mode::Section { .. } | Mode::Inspect(_) => unreachable!("section controls handled first"),
             Mode::View => match b {
                 Button::East => match self.focus.and_then(|i| self.data.rows.get(i)).map(|r| r.kind) {
                     Some(kind) => self.pick_row(kind, now),
@@ -829,6 +843,11 @@ impl Card {
                 Button::South => {
                     self.leave_sheet();
                     Out::None
+                }
+                // X: a completed game's keepsake card again (`completed_card`).
+                Button::North if self.data.status == Status::Completed => {
+                    self.leave_sheet();
+                    Out::Keepsake
                 }
                 _ => Out::None,
             },
@@ -1082,7 +1101,7 @@ impl Card {
                 h
             }
             Mode::Slots => vec![("B", "Back")],
-            Mode::Section { .. } => vec![("A", "Open"), ("B", "Back")],
+            Mode::Section { .. } => vec![("A", "Open"), ("B", "Back"), ("L1 R1", "Switch section")],
             Mode::View if self.on_grid() => {
                 let mut h = vec![("A", "Open"), ("B", "Back"), ("SELECT", "3D Box")];
                 if self.data.surprise.is_some() && self.overview.as_ref().is_some_and(|v| v.selected == Section::Play) {
@@ -1139,7 +1158,9 @@ impl Card {
                 }
                 h
             }
+            Mode::Status { sel: RATING_ROW, .. } if self.data.status == Status::Completed => vec![("< >", "Stars"), ("A", "Set"), ("X", "Keepsake"), ("B", "Cancel")],
             Mode::Status { sel: RATING_ROW, .. } => vec![("< >", "Stars"), ("A", "Set"), ("B", "Cancel")],
+            Mode::Status { .. } if self.data.status == Status::Completed => vec![("A", "Set"), ("X", "Keepsake"), ("B", "Cancel")],
             Mode::Status { .. } => vec![("A", "Set"), ("B", "Cancel")],
             Mode::Note(_) => vec![("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Save")],
             Mode::Choose { .. } => vec![("A", "This one"), ("B", "Cancel")],
@@ -1150,6 +1171,7 @@ impl Card {
             Mode::Delete(_) => vec![("B", "Cancel")],
             Mode::Artwork(_) | Mode::More { .. } => vec![("A", "Choose"), ("B", "Back")],
             Mode::Patch { .. } => vec![("A", "Use"), ("B", "Cancel")],
+            Mode::Inspect(_) => self.inspect_hints(),
         }
     }
 
@@ -1445,8 +1467,12 @@ impl Card {
         let mut ry = heading_baseline(top);
         text.draw(c, Face::Title, 37, rx, ry, pal().dust, "Your game");
         ry += row();
-        let mut at = vec![(0, 0); d.rows.len()];
-        let shortcuts = d.rows.iter().take_while(|r| r.kind.in_column()).count();
+        // Under Game details every row's action has its one place on a section page (Game options in Play & options,
+        // Artwork & match in Manual & media, …): the full record there shows facts only, no second way to the same
+        // action. A card opened without the overview keeps its rows, its only way to them.
+        let actions_here = self.overview.is_none();
+        let mut at = if actions_here { vec![(0, 0); d.rows.len()] } else { Vec::new() };
+        let shortcuts = if actions_here { d.rows.iter().take_while(|r| r.kind.in_column()).count() } else { 0 };
         for (i, action) in d.rows.iter().take(shortcuts).enumerate() {
             let focused = self.focus == Some(i);
             let y = ry - type_scale::px(28) as i32;
@@ -1687,7 +1713,7 @@ impl Card {
         // finds Delete in a few presses (21.11.: under the description nobody found it).
 
         let mut curator_rows = false;
-        for (i, row) in d.rows.iter().enumerate().skip(shortcuts) {
+        for (i, row) in d.rows.iter().enumerate().skip(shortcuts).filter(|_| actions_here) {
             at[i] = (y - y0, spine_h());
             self.paint_row(c, text, y, row, self.focus == Some(i));
             y += spine_h() + 10;
@@ -2494,6 +2520,7 @@ mod tests {
             fan_edition: false,
             broken: None,
             cover_note: None,
+            pick_several: false,
             favorite: false,
             saves: None,
             continue_at: None,
@@ -3118,6 +3145,22 @@ mod tests {
         assert_eq!(card.data.status, Status::Paused);
         assert_eq!(card.press(Button::East), Out::Play);
         assert_eq!(card.press(Button::South), Out::Back);
+    }
+
+    #[test]
+    fn x_in_the_status_picker_brings_back_a_completed_games_keepsake_and_only_its() {
+        let mut card = Card::new(data());
+        card.press(Button::West);
+        assert_eq!(card.press(Button::North), Out::None, "a game not completed has no keepsake");
+        assert!(!card.hints().contains(&("X", "Keepsake")));
+        // Set to Completed (Playing, the suggestion, then down to Completed): X now shows the card again.
+        card.press(Button::Down);
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::SetStatus(Status::Completed));
+        card.press(Button::West);
+        assert!(card.hints().contains(&("X", "Keepsake")), "{:?}", card.hints());
+        assert_eq!(card.press(Button::North), Out::Keepsake);
+        assert!(matches!(card.mode, Mode::View), "the picker is put away under the keepsake");
     }
 
     #[test]

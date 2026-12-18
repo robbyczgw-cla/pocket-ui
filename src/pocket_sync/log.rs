@@ -51,6 +51,8 @@ pub enum Last {
     Busy,
     /// It does not know this Pocket any more.
     Unpaired,
+    /// The other Pocket runs a different Pocket Sync protocol version and needs an update.
+    Incompatible,
     /// It answered in a way that was not signed right or not understood.
     Bad,
 }
@@ -101,6 +103,7 @@ impl Log {
             Err(SyncError::Unreachable) => Last::Unreachable,
             Err(SyncError::Busy) => Last::Busy,
             Err(SyncError::Unpaired) => Last::Unpaired,
+            Err(SyncError::Incompatible) => Last::Incompatible,
             Err(SyncError::Bad) => Last::Bad,
         };
         if s.last == Last::Unreachable {
@@ -193,6 +196,7 @@ fn state_of(v: &Value) -> State {
         "unreachable" => Last::Unreachable,
         "busy" => Last::Busy,
         "unpaired" => Last::Unpaired,
+        "incompatible" => Last::Incompatible,
         "bad" => Last::Bad,
         _ => Last::Never,
     };
@@ -208,6 +212,7 @@ fn state_json(s: &State) -> Value {
         Last::Unreachable => ("unreachable", 0),
         Last::Busy => ("busy", 0),
         Last::Unpaired => ("unpaired", 0),
+        Last::Incompatible => ("incompatible", 0),
         Last::Bad => ("bad", 0),
     };
     let mut v = json!({"last": last, "ok_at": s.ok_at, "down_since": s.down_since});
@@ -257,7 +262,12 @@ mod tests {
         assert_eq!(l.state("P").last, Last::Failed(2));
         l.synced("P", 510, &Ok(Report { asked: vec!["a/b.srm".into()], ..Report::default() }));
         assert_eq!(l.state("P").last, Last::Asked);
-        for (err, last) in [(SyncError::Busy, Last::Busy), (SyncError::Unpaired, Last::Unpaired), (SyncError::Bad, Last::Bad)] {
+        for (err, last) in [
+            (SyncError::Busy, Last::Busy),
+            (SyncError::Unpaired, Last::Unpaired),
+            (SyncError::Incompatible, Last::Incompatible),
+            (SyncError::Bad, Last::Bad),
+        ] {
             l.synced("P", 600, &Err(err));
             assert_eq!(l.state("P").last, last);
             assert_eq!(l.state("P").down_since, None);

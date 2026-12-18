@@ -59,7 +59,8 @@ final class PadMenu {
             case PadChord.DPAD_UP: sel = (sel + rows.length - 1) % rows.length; return NOTHING;
             case PadChord.DPAD_DOWN: sel = (sel + 1) % rows.length; return NOTHING;
             case PadChord.BUTTON_A: case PadChord.DPAD_CENTER: case PadChord.ENTER: return row();
-            case PadChord.BUTTON_B: case PadChord.BACK: case PadChord.HOME: case PadChord.MODE: case PadChord.START: return CLOSE;
+            case PadChord.BUTTON_B: case PadChord.BACK: case PadChord.HOME: case PadChord.MODE:
+            case PadChord.MENU: case PadChord.FUNCTION: case PadChord.ASSIST: case PadChord.START: return CLOSE;
             default: return NOTHING;
         }
     }

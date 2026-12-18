@@ -126,6 +126,41 @@ on exit, abort or SIGKILL: after ending the game, `pocket-ui --restore-second-sc
 brightness (including the saved light-sleep level), and output power before restarting or returning to
 EmulationStation. Other profiles do not create this note or write either panel's backlight.
 
+### Lower screen: Game box
+
+Settings › Screen & sound › Lower screen: **Game box** (`LowerMode::GameBox`, settings.json `second_screen_box`) shows the
+selected game's case as a box in the hand instead of the table: its front with the cover (`box_front`, the shelf's own
+case), its spine (the shelf's, with the real spine photo when ScreenScraper has one) and its back as the game card lays it
+out (`game_box::BoxView::paint_back_only`: description, screenshots, facts), at the case's own proportions
+(`app_box_spin.rs`). `box_spin.rs` maps the three pictures onto a cuboid in perspective (smooth outlines, no seam where
+two sides meet, a sheen that slides over the print as it turns) and keeps the turn: a drag turns it all the way round
+(`DRAG_HALF_TURN` of the width for half a turn) and tilts it a little (`PITCH_MAX`); let go moving, it keeps the
+finger's speed, slows down (`FRICTION_S`) and settles on a side it stops near. Front, Spine and Back under it, or a
+double tap on it, turn it there the short way. The next game stands front on, and a drag still going on as the shelf
+moves on turns the new box no more until the finger lifts. A touch Android takes back (`ACTION_CANCEL`,
+`SecondDisplay.nativeTouch`) ends the drag without a tap or a flick. The pictures are made once per game and size (again
+only when a cover, screenshot or real back arrives); a turn only maps them, and the screen is painted only while the box
+moves (`Spin::wake`). A system or a row that is no game keeps the table. The start, the pause and the eject play on the
+table as with Game info. `--snapshot second:box:<system>:<name>[:<moves>]` plays moves through the touch path
+(`App::box_spin_snapshot`; tests/second_screen_box.rs).
+
+### The search's keys below
+
+While the game search is on its keys (`search_page::Focus::Keys`) and the lower screen is a lit touch screen at rest (the
+RG DS Plus, a second output named for testing, or on Android a built-in panel, `Pair::built_in`, never a TV), the keys are
+on the lower screen and the search above keeps its whole height for the list (`app_lower_keys.rs`, `App::lower_keys_on`).
+`touch_keys.rs` has the board without painting it: QWERTY (QWERTZ in German), a `123` layer of digits and signs, Shift
+(one capital), Space, Delete, Clear and Done, laid out a little taller than wide and at least 9 mm high where the panel's
+density is known (`type_scale::second_ppi`), with the line of what is typed and found over the keys. A key acts on the lift
+where the finger is then; a touch Android takes back (`ACTION_CANCEL`, `Note::TouchCancel`) types nothing and leaves no
+key pressed. What a key types goes through `SearchPage::edit`, the same rules as the keys above (the last time's query
+goes with the first letter, Done to the list as START, refused while it is empty, Delete never closes). The gamepad types
+on: its key is lit below, and moving onto the digit row shows the `123` layer. Done (to the list), B (closing the search)
+or a game started take the keys away; `lower_keys_tick` paints the lower screen's own view again at once and the board
+opens as letters next time. `--snapshot second:keys[:<system>:<name>][:<moves>]` plays taps, slides, cancels and gamepad
+buttons through the touch path, `search:<state>:below` paints the screen above with the keys below
+(tests/second_screen_keys.rs).
+
 ## Trying it without the device
 
 `--snapshot second:game:<system>:<name>` paints the lower screen at rest, `second:start:<system>:<name>:<ms>` that long

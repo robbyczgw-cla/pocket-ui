@@ -223,7 +223,7 @@ fn demo_saves(roms: &Path, data: &Path, now: u64) {
     let dir = data.join("pocket-sync");
     std::fs::create_dir_all(&dir).unwrap();
     pocket_ui::pocket_sync_page::Prefs { enabled: true }.save(&dir).unwrap();
-    let peer = |id: &str, name: &str| pocket_ui::pocket_sync::net::Peer { id: id.into(), name: name.into(), addr: String::new(), key: [7u8; 32] };
+    let peer = |id: &str, name: &str| pocket_ui::pocket_sync::net::Peer { id: id.into(), name: name.into(), addr: String::new(), key: [7u8; 32], proto: 2 };
     pocket_ui::pocket_sync::net::Peers(vec![peer("BRICK1", "TrimUI Brick"), peer("PLUS1", "RG35XX Plus")]).save(&dir).unwrap();
     use pocket_ui::pocket_sync::log::{Dir, Event, Last, Log, State};
     let mut log = Log::default();

@@ -6,8 +6,12 @@
 //! ones before found ones), then other paired devices, then other found ones. Found devices without a name
 //! (phones, watches and beacons nearby send nameless adverts all the time) are not shown; their number is.
 //! Under each paired headphone or speaker sits its "Low latency" switch (`bt_latency`), where PipeWire runs.
+//!
+//! The pause menu has the same page with paired devices only (`BluetoothPage::in_game`, Options › Bluetooth): the
+//! switch, then every paired device with A to connect or disconnect it. No search, no forgetting, no Low latency rows:
+//! pairing something new stays in Settings › Connections › Bluetooth, and the page says so when nothing is paired.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +26,14 @@ pub const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// After that the page says it did not get ready and offers Search as the way to try again. Polling still continues
 /// and recovers automatically whenever the adapter answers.
 pub const RECOVERY_WINDOW: Duration = Duration::from_secs(180);
+
+/// Numbers every piece of work a page starts (`BluetoothPage::op`), across all pages of the run: a result that comes
+/// back after its page was left and opened again never carries the number the new page waits for.
+static NEXT_OP: AtomicU64 = AtomicU64::new(1);
+
+fn next_op() -> u64 {
+    NEXT_OP.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Where a not-ready adapter stands within `RECOVERY_WINDOW`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,6 +158,22 @@ pub enum Event {
         on: bool,
         result: Result<Outcome, String>,
     },
+    /// `event` from the work numbered `op` (`BluetoothPage::op_for`). Only work this page still waits for is believed:
+    /// a late result of an earlier page (left with B and opened again) or of earlier work never ends what runs now.
+    From {
+        op: u64,
+        event: Box<Event>,
+    },
+}
+
+impl Event {
+    /// What happened, without the number of the work it came from.
+    pub fn inner(&self) -> &Event {
+        match self {
+            Event::From { event, .. } => event.inner(),
+            e => e,
+        }
+    }
 }
 
 pub struct BluetoothPage {
@@ -177,6 +205,12 @@ pub struct BluetoothPage {
     recovery: Recovery,
     /// True when `error` came from a transient not-ready state (cleared automatically once the adapter recovers).
     error_transient: bool,
+    /// The pause menu's page (`in_game`): the switch and paired devices only.
+    pub paired_only: bool,
+    /// The number of the work `busy` waits for; 0 for none.
+    op: u64,
+    /// The number of the search under way (`searching`); 0 for none.
+    search_op: u64,
 }
 
 impl Drop for BluetoothPage {
@@ -217,7 +251,17 @@ impl BluetoothPage {
             starting_since: None,
             recovery: Recovery::Starting,
             error_transient: false,
+            paired_only: false,
+            op: 0,
+            search_op: 0,
         }
+    }
+
+    /// The pause menu's page: the switch, then the paired devices, each connected or disconnected with A.
+    pub fn in_game() -> BluetoothPage {
+        let mut page = BluetoothPage::new();
+        page.paired_only = true;
+        page
     }
 
     /// Bluetooth is on and the last look said the adapter is not ready (whatever the stored list shows).
@@ -259,6 +303,9 @@ impl BluetoothPage {
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        if self.paired_only {
+            return std::iter::once(Row::Switch).chain((0..self.shown.len()).map(Row::Device)).collect();
+        }
         let mut rows = vec![Row::Switch, Row::Search];
         for (i, d) in self.shown.iter().enumerate() {
             rows.push(Row::Device(i));
@@ -315,7 +362,9 @@ impl BluetoothPage {
         let on_switch = matches!(self.row(), Row::LowLatency(_));
         let keep = self.owner(self.row()).map(|d| d.address.clone());
         let devices = self.snap.as_ref().filter(|s| s.on == Some(true)).map(|s| s.devices.clone()).unwrap_or_default();
-        let (shown, hidden): (Vec<Device>, Vec<Device>) = devices.into_iter().partition(|d| d.name.is_some() || d.paired || d.is_gamepad());
+        let paired_only = self.paired_only;
+        let (shown, hidden): (Vec<Device>, Vec<Device>) =
+            devices.into_iter().partition(|d| if paired_only { d.paired } else { d.name.is_some() || d.paired || d.is_gamepad() });
         self.shown = shown;
         self.shown.sort_by_key(order);
         self.hidden = hidden.len();
@@ -365,6 +414,7 @@ impl BluetoothPage {
                     self.error = None;
                     self.notice = None;
                     self.busy = Some(Busy::Forgetting(addr.clone()));
+                    self.op = next_op();
                     return Action::Forget(addr);
                 }
                 return Action::Nothing;
@@ -394,7 +444,7 @@ impl BluetoothPage {
             if self.shown.get(i).is_some_and(|d| (b == Button::Right) != self.low_latency(&d.address)) {
                 return self.activate();
             }
-        } else if b == Button::North {
+        } else if b == Button::North && !self.paired_only {
             // X on a paired device asks whether to forget it.
             if let Some(d) = self.device(self.row()).filter(|d| d.paired && self.busy.is_none()) {
                 self.confirm_forget = Some(d.address.clone());
@@ -404,7 +454,7 @@ impl BluetoothPage {
     }
 
     fn activate(&mut self) -> Action {
-        if self.busy.is_some() {
+        if self.busy.is_some() || (self.paired_only && self.in_game_action().is_none()) {
             return Action::Nothing;
         }
         self.error = None;
@@ -417,6 +467,7 @@ impl BluetoothPage {
                     self.stop_search();
                 }
                 self.busy = Some(Busy::Switching(on));
+                self.op = next_op();
                 Action::SetEnabled(on)
             }
             Row::Search if self.searching.is_some() => {
@@ -428,8 +479,10 @@ impl BluetoothPage {
                     self.restart_recovery(Instant::now());
                 }
                 let switch_on = !self.on();
+                self.search_op = next_op();
                 if switch_on {
                     self.busy = Some(Busy::Switching(true));
+                    self.op = self.search_op;
                 }
                 self.scan_stop = Arc::new(AtomicBool::new(false));
                 self.searching = Some(Instant::now());
@@ -452,13 +505,16 @@ impl BluetoothPage {
                         address: d.address.clone(),
                         step: Step::Pairing,
                     });
+                    self.op = next_op();
                     Action::Pair(d.address)
                 } else if d.connected {
                     self.busy = Some(Busy::Disconnecting(d.address.clone()));
+                    self.op = next_op();
                     Action::Disconnect(d.address)
                 } else {
                     self.stop_search();
                     self.busy = Some(Busy::Connecting(d.address.clone()));
+                    self.op = next_op();
                     Action::Connect(d.address)
                 }
             }
@@ -518,6 +574,9 @@ impl BluetoothPage {
 
     /// The line beside the hints for the selected row.
     pub fn describe(&self, row: Row) -> String {
+        if self.paired_only {
+            return self.describe_in_game(row);
+        }
         match row {
             Row::Switch => "Mirrors the toggle in Quick settings.".into(),
             Row::Search if self.searching.is_some() => "A stops the search.".into(),
@@ -536,6 +595,60 @@ impl BluetoothPage {
                 }
             }
         }
+    }
+
+    /// The pause menu's lines: what A does on a device; on the switch, also where new devices are paired.
+    fn describe_in_game(&self, row: Row) -> String {
+        // Before the first look, on a handheld without Bluetooth, and while work runs, A does nothing: no line about it.
+        if self.in_game_action().is_none() {
+            return String::new();
+        }
+        let line = match row {
+            Row::Device(i) => match self.shown.get(i) {
+                Some(d) if d.connected && d.kind() == Kind::Audio => "A disconnects it. The sound goes back to the speaker.",
+                Some(d) if d.kind() == Kind::Audio => "A connects it. The game's sound moves to it.",
+                Some(d) if d.connected => "A disconnects it.",
+                Some(_) => "A connects it. Turn it on first.",
+                None => "",
+            },
+            _ if !self.on() => "Bluetooth is off. A turns it on.\nPair new headphones or controllers in Settings \u{203a} Connections \u{203a} Bluetooth.",
+            _ if self.shown.is_empty() => "Pair headphones or a controller in Settings \u{203a} Connections \u{203a} Bluetooth first.",
+            _ => "A turns Bluetooth off.\nPair new headphones or controllers in Settings \u{203a} Connections \u{203a} Bluetooth.",
+        };
+        line.to_string()
+    }
+
+    /// The pause menu's line in place of the devices while there are none to show: still looking, the adapter starting,
+    /// or nothing paired. None while devices show or Bluetooth is off (the switch says Off).
+    pub fn in_game_note(&self) -> Option<&'static str> {
+        let snap = self.snap.as_ref()?;
+        if snap.on.is_none() {
+            return Some("Bluetooth is not available");
+        }
+        if !self.on() || !self.shown.is_empty() {
+            return None;
+        }
+        Some(if self.gave_up() {
+            "Bluetooth did not start"
+        } else if self.is_starting() || self.waiting_for_adapter() {
+            "Bluetooth is starting"
+        } else {
+            "No paired devices yet"
+        })
+    }
+
+    /// What A does on the selected row of the pause menu's page; None while work runs (A waits for it).
+    pub fn in_game_action(&self) -> Option<&'static str> {
+        if self.busy.is_some() || self.snap.as_ref().is_none_or(|s| s.on.is_none()) {
+            return None;
+        }
+        Some(match self.row() {
+            Row::Switch if self.on() => "Turn off",
+            Row::Switch => "Turn on",
+            Row::Device(i) if self.shown.get(i).is_some_and(|d| d.connected) => "Disconnect",
+            Row::Device(_) => "Connect",
+            _ => return None,
+        })
     }
 
     /// The hint for A on the selected row.
@@ -562,8 +675,21 @@ impl BluetoothPage {
         self.event_at(e, Instant::now());
     }
 
+    /// The number of the work `action` (just returned by `press`) starts, for its events (`Event::From`).
+    pub fn op_for(&self, action: &Action) -> u64 {
+        match action {
+            Action::Search { .. } => self.search_op,
+            _ => self.op,
+        }
+    }
+
     pub fn event_at(&mut self, e: Event, now: Instant) {
         match e {
+            Event::From { op, event } => {
+                if op != 0 && (op == self.op || op == self.search_op) {
+                    self.event_at(*event, now);
+                }
+            }
             Event::Poll(_) if self.skip_polls > 0 => self.skip_polls -= 1,
             Event::Poll(snap) => {
                 if snap.on == Some(false) && !matches!(self.busy, Some(Busy::Switching(true))) {
@@ -1245,5 +1371,140 @@ mod tests {
         }
         assert_eq!(BluetoothPage::new().value(Row::Switch), "", "nothing known yet");
         assert_eq!(page_with(Snapshot::default()).value(Row::Switch), "Not available");
+    }
+
+    /// The pause menu's page: a room with a paired controller, paired headphones and devices only found nearby.
+    fn in_game_with(s: Snapshot) -> BluetoothPage {
+        let mut p = BluetoothPage::in_game();
+        p.event(Event::Poll(s));
+        p
+    }
+
+    fn in_game_room() -> Vec<Device> {
+        let mut devices = room();
+        for d in devices.iter_mut().filter(|d| d.label() == "JBL Flip 5") {
+            (d.paired, d.trusted) = (true, true);
+        }
+        devices
+    }
+
+    /// Options › Bluetooth lists the switch and the paired devices only (controllers first): nothing found nearby, no
+    /// Search, no Low latency rows; X forgets nothing there; every row says what A does and where new devices pair.
+    #[test]
+    fn the_pause_menu_page_lists_paired_devices_only_and_forgets_nothing() {
+        let mut p = in_game_with(snap(true, in_game_room()));
+        p.latency = Some(Choices::default());
+        let labels: Vec<String> = p.rows().into_iter().map(|r| p.label(r)).collect();
+        assert_eq!(labels, ["Bluetooth", "Xbox Wireless Controller", "JBL Flip 5"]);
+        assert_eq!(p.in_game_note(), None);
+        go_to(&mut p, "Xbox Wireless Controller");
+        assert_eq!(press(&mut p, Button::North), Action::Nothing);
+        assert_eq!(p.confirm_forget, None, "X never asks to forget in the game");
+        assert_eq!(p.in_game_action(), Some("Connect"));
+        assert!(p.describe(Row::Switch).contains("Settings \u{203a} Connections \u{203a} Bluetooth"), "{}", p.describe(Row::Switch));
+        assert_eq!(p.describe(p.row()), "A connects it. Turn it on first.");
+        // The full Settings page keeps its search and the found devices.
+        let full = page_with(snap(true, in_game_room()));
+        assert!(full.rows().contains(&Row::Search) && full.shown.len() > 2);
+    }
+
+    /// A on paired headphones connects them: the row says Connecting while the work runs (A waits, the cursor still
+    /// moves), then Connected with a line saying so; A again disconnects; a failure says why and the row is as before.
+    #[test]
+    fn a_connects_and_disconnects_a_paired_device_in_the_pause_menu() {
+        let mut p = in_game_with(snap(true, in_game_room()));
+        go_to(&mut p, "JBL Flip 5");
+        let row = p.row();
+        let speaker = "A0:5A:5D:11:22:33".to_string();
+        assert_eq!(press(&mut p, CONFIRM), Action::Connect(speaker.clone()));
+        assert_eq!(p.value(row), "Connecting");
+        assert_eq!(p.in_game_action(), None, "no A hint while it works");
+        assert_eq!(p.describe(row), "", "no line promising what A does while it works");
+        assert_eq!(press(&mut p, CONFIRM), Action::Nothing, "A waits for the work under way");
+        press(&mut p, Button::Up);
+        assert_ne!(p.row(), row, "the menu still answers meanwhile");
+        press(&mut p, Button::Down);
+        p.event(Event::Connected { address: speaker.clone(), connected: true, result: Ok(()) });
+        assert_eq!(p.value(row), "Connected");
+        assert_eq!(p.notice.as_deref(), Some("JBL Flip 5 is connected."));
+        assert_eq!(p.in_game_action(), Some("Disconnect"));
+        assert!(p.describe(row).starts_with("A disconnects it. The sound goes back to the speaker."), "{}", p.describe(row));
+        assert_eq!(press(&mut p, CONFIRM), Action::Disconnect(speaker.clone()));
+        assert_eq!(p.value(row), "Disconnecting");
+        p.event(Event::Connected { address: speaker.clone(), connected: false, result: Err("It did not answer. Switch the device off instead.".into()) });
+        assert_eq!(p.value(row), "Connected", "a failed disconnect leaves it connected");
+        assert_eq!(p.error.as_deref(), Some("It did not answer. Switch the device off instead."));
+        assert_eq!(p.in_game_action(), Some("Disconnect"));
+    }
+
+    /// A connect started on a page that was left with B and opened again (or before the work now under way) comes back
+    /// late: its result neither ends the newer work's Connecting nor says anything; the newer work's own result does.
+    #[test]
+    fn a_late_result_of_earlier_work_never_ends_the_work_under_way() {
+        let speaker = "A0:5A:5D:11:22:33".to_string();
+        let mut first = in_game_with(snap(true, in_game_room()));
+        go_to(&mut first, "JBL Flip 5");
+        let action = press(&mut first, CONFIRM);
+        assert_eq!(action, Action::Connect(speaker.clone()));
+        let old = first.op_for(&action);
+        assert_eq!(press(&mut first, CANCEL), Action::Close);
+        drop(first);
+
+        let mut p = in_game_with(snap(true, in_game_room()));
+        go_to(&mut p, "JBL Flip 5");
+        let row = p.row();
+        let action = press(&mut p, CONFIRM);
+        let new = p.op_for(&action);
+        assert_ne!(old, new);
+        let late = |op| Event::From { op, event: Box::new(Event::Connected { address: speaker.clone(), connected: true, result: Ok(()) }) };
+        p.event(late(old));
+        assert_eq!(p.busy, Some(Busy::Connecting(speaker.clone())), "the earlier page's result left the work under way alone");
+        assert_eq!((p.value(row).as_str(), p.notice.as_deref()), ("Connecting", None));
+        p.event(late(0));
+        assert_eq!(p.busy, Some(Busy::Connecting(speaker.clone())), "unnumbered work is nobody's");
+        p.event(late(new));
+        assert_eq!((p.busy.as_ref(), p.value(row).as_str()), (None, "Connected"));
+        assert_eq!(p.notice.as_deref(), Some("JBL Flip 5 is connected."));
+        // A disconnect after it: the connect's result, delivered twice, does not end it either.
+        let action = press(&mut p, CONFIRM);
+        assert_eq!(action, Action::Disconnect(speaker.clone()));
+        p.event(late(new));
+        assert_eq!(p.busy, Some(Busy::Disconnecting(speaker.clone())));
+    }
+
+    /// Nothing to connect: off says so and A turns it on; on with nothing paired shows a line in place of the list and
+    /// points to Settings; a handheld without Bluetooth says so and A does nothing; before the first look a line says
+    /// it is looking (the page is never an empty gap).
+    #[test]
+    fn the_pause_menu_page_says_why_nothing_is_listed() {
+        let mut off = in_game_with(snap(false, Vec::new()));
+        assert_eq!((off.rows().len(), off.value(Row::Switch).as_str(), off.in_game_note()), (1, "Off", None));
+        assert!(off.describe(Row::Switch).starts_with("Bluetooth is off. A turns it on."), "{}", off.describe(Row::Switch));
+        assert_eq!(off.in_game_action(), Some("Turn on"));
+        assert_eq!(press(&mut off, CONFIRM), Action::SetEnabled(true));
+        let empty = in_game_with(snap(true, room().into_iter().map(|mut d| { d.paired = false; d }).collect()));
+        assert_eq!(empty.rows(), [Row::Switch], "found devices never show in the game");
+        assert_eq!(empty.in_game_note(), Some("No paired devices yet"));
+        assert!(empty.describe(Row::Switch).contains("Settings \u{203a} Connections \u{203a} Bluetooth"));
+        assert_eq!(empty.in_game_action(), Some("Turn off"));
+        let mut none = in_game_with(Snapshot::default());
+        assert_eq!(none.in_game_note(), Some("Bluetooth is not available"));
+        assert_eq!((none.in_game_action(), press(&mut none, CONFIRM)), (None, Action::Nothing));
+        let starting = in_game_with(Snapshot { on: Some(true), devices: Vec::new(), error: Some("No default controller available".into()) });
+        assert_eq!(starting.in_game_note(), Some("Bluetooth is starting"));
+        let first = BluetoothPage::in_game();
+        assert_eq!((first.in_game_note(), first.in_game_action()), (None, None), "the painter says it is looking");
+        assert_eq!(first.describe(Row::Switch), "", "still looking: never \"Bluetooth is off\"");
+    }
+
+    /// B leaves the pause menu's page and ends its poller; a connect under way is not waited for.
+    #[test]
+    fn b_leaves_the_pause_menu_page_without_waiting() {
+        let mut p = in_game_with(snap(true, in_game_room()));
+        go_to(&mut p, "JBL Flip 5");
+        press(&mut p, CONFIRM);
+        let alive = p.alive.clone();
+        assert_eq!(press(&mut p, CANCEL), Action::Close);
+        assert!(!alive.load(Ordering::Relaxed));
     }
 }

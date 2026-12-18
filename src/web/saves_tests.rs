@@ -489,8 +489,8 @@ fn pocket_sync_shows_each_pocket_the_last_saves_and_open_questions_without_keys_
     crate::pocket_sync_page::Prefs { enabled: true }.save(&dir).unwrap();
     let key = [0x5au8; 32];
     let peers = crate::pocket_sync::net::Peers(vec![
-        crate::pocket_sync::net::Peer { id: "BRICK1".into(), name: "TrimUI Brick".into(), addr: "192.0.2.77:4711".into(), key },
-        crate::pocket_sync::net::Peer { id: "PLUS1".into(), name: "RG35XX Plus".into(), addr: "192.0.2.78:4711".into(), key },
+        crate::pocket_sync::net::Peer { id: "BRICK1".into(), name: "TrimUI Brick".into(), addr: "192.0.2.77:4711".into(), key, proto: 2 },
+        crate::pocket_sync::net::Peer { id: "PLUS1".into(), name: "RG35XX Plus".into(), addr: "192.0.2.78:4711".into(), key, proto: 2 },
     ]);
     peers.save(&dir).unwrap();
     let mut log = Log::default();

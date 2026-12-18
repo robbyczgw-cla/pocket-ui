@@ -39,7 +39,15 @@ pub enum Command<'a> {
     Option(&'a str, &'a str), Control(&'a str, &'a str), Set(&'a str, &'a str), Quit(Quit),
     /// `hardcore on|off`: RetroAchievements' Hardcore switched during the game (`achievements::hardcore`).
     Hardcore(bool),
+    /// `night-volume <step>`: sub-floor software attenuation step (`0..=volume_steps::NIGHT_STEPS`).
+    NightVolume(u8),
+    /// `audio route`: Bluetooth headphones were connected or disconnected from the pause menu; the game looks at its
+    /// output again at once (`audio_route::Keeper::wake`) instead of at its next check.
+    AudioRoute,
 }
+
+/// The FIFO line for `Command::AudioRoute`.
+pub const AUDIO_ROUTE: &str = "audio route";
 
 impl<'a> Command<'a> {
     pub fn parse(line: &'a str, test: bool) -> Self {
@@ -51,6 +59,7 @@ impl<'a> Command<'a> {
             .map(|(k, v)| (k, v.trim()));
         match words.as_slice() {
             ["audio", "stats"] => Self::AudioStats,
+            ["audio", "route"] => Self::AudioRoute,
             ["pause"] => Self::Pause, ["resume"] => Self::Resume, ["sleep"] => Self::Sleep,
             ["screen", "off"] => Self::ScreenOff, ["wake"] => Self::Wake, ["autosave"] => Self::Autosave(None),
             ["autosave", token] => token.parse().map(|t| Self::Autosave(Some(t))).unwrap_or(Self::Unknown),
@@ -70,6 +79,7 @@ impl<'a> Command<'a> {
             ["reload"] => Self::Reload, [crate::players::COMMAND] => Self::Players, ["cheats"] => Self::Cheats,
             [crate::achievements::hardcore::COMMAND, "on"] => Self::Hardcore(true),
             [crate::achievements::hardcore::COMMAND, "off"] => Self::Hardcore(false),
+            ["night-volume", step] => step.parse::<u8>().ok().filter(|&s| s <= crate::volume_steps::NIGHT_STEPS).map(Self::NightVolume).unwrap_or(Self::Unknown),
             ["look", w, c, rest @ ..] => Self::Look(w.parse().unwrap_or(0), c.parse().unwrap_or(0), rest.first().and_then(|n| n.parse().ok()).unwrap_or(0), rest.get(1).and_then(|n| n.parse().ok()).unwrap_or(0)),
             ["note", ..] => cmd.strip_prefix("note ").map(|s| Self::Note(s.trim())).unwrap_or(Self::Unknown),
             ["osd", ..] => cmd.strip_prefix("osd ").map(|s| Self::Osd(s.trim())).unwrap_or(Self::Unknown),
@@ -122,7 +132,8 @@ mod tests {
             ("load earlier3 42 extra",Command::Load(Load::Earlier("earlier3",Some(42)))),
             ("load started1 invalid",Command::Load(Load::Earlier("started1",None))),
             ("load earlier0 42",Command::Load(Load::Slot(None))), ("hardcore on",Command::Hardcore(true)),
-            ("hardcore off",Command::Hardcore(false)), ("hardcore",Command::Unknown), ("hardcore maybe",Command::Unknown)] {
+            ("hardcore off",Command::Hardcore(false)), ("hardcore",Command::Unknown), ("hardcore maybe",Command::Unknown),
+            (AUDIO_ROUTE,Command::AudioRoute), ("audio route extra",Command::Unknown)] {
             assert_eq!(Command::parse(line,false),want,"{line}");
             assert_eq!(Command::parse(line,false).urgent(),matches!(want,Command::Pause));
         }
@@ -153,5 +164,10 @@ mod tests {
         assert_eq!(Command::parse("peek 0X10",true),Command::Peek(0));
         assert_eq!(Command::parse("peek 0x10",true),Command::Peek(16));
         assert!(matches!(Command::parse("axis lx NaN",true),Command::Axis(_,v) if v.is_nan()));
+        assert_eq!(Command::parse("night-volume 0", false), Command::NightVolume(0));
+        assert_eq!(Command::parse("night-volume 1", false), Command::NightVolume(1));
+        assert_eq!(Command::parse("night-volume 3", false), Command::NightVolume(3));
+        assert_eq!(Command::parse("night-volume 4", false), Command::Unknown);
+        assert_eq!(Command::parse("night-volume nope", false), Command::Unknown);
     }
 }

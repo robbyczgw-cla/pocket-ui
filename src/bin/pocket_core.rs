@@ -107,6 +107,22 @@ fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| DATA_DIR.into()))
 }
 
+/// Loads the persisted night volume step, clearing it on H700 built-in speaker playback where sub-floor steps are
+/// disallowed (`volume_steps::allow_subfloor_night_steps`).
+fn load_reconciled_night_step(data: &Path) -> u8 {
+    let dir = pocket_ui::volume_steps::night_volume_dir(data);
+    let saved = pocket_ui::volume_steps::load_night_step(&dir);
+    if saved > 0 && pocket_ui::device::current().model.is_some_and(pocket_ui::device::Model::is_h700) {
+        pocket_ui::volume_steps::reconcile_night_volume(
+            &dir,
+            pocket_ui::device::current().model,
+            pocket_ui::audio_route::current_route_kind(),
+        )
+    } else {
+        saved
+    }
+}
+
 /// Where frame packs and bezel sets are read from: the data folder's `frames`, then `frames` beside the games' `bios`.
 fn frame_dirs() -> Vec<PathBuf> {
     pocket_ui::bezel::frame_dirs(&data_dir(), &hostsys::bios_dir())
@@ -440,6 +456,10 @@ struct App {
     freeze: pocket_ui::freeze_guard::Watch,
     /// The Continue this session found is Previous quit already (`slots::rotate_prev`): once per session.
     prev_kept: bool,
+    /// Set by the background audio route watcher when headphones/Bluetooth disconnect during play.
+    headphones_disconnected: Arc<AtomicBool>,
+    /// Live watcher for wired jack and Bluetooth/USB headphone disconnects while this game runs.
+    _disconnect_watch: Option<pocket_ui::audio_route::DisconnectWatch>,
 }
 
 impl App {
@@ -519,10 +539,12 @@ impl App {
         Ok(())
     }
 
-    /// The aspect ratio the picture is drawn at: the core's, or the system's own (`hostsys::display_aspect`).
+    /// The aspect ratio the picture is drawn at: the core's, or the system's own (`hostsys::display_aspect`),
+    /// with the handheld profile's 8:7 fallback when the core exposes no aspect option of its own.
     fn display_aspect(core: &Core, system: &str) -> f32 {
         let g = core.av.geometry;
-        hostsys::display_aspect(system, g.base_width, g.base_height, g.aspect_ratio)
+        let base = hostsys::display_aspect(system, g.base_width, g.base_height, g.aspect_ratio);
+        pocket_ui::handheld_profile::current().display_aspect(system, base, core.has_aspect_option(), core.has_saved_aspect_option())
     }
 
     /// After a picture went out, on either way of drawing (`DrawPath`): the moment the game's picture was first shown (the
@@ -2459,6 +2481,8 @@ impl App {
         #[cfg(feature = "brick")] self.brick_picture.reload();
         self.video = VideoSettings::load(&data_dir(), &self.video_src.0, &self.video_src.1);
         pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data_dir()));
+        pocket_ui::audio::set_night_step(load_reconciled_night_step(&data_dir()));
+        pocket_ui::audio::set_headphone_pause(pocket_ui::settings::headphone_pause(&data_dir()));
         let settings = GameSettings::load(&data_dir(), &self.video_src.0, &self.video_src.1);
         self.mapping = Mapping::from_values(&self.video_src.0, &settings.values);
         let mut saved = core_options::saved_from(&settings.values);
@@ -2491,8 +2515,8 @@ impl App {
     fn handle_commands(&mut self) -> Option<Quit> {
         let cmds: Vec<String> = self.early.take().into_iter().chain(self.commands.try_iter()).collect();
         // Loads, options, cheats, the pause: the game may have changed from outside (`RunAhead::forget`). Pixel Path's
-        // requests and audio diagnostics only read.
-        if cmds.iter().any(|c| !c.starts_with(pocket_ui::pixel_path::COMMAND) && c.trim() != "audio stats") {
+        // requests, night volume steps and audio diagnostics do not disturb run-ahead.
+        if cmds.iter().any(|c| !c.starts_with(pocket_ui::pixel_path::COMMAND) && !c.starts_with("night-volume ") && c.trim() != "audio stats") {
             self.ex.ahead.forget();
         }
         // Only the newest preview request is worth drawing; it runs after the settings before it.
@@ -2598,6 +2622,14 @@ impl App {
                     #[cfg(not(feature = "brick"))]
                     println!("screen off, playing on");
                 }
+                // Bluetooth headphones came or went from the pause menu: the output and its quantum are looked at
+                // again now, on the route keeper's thread (`audio_route::Keeper`), not at its next check.
+                CoreCommand::AudioRoute => {
+                    if let Some(a) = &self.audio {
+                        a.reassert_quantum();
+                    }
+                    println!("audio: route asked again");
+                }
                 // Also sent after a suspend pocket-ui didn't start itself: reset both quantum and frame clock.
                 CoreCommand::Wake => {
                     self.hold = false;
@@ -2677,6 +2709,7 @@ impl App {
                 }
                 CoreCommand::Note(text) => self.hud.note(text),
                 CoreCommand::Osd(wire) => self.hud.osd(wire),
+                CoreCommand::NightVolume(step) => pocket_ui::audio::set_night_step(step),
                 // "disc next", or "disc <n>" (1-based) from the pause menu's Disc row (`pocket_ui::disc`).
                 // Every step of the change counts (`Core::change_disc`), and only the disc the core reads back is named;
                 // the pause menu waits for the answer and stays open on a refusal (`pocket_ui::disc::Answer`).
@@ -2841,6 +2874,9 @@ impl App {
 
     /// Back from the pause menu or from sleep: sound and frames go on unless the other still holds them.
     fn after_pause(&mut self) {
+        if !self.paused && !self.sleeping {
+            pocket_ui::audio::set_disconnect_mute(false);
+        }
         if let Some(a) = &self.audio {
             a.pause(self.paused || self.sleeping);
         }
@@ -2859,6 +2895,36 @@ impl App {
         self.pacing.pause();
         self.stats.last_swap = None;
         self.hud.restart();
+    }
+
+    /// Immediately mutes and pauses the running game when wired or wireless headphones disconnect.
+    fn handle_headphones_disconnected(&mut self) {
+        if self.paused || self.sleeping || !pocket_ui::audio::headphone_pause() {
+            pocket_ui::audio::set_disconnect_mute(false);
+            return;
+        }
+        pocket_ui::audio::set_disconnect_mute(true);
+        self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
+        self.hold = false;
+        self.crt_on = false;
+        self.paused = true;
+        self.paused_at = Some(Instant::now());
+        #[cfg(feature = "brick")]
+        self.brick_release();
+        self.timeline.stop();
+        pocket_ui::fast_switch::announce_paused();
+        if let Some(a) = self.cheevos.as_ref() {
+            a.menu_opened();
+        }
+        self.publish_discs();
+        pocket_ui::rumble::stop();
+        if let Some(a) = &self.audio {
+            a.pause(true);
+        }
+        self.hud.toast(pocket_ui::audio::HEADPHONES_DISCONNECTED_MSG);
+        self.ex.hotkeys.lock().unwrap().suppress(true);
+        self.publish_status(None);
+        println!("play paused (headphones disconnected)");
     }
 
     fn should_exit(&mut self) -> bool {
@@ -2951,6 +3017,11 @@ impl ApplicationHandler for App {
         }
         // A frame, or the pause waiting for its next command: a Pause or Quit is due within `Limits::unanswered`.
         PROGRESS.busy(false);
+        if self.headphones_disconnected.swap(false, Ordering::AcqRel)
+            || (!self.paused && !self.sleeping && pocket_ui::audio::disconnect_muted())
+        {
+            self.handle_headphones_disconnected();
+        }
         if !self.paused && !self.sleeping {
             let before = self.status_snapshot(None);
             self.step();
@@ -3626,6 +3697,30 @@ fn main() {
     pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data));
     // The pause menu's and quick settings' pill writes the time as Settings → Screen & sound → Clock says.
     pocket_ui::status_corner::set_clock_format(pocket_ui::settings::clock_format(&data));
+    pocket_ui::audio::set_night_step(load_reconciled_night_step(&data));
+    pocket_ui::audio::set_headphone_pause(pocket_ui::settings::headphone_pause(&data));
+    pocket_ui::audio::set_disconnect_mute(false);
+    let headphones_disconnected = Arc::new(AtomicBool::new(false));
+    let night_data = data.clone();
+    let disconnect_watch = (bench.is_none() && std::env::var_os("POCKET_CORE_TEST").is_none()).then(|| {
+        let flag = headphones_disconnected.clone();
+        pocket_ui::audio_route::DisconnectWatch::spawn(move || {
+            if !pocket_ui::volume_steps::allow_subfloor_night_steps(
+                pocket_ui::device::current().model,
+                pocket_ui::audio_route::RouteKind::Speaker,
+            ) && pocket_ui::audio::night_step() > 0 {
+                pocket_ui::audio::set_night_step(0);
+                pocket_ui::volume_steps::save_night_step(
+                    &pocket_ui::volume_steps::night_volume_dir(&night_data),
+                    0,
+                );
+            }
+            if pocket_ui::audio::headphone_pause() {
+                pocket_ui::audio::set_disconnect_mute(true);
+                flag.store(true, Ordering::Release);
+            }
+        })
+    });
     let audio_opening = {
         let (rate, heavy) = (core.av.timing.sample_rate, hw_render::is_3d_core(core_so) || core.name == "DSperate");
         std::thread::spawn(move || Audio::open_until(rate, heavy, &TERMINATE))
@@ -3718,6 +3813,8 @@ fn main() {
         paused_at: None,
         freeze: Default::default(),
         prev_kept: false,
+        headphones_disconnected,
+        _disconnect_watch: disconnect_watch,
     };
     // RetroAchievements (an account signed in, a console that has them): returns at once, works on its own threads.
     // Hardcore is decided before the resume below: it doesn't load the moment then (`achievements::hardcore`).

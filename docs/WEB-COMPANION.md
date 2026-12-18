@@ -19,7 +19,7 @@ pocket-ui runs as root. The companion is therefore built small, with no new crat
 |---|---|
 | Off (the default) | Nothing: no thread, no socket. `App::web_sync` returns at its first line; `web::Shared` is not even made until the Settings page opens |
 | On, no browser | A supervisor thread in `poll` on its listening sockets and a wake pipe, waking every 30 s to compare the Tailscale and Wi-Fi addresses (one `getifaddrs`); three workers blocked on a channel. All four at nice 19 and the idle I/O class (`web::lower_priority`) |
-| On, a browser | One worker per request (`Connection: close`, one request per connection). Reads come from the App's files and a library cache (five minutes; read again after an upload). Edits go to the App as `UserEvent::Web(Event::Edit)` and are applied with the same functions a button press uses; the worker waits at most 3 s for the answer |
+| On, a browser | One worker per request (`Connection: close`, one request per connection). Reads come from the App's files and a library cache (five minutes; read again after an upload). Edits go to the App as `UserEvent::Web(Event::Edit)` and are applied with the same functions a button press uses; the worker waits at most 3 s (`web::EDIT_WAIT`) for the App to take the edit. Who comes first wins (`web::EditReply`): the App claims the edit right before it changes anything, the worker marks it expired when it gives up, so an edit the browser was told failed is never applied later |
 | A game runs | Everything but `/api/session`, `/api/status`, `/api/screenshot` (one `grim` capture per 10 s at most, otherwise the last picture again), `/api/pair`, the live game table (`/table`, `/api/table`, `/api/table/manual`, `/api/table/guide`, `/api/table/note`, `/api/table/upload`) and the pieces of an upload already started (`/api/upload/part`, `/cancel`) answers `503 {"playing": true}`. An upload under way pauses between 256 KB chunks until the game ends (and gives up after 30 minutes); a save or state being put back stops instead, with nothing changed |
 | Switched off | The listening sockets close at once; `Server::stop` waits for the supervisor at most 1 s (it never blocks: the queue-full `503` is one non-blocking write) and never for a worker. Workers close what is still queued unanswered, an upload stops at its next chunk and removes its temporary file, an edit still on its way to the App is answered "off" and not applied |
 | On, but the port can't be opened | The supervisor keeps the reason (`Shared::problem`: port 80 in use, not allowed) and tries again every 30 s; Settings → Connections → Web companion shows **Not listening** and the reason instead of "Waiting for Wi-Fi" |
@@ -55,6 +55,23 @@ address is listened on anew too (a socket tied to the old index would hear nothi
 Pocket's mDNS name is read from avahi-daemon's process title (`net::mdns_name`, "avahi-daemon: running
 [SM8250.local]" on ROCKNIX); without avahi (the Brick's card) there is none and the page shows the address only.
 
+**Android** (the handheld view, since 0.12): `net::plan` is `net::plan_android` on port 8080 (`web::PORT`, `port_for`:
+an app may open no port below 1024). It listens only on the networks Android itself names Wi-Fi or Ethernet:
+`NetworkRule.lanLinks` (android/java) lists, from `ConnectivityManager`, every network with the Wi-Fi or Ethernet
+transport, no cellular transport and `NET_CAPABILITY_NOT_VPN` (never mobile data, never a VPN's tunnel), with its
+interface and IPv4 addresses (`net::android_links`, `net::parse_lan_links`). `net::plan_android` takes the
+home-network IPv4 addresses that are on that interface now (`getifaddrs`). An interface's name alone never counts
+(carriers hand out private and 100.64/10 addresses too, vendors name interfaces as they like), and when Android names
+no such network or can't be asked, nothing listens. The plan is made again every 30 s like Linux's. Every Android socket
+is `lan`: the Tailscale app's daemon answers no app, so nobody is the owner's device, every browser pairs with the code,
+and the page has no **Your Tailscale devices** row (`web_page::ROWS_ANDROID`). An app can't use `SO_BINDTODEVICE`, so
+the socket is bound to its address alone (`net::bind`); `peer_allowed_on` still refuses every peer outside the home
+ranges. Uploads go into the first ROMs folder the view reads (`android_handheld::roms_roots`, `Roots::default`), where
+shared storage has no hard links or `RENAME_NOREPLACE`: there the name is taken first with `O_CREAT | O_EXCL`
+(`create_new`) and the rename replaces only that empty file, so a file that is there or appears in the same moment is
+never replaced (`files::shared_storage_rename`). Saves stay the player's (`/api/saves*` answers `{ "android": true }` or `409`; the
+Saves tab names Settings › System › Save backup).
+
 ## Who gets in
 
 1. **Host check** (DNS rebinding): `Host` must be one of the Pocket's names from tailscaled (host name, MagicDNS name,
@@ -77,8 +94,9 @@ Pocket's mDNS name is read from avahi-daemon's process title (`net::mdns_name`, 
      phone too (when it opens the Wi-Fi address).
 3. **Pairing** (`auth::Pairing`, `POST /api/pair`): Settings → Pair a browser makes a six-digit code from
    `/dev/urandom` (rejection sampling, uniform), valid five minutes, for one browser. Five wrong tries end it; leaving
-   the page ends it. Tries are answered one at a time and at most one a second, whichever connection they come from
-   and whether a code is showing or not (the check holds a lock across the wait). A wrong code and a try without a
+   the page ends it. At most one try a second is tried, whichever connection it comes from and whether a code is
+   showing or not; a try within that second is turned away at once with `429` (`api::PAIR_WAIT`, not tried, no try
+   spent), so no worker ever sleeps on the gate and the three workers never starve behind tries. A wrong code and a try without a
    code get the same answer (`api::NOT_PAIRED`, no count of tries left), so nobody can watch for the moment a code
    appears. The QR code holds `http://<address>/#pair=<code>`, the first address on the page: the Wi-Fi's when it
    listens there (every browser at home can open it), else the tailnet name. The fragment never reaches a server or a
@@ -88,7 +106,7 @@ Pocket's mDNS name is read from avahi-daemon's process title (`net::mdns_name`, 
    key is 32 random bytes in `browsers.json` that never leave the Pocket. The page gets it from `GET /api/session`,
    which another site can't read (no CORS headers are ever sent, so no preflight passes either).
 5. **Origin**: a `POST`, and any `/api/` request, is refused (`403`) when `Sec-Fetch-Site` is present and not
-   `same-origin`, or `Origin` is present and not this host. This also keeps a page of another site, open in the
+   `same-origin`, or `Origin` is present and not this host and port. This also keeps a page of another site, open in the
    owner's browser (which needs no cookie), from causing a screenshot or reading anything.
 
 ## HTTP
@@ -127,7 +145,7 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `GET /`, `/index.html`, `/table`, `/app.css`, `/app.js`, `/table.css`, `/table.js`, `/cover-diagnostics.js`, `/icon.svg`, `/favicon.ico`, `/manifest.webmanifest`, `/fonts/body.ttf`, `/fonts/title.ttf` | no | yes | The page. Any other path needs auth and then is `404` |
 | `GET /api/texts` | no | yes | The page's texts in the language set on the Pocket: `{"lang", "texts": {English: translation}}`. `texts.rs` reads every `t("…")` literal of the page's scripts (`texts::SOURCES`) and translates it with the Pocket's own tables (`assets/i18n/*.tsv`, `{n}`/`{s}` placeholders as there); what a table lacks stays English. Made once per language |
 | `GET /api/session` | no | yes | `signedIn`, `via` (`paired`/`tailscale`), the name, the CSRF token; without auth only the version and whether a game runs |
-| `POST /api/pair` `{"code"}` | no (origin check) | yes | A right code: the cookie. Wrong, or no code showing: the same `403` (`api::NOT_PAIRED`); one answer a second |
+| `POST /api/pair` `{"code"}` | no (origin check) | yes | A right code: the cookie. Wrong, or no code showing: the same `403` (`api::NOT_PAIRED`); one try a second, others at once `429` |
 | `POST /api/logout` | yes | no | Forgets this paired browser and clears the cookie |
 | `GET /api/status` | yes | yes | Now playing (name, system, since) and whether a game runs |
 | `GET /api/screenshot` | yes | yes | The screen at half size as PNG (`grim`, 3 s limit); a new capture at most every 10 s (`X-Shot-Age`). While the Pocket shows any Settings page or a first-start step (`Shared::screen_private`, published by the App every loop turn and set before a pairing code exists), a grey placeholder with `X-Screen-Hidden: 1`, and the screen is not read |
@@ -136,8 +154,8 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `GET /api/table/guide?name=<file>[&id=]` | yes | yes | A discovered `.txt` or `.md` guide for the active game as UTF-8 text (matched by filename only, 1 MB max) |
 | `POST /api/table/note` `{note?, manualPage?, guideLine?, activeGuide?, id?}` | yes (CSRF) | yes | Saves personal note and reading bookmarks atomically to `<data>/game-table/<system>/<stem>-<hash>.json`, through the same per-game serialized read-modify-write as the in-game reader (`game_table::update_state`), so a bookmark saved on the handheld at the same moment never brings back an older note |
 | `POST /api/table/upload?name=<file>[&id=][&overwrite=1]` | yes (CSRF) | `.txt`/`.md` yes; `.pdf` no (`503`) | Streams a `.txt`, `.md` (1 MB max) or scanned `.pdf` (16 MB max, only when no game runs) guide into `<data>/guides/<system>/`; `409` if already present without `overwrite=1`. A game that starts while a PDF still streams or is being checked ends the upload with `503 {"playing": true}`, and the guide already there stays |
-| `GET /api/library` | yes | no | Systems with counts and colours, favourites count, stickers (with counts), smart shelves, limits |
-| `GET /api/games?system=` \| `favorites=1` \| `sticker=<id>` \| `shelf=<index>` \| `q=<text>` [`&offset=`] | yes | no | A list (600 per answer; search: 80 characters, 200 hits) |
+| `GET /api/library` | yes | no | Systems with counts and colours, favourites count, the number of games (`games`) and of games per play status (`statuses`), stickers (with counts), smart shelves, limits |
+| `GET /api/games?system=` \| `favorites=1` \| `sticker=<id>` \| `shelf=<index>` \| `q=<text>` \| `all=1` [`&st=<status>`][`&fav=1`][`&find=<words>`][`&offset=`] | yes | no | A list (600 per answer; search: 80 characters, 200 hits). `st` (a play status key; an unknown one is `400`), `fav=1` (favourites only) and `find` (every word in the name, any case, 80 characters) narrow any list and combine; alone they narrow all games. `total` is the narrowed count |
 | `GET /api/game?id=` | yes | no | One game: the list row, note, file name, gamedb facts, `shots` (the times of its screenshots), Curator's versions |
 | `GET /api/shot?id=&at=[&download=1]` | yes | no | One of the game's screenshots (HOME + A in a game, `src/screenshot.rs`) as PNG, or `&shelf=1` for a shelf picture, or `&poster=story|square` for a poster of the year (`year_shelf`): `at` is the time part of the file name (`YYYY-MM-DD HH-MM-SS`, optional ` (n)`); anything else is `404`. `download=1` adds `Content-Disposition: attachment`. 16 MB at most, PNG only |
 | `GET /api/album` | yes | no | All album photos (`<data>/album/…`, JPEG + `album.tsv`), game screenshots, shelf pictures and the year's posters (`posters`, `postersTotal`) across the library, newest first, with `albumOn` and translated moment notes; no paths |
@@ -259,7 +277,7 @@ Done endpoint by endpoint against the code above, with a test for each property 
 - **`/api/session`**: unauthenticated it tells the version and whether a game runs, nothing more (the pairing state
   was removed in this review). The CSRF token only to an authenticated principal.
 - **`/api/pair`**: origin-checked; JSON at most 64 KB; codes from the kernel's random source, uniform; compared in
-  constant time; serialized one a second; five per code; used once; the cookie's token 256 bits, stored hashed.
+  constant time; one tried a second (others `429` at once); five per code; used once; the cookie's token 256 bits, stored hashed.
 - **`/api/logout`**: CSRF; removes only the caller's own entry.
 - **`/api/status`**, **`/api/battery`**, **`/api/library`**, **`/api/games`**, **`/api/game`**, **`/api/stats`**:
   read-only; ids are hashes looked up in the library, never paths; query text bounded; responses carry no paths
@@ -336,6 +354,14 @@ points. Each fix has a regression test (`src/web/tests.rs`, section "security fi
 | F17 | A broken escape in the address stopped the page | Fixed: decoded with a fallback |
 | F18 | Sticker and shelf numbers were cut to 32 bits | Fixed: refused when they don't fit |
 | F19 | A worker panic is permanent; lock poisoning | Not changed as suggested: pocket-ui is built with `panic = "abort"`, so a panic anywhere ends the process (and the launcher starts it again); `catch_unwind` can't help and poisoned locks never outlive it. Instead the one indexing found in a reachable path (`shrink_png` with a picture whose pixels don't match its size) refuses such a picture; no other reachable panic was found |
+| F20 | Android listened on any vendor-named interface with a private or 100.64/10 address the route out gave, without Android's word on its transport | Fixed: only networks `ConnectivityManager` names Wi-Fi or Ethernet, never cellular or a VPN (`NetworkRule.lanLinks`, `net::plan_android`); none named, nothing listens |
+| F21 | Android kept listening with the view in the background or the screen off | Fixed: `HandheldActivity.onPause`/`onResume` and `android_suspended` tell `App::web_in_front`; behind, the server stops and the pairing code goes; in front, it starts again when on |
+| F22 | An edit whose request had timed out stayed in the loop's queue and was applied after the browser heard it failed | Fixed: `web::EditReply`, one atomic claim; the App applies only an edit it claimed before the request gave up |
+| F23 | Android's shared-storage upload without `overwrite` checked and then renamed: a file made in between was replaced | Fixed: the name is taken with `create_new` (`O_EXCL`) first, the rename replaces only that empty file (`files::rename_reserving`) |
+| F24 | The pairing gate slept under its lock: tries from several connections held all three workers | Fixed: one try a second, others `429` at once without sleeping |
+| F25 | A favourite the card refused to save answered 200; a shelf rename could give two shelves one name, so a stale delete could meet the other | Fixed: `Favorites::set_saved` reports the error and keeps the list as saved; shelf names are unique (`unique_shelf_name`, `shelf_name_taken`), a browser's change to a shelf whose name is shared is refused |
+| F26 | A search was cut to 200 before its filters; all games were sorted whole before filtering; the page showed only the first 600 | Fixed: filters first, then the cap or the sort; the page adds the next 600 with **Show more** |
+| F27 | Covers, snaps, title screens, screenshots and album photos were read through links | Fixed: `files::read_inside` opens with `O_NOFOLLOW` and serves only a file the kernel opened inside the data or screenshots folder |
 
 ## Working on it
 
@@ -349,7 +375,7 @@ files and 40 hours of battery, in `/tmp/pocketui-web-dev`. `--empty` has no game
 (`play_history::demo`, given with full paths as the real one is), `--no-history` leaves it out. These sockets are bound by
 address only, for development. `node scripts/web-shots.mjs http://127.0.0.1:8737 <out> library system/gba upload stats`
 takes the page as a phone and a computer see it, dark and light (`CHROME=…`, and `CHROME_ARGS=--no-sandbox` on a
-Linux host without user namespaces). Settings → Connections → Web companion: `--snapshot web[:off|:none|:waiting|:busy|:pair|:browsers|:revoke][:<row>]` (`busy`: port 80 taken).
+Linux host without user namespaces). Settings → Connections → Web companion: `--snapshot web[:off|:none|:waiting|:busy|:pair|:browsers|:revoke][:<row>]` (`busy`: port 80 taken); with `POCKETUI_ANDROID_PROFILE=1` the Android page (three rows, port 8080, home-network notes).
 
 ## Device checks (partly done)
 

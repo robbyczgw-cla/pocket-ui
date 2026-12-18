@@ -188,6 +188,7 @@ settings:7:4
 settings:7:5
 settings:7:6
 settings:shortcuts
+settings:community
 settings:advanced
 settings:advanced:0
 settings:advanced:1
@@ -377,8 +378,9 @@ cozy:6
 cozy:7
 cozy:8
 cozy:17
+cozy:19
 cozy:0:case_sounds,cabinet_tv
-cozy:25
+cozy:26
 # Trophies: its row, and switched on with no cup yet (the line says where they come from).
 cozy:13
 cozy:13::a
@@ -421,6 +423,14 @@ game-check:failed
 game-check:group:5
 game-check:detail:0
 game-check:detail:4
+card-import
+card-import:none
+card-import:plan
+card-import:conflicts
+card-import:noroom
+card-import:same
+card-import:copying
+card-import:done
 game-check:detail:6
 starter-home
 starter-home:busy
@@ -800,6 +810,9 @@ details:snes:chrono
 details:snes:chrono:ra
 details:snes:chrono:raa
 details:snes:chrono:ua
+details:snes:chrono:a
+details:snes:chrono:da
+details:snes:chrono:dra
 curator:card:ps2:revenge
 curator:card:gba:advance
 curator:card:snes:chrono:1

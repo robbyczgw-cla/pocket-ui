@@ -47,8 +47,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-/// The port it listens on: `http://pocket` with no port to type.
-pub const PORT: u16 = 80;
+/// The port it listens on: 80 on a handheld's own system (`http://192.168.1.42`, no port to type). Android lets an app
+/// open no port below 1024, so there it is 8080 (`http://192.168.1.42:8080`, the address the page and its QR code show).
+pub const PORT: u16 = port_for(cfg!(target_os = "android"));
+
+/// [`PORT`] for a platform: 8080 on Android, 80 elsewhere (the Settings page's words in Android's profile on a computer).
+pub const fn port_for(android: bool) -> u16 {
+    if android {
+        8080
+    } else {
+        80
+    }
+}
 
 /// The player's choices, in `web.json` in the data directory. Paired browsers are kept apart, in `web/` (`auth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -144,8 +154,74 @@ impl PartialEq for Systems {
     }
 }
 
-/// Where edits go: the App installs a function that sends them to its event loop, with a channel for the answer.
-pub type EditSink = Box<dyn Fn(Edit, std::sync::mpsc::Sender<Result<(), String>>) -> bool + Send + Sync>;
+/// Where edits go: the App installs a function that sends them to its event loop, with the way back for the answer.
+pub type EditSink = Box<dyn Fn(Edit, EditReply) -> bool + Send + Sync>;
+
+/// How long a browser's request waits for the App to take its edit (a game starting can keep the loop busy).
+pub const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+const EDIT_WAITING: u8 = 0;
+const EDIT_TAKEN: u8 = 1;
+const EDIT_EXPIRED: u8 = 2;
+
+/// The answer's way back for one edit, and who got to it first: the App taking it ([`EditReply::claim`], right
+/// before it changes anything) or the request giving up after [`EDIT_WAIT`]. Exactly one of them wins, so an edit
+/// the browser was told failed is never applied afterwards, and an edit the App began is always answered.
+pub struct EditReply {
+    tx: std::sync::mpsc::Sender<Result<(), String>>,
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl std::fmt::Debug for EditReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EditReply({})", self.state.load(Ordering::Acquire))
+    }
+}
+
+impl EditReply {
+    /// A way back and the end the waiting request keeps.
+    pub fn new() -> (EditReply, EditWait) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(EDIT_WAITING));
+        (EditReply { tx, state: state.clone() }, EditWait { rx, state })
+    }
+
+    /// The App takes the edit before it changes anything: false when the request already gave up (the browser was
+    /// told it failed), and then nothing may be changed.
+    pub fn claim(&self) -> bool {
+        self.state.compare_exchange(EDIT_WAITING, EDIT_TAKEN, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// The answer; an error when nobody waits for it any more.
+    pub fn send(&self, result: Result<(), String>) -> Result<(), std::sync::mpsc::SendError<Result<(), String>>> {
+        self.tx.send(result)
+    }
+}
+
+/// The waiting request's end of an [`EditReply`].
+pub struct EditWait {
+    rx: std::sync::mpsc::Receiver<Result<(), String>>,
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl EditWait {
+    /// The App's answer, waiting at most `limit` for the App to take the edit. Gives up only while the edit is still
+    /// waiting; once the App took it, the answer always comes (the edit is applied, so the browser hears so).
+    pub fn answer(self, limit: std::time::Duration) -> Result<(), String> {
+        let busy = || Err("The Pocket did not answer. Try again in a moment.".to_string());
+        match self.rx.recv_timeout(limit) {
+            Ok(r) => r,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => busy(),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if self.state.compare_exchange(EDIT_WAITING, EDIT_EXPIRED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return busy();
+                }
+                // Taken by the App while the time ran out: it is being applied, its answer is the truth.
+                self.rx.recv().unwrap_or_else(|_| busy())
+            }
+        }
+    }
+}
 
 /// News for Settings → Connections → Web companion (a browser paired, the server stopped).
 pub type NoticeSink = Box<dyn Fn() + Send + Sync>;
@@ -228,17 +304,23 @@ impl Shared {
         self.game_running.load(Ordering::Relaxed)
     }
 
-    /// Hands an edit to the App and waits for its answer (at most three seconds: a game starting can keep it busy).
+    /// Hands an edit to the App and waits for its answer ([`EDIT_WAIT`]: a game starting can keep it busy). An edit
+    /// the App had not taken by then is never applied later ([`EditReply`]).
     pub fn edit(&self, e: Edit) -> Result<(), String> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        self.edit_within(e, EDIT_WAIT)
+    }
+
+    /// [`Shared::edit`] with the wait given (tests).
+    pub fn edit_within(&self, e: Edit, limit: std::time::Duration) -> Result<(), String> {
+        let (reply, wait) = EditReply::new();
         let sent = match self.edits.lock().unwrap().as_ref() {
-            Some(sink) => sink(e, tx),
+            Some(sink) => sink(e, reply),
             None => false,
         };
         if !sent {
             return Err("The Pocket is busy. Try again in a moment.".into());
         }
-        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_else(|_| Err("The Pocket did not answer. Try again in a moment.".into()))
+        wait.answer(limit)
     }
 
     /// "Your Tailscale devices" changed: who was let in by Tailscale is asked again at the next request.
@@ -278,7 +360,7 @@ pub(crate) fn history_source() -> Option<HistorySource> {
 /// Lowers the calling thread to the lowest CPU priority and the idle I/O class: the companion only gets what games and
 /// menus leave over.
 pub fn lower_priority() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: setpriority and ioprio_set on this thread's own id only change its scheduling.
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;

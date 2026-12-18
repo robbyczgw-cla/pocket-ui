@@ -83,6 +83,23 @@ impl Favorites {
         true
     }
 
+    /// Stars (`on`) or unstars the game and saves at once; true when that changed the list. When the card refuses the
+    /// write the list is as it was before (the star on screen and the file agree) and the error is returned, so a
+    /// browser hears that it was not saved.
+    pub fn set_saved(&mut self, system: &str, name: &str, path: &Path, on: bool) -> std::io::Result<bool> {
+        let before = self.list.clone();
+        if !self.set(system, name, path, on) {
+            return Ok(false);
+        }
+        match self.save_now() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.list = before;
+                Err(e)
+            }
+        }
+    }
+
     /// Writes the list now (after a batch of [`set`](Self::set)).
     pub fn save_now(&self) -> std::io::Result<()> {
         crate::fsutil::write_json(&self.file, &self.list)
@@ -112,6 +129,24 @@ mod tests {
         let set = f.path_set();
         assert!(!set.contains(Path::new("/r/snes/c.smc")) && set.contains(Path::new("/r/gbc/u.gbc")) && set.contains(Path::new("/r/nes/a.nes")));
         assert_eq!(Favorites::load(&dir).list.len(), 2);
+    }
+
+    /// A star from a browser that the card refuses to save: an error, and the list stays as the file has it. Red before:
+    /// `toggle` dropped the write's error, the browser was told 200 and the star was gone after a restart.
+    #[test]
+    fn a_star_the_card_refuses_is_an_error_and_changes_nothing() {
+        let dir = TestDir::new("favs-refused");
+        let mut f = Favorites::load(&dir);
+        assert!(f.set_saved("gbc", "uCity", Path::new("/r/gbc/u.gbc"), true).unwrap());
+        assert!(!f.set_saved("gbc", "uCity", Path::new("/r/gbc/u.gbc"), true).unwrap(), "already starred: nothing to do");
+        // The file's place taken by a folder: every write of it fails.
+        fs::remove_file(dir.join("favorites.json")).unwrap();
+        fs::create_dir(dir.join("favorites.json")).unwrap();
+        fs::write(dir.join("favorites.json").join("x"), b"x").unwrap();
+        assert!(f.set_saved("nes", "alter ego", Path::new("/r/nes/a.nes"), true).is_err(), "the refused write is reported");
+        assert!(!f.contains(Path::new("/r/nes/a.nes")), "nothing starred that is not saved");
+        assert!(f.set_saved("gbc", "uCity", Path::new("/r/gbc/u.gbc"), false).is_err());
+        assert!(f.contains(Path::new("/r/gbc/u.gbc")), "nothing unstarred that is not saved");
     }
 
     #[test]

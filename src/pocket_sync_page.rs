@@ -58,6 +58,7 @@ pub struct Seen {
 pub struct Nearby {
     pub id: String,
     pub name: String,
+    pub compatible: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +109,8 @@ pub const NEVER: &str = "Not synced yet";
 pub const UNREACHABLE: &str = "Not reachable";
 pub const BUSY_THERE: &str = "Playing a game";
 pub const UNPAIRED: &str = "Pair again";
+pub const UPDATE_NEEDED: &str = "Update needed";
+pub const UPDATE_BOTH: &str = "Update pocket-ui on both handhelds to sync.";
 pub const SYNCING: &str = "Syncing…";
 
 pub struct PocketPage {
@@ -176,9 +179,26 @@ impl PocketPage {
                         self.code = None;
                         return Action::StopPairing;
                     }
-                    Button::Up if n > 0 => self.view = View::Pairing { sel: (sel + n - 1) % n },
-                    Button::Down if n > 0 => self.view = View::Pairing { sel: (sel + 1) % n },
-                    b if b == confirm && n > 0 => self.view = View::Code { pocket: sel.min(n - 1), digits: [0; 6], at: 0 },
+                    Button::Up if n > 0 => {
+                        if self.line.as_deref() == Some(UPDATE_BOTH) {
+                            self.line = None;
+                        }
+                        self.view = View::Pairing { sel: (sel + n - 1) % n };
+                    }
+                    Button::Down if n > 0 => {
+                        if self.line.as_deref() == Some(UPDATE_BOTH) {
+                            self.line = None;
+                        }
+                        self.view = View::Pairing { sel: (sel + 1) % n };
+                    }
+                    b if b == confirm && n > 0 => {
+                        let idx = sel.min(n - 1);
+                        if !self.nearby[idx].compatible {
+                            self.line = Some(UPDATE_BOTH.to_string());
+                        } else {
+                            self.view = View::Code { pocket: idx, digits: [0; 6], at: 0 };
+                        }
+                    }
                     _ => {}
                 }
                 Action::Nothing
@@ -325,6 +345,7 @@ impl PocketPage {
                 Row::Pair => vec![("B", "Back")],
             },
             View::Pairing { .. } if self.nearby.is_empty() => vec![("B", "Done")],
+            View::Pairing { sel } if self.nearby.get(*sel).is_some_and(|p| !p.compatible) => vec![("B", "Done")],
             View::Pairing { .. } => vec![("B", "Done"), ("A", "Type its code")],
             View::Code { .. } => vec![("B", "Back"), ("↑↓", "Digit"), ("←→", "Place"), ("A", "Pair")],
             View::What => vec![("B", "Back")],
@@ -360,6 +381,7 @@ pub fn status(st: &crate::pocket_sync::log::State, syncing: bool, now: u64, offs
         Last::Failed(n) => (Mark::Bad, format!("{n} saves did not sync")),
         Last::Busy => (Mark::None, BUSY_THERE.into()),
         Last::Unpaired => (Mark::Bad, UNPAIRED.into()),
+        Last::Incompatible => (Mark::Bad, UPDATE_NEEDED.into()),
         Last::Bad => (Mark::Bad, "Did not answer right".into()),
         Last::Unreachable => {
             let since = st.down_since.unwrap_or(now);
@@ -440,6 +462,7 @@ pub struct Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Unpaired,
+    Incompatible,
     Bad,
 }
 
@@ -452,6 +475,7 @@ pub fn shelf_line(why: Why, done: &[Outcome]) -> Option<String> {
     if let Some(o) = done.iter().find(|o| o.fault.is_some() || o.failed > 0) {
         return Some(match (o.fault, o.failed) {
             (Some(Fault::Unpaired), _) => format!("Not synced with {}: pair again", o.name),
+            (Some(Fault::Incompatible), _) => format!("Not synced with {}: update both handhelds", o.name),
             (Some(Fault::Bad), _) => format!("Not synced with {}: it did not answer right", o.name),
             (None, 1) => format!("1 save not synced with {}", o.name),
             (None, n) => format!("{n} saves not synced with {}", o.name),
@@ -576,7 +600,10 @@ mod tests {
         // Nobody nearby yet: A does nothing, B closes.
         assert_eq!(p.press(A, A, B), Action::Nothing);
         assert_eq!(p.hints(), vec![("B", "Done")]);
-        p.nearby = vec![Nearby { id: "N1".into(), name: "Brick".into() }, Nearby { id: "N2".into(), name: "pocket".into() }];
+        p.nearby = vec![
+            Nearby { id: "N1".into(), name: "Brick".into(), compatible: true },
+            Nearby { id: "N2".into(), name: "pocket".into(), compatible: true },
+        ];
         p.press(Button::Down, A, B);
         p.press(A, A, B);
         assert_eq!(p.view, View::Code { pocket: 1, digits: [0; 6], at: 0 });
@@ -626,6 +653,10 @@ mod tests {
         // Problems, after a game and after a wake alike; a Pocket asleep is none (it is not in the list at all).
         let f = |fault, failed| Outcome { fault, failed, ..o("Brick", 0, 0) };
         assert_eq!(shelf_line(Why::AfterGame, &[f(Some(Fault::Unpaired), 0)]).as_deref(), Some("Not synced with Brick: pair again"));
+        assert_eq!(
+            shelf_line(Why::AfterGame, &[f(Some(Fault::Incompatible), 0)]).as_deref(),
+            Some("Not synced with Brick: update both handhelds")
+        );
         assert_eq!(shelf_line(Why::Start, &[f(Some(Fault::Bad), 0)]).as_deref(), Some("Not synced with Brick: it did not answer right"));
         assert_eq!(shelf_line(Why::Start, &[f(None, 1)]).as_deref(), Some("1 save not synced with Brick"));
         assert_eq!(shelf_line(Why::AfterGame, &[og("pocket", 1, 0, &["Golden Sun"]), f(None, 3)]).as_deref(), Some("3 saves not synced with Brick"));
@@ -645,6 +676,7 @@ mod tests {
         assert_eq!(st(Last::Failed(4), Some(now), None), (Mark::Bad, "4 saves did not sync".into()));
         assert_eq!(st(Last::Busy, None, None), (Mark::None, BUSY_THERE.into()));
         assert_eq!(st(Last::Unpaired, None, None), (Mark::Bad, UNPAIRED.into()));
+        assert_eq!(st(Last::Incompatible, None, None), (Mark::Bad, UPDATE_NEEDED.into()));
         assert_eq!(st(Last::Bad, None, None), (Mark::Bad, "Did not answer right".into()));
         assert_eq!(st(Last::Unreachable, None, Some(now - 3600)), (Mark::Bad, "Not reachable since 12:05".into()));
         assert_eq!(st(Last::Unreachable, None, Some(now - 86_400)), (Mark::Bad, "Not reachable since yesterday".into()));
@@ -679,7 +711,17 @@ mod tests {
         use crate::pocket_sync::log::{Dir, Last, State};
         learn_names(["Golden Sun".to_string()]);
         let now = 1_763_557_500;
-        let mut lines: Vec<String> = [Last::Synced, Last::Asked, Last::Failed(1), Last::Failed(3), Last::Busy, Last::Unpaired, Last::Bad, Last::Never]
+        let mut lines: Vec<String> = [
+            Last::Synced,
+            Last::Asked,
+            Last::Failed(1),
+            Last::Failed(3),
+            Last::Busy,
+            Last::Unpaired,
+            Last::Incompatible,
+            Last::Bad,
+            Last::Never,
+        ]
             .iter()
             .map(|&last| status(&State { last, ok_at: Some(now - 300), down_since: None }, false, now, 0).1)
             .collect();
@@ -687,12 +729,14 @@ mod tests {
             lines.push(status(&State { last: Last::Unreachable, ok_at: None, down_since: Some(since) }, false, now, 0).1);
         }
         lines.push(SYNCING.into());
+        lines.push(UPDATE_BOTH.into());
+        lines.push("Pair again to sync with this handheld.".into());
         lines.extend([seen_line(Dir::From, "Brick", now - 200, now), seen_line(Dir::To, "Brick", now - 9_000, now)]);
         lines.extend([card_line("Brick", now - 200, now, 0), card_line("Brick", now - 3 * 86_400, now, 0)]);
         let g = |sent, fetched| Outcome { name: "Brick".into(), sent, fetched, games: vec!["Golden Sun".into()], ..Outcome::default() };
         lines.extend(shelf_line(Why::Start, &[g(0, 1)]));
         lines.extend(shelf_line(Why::AfterGame, &[g(1, 0)]));
-        for (fault, failed) in [(Some(Fault::Unpaired), 0), (Some(Fault::Bad), 0), (None, 1), (None, 2)] {
+        for (fault, failed) in [(Some(Fault::Unpaired), 0), (Some(Fault::Incompatible), 0), (Some(Fault::Bad), 0), (None, 1), (None, 2)] {
             lines.extend(shelf_line(Why::Start, &[Outcome { fault, failed, ..g(0, 0) }]));
         }
         let page = page(true);
@@ -713,6 +757,45 @@ mod tests {
         assert_eq!(tr_in(Lang::De, &card_line("TrimUI Brick", now - 600, now, 0)), "Mit TrimUI Brick um 12:55");
         assert_eq!(tr_in(Lang::De, &shelf_line(Why::Start, &[g(0, 1)]).unwrap()), "Neuer Spielspeicher von Brick · Golden Sun");
         assert_eq!(tr_in(Lang::De, &status(&State { last: Last::Synced, ok_at: Some(now - 180), down_since: None }, false, now, 0).1), "Abgeglichen · vor 3 min");
+        // Verify protocol update / re-pair strings exist in all 9 non-English translation tables without dashes.
+        let update_lines = [
+            UPDATE_NEEDED.to_string(),
+            UPDATE_BOTH.to_string(),
+            "Pair again to sync with this handheld.".to_string(),
+            shelf_line(Why::Start, &[Outcome { fault: Some(Fault::Incompatible), ..g(0, 0) }]).unwrap(),
+        ];
+        for lang in Lang::ALL {
+            if lang == Lang::En {
+                continue;
+            }
+            for l in &update_lines {
+                let t = tr_in(lang, l);
+                assert_ne!(&t, l, "{lang:?}: missing translation for {l}");
+                assert!(!t.contains('{'), "{lang:?}: unresolved placeholder in {t}");
+                assert!(!t.contains('\u{2014}') && !t.contains('\u{2013}'), "{lang:?}: dash in {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn incompatible_nearby_peer_shows_update_notice_and_blocks_code_entry() {
+        let mut p = page(true);
+        p.sel = 1;
+        assert_eq!(p.press(A, A, B), Action::StartPairing);
+        p.nearby = vec![
+            Nearby { id: "OLD1".into(), name: "Old Brick".into(), compatible: false },
+            Nearby { id: "NEW2".into(), name: "New Plus".into(), compatible: true },
+        ];
+        assert_eq!(p.hints(), vec![("B", "Done")], "incompatible peer does not offer code entry");
+        assert_eq!(p.press(A, A, B), Action::Nothing);
+        assert_eq!(p.view, View::Pairing { sel: 0 }, "stays on pairing view instead of opening code boxes");
+        assert_eq!(p.line.as_deref(), Some(UPDATE_BOTH));
+        // Moving to a compatible peer clears the notice and restores the code hint.
+        p.press(Button::Down, A, B);
+        assert_eq!(p.line, None);
+        assert_eq!(p.hints(), vec![("B", "Done"), ("A", "Type its code")]);
+        p.press(A, A, B);
+        assert!(matches!(p.view, View::Code { pocket: 1, .. }));
     }
 
     /// A handheld without Wi-Fi (RG28XX, R36S): "Which Pockets" names no Wi-Fi to be on and says it needs a network
@@ -735,7 +818,7 @@ mod tests {
     fn the_dpad_reaches_every_view_and_b_always_leads_back() {
         let mut seen = std::collections::HashSet::new();
         let mut p = page(true);
-        p.nearby = vec![Nearby { id: "N1".into(), name: "Brick".into() }];
+        p.nearby = vec![Nearby { id: "N1".into(), name: "Brick".into(), compatible: true }];
         let n = p.rows().len();
         for i in 0..n {
             assert_eq!(p.sel, i);
