@@ -71,7 +71,9 @@ your Pocket to sleep and waking it. If it says Headphones with no sound, check t
 ## Sleep and power
 
 > **Status:** deep sleep wake-up was timed on a Mini V2: screen and game come back in well under a second. Standby drain
-> measures ~5%/hour on a Mini V2 (over 5.5 hours) and ~2.6%/hour on an RG35XX SP. **Power off**, **Restart**, **Restart
+> measures ~5%/hour on a Mini V2 (over 5.5 hours). Anbernic H700 handhelds (such as the RG35XX SP) now use a lighter sleep
+> mode (`s2idle`) where available to help prevent black screens on wake, which may use more battery while asleep; turn on
+> **Switch off after sleeping** below for longer breaks. **Power off**, **Restart**, **Restart
 > pocket-ui**, **Switch off after sleeping** and Power set to **Screen off** haven't been checked on a handheld yet,
 > so save in-game before you put your handheld away.
 

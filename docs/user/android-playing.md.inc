@@ -8,6 +8,7 @@ Highlight a game and press **A**. The cartridge or disc loads into its console a
 
 If a game can't start (including one set to open in an external emulator app that Android couldn't launch), pocket-ui returns
 to the shelf right away with a notice explaining why. Press **A** or **B** to dismiss it.
+If a BIOS file is missing, the notice tells you which file to add. Your last played game stays in **Continue**.
 
 **3DS games in Azahar:** open Azahar once and complete its initial setup before launching a 3DS game from pocket-ui.
 Until you do, Azahar closes immediately, and pocket-ui shows a reminder when that happens.
@@ -67,10 +68,12 @@ otherwise Android prompts you to unlock first.
 ## Which systems play where
 
 - **In pocket-ui's built-in player:** Game Boy, Game Boy Color, Game Boy Advance, NES, Famicom Disk System, SNES,
-  Master System, Game Gear, Mega Drive, 32X, PC Engine, PC Engine CD, WonderSwan, Atari 2600, Atari Lynx, Neo Geo Pocket,
-  PlayStation, Nintendo DS, Nintendo 64, PSP, Saturn and Dreamcast are all built into the app with nothing extra to
-  download. Saturn, PC Engine CD (`syscard3.pce`) and Famicom Disk System (`disksys.rom`) need your own BIOS file in
-  `ROMs/bios`. If you prefer an installed emulator app, choose it on the **Runs on** page:
+  Master System, Game Gear, Mega Drive, Sega CD / Mega-CD, 32X, PC Engine, PC Engine CD, WonderSwan, Atari 2600,
+  Atari Lynx, Neo Geo Pocket, PICO-8, DOS, PlayStation, Nintendo DS, Nintendo 64, PSP, Saturn and Dreamcast are all
+  built into the app with nothing extra to download. Sega CD / Mega-CD (`bios_CD_U.bin`, `bios_CD_E.bin` or
+  `bios_CD_J.bin` matching the disc's region), Saturn, PC Engine CD (`syscard3.pce`) and Famicom Disk System
+  (`disksys.rom`) need your own BIOS file in `ROMs/bios`. If you prefer an installed emulator app, choose it on the
+  **Runs on** page:
   - **For an entire console:** open Settings › Playing › [Emulators](settings.md#emulators) and press **A** on the console
     (or press **X** on a console from the shelf, then **START**).
   - **For a single game:** open the game card with **X**, press **START** for **Game options**, then pick **Runs on**

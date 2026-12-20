@@ -70,6 +70,10 @@ else:
         path.write_text(new);print('android manifest set to %s (%d)'%(version_name,code))
 PYVERSION
 [ "${ANDROID_VERSION_DRY_RUN:-}" != 1 ] || exit 0
+# Reject stale external caches before clearing any previous build output.
+if [ -n "${ANDROID_CORE_CACHE:-}" ]; then
+  python3 -I scripts/android/check-core-cache.py android/cores.lock.json "$ANDROID_CORE_CACHE/manifest.json"
+fi
 for tool in cargo javac keytool zip; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
 for tool in d8 aapt zipalign apksigner; do test -x "$BT/$tool" || { echo "Missing $BT/$tool" >&2; exit 1; }; done
 test -f "$JAR" && test -d "$ANDROID_NDK_HOME" || { echo 'Install Android SDK 35 and NDK 27.2.12479018' >&2; exit 1; }

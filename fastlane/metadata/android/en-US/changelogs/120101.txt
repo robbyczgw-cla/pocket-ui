@@ -1,0 +1,5 @@
+• Sega CD / Mega-CD now plays in the built-in player (BIOS in ROMs/bios)
+• 3D Box Full back view (Y to read, R2 to zoom scans) and smoother box turns
+• Background second-screen refresh for save previews and achievements, plus pipelined 3D frames
+• ARMSX2 (PS2) saves and full config mirror in Save backup; pauses while playing
+• Faster integer/GBA LCD shaders, dynamic speed hotkey hints across all 10 languages, and clearer BIOS/crash notices

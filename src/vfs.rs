@@ -48,6 +48,30 @@ pub fn share_flycast_vmus(dir: &std::path::Path) {
     let _ = FLYCAST_VMU_DIR.set(dir.to_path_buf());
 }
 
+/// Prepares `bios/dc` for Nodosumi when the player already has Flycast's `dc_flash.bin` or `dc_boot.bin`:
+/// - Copies `dc_flash.bin` to `flash.bin` when `flash.bin` is absent (copy rather than symlink, because
+///   Nodosumi rewrites `flash.bin` in place and Brick cards use FAT32).
+/// - Copies `dc_boot.bin` to `boot.bin` only when `want_boot_rom` is true (Console boot screen on a fresh
+///   start) and `boot.bin` is absent, keeping Nodosumi's HLE fast boot untouched otherwise.
+pub fn prepare_nodosumi_dc_dir(dc_dir: &std::path::Path, want_boot_rom: bool) {
+    if !dc_dir.is_dir() {
+        return;
+    }
+    let copy_if_missing = |src_name: &str, dst_name: &str| {
+        let src = dc_dir.join(src_name);
+        let dst = dc_dir.join(dst_name);
+        if !dst.exists() && src.is_file() {
+            if let Err(e) = std::fs::copy(&src, &dst) {
+                eprintln!("nodosumi dc file {} -> {}: {e}", src.display(), dst.display());
+            }
+        }
+    };
+    copy_if_missing("dc_flash.bin", "flash.bin");
+    if want_boot_rom {
+        copy_if_missing("dc_boot.bin", "boot.bin");
+    }
+}
+
 /// `MK-5111750.A1.bin` → `MK-5111750_vmu_save_A1.bin`, for the card names Flycast's core uses.
 fn standalone_vmu_name(file: &str) -> Option<String> {
     let (id, slot) = file.strip_suffix(".bin")?.rsplit_once('.')?;
@@ -448,5 +472,25 @@ mod tests {
         link_flycast_vmu(&roms.join("MK-2.A1.bin"));
         std::fs::write(roms.join("MK-2.A1.bin"), b"new").unwrap();
         assert_eq!(std::fs::read(bios.join("MK-2_vmu_save_A1.bin")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn nodosumi_dc_dir_copies_flash_and_conditionally_boot_without_overwriting() {
+        let dir = TestDir::new("nodosumi-dc");
+        let dc = dir.join("dc");
+        std::fs::create_dir_all(&dc).unwrap();
+        std::fs::write(dc.join("dc_flash.bin"), b"flash-flycast").unwrap();
+        std::fs::write(dc.join("dc_boot.bin"), b"boot-flycast").unwrap();
+
+        // HLE fast boot (want_boot_rom = false): copies flash.bin, keeps boot.bin absent.
+        prepare_nodosumi_dc_dir(&dc, false);
+        assert_eq!(std::fs::read(dc.join("flash.bin")).unwrap(), b"flash-flycast");
+        assert!(!dc.join("boot.bin").exists(), "must not copy dc_boot.bin when boot screen is off");
+
+        // Console boot screen enabled (want_boot_rom = true): copies boot.bin without touching existing flash.bin.
+        std::fs::write(dc.join("flash.bin"), b"flash-nodosumi").unwrap();
+        prepare_nodosumi_dc_dir(&dc, true);
+        assert_eq!(std::fs::read(dc.join("flash.bin")).unwrap(), b"flash-nodosumi", "never overwrite existing flash.bin");
+        assert_eq!(std::fs::read(dc.join("boot.bin")).unwrap(), b"boot-flycast");
     }
 }

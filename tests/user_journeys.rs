@@ -3737,6 +3737,39 @@ esac
         assert!(!shelf.contains("Please ask a grown-up"), "{shelf}");
     }
 
+    #[test]
+    fn rotate_guard_rejected_games_never_replace_continue() {
+        for (id, system, file) in [
+            ("segacd", "Sega CD", "bios_CD_U.bin"), ("saturn", "Saturn", "saturn_bios.bin"),
+            ("pcenginecd", "PC Engine CD", "syscard3.pce"), ("fds", "Famicom Disk System", "disksys.rom"),
+        ] {
+            let mut ui = Driver::start("rejected-start", true, |tmp, cmd| {
+                let phone = tmp.join("phone.json");
+                std::fs::write(&phone, r#"{"apps":{},"cores":["mgba","picodrive","yabasanshiro","mednafen_pce_fast","nestopia"],"offers":[],"channel_open":false}"#).unwrap();
+                cmd.env("POCKETUI_PHONE", phone).env("POCKETUI_ANDROID_PROFILE", "1");
+                let cfg = tmp.join("es_systems.cfg");
+                std::fs::write(cfg, "<?xml version=\"1.0\"?>\n<systemList>\n</systemList>").unwrap();
+                let ext = if id == "fds" { ".fds" } else { ".chd" };
+                add_system(tmp, id, system, ext, &[&format!("Test game{ext}")]);
+                // A BIOS refusal can arrive even if the frame pipe never opened.
+                let error = tmp.join("pocket-core.error");
+                executable(&tmp.join("run-game"), &format!("#!/bin/sh\necho '{system} needs a BIOS. Put {file} in ROMs/bios.' > {error:?}\nexit 1\n"));
+            });
+            ui.sees("1 game");
+            ui.send("a");
+            ui.sees("Test game");
+            ui.send("a");
+            let notice = ui.sees("BIOS");
+            assert!(notice.contains(file), "{system}: {notice}");
+            ui.send("b");
+            let shelf = ui.sees("Test game");
+            assert!(!shelf.contains("Last played"), "{system}: {shelf}");
+            assert!(ui.log().contains(&format!("launch {id} ")), "{}", ui.log());
+            assert!(!ui.card.tmp.join("data/recents.json").exists(), "{system} created a history file");
+            assert_eq!(launches(&ui), 1);
+        }
+    }
+
     /// A real launch handoff pipe distinguishes a failed start from a game which showed a frame
     /// and then crashed. A time-only guess used to reroute Continue to another emulator.
     #[test]
@@ -3960,6 +3993,9 @@ raise SystemExit(1)
             d.send("a");
         }
         d.sees("Tobu Tobu Girl");
+        // Both Pocket CD Demo (Sega CD) and Tobu Tobu Girl (Game Boy) run in pocket-core now, so Kids Mode asks for at least 2 picks.
+        d.send("a");
+        d.send("down");
         d.send("a");
         d.send("start");
         d.sees("Blue or Pink?");
@@ -3971,6 +4007,8 @@ raise SystemExit(1)
         d.send("a");
         let file = d.card.tmp.join("data/kids.json");
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"on\": true") || t.contains("\"on\":true")));
+        assert!(!d.sees("Pocket CD Demo").contains("Skip tips"));
+        d.send("right");
         assert!(!d.sees("Tobu Tobu Girl").contains("Skip tips"));
         assert!(!d.card.tmp.join("data/setup-step").exists(), "the first start is over");
     }
@@ -4104,6 +4142,22 @@ raise SystemExit(1)
             text = d.frame();
             !text.contains("Could not save") && text.contains("Star")
         });
+    }
+
+    #[test]
+    fn select_on_an_unclean_shutdown_explains_the_restart_and_b_returns_to_the_notice() {
+        let mut ui = Driver::start("shutdown-manual", true, |tmp, _| {
+            pocket_ui::crash::record_unclean(&tmp.join("data"), 100, 90, &[], None);
+        });
+        let notice = ui.sees("shut down unexpectedly");
+        assert!(notice.contains("More about this"), "{notice}");
+        ui.send("select");
+        let page = ui.wait_frame(|t| t.lines().any(|line| line == "Manual"));
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Unexpected shutdowns and crashes") && words.contains("restart pocket-ui"), "{words}");
+        assert!(!words.contains("Known limits"), "{words}");
+        ui.send("b");
+        assert!(ui.sees("More about this").contains("shut down unexpectedly"));
     }
 
     /// 0.9 (A2 + A7): every notice leads on, not only the ones written for it. "Your system list can't be read; using
@@ -4324,6 +4378,28 @@ raise SystemExit(1)
             assert!(!shelf.contains("new game") && !shelf.contains("Game check"), "{shelf}");
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    #[test]
+    fn easy_start_saves_the_four_choices_without_resetting_the_style() {
+        let mut ui = Driver::start("first-easy", false, |tmp, _| {
+            std::fs::write(tmp.join("data/settings.json"),
+                r#"{"onboarded":false,"theme":"split","animations":"cozy","forget_where_quit":true,"appearance":"light"}"#).unwrap();
+        });
+        ui.sees("Welcome to your Pocket");
+        ui.first_start_to_games("Found ");
+        ui.send("a");
+        ui.sees("Easy + Quick");
+        ui.send("x");
+        ui.sees("Your 4 buttons");
+        ui.send("a");
+        ui.wait(|d| settings_json(d)["onboarded"] == true);
+        let saved = settings_json(&ui);
+        assert_eq!(saved["theme"], "big");
+        assert_eq!(saved["animations"], "quick");
+        assert_eq!(saved["on_start"], "continue");
+        assert_ne!(saved["forget_where_quit"], true);
+        assert_eq!(saved["appearance"], "light");
     }
 
     #[test]
@@ -6751,8 +6827,8 @@ raise SystemExit(1)
         });
     }
 
-    /// The Shelf look, a cartridge game (0.1.4: the shelf shows its box): SELECT opens the box from Details,
-    /// LEFT turns it to the back and back again, B closes it, A starts the game from the shelf.
+    /// The Shelf look, a cartridge game: SELECT opens the unified rotatable 3D Box from Details,
+    /// R1 turns it, Y opens the fullscreen readable back (and closes it again), B returns to Details, A starts the game.
     #[test]
     fn select_opens_a_cartridge_games_box_left_turns_it_b_closes_a_starts() {
         let mut ui = Driver::start("box-journey", true, |tmp, _| {
@@ -6762,14 +6838,15 @@ raise SystemExit(1)
         ui.send("a");
         ui.sees("Tobu Tobu Girl");
         ui.send("x\nselect");
-        let front = ui.sees("Game options");
-        assert!(front.contains("Turn over"), "{front}");
-        assert!(front.contains("Tobu Tobu Girl"), "the box's front with the title: {front}");
-        ui.send("left");
+        let front = ui.sees("Full back");
+        assert!(front.contains("Front") && front.contains("Spine") && front.contains("Back"), "{front}");
+        ui.send("r1");
+        ui.sees("Show front");
+        ui.send("y");
         let back = ui.sees("No description yet.");
-        assert!(back.contains("Game Boy"), "the back names its system at the foot: {back}");
-        ui.send("left");
-        ui.wait(|d| !d.frame().contains("No description yet."));
+        assert!(back.contains("Game Boy") && back.contains("3D Box"), "the fullscreen back names its system and Y returns: {back}");
+        ui.send("y");
+        ui.wait(|d| !d.frame().contains("No description yet.") && d.frame().contains("Full back"));
         ui.send("b");
         ui.sees("3D Box");
         ui.send("b");
@@ -6801,7 +6878,7 @@ raise SystemExit(1)
                 let page = ui.sees("3D Box");
                 assert!(page.contains("Saves") && page.contains("Play & options"), "{look}: {page}");
                 ui.send("select");
-                ui.wait(|d| place(d) == "box" && d.frame().contains("Turn over"));
+                ui.wait(|d| place(d) == "box" && d.frame().contains("Full back"));
                 ui.send("b");
                 ui.wait(|d| place(d) == "card" && d.frame().contains("3D Box"));
                 ui.send("b");
@@ -7263,10 +7340,24 @@ raise SystemExit(1)
         writer.join().unwrap();
     }
 
+    /// The navigation record painted immediately after processing `key` (`nav-after <key>`).
+    fn nav_after(d: &mut Driver, key: &str) -> Record {
+        let nav = d.nav.clone().expect("POCKETUI_NAV_PROBE");
+        let mut record = String::new();
+        let _ = std::fs::remove_file(&nav);
+        d.send(&format!("nav-after {key}"));
+        d.wait(|_| {
+            record = std::fs::read_to_string(&nav).unwrap_or_default();
+            record.ends_with("@end\n")
+        });
+        Record::of(&record)
+    }
+
     /// A navigation record taken apart: where the UI is, its list's selected row and length, each row's area (`@hit`), and
     /// every string and mark with its place.
     struct Record {
         at: String,
+        busy: bool,
         list: Option<(usize, usize)>,
         hits: Vec<[i32; 4]>,
         placed: Vec<([i32; 4], String)>,
@@ -7274,12 +7365,13 @@ raise SystemExit(1)
 
     impl Record {
         fn of(record: &str) -> Record {
-            let mut r = Record { at: String::new(), list: None, hits: Vec::new(), placed: Vec::new() };
+            let mut r = Record { at: String::new(), busy: false, list: None, hits: Vec::new(), placed: Vec::new() };
             for l in record.lines() {
                 let v: Vec<&str> = l.split('\t').collect();
                 let n = |i: usize| v.get(i).and_then(|s| s.parse::<i32>().ok());
                 match v[0] {
                     "@where" => r.at = v.get(1).unwrap_or(&"").to_string(),
+                    "@busy" => r.busy = true,
                     "@list" => r.list = Some((n(1).unwrap_or(0) as usize, n(2).unwrap_or(0) as usize)),
                     "@hit" => r.hits.push([n(1).unwrap(), n(2).unwrap(), n(3).unwrap(), n(4).unwrap()]),
                     _ => {
@@ -7396,34 +7488,54 @@ raise SystemExit(1)
                     }
                     let before = r.rows();
                     // One way changes it, the other takes it back (a level at its end: the other way first).
-                    d.send("right");
-                    let (one, back) = match record_until(d, |q| q.rows() != before) {
-                        Some(_) => ("right", "left"),
-                        None => {
-                            d.send("left");
-                            assert!(record_until(d, |q| q.rows() != before).is_some(), "{name}: neither Right nor Left changes it");
-                            ("left", "right")
-                        }
+                    // Use the synchronous post-key barrier (`nav-after`) so boundary no-ops do not wait 10 s;
+                    // only poll longer when the page reports `@busy`.
+                    let after_right = nav_after(d, "right");
+                    let right_changed = after_right.rows() != before
+                        || (after_right.busy && record_until(d, |q| q.rows() != before).is_some());
+                    let (one, back) = if right_changed {
+                        ("right", "left")
+                    } else {
+                        let after_left = nav_after(d, "left");
+                        let left_changed = after_left.rows() != before
+                            || (after_left.busy && record_until(d, |q| q.rows() != before).is_some());
+                        assert!(left_changed, "{name}: neither Right nor Left changes it");
+                        ("left", "right")
                     };
-                    d.send(back);
-                    assert!(record_until(d, |q| q.rows() == before).is_some(), "{name}: {back} takes {one} back");
+                    let after_back = nav_after(d, back);
+                    assert!(
+                        after_back.rows() == before || record_until(d, |q| q.rows() == before).is_some(),
+                        "{name}: {back} takes {one} back"
+                    );
                     // A: changes it in place (or nothing on a level), never opens a page.
-                    d.send("a");
-                    let after = record_until(d, |q| q.at.starts_with(list_prefix) && q.rows() != before)
-                        .or_else(|| record_until(d, |q| q.at.starts_with(list_prefix)));
-                    let after = after.unwrap_or_else(|| panic!("{name}: A left the list"));
+                    let after_a = nav_after(d, "a");
+                    let after = if after_a.at.starts_with(list_prefix) {
+                        if after_a.rows() == before && after_a.busy {
+                            record_until(d, |q| q.at.starts_with(list_prefix) && q.rows() != before).unwrap_or(after_a)
+                        } else {
+                            after_a
+                        }
+                    } else {
+                        record_until(d, |q| q.at.starts_with(list_prefix))
+                            .unwrap_or_else(|| panic!("{name}: A left the list (at {})", after_a.at))
+                    };
                     if after.rows() != before {
                         // Menu sounds: A switches them off and on at the level they had, while Right from Off starts at
                         // the lowest step (`ui_sound::Config::slide`, the RG40XX V tester's "Left to Off"). So A again
                         // is its way back; Left/Right would land on 10 %, not on the level before.
                         let back: &[&str] = if name == "Menu sounds" { &["a"] } else { &["left", "right"] };
+                        let mut cur = after;
                         for &key in back {
-                            if Record::of(&nav_record(d)).rows() != before {
-                                d.send(key);
-                                let _ = record_until(d, |q| q.rows() == before);
+                            if cur.rows() != before {
+                                cur = nav_after(d, key);
+                                if cur.rows() != before && cur.busy {
+                                    if let Some(done) = record_until(d, |q| q.rows() == before) {
+                                        cur = done;
+                                    }
+                                }
                             }
                         }
-                        assert!(Record::of(&nav_record(d)).rows() == before, "{name}: A then {back:?} comes back");
+                        assert!(cur.rows() == before || record_until(d, |q| q.rows() == before).is_some(), "{name}: A then {back:?} comes back");
                     }
                     values.push(name);
                 } else {
@@ -7477,16 +7589,26 @@ raise SystemExit(1)
             walked.push(name.clone());
             if row.iter().any(|m| m == "‹") {
                 let before = r.text();
-                d.send("left");
-                let (one, back) = if record_until(&mut d, |q| q.text() != before && settled(q)).is_some() {
+                let async_radio = matches!(name.as_str(), "Wi-Fi" | "Bluetooth");
+                let after_left = nav_after(&mut d, "left");
+                let left_changed = (after_left.text() != before && settled(&after_left))
+                    || ((async_radio || after_left.busy || !settled(&after_left))
+                        && record_until(&mut d, |q| q.text() != before && settled(q)).is_some());
+                let (one, back) = if left_changed {
                     ("left", "right")
                 } else {
-                    d.send("right");
-                    assert!(record_until(&mut d, |q| q.text() != before && settled(q)).is_some(), "quick settings, {name}: neither Left nor Right changes it");
+                    let after_right = nav_after(&mut d, "right");
+                    let right_changed = (after_right.text() != before && settled(&after_right))
+                        || ((async_radio || after_right.busy || !settled(&after_right))
+                            && record_until(&mut d, |q| q.text() != before && settled(q)).is_some());
+                    assert!(right_changed, "quick settings, {name}: neither Left nor Right changes it");
                     ("right", "left")
                 };
-                d.send(back);
-                assert!(record_until(&mut d, |q| q.text() == before).is_some(), "quick settings, {name}: {back} takes {one} back");
+                let after_back = nav_after(&mut d, back);
+                assert!(
+                    after_back.text() == before || record_until(&mut d, |q| q.text() == before).is_some(),
+                    "quick settings, {name}: {back} takes {one} back"
+                );
             }
             d.send("down");
         }
@@ -7963,7 +8085,7 @@ raise SystemExit(1)
         d.send("x");
         d.sees("3D Box");
         d.send("select");
-        d.sees("Turn over");
+        d.sees("Full back");
         d.send("b");
         d.sees("3D Box");
         d.send("y");
@@ -9342,13 +9464,15 @@ fn first_game_tips_follow_real_buttons_and_stay_finished() {
             assert!(!again.contains("Skip tips") && !again.contains("All set!"), "{again}");
         }
     }
-    // Opening the 3D box directly from the shelf (R3 / X hold) advances the tip and shows Turn over.
+    // Opening the unified 3D Box directly from the shelf (R3 / X hold) advances the tip; SELECT opens Details for Status, START opens Options.
     let card = Card::new("first-game-box");
     let render = |keys: &str| card.shot(&format!("shelf:gb:shelf:games:0:tips={keys}"), "normal");
-    let boxed_status = render("r");
-    assert!(boxed_status.contains("Set status and stars") && boxed_status.contains("Turn over"), "{boxed_status}");
-    let boxed_options = render("ryb");
-    assert!(boxed_options.contains("Options and emulator"), "{boxed_options}");
+    let boxed = render("r");
+    assert!(boxed.contains("Full back") && boxed.contains("Front"), "{boxed}");
+    let details_status = render("re");
+    assert!(details_status.contains("Set status and stars"), "{details_status}");
+    let details_options = render("reyb");
+    assert!(details_options.contains("Options and emulator"), "{details_options}");
     let boxed_done = render("rs");
     assert!(boxed_done.contains("All set!") && boxed_done.contains("Runs on"), "{boxed_done}");
 }

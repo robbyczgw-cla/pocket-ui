@@ -39,9 +39,9 @@ public class BiosFilesTest {
                     if(new File(target.getPath()+".part").exists())throw new AssertionError("Partial BIOS kept");
                 }
             }
-            // PC Engine CD's System Cards, FDS BIOS and the Game Boys' boot files: kept at their exact size, refused at any other.
-            if(BiosFiles.hasPcEngineCd(root)||BiosFiles.hasFds(root))throw new AssertionError("BIOS reported present before install");
-            for(String name:new String[]{"syscard3.pce","syscard2.pce","syscard1.pce","gexpress.pce","disksys.rom","gb_bios.bin","gbc_bios.bin","gba_bios.bin"}) {
+            // PC Engine CD's System Cards, FDS BIOS, Sega CD region BIOS and the Game Boys' boot files: kept at their exact size, refused at any other.
+            if(BiosFiles.hasPcEngineCd(root)||BiosFiles.hasFds(root)||BiosFiles.hasSegaCd(root))throw new AssertionError("BIOS reported present before install");
+            for(String name:new String[]{"syscard3.pce","syscard2.pce","syscard1.pce","gexpress.pce","disksys.rom","bios_CD_U.bin","bios_CD_E.bin","bios_CD_J.bin","gb_bios.bin","gbc_bios.bin","gba_bios.bin"}) {
                 if(BiosFiles.size(name)==0)throw new AssertionError("Refused: "+name);
                 byte[] original=new byte[BiosFiles.size(name)];Arrays.fill(original,(byte)0x3c);
                 BiosFiles.install(root,name,new ByteArrayInputStream(original));
@@ -59,7 +59,8 @@ public class BiosFilesTest {
             if(!BiosFiles.hasSaturn(root))throw new AssertionError("Imported Saturn BIOS not usable");
             if(!BiosFiles.hasPcEngineCd(root))throw new AssertionError("Imported PC Engine CD BIOS not usable");
             if(!BiosFiles.hasFds(root))throw new AssertionError("Imported FDS BIOS not usable");
-            for(String name:new String[]{"../dc_boot.bin","dc/../saturn_bios.bin","Game.bin","dc/dc_flash.bin/extra"}) {
+            if(!BiosFiles.hasSegaCd(root))throw new AssertionError("Imported Sega CD BIOS not usable");
+            for(String name:new String[]{"../dc_boot.bin","dc/../saturn_bios.bin","Game.bin","dc/dc_flash.bin/extra","bios_cd_u.bin","BIOS_CD_E.BIN"}) {
                 try {BiosFiles.install(root,name,new ByteArrayInputStream(new byte[0]));throw new AssertionError("Unsafe name accepted");}
                 catch(IOException expected){}
             }

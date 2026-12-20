@@ -273,6 +273,7 @@ pub struct HwContext {
     fbo: glow::Framebuffer,
     color: glow::Texture,
     depth: Option<glow::Renderbuffer>,
+    invalidator: crate::gl_util::FramebufferInvalidator,
     size: (u32, u32),
     pub request: Request,
     destroyed: bool,
@@ -296,8 +297,12 @@ impl HwContext {
         let context = unsafe { display.create_context(config, &attrs) }.map_err(|e| format!("core GL context: {e}"))?;
         let context = context.make_current(surface).map_err(|e| format!("core GL context current: {e}"))?;
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        let invalidator = crate::gl_util::FramebufferInvalidator::probe(&gl, |s| {
+            let p = display.get_proc_address(s);
+            if p.is_null() { crate::gl_util::resolve_egl_proc(s) } else { p }
+        });
         let (fbo, color) = unsafe { (gl.create_framebuffer()?, gl.create_texture()?) };
-        let mut hw = HwContext { context, gl, fbo, color, depth: None, size: (0, 0), request, destroyed: false, context_lost: false };
+        let mut hw = HwContext { context, gl, fbo, color, depth: None, invalidator, size: (0, 0), request, destroyed: false, context_lost: false };
         hw.resize(max.0, max.1)?;
         unsafe {
             eprintln!(
@@ -376,6 +381,19 @@ impl HwContext {
 
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Discards the core FBO's depth and/or stencil attachments after a frame finishes rendering
+    /// so TBDR GPUs (Mali-G31, Mali-G52, PowerVR, Adreno) skip storing unneeded tile buffers to RAM.
+    /// Must be called while the core's GL context is current.
+    pub fn invalidate_attachments(&self) {
+        if self.context_lost {
+            return;
+        }
+        // SAFETY: called while the core's GL context is current before switching to the frontend context.
+        unsafe {
+            self.invalidator.invalidate_fbo_depth_stencil(&self.gl, self.fbo, self.request.depth, self.request.stencil);
+        }
     }
 
     /// Makes the core's context current again, after we drew.
@@ -496,7 +514,7 @@ fn parse_options(text: &str) -> Vec<(String, String)> {
 /// Cores that may render with OpenGL: they get RetroArch's options (see `retroarch_options`).
 pub fn is_3d_core(core_so: &std::path::Path) -> bool {
     let name = core_so.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    ["mupen64plus", "parallel_n64", "ppsspp", "flycast", "yabasanshiro", "yabause", "beetle_saturn", "kronos", "melonds", "desmume"]
+    ["mupen64plus", "parallel_n64", "ppsspp", "flycast", "nodosumi", "yabasanshiro", "yabause", "beetle_saturn", "kronos", "melonds", "desmume"]
         .iter()
         .any(|c| name.starts_with(c))
 }
@@ -815,6 +833,14 @@ mod tests {
                 assert_eq!(take(), ["make_current"], "{label}");
             }
         }
+    }
+
+    #[test]
+    fn nodosumi_is_recognized_as_a_3d_core() {
+        assert!(is_3d_core(std::path::Path::new("/cores/nodosumi_libretro.so")));
+        assert!(is_3d_core(std::path::Path::new("nodosumi_libretro.so")));
+        assert!(is_3d_core(std::path::Path::new("/cores/flycast_libretro.so")));
+        assert!(!is_3d_core(std::path::Path::new("/cores/gambatte_libretro.so")));
     }
 }
 

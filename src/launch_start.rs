@@ -9,6 +9,15 @@ use crate::image::Image;
 use crate::text::Text;
 use std::path::{Path, PathBuf};
 
+/// Only a confirmed player or external app can leave a game for Android to recover
+/// after process death. The path is the shelf's original, even for a staged document.
+pub fn record_playing(data: &Path, system: &str, path: &Path, name: Option<&str>) {
+    let note = serde_json::json!({"system": system, "path": path, "name": name, "at": crate::recents::now_secs()});
+    if let Err(e) = crate::fsutil::write_atomic(&data.join("android-playing.json"), note.to_string().as_bytes()) {
+        eprintln!("could not save the running game for recovery: {e}");
+    }
+}
+
 /// The ground: pure black, as the game's own first frames are.
 pub const GROUND: u32 = crate::palette::VOID;
 /// The title and the quiet line under it, fixed light tones with well over 4.5:1 on the black ground.

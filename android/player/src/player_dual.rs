@@ -200,6 +200,23 @@ pub(super) fn ready() -> Option<(u64, (i32, i32))> {
         .map(|l| (l.generation, l.size))
 }
 
+/// Snapshot of the second display's surface state for `present_lower`'s idle-redraw guard.
+/// Returns `(surface, needs_draw)`:
+/// - `surface`: `Some((generation, size))` when a valid window is attached and not in EGL refusal backoff.
+/// - `needs_draw`: `true` when `on_lower` must run even without a new game frame (first draw on a newly attached
+///   surface, retry after backoff, generation mismatch, or a disappeared surface while `shown.is_some()` so `wake()` fires).
+pub(super) fn surface_state(shown: Option<u64>) -> (Option<(u64, (i32, i32))>, bool) {
+    let slot = LOWER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(l) = slot.as_ref().filter(|l| l.size.0 > 0 && l.size.1 > 0) else {
+        return (None, shown.is_some());
+    };
+    if l.refused.is_some_and(|at| at.elapsed() < RETRY) {
+        return (None, false);
+    }
+    let mismatch = shown.is_some_and(|g| g != l.generation);
+    (Some((l.generation, l.size)), !l.drawn || mismatch)
+}
+
 /// Draws the second display (GL thread, with the player's context and the main surface current): `draw` gets the
 /// surface's size with the second surface current; it is swapped and the main surface is current again afterwards
 /// (when that fails, the player's context is lost: `stop_lost_player`, as everywhere else). `shown`: the generation the
@@ -307,4 +324,7 @@ pub(super) struct Dual {
     /// The second surface (`ready`'s generation and size) this frame's split is for: a finger on another one (a late
     /// event of a surface that went) is no stylus.
     pub output: Option<(u64, (i32, i32))>,
+    /// Tracks the last rendered lower-screen state so idle refreshes (`ticks == 0`) and duplicate frames skip
+    /// redundant EGL surface switches and GPU draws.
+    pub lower_present: super::player_lower_core::LowerPresentTracker,
 }

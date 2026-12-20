@@ -184,11 +184,18 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     // way, with the gpSP of dArkOS's RetroArch (start.sh points POCKETUI_GBA_CORE at it).
     let gba = pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() && pocket_core.is_some();
     let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
+    let extra_cores: &'static [&'static str] = if gba {
+        pocket_ui::h700_gba::CORES
+    } else if system == "dreamcast" && pocket_ui::device::brick() && pocket_ui::brick_profile::standalone() {
+        pocket_ui::brick_profile::dreamcast_cores_on_card(pocket_ui::brick_profile::has_nodosumi_core())
+    } else {
+        &[]
+    };
     Inputs {
         pocket_core,
         // The Brick lists its pocket-core cores in its own es_systems.cfg (`emu_choice`'s Brick `choices`).
-        // armGBA beside them for Game Boy and Game Boy Advance where it is here (`armgba`).
-        pocket_cores: pocket_ui::armgba::pocket_cores(system, if gba { pocket_ui::h700_gba::CORES } else { &[] }),
+        // armGBA beside them for Game Boy and Game Boy Advance where it is here (`armgba`), and Nodosumi/Flycast for Dreamcast.
+        pocket_cores: pocket_ui::armgba::pocket_cores(system, extra_cores),
         file_ok,
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).

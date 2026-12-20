@@ -37,6 +37,20 @@ pub fn take_playing_note(path: &Path) -> Option<serde_json::Value> {
     note
 }
 
+/// A return to the shelf can also mean Android cancelled a pending launch.
+/// Only the current game's acknowledgement can complete a session.
+pub fn finish_playing(note: &Path, path: &Path, error: Option<String>) -> Result<(), String> {
+    let played = take_playing_note(note).and_then(|n| resumed_game(&n));
+    if let Some(reason) = error {
+        return Err(reason);
+    }
+    if played.is_some_and(|game| game.path == path) {
+        Ok(())
+    } else {
+        Err(crate::save_trouble::START_FAILED.to_string())
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct ResumedGame {
     pub path: PathBuf,
@@ -347,9 +361,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_android_launch_can_be_recovered_or_counted() {
+        let d = TestDir::new("android-launch-refusal");
+        seed_recents(&d, &[("F-Zero", FZERO, 300)]);
+        let playing = d.join("android-playing.json");
+        let before = std::fs::read(d.join("recents.json")).unwrap();
+        for (system, file) in [("segacd", "bios_CD_U.bin"), ("saturn", "saturn_bios.bin"),
+                               ("pcenginecd", "syscard3.pce"), ("fds", "disksys.rom")] {
+            let path = d.join(system).join("Game");
+            let why = format!("Missing BIOS: {file}");
+            assert_eq!(finish_playing(&playing, &path, Some(why.clone())), Err(why));
+            assert!(finish_playing(&playing, &path, None).is_err(), "cancelled before launch");
+            let (shelf, _) = startup_recents(&d, "", SYSTEMS);
+            assert_eq!(shelf.list[0].path, Path::new(FZERO));
+            assert_eq!(std::fs::read(d.join("recents.json")).unwrap(), before);
+            crate::launch_start::record_playing(&d, system, &path, None);
+            assert!(finish_playing(&playing, &path, None).is_ok());
+            assert!(!playing.exists());
+        }
+    }
+
+    #[test]
     fn first_recovery_launch_shows_the_game_on_continue() {
         let d = TestDir::new("handheld-first-recovery-launch");
-        std::fs::write(d.join("android-playing.json"), serde_json::json!({"path":FZERO,"system":"gb","name":"F-Zero","at":NOW-90}).to_string()).unwrap();
+        crate::launch_start::record_playing(&d, "gb", Path::new(FZERO), Some("F-Zero"));
         // A fresh list (no game ended in this view yet) and no Mobile view history: the cold start before the shelf.
         let (recents, _) = startup_recents(&d, "", SYSTEMS);
         assert_eq!(recents.list.first().map(|r| r.name.as_str()), Some("F-Zero"), "the list the shelf is built from has the game");

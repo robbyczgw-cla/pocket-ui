@@ -329,10 +329,30 @@ fn step_every(fade: Duration, steps: usize) -> Duration {
     fade / steps.max(1) as u32
 }
 
+/// Effective Night light preferences when a temporary hardware switch overlay forces Night light on.
+/// Leaves the user's saved `Prefs` (mode, schedule, strength) completely untouched.
+pub fn effective_prefs(prefs: Prefs, override_on: bool) -> Prefs {
+    if override_on {
+        Prefs { mode: Mode::On, ..prefs }
+    } else {
+        prefs
+    }
+}
+
+/// Global temporary Night light override (RAM-only, e.g. TrimUI Brick side FN switch).
+static OVERRIDE_ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether the temporary RAM-only Night light override is currently active.
+pub fn override_active() -> bool {
+    OVERRIDE_ON.load(Ordering::Relaxed)
+}
+
 struct Shared {
     prefs: Mutex<Prefs>,
     /// Motion is off: a switch is made in one step.
     instant: AtomicBool,
+    /// Temporary hardware switch forcing Night light on without mutating saved `prefs`.
+    override_on: AtomicBool,
 }
 
 /// The night light's thread and the ways to reach it.
@@ -346,12 +366,23 @@ impl Runner {
     /// nothing fades at the start. `emit(level)` is called from the thread for the first step of a change, every
     /// step of a fade and the last.
     pub fn start(prefs: Prefs, shown: u16, fade: Duration, emit: impl Fn(u16) + Send + 'static) -> std::io::Result<Runner> {
+        Self::start_with_override(prefs, false, shown, fade, emit)
+    }
+
+    pub fn start_with_override(
+        prefs: Prefs,
+        override_on: bool,
+        shown: u16,
+        fade: Duration,
+        emit: impl Fn(u16) + Send + 'static,
+    ) -> std::io::Result<Runner> {
         let (poke, rx) = UnixStream::pair()?;
         poke.set_nonblocking(true)?;
         rx.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
             prefs: Mutex::new(prefs),
             instant: AtomicBool::new(false),
+            override_on: AtomicBool::new(override_on),
         });
         let s = shared.clone();
         std::thread::Builder::new()
@@ -363,6 +394,12 @@ impl Runner {
     /// New choices: the thread looks at the clock again.
     pub fn set_prefs(&self, prefs: Prefs) {
         *self.shared.prefs.lock().unwrap() = prefs;
+        self.poke();
+    }
+
+    /// Temporary RAM-only override forcing Night light on without changing saved `prefs`.
+    pub fn set_override(&self, on: bool) {
+        self.shared.override_on.store(on, Ordering::Relaxed);
         self.poke();
     }
 
@@ -463,7 +500,7 @@ impl Timer {
 fn run(shared: &Shared, rx: &UnixStream, mut shown: u16, fade: Duration, emit: &dyn Fn(u16)) {
     let timer = Timer::new();
     loop {
-        let prefs = *shared.prefs.lock().unwrap();
+        let prefs = effective_prefs(*shared.prefs.lock().unwrap(), shared.override_on.load(Ordering::Relaxed));
         let plan = plan(&prefs, clock_unix(), &offset_at);
         if plan.level != shown {
             let steps = if shared.instant.load(Ordering::Relaxed) || fade.is_zero() { Vec::new() } else { fade_levels(shown, plan.level, FADE_STEPS) };
@@ -505,8 +542,17 @@ static RUNNER: OnceLock<Runner> = OnceLock::new();
 
 /// Starts the process's night light thread (once). `emit` gets each white point to show.
 pub fn start(prefs: Prefs, shown: u16, emit: impl Fn(u16) + Send + 'static) {
-    if let Ok(r) = Runner::start(prefs, shown, FADE, emit) {
+    if let Ok(r) = Runner::start_with_override(prefs, override_active(), shown, FADE, emit) {
         let _ = RUNNER.set(r);
+    }
+}
+
+/// Sets the temporary RAM-only Night light override (used by hardware FN switch).
+/// Does not modify saved preferences; releasing it immediately restores the user's mode/schedule.
+pub fn set_override(on: bool) {
+    OVERRIDE_ON.store(on, Ordering::Relaxed);
+    if let Some(r) = RUNNER.get() {
+        r.set_override(on);
     }
 }
 
@@ -762,5 +808,42 @@ mod tests {
         second.save_soon(&dir, |_| {}).expect("queue second save");
         assert!(crate::fsutil::settle(), "card writer settles queued writes before exit");
         assert_eq!(Prefs::load(&dir), second, "newest queued Night light choice wins on disk");
+    }
+
+    #[test]
+    fn temporary_override_overlays_without_mutating_saved_mode_or_schedule() {
+        // Off + override -> warm at saved strength; release -> Off.
+        let off = Prefs { mode: Mode::Off, strength: 4, ..Prefs::default() };
+        assert_eq!(effective_prefs(off, true).level_at(12 * 60), 3800);
+        assert_eq!(effective_prefs(off, false).level_at(12 * 60), 0);
+
+        // Manual On + override -> stays On; release -> stays On (manual setting preserved!).
+        let manual_on = Prefs { mode: Mode::On, strength: 2, ..Prefs::default() };
+        assert_eq!(effective_prefs(manual_on, true).level_at(12 * 60), 5000);
+        assert_eq!(effective_prefs(manual_on, false).level_at(12 * 60), 5000);
+
+        // Scheduled during daytime (12:00) vs nighttime (23:00): release restores exact schedule.
+        let sched = scheduled(21 * 60, 7 * 60);
+        assert_eq!(effective_prefs(sched, true).level_at(12 * 60), 4400);
+        assert_eq!(effective_prefs(sched, false).level_at(12 * 60), 0);
+        assert_eq!(effective_prefs(sched, true).level_at(23 * 60), 4400);
+        assert_eq!(effective_prefs(sched, false).level_at(23 * 60), 4400);
+
+        // Runner responds to set_override(true/false) cleanly without changing saved prefs.
+        let (tx, rx) = mpsc::channel();
+        let run = Runner::start_with_override(off, false, 0, Duration::ZERO, move |lvl| {
+            let _ = tx.send(lvl);
+        })
+        .unwrap();
+        run.set_override(true);
+        assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(1))), Ok(3800));
+        run.set_override(false);
+        assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(1))), Ok(0));
+        // With manual On, releasing override does NOT turn Night light off.
+        run.set_prefs(manual_on);
+        assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(1))), Ok(5000));
+        run.set_override(true);
+        run.set_override(false);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "manual On must stay active after override release");
     }
 }

@@ -257,7 +257,7 @@ def main():
         rc, out = audit(d / "empty-offer.apk", "--lock", str(d / "lock-mgba.json"))
         expect("an empty download list is fine", rc == 0)
         packing = subprocess.run([sys.executable, str(AUDIT.with_name("test-package-cores.py"))], capture_output=True, text=True)
-        expect("the packager puts every core of the lock into the APK and offers none as a download" + ("" if packing.returncode == 0 else ":\n" + packing.stderr[-1500:]),
+        expect("APK, optional downloads and release source patches match the lock" + ("" if packing.returncode == 0 else ":\n" + packing.stderr[-1500:]),
                packing.returncode == 0)
         (d / "src").mkdir()
         rc, out = audit(d / "good.apk", "--sources", str(d / "src"))

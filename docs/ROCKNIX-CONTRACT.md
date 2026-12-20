@@ -322,6 +322,7 @@ Checked by `sys` rows: the `<system>` of that name in `/usr/config/emulationstat
 | `sg-1000` | `/storage/roms/sg-1000` | 4 |
 | `segacd` | `/storage/roms/segacd` | 4 |
 | `megacd` | `/storage/roms/megacd` | 4 |
+| `megacdjp` | - (optional alias folder) | - |
 | `sega32x` | `/storage/roms/sega32x` | 6 |
 | `pcengine` | `/storage/roms/pcengine` | 4 |
 | `tg16` | `/storage/roms/tg16` | 4 |

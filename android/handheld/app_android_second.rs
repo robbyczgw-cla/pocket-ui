@@ -268,7 +268,7 @@ impl App {
     /// while DS, 3DS and GBA DS always keep split-screen behaviour). A game of our player running on the top display
     /// gets the lower display (`PlayerSecond`); one launched on the lower display leaves `PlayerSecond` off so the game
     /// owns that panel natively while the shelf keeps the top display dark.
-    pub(crate) fn android_second_game(&mut self, system: &str, core: &str, path: &std::path::Path, name: &str, hosted: bool) {
+    pub(crate) fn android_second_game(&mut self, system: &str, core: &str, path: &std::path::Path, name: &str, hosted: bool) -> Option<(std::path::PathBuf, Vec<u8>)> {
         let on = self.android_second_chosen();
         let play_on = sd::read_play_on(&self.data_dir, system, Some(path));
         let play = self.lower_play;
@@ -289,10 +289,16 @@ impl App {
         // `startActivity` succeeds or falls back (`nativeLaunchRoute`).
         let lower = targets.player_lower.or(targets.fallback_player_lower);
         let dual = pocket_ui::ds_dual::supports(system, core);
-        let picture = match lower {
-            Some((id, mode)) if mode.has_deck() => self.android_second_pause_picture(id, path, dual),
-            _ => String::new(),
+        // Only paint a `PUILOW04` deck file when the lower mode actually displays one (single-screen PauseDeck stays
+        // pure OLED black), and hand the bytes back so the launch-prep worker writes flash off the UI thread.
+        let pending_write = match lower {
+            Some((id, mode)) if mode.needs_picture(dual) => self.android_second_pause_picture_bytes(id, path, dual),
+            _ => None,
         };
+        let picture = pending_write
+            .as_ref()
+            .map(|(file, _)| file.to_string_lossy().into_owned())
+            .unwrap_or_default();
         // While playing shows the desk or the game's reading: what it has on the card, handed over with the start (empty
         // for black while playing, so a game never carries an earlier one's). A map ScreenScraper lists is fetched
         // meanwhile on a thread of its own, for the next start.
@@ -312,24 +318,18 @@ impl App {
         }
         let (id, mode) = lower.map_or((-1, ""), |(id, m)| (id, m.name()));
         bridge("secondPlayer", &[&id.to_string(), mode, &picture]);
+        pending_write
     }
 
-    /// The paused deck of the game at `path`, at the size of display `id` (the deck's surface there, else the size
-    /// Android lists), in the file our player reads; its path, or "" when it couldn't be written (the player then keeps
-    /// the display black under its pause menu as well).
-    fn android_second_pause_picture(&mut self, id: i32, path: &std::path::Path, ds: bool) -> String {
+    /// Paints the paused deck of the game at `path` at the size of display `id` and returns `(target_path, bytes)` so
+    /// the launch worker can write the 17 MiB file asynchronously off the UI thread.
+    fn android_second_pause_picture_bytes(&mut self, id: i32, path: &std::path::Path, ds: bool) -> Option<(std::path::PathBuf, Vec<u8>)> {
         let surface = self.second.as_ref().filter(|s| s.window.display == id).map(|s| s.window.size.get());
         let listed = STATE.with(|s| s.borrow().pair.as_ref().filter(|p| p.other.id == id).map(|p| (p.other.w, p.other.h)));
-        let Some((w, h)) = surface.filter(|(w, h)| *w > 0 && *h > 0).or(listed).filter(|(w, h)| *w > 0 && *h > 0) else { return String::new() };
+        let (w, h) = surface.filter(|(w, h)| *w > 0 && *h > 0).or(listed).filter(|(w, h)| *w > 0 && *h > 0)?;
         let bytes = self.second_pause_picture(path, w, h, ds);
         let file = pocket_ui::platform::android::data_dir().join(pocket_ui::lower_deck::PICTURE);
-        match pocket_ui::fsutil::replace_file(&file, &bytes) {
-            Ok(()) => file.to_string_lossy().into_owned(),
-            Err(e) => {
-                log::warn!("second display: the paused deck for the player wasn't written: {e}");
-                String::new()
-            }
-        }
+        Some((file, bytes))
     }
 
     /// True while the Presentation currently holds a live `NativeWindow` with non-zero dimensions.

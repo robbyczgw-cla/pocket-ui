@@ -39,6 +39,8 @@ impl Fallback {
 pub enum StartOutcome {
     #[default]
     Unknown,
+    /// The launch was refused or cancelled before play. Never retry a rejected handoff.
+    Rejected,
     NoFrame,
     Shown,
 }

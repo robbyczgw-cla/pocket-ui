@@ -26,6 +26,7 @@ const EGL_PBUFFER_BIT: i32 = 1;
 const EGL_OPENGL_ES2_BIT: i32 = 4;
 const EGL_OPENGL_ES3_BIT: i32 = 0x40;
 const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+pub const EGL_CONTEXT_LOST: i32 = 0x300e;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_QUERIES: [(&str, i32); 4] = [("EGL_VENDOR", 0x3053), ("EGL_VERSION", 0x3054), ("EGL_CLIENT_APIS", 0x308D), ("EGL_EXTENSIONS", 0x3055)];
 
@@ -76,6 +77,8 @@ pub struct Egl {
     context: Handle,
     /// A small pbuffer beside a window surface (`add_pbuffer`), null until made: where the context is current between `on_window`s.
     pbuffer: Handle,
+    /// Which surface is currently bound to `context` on this thread, avoiding redundant `eglMakeCurrent` calls.
+    current_surface: std::cell::Cell<Handle>,
     config: Handle,
     create_pbuffer: unsafe extern "C" fn(Handle, Handle, *const i32) -> Handle,
     swap: unsafe extern "C" fn(Handle, Handle) -> u32,
@@ -201,7 +204,7 @@ impl Egl {
             for (name, v) in [("GL_VERSION", glow::VERSION), ("GL_RENDERER", glow::RENDERER), ("GL_VENDOR", glow::VENDOR), ("GL_SHADING_LANGUAGE_VERSION", glow::SHADING_LANGUAGE_VERSION)] {
                 say(format!("{name}: {}", gl.get_parameter_string(v)));
             }
-            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, config, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, _native: native, _egl: egl, _gles: gles })
+            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, current_surface: std::cell::Cell::new(surface), config, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, _native: native, _egl: egl, _gles: gles })
         }
     }
 
@@ -236,22 +239,44 @@ impl Egl {
         self.on_window(false)
     }
 
-    /// The context current on the window surface (true) or on the pbuffer (`add_pbuffer`, false).
-    pub fn on_window(&self, window: bool) -> Result<(), String> {
+    /// The context current on the window surface (true) or on the pbuffer (`add_pbuffer`, false), returning the EGL error code on failure.
+    pub fn on_window_with_code(&self, window: bool) -> Result<(), (i32, String)> {
         let surface = if window || self.pbuffer.is_null() { self.surface } else { self.pbuffer };
+        if self.current_surface.get() == surface {
+            return Ok(());
+        }
         // SAFETY: display, surfaces and context are alive for as long as `self`.
         if unsafe { (self.make_current)(self.display, surface, surface, self.context) } == 0 {
-            return Err(format!("eglMakeCurrent: EGL error 0x{:x}", unsafe { (self.get_error)() }));
+            self.current_surface.set(std::ptr::null_mut());
+            let code = unsafe { (self.get_error)() };
+            return Err((code, format!("eglMakeCurrent: EGL error 0x{code:x}")));
+        }
+        self.current_surface.set(surface);
+        Ok(())
+    }
+
+    /// Re-validates the context binding unconditionally (used during teardown to detect silent context loss).
+    pub fn ensure_offscreen_current(&self) -> Result<(), String> {
+        self.current_surface.set(std::ptr::null_mut());
+        self.on_window(false)
+    }
+
+    /// The context current on the window surface (true) or on the pbuffer (`add_pbuffer`, false).
+    pub fn on_window(&self, window: bool) -> Result<(), String> {
+        self.on_window_with_code(window).map_err(|(_, e)| e)
+    }
+
+    pub fn swap_with_code(&self) -> Result<(), (i32, String)> {
+        // SAFETY: display and surface are alive and current for as long as `self`.
+        if unsafe { (self.swap)(self.display, self.surface) } == 0 {
+            let code = unsafe { (self.get_error)() };
+            return Err((code, format!("eglSwapBuffers: EGL error 0x{code:x}")));
         }
         Ok(())
     }
 
     pub fn swap(&self) -> Result<(), String> {
-        // SAFETY: display and surface are alive and current for as long as `self`.
-        if unsafe { (self.swap)(self.display, self.surface) } == 0 {
-            return Err(format!("eglSwapBuffers: EGL error 0x{:x}", unsafe { (self.get_error)() }));
-        }
-        Ok(())
+        self.swap_with_code().map_err(|(_, e)| e)
     }
 }
 
@@ -275,37 +300,25 @@ impl Drop for Egl {
     }
 }
 
-/// Compiles and links, or says why not.
+/// Compiles and links, or loads a cached binary via `ProgramCache`, or says why not.
 ///
 /// # Safety
 /// A context is current on this thread.
 pub unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
-    let program = gl.create_program()?;
-    for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
-        let s = gl.create_shader(kind)?;
-        gl.shader_source(s, source);
-        gl.compile_shader(s);
-        if !gl.get_shader_compile_status(s) {
-            return Err(gl.get_shader_info_log(s));
-        }
-        gl.attach_shader(program, s);
-    }
-    gl.link_program(program);
-    if gl.get_program_link_status(program) {
-        Ok(program)
-    } else {
-        Err(gl.get_program_info_log(program))
-    }
+    crate::video_program::ProgramCache::for_context(gl).compile_or_load(gl, vertex, fragment)
 }
 
 /// One triangle over the whole viewport, from gl_VertexID. The texture's first row is the picture's top.
-const VERTEX: &str = "#version 300 es\nout vec2 uv; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }";
+/// `uv_shifted` is computed per vertex so the fragment shader samples directly with hardware `CLAMP_TO_EDGE`
+/// (a non-dependent texture read on PowerVR).
+const VERTEX: &str = "#version 300 es\nuniform vec2 shift; out vec2 uv; out vec2 uv_shifted; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); uv_shifted = uv - shift; gl_Position = vec4(p, 0.0, 1.0); }";
 /// wl_shm's XRGB8888 is B, G, R, X in memory, uploaded as RGBA without a conversion: the shader puts the channels back. `picture` is the
-/// newest picture, slid by `shift` (a part of the screen; the edge repeats, as the CPU's `shift_row` does) and faded towards the page colour
-/// `bg`; `mixing` shows it over the picture `before` (1 only the new one: a page transition; between: a crossfade between two windows).
-/// `gain` and `gain_before` are each picture's Soft look (`Presenter::set_gain`): the colour temperature, night light and extra dim that
-/// pocket-ui multiplied into every pixel on the CPU before (5 ms of a Brick frame), in highp, so it rounds as the CPU's multiply does.
-const FRAGMENT: &str = "#version 300 es\nprecision highp float; uniform sampler2D picture; uniform sampler2D before; uniform vec2 shift; uniform float fade; uniform vec3 bg; uniform float mixing; uniform vec3 gain; uniform vec3 gain_before; in vec2 uv; out vec4 colour; void main() { vec3 now = mix(texture(picture, clamp(uv - shift, 0.0, 1.0)).bgr, bg, fade) * gain; vec3 col = mixing < 1.0 ? mix(texture(before, uv).bgr * gain_before, now, mixing) : now; colour = vec4(col, 1.0); }";
+/// newest picture, slid by `shift` (a part of the screen; the edge repeats via `CLAMP_TO_EDGE`, as the CPU's `shift_row` does) and faded
+/// towards the page colour `bg`; `mixing` shows it over the picture `before` (1 only the new one: a page transition; between: a crossfade
+/// between two windows). `gain` and `gain_before` are each picture's Soft look (`Presenter::set_gain`): the colour temperature, night light
+/// and extra dim that pocket-ui multiplied into every pixel on the CPU before (5 ms of a Brick frame), in highp, so it rounds as the CPU's
+/// multiply does.
+const FRAGMENT: &str = "#version 300 es\nprecision highp float; uniform sampler2D picture; uniform sampler2D before; uniform float fade; uniform vec3 bg; uniform float mixing; uniform vec3 gain; uniform vec3 gain_before; in vec2 uv; in vec2 uv_shifted; out vec4 colour; void main() { vec3 now = mix(texture(picture, uv_shifted).bgr, bg, fade) * gain; vec3 col = mixing < 1.0 ? mix(texture(before, uv).bgr * gain_before, now, mixing) : now; colour = vec4(col, 1.0); }";
 
 /// No Soft look: every channel times one (`Look::multipliers`' fixed point).
 pub const NO_GAIN: [u32; 3] = [65536; 3];
@@ -346,6 +359,13 @@ pub struct Presenter {
     holds: Option<u64>,
     previous_holds: Option<u64>,
     uniforms: [Option<glow::UniformLocation>; 8],
+    /// Last-uploaded per-compose uniforms so steady-state frames skip redundant `glUniform*` calls.
+    last_shift: Option<[u32; 2]>,
+    last_fade: Option<u32>,
+    last_bg: Option<u32>,
+    last_mixing: Option<u32>,
+    last_gain: Option<[u32; 3]>,
+    last_prev_gain: Option<[u32; 3]>,
 }
 
 impl Presenter {
@@ -373,7 +393,26 @@ impl Presenter {
             let uniforms = ["picture", "before", "shift", "fade", "bg", "mixing", "gain", "gain_before"].map(|n| gl.get_uniform_location(program, n));
             gl.uniform_1_i32(uniforms[0].as_ref(), 0);
             gl.uniform_1_i32(uniforms[1].as_ref(), 1);
-            Ok(Presenter { egl, screen, program, texture: textures[0].unwrap(), previous: textures[1].unwrap(), size: (1, 1), previous_size: (1, 1), gain: NO_GAIN, previous_gain: NO_GAIN, holds: None, previous_holds: None, uniforms })
+            Ok(Presenter {
+                egl,
+                screen,
+                program,
+                texture: textures[0].unwrap(),
+                previous: textures[1].unwrap(),
+                size: (1, 1),
+                previous_size: (1, 1),
+                gain: NO_GAIN,
+                previous_gain: NO_GAIN,
+                holds: None,
+                previous_holds: None,
+                uniforms,
+                last_shift: None,
+                last_fade: None,
+                last_bg: None,
+                last_mixing: None,
+                last_gain: None,
+                last_prev_gain: None,
+            })
         }
     }
 
@@ -445,28 +484,45 @@ impl Presenter {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
             let u = &self.uniforms;
-            gl.uniform_2_f32(u[2].as_ref(), look.shift.0 as f32 / w.max(1) as f32, look.shift.1 as f32 / h.max(1) as f32);
-            gl.uniform_1_f32(u[3].as_ref(), look.fade);
-            let c = |s: u32| ((look.bg >> s) & 0xff) as f32 / 255.0;
-            gl.uniform_3_f32(u[4].as_ref(), c(16), c(8), c(0));
-            gl.uniform_1_f32(u[5].as_ref(), look.mixing);
-            let g = |m: [u32; 3]| m.map(|v| v as f32 / 65536.0);
-            let (now, was) = (g(self.gain), g(self.previous_gain));
-            gl.uniform_3_f32(u[6].as_ref(), now[0], now[1], now[2]);
-            gl.uniform_3_f32(u[7].as_ref(), was[0], was[1], was[2]);
-            gl.viewport(0, 0, self.screen.0, self.screen.1);
-            if (w, h) != self.screen {
-                gl.clear_color(0.0, 0.0, 0.0, 1.0);
-                gl.clear(glow::COLOR_BUFFER_BIT);
+            let shift = [look.shift.0 as f32 / w.max(1) as f32, look.shift.1 as f32 / h.max(1) as f32];
+            let shift_bits = shift.map(f32::to_bits);
+            if self.last_shift != Some(shift_bits) {
+                gl.uniform_2_f32(u[2].as_ref(), shift[0], shift[1]);
+                self.last_shift = Some(shift_bits);
             }
-            // Top left: GL's origin is the bottom left.
-            gl.viewport(0, self.screen.1 - h, w, h);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            gl.viewport(0, 0, self.screen.0, self.screen.1);
+            let fade_bits = look.fade.to_bits();
+            if self.last_fade != Some(fade_bits) {
+                gl.uniform_1_f32(u[3].as_ref(), look.fade);
+                self.last_fade = Some(fade_bits);
+            }
+            if self.last_bg != Some(look.bg) {
+                let c = |s: u32| ((look.bg >> s) & 0xff) as f32 / 255.0;
+                gl.uniform_3_f32(u[4].as_ref(), c(16), c(8), c(0));
+                self.last_bg = Some(look.bg);
+            }
+            let mixing_bits = look.mixing.to_bits();
+            if self.last_mixing != Some(mixing_bits) {
+                gl.uniform_1_f32(u[5].as_ref(), look.mixing);
+                self.last_mixing = Some(mixing_bits);
+            }
+            if self.last_gain != Some(self.gain) {
+                let now = self.gain.map(|v| v as f32 / 65536.0);
+                gl.uniform_3_f32(u[6].as_ref(), now[0], now[1], now[2]);
+                self.last_gain = Some(self.gain);
+            }
+            if self.last_prev_gain != Some(self.previous_gain) {
+                let was = self.previous_gain.map(|v| v as f32 / 65536.0);
+                gl.uniform_3_f32(u[7].as_ref(), was[0], was[1], was[2]);
+                self.last_prev_gain = Some(self.previous_gain);
+            }
+            compose_pass(gl, self.screen, (w, h), self.egl.es3);
+            #[cfg(debug_assertions)]
             match gl.get_error() {
                 glow::NO_ERROR => Ok(()),
                 e => Err(format!("GL error 0x{e:x}")),
             }
+            #[cfg(not(debug_assertions))]
+            Ok(())
         }
     }
 
@@ -507,5 +563,131 @@ impl Presenter {
             }
         }
         out
+    }
+}
+
+/// Minimal GL interface for [`compose_pass`] so the TBDR clear and invalidate sequence can be verified with a mock GL recorder.
+trait TbdrComposeGl {
+    unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32);
+    unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32);
+    unsafe fn clear_color_buffer(&self);
+    unsafe fn draw_fullscreen_triangle(&self);
+    unsafe fn invalidate_depth_stencil(&self);
+}
+
+impl TbdrComposeGl for glow::Context {
+    unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32) {
+        self.viewport(x, y, w, h);
+    }
+
+    unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32) {
+        self.clear_color(r, g, b, a);
+    }
+
+    unsafe fn clear_color_buffer(&self) {
+        self.clear(glow::COLOR_BUFFER_BIT);
+    }
+
+    unsafe fn draw_fullscreen_triangle(&self) {
+        self.draw_arrays(glow::TRIANGLES, 0, 3);
+    }
+
+    unsafe fn invalidate_depth_stencil(&self) {
+        self.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH, glow::STENCIL]);
+    }
+}
+
+/// Executes the TBDR compose render pass: unconditionally clears the colour buffer at pass start
+/// (preventing a ~180 MB/s RAM tile load on PowerVR GE8300 even when `picture == screen`), draws the
+/// picture at its top-left viewport, and invalidates unused depth/stencil attachments on GLES 3.
+unsafe fn compose_pass<G: TbdrComposeGl>(gl: &G, screen: (i32, i32), picture: (i32, i32), es3: bool) {
+    gl.set_viewport(0, 0, screen.0, screen.1);
+    gl.set_clear_color(0.0, 0.0, 0.0, 1.0);
+    gl.clear_color_buffer();
+    // Top left: GL's origin is the bottom left.
+    gl.set_viewport(0, screen.1 - picture.1, picture.0, picture.1);
+    gl.draw_fullscreen_triangle();
+    if es3 {
+        gl.invalidate_depth_stencil();
+    }
+    gl.set_viewport(0, 0, screen.0, screen.1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compose_pass, TbdrComposeGl};
+    use std::cell::RefCell;
+
+    #[derive(Debug, PartialEq)]
+    enum Op {
+        Viewport(i32, i32, i32, i32),
+        ClearColor([u8; 4]),
+        ClearColorBuffer,
+        DrawTriangle,
+        InvalidateDepthStencil,
+    }
+
+    #[derive(Default)]
+    struct MockComposeGl {
+        ops: RefCell<Vec<Op>>,
+    }
+
+    impl TbdrComposeGl for MockComposeGl {
+        unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32) {
+            self.ops.borrow_mut().push(Op::Viewport(x, y, w, h));
+        }
+
+        unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32) {
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            self.ops.borrow_mut().push(Op::ClearColor([q(r), q(g), q(b), q(a)]));
+        }
+
+        unsafe fn clear_color_buffer(&self) {
+            self.ops.borrow_mut().push(Op::ClearColorBuffer);
+        }
+
+        unsafe fn draw_fullscreen_triangle(&self) {
+            self.ops.borrow_mut().push(Op::DrawTriangle);
+        }
+
+        unsafe fn invalidate_depth_stencil(&self) {
+            self.ops.borrow_mut().push(Op::InvalidateDepthStencil);
+        }
+    }
+
+    #[test]
+    fn compose_pass_clears_color_and_invalidates_depth_stencil_even_at_fullscreen() {
+        let gl = MockComposeGl::default();
+        unsafe { compose_pass(&gl, (1024, 768), (1024, 768), true) };
+        assert_eq!(
+            *gl.ops.borrow(),
+            vec![
+                Op::Viewport(0, 0, 1024, 768),
+                Op::ClearColor([0, 0, 0, 255]),
+                Op::ClearColorBuffer,
+                Op::Viewport(0, 0, 1024, 768),
+                Op::DrawTriangle,
+                Op::InvalidateDepthStencil,
+                Op::Viewport(0, 0, 1024, 768),
+            ],
+            "fullscreen compose must still clear colour to avoid a PowerVR TBDR tile load"
+        );
+    }
+
+    #[test]
+    fn compose_pass_letterboxes_smaller_picture_at_top_left_and_respects_gles2() {
+        let gl = MockComposeGl::default();
+        unsafe { compose_pass(&gl, (1024, 768), (640, 480), false) };
+        assert_eq!(
+            *gl.ops.borrow(),
+            vec![
+                Op::Viewport(0, 0, 1024, 768),
+                Op::ClearColor([0, 0, 0, 255]),
+                Op::ClearColorBuffer,
+                Op::Viewport(0, 288, 640, 480),
+                Op::DrawTriangle,
+                Op::Viewport(0, 0, 1024, 768),
+            ]
+        );
     }
 }

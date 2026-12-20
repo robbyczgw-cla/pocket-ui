@@ -129,7 +129,8 @@ impl App {
         self.sheet_header(c, SETTINGS_NAME);
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         let sel = sel.min(rows().len() - 1);
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &[("B", "Back"), ("A", "Change")], &desc(rows()[sel], self.button_layout), 4, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &[("B", "Back"), ("A", "Change")], &desc(rows()[sel], self.button_layout), 4, pal().text);
+        let foot = pocket_ui::kit::footer_reserved_top(c.h, 4);
         for (i, r) in rows().iter().enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);

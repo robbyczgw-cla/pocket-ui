@@ -29,9 +29,6 @@ pub const RETRO_GAP: i32 = 6 * retro::U;
 
 /// The most lines an options page's explanation takes (the list scrolls above them).
 const MOST_DESC_LINES: usize = 8;
-/// The most lines an options page keeps for every row's explanation (`list_bottom`); a longer one takes its room only
-/// while its row is selected.
-const STABLE_DESC_LINES: usize = 5;
 
 /// The hints of a row whose value Left/Right change.
 pub const VALUE_HINTS: &[(&str, &str)] = &[("B", "Back"), ("< >", "Change")];
@@ -905,7 +902,7 @@ pub fn paint_options(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &Opt
     let (bottom, need) = if v.picture.is_some() {
         (c.h - (c.h - kit::footer_baseline(c.h) + preview::HELP_LINES as i32 * type_scale::line(SMALL, 10)), preview::HELP_LINES)
     } else {
-        list_bottom(text, c.w, c.h, rows, (&desc, hints), v.description_above_hints.then_some(last_line))
+        list_bottom(text, c.w, c.h, rows, v.footer.map(|f| (f, hints)), v.explanation, v.description_above_hints.then_some(last_line))
     };
     // Three rows at least (the selected one and its neighbours): where an explanation needs more room than that leaves
     // (eight lines in Large text on the Brick), it is cut with "…" at the room there is, never painted over the rows.
@@ -974,13 +971,18 @@ pub fn paint_options(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &Opt
     out
 }
 
-/// The lowest an options page's rows may reach on a `w`×`h` screen, and how many lines that leaves the explanation shown
-/// now (`shown`, with its hints): over the room the page's tallest explanation takes, up to five lines (the same for
-/// every row, so the list doesn't move as the selection does), and over the one shown when it takes more (up to
-/// `MOST_DESC_LINES`; the list shows fewer rows rather than cut it); each as `kit::footer` paints it beside its row's
-/// hints, up to the top of its first line's capitals (`type_scale::mid` is half their height) and a 10 px gap. Over
-/// the hint pill when every line stands beside it.
-fn list_bottom(text: &mut Text, w: i32, h: i32, rows: &[OptRow], shown: (&str, &[(&str, &str)]), full_width_baseline: Option<i32>) -> (i32, usize) {
+/// The lowest an options page's rows may reach on a `w`×`h` screen, and how many lines that leaves the footer:
+/// computed uniformly across EVERY row on the page at `MOST_DESC_LINES` (plus any page-wide `footer`), so the
+/// visible row count never jumps as the selection moves between short and long descriptions.
+fn list_bottom(
+    text: &mut Text,
+    w: i32,
+    h: i32,
+    rows: &[OptRow],
+    footer: Option<(&str, &[(&str, &str)])>,
+    explanation: bool,
+    full_width_baseline: Option<i32>,
+) -> (i32, usize) {
     // The top of `d`'s capitals painted in at most `most` lines beside `hints`, and how many lines it takes.
     let mut top_of = |d: &str, hints: &[(&str, &str)], most: usize| {
         if let Some(last) = full_width_baseline {
@@ -992,12 +994,16 @@ fn list_bottom(text: &mut Text, w: i32, h: i32, rows: &[OptRow], shown: (&str, &
         }
     };
     let (mut bottom, mut need) = (kit::content_bottom(h), 0);
-    let all = rows.iter().map(|r| (r.desc.as_str(), hints_for(Some(r), false), STABLE_DESC_LINES)).chain(std::iter::once((shown.0, shown.1, MOST_DESC_LINES)));
-    for (d, hints, most) in all.collect::<Vec<_>>() {
+    let entries: Vec<(&str, &[(&str, &str)])> = rows
+        .iter()
+        .map(|r| (r.desc.as_str(), hints_for(Some(r), explanation)))
+        .chain(footer)
+        .collect();
+    for (d, hints) in entries {
         if d.trim().is_empty() {
             continue;
         }
-        let (first, lines) = top_of(d, hints, most);
+        let (first, lines) = top_of(d, hints, MOST_DESC_LINES);
         bottom = bottom.min(first - 10);
         need = need.max(lines);
     }
@@ -1568,5 +1574,71 @@ mod tests {
         crate::scaled_layout::set_step((1280, 720), (1280, 720));
         type_scale::set(was_size);
         assert!(faults.is_empty(), "{} pause-page layout faults:\n{}", faults.len(), faults.join("\n"));
+    }
+
+    #[test]
+    fn options_visible_row_count_is_invariant_across_short_and_long_descriptions() {
+        let rows: Vec<OptRow> = (0..12)
+            .map(|i| OptRow {
+                name: format!("Option {i}"),
+                value: "On".into(),
+                desc: if i == 5 {
+                    "A very long technical explanation that wraps across six or seven full lines on compact screens and in Large text, explaining every nuance of the emulator option and how changing it takes effect after restarting the game.".into()
+                } else {
+                    "Short help.".into()
+                },
+                indent: false,
+                fixed: false,
+                action: None,
+            })
+            .collect();
+        let was_size = type_scale::get();
+        let mut faults = Vec::new();
+        for panel in [(640u32, 480u32), (720, 720), (1024, 768), (1920, 1080)] {
+            let logical = crate::scaled_layout::logical_size_for(panel, false);
+            crate::scaled_layout::set_step(logical, panel);
+            let (cw, ch) = logical;
+            for (style, letters) in [
+                (crate::font_style::FontStyle::Barlow, crate::font_style::RetroLetters::Departure),
+                (crate::font_style::FontStyle::Retro, crate::font_style::RetroLetters::Departure),
+            ] {
+                let _s = crate::font_style::for_this_thread(style, letters);
+                let mut text = Text::new();
+                for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                    type_scale::set(size);
+                    let mut counts = Vec::new();
+                    for sel in [0usize, 1, 5, 11] {
+                        let mut px = vec![0u32; (cw * ch) as usize];
+                        let mut hits = HitMap::default();
+                        let corner = Corner::default();
+                        let out = paint_options(
+                            &mut Canvas::new(&mut px, cw, ch),
+                            &mut text,
+                            &mut hits,
+                            &OptionsPage {
+                                heading: Some("Options"),
+                                counts: None,
+                                rows: &rows,
+                                sel,
+                                footer: None,
+                                description_above_hints: false,
+                                explanation: false,
+                                accent: 0x5c5aa8,
+                                corner: &corner,
+                                picture: None,
+                            },
+                        );
+                        let visible = out.rows.iter().filter(|r| r.is_some()).count();
+                        counts.push((sel, visible));
+                    }
+                    if counts.iter().any(|&(_, v)| v != counts[0].1) {
+                        faults.push(format!("{panel:?} {style:?} {size:?}: visible row count jumped: {counts:?}"));
+                    }
+                }
+            }
+        }
+        crate::scaled_layout::set_step((1280, 720), (1280, 720));
+        type_scale::set(was_size);
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 }

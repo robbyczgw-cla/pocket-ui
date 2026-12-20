@@ -55,6 +55,10 @@ pub const VIEW_SETTINGS_FILES: &[&str] = &[
     "sounds.json",
     "haptics.json",
     "curator.json",
+    "shelf_space.json",
+    "softpatches.json",
+    "controllers.json",
+    "fallback.json",
     "library.json",
     "favorites.json",
     "recents.json",
@@ -126,6 +130,19 @@ pub const STANDALONE_EMULATORS: &[StandaloneEmulator] = &[
             "Android/data/xyz.nethersx2.android/files",
             "Android/data/xyz.aethersx2.tturnip/files",
             "Android/data/xyz.aethersx2.cturnip/files",
+        ],
+        save_subdirs: &["memcards", "sstates"],
+        skip_dirs: &[],
+    },
+    StandaloneEmulator {
+        id: "armsx2",
+        label: "ARMSX2 (PS2)",
+        base_dirs: &[
+            "ARMSX2",
+            "armsx2",
+            "Android/data/com.armsx2/files",
+            "Android/data/come.nanodata.armsx2/files",
+            "Android/data/com.armsx2.nightly/files",
         ],
         save_subdirs: &["memcards", "sstates"],
         skip_dirs: &[],
@@ -354,6 +371,7 @@ pub struct Report {
     pub corrupt_skipped: usize,
     pub busy: usize,
     pub failed: usize,
+    pub paused: bool,
     pub error: Option<String>,
 }
 
@@ -1143,6 +1161,7 @@ fn sync_one_file(
     is_restore: bool,
     state: &mut MirrorState,
     expected_sha: Option<&str>,
+    pause_check: &dyn Fn() -> bool,
     report: &mut Report,
 ) -> Option<MirrorFileEntry> {
     let rel_path = Path::new(dst_rel);
@@ -1190,6 +1209,11 @@ fn sync_one_file(
                 });
             }
         }
+    }
+
+    if pause_check() {
+        report.paused = true;
+        return None;
     }
 
     let src_sha = match sha256_nofollow(src) {
@@ -1271,7 +1295,12 @@ fn sync_one_file(
                 sha: d.sha,
             })
         }
-        CopyDecision::Copy => match copy_atomic_nofollow(src, dst_root, rel_path, expected_sha) {
+        CopyDecision::Copy => {
+            if pause_check() {
+                report.paused = true;
+                return None;
+            }
+            match copy_atomic_nofollow(src, dst_root, rel_path, expected_sha) {
             Ok((copied, dst_ms)) => {
                 let (local_ms, mirror_ms) = if is_restore { (dst_ms, copied.ms) } else { (copied.ms, dst_ms) };
                 state.files.insert(
@@ -1308,7 +1337,8 @@ fn sync_one_file(
                 report.failed += 1;
                 None
             }
-        },
+        }
+        }
     }
 }
 
@@ -1339,11 +1369,13 @@ pub fn mirror_now(
         include_standalone,
         known,
         now,
+        &|| false,
     )
 }
 
-/// Non-blocking wrapper for background mirror triggers: skips immediately if another mirror or
-/// restore pass is already running.
+/// Non-blocking wrapper for background mirror triggers: skips immediately if a game or update
+/// paused background I/O (`background_io::paused()`), or if another mirror or restore pass is
+/// already running.
 pub fn try_mirror_now(
     app_files: &Path,
     view_data: &Path,
@@ -1353,6 +1385,9 @@ pub fn try_mirror_now(
     known: &[Known],
     now: u64,
 ) -> Option<Report> {
+    if crate::background_io::paused() {
+        return None;
+    }
     let Ok(_serial) = MIRROR_SERIAL.try_lock() else {
         return None;
     };
@@ -1364,9 +1399,11 @@ pub fn try_mirror_now(
         include_standalone,
         known,
         now,
+        &crate::background_io::paused,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mirror_now_inner(
     app_files: &Path,
     view_data: &Path,
@@ -1375,8 +1412,13 @@ fn mirror_now_inner(
     include_standalone: bool,
     known: &[Known],
     now: u64,
+    pause_check: &dyn Fn() -> bool,
 ) -> Report {
     let mut report = Report::default();
+    if pause_check() {
+        report.paused = true;
+        return report;
+    }
     if let Err(e) = ensure_real_dir_chain(mirror_dir, Path::new("")) {
         if e.kind() == io::ErrorKind::PermissionDenied {
             if fs::symlink_metadata(mirror_dir).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -1421,6 +1463,10 @@ fn mirror_now_inner(
         .collect();
 
     for (key, files) in &games {
+        if pause_check() {
+            report.paused = true;
+            break;
+        }
         // Respect running player lock so we never read a game's files mid-session.
         let lock = match crate::save_copy::try_lock_game(app_files, key) {
             Ok(Some(lock)) => lock,
@@ -1435,9 +1481,16 @@ fn mirror_now_inner(
         };
         let mut game_had_any = false;
         for (rel, src_path) in files {
-            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &mut report) {
+            if pause_check() {
+                report.paused = true;
+                break;
+            }
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, pause_check, &mut report) {
                 manifest.files.insert(rel.clone(), entry);
                 game_had_any = true;
+            }
+            if report.paused {
+                break;
             }
         }
         drop(lock);
@@ -1460,23 +1513,41 @@ fn mirror_now_inner(
             );
             game_entries.insert(key.clone(), meta);
         }
+        if report.paused {
+            break;
+        }
     }
     manifest.games = game_entries.into_values().collect();
 
     // 2. Central settings (allowlisted only, never tokens or caches).
-    let settings = collect_settings(app_files, view_data, &mut report.symlinks_blocked);
-    for (rel, src_path) in &settings {
-        if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &mut report) {
-            manifest.files.insert(rel.clone(), entry);
-            report.settings_files += 1;
+    if !report.paused && !pause_check() {
+        let settings = collect_settings(app_files, view_data, &mut report.symlinks_blocked);
+        for (rel, src_path) in &settings {
+            if pause_check() {
+                report.paused = true;
+                break;
+            }
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, pause_check, &mut report) {
+                manifest.files.insert(rel.clone(), entry);
+                report.settings_files += 1;
+            }
+            if report.paused {
+                break;
+            }
         }
+    } else {
+        report.paused = true;
     }
 
     // 3. Standalone Android emulator saves (read-safe snapshots).
     let mut standalone_seen = Vec::new();
-    if include_standalone {
+    if include_standalone && !report.paused && !pause_check() {
         let discovered = discover_standalone_saves(standalone_roots, &mut report.symlinks_blocked);
         for (emu_id, files) in discovered {
+            if pause_check() {
+                report.paused = true;
+                break;
+            }
             let label = STANDALONE_EMULATORS
                 .iter()
                 .find(|e| e.id == emu_id)
@@ -1484,11 +1555,18 @@ fn mirror_now_inner(
             let mut emu_files = 0usize;
             let mut emu_bytes = 0u64;
             for (sub_rel, src_path) in files {
+                if pause_check() {
+                    report.paused = true;
+                    break;
+                }
                 let rel = format!("{STANDALONE_DIR}/{emu_id}/{sub_rel}");
-                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, &mut report) {
+                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, pause_check, &mut report) {
                     emu_bytes += entry.size;
                     emu_files += 1;
                     manifest.files.insert(rel, entry);
+                }
+                if report.paused {
+                    break;
                 }
             }
             if emu_files > 0 {
@@ -1504,9 +1582,21 @@ fn mirror_now_inner(
                     },
                 );
             }
+            if report.paused {
+                break;
+            }
         }
+    } else if include_standalone && pause_check() {
+        report.paused = true;
     }
     report.standalone_emulators = standalone_seen.clone();
+
+    // Yield immediately before final manifest/state fsyncs if a game or update started,
+    // leaving pending marks intact for the next idle window.
+    if report.paused || pause_check() {
+        report.paused = true;
+        return report;
+    }
 
     // 4. Write manifest atomically after all files are safely in place.
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
@@ -1728,7 +1818,7 @@ fn restore_from_mirror_inner(
                 .and_then(|m| m.files.get(&mirror_rel))
                 .map(|e| e.sha.as_str());
             let before_copied = report.copied_files;
-            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &mut report);
+            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &|| false, &mut report);
             if report.copied_files > before_copied {
                 restored_any = true;
             }
@@ -1752,7 +1842,7 @@ fn restore_from_mirror_inner(
             (view_data, setting_rel.clone())
         };
         let before_copied = report.copied_files;
-        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &mut report);
+        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &|| false, &mut report);
         if entry.is_some() && report.copied_files > before_copied {
             report.settings_files += 1;
         }
@@ -2515,5 +2605,110 @@ mod tests {
         let again = restore_from_mirror(&app_files, &view_data, &mirror_dir, &[], 1_762_000_200);
         assert_eq!(again.error, None);
         assert_eq!(fs::read(&pack).unwrap(), b"PUICHT01-local-pack", "the downloaded pack stays as it is");
+    }
+
+    #[test]
+    fn armsx2_standalone_saves_and_extended_user_configs_mirror_and_restore() {
+        let d = TestDir::new("mirror-armsx2-configs");
+        let app_files = d.join("files");
+        let view_data = app_files.join("handheld");
+        let vol_root = d.join("storage/emulated/0");
+        let mirror_dir = vol_root.join("pocket-ui");
+        fs::create_dir_all(&view_data).unwrap();
+
+        // All 4 newly allowlisted user config files mirror and restore cleanly.
+        for (name, body) in [
+            ("shelf_space.json", br#"{"open":true}"#.as_slice()),
+            ("softpatches.json", br#"{"gba/game.gba":"patch.ips"}"#.as_slice()),
+            ("controllers.json", br#"{"order":["pad1"]}"#.as_slice()),
+            ("fallback.json", br#"{"ps2/ssx3.chd":"armsx2"}"#.as_slice()),
+        ] {
+            write_at(&view_data, name, body, 1_000);
+        }
+        // ARMSX2 saves under all 3 official package IDs are discovered and snapshotted.
+        for pkg in ["com.armsx2", "come.nanodata.armsx2", "com.armsx2.nightly"] {
+            let sub_root = d.join(format!("vol-{pkg}"));
+            let sub_mirror = sub_root.join("pocket-ui");
+            write_at(&sub_root, &format!("Android/data/{pkg}/files/memcards/Mcd001.ps2"), b"PS2-MEMCARD", 1_100);
+            write_at(&sub_root, &format!("Android/data/{pkg}/files/sstates/SLUS.01.p2s"), b"PS2-STATE", 1_100);
+            let rep = mirror_now(&app_files, &view_data, &sub_mirror, &[sub_root], true, &[], 1_762_000_000);
+            assert_eq!(rep.error, None, "pkg={pkg}");
+            assert_eq!(fs::read(sub_mirror.join("standalone-saves/armsx2/memcards/Mcd001.ps2")).unwrap(), b"PS2-MEMCARD", "pkg={pkg}");
+            assert_eq!(fs::read(sub_mirror.join("standalone-saves/armsx2/sstates/SLUS.01.p2s")).unwrap(), b"PS2-STATE", "pkg={pkg}");
+        }
+
+        let report = mirror_now(&app_files, &view_data, &mirror_dir, &[vol_root], false, &[], 1_762_000_000);
+        assert_eq!(report.error, None);
+        let fresh_files = d.join("fresh/files");
+        let fresh_view = fresh_files.join("handheld");
+        fs::create_dir_all(&fresh_view).unwrap();
+        let restored = restore_from_mirror(&fresh_files, &fresh_view, &mirror_dir, &[], 1_762_000_100);
+        assert_eq!(restored.error, None);
+        for name in ["shelf_space.json", "softpatches.json", "controllers.json", "fallback.json"] {
+            assert_eq!(fs::read(fresh_view.join(name)).unwrap(), fs::read(view_data.join(name)).unwrap(), "{name} restored");
+        }
+    }
+
+    #[test]
+    fn background_mirror_skips_when_background_io_is_paused() {
+        let _lock = crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let d = TestDir::new("mirror-paused-skip");
+        let app_files = d.join("files");
+        let view_data = app_files.join("handheld");
+        let mirror_dir = d.join("storage/emulated/0/pocket-ui");
+        fs::create_dir_all(&view_data).unwrap();
+        let key = "a1b2c3d4e5f60708";
+        write_at(&app_files, &format!("saves/{key}/Game.srm"), b"SAVE-BYTES", 1_000);
+        crate::save_copy::mark_pending(&app_files, key).unwrap();
+
+        let _pause = crate::background_io::pause_for_update();
+        assert!(crate::background_io::paused());
+        let skipped = try_mirror_now(&app_files, &view_data, &mirror_dir, &[], false, &[], 1_762_000_000);
+        assert!(skipped.is_none(), "background mirror must skip immediately while background_io::paused()");
+        assert!(!mirror_dir.join(format!("saves/{key}/Game.srm")).exists(), "no save file should be copied while paused");
+        assert!(!mirror_dir.join(MANIFEST).exists(), "mirror.json must not be written while paused");
+        assert_eq!(crate::save_copy::pending(&app_files), vec![key.to_string()], "pending key stays queued");
+    }
+
+    #[test]
+    fn background_mirror_aborts_mid_run_without_final_fsync_or_clearing_pending() {
+        let d = TestDir::new("mirror-paused-mid");
+        let app_files = d.join("files");
+        let view_data = app_files.join("handheld");
+        let mirror_dir = d.join("storage/emulated/0/pocket-ui");
+        fs::create_dir_all(&view_data).unwrap();
+        let key1 = "1111111111111111";
+        let key2 = "2222222222222222";
+        write_at(&app_files, &format!("saves/{key1}/First.srm"), b"FIRST", 1_000);
+        write_at(&app_files, &format!("saves/{key2}/Second.srm"), b"SECOND", 1_000);
+        crate::save_copy::mark_pending(&app_files, key1).unwrap();
+        crate::save_copy::mark_pending(&app_files, key2).unwrap();
+
+        // Pause triggers once the first game's save has been copied.
+        let mirrored_first = mirror_dir.join(format!("saves/{key1}/First.srm"));
+        let rep = mirror_now_inner(
+            &app_files,
+            &view_data,
+            &mirror_dir,
+            &[],
+            false,
+            &[],
+            1_762_000_000,
+            &|| mirrored_first.exists(),
+        );
+        assert!(rep.paused, "mirror pass must abort when pause fires mid-run");
+        assert!(mirrored_first.exists(), "first game finished before pause");
+        assert!(!mirror_dir.join(format!("saves/{key2}/Second.srm")).exists(), "second game must not start once paused");
+        assert!(!mirror_dir.join(MANIFEST).exists(), "final manifest fsync must be skipped when paused");
+        assert_eq!(crate::save_copy::pending(&app_files).len(), 2, "pending keys must stay queued until a full pass");
+
+        // Next idle pass completes cleanly without re-copying the already mirrored first game.
+        let done = mirror_now(&app_files, &view_data, &mirror_dir, &[], false, &[], 1_762_000_100);
+        assert!(!done.paused);
+        assert_eq!(done.unchanged_files, 1);
+        assert_eq!(done.copied_files, 1);
+        assert!(mirror_dir.join(format!("saves/{key2}/Second.srm")).exists());
+        assert!(mirror_dir.join(MANIFEST).exists());
+        assert!(crate::save_copy::pending(&app_files).is_empty());
     }
 }

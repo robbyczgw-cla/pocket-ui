@@ -289,7 +289,8 @@ impl App {
         } else {
             &[("B", "Back"), ("A", "Change")]
         };
-        let bottom = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &note, 4, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &note, 4, pal().text);
+        let bottom = pocket_ui::kit::footer_reserved_top(c.h, 4);
         let (pad, top, row, font) = (NU_PAD, pocket_ui::kit::header_bottom(c.h) + 12, pocket_ui::type_scale::row(66, 36), 36);
         let visible = ((bottom - top) / row).max(1) as usize;
         let first = super::window_start(sel, visible, n);

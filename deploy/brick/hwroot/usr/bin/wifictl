@@ -5,21 +5,36 @@ SYSFS=${BRICK_RFKILL:-/sys/class/rfkill}
 STATE=${BRICK_STATE:-/tmp}
 WPA_INIT=${BRICK_WPA_INIT:-/etc/init.d/wpa_supplicant}
 UDHCPC=${BRICK_UDHCPC:-udhcpc}
+# Serialize the deferred boot request with Settings. Never pass the lock to a daemon.
+mkdir -p "$STATE" || exit 1
+exec 9>"$STATE/brick-wifi.lock"
+flock -x 9 || exit 1
 case "${1:-}" in
-  enable)
-    mkdir -p "$STATE" 2>/dev/null; rm -f "$STATE/wifi-off"
+  boot|enable)
+    if [ "$1" = boot ]; then
+      [ ! -e "$STATE/wifi-off" ] || exit 0
+      # An update can restart the UI during sync, uploads or remote access.
+      # Never reconfigure a working link or renew an existing lease at boot.
+      if grep -q '^wlan0[[:space:]]' "${BRICK_PROC_ROUTE:-/proc/net/route}" 2>/dev/null; then exit 0; fi
+    else
+      rm -f "$STATE/wifi-off"
+    fi
     for r in "$SYSFS"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 0 >"$r/soft"; done
     ${BRICK_IFCONFIG:-ifconfig} wlan0 up 2>/dev/null
-    "${BRICK_PIDOF:-pidof}" wpa_supplicant >/dev/null 2>&1 || { [ -x "$WPA_INIT" ] && "$WPA_INIT" start; }   # TrimUI's own start stopped it when its Wi-Fi setting was off
+    "${BRICK_PIDOF:-pidof}" wpa_supplicant >/dev/null 2>&1 || { [ -x "$WPA_INIT" ] && "$WPA_INIT" start 9>&-; }   # TrimUI's own start stopped it when its Wi-Fi setting was off
     # A udhcpc that kept running through a restarted wpa_supplicant renews its lease (else the default route can stay gone).
-    if pids=$("${BRICK_PIDOF:-pidof}" udhcpc 2>/dev/null); then kill -USR1 $pids 2>/dev/null; else "$UDHCPC" -i wlan0 -b >/dev/null 2>&1; fi
+    if pids=$("${BRICK_PIDOF:-pidof}" udhcpc 2>/dev/null); then
+      [ "$1" = boot ] || kill -USR1 $pids 2>/dev/null
+    else
+      "$UDHCPC" -i wlan0 -b 9>&- >/dev/null 2>&1
+    fi
     ;;
   disable)
-    mkdir -p "$STATE" 2>/dev/null; : >"$STATE/wifi-off"
-    [ -x "$WPA_INIT" ] && "$WPA_INIT" stop
+    : >"$STATE/wifi-off"
+    [ -x "$WPA_INIT" ] && "$WPA_INIT" stop 9>&-
     ${BRICK_KILLALL:-killall} udhcpc 2>/dev/null
     for r in "$SYSFS"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 1 >"$r/soft"; done
     ${BRICK_IFCONFIG:-ifconfig} wlan0 down 2>/dev/null
     ;;
-  *) echo "usage: wifictl enable|disable" >&2; exit 2 ;;
+  *) echo "usage: wifictl boot|enable|disable" >&2; exit 2 ;;
 esac

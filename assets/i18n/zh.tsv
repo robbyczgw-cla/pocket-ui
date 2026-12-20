@@ -7151,6 +7151,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD 需要 BIOS。请将 syscard3.pce 放入已选文件夹，再运行“游戏检查”。
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD 需要 BIOS：请将 syscard3.pce 放入 ROMs/bios。
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD 需要 BIOS：请将 syscard3.pce 放入游戏旁的 bios 文件夹中。
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD 需要 BIOS。请将 bios_CD_U.bin、bios_CD_E.bin 或 bios_CD_J.bin 放入已选文件夹，再运行“游戏检查”。
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD 需要 BIOS：请将 bios_CD_U.bin、bios_CD_E.bin 或 bios_CD_J.bin 放入 ROMs/bios。
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD 需要 BIOS：请将 bios_CD_U.bin、bios_CD_E.bin 或 bios_CD_J.bin 放入游戏旁的 bios 文件夹中。
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System 需要 BIOS。请将 disksys.rom 放入已选文件夹，再运行“游戏检查”。
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System 需要 BIOS：请将 disksys.rom 放入 ROMs/bios。
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System 需要 BIOS：请将 disksys.rom 放入游戏旁的 bios 文件夹中。
@@ -7511,6 +7514,11 @@ Toggle switches fast-forward on and off.	切换模式按一次开启，再按一
 Hold fast-forwards only while the button is held.	长按模式仅在按住按键时快进。
 Button or chord held to rewind.	按住即可倒带的按键或组合键。
 A single button is reserved for rewind and not sent to the game.	单个按键专用于倒带，不会传给游戏。
+{s} turns fast-forward on and off.	{s} 开启或关闭快进。
+Hold {s} to fast-forward.	按住 {s} 快进。
+Fast-forward button is off.	快进按键已关闭。
+Hold {s}. Uses extra battery.	按住 {s} 使用，会额外耗电。
+Rewind button is off. Uses extra battery.	倒带按键已关闭，会额外耗电。
 Toggle	切换
 Menu + R2	菜单 + R2
 Menu + L2	菜单 + L2
@@ -7678,3 +7686,8 @@ Save slots are off in Kids mode	儿童模式下存档槽已关闭
 Tap Load again to go back to slot {n}.	再次点按“读取”以回到槽位 {n}。
 Tap Save again to replace slot {n}.	再次点按“保存”以替换槽位 {n}。
 {n} of {n2} points	{n}/{n2} 分
+Full back	全屏背面
+Look: {s}	画面风格：{s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	示例游戏预览。按 X 可在开机时继续上次的游戏。
+Pick how your shelf looks with your own games. X enables auto-resume.	你的游戏预览。按 X 可在开机时继续上次的游戏。
+Easy + Quick	简约 + 快速

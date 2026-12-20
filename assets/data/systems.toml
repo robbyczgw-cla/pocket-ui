@@ -537,7 +537,7 @@ takes = ["gdi", "cue", "chd", "cdi", "m3u"]
 folders = ["dreamcast"]
 core = "flycast"
 manual_name = "Dreamcast"
-manual_core = "Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators)"
+manual_core = "Flycast by default. TrimUI Brick/Smart Pro also offers Nodosumi. [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators)"
 
 [system.listing]
 name = "Dreamcast"
@@ -551,14 +551,20 @@ folders = ["megacd", "megacdjp"]
 
 [system.catalog]
 name = "Mega CD"
-lookup = ["megacd"]
+lookup = ["megacd", "megacdjp"]
 launcher = "retroarch:clownmdemu"
 colour = 0x6999bf
 takes = ["cue", "chd", "iso", "bin", "m3u"]
 
+[system.pocket_core]
+folders = ["segacd", "megacd", "megacdjp"]
+core = "genesis_plus_gx"
+manual_name = "Sega CD / Mega-CD"
+manual_core = "Genesis Plus GX on ROCKNIX. PicoDrive on TrimUI Brick/Smart Pro and Android. See below for dArkOS and the required BIOS."
+
 [system.listing]
 name = "Mega-CD / Sega CD"
-folders = ["segacd", "megacd"]
+folders = ["segacd", "megacd", "megacdjp"]
 
 # The PC Engine's HuCard goes in like a cartridge.
 [[system]]

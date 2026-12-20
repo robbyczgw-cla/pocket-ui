@@ -259,3 +259,80 @@ fn companion_follows_the_saved_choice_on_both_shelves_and_both_desks() {
     shot(tmp.path(), &lib, &data, &stub, "cozy:0::ul", "en");
     assert!(saved().get("companion").is_none());
 }
+
+/// Structural guard for fixed footer heights: scrolling between rows with short vs. long descriptions must keep
+/// the exact same number of visible rows (and identical row heights) across Cozy extras, Settings categories,
+/// Sleep & power, and Controllers on Normal & Large, Retro & Barlow, and every target resolution.
+#[test]
+fn settings_menus_keep_constant_visible_rows_across_short_and_long_descriptions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = library(tmp.path());
+    let data = lib.join("data");
+    std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"motion":"off"}"#).unwrap();
+
+    let count_rows = |state: &str, size: &str, font: &str, text_size: &str| -> (usize, Vec<i32>) {
+        let png = tmp.path().join("footer-guard.png");
+        let hits = tmp.path().join("footer-guard.hits");
+        let _ = std::fs::remove_file(&hits);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.1);
+        }
+        cmd.args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_SNAPSHOT_SIZE", size)
+            .env("POCKETUI_TEXT_SIZE", text_size)
+            .env("POCKETUI_HITS_OUT", &hits)
+            .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+            .env("POCKETUI_DATA", &data);
+        if font == "retro" {
+            cmd.env("POCKETUI_RETRO", "cocoa");
+        } else {
+            cmd.env("POCKETUI_FONT", "barlow");
+        }
+        let out = cmd.output().expect("run pocket-ui");
+        assert!(out.status.success(), "{state} {size} {font} {text_size}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = std::fs::read_to_string(&hits).unwrap_or_default();
+        let ys: Vec<i32> = text
+            .lines()
+            .filter(|l| l.contains("Row("))
+            .filter_map(|l| l.split_whitespace().nth(1)?.parse().ok())
+            .collect();
+        (ys.len(), ys)
+    };
+
+    // Pairs of (short-description row, long-description row) on the same page.
+    let pages: [(&str, &[&str]); 4] = [
+        ("cozy", &["cozy:0", "cozy:2", "cozy:12", "cozy:21"]),
+        ("settings-look", &["settings:0:0", "settings:0:2", "settings:0:6"]),
+        ("sleep", &["sleep:0", "sleep:1", "sleep:2", "sleep:3"]),
+        ("controllers", &["controllers:0", "controllers:1", "controllers:2"]),
+    ];
+    let mut faults = Vec::new();
+    for size in ["640x480", "720x720", "1024x768", "1920x1080"] {
+        for font in ["barlow", "retro"] {
+            for text_size in ["normal", "large"] {
+                for (name, states) in pages {
+                    let results: Vec<(&str, usize, Vec<i32>)> = states
+                        .iter()
+                        .map(|&st| {
+                            let (n, ys) = count_rows(st, size, font, text_size);
+                            (st, n, ys)
+                        })
+                        .collect();
+                    let expected = results[0].1;
+                    assert!(expected > 0, "{name} {size} {font} {text_size}: no rows recorded");
+                    for (st, n, _) in &results {
+                        if *n != expected {
+                            faults.push(format!("{name} {size} {font} {text_size}: {st} showed {n} rows vs {} showing {expected}", results[0].0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "footer height jumped visible row counts:\n{}", faults.join("\n"));
+}

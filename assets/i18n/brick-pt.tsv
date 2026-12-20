@@ -95,3 +95,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Copie os jogos para as pastas do próprio dArkOS (a parte EASYROMS, uma pasta por sistema) e abra o pocket-ui de novo.
 Sleep failed. Still on.	Falha ao suspender. O dispositivo continua ligado.
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	O relógio parece errado, então o histórico de jogo e as datas dos saves vão ficar erradas. Acerte no dArkOS.
+LEDs: On	LEDs: Ligados
+LEDs: Off	LEDs: Desligados
+Night light: On	Luz noturna: Ligada
+Night light: Off	Luz noturna: Desligada
+Switch Look	Trocar visual
+LEDs on/off	LEDs ligar/desligar
+In games: save to the active slot.	Nos jogos: guarda na ranhura ativa.
+In games: load the active slot.	Nos jogos: carrega a ranhura ativa.
+In games: toggle fast-forward.	Nos jogos: liga ou desliga o avanço rápido.
+In games: hold to rewind.	Nos jogos: mantém premido para recuar.
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	Nos jogos: alterna entre Limpo, Grelha LCD, Transparência de píxeis e TV antiga.
+In games: take a screenshot.	Nos jogos: tira uma captura de ecrã.
+Anywhere: toggle the Brick lights on or off.	Em qualquer lado: liga ou desliga as luzes do Brick.
+Anywhere: toggle Night light on or off.	Em qualquer lado: liga ou desliga a luz noturna.
+Anywhere: open Recent games.	Em qualquer lado: abre Jogos recentes.
+In games: open the pause menu.	Nos jogos: abre o menu de pausa.
+On the shelf: jump to Favourites.	Na prateleira: salta para Favoritos.
+On the shelf: open Search.	Na prateleira: abre Procurar.
+Anywhere: open Quick settings.	Em qualquer lado: abre Definições rápidas.
+Does nothing.	Não faz nada.
+FN switch	Chave FN
+The Brick's lights, the F1 and F2 keys and the FN switch.	As luzes do Brick, as teclas F1 e F2 e a chave FN.
+LEDs off	LEDs desligados
+Temporary override while the side FN switch is down; flipping back restores your setting.	Sobreposição temporária enquanto a chave lateral FN está para baixo; ao voltar repõe a tua definição.
+Mutes audio while down; restores your saved volume when up.	Silencia o som enquanto está para baixo; ao subir repõe o volume guardado.
+Fast-forwards games while down; keeps your shortcut setting intact.	Avança os jogos mais depressa enquanto está para baixo; mantém o teu atalho intacto.
+Turns Night light on while down; restores your mode and schedule when up.	Liga a luz noturna enquanto está para baixo; ao subir repõe o modo e o horário.
+Turns all Brick lights off while down; restores your colours and effects when up.	Desliga todas as luzes do Brick enquanto está para baixo; ao subir repõe as cores e os efeitos.
+Leaves the switch inactive.	Deixa a chave inativa.

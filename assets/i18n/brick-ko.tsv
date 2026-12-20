@@ -95,3 +95,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS 폴더(EASYROMS 파티션, 기기별 폴더)에 게임을 복사한 뒤 pocket-ui를 다시 시작하세요.
 Sleep failed. Still on.	절전 모드로 전환하지 못했습니다. 전원이 켜져 있습니다.
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	시계가 틀린 것 같아서 플레이 기록과 세이브 날짜가 맞지 않아요. dArkOS에서 맞추세요.
+LEDs: On	LED: 켜짐
+LEDs: Off	LED: 꺼짐
+Night light: On	야간 모드: 켜짐
+Night light: Off	야간 모드: 꺼짐
+Switch Look	스타일 전환
+LEDs on/off	LED 켜기/끄기
+In games: save to the active slot.	게임 중: 현재 슬롯에 저장합니다.
+In games: load the active slot.	게임 중: 현재 슬롯을 불러옵니다.
+In games: toggle fast-forward.	게임 중: 빨리 감기를 켜거나 끕니다.
+In games: hold to rewind.	게임 중: 누르고 있으면 되감기합니다.
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	게임 중: 선명, LCD 격자, 픽셀 투명, 브라운관을 순환합니다.
+In games: take a screenshot.	게임 중: 스크린샷을 찍습니다.
+Anywhere: toggle the Brick lights on or off.	어디서나: Brick 조명을 켜거나 끕니다.
+Anywhere: toggle Night light on or off.	어디서나: 야간 모드를 켜거나 끕니다.
+Anywhere: open Recent games.	어디서나: 최근 게임을 엽니다.
+In games: open the pause menu.	게임 중: 일시정지 메뉴를 엽니다.
+On the shelf: jump to Favourites.	선반에서: 즐겨찾기로 이동합니다.
+On the shelf: open Search.	선반에서: 검색을 엽니다.
+Anywhere: open Quick settings.	어디서나: 빠른 설정을 엽니다.
+Does nothing.	아무것도 하지 않습니다.
+FN switch	FN 스위치
+The Brick's lights, the F1 and F2 keys and the FN switch.	Brick의 조명, F1·F2 키, FN 스위치 설정.
+LEDs off	LED 끄기
+Temporary override while the side FN switch is down; flipping back restores your setting.	측면 FN 스위치가 내려가 있는 동안만 임시로 적용되며, 올리면 원래 설정으로 돌아갑니다.
+Mutes audio while down; restores your saved volume when up.	내려가 있는 동안 소리를 끄고, 올리면 저장된 볼륨으로 돌아갑니다.
+Fast-forwards games while down; keeps your shortcut setting intact.	내려가 있는 동안 게임을 빨리 감습니다. 단축키 설정은 그대로 유지됩니다.
+Turns Night light on while down; restores your mode and schedule when up.	내려가 있는 동안 야간 모드를 켜고, 올리면 원래 모드와 일정으로 돌아갑니다.
+Turns all Brick lights off while down; restores your colours and effects when up.	내려가 있는 동안 모든 Brick 조명을 끄고, 올리면 원래 색상과 효과로 돌아갑니다.
+Leaves the switch inactive.	스위치를 사용하지 않습니다.

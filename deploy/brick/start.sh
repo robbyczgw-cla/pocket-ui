@@ -210,15 +210,66 @@ if [ -n "$missing" ]; then
   give_up missing
 fi
 
+file_stamp() {
+  if [ -e "$1" ]; then
+    stat -L -c '%s:%Y' "$1" 2>/dev/null || wc -c <"$1" 2>/dev/null || echo missing
+  else
+    echo missing
+  fi
+}
+
+file_hash() {
+  if [ -r "$1" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+    elif command -v cksum >/dev/null 2>&1; then
+      cksum <"$1" 2>/dev/null | tr -s ' ' ':'
+    else
+      file_stamp "$1"
+    fi
+  else
+    echo missing
+  fi
+}
+
+glibc_cache_key() {
+  printf '%s|%s|%s|%s\n' \
+    "$(cat "$P/RELEASE" 2>/dev/null)" \
+    "$BOARD" \
+    "$(file_stamp "$P/bin/pocket-ui")" \
+    "$(file_stamp "${BRICK_LIBC:-/lib/libc.so.6}")"
+}
+
+check_glibc() {
+  glibc_key=$(glibc_cache_key)
+  if [ ! -e "$D/logs/FIRMWARE-TOO-OLD.txt" ] && [ -f "$STATE/glibc-ok" ] && [ "$(cat "$STATE/glibc-ok" 2>/dev/null)" = "$glibc_key" ]; then
+    say "glibc check: cached"
+    return 0
+  fi
+  out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-ui" --version 2>&1)
+  ver_rc=$?
+  case "$out" in
+    *GLIBC*)
+      rm -f "$STATE/glibc-ok" 2>/dev/null
+      say "the firmware's C library is too old for pocket-ui ($out)"
+      echo "This handheld's firmware is too old for pocket-ui: update TrimUI's firmware to 1.0.4 or later (1.1.1 or later on a Smart Pro), then start again. ($out)" >"$D/logs/FIRMWARE-TOO-OLD.txt"
+      return 1
+      ;;
+  esac
+  rm -f "$D/logs/FIRMWARE-TOO-OLD.txt" 2>/dev/null
+  if [ "$ver_rc" = 0 ]; then
+    mkdir -p "$STATE" 2>/dev/null
+    printf '%s\n' "$glibc_key" >"$STATE/glibc-ok.tmp" 2>/dev/null && mv -f "$STATE/glibc-ok.tmp" "$STATE/glibc-ok" 2>/dev/null
+  fi
+  return 0
+}
+
 # Our programs need the C library of TrimUI's firmware 1.0.4 and later (glibc 2.33); a Smart Pro on 1.0.3 or older has 2.29, and none of
 # them would start, not even the one that paints the failure pictures. Said where a person looks: a file beside boot.log.
-if out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-ui" --version 2>&1) || :; case "$out" in *GLIBC*) true ;; *) false ;; esac; then
-  say "the firmware's C library is too old for pocket-ui ($out)"
-  echo "This handheld's firmware is too old for pocket-ui: update TrimUI's firmware to 1.0.4 or later (1.1.1 or later on a Smart Pro), then start again. ($out)" >"$D/logs/FIRMWARE-TOO-OLD.txt"
+if ! check_glibc; then
   stop_starting
   give_up missing
 fi
-rm -f "$D/logs/FIRMWARE-TOO-OLD.txt" 2>/dev/null
 
 # A chip this card is not made for: a note on the screen, nothing written to its hardware.
 if [ -n "$UNSUPPORTED" ]; then
@@ -277,8 +328,6 @@ fi
 # are the Brick's; another board's raw picture is left alone (its LED count is unknown, docs/TRIMUI-BRICK-PRO.md).
 [ ! -e "$LA/anim_frames_enable" ] || echo 0 >"$LA/anim_frames_enable" 2>/dev/null
 [ "$BOARD" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
-# Wi-Fi: on, unless pocket-ui's own switch put it off (the stand-in wifictl keeps that in $STATE/wifi-off). Not waited for.
-[ -e "$STATE/wifi-off" ] || [ ! -x "$P/hwroot/usr/bin/wifictl" ] || { BRICK_STATE=$STATE "$P/hwroot/usr/bin/wifictl" enable >>"$LOG" 2>&1 & }
 
 # --- 4. /storage --------------------------------------------------------------------------------------------------
 # pocket-ui looks for everything below /storage (ROCKNIX's layout). The card's folders are bound there. The folder
@@ -286,8 +335,69 @@ fi
 # authorized_keys: SSH keys for Remote access, empty until the player puts some in (made here, not in the card zip, so copying a new
 # card over this one keeps them).
 [ -e "$D/authorized_keys" ] || : >"$D/authorized_keys" 2>/dev/null
+ensure_rom_dirs() {
+  set --
+  for s in $COVER_SYSTEMS; do
+    [ -d "$CARD/Roms/$s" ] || set -- "$@" "$CARD/Roms/$s"
+  done
+  [ $# -eq 0 ] || mkdir -p "$@"
+}
+
+cover_system_active() {
+  cs_dir=$CARD/Roms/$1
+  for cs_f in "$cs_dir"/*; do
+    case "$cs_f" in
+      "$cs_dir/*"|"$cs_dir/README.txt"|"$cs_dir/readme.txt") ;;
+      *) [ -e "$cs_f" ] && return 0 ;;
+    esac
+  done
+  if [ -d "$cs_dir/.media" ]; then
+    [ -e "$cs_dir/.media/.missing" ] && return 0
+    for cs_f in "$cs_dir/.media"/*; do
+      [ -e "$cs_f" ] && return 0
+    done
+  fi
+  cs_dst=$STORAGE/.config/pocket-ui/covers/$1
+  if [ -d "$cs_dst" ]; then
+    [ -e "$cs_dst/.missing" ] && return 0
+    for cs_f in "$cs_dst"/*; do
+      [ -e "$cs_f" ] && return 0
+    done
+  fi
+  return 1
+}
+
+mount_cover_systems() {
+  cs_mounts=$(cat "${BRICK_MOUNTS:-/proc/mounts}" 2>/dev/null)
+  cs_todo=
+  set --
+  for s in $COVER_SYSTEMS; do
+    cover_system_active "$s" || continue
+    cs_dst=$STORAGE/.config/pocket-ui/covers/$s
+    case "$cs_mounts" in
+      *" $cs_dst "*) continue ;;
+    esac
+    cs_src=$CARD/Roms/$s/.media
+    [ -d "$cs_src" ] || set -- "$@" "$cs_src"
+    [ -d "$cs_dst" ] || set -- "$@" "$cs_dst"
+    cs_todo="$cs_todo $s"
+  done
+  [ $# -eq 0 ] || mkdir -p "$@"
+  for s in $cs_todo; do
+    cs_src=$CARD/Roms/$s/.media
+    cs_dst=$STORAGE/.config/pocket-ui/covers/$s
+    # Keep any cover saved before this folder had a bind mount (for example, a Wi-Fi upload into an empty system).
+    for cs_f in "$cs_dst"/* "$cs_dst/.missing"; do
+      [ -e "$cs_f" ] || continue
+      cs_base=${cs_f##*/}
+      [ -e "$cs_src/$cs_base" ] || mv "$cs_f" "$cs_src/$cs_base" 2>/dev/null
+    done
+    mount --bind "$cs_src" "$cs_dst" >>"$LOG" 2>&1 || say "bind of the $s covers failed"
+  done
+}
+
 mkdir -p "$D/storage/roms" "$D/storage/.config/pocket-ui" "$D/storage/.config/emulationstation" "$D/storage/pocket-ui" "$D/storage/cores" "$CARD/Roms" "$CARD/Saves/savestates"
-for s in $COVER_SYSTEMS; do mkdir -p "$CARD/Roms/$s"; done
+ensure_rom_dirs
 # Engine data is checked once per release; unchanged files are read, never recopied. The helper uses idle I/O, a
 # 2 MiB/s write budget, chunk fsyncs and atomic replacement. It invalidates the marker before changing any file,
 # so a failed update's rollback also repairs partially seeded new data from the old app's bundled files.
@@ -322,11 +432,8 @@ if [ -z "${BRICK_NO_MOUNT:-}" ]; then
   mount --bind "$CARD/Saves/savestates" "$STORAGE/roms/savestates" >>"$LOG" 2>&1 || say "bind of Saves failed"
   mount --bind "$P/cores" "$STORAGE/cores" >>"$LOG" 2>&1 || say "bind of cores failed"
   # Covers lie next to the games: Roms/<system>/.media/<game file name without extension>.png is where pocket-ui keeps (and looks for) its box art
-  # (`covers.rs`: <data>/covers/<system>/<stem>.png), so each system's .media is bound there. Pictures from another card's .media folders work as they are.
-  for s in $COVER_SYSTEMS; do
-    mkdir -p "$CARD/Roms/$s/.media" "$STORAGE/.config/pocket-ui/covers/$s"
-    mount --bind "$CARD/Roms/$s/.media" "$STORAGE/.config/pocket-ui/covers/$s" >>"$LOG" 2>&1 || say "bind of the $s covers failed"
-  done
+  # (`covers.rs`: <data>/covers/<system>/<stem>.png), so each active system's .media is bound there. Pictures from another card's .media folders work as they are.
+  mount_cover_systems
   # Never write on: without these binds /storage would be the Brick's own flash, and saves would end up there.
   for m in "$STORAGE" "$STORAGE/roms" "$STORAGE/roms/savestates"; do
     grep -q " $m " /proc/mounts 2>/dev/null || { say "$m is not a mount of the card: stopping"; give_up crashed; }
@@ -408,6 +515,7 @@ export BRICK_STATE=$STATE BRICK_HW=$P/bin/brick-hw BRICK_SPEAKER=${BRICK_SPEAKER
 # The Settings writer uses this same state folder. Both volume restore and the watcher inherit this single path.
 # Older launchers read a file beside storage/. Keep it for rollback, but never replace a newer Settings choice with it.
 export BRICK_SLIDER_CFG="$STATE/brick-slider" BRICK_SLIDER_MUTED=${BRICK_SLIDER_MUTED:-1}
+export BRICK_SLIDER_STATE="$RUN/brick-slider.state"
 if [ ! -e "$BRICK_SLIDER_CFG" ] && [ -f "$D/brick-slider" ]; then
   mkdir -p "$STATE"
   if cp "$D/brick-slider" "$BRICK_SLIDER_CFG.migrating" && mv "$BRICK_SLIDER_CFG.migrating" "$BRICK_SLIDER_CFG"; then
@@ -417,20 +525,11 @@ if [ ! -e "$BRICK_SLIDER_CFG" ] && [ -f "$D/brick-slider" ]; then
   fi
 fi
 [ "$BOARD" = brick ] || export BRICK_NO_SLIDER=1
-[ -x "$P/hwroot/usr/bin/volume" ] && "$P/hwroot/usr/bin/volume" restore >>"$LOG" 2>&1
-# Network time, one try in the background (Wi-Fi may need a few seconds; the clock page can ask again). Without a right
-# clock the TLS of every download fails, so the try matters more than the display does. Never blocks the start.
-{ sleep "${BRICK_NTP_DELAY:-5}"; "$P/hwroot/usr/bin/systemctl" restart systemd-timesyncd && say "network time set the clock" || say "network time did not answer (ntpd or no network)"; } >>"$LOG" 2>&1 &
-
-# After the volume is restored, so a slider found in the muted position keeps the speaker off.
-# The mute slider (gpio243): the position that means "muted" is BRICK_SLIDER_MUTED: 1, the slider down (read on the real Brick with its owner, 03.11.; 0 is up),
-# and the sound chip's switches are `volume mute|unmute`. Settings > Lights & buttons > Mute slider writes "mute" or "nothing" to $BRICK_SLIDER_CFG.
-# The Pro boards have no verified mute-slider semantics: nothing follows that pin there (BRICK_NO_SLIDER also keeps `volume restore` from reading it).
-if [ "$BOARD" = brick ]; then
-  BRICK_SLIDER_CMD="$P/hwroot/usr/bin/volume" "$P/bin/brick-hw" slider-watch >>"$LOG" 2>&1 &
-  SLIDERPID=$!
-else
-  SLIDERPID=
+# Overlap mixer setup with the remaining services and graphics probe.
+VOLUMEPID=
+if [ -x "$P/hwroot/usr/bin/volume" ]; then
+  "$P/hwroot/usr/bin/volume" restore >>"$LOG" 2>&1 &
+  VOLUMEPID=$!
 fi
 # The network keeper: a lost default route on wlan0 gets its lease renewed (brick-net; seen on the real Brick after a Wi-Fi restart).
 BRICK_NET_LOG="$LOG" "$P/hwroot/usr/bin/brick-net" watch >/dev/null 2>&1 &
@@ -462,10 +561,12 @@ fi
 # Remote access is off after a restart (as on ROCKNIX), unless this is a developer card (storage/.config/pocket-ui/dev-ssh)
 # or an active pocket-ui SSH session across an update restart ($RUN/pocket-ui-ssh-on). On regular cards, stop any stock
 # firmware SSH daemon left listening on port 22.
+SSHSTOPPID=
 if [ -e "$STATE/dev-ssh" ]; then
   "$HW/usr/bin/brick-ssh" start >>"$LOG" 2>&1 &
 elif [ ! -e "$RUN/pocket-ui-ssh-on" ]; then
-  "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1
+  "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1 &
+  SSHSTOPPID=$!
 fi
 
 # --- 6. the bridge and pocket-ui ----------------------------------------------------------------------------------
@@ -483,25 +584,60 @@ export POCKETUI_TAILSCALE=$HW/usr/bin/tailscale POCKETUI_TS_PROXY=http://${BRICK
 [ -n "${POCKETUI_LANG:-}" ] && export POCKETUI_LANG
 mkdir -p "$RUN"
 
+gl_lib_hash() {
+  if [ -n "${BRICK_GL_LIB:-}" ]; then file_hash "$BRICK_GL_LIB"; return; fi
+  for gl_l in "$FW/lib/libEGL.so" "$FW/lib/libEGL.so.1" "$FW/lib/libIMGegl.so" /usr/lib/libEGL.so /usr/lib/libEGL.so.1; do
+    if [ -r "$gl_l" ]; then file_hash "$gl_l"; return; fi
+  done
+  echo none
+}
+
+gl_probe_cache_key() {
+  printf '%s|%s|%s|%s|%s|%s\n' \
+    "$(cat "$P/RELEASE" 2>/dev/null)" \
+    "${BRICK_KERNEL:-$(uname -r 2>/dev/null)}" \
+    "$BOARD" \
+    "${POCKET_GL_WINDOW:-null}" \
+    "$(file_hash "$P/bin/brick-egl")" \
+    "$(gl_lib_hash)"
+}
+
+drop_gl_cache() {
+  rm -f "$STATE/gl-probe-ok" 2>/dev/null
+}
+
 # The GPU draws transitions and windows through pocket-fb --gl (docs/TRIMUI-BRICK.md, "The GPU"); on this card nothing else holds the GPU,
 # so it is on by default (POCKET_BRICK_GL=0 or a file pocket-ui/gl-off turns it off). brick-egl may crash or hang inside the driver, so
-# it is asked once in a process of its own with a time limit; if that fails, or the bridge or pocket-ui ends at once with the GPU on,
-# the CPU copy runs and boot.log says so.
+# it is asked once in a process of its own with a time limit (cached per release, kernel, board, window, brick-egl and EGL library);
+# if that fails, or the bridge or pocket-ui ends at once with the GPU on, the cache is cleared and the CPU copy runs and boot.log says so.
 FBGL=
 # gl-off is the player's choice, so it lives next to storage/ (D), not in the program folder an update replaces.
 if [ "${POCKET_BRICK_GL:-1}" = 0 ] || [ -e "$D/gl-off" ]; then say "GL: off by choice: CPU copy"
 elif [ ! -x "$P/bin/brick-egl" ]; then say "GL: no bin/brick-egl: CPU copy"
 else
-  # Our pictures hold the GPU on the Smart Pro: the starting picture goes before the probe asks for it.
-  if [ -n "$STILL_GL" ] && [ -n "$STARTING" ]; then stop_starting; fi
-  "$P/bin/brick-egl" --probe --window "${POCKET_GL_WINDOW:-null}" >>"$LOG" 2>&1 &
-  gp=$!
-  ( sleep "${BRICK_GL_PROBE_SECONDS:-10}"; kill -KILL "$gp" 2>/dev/null ) >/dev/null 2>&1 &
-  gk=$!
-  wait "$gp"; gc=$?
-  kill "$gk" 2>/dev/null
-  if [ "$gc" = 0 ]; then FBGL="--gl --gl-window ${POCKET_GL_WINDOW:-null} $GL_TRUST"; say "GL: the probe works, the screen goes through the GPU"
-  else say "GL: the probe failed (exit $gc): CPU copy"; fi
+  gl_key=$(gl_probe_cache_key)
+  if [ -f "$STATE/gl-probe-ok" ] && [ "$(cat "$STATE/gl-probe-ok" 2>/dev/null)" = "$gl_key" ]; then
+    FBGL="--gl --gl-window ${POCKET_GL_WINDOW:-null} $GL_TRUST"
+    say "GL: probe cached, the screen goes through the GPU"
+  else
+    # Our pictures hold the GPU on the Smart Pro: the starting picture goes before the probe asks for it.
+    if [ -n "$STILL_GL" ] && [ -n "$STARTING" ]; then stop_starting; fi
+    "$P/bin/brick-egl" --probe --window "${POCKET_GL_WINDOW:-null}" >>"$LOG" 2>&1 &
+    gp=$!
+    ( sleep "${BRICK_GL_PROBE_SECONDS:-10}"; kill -KILL "$gp" 2>/dev/null ) >/dev/null 2>&1 &
+    gk=$!
+    wait "$gp"; gc=$?
+    kill "$gk" 2>/dev/null
+    if [ "$gc" = 0 ]; then
+      FBGL="--gl --gl-window ${POCKET_GL_WINDOW:-null} $GL_TRUST"
+      mkdir -p "$STATE" 2>/dev/null
+      printf '%s\n' "$gl_key" >"$STATE/gl-probe-ok.tmp" 2>/dev/null && mv -f "$STATE/gl-probe-ok.tmp" "$STATE/gl-probe-ok" 2>/dev/null
+      say "GL: the probe works, the screen goes through the GPU"
+    else
+      drop_gl_cache
+      say "GL: the probe failed (exit $gc): CPU copy"
+    fi
+  fi
 fi
 
 # Each run's own files (run_ui): pocket-ui notes its first picture in the frame file (POCKETUI_FRAME_FILE,
@@ -510,6 +646,18 @@ fi
 # No TERM trap for the watcher: a trap would hold a TERM to the launcher until pocket-ui ends; the watcher instead ends
 # itself within a second of its launcher (watch_ui).
 RUNS=0; WATCHPID=
+# Join before either the slider or the UI can touch the mixer, and before
+# Remote access can start a listener that the stock cleanup would stop.
+[ -z "$VOLUMEPID" ] || wait "$VOLUMEPID"
+# Only the Brick has a mute slider. Restore already respects its position.
+if [ "$BOARD" = brick ]; then
+  BRICK_SLIDER_CMD="$P/hwroot/usr/bin/volume" "$P/bin/brick-hw" slider-watch >>"$LOG" 2>&1 &
+  SLIDERPID=$!
+else
+  SLIDERPID=
+fi
+[ -z "$SSHSTOPPID" ] || wait "$SSHSTOPPID"
+
 # Ends the bridge: TERM, and KILL after STOP_SECS when it is still there (a bridge that ignores TERM used to keep the
 # launcher waiting for ever). Bounded like the GL probe: a timer process, no `timeout` on the Brick.
 stop_bridge() {
@@ -525,7 +673,7 @@ stop_bridge() {
 # normal run with a picture that lasts STABLE_SECS makes its version the card's known good one; one without never does.
 # It ends with its launcher.
 watch_ui() {
-  i=0
+  i=0; wifi_checked=
   while :; do
     sleep 1; i=$((i + 1))
     kill -0 "$2" 2>/dev/null || return 0
@@ -541,7 +689,23 @@ watch_ui() {
         kill -KILL "$pid" 2>/dev/null
         return 0
       fi
-    elif [ "$i" -ge "$STABLE_SECS" ]; then
+      continue
+    fi
+    # The radio shares bandwidth with the card. Only bring it up after a
+    # picture, without blocking the watchdog or disturbing an existing link.
+    if [ -z "$wifi_checked" ]; then
+      wifi_checked=1
+      if [ ! -e "$STATE/wifi-off" ] && [ -x "$HW/usr/bin/wifictl" ]; then
+        (
+          "$HW/usr/bin/wifictl" boot
+          # Give the radio time to associate before the one-shot clock sync.
+          [ ! -e "$STATE/ntp-synced" ] && [ ! -e "$STATE/wifi-off" ] || exit 0
+          sleep "${BRICK_NTP_DELAY:-5}"
+          "$HW/usr/bin/systemctl" restart systemd-timesyncd && say "network time set the clock" || say "network time did not answer (ntpd or no network)"
+        ) >>"$LOG" 2>&1 &
+      fi
+    fi
+    if [ "$i" -ge "$STABLE_SECS" ]; then
       if [ "$1" != safe ] && cp "$P/RELEASE" "$KNOWN_GOOD.new" 2>/dev/null && mv -f "$KNOWN_GOOD.new" "$KNOWN_GOOD"; then
         say "$(cat "$P/RELEASE" 2>/dev/null) ran $STABLE_SECS s: the known good version on this card"
       fi
@@ -586,7 +750,7 @@ while :; do
   if [ ! -S "$WL" ] || [ ! -S "$IPC" ]; then
     say "pocket-fb did not come up (sockets missing)"
     stop_bridge
-    if [ -n "$FBGL" ]; then say "GL: the bridge stopped with it: CPU copy"; FBGL=; continue; fi
+    if [ -n "$FBGL" ]; then say "GL: the bridge stopped with it: CPU copy"; drop_gl_cache; FBGL=; continue; fi
     rc=99; started=$(date +%s)
   else
     started=$(date +%s)
@@ -614,11 +778,11 @@ while :; do
   gl_dropped=
   if [ "$ran" -lt "$FAST_END" ]; then
     fast=$((fast + 1))
-    [ -n "$FBGL" ] && { say "GL: pocket-ui ended at once with the GPU on: CPU copy from now on"; FBGL=; gl_dropped=1; }
+    [ -n "$FBGL" ] && { say "GL: pocket-ui ended at once with the GPU on: CPU copy from now on"; drop_gl_cache; FBGL=; gl_dropped=1; }
   else fast=0; fi
   # The first black screen with the GPU on may be the GPU's (a stalled GL bridge): the CPU copy next, not a crash. A black
   # screen on the CPU copy counts.
-  if [ -n "$black" ] && [ -n "$FBGL" ]; then say "GL: no picture with the GPU on: CPU copy from now on"; FBGL=; gl_dropped=1; fi
+  if [ -n "$black" ] && [ -n "$FBGL" ]; then say "GL: no picture with the GPU on: CPU copy from now on"; drop_gl_cache; FBGL=; gl_dropped=1; fi
   # A just-installed version that ends before it confirmed itself did not start: the way back, at once (give_up ends with 76).
   # Only the GPU's own way back (CPU copy) gets one more try first.
   if pending && [ -z "$gl_dropped" ]; then

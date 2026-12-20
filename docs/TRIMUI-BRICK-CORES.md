@@ -1,6 +1,6 @@
 # Additional cores on the standalone Brick card
 
-The card builds seven additional software cores (and three 3D cores, below) from the ROCKNIX 20261001 commits linked in `NOTICE.md`:
+The card builds seven additional software cores (and four 3D cores, below) from the ROCKNIX 20261001 commits linked in `NOTICE.md`:
 Beetle NeoPop, Beetle WonderSwan, Beetle PCE Fast, Handy, Stella, ProSystem and FBNeo.
 `scripts/brick-build-cores.sh` targets aarch64/glibc 2.33, includes source archives and licence files,
 normalises the Beetle filenames to pocket-core's `beetle_*` names, and links with `-z nodelete`.
@@ -17,10 +17,18 @@ free-software licence. It also prohibits soliciting donations for a project usin
 condition before distributing a card as part of such a project. Its ROM sets must match commit `f3b7749`. No ROMs or BIOS are included.
 CPS3 and large arcade games are especially dependent on the game, CPU speed and memory.
 
-The 3D cores (`mupen64plus_next`, `ppsspp`, `flycast`; GLES 3, no Vulkan) are built by the same script with zig 0.17.0 against the Brick's own
-`libGLESv2.so.2` / `libEGL.so.1` (link time only, never shipped) and the pinned Khronos API headers; they run through the GLES context of
-`src/brick_gles.rs`. mupen64plus_next uses its `arm64_cortex_a53_gles3` target (aarch64 dynarec), PPSSPP its libretro CMake target (`USING_GLES2`, ARM64
-JIT, bundled ffmpeg for linux/aarch64), Flycast `-DLIBRETRO=ON -DUSE_GLES=ON`. Their licences are mixed (GPL-2.0-only parts, GPL-3.0 xBRZ), see `NOTICE.md`.
+The 3D cores (`mupen64plus_next`, `ppsspp`, `flycast`, `nodosumi`; GLES 3, no Vulkan) are built by the same script with zig 0.17.0 using
+`-mcpu=cortex_a53` and `-O3` (portable glibc-2.17 cores `armgba` and `dsperate` stay generic so `armgba` keeps its pinned SHA-256).
+`mupen64plus_next`, `ppsspp` and `flycast` link against the Brick's own `libGLESv2.so.2` / `libEGL.so.1` (link time only, never shipped) and the pinned
+Khronos API headers; `nodosumi` (v1.4.0, GPL-3.0-or-later, with stability patches `scripts/nodosumi/pr-3.patch` to `pr-7.patch`) loads GLES 3 at
+runtime through libretro's `get_proc_address`. All four run through the GLES context of `src/brick_gles.rs`.
+Dreamcast defaults to Flycast. Runs on offers Nodosumi when installed. Each core keeps separate states and memory cards.
+`ppsspp` applies upstream PowerVR GE8300 fixes (`scripts/ppsspp/powervr-copy-image.patch` from `33a9c97ff1` and `gles3-init-fallback.patch` from
+`2b9d556772`, GPL-2.0-or-later) before archiving its corresponding source, preventing null `glCopyImageSubDataOES` crashes on PowerVR GE8300.
+The last patch, `scripts/ppsspp/no-xbrz-linux-aarch64.patch`, removes xBRZ and replaces cpu_features with Linux HWCAP detection.
+Flycast uses the PowerVR defaults in `BRICK_FLYCAST` in `src/core_options.rs`.
+mupen64plus_next uses its `arm64_cortex_a53_gles3` target (aarch64 dynarec), PPSSPP its libretro CMake target (`USING_GLES2`, ARM64
+JIT, bundled ffmpeg for linux/aarch64), Flycast `-DLIBRETRO=ON -DUSE_GLES=ON`, and Nodosumi `-DBUILD_LIBRETRO=ON -DA64_JIT=ON`. See `NOTICE.md` for the licence of each core.
 On the Brick card (Brick and Smart Pro) PPSSPP starts with Frameskip disabled (auto frameskip off), the PSP's own
 480x272, the JIT and fast memory (`BRICK_PPSSPP` in `src/core_options.rs`): on the Brick, GTA: Chinatown Wars runs at
 full 30 real game fps (60 Hz paced, 8.9 ms core median, 0 missed refreshes in steady state, 0 ALSA xruns, 0 active
@@ -35,6 +43,9 @@ texture GLideN64 makes (`brick_gles::tex_storage_2d`; the PowerVR driver hands o
 melonDS DS has a software renderer, but full-speed A53 performance has not been
 established and the Brick has neither a touchscreen nor sticks for the current pointer mapping.
 DraStic performance is not evidence for melonDS performance.
+
+On Linux, run `scripts/ppsspp/test-linux-aarch64.sh PATH` on an unpacked PPSSPP tree at the pinned revision with its
+submodules, before applying the Linux patch. It tests the available filters and the scaling of older saved choices.
 
 Verification: `scripts/test-brick-card.sh`; `cargo test --profile gate --features brick --lib brick_profile`;
 `scripts/brick-core-check.sh CORES_DIR SYSROOT ROMS_DIR` with the Brick's own loader and C libraries in

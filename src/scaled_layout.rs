@@ -143,8 +143,36 @@ pub fn grid_for(logical: (u32, u32), panel: (u32, u32)) -> u32 {
     if g <= 8 { g } else { 1 }
 }
 
+thread_local! {
+    /// Per-thread step/grid override for off-thread companion rendering (`with_step`), avoiding writes to the
+    /// process-global atomics used by the main UI/GL thread.
+    static STEP_OVERRIDE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `paint` with `step()` and `grid()` overridden for `logical` on `panel` on the current thread only,
+/// without touching the process-global atomics or `type_scale::set_screen`.
+pub fn with_step<R>(logical: (u32, u32), panel: (u32, u32), paint: impl FnOnce() -> R) -> R {
+    struct Guard(Option<(u32, u32)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            STEP_OVERRIDE.with(|o| o.set(self.0));
+        }
+    }
+    let step = if panel.0 > 0 && logical.0 % panel.0 == 0 && logical.0 / panel.0 == logical.1 / panel.1.max(1) {
+        logical.0 / panel.0
+    } else {
+        1
+    };
+    let grid = grid_for(logical, panel).max(1);
+    let _guard = Guard(STEP_OVERRIDE.with(|o| o.replace(Some((step.max(1), grid)))));
+    paint()
+}
+
 /// `grid_for` of the canvas and panel `set_step` was told last.
 pub fn grid() -> u32 {
+    if let Some((_, g)) = STEP_OVERRIDE.with(|o| o.get()) {
+        return g.max(1);
+    }
     #[cfg(not(test))]
     let v = GRID.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
@@ -153,6 +181,9 @@ pub fn grid() -> u32 {
 }
 
 pub fn step() -> u32 {
+    if let Some((s, _)) = STEP_OVERRIDE.with(|o| o.get()) {
+        return s;
+    }
     #[cfg(not(test))]
     let v = STEP.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
@@ -255,21 +286,48 @@ impl ScaledFrame {
     /// Paints over the last whole frame (only what changed, e.g. the Cabinet's TV) and shows it. False, painting
     /// nothing, when there is no whole frame of this size to paint over.
     pub fn render_partial(&mut self, output: &mut [u32], panel: (u32, u32), paint: &mut dyn FnMut(&mut [u32], u32, u32)) -> bool {
+        self.render_partial_rows(output, panel, &mut |pixels, w, h| {
+            paint(pixels, w, h);
+            crate::damage::Rows::All
+        })
+        .is_some()
+    }
+
+    /// Like [`render_partial`](Self::render_partial), returning the dirty panel rows reported by `paint` so damage
+    /// tracking can skip hashing untouched rows. Maps logical row spans to panel rows when scaled.
+    pub fn render_partial_rows(
+        &mut self,
+        output: &mut [u32],
+        panel: (u32, u32),
+        paint: &mut dyn FnMut(&mut [u32], u32, u32) -> crate::damage::Rows,
+    ) -> Option<crate::damage::Rows> {
         let logical = logical_size(panel);
         if self.kept != Some(logical) || self.pixels.len() != logical.0 as usize * logical.1 as usize {
-            return false;
+            return None;
         }
         if logical != panel && self.sizes != Some((logical, panel)) {
-            return false;
+            return None;
         }
         set_step(logical, panel);
-        paint(&mut self.pixels, logical.0, logical.1);
+        let dirty = paint(&mut self.pixels, logical.0, logical.1);
         if logical == panel {
             output.copy_from_slice(&self.pixels);
+            Some(dirty)
         } else {
             self.reduce(output);
+            match dirty {
+                crate::damage::Rows::All => Some(crate::damage::Rows::All),
+                crate::damage::Rows::Spans(spans) => {
+                    let mut mapped = crate::damage::Rows::none();
+                    for (a, b) in spans {
+                        let y0 = (u64::from(a) * u64::from(panel.1) / u64::from(logical.1.max(1))) as u32;
+                        let y1 = (u64::from(b) * u64::from(panel.1)).div_ceil(u64::from(logical.1.max(1))) as u32;
+                        mapped.add(y0.saturating_sub(1), y1.saturating_add(1).min(panel.1));
+                    }
+                    Some(mapped)
+                }
+            }
         }
-        true
     }
 
     /// Whether `render_partial` has a whole frame for this panel.

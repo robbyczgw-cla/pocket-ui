@@ -1487,7 +1487,7 @@ pub static FEATURES: &[Feature] = &[
         title: "Spin the box",
         plain: "Spin the box",
         line: "Turn any game's 3D box under Game details › Manual & media.",
-        place: "Game details › Manual & media › Spin the box",
+        place: "Game details › Manual & media › 3D Box",
         guide: "library.md#the-game-box",
         since: "0.12.0",
         switch: None,
@@ -2677,12 +2677,15 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
     let (px, line) = text.fit_sizes(Face::Body, &[28, 25, 22], "Pick a starting vibe. You can toggle every option in Settings.", full);
     text.draw(c, Face::Body, px, MARGIN, sub, pal().dust, &line);
     // A small live preview beside the rows (the look step's pictures: Easy's case for its row, the shelf for
-    // The shelf and Enthusiast): only where there's room. On a small screen (drawn on 960 lines at 640x480) the rows fill it, so the preview is left out.
-    let (pw, ph) = (PROFILE_PREVIEW_W, PROFILE_PREVIEW_W * c.h / c.w.max(1));
-    let preview = c.w >= 1000 && c.h >= 1000 && previews.len() >= 2;
-    let width = if preview { full - pw - 24 } else { full };
+    // The shelf and Enthusiast): shown on screens at least 1000x1000 and on native short screens (TrimUI Brick
+    // 1024x768 and Smart Pro 1280x720). On small panels drawn at 960 lines (640x480), rows fill the full width
+    // so descriptions stay uncut.
+    let pw = if c.w < 1100 { 256 } else { PROFILE_PREVIEW_W };
+    let ph = pw * c.h / c.w.max(1);
+    let preview = c.w >= 1000 && (c.h >= 1000 || short) && previews.len() >= 2;
+    let (px, py) = (c.w - MARGIN - pw - 8, first + 8);
+    let width = if preview { full - (pw + 16) - 24 } else { full };
     if preview {
-        let (px, py) = (c.w - MARGIN - pw, 230);
         crate::retro::pill(c, px - 8, py - 8, pw + 16, ph + 16, 12, pal().keycap);
         match profiles[sel.min(profiles.len() - 1)] {
             // Look order: Shelf, Easy, ... (`Theme::ALL`).
@@ -2753,7 +2756,8 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
         }
     };
     // As many lines as stay clear of the hints, the last cut with "…" (larger text on the Mini V1's 960 lines,
-    // docs/DEVICES.md; on 1080 lines everything fits).
+    // docs/DEVICES.md; on 1080 lines everything fits). Below the preview box, lines use the full page width.
+    let summary_w = if preview && y < py + ph + 16 { width } else { full };
     let (step, last) = (crate::type_scale::line(24, 10), crate::kit::hint_bar_top(c.h) - 16 - crate::type_scale::grow(24));
     for (line, colour) in lines {
         // Five rows on 960 lines leave no room: the rows say enough.
@@ -2761,7 +2765,7 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
             break;
         }
         let room = ((last - y) / step + 1).max(0) as usize;
-        for l in text.wrap_prose_at_most(Face::Body, 24, &line, width, room) {
+        for l in text.wrap_prose_at_most(Face::Body, 24, &line, summary_w, room) {
             text.draw(c, Face::Body, 24, MARGIN, y, colour, &l);
             y += step;
         }
@@ -3389,6 +3393,44 @@ mod tests {
         assert!(hits.choices.is_empty(), "nothing to switch");
         let hits = paint_profiles(&mut Canvas::new(&mut px, w, h), &mut text, 1, &Profile::offered(), false, &[]);
         assert_eq!((hits.choices.len(), hits.sel), (5, 1));
+    }
+
+    #[test]
+    fn profiles_page_renders_distinct_shelf_and_easy_previews_at_1024x768() {
+        let mut text = Text::new();
+        let profiles = Profile::offered();
+        let shelf_col = 0xff22_8844;
+        let easy_col = 0xffcc_5522;
+        let previews = vec![
+            Image { w: 64, h: 48, px: vec![shelf_col; 64 * 48] },
+            Image { w: 64, h: 48, px: vec![easy_col; 64 * 48] },
+        ];
+        // On TrimUI Brick (1024x768) and Smart Pro (1280x720), both Shelf and Easy previews render inside the frame.
+        for (w, h, pw, first) in [(1024i32, 768i32, 256i32, 162i32), (1280, 720, PROFILE_PREVIEW_W, 150)] {
+            let ph = pw * h / w;
+            let (px_x, px_y) = (w - MARGIN - pw - 8, first + 8);
+            let sample_idx = ((px_y + ph / 2) * w + (px_x + pw / 2)) as usize;
+
+            let mut buf_shelf = vec![0u32; (w * h) as usize];
+            let hits_shelf = paint_profiles(&mut Canvas::new(&mut buf_shelf, w as u32, h as u32), &mut text, 0, &profiles, false, &previews);
+            let mut buf_easy = vec![0u32; (w * h) as usize];
+            let hits_easy = paint_profiles(&mut Canvas::new(&mut buf_easy, w as u32, h as u32), &mut text, 1, &profiles, false, &previews);
+
+            assert_eq!(buf_shelf[sample_idx], shelf_col, "{w}x{h}: Shelf preview must paint previews[0]");
+            assert_eq!(buf_easy[sample_idx], easy_col, "{w}x{h}: Easy preview must paint previews[1]");
+            assert!(
+                hits_shelf.choices[0].0.x + hits_shelf.choices[0].0.w <= px_x - 8,
+                "{w}x{h}: rows must stay clear of the preview frame"
+            );
+            assert_eq!(hits_shelf.choices[0].0.w, hits_easy.choices[0].0.w);
+        }
+
+        // Compact panels (raw 640x480 and 640x480's 1280x960 scaled canvas) keep full-width rows so descriptions never clip.
+        for (sw, sh) in [(640i32, 480i32), (1280, 960)] {
+            let mut small = vec![0u32; (sw * sh) as usize];
+            let hits = paint_profiles(&mut Canvas::new(&mut small, sw as u32, sh as u32), &mut text, 0, &profiles, false, &previews);
+            assert_eq!(hits.choices[0].0.w, sw - 2 * MARGIN, "{sw}x{sh} canvas keeps full-width rows");
+        }
     }
 
     #[test]

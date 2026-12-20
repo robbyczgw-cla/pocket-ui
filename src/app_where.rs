@@ -199,7 +199,7 @@ fn card_mode(mode: &CardMode) -> Option<&'static str> {
         CardMode::Artwork(_) => Some("Artwork & match"),
         CardMode::More { .. } => Some("More"),
         CardMode::Patch { .. } => Some("Patch"),
-        CardMode::Inspect(_) => Some("Spin the box"),
+        CardMode::Inspect(_) => Some("3D Box"),
     }
 }
 
@@ -472,7 +472,7 @@ impl App {
             return Place::RommDownload;
         }
         if let Some(open) = self.card.as_ref().filter(|_| shelf) {
-            return if open.card.boxed.is_some() { Place::Box } else { Place::Card(card_mode(&open.card.mode)) };
+            return if open.card.boxed.is_some() || open.card.inspect().is_some() { Place::Box } else { Place::Card(card_mode(&open.card.mode)) };
         }
         if shelf && self.console.is_some() {
             return Place::Console;

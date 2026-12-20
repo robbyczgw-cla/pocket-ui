@@ -114,10 +114,18 @@ case "${1:-}" in
   restore)
     migrate || exit 1
     # Read the physical slider before any sound, rather than waiting for slider-watch's first poll.
-    if [ -n "${BRICK_HW:-}" ] && [ -z "${BRICK_NO_SLIDER:-}" ] && [ "$(cat "${BRICK_SLIDER_CFG:-/dev/null}" 2>/dev/null)" != nothing ]; then
-      pin=$("$BRICK_HW" slider-get 2>/dev/null)
-      if [ "$pin" = "${BRICK_SLIDER_MUTED:-1}" ]; then : >"$STATE/brick-muted"; fi
-    fi
+    # Whitelist empty/mute only: any other FN switch mode (nothing, fast_forward, night_light,
+    # leds_off) must never silence boot audio.
+    slider_cfg=""
+    [ -r "${BRICK_SLIDER_CFG:-}" ] && slider_cfg=$(tr -d '\r\n ' <"$BRICK_SLIDER_CFG" 2>/dev/null)
+    case "$slider_cfg" in
+      ''|mute)
+        if [ -n "${BRICK_HW:-}" ] && [ -z "${BRICK_NO_SLIDER:-}" ]; then
+          pin=$("$BRICK_HW" slider-get 2>/dev/null)
+          if [ "$pin" = "${BRICK_SLIDER_MUTED:-1}" ]; then : >"$STATE/brick-muted"; fi
+        fi
+        ;;
+    esac
     safe_enable
     ;;
   mute) migrate || exit 1; : >"$STATE/brick-muted"; silence ;;

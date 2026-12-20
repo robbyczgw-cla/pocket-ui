@@ -619,23 +619,76 @@ pub fn cartridge(data_dir: &Path) -> bool {
     fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().cartridge
 }
 
+/// Launch-time settings read in a single `settings.json` pass by `pocket-core` (language, look style, boot screen,
+/// mono audio, clock format, headphone pause), replacing six separate disk reads and JSON parses at game start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchConfig {
+    pub language: crate::i18n::Lang,
+    pub font: crate::font_style::FontStyle,
+    pub colours: crate::palette::Colours,
+    pub retro_letters: crate::font_style::RetroLetters,
+    pub boot_screen: bool,
+    pub mono_audio: bool,
+    pub clock_format: crate::status_corner::ClockFormat,
+    pub headphone_pause: bool,
+}
+
+impl LaunchConfig {
+    /// Parses `settings.json` bytes once, with lenient per-field defaults matching the individual accessors.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        #[derive(serde::Deserialize, Default)]
+        struct Raw {
+            #[serde(default, deserialize_with = "lenient")]
+            language: Option<crate::i18n::Lang>,
+            #[serde(default, deserialize_with = "lenient")]
+            font: crate::font_style::FontStyle,
+            #[serde(default, deserialize_with = "lenient")]
+            colours: Option<crate::palette::Colours>,
+            #[serde(default, deserialize_with = "lenient")]
+            retro_colours: Option<crate::palette::Colours>,
+            #[serde(default, deserialize_with = "lenient")]
+            retro_letters: crate::font_style::RetroLetters,
+            #[serde(default, deserialize_with = "lenient")]
+            boot_screen: bool,
+            #[serde(default, deserialize_with = "lenient")]
+            mono_audio: bool,
+            #[serde(default, deserialize_with = "lenient")]
+            clock: crate::status_corner::ClockFormat,
+            #[serde(default, deserialize_with = "lenient")]
+            headphone_pause_off: bool,
+        }
+        let raw = serde_json::from_slice::<Raw>(bytes).unwrap_or_default();
+        let colours = crate::palette::Colours::resolve_saved(raw.font, raw.colours, raw.retro_colours);
+        Self {
+            language: raw.language.unwrap_or_else(crate::i18n::Lang::system_default),
+            font: raw.font,
+            colours,
+            retro_letters: raw.retro_letters,
+            boot_screen: raw.boot_screen,
+            mono_audio: raw.mono_audio,
+            clock_format: raw.clock,
+            headphone_pause: !raw.headphone_pause_off,
+        }
+    }
+
+    /// Loads `settings.json` once from `data_dir`. Missing or unreadable files fall back to defaults.
+    pub fn load(data_dir: &Path) -> Self {
+        Self::load_with(data_dir, |p| std::fs::read(p))
+    }
+
+    fn load_with(data_dir: &Path, read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>) -> Self {
+        match read(&data_dir.join(FILE)) {
+            Ok(bytes) => Self::from_bytes(&bytes),
+            Err(_) => Self::from_bytes(b"{}"),
+        }
+    }
+}
+
 /// Settings → Look → Style, active theme and Retro letters alone (pocket-core's overlays paint with them, `retro`):
 /// read once at a game's start; Barlow, Cocoa and Departure Mono when the file or a field is missing.
 pub fn style(data_dir: &Path) -> (crate::font_style::FontStyle, crate::palette::Colours, crate::font_style::RetroLetters) {
-    #[derive(serde::Deserialize, Default)]
-    struct Only {
-        #[serde(default, deserialize_with = "lenient")]
-        font: crate::font_style::FontStyle,
-        #[serde(default, deserialize_with = "lenient")]
-        colours: Option<crate::palette::Colours>,
-        #[serde(default, deserialize_with = "lenient")]
-        retro_colours: Option<crate::palette::Colours>,
-        #[serde(default, deserialize_with = "lenient")]
-        retro_letters: crate::font_style::RetroLetters,
-    }
-    let only = std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default();
-    let colours = crate::palette::Colours::resolve_saved(only.font, only.colours, only.retro_colours);
-    (only.font, colours, only.retro_letters)
+    let c = LaunchConfig::load(data_dir);
+    (c.font, c.colours, c.retro_letters)
 }
 
 #[cfg(test)]
@@ -1634,6 +1687,45 @@ mod tests {
         let s = Settings::load(&d);
         assert_eq!(s.update_channel, UpdateChannel::Stable);
         assert!(s.onboarded);
+    }
+
+    #[test]
+    fn launch_config_reads_settings_once_and_matches_all_individual_accessors() {
+        let d = dir("launch-config-single-parse");
+        std::fs::write(
+            d.join(FILE),
+            r#"{
+                "language": "de",
+                "font": "retro",
+                "retro_colours": "cocoa",
+                "retro_letters": "pixelify",
+                "boot_screen": true,
+                "mono_audio": true,
+                "clock": "12h",
+                "headphone_pause_off": true
+            }"#,
+        )
+        .unwrap();
+        let reads = std::cell::Cell::new(0usize);
+        let cfg = LaunchConfig::load_with(&d, |p| {
+            reads.set(reads.get() + 1);
+            std::fs::read(p)
+        });
+        assert_eq!(reads.get(), 1, "LaunchConfig must read settings.json exactly once");
+        assert_eq!(cfg.language, language(&d));
+        assert_eq!((cfg.font, cfg.colours, cfg.retro_letters), style(&d));
+        assert_eq!(cfg.boot_screen, boot_screen(&d));
+        assert_eq!(cfg.mono_audio, mono_audio(&d));
+        assert_eq!(cfg.clock_format, clock_format(&d));
+        assert_eq!(cfg.headphone_pause, headphone_pause(&d));
+        assert!(cfg.boot_screen && cfg.mono_audio && !cfg.headphone_pause);
+
+        // Partially corrupt field falls back leniently without dropping neighbouring fields.
+        let bad = LaunchConfig::from_bytes(br#"{"language":"fr","clock":999,"mono_audio":true}"#);
+        assert_eq!(bad.language, crate::i18n::Lang::Fr);
+        assert_eq!(bad.clock_format, crate::status_corner::ClockFormat::default());
+        assert!(bad.mono_audio);
+        assert!(bad.headphone_pause);
     }
 }
 

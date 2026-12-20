@@ -37,11 +37,18 @@ pub fn report(program: &str, unix_secs: u64, message: &str, location: &str) -> S
 
 /// The notice on screen: one plain sentence. The panic message and where it happened are for crash.log; on
 /// the shelf they were a Rust error that ran off the screen.
-fn notice_text(program: &str) -> String {
+fn notice_text(program: &str) -> &'static str {
     match program {
-        "pocket-ui" => "pocket-ui stopped unexpectedly and started again.".into(),
-        _ => "The game stopped unexpectedly.".into(),
+        "pocket-ui" => APP_NOTICE,
+        _ => GAME_NOTICE,
     }
+}
+
+const APP_NOTICE: &str = "pocket-ui stopped unexpectedly and started again.";
+const GAME_NOTICE: &str = "The game stopped unexpectedly.";
+
+pub(crate) fn is_notice(text: &str) -> bool {
+    matches!(text, UNCLEAN_NOTICE | APP_NOTICE | GAME_NOTICE)
 }
 
 /// The notice for a boot that ended without a clean shutdown (`logs::begin_boot`): the device froze and the

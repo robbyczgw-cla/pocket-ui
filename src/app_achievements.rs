@@ -1036,7 +1036,8 @@ impl App {
         }
         y = y.max(panel_top + panel_h + 40);
         let hints = page.hints();
-        let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, page.describe(), 2, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, page.describe(), 2, pal().text);
+        let foot_top = pocket_ui::kit::footer_reserved_top(c.h, 2);
         // A short screen (768 lines) sets the three paragraphs smaller so that they end above the footer; where they
         // still don't fit (a wide face, a small screen) one size smaller, and what is left over is not painted.
         let first = if pocket_ui::kit::short_screen(c.h) { 24 } else { 28 };

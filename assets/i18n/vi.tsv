@@ -7152,6 +7152,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD cần BIOS. Đặt syscard3.pce vào thư mục đã chọn, rồi chạy Kiểm tra game.
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD cần BIOS: đặt syscard3.pce vào ROMs/bios.
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD cần BIOS: đặt syscard3.pce vào thư mục tên bios cạnh game của bạn.
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD cần BIOS. Đặt bios_CD_U.bin, bios_CD_E.bin hoặc bios_CD_J.bin vào thư mục đã chọn, rồi chạy Kiểm tra game.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD cần BIOS: đặt bios_CD_U.bin, bios_CD_E.bin hoặc bios_CD_J.bin vào ROMs/bios.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD cần BIOS: đặt bios_CD_U.bin, bios_CD_E.bin hoặc bios_CD_J.bin vào thư mục tên bios cạnh game của bạn.
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System cần BIOS. Đặt disksys.rom vào thư mục đã chọn, rồi chạy Kiểm tra game.
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System cần BIOS: đặt disksys.rom vào ROMs/bios.
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System cần BIOS: đặt disksys.rom vào thư mục tên bios cạnh game của bạn.
@@ -7512,6 +7515,11 @@ Toggle switches fast-forward on and off.	Bật/tắt sẽ chuyển tua nhanh khi
 Hold fast-forwards only while the button is held.	Nhấn giữ chỉ tua nhanh khi đang giữ nút.
 Button or chord held to rewind.	Nút hoặc tổ hợp giữ để tua lại.
 A single button is reserved for rewind and not sent to the game.	Nút đơn chỉ dùng để tua lại và không gửi vào game.
+{s} turns fast-forward on and off.	{s} bật và tắt tua nhanh.
+Hold {s} to fast-forward.	Giữ {s} để tua nhanh.
+Fast-forward button is off.	Nút tua nhanh đang tắt.
+Hold {s}. Uses extra battery.	Giữ {s}. Tiêu tốn thêm pin.
+Rewind button is off. Uses extra battery.	Nút tua lại đang tắt. Tiêu tốn thêm pin.
 Toggle	Bật/tắt
 Menu + R2	Menu + R2
 Menu + L2	Menu + L2
@@ -7679,3 +7687,8 @@ Save slots are off in Kids mode	Ô lưu đang tắt ở chế độ trẻ em
 Tap Load again to go back to slot {n}.	Chạm Tải lần nữa để quay lại ô {n}.
 Tap Save again to replace slot {n}.	Chạm Lưu lần nữa để ghi đè ô {n}.
 {n} of {n2} points	{n}/{n2} điểm
+Full back	Mặt sau
+Look: {s}	Giao diện: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	Game mẫu. Chọn X để chơi tiếp khi bật máy.
+Pick how your shelf looks with your own games. X enables auto-resume.	Xem trước với game của bạn. Chọn X để chơi tiếp khi bật máy.
+Easy + Quick	Đơn giản + Nhanh

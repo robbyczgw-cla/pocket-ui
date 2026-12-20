@@ -439,7 +439,11 @@ pub fn check(listing: &Listing, host: &dyn Host, stop: &AtomicBool, progress: &m
         });
     }
     let bios = document_library::player_bios(&documents);
-    for (id, name, missing) in [("saturn", "Sega Saturn", document_library::SATURN_BIOS_MISSING), ("dreamcast", "Dreamcast", document_library::DREAMCAST_BIOS_MISSING)] {
+    for (id, name, missing) in [
+        ("saturn", "Sega Saturn", document_library::SATURN_BIOS_MISSING),
+        ("dreamcast", "Dreamcast", document_library::DREAMCAST_BIOS_MISSING),
+        ("segacd", "Sega CD", document_library::SEGACD_BIOS_MISSING),
+    ] {
         if right_type.contains_key(id) && host.bundled(id) && !bios.iter().any(|p| document_library::bios_file(&p.name).is_some_and(|b| b.0 == id && (id != "dreamcast" || b.1 == "dc/dc_boot.bin"))) {
             found.add(Finding {group: Group::Tips, name: name.into(), system: String::new(), what: missing.into(), todo: "Add your own BIOS to a selected folder, then run Game check again.".into(), place: None, fix: None});
         }
@@ -756,7 +760,7 @@ mod tests {
 
     #[test]
     fn an_emulator_that_is_there_is_no_fault_and_one_that_is_not_says_which() {
-        let folder = || vec![root(vec![file("ps2/A.chd", 3000, ""), file("ps2/B.iso", 3000, ""), file("segacd/C.chd", 3000, ""), file("gamecube/D.rvz", 3000, "")])];
+        let folder = || vec![root(vec![file("ps2/A.chd", 3000, ""), file("ps2/B.iso", 3000, ""), file("neogeo/C.zip", 3000, ""), file("gamecube/D.rvz", 3000, "")])];
         let o = run(&Phone::default(), folder());
         let apps = of(&o, Group::Emulator);
         assert_eq!(apps.len(), 3, "{apps:?}");
@@ -773,34 +777,35 @@ mod tests {
         assert!(o.report.all_good(), "tips only: {:?}", o.report.findings);
         let tips = of(&o, Group::Tips);
         assert!(tips.iter().any(|t| t.what == "PlayStation 2 needs a BIOS file from your own console." && t.todo.contains("ARMSX2")), "{tips:?}");
-        assert!(tips.iter().any(|t| t.what.contains("RetroArch, with its clownmdemu core")), "{tips:?}");
+        assert!(tips.iter().any(|t| t.what.contains("RetroArch, with its mame core")), "{tips:?}");
     }
 
     #[test]
     fn sega_discs_use_our_player_and_missing_firmware_is_explained() {
-        let games = || vec![file("saturn/Play.iso", 700 << 20, ""), file("dreamcast/Play.cdi", 900 << 20, "")];
+        let games = || vec![file("saturn/Play.iso", 700 << 20, ""), file("dreamcast/Play.cdi", 900 << 20, ""), file("segacd/Sonic.chd", 700 << 20, "")];
         let o = run(&Phone::default(), vec![root(games())]);
-        assert_eq!((o.report.total,o.report.ready),(2,2));
-        assert!(of(&o,Group::Emulator).is_empty(), "No other app is needed for either bundled core");
-        assert!(of(&o,Group::NotHere).is_empty(), "Discs are read as files, not whole in-memory cartridges");
-        let tips=of(&o,Group::Tips);
-        assert!(tips.iter().any(|t| t.what==document_library::SATURN_BIOS_MISSING));
-        assert!(tips.iter().any(|t| t.what==document_library::DREAMCAST_BIOS_MISSING));
-        let mut files=games();files.extend([file("bios/SATURN_BIOS.BIN",512<<10,""),file("bios/DC_BOOT.BIN",2<<20,"")]);
-        let o=run(&Phone::default(),vec![root(files)]);
-        assert!(of(&o,Group::Tips).is_empty(),"The selected BIOS files unlock both systems without stale missing-BIOS advice: {:?}",o.report.findings);
+        assert_eq!((o.report.total, o.report.ready), (3, 3));
+        assert!(of(&o, Group::Emulator).is_empty(), "No other app is needed for any bundled Sega disc core");
+        assert!(of(&o, Group::NotHere).is_empty(), "Discs are read as files, not whole in-memory cartridges");
+        let tips = of(&o, Group::Tips);
+        assert!(tips.iter().any(|t| t.what == document_library::SATURN_BIOS_MISSING));
+        assert!(tips.iter().any(|t| t.what == document_library::DREAMCAST_BIOS_MISSING));
+        assert!(tips.iter().any(|t| t.what == document_library::SEGACD_BIOS_MISSING));
+        let mut files = games();
+        files.extend([file("bios/SATURN_BIOS.BIN", 512 << 10, ""), file("bios/DC_BOOT.BIN", 2 << 20, ""), file("bios/bios_CD_U.bin", 128 << 10, "")]);
+        let o = run(&Phone::default(), vec![root(files)]);
+        assert!(of(&o, Group::Tips).is_empty(), "The selected BIOS files unlock all three Sega disc systems without stale missing-BIOS advice: {:?}", o.report.findings);
     }
 
     #[test]
     fn a_bios_is_never_called_missing_or_a_fault() {
-        // Sega CD, with and without the file beside it: it goes to RetroArch, whose folder this app can't read.
-        for files in [vec![file("segacd/Sonic.chd", 3000, "")], vec![file("segacd/Sonic.chd", 3000, ""), file("bios/bios_CD_E.bin", 131072, "")]] {
-            let phone = Phone { apps: vec!["retroarch"], ..Phone::default() };
-            let o = run(&phone, vec![root(files)]);
-            assert!(of(&o, Group::Bios).is_empty());
-            assert!(o.report.all_good(), "{:?}", o.report.findings);
-            assert!(of(&o, Group::Tips).iter().any(|t| t.what.contains("Mega CD needs a BIOS file")));
-        }
+        // Sega CD plays in our built-in PicoDrive core: without a BIOS it shows a tip (not Group::Bios), and with one it has zero findings.
+        let o = run(&Phone::default(), vec![root(vec![file("segacd/Sonic.chd", 3000, "")])]);
+        assert!(of(&o, Group::Bios).is_empty());
+        assert!(o.report.all_good(), "{:?}", o.report.findings);
+        assert!(of(&o, Group::Tips).iter().any(|t| t.what == document_library::SEGACD_BIOS_MISSING));
+        let o = run(&Phone::default(), vec![root(vec![file("segacd/Sonic.chd", 3000, ""), file("bios/bios_CD_E.bin", 131072, "")])]);
+        assert_eq!(o.report.findings, Vec::new(), "a selected Sega CD BIOS clears the tip cleanly");
         // No bundled system of the phone asks for one.
         let o = run(&Phone::default(), vec![root(vec![file("gba/A.gba", 3000, ""), file("nes/B.nes", 3000, ""), file("psp/C.iso", 3000, ""), file("nds/D.nds", 3000, ""), file("n64/E.z64", 3000, "")])]);
         assert_eq!(o.report.findings, Vec::new());

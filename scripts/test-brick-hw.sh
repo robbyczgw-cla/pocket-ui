@@ -90,6 +90,25 @@ echo mute >"$WORK/slider-cfg"
 wait_calls 3
 check "back to Mute: the slider's position counts again" '[ "$(sed -n 3p "$WORK/calls")" = mute ]'
 kill $W 2>/dev/null; wait $W 2>/dev/null
+# FN switch non-mute modes (fast_forward, night_light, leds_off) release mute immediately and publish atomic state
+rm -f "$WORK/calls" "$WORK/slider.state"; put sys/class/gpio/gpio243/value 1; echo mute >"$WORK/slider-cfg"
+BRICK_SLIDER_CFG="$WORK/slider-cfg" BRICK_SLIDER_STATE="$WORK/slider.state" BRICK_SLIDER_CMD="$WORK/volume" BRICK_SLIDER_MUTED=1 "$HW" slider-watch 2>/dev/null &
+W=$!
+wait_calls 1
+check "slider-watch publishes initial active state to BRICK_SLIDER_STATE" '[ "$(awk "{print \$1}" "$WORK/slider.state" 2>/dev/null)" = 1 ]'
+for mode in fast_forward night_light leds_off; do
+  echo "$mode" >"$WORK/slider-cfg"
+  sleep 0.35
+done
+wait_calls 2
+check "leaving Mute for FN overlay modes unmutes once and never re-mutes" '[ "$(sed -n 2p "$WORK/calls")" = unmute ] && [ "$(wc -l <"$WORK/calls")" = 2 ]'
+put sys/class/gpio/gpio243/value 0
+sleep 0.4
+check "flipping switch off updates BRICK_SLIDER_STATE to 0 without calling volume" '[ "$(awk "{print \$1}" "$WORK/slider.state" 2>/dev/null)" = 0 ] && [ "$(wc -l <"$WORK/calls")" = 2 ]'
+put sys/class/gpio/gpio243/value 1
+sleep 0.4
+check "flipping switch on updates BRICK_SLIDER_STATE to 1 without calling volume" '[ "$(awk "{print \$1}" "$WORK/slider.state" 2>/dev/null)" = 1 ] && [ "$(wc -l <"$WORK/calls")" = 2 ]'
+kill $W 2>/dev/null; wait $W 2>/dev/null
 check "slider-watch without a command refuses" '! BRICK_SLIDER_CMD= "$HW" slider-watch 2>/dev/null'
 put sys/class/gpio/gpio243/value ""
 check "unreadable pin: slider-get fails" '! "$HW" slider-get 2>/dev/null'

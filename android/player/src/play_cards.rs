@@ -92,12 +92,12 @@ pub fn touch_label(system: &str, bit: usize) -> &'static str {
         ("saturn"|"dreamcast",13) => "R",
         ("saturn",10) => "C",
         ("saturn",11) => "Z",
-        ("megadrive" | "sega32x", 1) => "A",
-        ("megadrive" | "sega32x", 0) => "B",
-        ("megadrive" | "sega32x", 8) => "C",
-        ("megadrive" | "sega32x", 10) => "X",
-        ("megadrive" | "sega32x", 9) => "Y",
-        ("megadrive" | "sega32x", 11) => "Z",
+        ("megadrive" | "sega32x" | "segacd", 1) => "A",
+        ("megadrive" | "sega32x" | "segacd", 0) => "B",
+        ("megadrive" | "sega32x" | "segacd", 8) => "C",
+        ("megadrive" | "sega32x" | "segacd", 10) => "X",
+        ("megadrive" | "sega32x" | "segacd", 9) => "Y",
+        ("megadrive" | "sega32x" | "segacd", 11) => "Z",
         ("fds", 10) => "Side",
         ("fds", 11) => "Disk",
         _ => [
@@ -109,7 +109,7 @@ pub fn touch_label(system: &str, bit: usize) -> &'static str {
 /// The controls card derives its touch list from this same table.
 pub fn touch_faces(system: &str) -> &'static [(&'static str, u16, f32, f32, f32)] {
     match system {
-        "megadrive" | "sega32x" => &[("X",10,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",1,-1.75,1.0,0.9),("B",0,0.0,0.75,0.9),("C",8,1.75,0.5,0.9)],
+        "megadrive" | "sega32x" | "segacd" => &[("X",10,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",1,-1.75,1.0,0.9),("B",0,0.0,0.75,0.9),("C",8,1.75,0.5,0.9)],
         "saturn" => &[("X",1,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",0,-1.75,1.0,0.9),("B",8,0.0,0.75,0.9),("C",10,1.75,0.5,0.9)],
         "dreamcast" => &[("X",1,-1.45,0.0,1.0),("Y",9,0.0,-1.45,1.0),("A",0,0.0,1.45,1.0),("B",8,1.45,0.0,1.0)],
         "n64" => &[("B",1,-1.2,0.9,1.0),("A",0,0.35,1.45,1.0),("◀",8,0.0,-0.9,0.62),("▲",9,1.0,-1.85,0.62),("▶",13,2.0,-0.9,0.62),("▼",14,1.0,0.05,0.62)],

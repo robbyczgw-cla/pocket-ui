@@ -299,6 +299,38 @@ impl RowHashes {
         }
         rows
     }
+
+    /// Like [`changed`](Self::changed), but only re-hashes rows inside `dirty` when the previous frame's hashes at
+    /// `(w, h)` are already known. Untouched rows keep their stored hashes without reading memory, keeping the next
+    /// full frame's `changed` exact while partial frames avoid scanning unchanged bands.
+    pub fn update_rows(&mut self, pixels: &[u32], w: u32, h: u32, dirty: &Rows) -> Rows {
+        let (wu, hu) = (w as usize, h as usize);
+        if w == 0 || pixels.len() < wu * hu || self.size != (w, h) || self.hashes.len() != hu || *dirty == Rows::All {
+            return self.changed(pixels, w, h);
+        }
+        let mut rows = Rows::none();
+        for (a, b) in dirty.spans(h) {
+            let mut run: Option<u32> = None;
+            for y in a..b {
+                let yu = y as usize;
+                let hash = row_hash(&pixels[yu * wu..(yu + 1) * wu]);
+                let diff = self.hashes[yu] != hash;
+                self.hashes[yu] = hash;
+                match (diff, run) {
+                    (true, None) => run = Some(y),
+                    (false, Some(s)) => {
+                        rows.add(s, y);
+                        run = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = run {
+                rows.add(s, b);
+            }
+        }
+        rows
+    }
 }
 
 /// A row's 64-bit hash: four lanes of xor-multiply over the pixels two at a time (independent lanes keep the A53's
@@ -347,6 +379,31 @@ mod tests {
         assert_eq!(r.spans(768), vec![(0, 768)]);
         assert_eq!(Rows::Spans(vec![(700, 900)]).spans(768), vec![(700, 768)]);
         assert_eq!(Rows::Spans(vec![(800, 900)]).count(768), 0);
+    }
+
+    #[test]
+    fn update_rows_matches_full_hash_and_keeps_subsequent_full_hash_exact() {
+        let (w, h) = (64u32, 100u32);
+        let mut frame = vec![0x112233u32; (w * h) as usize];
+        let mut partial = RowHashes::default();
+        let mut full = RowHashes::default();
+        assert_eq!(partial.changed(&frame, w, h), Rows::All);
+        assert_eq!(full.changed(&frame, w, h), Rows::All);
+
+        // Mutate rows 30..45, report dirty hint 25..50.
+        for y in 30..45usize {
+            frame[y * w as usize + 5] = 0xabcdef;
+        }
+        let mut hint = Rows::none();
+        hint.add(25, 50);
+        let got_partial = partial.update_rows(&frame, w, h, &hint);
+        let got_full = full.changed(&frame, w, h);
+        assert_eq!(got_partial, got_full);
+        assert_eq!(got_partial, Rows::Spans(vec![(30, 45)]));
+
+        // Next frame mutates a different band via full `changed()`: hashes must still agree completely.
+        frame[80 * w as usize + 1] = 0x556677;
+        assert_eq!(partial.changed(&frame, w, h), full.changed(&frame, w, h));
     }
 
     /// The rows are hashed in bands on threads: a change on a band's first or last row, a frame whose rows don't

@@ -12,7 +12,7 @@ pub fn console_id(system: &str) -> Option<u32> {
         "nes" | "famicom" | "nesh" => 7,
         // RetroAchievements files SuperGrafx games under the PC Engine.
         "pcengine" | "tg16" | "supergrafx" => 8,
-        "segacd" | "megacd" => 9,
+        "segacd" | "megacd" | "megacdjp" => 9,
         "sega32x" => 10,
         "mastersystem" => 11,
         "psx" => 12,

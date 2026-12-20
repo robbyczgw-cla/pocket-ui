@@ -69,7 +69,12 @@ impl VideoSettings {
 
     /// `load` with Kids Mode given. Only the in-memory copy changes; the saved files stay as the grown-up left them.
     pub fn load_as(data_dir: &Path, system: &str, rom: &Path, kids: bool) -> Self {
-        let v = Self::from_values(&GameSettings::load(data_dir, system, rom).effective());
+        Self::from_effective(&GameSettings::load(data_dir, system, rom).effective(), kids)
+    }
+
+    /// Builds `VideoSettings` from already-loaded effective `GameSettings` values without re-reading disk.
+    pub fn from_effective(values: &std::collections::BTreeMap<String, String>, kids: bool) -> Self {
+        let v = Self::from_values(values);
         if kids { v.for_kids() } else { v }
     }
 
@@ -82,6 +87,39 @@ pub use crate::video_basics::glsl_for;
 #[cfg(test)]
 use crate::video_basics::desktop_glsl;
 
+/// External hardware-rendered core texture sampled directly via `Program::draw_region` without a copy blit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectHw {
+    texture: glow::Texture,
+    tex_size: (u32, u32),
+    bottom_left: bool,
+}
+
+/// Whether `Renderer::draw` can sample a hardware core's FBO texture directly via `draw_region`
+/// without an intermediate `glBlitFramebuffer` copy. Effects needing mipmaps (`Crt`, `SoftGlow`)
+/// and the `Ambient` frame sampler materialize an upright cropped copy first.
+pub fn can_sample_direct_hw(settings: &VideoSettings) -> bool {
+    let needs_mips = matches!(settings.effect, Effect::Crt | Effect::SoftGlow);
+    let needs_ambient = settings.shows_frame() && settings.frame == FrameMode::Ambient;
+    !needs_mips && !needs_ambient
+}
+
+/// Converts raw RGBA bytes from `glReadPixels` (`w`x`h`) into upright XRGB8888 (B, G, R, X),
+/// flipping rows top-to-bottom when `flip_y` is true (OpenGL bottom-left origin).
+fn rgba_to_upright_xrgb(mut data: Vec<u8>, w: u32, h: u32, flip_y: bool) -> Vec<u8> {
+    let row = (w as usize) * 4;
+    if flip_y && row > 0 {
+        for y in 0..(h as usize / 2) {
+            let (top, bottom) = data.split_at_mut((h as usize - 1 - y) * row);
+            top[y * row..(y + 1) * row].swap_with_slice(&mut bottom[..row]);
+        }
+    }
+    for px in data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    data
+}
+
 pub struct Renderer {
     gl: glow::Context,
     texture: glow::Texture,
@@ -91,6 +129,12 @@ pub struct Renderer {
     swizzle: i32,
     /// The texture's (magnification, minification) filters as last set.
     filters: Option<(u32, u32)>,
+    /// External hardware core texture bound for zero-blit direct sampling (`bind_hw_texture`).
+    direct_hw: Option<DirectHw>,
+    /// Cached `(texture, mag, min)` filters for ping-pong direct hardware textures (at most 4 entries).
+    direct_filters: Vec<(glow::Texture, u32, u32)>,
+    /// Read framebuffer created once so `read_frame(&self)` works even after zero-blit frames.
+    read_fbo: Option<glow::Framebuffer>,
     /// The texture changed since its mipmaps were made (the CRT's glow needs them).
     mips_dirty: bool,
     /// Quarter turns counter-clockwise the core asked for (SET_ROTATION), applied when drawing with Screen
@@ -113,6 +157,12 @@ pub struct Renderer {
     /// The old-TV power-on squeezes the picture into its lit part (`crt_on::picture`): (top, height) in view pixels for
     /// the next `draw`; the frame around it stays where it is.
     squeeze: Option<(f32, f32)>,
+    /// Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied directly inside the picture, bezel, and ambient shaders.
+    tint: [f32; 3],
+    /// Reusable scratch buffer for `0RGB1555 -> RGB565` conversion (zero per-frame heap allocation).
+    scratch_1555: Vec<u8>,
+    /// Per-context framebuffer invalidator (`glInvalidateFramebuffer` / `glDiscardFramebufferEXT`).
+    invalidator: crate::gl_util::FramebufferInvalidator,
 }
 
 /// GL timer queries around the picture pass (`GL_EXT_disjoint_timer_query` on GLES, `GL_ARB_timer_query` on desktop
@@ -178,6 +228,12 @@ impl Renderer {
     /// Compiles the plain variant (sharp, no effect) and creates the texture. The context must be
     /// current. An error carries the shader log.
     pub fn new(gl: glow::Context) -> Result<Self, String> {
+        let invalidator = crate::gl_util::FramebufferInvalidator::for_context(&gl);
+        Self::new_with_invalidator(gl, invalidator)
+    }
+
+    /// `new` with an explicit `FramebufferInvalidator` (resolved from `glutin` or injected by mock-GL tests).
+    pub fn new_with_invalidator(gl: glow::Context, invalidator: crate::gl_util::FramebufferInvalidator) -> Result<Self, String> {
         let texture = unsafe {
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -193,7 +249,10 @@ impl Renderer {
                 gl.bind_vertex_array(Some(vao));
             }
         }
+        let read_fbo = unsafe { gl.create_framebuffer().ok() };
         let programs = Programs::new(&gl)?;
+        let mut ambient = crate::ambient::Layer::default();
+        ambient.set_invalidator(invalidator);
         Ok(Renderer {
             gl,
             texture,
@@ -201,16 +260,22 @@ impl Renderer {
             tex_size: (0, 0, u32::MAX),
             swizzle: 0,
             filters: None,
+            direct_hw: None,
+            direct_filters: Vec::new(),
+            read_fbo,
             mips_dirty: true,
             rotation: 0,
             bezel: Default::default(),
             frame_pending: false,
-            ambient: Default::default(),
+            ambient,
             target: None,
             offscreen: None,
             copy_fbos: None,
             timer: None,
             squeeze: None,
+            tint: [1.0; 3],
+            scratch_1555: Vec::new(),
+            invalidator,
         })
         .map(|mut r: Renderer| {
             if std::env::var_os("POCKET_CORE_GPU_TIMER").is_some() {
@@ -218,6 +283,15 @@ impl Renderer {
             }
             r
         })
+    }
+
+    /// Discards the default framebuffer's auxiliary depth/stencil tile buffers right before swapping.
+    pub fn invalidate_screen_aux(&self) {
+        // SAFETY: called with the renderer's GL context current and default framebuffer bound.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.invalidator.invalidate_default_depth_stencil();
+        }
     }
 
     /// Measures the GPU time of every picture pass from now on (or stops). For tools; pocket-core uses
@@ -251,8 +325,11 @@ impl Renderer {
     /// `brick_picture`). A variant the driver rejects is remembered as such, as `draw` does.
     #[cfg(feature = "brick")]
     pub fn warm(&mut self, settings: &VideoSettings) {
-        let variant = (settings.sharpness, settings.effect, settings.lcd_colours(self.bezel.system()));
-        self.programs.warm(&self.gl, variant);
+        let lcd = settings.lcd_colours(self.bezel.system());
+        self.programs.warm(&self.gl, (settings.sharpness, settings.effect, lcd));
+        if settings.sharpness == Sharpness::Crisp {
+            self.programs.warm(&self.gl, (Sharpness::Sharp, settings.effect, lcd));
+        }
     }
 
     /// Turns the picture by `quarter_turns` x 90 degrees counter-clockwise, as the core asked (SET_ROTATION: vertical
@@ -299,6 +376,7 @@ impl Renderer {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
             self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
             self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut out));
+            self.invalidator.invalidate_color(glow::FRAMEBUFFER);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         // GL rows run bottom to top.
@@ -401,19 +479,20 @@ impl Renderer {
 
     /// Copies borrowed pixel bytes directly into the texture without allocating a `Frame`.
     pub fn upload_pixels(&mut self, width: u32, height: u32, pitch: usize, format: u32, raw: &[u8]) {
+        self.direct_hw = None;
         let gl = &self.gl;
-        let prep = prepare_upload(width, height, pitch, format, raw);
+        let prep = prepare_upload_into(width, height, pitch, format, raw, &mut self.scratch_1555);
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, prep.row_length);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, prep.alignment);
             let size = (width, height, format);
             if self.tex_size != size {
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, prep.internal as i32, width as i32, height as i32, 0, prep.gl_format, prep.kind, Some(&prep.data));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, prep.internal as i32, width as i32, height as i32, 0, prep.gl_format, prep.kind, Some(prep.data));
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, crate::video_program::max_mip_level(height));
                 self.tex_size = size;
             } else {
-                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32, prep.gl_format, prep.kind, glow::PixelUnpackData::Slice(&prep.data));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32, prep.gl_format, prep.kind, glow::PixelUnpackData::Slice(prep.data));
             }
             self.swizzle = prep.swizzle;
         }
@@ -424,6 +503,7 @@ impl Renderer {
     /// texture `src` into the frame texture, turned upright when the core drew it bottom-up
     /// (OpenGL's own origin; libretro cores usually render top-down).
     pub fn copy_texture(&mut self, src: glow::Texture, w: u32, h: u32, bottom_left_origin: bool) {
+        self.direct_hw = None;
         let gl = &self.gl;
         let (w, h) = (w.max(1), h.max(1));
         unsafe {
@@ -444,6 +524,8 @@ impl Renderer {
             gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(src), 0);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(draw));
             gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.texture), 0);
+            // Full-frame blit overwrites every pixel of `self.texture`: discard old tile contents first on TBDR GPUs.
+            self.invalidator.invalidate_color(glow::DRAW_FRAMEBUFFER);
             let (y0, y1) = if bottom_left_origin { (h as i32, 0) } else { (0, h as i32) };
             gl.blit_framebuffer(0, 0, w as i32, h as i32, 0, y0, w as i32, y1, glow::COLOR_BUFFER_BIT, glow::NEAREST);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -452,35 +534,74 @@ impl Renderer {
         self.mips_dirty = true;
     }
 
+    /// Binds a hardware-rendered core's FBO texture for zero-blit direct sampling in `draw`
+    /// (`Program::draw_region` handles active sub-region cropping and bottom-left origin in the shader).
+    /// Call `materialize_hw_texture` before releasing ownership (e.g. pause handover) so the picture
+    /// survives any later core FBO changes.
+    pub fn bind_hw_texture(&mut self, src: glow::Texture, w: u32, h: u32, tex_size: (u32, u32), bottom_left_origin: bool) {
+        let (w, h) = (w.max(1), h.max(1));
+        let tex_size = (tex_size.0.max(w), tex_size.1.max(h));
+        self.direct_hw = Some(DirectHw { texture: src, tex_size, bottom_left: bottom_left_origin });
+        self.tex_size = (w, h, FORMAT_HW);
+        self.swizzle = 0;
+        self.mips_dirty = true;
+    }
+
+    /// Copies a directly bound hardware texture into `self.texture` (upright, cropped) if one is bound.
+    /// Used on pause handover and lazily when effects needing mipmaps (`Crt`, `SoftGlow`) or `Ambient` run.
+    pub fn materialize_hw_texture(&mut self) {
+        if let Some(d) = self.direct_hw.take() {
+            self.copy_texture(d.texture, self.tex_size.0, self.tex_size.1, d.bottom_left);
+        }
+    }
+
     /// The frame texture with its size when it holds a hardware-rendered core's frame (`copy_texture`), for a copy on the GPU (the
     /// Brick's direct way keeps one every 2 s for a moment's photo).
     #[cfg(feature = "brick")]
     pub fn hw_texture(&self) -> Option<(glow::Texture, u32, u32)> {
         let (w, h, format) = self.tex_size;
-        (w > 0 && format == FORMAT_HW).then_some((self.texture, w, h))
+        if w == 0 || format != FORMAT_HW {
+            return None;
+        }
+        let tex = self.direct_hw.map_or(self.texture, |d| d.texture);
+        Some((tex, w, h))
+    }
+
+    /// Like `hw_texture`, also reporting whether row 0 of the texture is the bottom row (`bottom_left_origin`).
+    #[cfg(feature = "brick")]
+    pub fn hw_texture_with_origin(&self) -> Option<(glow::Texture, u32, u32, bool)> {
+        let (w, h, format) = self.tex_size;
+        if w == 0 || format != FORMAT_HW {
+            return None;
+        }
+        match self.direct_hw {
+            Some(d) => Some((d.texture, w, h, d.bottom_left)),
+            None => Some((self.texture, w, h, false)),
+        }
     }
 
     /// The frame texture read back as an XRGB8888 `Frame` (save-state previews of hardware-rendered
-    /// cores, which deliver no frame in memory).
+    /// cores, which deliver no frame in memory). Works both for materialized copies and zero-blit direct textures.
     pub fn read_frame(&self) -> Option<Frame> {
         let (w, h, format) = self.tex_size;
         if w == 0 || format != FORMAT_HW {
             return None;
         }
-        let (read, _) = self.copy_fbos?;
+        let read = self.copy_fbos.map(|(r, _)| r).or(self.read_fbo)?;
+        let (src_tex, flip_y) = match self.direct_hw {
+            Some(d) => (d.texture, d.bottom_left),
+            None => (self.texture, false),
+        };
         let gl = &self.gl;
         let mut data = vec![0u8; (w * h * 4) as usize];
         unsafe {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(read));
-            gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.texture), 0);
+            gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(src_tex), 0);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
             gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut data));
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
-        // RGBA bytes to XRGB8888's B, G, R, X.
-        for px in data.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
+        let data = rgba_to_upright_xrgb(data, w, h, flip_y);
         Some(Frame { width: w, height: h, pitch: w as usize * 4, format: PIXEL_XRGB8888, data })
     }
 
@@ -522,19 +643,66 @@ impl Renderer {
         self.squeeze = squeeze;
     }
 
+    /// Sets the Soft look / Night Light / Extra Dim RGB multiplier (`[1.0; 3]` neutral), applied directly in the
+    /// picture, bezel, and ambient shaders instead of a separate fullscreen multiply pass.
+    pub fn set_tint(&mut self, tint: [f32; 3]) {
+        self.tint = tint;
+        self.bezel.set_tint(tint);
+        self.ambient.set_tint(tint);
+    }
+
     /// Clears the viewport to black and draws the last uploaded frame. `aspect` is the core's
     /// display aspect ratio (0: the frame's own).
     pub fn draw(&mut self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) {
+        if self.direct_hw.is_some() && !can_sample_direct_hw(settings) {
+            self.materialize_hw_texture();
+        }
         let (view_w, view_h) = (view_w.max(1), view_h.max(1));
         self.frame_pending = false;
+        let (fw, fh, _) = self.tex_size;
         let placement = self.placement(view_w, view_h, aspect, settings);
-        let variant = (settings.sharpness, settings.effect, settings.lcd_colours(self.bezel.system()));
+        // The old-TV power-on: the picture squeezed into what is lit, the frame around it as placed.
+        let draw_rect = placement.map(|(r, _)| match self.squeeze {
+            Some((top, height)) => Rect { y: top.round().max(0.0) as u32, h: (height.round() as u32).max(1), ..r },
+            None => r,
+        });
+        let scale = placement.zip(draw_rect).map(|((_, turned), r)| {
+            if turned {
+                (r.h as f32 / fw.max(1) as f32, r.w as f32 / fh.max(1) as f32)
+            } else {
+                (r.w as f32 / fw.max(1) as f32, r.h as f32 / fh.max(1) as f32)
+            }
+        });
+        let sharpness = scale.map_or(settings.sharpness, |(sx, sy)| crate::video_program::effective_sharpness(settings.sharpness, settings.effect, sx, sy));
+        let variant = (sharpness, settings.effect, settings.lcd_colours(self.bezel.system()));
         // Sharp samples texels as they are; Soft and the scanline effects need the hardware's bilinear (they
-        // steer where they sample); Crisp fetches texels itself; the CRT's and Soft glow's halo read the mipmaps, made here
-        // from each new picture (a few µs for a 2D console's picture).
+        // steer where they sample); Crisp fetches texels itself (bypassed to Sharp at integer scales); the CRT's and
+        // Soft glow's halo read the mipmaps, made here from each new picture (a few µs for a 2D console's picture).
         if placement.is_some() {
-            unsafe { self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture)) };
-            crate::video_program::prepare_texture(&self.gl, variant, &mut self.filters, &mut self.mips_dirty);
+            if let Some(d) = self.direct_hw {
+                let (mag, min) = crate::video_program::filters(variant);
+                let cached = self.direct_filters.iter().any(|&(t, cm, cn)| t == d.texture && cm == mag && cn == min);
+                if !cached {
+                    unsafe {
+                        self.gl.bind_texture(glow::TEXTURE_2D, Some(d.texture));
+                        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag as i32);
+                        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min as i32);
+                        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                    }
+                    if let Some(entry) = self.direct_filters.iter_mut().find(|(t, _, _)| *t == d.texture) {
+                        *entry = (d.texture, mag, min);
+                    } else {
+                        if self.direct_filters.len() >= 4 {
+                            self.direct_filters.remove(0);
+                        }
+                        self.direct_filters.push((d.texture, mag, min));
+                    }
+                }
+            } else {
+                unsafe { self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture)) };
+                crate::video_program::prepare_texture(&self.gl, variant, &mut self.filters, &mut self.mips_dirty);
+            }
         }
         // Ambient samples the picture into its own small images first, then comes back here.
         let ambient = settings.shows_frame() && settings.frame == FrameMode::Ambient;
@@ -546,7 +714,6 @@ impl Renderer {
             self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
-        let (fw, fh, _) = self.tex_size;
         let turns = self.turns(settings);
         let Some((r, turned)) = placement else { return };
         let dh = if turned { fw } else { fh };
@@ -563,31 +730,32 @@ impl Renderer {
             }
         }
 
-        // The old-TV power-on: the picture squeezed into what is lit, the frame around it as placed.
-        let r = match self.squeeze {
-            Some((top, height)) => Rect { y: top.round().max(0.0) as u32, h: (height.round() as u32).max(1), ..r },
-            None => r,
-        };
+        let r = draw_rect.unwrap_or(r);
+        let (sx, sy) = scale.unwrap_or((1.0, 1.0));
         let gl = &self.gl;
         // The GPU timer (debug) brackets the picture pass alone, not the frame around it or the HUD.
         let timed = self.timer.as_mut().and_then(|t| t.free.pop());
         if let Some(q) = timed {
             unsafe { gl.begin_query(TIME_ELAPSED, q) };
         }
+        let sample_tex = self.direct_hw.map_or(self.texture, |d| d.texture);
         unsafe {
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            gl.bind_texture(glow::TEXTURE_2D, Some(sample_tex));
         }
         // Pixel rectangle (top-left origin) to NDC (bottom-left, -1..1).
         let (vw, vh) = (view_w as f32, view_h as f32);
         let ndc = |px: u32, total: f32| px as f32 / total * 2.0 - 1.0;
-        // Output pixels per source texel along the source's own x and y.
-        let (sx, sy) = if turned { (r.h as f32 / fw as f32, r.w as f32 / fh as f32) } else { (r.w as f32 / fw as f32, r.h as f32 / fh as f32) };
         let upscaled_3d = self.tex_size.2 == FORMAT_HW;
         let lines = crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system()));
         let pt = crate::picture_fx::pt_profile(self.bezel.system());
-        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt };
-        self.programs.get(&self.gl, variant).draw(&self.gl, &pass);
+        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt, tint: self.tint };
+        if let Some(d) = self.direct_hw {
+            let active_uv = (fw as f32 / d.tex_size.0.max(1) as f32, fh as f32 / d.tex_size.1.max(1) as f32);
+            self.programs.get(&self.gl, variant).draw_region(&self.gl, &pass, d.bottom_left, active_uv);
+        } else {
+            self.programs.get(&self.gl, variant).draw(&self.gl, &pass);
+        }
         if let (Some(q), Some(t)) = (timed, self.timer.as_mut()) {
             unsafe { gl.end_query(TIME_ELAPSED) };
             t.pending.push_back(q);
@@ -620,18 +788,19 @@ struct UploadSpec<'a> {
     swizzle: i32,
     row_length: i32,
     alignment: i32,
-    data: std::borrow::Cow<'a, [u8]>,
+    data: &'a [u8],
 }
 
-fn prepare_upload<'a>(width: u32, height: u32, pitch: usize, format: u32, raw: &'a [u8]) -> UploadSpec<'a> {
+fn prepare_upload_into<'a>(width: u32, height: u32, pitch: usize, format: u32, raw: &'a [u8], scratch: &'a mut Vec<u8>) -> UploadSpec<'a> {
     let (bpp, internal, gl_format, kind, swizzle) = match format {
         PIXEL_XRGB8888 => (4, glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, 1),
         _ => (2, glow::RGB565, glow::RGB, glow::UNSIGNED_SHORT_5_6_5, 0),
     };
     let data = if format == PIXEL_0RGB1555 {
-        std::borrow::Cow::Owned(rgb1555_slice_to_565(width, height, pitch, raw))
+        rgb1555_slice_to_565_into(width, height, pitch, raw, scratch);
+        scratch.as_slice()
     } else {
-        std::borrow::Cow::Borrowed(raw)
+        raw
     };
     let row_length = if format == PIXEL_0RGB1555 { width as i32 } else { (pitch / bpp) as i32 };
     let alignment = if bpp == 4 { 4 } else { 2 };
@@ -640,11 +809,17 @@ fn prepare_upload<'a>(width: u32, height: u32, pitch: usize, format: u32, raw: &
 
 /// 0RGB1555 has no GL upload format; widen the 5-bit green to 6 bits and use RGB565.
 pub fn rgb1555_to_565(frame: &Frame) -> Vec<u8> {
-    rgb1555_slice_to_565(frame.width, frame.height, frame.pitch, &frame.data)
+    let mut out = Vec::new();
+    rgb1555_slice_to_565_into(frame.width, frame.height, frame.pitch, &frame.data, &mut out);
+    out
 }
 
-fn rgb1555_slice_to_565(width: u32, height: u32, pitch: usize, data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity((width * height * 2) as usize);
+fn rgb1555_slice_to_565_into(width: u32, height: u32, pitch: usize, data: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let need = (width * height * 2) as usize;
+    if out.capacity() < need {
+        out.reserve(need - out.capacity());
+    }
     for y in 0..height as usize {
         let row = &data[y * pitch..y * pitch + width as usize * 2];
         for px in row.chunks_exact(2) {
@@ -653,7 +828,6 @@ fn rgb1555_slice_to_565(width: u32, height: u32, pitch: usize, data: &[u8]) -> V
             out.extend_from_slice(&(r << 11 | (g << 1 | g >> 4) << 5 | b).to_le_bytes());
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -1081,21 +1255,241 @@ mod tests {
 
     #[test]
     fn xrgb_and_rgb565_upload_borrows_caller_pixels_without_copying() {
+        let mut scratch = Vec::new();
         let xrgb = vec![0x11u8; 320 * 240 * 4];
-        let spec = prepare_upload(320, 240, 320 * 4, PIXEL_XRGB8888, &xrgb);
-        assert!(matches!(spec.data, std::borrow::Cow::Borrowed(s) if s.as_ptr() == xrgb.as_ptr()));
+        let spec = prepare_upload_into(320, 240, 320 * 4, PIXEL_XRGB8888, &xrgb, &mut scratch);
+        assert_eq!(spec.data.as_ptr(), xrgb.as_ptr());
         assert_eq!((spec.row_length, spec.alignment, spec.swizzle), (320, 4, 1));
+        assert!(scratch.is_empty());
 
         let rgb565 = vec![0x22u8; 256 * 224 * 2];
-        let spec565 = prepare_upload(256, 224, 256 * 2, crate::libretro::PIXEL_RGB565, &rgb565);
-        assert!(matches!(spec565.data, std::borrow::Cow::Borrowed(s) if s.as_ptr() == rgb565.as_ptr()));
+        let spec565 = prepare_upload_into(256, 224, 256 * 2, crate::libretro::PIXEL_RGB565, &rgb565, &mut scratch);
+        assert_eq!(spec565.data.as_ptr(), rgb565.as_ptr());
         assert_eq!((spec565.row_length, spec565.alignment, spec565.swizzle), (256, 2, 0));
 
-        // 0RGB1555 still converts into an owned RGB565 buffer.
+        // 0RGB1555 converts into the reusable scratch buffer without reallocating across frames.
         let src1555 = [0xffu8, 0x7f, 0xe0, 0x03];
-        let spec1555 = prepare_upload(2, 1, 4, PIXEL_0RGB1555, &src1555);
-        assert!(matches!(spec1555.data, std::borrow::Cow::Owned(_)));
+        let spec1555 = prepare_upload_into(2, 1, 4, PIXEL_0RGB1555, &src1555, &mut scratch);
         assert_eq!(u16::from_le_bytes([spec1555.data[0], spec1555.data[1]]), 0xffff);
         assert_eq!(u16::from_le_bytes([spec1555.data[2], spec1555.data[3]]), 0x07e0);
+        let first_ptr = scratch.as_ptr();
+        let first_cap = scratch.capacity();
+        let spec1555_b = prepare_upload_into(2, 1, 4, PIXEL_0RGB1555, &src1555, &mut scratch);
+        assert_eq!(spec1555_b.data.len(), 4);
+        assert_eq!(scratch.as_ptr(), first_ptr, "scratch buffer must be reused without reallocating");
+        assert_eq!(scratch.capacity(), first_cap);
+    }
+
+    #[test]
+    fn renderer_invalidates_copy_offscreen_and_default_framebuffers_on_gles3_and_ext_fallback() {
+        use std::ffi::{c_char, c_void, CStr};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Mutex;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Ev {
+            Invalidate { target: u32, attachments: Vec<u32>, ext: bool },
+            Blit,
+            ReadPixels,
+        }
+        static LOCK: Mutex<()> = Mutex::new(());
+        static LOG: Mutex<Vec<Ev>> = Mutex::new(Vec::new());
+        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+        unsafe extern "C" fn mock_gen(_n: i32, ids: *mut u32) {
+            if !ids.is_null() {
+                *ids = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        unsafe extern "C" fn mock_create(_kind: u32) -> u32 {
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        }
+        unsafe extern "C" fn mock_create_program() -> u32 {
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        }
+        unsafe extern "C" fn mock_get_iv(_obj: u32, pname: u32, out: *mut i32) {
+            if !out.is_null() {
+                *out = match pname {
+                    glow::COMPILE_STATUS | glow::LINK_STATUS => 1,
+                    _ => 0,
+                };
+            }
+        }
+        unsafe extern "C" fn mock_get_integerv(pname: u32, out: *mut i32) {
+            if !out.is_null() {
+                *out = match pname {
+                    glow::NUM_EXTENSIONS => 0,
+                    _ => 0,
+                };
+            }
+        }
+        unsafe extern "C" fn mock_get_uniform_loc(_prog: u32, _name: *const c_char) -> i32 {
+            1
+        }
+        unsafe extern "C" fn mock_delete(_n: i32, _ids: *const u32) {}
+        unsafe extern "C" fn mock_noop_0() {}
+        unsafe extern "C" fn mock_noop_1(_a: u32) {}
+        unsafe extern "C" fn mock_noop_2(_a: u32, _b: u32) {}
+        unsafe extern "C" fn mock_noop_3(_a: u32, _b: u32, _c: u32) {}
+        unsafe extern "C" fn mock_noop_4(_a: u32, _b: i32, _c: i32, _d: i32) {}
+        unsafe extern "C" fn mock_noop_5(_a: u32, _b: u32, _c: u32, _d: u32, _e: i32) {}
+        unsafe extern "C" fn mock_shader_src(_s: u32, _c: i32, _p: *const *const c_char, _l: *const i32) {}
+        unsafe extern "C" fn mock_tex_image(_t: u32, _l: i32, _i: i32, _w: i32, _h: i32, _b: i32, _f: u32, _k: u32, _p: *const c_void) {}
+        unsafe extern "C" fn mock_tex_sub_image(_t: u32, _l: i32, _x: i32, _y: i32, _w: i32, _h: i32, _f: u32, _k: u32, _p: *const c_void) {}
+        unsafe extern "C" fn mock_clear_color(_r: f32, _g: f32, _b: f32, _a: f32) {}
+        unsafe extern "C" fn mock_u1i(_l: i32, _v: i32) {}
+        unsafe extern "C" fn mock_u1f(_l: i32, _a: f32) {}
+        unsafe extern "C" fn mock_u2f(_l: i32, _a: f32, _b: f32) {}
+        unsafe extern "C" fn mock_u3f(_l: i32, _a: f32, _b: f32, _c: f32) {}
+        unsafe extern "C" fn mock_u4f(_l: i32, _a: f32, _b: f32, _c: f32, _d: f32) {}
+        unsafe extern "C" fn mock_blit(_a: i32, _b: i32, _c: i32, _d: i32, _e: i32, _f: i32, _g: i32, _h: i32, _m: u32, _fl: u32) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Ev::Blit);
+        }
+        unsafe extern "C" fn mock_read_pixels(_x: i32, _y: i32, _w: i32, _h: i32, _f: u32, _t: u32, _p: *mut c_void) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Ev::ReadPixels);
+        }
+        unsafe extern "C" fn mock_invalidate(target: u32, count: i32, att: *const u32) {
+            let attachments = if count > 0 && !att.is_null() { std::slice::from_raw_parts(att, count as usize).to_vec() } else { Vec::new() };
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Ev::Invalidate { target, attachments, ext: false });
+        }
+        unsafe extern "C" fn mock_discard(target: u32, count: i32, att: *const u32) {
+            let attachments = if count > 0 && !att.is_null() { std::slice::from_raw_parts(att, count as usize).to_vec() } else { Vec::new() };
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Ev::Invalidate { target, attachments, ext: true });
+        }
+
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for (ver, ext_str, expect_ext) in [
+            (c"OpenGL ES 3.0 Mali-G31", c"", false),
+            (c"OpenGL ES 2.0", c"GL_EXT_discard_framebuffer", true),
+        ] {
+            thread_local! {
+                static V: std::cell::Cell<*const c_char> = const { std::cell::Cell::new(std::ptr::null()) };
+                static E: std::cell::Cell<*const c_char> = const { std::cell::Cell::new(std::ptr::null()) };
+            }
+            V.set(ver.as_ptr());
+            E.set(ext_str.as_ptr());
+            unsafe extern "C" fn get_string(name: u32) -> *const u8 {
+                match name {
+                    glow::VERSION => V.get().cast(),
+                    glow::EXTENSIONS => E.get().cast(),
+                    glow::RENDERER => c"MockMali".as_ptr().cast(),
+                    glow::VENDOR => c"Mock".as_ptr().cast(),
+                    _ => c"".as_ptr().cast(),
+                }
+            }
+            let gl = unsafe {
+                glow::Context::from_loader_function(|name| match name {
+                    "glGetString" => get_string as *const c_void,
+                    "glGetIntegerv" => mock_get_integerv as *const c_void,
+                    "glGenTextures" | "glGenFramebuffers" | "glGenVertexArrays" => mock_gen as *const c_void,
+                    "glDeleteTextures" | "glDeleteFramebuffers" | "glDeleteVertexArrays" => mock_delete as *const c_void,
+                    "glBindTexture" | "glBindFramebuffer" | "glAttachShader" | "glDetachShader" | "glPixelStorei" => mock_noop_2 as *const c_void,
+                    "glTexParameteri" | "glDrawArrays" => mock_noop_3 as *const c_void,
+                    "glTexImage2D" => mock_tex_image as *const c_void,
+                    "glTexSubImage2D" => mock_tex_sub_image as *const c_void,
+                    "glFramebufferTexture2D" => mock_noop_5 as *const c_void,
+                    "glCreateShader" => mock_create as *const c_void,
+                    "glCreateProgram" => mock_create_program as *const c_void,
+                    "glShaderSource" => mock_shader_src as *const c_void,
+                    "glCompileShader" | "glLinkProgram" | "glDeleteShader" | "glDeleteProgram" | "glUseProgram" | "glActiveTexture" | "glClear" | "glEnable" | "glDisable" | "glBindVertexArray" => mock_noop_1 as *const c_void,
+                    "glGetShaderiv" | "glGetProgramiv" => mock_get_iv as *const c_void,
+                    "glGetUniformLocation" => mock_get_uniform_loc as *const c_void,
+                    "glViewport" => mock_noop_4 as *const c_void,
+                    "glClearColor" => mock_clear_color as *const c_void,
+                    "glUniform1i" => mock_u1i as *const c_void,
+                    "glUniform1f" => mock_u1f as *const c_void,
+                    "glUniform2f" => mock_u2f as *const c_void,
+                    "glUniform3f" => mock_u3f as *const c_void,
+                    "glUniform4f" => mock_u4f as *const c_void,
+                    "glBlitFramebuffer" => mock_blit as *const c_void,
+                    "glReadPixels" => mock_read_pixels as *const c_void,
+                    "glFinish" => mock_noop_0 as *const c_void,
+                    _ => std::ptr::null(),
+                })
+            };
+            let inv = crate::gl_util::FramebufferInvalidator::probe(&gl, |name: &CStr| match name.to_bytes() {
+                b"glInvalidateFramebuffer" => mock_invalidate as *const c_void,
+                b"glDiscardFramebufferEXT" => mock_discard as *const c_void,
+                _ => std::ptr::null(),
+            });
+            let mut renderer = Renderer::new_with_invalidator(gl, inv).expect("mock renderer");
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+            // 1. copy_texture invalidates COLOR_ATTACHMENT0 before the full-frame blit.
+            let src_tex = glow::NativeTexture(std::num::NonZeroU32::new(99).unwrap());
+            renderer.copy_texture(src_tex, 320, 240, true);
+            let copy_target = if expect_ext { glow::FRAMEBUFFER } else { glow::DRAW_FRAMEBUFFER };
+            assert_eq!(
+                std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner())),
+                vec![
+                    Ev::Invalidate { target: copy_target, attachments: vec![glow::COLOR_ATTACHMENT0], ext: expect_ext },
+                    Ev::Blit,
+                ],
+                "copy_texture must invalidate before blit (ext={expect_ext})"
+            );
+
+            // 2. render_offscreen_over discards the offscreen color buffer after read_pixels.
+            let _ = renderer.render_offscreen(160, 120, 4.0 / 3.0, &VideoSettings::default());
+            assert_eq!(
+                std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner())),
+                vec![
+                    Ev::ReadPixels,
+                    Ev::Invalidate { target: glow::FRAMEBUFFER, attachments: vec![glow::COLOR_ATTACHMENT0], ext: expect_ext },
+                ],
+                "render_offscreen_over must discard offscreen color after read_pixels (ext={expect_ext})"
+            );
+
+            // 3. invalidate_screen_aux discards default depth & stencil before swap.
+            renderer.invalidate_screen_aux();
+            assert_eq!(
+                std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner())),
+                vec![Ev::Invalidate {
+                    target: glow::FRAMEBUFFER,
+                    attachments: vec![crate::gl_util::DEFAULT_DEPTH, crate::gl_util::DEFAULT_STENCIL],
+                    ext: expect_ext,
+                }],
+                "invalidate_screen_aux must discard default depth/stencil (ext={expect_ext})"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_hw_sampling_allows_zero_blit_except_for_mipmaps_and_ambient() {
+        for effect in [
+            Effect::None,
+            Effect::Grid,
+            Effect::Scanlines,
+            Effect::Smooth,
+            Effect::SimpleTex,
+            Effect::Trinitron,
+            Effect::PixelTransparency,
+        ] {
+            let s = VideoSettings { effect, frame: FrameMode::None, ..Default::default() };
+            assert!(can_sample_direct_hw(&s), "{effect:?} with no frame must sample directly");
+            let s_shell = VideoSettings { effect, frame: FrameMode::Shell, ..Default::default() };
+            assert!(can_sample_direct_hw(&s_shell), "{effect:?} with shell frame must sample directly");
+        }
+        for mip_effect in [Effect::Crt, Effect::SoftGlow] {
+            let s = VideoSettings { effect: mip_effect, frame: FrameMode::None, ..Default::default() };
+            assert!(!can_sample_direct_hw(&s), "{mip_effect:?} needs mipmaps and must materialize first");
+        }
+        let ambient_aspect = VideoSettings { scaling: Scaling::Aspect, frame: FrameMode::Ambient, ..Default::default() };
+        assert!(!can_sample_direct_hw(&ambient_aspect), "Ambient frame needs an upright cropped texture");
+        let ambient_full = VideoSettings { scaling: Scaling::Fullscreen, frame: FrameMode::Ambient, ..Default::default() };
+        assert!(can_sample_direct_hw(&ambient_full), "Fullscreen hides the Ambient frame, so zero-blit stays enabled");
+    }
+
+    #[test]
+    fn rgba_to_upright_xrgb_flips_bottom_left_rows_and_swaps_red_blue() {
+        // Bottom row: red, green. Top row: blue, white.
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // row 0 (bottom)
+            0, 0, 255, 255, 255, 255, 255, 255, // row 1 (top)
+        ];
+        let flipped = rgba_to_upright_xrgb(rgba.clone(), 2, 2, true);
+        // Upright top row: blue (BGR=255,0,0), white (255,255,255); bottom row: red (0,0,255), green (0,255,0).
+        assert_eq!(flipped, vec![255, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255]);
+        let upright = rgba_to_upright_xrgb(rgba, 2, 2, false);
+        assert_eq!(upright, vec![0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]);
     }
 }

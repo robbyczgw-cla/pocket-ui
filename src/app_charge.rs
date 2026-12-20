@@ -381,7 +381,7 @@ fn new_app(data_dir: PathBuf, battery: PathBuf, keep_wifi: bool) -> ChargeApp {
 
 /// The charge screen until Power held starts pocket-ui (exit 0: the launcher starts it again, past the charge screen) or
 /// the charger goes (the device switches off).
-pub(crate) fn run(data_dir: PathBuf) -> ! {
+pub(crate) fn run(data_dir: PathBuf, suspend_session: Option<pocket_ui::sleep::SuspendSession>) -> ! {
     println!("charge: the bootloader started for the charger ({}): charge screen", charge::CHARGER_ARG);
     pocket_ui::crash::install("pocket-ui", data_dir.clone(), None);
     let battery = pocket_ui::battery::dir();
@@ -428,6 +428,7 @@ pub(crate) fn run(data_dir: PathBuf) -> ! {
         eprintln!("charge: {e}");
         std::process::exit(1);
     }
+    drop(suspend_session);
     std::process::exit(app.exit_code);
 }
 

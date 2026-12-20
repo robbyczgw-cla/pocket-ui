@@ -401,7 +401,7 @@ fn the_smart_pro_shows_its_sticks_and_none_of_the_bricks_keys() {
     assert!(!pad.lines().any(|l| l == "F1" || l == "F2"), "{pad}");
     for group in 0..7 {
         let (shown, _) = card.shot(&format!("settings:{group}"), "en", "normal");
-        assert!(!shown.contains("Lights & buttons") && !shown.contains("mute slider") && !shown.contains("F1"), "settings:{group}: {shown}");
+        assert!(!shown.contains("Lights & buttons") && !shown.contains("FN switch") && !shown.contains("mute slider") && !shown.contains("F1"), "settings:{group}: {shown}");
     }
 }
 
@@ -494,7 +494,7 @@ fn brickpro_names_the_experiment_and_shows_only_its_proven_controls() {
     for present in ["Lights", "Colour", "Brightness"] {
         assert!(keys.lines().any(|l| l == present), "missing {present}: {keys}");
     }
-    for absent in ["Mute slider", "Custom LEDs", "Each light", "Left grip"] {
+    for absent in ["FN switch", "Mute slider", "Custom LEDs", "Each light", "Left grip"] {
         assert!(!keys.lines().any(|l| l == absent), "unproven control {absent}: {keys}");
     }
     let (pad, _) = card.shot("test-buttons", "en", "normal");

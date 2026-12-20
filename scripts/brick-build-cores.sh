@@ -8,8 +8,9 @@
 # -z nodelete: pocket-core dlclose()s a core when a game ends, and the C++ cores (zig's libc++ is linked into each) crash in
 # dlclose; with the flag the library just stays mapped until the process ends (checked by brick-core-check, which does the dlclose).
 # Additional software cores use the ROCKNIX 20261001 commits recorded in NOTICE.md.
-# The three 3D cores (mupen64plus_next, ppsspp, flycast; GLES 3, no Vulkan) link against the Brick's own libGLESv2/libEGL, read from the device
-# into a sysroot (BRICK_SYSROOT: libc, libm, libpthread, libdl, libEGL, libGLESv2 copied off a Brick); only link-time stubs of them are made, they are never shipped.
+# The 3D cores (mupen64plus_next, ppsspp, flycast, nodosumi; GLES 3, no Vulkan): mupen64plus_next, ppsspp and flycast link against the Brick's own
+# libGLESv2/libEGL, read from the device into a sysroot (BRICK_SYSROOT: libc, libm, libpthread, libdl, libEGL, libGLESv2 copied off a Brick); only link-time
+# stubs of them are made, they are never shipped. nodosumi loads GLES 3 at runtime through libretro's get_proc_address (bundled glad).
 # Additional software cores use the ROCKNIX 20261001 commits recorded in NOTICE.md, except Yabause's software port
 # (8926b0c, also in NOTICE.md); YabaSanshiro's GL-only libretro port is unsuitable for this software card.
 # OUT_DIR gets cores/<id>_libretro.so, licences/<id>/..., sources/<id>-<short>.tar.gz (the corresponding source), CORES.txt.
@@ -19,6 +20,7 @@ GLIBC=${BRICK_GLIBC:-2.33}
 JOBS=${JOBS:-4}
 [[ "$JOBS" =~ ^[1-4]$ ]] || { echo "brick-build-cores: JOBS must be 1 to 4" >&2; exit 1; }
 TARGET=aarch64-linux-gnu.$GLIBC
+BRICK_MCPU=${BRICK_MCPU:-cortex_a53}
 SYSROOT=${BRICK_SYSROOT:?BRICK_SYSROOT: a folder with the libraries of the Brick (lib/, usr/lib/), copied off the device}
 # id|repo|commit|makefile dir|makefile|output name
 CORES='
@@ -40,6 +42,7 @@ fbneo|https://github.com/libretro/FBNeo|f3b774987e009d07f1322ebc4910532ed5b8c808
 mupen64plus_next|https://github.com/libretro/mupen64plus-libretro-nx|f275caf4b2bfa1e6d1c51636746ea793f3d80320|.|Makefile|mupen64plus_next_libretro.so
 ppsspp|https://github.com/hrydgard/ppsspp|fa50bb1976065c4f8b1b47af227d367fe9771555|.|cmake3d|ppsspp_libretro.so
 flycast|https://github.com/flyinghead/flycast|c3763d8fc4208dd6f8f0bc456383543b8406a8a0|.|cmake3d|flycast_libretro.so
+nodosumi|https://github.com/cloudwithax/nodosumi|70c5be7b1cd0a2a0d497ad7fcae735784dbbe8a5|.|cmake-nodosumi|nodosumi_libretro.so
 beetle_supergrafx|https://github.com/libretro/beetle-supergrafx-libretro|3c6fcd3deded54ebecd69408f108407ac03d11b5|.|Makefile|mednafen_supergrafx_libretro.so
 beetle_vb|https://github.com/libretro/beetle-vb-libretro|83ed42608601fb7b01d41e4f8fb2007a37b8c84e|.|Makefile|mednafen_vb_libretro.so
 pokemini|https://github.com/libretro/pokemini|132111b76343559860532a1ccc094f93f1ed5650|.|Makefile.libretro|pokemini_libretro.so
@@ -73,7 +76,9 @@ for a; do shift; case "\$a" in -Wl,-no-undefined) ;; -I*/libmad) set -- "\$@" -i
 if [ "$t" = c++ ] && [ "\$BRICK_CXX_C" = 1 ]; then
   for a; do case "\$a" in *.c) set -- -x c++ "\$@"; break;; esac; done
 fi
-exec zig $t -target \${BRICK_TARGET_OVERRIDE:-$TARGET} -Wno-builtin-macro-redefined '-D__DATE__="redacted"' '-D__TIME__="redacted"' -ffile-prefix-map=$WORK=/work \$BRICK_CC_EXTRA "\$@"
+MCPU=\$BRICK_MCPU_FLAG
+for a; do case "\$a" in -mcpu=*) MCPU=;; esac; done
+exec zig $t -target \${BRICK_TARGET_OVERRIDE:-$TARGET} \$MCPU -Wno-builtin-macro-redefined '-D__DATE__="redacted"' '-D__TIME__="redacted"' -ffile-prefix-map=$WORK=/work \$BRICK_CC_EXTRA "\$@"
 WRAP
 done
 printf '#!/bin/sh\nexec zig ar "$@"\n' >"$BIN/ar"
@@ -100,10 +105,12 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   if [ -n "$ONLY" ]; then case " $ONLY " in *" $id "*) ;; *) continue;; esac; fi
   src=$WORK/$id
   unset BRICK_TARGET_OVERRIDE
+  # Brick cores target Cortex-A53 scheduling; the two portable glibc-2.17 cores (dsperate, armgba) stay generic so armgba keeps its pinned SHA-256.
+  export BRICK_MCPU_FLAG="${BRICK_MCPU:+-mcpu=$BRICK_MCPU}"
   # One portable DS build serves every Linux device and its OTA package.
-  [ "$id" != dsperate ] || export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17
+  [ "$id" != dsperate ] || { export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17; export BRICK_MCPU_FLAG=""; }
   # armGBA (v2.1.1, scripts/build-armgba.sh) too: the same bytes for ROCKNIX, the Brick's card and dArkOS, from either builder.
-  [ "$id" != armgba ] || export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17
+  [ "$id" != armgba ] || { export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17; export BRICK_MCPU_FLAG=""; }
   if [ ! -d "$src/.git" ] || [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
     rm -rf "$src"; git init -q "$src"
     git -C "$src" fetch -q --depth 1 "$repo" "$commit"
@@ -148,22 +155,35 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
     cp -R "$WORK/vulkan-headers/LICENSE.md" "$WORK/vulkan-headers/LICENSES" "$src/third_party/vulkan-headers/"
     git -C "$src" add -f src/gpu_scale.h third_party/vulkan-headers
   fi
+  # Apply the PowerVR fixes and the Linux AArch64 dependency changes before archiving the source.
+  if [ "$id" = ppsspp ]; then
+    for p in powervr-copy-image gles3-init-fallback no-xbrz-linux-aarch64; do
+      git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/ppsspp/$p.patch"
+    done
+  fi
+  # Nodosumi v1.4.0 (GPL-3.0-or-later) with upstream stability PRs #3 to #7; track the added RTC files for brick-core-source.py.
+  if [ "$id" = nodosumi ]; then
+    for p in pr-3 pr-4 pr-5 pr-6 pr-7; do
+      git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/nodosumi/$p.patch"
+    done
+    git -C "$src" add -f src/guest/sh4/sh4_rtc.c src/guest/sh4/sh4_rtc.h
+  fi
   # The 3D cores: their source is taken here, before the build (cmake edits the tree; ppsspp's ffmpeg is cut to linux/aarch64); the others'
   # after it (brick-core-source.py, with what CMake and ScummVM fetch).
   if [ "$mk" = cmake3d ]; then
     # Corresponding source: the commit's tree with its submodules' files (picodrive's libchdr, zstd and lzma are submodules), taken before the build (cmake edits files in the tree); deterministic.
     # (ppsspp: its ffmpeg submodule carries every platform's prebuilt libraries, 1.5 GB; only the source and linux/aarch64, the one linked, go in.)
     ( cd "$src" && { git ls-files -z --recurse-submodules >"$WORK/$id.files" 2>/dev/null || git ls-files -z >"$WORK/$id.files"; cat "$WORK/$id.files"; } | python3 -I -c '
-  import sys, tarfile, gzip, os, re
-  skip = re.compile(rb"^ffmpeg/(android|Windows|Windows10|WindowsInclude|ios|macosx|tvos|symbian|blackberry|wiiu|linux/(?!aarch64/))") if sys.argv[2] == "ppsspp" else None
-  names = sorted(n for n in sys.stdin.buffer.read().split(b"\0") if n and not (skip and skip.match(n)))
-  with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as t:
-      for n in names:
-          n = os.fsdecode(n)
-          if os.path.isdir(n) and not os.path.islink(n): continue   # a submodule'"'"'s gitlink: not part of this tree
-          i = t.gettarinfo(n); i.mtime = 1577836800; i.uid = i.gid = 0; i.uname = i.gname = ""
-          t.addfile(i, open(n, "rb") if i.isreg() else None)
-  ' "$OUT/sources/$id-${commit%${commit#???????}}.tar.gz" "$id" )
+import sys, tarfile, gzip, os, re
+skip = re.compile(rb"^ffmpeg/(android|Windows|Windows10|WindowsInclude|ios|macosx|tvos|symbian|blackberry|wiiu|linux/(?!aarch64/))") if sys.argv[2] == "ppsspp" else None
+names = sorted(n for n in sys.stdin.buffer.read().split(b"\0") if n and not (skip and skip.match(n)))
+with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as t:
+    for n in names:
+        n = os.fsdecode(n)
+        if os.path.isdir(n) and not os.path.islink(n): continue   # a submodule'"'"'s gitlink: not part of this tree
+        i = t.gettarinfo(n); i.mtime = 1577836800; i.uid = i.gid = 0; i.uname = i.gname = ""
+        t.addfile(i, open(n, "rb") if i.isreg() else None)
+' "$OUT/sources/$id-${commit%${commit#???????}}.tar.gz" "$id" )
   fi
   # platform=unix: the plain GNU/Linux branch of every libretro Makefile; ARCH tells those that look at it not to guess x86.
   # Per-core extras (XARGS). pcsx_rearmed keeps -shared in its own LDFLAGS: ours go to EXTRA_LDFLAGS there; the others take LDFLAGS.
@@ -222,10 +242,13 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   fi
   if [[ "$mk" = cmake-* ]]; then
     CARGS=(); CXX_EXTRA=
+    CMAKE_OPT=-O3; [ "$id" = armgba ] && CMAKE_OPT=-O2
+    TRYTYPE=STATIC_LIBRARY; [ "$id" = nodosumi ] && TRYTYPE=EXECUTABLE
     case $id in
       dsperate) CARGS=("-DDSPERATE_VULKAN_INCLUDE=$src/third_party/vulkan-headers/include" "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); CXX_EXTRA="-D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h";;
       # The recompiler on, no SDL app (it would need the Armulators submodule), no test programs (EXCLUDE_FROM_ALL anyway).
       armgba) CARGS=(-DARMGBA_JIT=ON -DARMGBA_SDL=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib");;
+      nodosumi) CARGS=(-DBUILD_LIBRETRO=ON -DA64_JIT=ON -DVIDEO_X11=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); BRICK_CC_EXTRA="-D_GNU_SOURCE=1 -D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h"; export BRICK_CC_EXTRA;;
       tic80) CARGS=(-DBUILD_LIBRETRO=ON -DBUILD_SDL=OFF -DBUILD_EDITORS=OFF -DBUILD_PLAYER=OFF -DBUILD_TOOLS=OFF -DBUILD_STATIC=ON);;
       # fmt needs an explicit cstdlib include with this libc++; DS networking headers are unconditional upstream.
       melondsds) CXX_EXTRA="-include cstdlib"; CARGS=(-DENABLE_OPENGL=OFF -DENABLE_JIT=ON -DENABLE_NETWORKING=ON -DENABLE_TESTING=OFF -DENABLE_LTO=OFF -DENABLE_LTO_RELEASE=OFF);;
@@ -238,12 +261,14 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
         CARGS+=("-D${key}_REPOSITORY_URL=$repository" "-D${key}_REPOSITORY_TAG=$revision")
       done <"$(dirname "$0")/brick-melonds-deps.txt"
     fi
+    build_target="${id}_libretro"
+    if [ "$id" = nodosumi ]; then build_target=nodosumi; fi
     ( cd "$src" && cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER="$BIN/cc" -DCMAKE_CXX_COMPILER="$BIN/c++" \
-      -DCMAKE_AR="$BIN/ar" -DCMAKE_RANLIB="$BIN/ranlib" -DCMAKE_MAKE_PROGRAM="$MAKE" -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-      -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_C_FLAGS="-O2 -fPIC" -DCMAKE_CXX_FLAGS="-O2 -fPIC $CXX_EXTRA" \
+      -DCMAKE_AR="$BIN/ar" -DCMAKE_RANLIB="$BIN/ranlib" -DCMAKE_MAKE_PROGRAM="$MAKE" -DCMAKE_TRY_COMPILE_TARGET_TYPE=$TRYTYPE \
+      -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_C_FLAGS="$CMAKE_OPT -fPIC" -DCMAKE_CXX_FLAGS="$CMAKE_OPT -fPIC $CXX_EXTRA" \
       -DCMAKE_MODULE_LINKER_FLAGS="-s -Wl,-z,nodelete -Wl,-z,noexecstack" -DCMAKE_SHARED_LINKER_FLAGS="-s -Wl,-z,nodelete -Wl,-z,noexecstack" "${CARGS[@]}" >"$WORK/$id.log" 2>&1 && \
-      cmake --build build --target "${id}_libretro" -j"$JOBS" >>"$WORK/$id.log" 2>&1 ) || { tail -30 "$WORK/$id.log" >&2; exit 1; }
+      cmake --build build --target "$build_target" -j"$JOBS" >>"$WORK/$id.log" 2>&1 ) || { tail -30 "$WORK/$id.log" >&2; exit 1; }
   elif [ "$mk" = cmake3d ]; then
     # flycast (-DLIBRETRO=ON, USE_GLES: GLES 3) and ppsspp (libretro target, USING_GLES2 + ARM64): CMake, no host libraries (the find root is an empty
     # folder), no Vulkan, no extras; the Brick's libGLESv2/libEGL only as link stubs.
@@ -284,12 +309,21 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   fi
   # PPSSPP's system files for <system dir>/PPSSPP (brick-make-card.sh puts them into app/bios-data and Roms/bios).
   if [ "$id" = ppsspp ]; then
+    link="$src/build/libretro/CMakeFiles/ppsspp_libretro.dir/link.txt"
+    [ -s "$link" ] || { echo "PPSSPP link command missing" >&2; exit 1; }
+    if grep -Eq 'lib(xbrz|cpu_features)\.a|-l(xbrz|cpu_features)' "$link"; then
+      echo "PPSSPP links xBRZ or cpu_features" >&2
+      exit 1
+    fi
     python3 -I "$(dirname "$0")/brick-ppsspp-data.py" "$src" "$OUT/assets"
   fi
   # Include sources fetched by CMake/ScummVM as well as submodules, excluding build outputs.
   [ "$mk" = cmake3d ] || python3 -I "$(dirname "$0")/brick-core-source.py" "$src" "$OUT/sources/$id-${commit%${commit#???????}}.tar.gz"
   f=$(find "$src" -name "$so" -type f | head -1)
   [ -n "$f" ] || { echo "brick-build-cores: $id built no $so" >&2; exit 1; }
+  if [ "$id" = ppsspp ]; then
+    python3 -I "$(dirname "$0")/brick-elf-exports.py" "$f" retro_init --not _ZN4xbrz GetAarch64Info _ZN19TextureScalerCommon9ScaleXBRZ
+  fi
   cp "$f" "$OUT/cores/${id}_libretro.so"
   so=${id}_libretro.so
   # Licence files of the core itself (every top-level file whose name says licence/copying/copyright/notice, plus libretro/).

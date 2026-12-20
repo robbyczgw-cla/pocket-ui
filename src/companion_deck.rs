@@ -27,7 +27,7 @@ use crate::{
     text::{Face, Text},
     type_scale,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// The slots the deck shows, as the paused deck (`lower_deck::SLOTS`).
 pub const SLOTS: usize = crate::lower_deck::SLOTS;
@@ -83,7 +83,7 @@ impl Reading {
 pub struct SlotCard {
     pub filled: bool,
     /// The save's own picture (`slots::own_preview`); None for an empty slot or a save without one.
-    pub picture: Option<Image>,
+    pub picture: Option<Arc<Image>>,
     /// When it was saved, Unix seconds.
     pub saved_at: Option<u64>,
 }
@@ -95,7 +95,7 @@ pub fn read_slots(base: &std::path::Path) -> [SlotCard; SLOTS] {
         if !state.is_file() {
             return SlotCard::default();
         }
-        let picture = crate::slots::own_preview(&state).and_then(|p| crate::image::load_png(&p));
+        let picture = crate::slots::own_preview(&state).and_then(|p| crate::image::load_png(&p)).map(Arc::new);
         let saved_at = crate::slots::saved_at(base, i).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
         SlotCard { filled: true, picture, saved_at }
     })
@@ -311,11 +311,15 @@ pub fn look_at_slots(model: &mut Model, base: &std::path::Path) -> bool {
 /// (a save that came after the last look), and decides on the slots as they are: Save on a slot that was shown empty
 /// but holds a save now asks first.
 pub fn tap(model: &mut Model, layout: &Layout, painted: u64, tapped: u64, (x, y): (f32, f32), base: &std::path::Path, now_ms: u64) -> Option<(Hit, Decision)> {
-    if tapped != painted {
+    if painted == 0 || tapped != painted {
         return None;
     }
     let hit = layout.hit_at(x as i32, y as i32)?;
     if matches!(hit, Hit::Save(_) | Hit::Load(_)) {
+        // An asynchronous repaint may still be showing the previous question (or no question).
+        if layout.armed != model.armed {
+            return None;
+        }
         look_at_slots(model, base);
     }
     Some((hit, decide(model, hit, now_ms)))
@@ -336,6 +340,8 @@ pub type Rect = (i32, i32, i32, i32);
 /// Where each place of the deck was painted, for the taps.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
+    /// Exactly the question painted alongside these hit targets.
+    armed: Option<Armed>,
     pub hits: Vec<(Hit, Rect)>,
     /// The smallest touch target asked for, in pixels.
     pub touch: i32,
@@ -462,7 +468,7 @@ pub fn paint(c: &mut Canvas, text: &mut Text, model: &Model, touch: i32, now_ms:
     let pad = (w.min(h) / 36).clamp(16, 40);
     let gap = (pad * 2 / 3).max(10);
     let touch = touch.max(40);
-    let mut layout = Layout { hits: Vec::new(), touch, page_rows: 0 };
+    let mut layout = Layout { touch, ..Layout::default() };
 
     // The tabs, and Screen off at the right.
     let tab_px = 26;
@@ -548,11 +554,12 @@ fn paint_deck(c: &mut Canvas, text: &mut Text, model: &Model, layout: &mut Layou
     }
 
     // A button on a card: lighter than the card, so it reads as one.
+    layout.armed = model.armed.filter(|a| a.live(now_ms) && a.print == model.print.unwrap_or_default());
     let raised = mix(p.spine, p.chalk, 36);
     for i in 0..SLOTS {
         let slot = &model.slots[i];
         let cx = x0 + i as i32 * (card_w + gap);
-        let armed = model.armed.filter(|a| a.slot == i && a.live(now_ms));
+        let armed = layout.armed.filter(|a| a.slot == i);
         panel(c, (cx, cards_top, card_w, card_h), if armed.is_some() { mix(p.spine, p.amber, 60) } else { p.spine });
         let pic = (cx + inset, cards_top + inset, pic_w, pic_h);
         if pic_h > 0 {
@@ -641,7 +648,7 @@ fn paint_deck(c: &mut Canvas, text: &mut Text, model: &Model, layout: &mut Layou
     }
 
     // The line: a lit button's question, else what the last tap did.
-    let line = match model.armed.filter(|a| a.live(now_ms)) {
+    let line = match layout.armed {
         Some(a) => armed_line(&a),
         None if !model.message.is_empty() => model.message.clone(),
         None => model.no_states.clone().unwrap_or_default(),
@@ -649,7 +656,7 @@ fn paint_deck(c: &mut Canvas, text: &mut Text, model: &Model, layout: &mut Layou
     if !line.is_empty() {
         let fitted = text.fit(body(), msg_px, &line, w - 8);
         let tw = text.width(body(), msg_px, &fitted);
-        let color = if model.armed.is_some() { p.amber } else { p.soft };
+        let color = if layout.armed.is_some() { p.amber } else { p.soft };
         text.draw(c, body(), msg_px, x0 + (w - tw) / 2, y0 + h - msg_h / 2 + type_scale::mid(msg_px), color, &fitted);
     }
 }

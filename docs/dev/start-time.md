@@ -121,9 +121,13 @@ their rows. Snapshots:
 `where_was_i::tests`, `startup::tests`, `tests/where_was_i.rs`, and `user_journeys::fifo::a_stale_preview_never_holds_a_fresh_start_for_a_reminder`.
 
 **Settings → Playing → On start** (`src/on_start.rs`): `decide` has the rules and the tests. The resume note of a power off
-(`sleep::take_resume`) always wins; Last game continues only on the first start of pocket-ui in a boot (boot id in
+(`sleep::take_resume`) takes priority over the setting. Last game continues only on the first start of pocket-ui in a boot (boot id in
 `<data>/started-boot`), without a crash notice, and when `<data>/last-game.json` says the game ended normally. In the
 virtual device the boot id never changes: remove `started-boot` to try a "first start".
+Before either launch, `guarded_start` checks the current B key state and the optional version and pending
+fields of the last game. A version change or interrupted dispatch is acknowledged on Home. A durable pending
+record covers the gap until launch preparation records Playing. Only a normal exit makes that game eligible again.
+The first setup's X action on the layout page uses the existing theme, animation and Playing settings.
 
 **Settings → System → Cartridge mode** (`src/cartridge.rs`, `src/app_cartridge.rs`): before On start, after the resume note.
 `cartridge::decide` has the rules (the same crash and first-start rules as On start, plus a button held at the start,

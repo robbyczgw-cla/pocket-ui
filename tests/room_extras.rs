@@ -266,3 +266,138 @@ fn the_window_is_taken_off_and_the_room_is_as_before() {
         assert!(noon.same_below_clock(&off), "{size} {appearance}: switched on or off, no window");
     }
 }
+
+fn shot_theme(
+    tmp: &Path,
+    lib: &Path,
+    data: &Path,
+    stub: &Option<Stub>,
+    state: &str,
+    look: &str,
+    colours: &str,
+    size: &str,
+    extras: serde_json::Value,
+) -> Shot {
+    let settings = data.join("settings.json");
+    let mut json: serde_json::Value = std::fs::read_to_string(&settings)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    json["theme"] = serde_json::json!(look);
+    json["colours"] = serde_json::json!(colours);
+    json["appearance"] = serde_json::json!("dark");
+    json["seasons"] = serde_json::json!("off");
+    json["onboarded"] = serde_json::json!(true);
+    json["extras"] = extras;
+    std::fs::write(&settings, json.to_string()).unwrap();
+    let tag = state.replace([':', '='], "-");
+    let png = tmp.join(format!("deco-{colours}-{look}-{tag}-{size}.png"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    if let Some(s) = stub {
+        cmd.env("WAYLAND_DISPLAY", &s.1);
+    }
+    let out = cmd
+        .args(["--snapshot", state, png.to_str().unwrap()])
+        .env("POCKETUI_MOCK", "1")
+        .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_LANG", "en")
+        .env("POCKETUI_SNAPSHOT_SIZE", size)
+        .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", data)
+        .env("POCKETUI_ROOM_TIME", "15:00")
+        .output()
+        .expect("run pocket-ui");
+    assert!(out.status.success() && png.exists(), "{colours}/{look}/{state}: {}", String::from_utf8_lossy(&out.stderr));
+    let mut reader = png::Decoder::new(std::fs::File::open(&png).unwrap()).read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    Shot { w: info.width as i32, h: info.height as i32, px: buf }
+}
+
+/// Structural pixel guard across every theme (Firefly, 80s, 90s, 2000s, Cocoa, Pea): with Decorations Off,
+/// zero shelf props, bookends, earned milestones, or era room lamps (including Firefly's MoonLamp) are painted
+/// on Shelf, Cabinet, or the lower dual-screen console deck.
+#[test]
+fn decorations_off_hides_all_props_and_lamps_across_all_themes() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let lib = library(&tmp);
+    let data = history(&lib, &tmp, "long");
+    let data_new = history(&lib, &tmp, "new");
+    let deco_on = serde_json::json!({ "decorations": true, "window": false, "evening_tv_glow": false, "time_of_day_light": false });
+    let deco_off = serde_json::json!({ "decorations": false, "window": false, "evening_tv_glow": false, "time_of_day_light": false });
+
+    let diff_count = |a: &Shot, b: &Shot, (x0, y0, x1, y1): (i32, i32, i32, i32)| -> usize {
+        let mut n = 0;
+        for y in y0.max(0)..y1.min(a.h) {
+            for x in x0.max(0)..x1.min(a.w) {
+                if a.at(x, y) != b.at(x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // Counts pixels inside a uniform wall/shelf band that jump strongly from the rightmost reference column of each row
+    // (a smooth wall or wood backdrop has zero horizontal spread; a painted prop sprite creates hundreds of contrast pixels).
+    let sprite_pixels = |s: &Shot, (x0, y0, x1, y1): (i32, i32, i32, i32)| -> usize {
+        let mut n = 0;
+        for y in y0.max(0)..y1.min(s.h) {
+            let base = s.at(x1.min(s.w) - 1, y);
+            for x in x0.max(0)..x1.min(s.w) {
+                let p = s.at(x, y);
+                let delta = p.0.abs_diff(base.0) as u32 + p.1.abs_diff(base.1) as u32 + p.2.abs_diff(base.2) as u32;
+                if delta > 48 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // 1. Shelf look across all themes: props & bookend appear with Decorations On, and 0 sprite pixels remain right of the cases when Off.
+    for colours in ["firefly", "eighties", "nineties", "two-thousands", "cocoa", "pea"] {
+        let on_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_on.clone());
+        let off_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_off.clone());
+        let off_new_s = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_off.clone());
+        let prop_zone = (on_s.w * 75 / 100, on_s.h * 56 / 100, on_s.w * 95 / 100, on_s.h * 86 / 100);
+        let removed = diff_count(&on_s, &off_s, prop_zone);
+        assert!(removed > 300, "{colours} shelf: Decorations Off must remove shelf props/bookend (diff {removed})");
+        let leftover = sprite_pixels(&off_s, prop_zone);
+        assert_eq!(leftover, 0, "{colours} shelf: Decorations Off left {leftover} sprite pixels in the open shelf zone");
+        assert!(off_s.same_below_clock(&off_new_s), "{colours} shelf: Decorations Off must ignore play history");
+    }
+
+    // 2. Cabinet look across all era themes (Firefly MoonLamp + 80s/90s/2000s lamps) and Cocoa/Pea.
+    for colours in ["firefly", "eighties", "nineties", "two-thousands", "cocoa", "pea"] {
+        let on_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_on.clone());
+        let off_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_off.clone());
+        let off_new_c = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_off.clone());
+        let shelf_props_zone = (on_c.w * 48 / 100, on_c.h * 56 / 100, on_c.w * 92 / 100, on_c.h * 88 / 100);
+        let removed_shelf = diff_count(&on_c, &off_c, shelf_props_zone);
+        assert!(removed_shelf > 300, "{colours} cabinet: Decorations Off must remove shelf props/bookends (diff {removed_shelf})");
+        assert!(off_c.same_below_clock(&off_new_c), "{colours} cabinet: Decorations Off must ignore play history");
+        if matches!(colours, "firefly" | "eighties" | "nineties" | "two-thousands") {
+            // Top showcase board beside the console/TV where the era room lamp (e.g. Firefly MoonLamp) sits.
+            let lamp_zone = (on_c.w * 54 / 100, on_c.h * 28 / 100, on_c.w * 80 / 100, on_c.h * 54 / 100);
+            let removed_lamp = diff_count(&on_c, &off_c, lamp_zone);
+            assert!(removed_lamp > 1000, "{colours} cabinet: Decorations Off must remove the era room lamp & glow (diff {removed_lamp})");
+            if colours == "firefly" {
+                let orb_zone = (on_c.w * 58 / 100, on_c.h * 34 / 100, on_c.w * 72 / 100, on_c.h * 54 / 100);
+                let bright_lamp = |(r, g, b): (u8, u8, u8)| r > 220 && g > 190 && b > 100;
+                let on_bright = on_c.count(orb_zone, bright_lamp);
+                let off_bright = off_c.count(orb_zone, bright_lamp);
+                assert!(on_bright > 500 && off_bright < 150, "firefly cabinet: MoonLamp orb pixels must vanish with Decorations Off (on={on_bright}, off={off_bright})");
+            }
+        }
+    }
+
+    // 3. Dual-screen lower console deck in Firefly: MoonLamp & glow on the left of the desk vanish with Decorations Off.
+    let on_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "1024x768", deco_on);
+    let off_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "1024x768", deco_off);
+    let desk_lamp_zone = (0, on_deck.h * 20 / 100, on_deck.w * 28 / 100, on_deck.h * 82 / 100);
+    let removed_deck = diff_count(&on_deck, &off_deck, desk_lamp_zone);
+    assert!(removed_deck > 400, "firefly lower deck: Decorations Off must remove MoonLamp & glow (diff {removed_deck})");
+}

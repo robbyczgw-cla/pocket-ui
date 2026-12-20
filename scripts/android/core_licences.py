@@ -48,6 +48,7 @@ def check(manifest, lock_data, cache, sources=None, downloads=None, root=ROOT):
     cache, problems = Path(cache), []
     cores = manifest.get('cores', [])
     locked = {c['id']: c for c in lock_data['cores']}
+    patch_paths = {}
     built = {c['id'] for c in cores}
     if built != set(locked):
         problems.append('cores built %s differ from android/cores.lock.json %s' % (sorted(built), sorted(locked)))
@@ -76,6 +77,10 @@ def check(manifest, lock_data, cache, sources=None, downloads=None, root=ROOT):
         if [(p['path'], p['sha256']) for p in c.get('patches', [])] != [(p['path'], p['sha256']) for p in want]:
             say('the patches built in differ from the lock')
         for p in want:
+            # The APK and source bundle both store patches by filename in one directory.
+            previous = patch_paths.setdefault(patch_name(p).casefold(), p['path'])
+            if previous != p['path']:
+                say('patch filename collision: %s and %s' % (previous, p['path']))
             f = root / p['path']
             if not f.is_file():
                 say('patch %s is missing' % p['path'])
@@ -156,6 +161,8 @@ def offer(manifest, version, release_url, optional=frozenset()):
     where = release_url or 'the pocket-ui release page for version %s' % version
     issues = (release_url.split('/releases')[0] + '/issues') if release_url and '/releases' in release_url else 'the pocket-ui issue tracker'
     template = (ROOT / 'android' / 'SOURCE-OFFER.txt.in').read_text()
+    downloads = sum(c['id'] in optional for c in manifest['cores'])
+    bundled = len(manifest['cores']) - downloads
     lines = []
     for c in manifest['cores']:
         how = 'optional download' if c['id'] in optional else 'in the APK'
@@ -173,6 +180,8 @@ def offer(manifest, version, release_url, optional=frozenset()):
         lines.append('    licence texts: licences/%s--* in this app' % c['id'])
         lines.append('')
     return (template.replace('@VERSION@', version).replace('@RELEASE_URL@', where).replace('@ISSUES_URL@', issues)
+            .replace('@BUNDLED@', '1 core' if bundled == 1 else '%d cores' % bundled)
+            .replace('@DOWNLOADS@', '1 optional download' if downloads == 1 else '%d optional downloads' % downloads)
             .replace('@ARCHIVE@', ARCHIVE_NAME).replace('@CORES@', '\n'.join(lines).rstrip()) + '\n')
 
 
@@ -212,19 +221,24 @@ def main(argv):
             print(__doc__)
             return 2
         manifest = load(cache)
+        locked = lock()
+        optional = {c['id'] for c in locked['cores'] if c.get('delivery') == 'download'}
         downloads = arg(args, '--downloads')
+        if downloads and delivery(downloads) != optional:
+            print('FAIL: optional downloads differ from android/cores.lock.json')
+            return 1
         if cmd == 'check':
-            problems = check(manifest, lock(), cache, arg(args, '--sources'), downloads)
+            problems = check(manifest, locked, cache, arg(args, '--sources'), downloads)
         elif cmd == 'offer':
-            problems = check(manifest, lock(), cache)
+            problems = check(manifest, locked, cache)
             if not problems:
-                Path(arg(args, '--out')).write_text(offer(manifest, arg(args, '--version'), arg(args, '--release-url', ''), delivery(downloads)))
+                Path(arg(args, '--out')).write_text(offer(manifest, arg(args, '--version'), arg(args, '--release-url', ''), optional))
         elif cmd == 'list':
-            problems = check(manifest, lock(), cache)
+            problems = check(manifest, locked, cache)
             if not problems:
-                Path(arg(args, '--out')).write_text(listing(manifest, delivery(downloads)))
+                Path(arg(args, '--out')).write_text(listing(manifest, optional))
         elif cmd == 'patches':
-            problems = check(manifest, lock(), cache)
+            problems = check(manifest, locked, cache)
             if not problems:
                 out = Path(arg(args, '--out'))
                 out.mkdir(parents=True, exist_ok=True)

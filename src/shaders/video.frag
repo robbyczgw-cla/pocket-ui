@@ -28,6 +28,7 @@ uniform int swizzle;           // 1: texture holds XRGB8888 uploaded as RGBA, so
 uniform highp float lines;     // scanlines (EFFECT 2, 3, 7): src.y, or the console's lines for a 3D core rendering above them
 uniform mediump vec4 fx_a;     // precomputed per-frame effect constants (`video_program::Program::draw_region`)
 uniform highp vec4 fx_b;       // precomputed per-frame Trinitron constants (mg, moff, mapped_halo_dx, 0)
+uniform mediump vec3 u_tint;   // Soft look / Night Light / Extra Dim channel multiplier (vec3(1.0) = neutral)
 in highp vec2 v;
 out mediump vec4 o;
 
@@ -36,6 +37,16 @@ out mediump vec4 o;
 #endif
 #ifndef SHARPNESS
 #define SHARPNESS 0
+#endif
+
+#if SHARPNESS == 0 && (EFFECT < 2 || EFFECT == 4 || EFFECT == 6 || EFFECT == 8)
+in highp vec2 v_tex;
+#endif
+#if EFFECT == 6 || EFFECT == 8
+in highp vec2 v_grain;
+#endif
+#if EFFECT == 8
+in highp vec2 v_shadow;
 #endif
 
 highp vec2 map_uv(highp vec2 uv) {
@@ -62,8 +73,14 @@ mediump vec3 base_raw() {
     highp vec2 i = floor(p);
     highp vec2 w = clamp((p - i - 0.5) * max(scale, vec2(1.0)) + 0.5, 0.0, 1.0);
     return sample_rgb((i + 0.5 + w) * inv_src, 0.0);
+#elif SHARPNESS == 0 && EFFECT != 4 && EFFECT != 5
+    // Direct vertex-interpolated UV enables non-dependent texture prefetch on mobile tile GPUs.
+    return texture(tex, v_tex).rgb;
+#elif SHARPNESS == 0 && EFFECT == 4
+    // Level 0: Soft glow's texture has mipmaps, which a plain lookup would pick when the picture is shrunk.
+    return textureLod(tex, v_tex, 0.0).rgb;
 #else
-    // Level 0: the Soft glow's texture has mipmaps, which a plain lookup would pick when the picture is shrunk.
+    // Soft (LINEAR): clamp to active region so padded shared textures never blend with padding texels.
     return sample_rgb(v, 0.0);
 #endif
 }
@@ -82,10 +99,11 @@ mediump vec2 gap_cover(highp vec2 p, mediump float gap) {
 }
 
 #ifdef LCD_COLOUR
-// Game colour decoded into linear light (GAMMA), with Pokefan531's GBA screen colour profile (public domain).
-mediump vec3 lcd_linear(mediump vec3 e) {
-    mediump vec3 c = clamp(GBA_MATRIX * min(pow(e, vec3(GBA_GAMMA + GBA_DARKEN)) * GBA_LUM, 1.0), 0.0, 1.0);
-    return pow(c, vec3(GAMMA / GBA_GAMMA));  // from the profile's gamma 2.2 to ours
+// Encoded GBA screen colour (Pokefan531's profile) from a 32x32x32 3D LUT on texture unit 2:
+// exact on every 5-bit RGB555 colour and trilinearly interpolated between them, replacing 6 pow() calls per pixel.
+uniform mediump sampler3D gba_lut_tex;
+mediump vec3 gba_lut(mediump vec3 e) {
+    return texture(gba_lut_tex, e * ((GBA_LUT_SIZE - 1.0) / GBA_LUT_SIZE) + (0.5 / GBA_LUT_SIZE)).rgb;
 }
 #endif
 #endif
@@ -182,20 +200,16 @@ uniform mediump sampler2D grain_tex;
 #if EFFECT == 6
 mediump vec3 simpletex() {
     mediump vec3 e = sw(base_raw());
+#ifdef LCD_COLOUR
+    e = gba_lut(e);
+#endif
     mediump vec2 cv = gap_cover(v * src, SIMPLETEX_GAP);
     mediump float cover = cv.x + cv.y - cv.x * cv.y;
     mediump float grid = fx_a.x - fx_a.y * cover;
-    mediump float grain = texture(grain_tex, (floor(v * out_size) + 0.5) * (1.0 / SIMPLETEX_GRAIN_SIZE)).r - SIMPLETEX_GRAIN_MID;
-#ifdef LCD_COLOUR
-    mediump vec3 c = lcd_linear(e);
-    mediump float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    mediump float tex_m = 1.0 + fx_a.z * grain * mix(SIMPLETEX_SHADOW, 1.0, sqrt(clamp(lum, 0.0, 1.0)));
-    return enc(c * grid * tex_m);
-#else
+    mediump float grain = texture(grain_tex, v_grain).r - SIMPLETEX_GRAIN_MID;
     mediump float lum = dot(e * e, vec3(0.2126, 0.7152, 0.0722));
     mediump float tex_m = 1.0 + fx_a.z * grain * mix(SIMPLETEX_SHADOW, 1.0, sqrt(clamp(lum, 0.0, 1.0)));
     return min(e * sqrt(max(grid * tex_m, 0.0)), 1.0);
-#endif
 }
 #endif
 
@@ -295,19 +309,19 @@ mediump vec3 pixel_transparency() {
     mediump float sat = max_ch - min_ch;
 
 #ifdef LCD_COLOUR
-    mediump vec3 pix = enc(lcd_linear(raw_e));
+    mediump vec3 pix = gba_lut(raw_e);
 #else
     mediump vec3 pix = raw_e;
 #endif
 
     // Directional optical drop shadow cast down-right from opaque pixels onto the reflective backing.
-    mediump vec3 nb_e = sw(sample_rgb(v - vec2(PT_SHADOW_DX, PT_SHADOW_DY) * inv_src, 0.0));
+    mediump vec3 nb_e = sw(texture(tex, v_shadow).rgb);
     mediump float nb_luma = dot(nb_e, vec3(0.2126, 0.7152, 0.0722));
     mediump float shadow_diff = clamp((raw_luma - nb_luma) * PT_SHADOW_CONTRAST, 0.0, 1.0);
     mediump float shadow_k = shadow_diff * fx_b.w;
 
     // System-tinted reflective LCD backing preserving custom palettes and saturated colours, with stable paper grain.
-    mediump float grain = texture(grain_tex, (floor(v * out_size) + 0.5) * (1.0 / SIMPLETEX_GRAIN_SIZE)).r - SIMPLETEX_GRAIN_MID;
+    mediump float grain = texture(grain_tex, v_grain).r - SIMPLETEX_GRAIN_MID;
     mediump vec3 backing_base = mix(fx_a.rgb, pix * PT_SAT_BACKING, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
     mediump vec3 bg = clamp(backing_base * (1.0 + fx_b.z * grain) * (1.0 - shadow_k), 0.0, 1.0);
 
@@ -339,29 +353,29 @@ mediump vec3 pixel_transparency() {
 #endif
 
 void main() {
+    mediump vec3 out_rgb;
 #if EFFECT == 0
-    o = vec4(sw(base_raw()), 1.0);
+    out_rgb = sw(base_raw());
 #elif EFFECT == 1
     mediump vec2 cv = gap_cover(v * src, LCD_GAP);
     mediump float cover = cv.x + cv.y - cv.x * cv.y;
     mediump float grid = fx_a.x - fx_a.y * cover;
 #ifdef LCD_COLOUR
-    mediump vec3 c = lcd_linear(sw(base_raw()));
-    o = vec4(enc(c * grid), 1.0);
+    mediump vec3 e = gba_lut(sw(base_raw()));
 #else
     mediump vec3 e = sw(base_raw());
-    o = vec4(min(e * sqrt(max(grid, 0.0)), 1.0), 1.0);
 #endif
+    out_rgb = min(e * sqrt(max(grid, 0.0)), 1.0);
 #elif EFFECT == 4
-    o = vec4(soft_glow(), 1.0);
+    out_rgb = soft_glow();
 #elif EFFECT == 5
-    o = vec4(smooth_pixels(), 1.0);
+    out_rgb = smooth_pixels();
 #elif EFFECT == 6
-    o = vec4(simpletex(), 1.0);
+    out_rgb = simpletex();
 #elif EFFECT == 7
-    o = vec4(trinitron(), 1.0);
+    out_rgb = trinitron();
 #elif EFFECT == 8
-    o = vec4(pixel_transparency(), 1.0);
+    out_rgb = pixel_transparency();
 #else
     // Scanlines in the picture's line space: line k's centre at y = k, this pixel between lines k0 and k0 + 1.
     highp float y = v.y * lines - 0.5;
@@ -408,6 +422,7 @@ void main() {
     const mediump float OFF = (1.0 - MASK) * G;
     c *= fract(gl_FragCoord.x * 0.5) < 0.5 ? vec3(G, OFF, G) : vec3(OFF, G, OFF);
 #endif
-    o = vec4(sw(enc(c)), 1.0);
+    out_rgb = sw(enc(c));
 #endif
+    o = vec4(out_rgb * u_tint, 1.0);
 }

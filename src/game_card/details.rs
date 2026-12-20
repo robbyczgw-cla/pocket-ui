@@ -67,7 +67,6 @@ impl Section {
             if d.console_page { actions.push(Console); }
         }
         if self == Media {
-            actions.push(BoxView);
             actions.push(Inspect);
         }
         // "Pick several games" after the game's own touches, before the tidying rows (Into the crate, Delete, Hide),
@@ -82,7 +81,7 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    Launch, Runner, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, PickSeveral, BoxView, Inspect, Row(RowKind),
+    Launch, Runner, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, PickSeveral, Inspect, Row(RowKind),
 }
 
 impl Action {
@@ -101,8 +100,7 @@ impl Action {
             Self::Favourite if d.favorite => "Remove from Favourites",
             Self::Favourite => "Add to Favourites",
             Self::PickSeveral => "Pick several games",
-            Self::BoxView => "3D Box",
-            Self::Inspect => "Spin the box",
+            Self::Inspect => "3D Box",
             Self::Row(kind) => d.rows.iter().find(|r| r.kind == kind).map_or("", |r| r.title.as_str()),
         }
     }
@@ -127,7 +125,6 @@ impl Action {
             },
             Self::Favourite => words("Keep it close at hand in your Favourites."),
             Self::PickSeveral => words("Mark more games on the shelf, then change them all at once."),
-            Self::BoxView => words("Turn the case over and read the back."),
             Self::Inspect => words("Turn the whole case round and look at every side."),
             // Game options' own line names its emulator, which "Runs on" shows beside it.
             Self::Row(RowKind::GameOptions) => words("Picture, controls and speed for this game."),
@@ -285,8 +282,8 @@ impl Card {
         });
     }
 
-    /// The game's 3D box straight from the shelf (X held, R3; `box_key`), its details behind it for SELECT; B goes back to
-    /// the shelf. False when the game has no box (`plain`): the details stay in front.
+    /// The game's rotatable 3D box straight from the shelf (X held, R3; `box_key`), its details behind it for SELECT;
+    /// B goes back to the shelf. False when the game has no box (`plain`): the details stay in front.
     pub fn show_box(&mut self) -> bool {
         if self.overview.is_none() {
             self.show_details();
@@ -294,8 +291,22 @@ impl Card {
         if self.data.plain {
             return false;
         }
+        self.open_inspect(InspectOrigin::Shelf);
+        true
+    }
+
+    /// Opens the flat 2D `game_box::BoxView` directly for snapshot harness states (`--snapshot box:…`).
+    pub fn open_legacy_box(&mut self) -> bool {
+        if self.overview.is_none() {
+            self.show_details();
+        }
+        if self.data.plain {
+            return false;
+        }
+        self.mode = Mode::View;
         self.boxed = Some(crate::game_box::BoxView::new());
-        self.box_from_shelf = true;
+        self.box_from_shelf = false;
+        self.focus = None;
         true
     }
 
@@ -312,7 +323,7 @@ impl Card {
     }
 
     pub fn on_grid(&self) -> bool {
-        self.boxed.is_none() && self.info.is_none() && self.overview.as_ref().is_some_and(|v| !v.report)
+        self.boxed.is_none() && self.info.is_none() && self.inspect().is_none() && self.overview.as_ref().is_some_and(|v| !v.report)
     }
 
     pub fn animating(&self, now: Instant) -> bool {
@@ -497,18 +508,9 @@ impl Card {
                 self.clear_return_section();
                 Out::PickSeveral
             }
-            Action::BoxView => {
-                if self.data.plain { return Out::None; }
-                self.mode = Mode::View;
-                self.remember_section(section, sel);
-                self.boxed = Some(crate::game_box::BoxView::new());
-                self.box_from_shelf = false;
-                self.focus = None;
-                Out::Details { boxed: true }
-            }
             Action::Inspect => {
                 if self.data.plain { return Out::None; }
-                self.open_inspect(section, sel)
+                self.open_inspect(InspectOrigin::Section(section, sel))
             }
             Action::Row(kind) => {
                 if !self.data.rows.iter().any(|r| r.kind == kind) {
@@ -1049,12 +1051,17 @@ mod tests {
         card.press(Button::Up);
         card.press(Button::East);
         assert!(matches!(card.mode, Mode::Section { section: Media, .. }));
-        // Up from the first row: the last, Spin the box; B back on it, and the 3D Box above it.
+        // Up from the first row: the last, the single unified 3D Box entry; B returns to its row.
         card.press(Button::Up);
         assert_eq!(card.press(Button::East), Out::Inspect);
-        card.press(Button::South);
-        card.press(Button::Up);
-        assert_eq!(card.press(Button::East), Out::Details { boxed: true });
+        assert!(card.inspect().is_some());
+        assert_eq!(card.press(Button::South), Out::None);
+        assert!(matches!(card.mode, Mode::Section { section: Media, .. }));
+        // Manual & media must contain exactly one 3D Box entry and no separate Spin the box row.
+        let Mode::Section { actions, .. } = &card.mode else { panic!() };
+        let labels: Vec<&str> = actions.iter().map(|a| a.label(&card.data)).collect();
+        assert_eq!(labels.iter().filter(|l| **l == "3D Box").count(), 1, "{labels:?}");
+        assert!(!labels.contains(&"Spin the box"), "{labels:?}");
     }
 
     #[test]
@@ -1069,7 +1076,7 @@ mod tests {
         let tap = hits.tap(1070.0, 255.0);
         let TapAction::Press(b) = tap else { panic!("{tap:?}") };
         card.press(b);
-        assert!(card.boxed.is_some());
+        assert!(card.inspect().is_some());
         card.press(Button::South);
         card.press(Button::East);
         hits.clear();
@@ -1096,12 +1103,12 @@ mod tests {
         tapped.paint_details(&mut c, &mut text, &front, 0x226644, &[], None, &mut hits);
         let TapAction::Press(b) = hits.tap(finger.0, finger.1) else { panic!("{w}x{h}: the case is no button") };
         assert_eq!(b, Button::Select, "{w}x{h}: the case is SELECT's button");
-        assert_eq!(tapped.press(b), Out::Details { boxed: true });
-        assert!(tapped.boxed.is_some(), "the tap opened the box");
+        assert_eq!(tapped.press(b), Out::Inspect);
+        assert!(tapped.inspect().is_some(), "the tap opened the rotatable 3D box");
 
         let mut pressed = card();
-        assert_eq!(pressed.press(Button::Select), Out::Details { boxed: true }, "SELECT on the pad opens the same box");
-        assert!(pressed.boxed.is_some());
+        assert_eq!(pressed.press(Button::Select), Out::Inspect, "SELECT on the pad opens the same rotatable 3D box");
+        assert!(pressed.inspect().is_some());
     }
 
     #[test]
@@ -1122,7 +1129,7 @@ mod tests {
         card.show_details();
 
         // Direct shortcuts from the 5-card overview return to the overview grid.
-        assert_eq!(card.press(Button::Select), Out::Details { boxed: true });
+        assert_eq!(card.press(Button::Select), Out::Inspect);
         assert_eq!(card.press(Button::South), Out::Details { boxed: false });
         assert!(matches!(card.mode, Mode::View) && card.on_grid());
         card.press(Button::West);
@@ -1203,16 +1210,17 @@ mod tests {
         assert!(matches!(card.mode, Mode::Artwork(1)));
         card.press(Button::South);
         assert!(matches!(card.mode, Mode::Section { section: Media, sel: 0, .. }));
-        // 3D Box is row 1: nested Status returns to 3D Box, B returns to Manual & media, SELECT goes to grid.
+        // 3D Box is row 1: Y toggles fullscreen back view, B returns to 3D Box then Manual & media, SELECT goes to grid.
         card.press(Button::Down);
-        assert_eq!(card.press(Button::East), Out::Details { boxed: true });
+        assert_eq!(card.press(Button::East), Out::Inspect);
+        assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
         card.press(Button::West);
-        assert!(matches!(card.mode, Mode::Status { .. }));
+        assert!(card.inspect().is_some_and(|i| i.reading()));
         card.press(Button::South);
-        assert!(card.boxed.is_some() && matches!(card.mode, Mode::View));
-        assert_eq!(card.press(Button::South), Out::Details { boxed: false });
+        assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
+        assert_eq!(card.press(Button::South), Out::None);
         assert!(matches!(card.mode, Mode::Section { section: Media, sel: 1, .. }));
-        assert_eq!(card.press(Button::East), Out::Details { boxed: true });
+        assert_eq!(card.press(Button::East), Out::Inspect);
         assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
         assert!(matches!(card.mode, Mode::View) && card.on_grid());
 

@@ -45,14 +45,38 @@ pub(crate) struct BoxSpin {
     data: Option<(PathBuf, CardData)>,
     /// The calm background at one size and palette.
     backdrop: Option<((i32, i32, u32, i32, i32), Vec<u32>)>,
+    /// Cached `box_spin::fit_extent(size)` keyed by the bit pattern of `faces.size`.
+    extent: Option<([u32; 3], (f32, f32))>,
     /// Front, Spine and Back as painted last, in the canvas's units, and that canvas's size.
     pub(crate) buttons: Option<[(i32, i32, i32, i32); 3]>,
     pub(crate) logical: (i32, i32),
+    /// Last box bounding rectangle (design pixels), room, and active button for partial-rect-restore frames.
+    last_rect: Option<(i32, i32, i32, i32)>,
+    last_room: Option<(i32, i32, i32, i32)>,
+    last_shown: Option<Side>,
+    last_partial_key: Option<(i32, i32, u32, pocket_ui::font_style::FontStyle, pocket_ui::i18n::Lang, u32, bool, PathBuf)>,
+    /// True only when the last full frame in `ScaledFrame` was a clean overlay-free `paint_inspect`.
+    pub(crate) retained_clean: bool,
     /// How often the pictures were made (tests: a turn makes none).
     pub(crate) makes: u32,
     /// How long the box itself took to paint last (`box_spin::paint`, POCKETUI_BENCH_FRAMES), and at what detail.
     pub(crate) painted_in: Duration,
     pub(crate) detail: Option<box_spin::Detail>,
+}
+
+impl BoxSpin {
+    /// Cached `box_spin::fit_extent(size)`, avoiding 72-turn projections on every spin frame.
+    fn extent_for(&mut self, size: (f32, f32, f32)) -> (f32, f32) {
+        let key = [size.0.to_bits(), size.1.to_bits(), size.2.to_bits()];
+        if let Some((k, ext)) = self.extent {
+            if k == key {
+                return ext;
+            }
+        }
+        let ext = box_spin::fit_extent(size);
+        self.extent = Some((key, ext));
+        ext
+    }
 }
 
 /// The type size of the buttons' words on the lower screen.
@@ -189,35 +213,9 @@ impl App {
         self.box_spin = bs;
     }
 
-    /// The box of `item` turned `yaw` and tilted `pitch` on its calm page in the top `area` of `c`, with Front, Spine and
-    /// Back under it or beside it (the side `shown` lit), at least `touch` tall, their words `label` big. The buttons are
-    /// kept in `bs`. While it `moves`, a panel larger than 640x480 maps it at half detail (`box_spin::Detail`); the frame
-    /// it comes to rest in is whole.
-    fn paint_box_stage(&mut self, c: &mut Canvas, bs: &mut BoxSpin, item: Item, path: &Path, (w, h): (i32, i32), (touch, label): (i32, u32), (yaw, pitch, shown, moves): (f32, f32, Side, bool)) {
+    fn paint_box_buttons(&mut self, c: &mut Canvas, buttons: [(i32, i32, i32, i32); 3], label: u32, shown: Side) {
         let p = pal();
         let label_px = pocket_ui::type_scale::px(label) as i32;
-        let widest = Side::ALL.iter().map(|s| self.text.width(Face::Body, label, s.label())).max().unwrap_or(0);
-        let (room, buttons) = box_spin::layout(w, h, touch.max(label_px * 2), widest);
-        let faces = self.box_spin_faces(bs, item, path, room);
-        // The calm page behind: a soft light where the box is held, the box's shadow under its foot.
-        let (fw, fh) = faces.as_ref().map_or((1.0, 1.0), |f| (f.size.0 / f.size.1.max(1.0), 1.0));
-        let scale = faces.as_ref().map_or(room.3 as f32 / 2.0, |f| box_spin::fit(f.size, room));
-        let back_key = (c.w, c.h, p.void, (fw * 100.0) as i32, scale as i32);
-        if bs.backdrop.as_ref().is_none_or(|(k, _)| *k != back_key) {
-            bs.backdrop = Some((back_key, backdrop(c.w, c.h, room, p.void, (fw * scale, fh * scale))));
-        }
-        if let Some((_, px)) = bs.backdrop.as_ref() {
-            c.copy_design(0, 0, c.w as usize, px, None);
-        }
-        if let Some(faces) = faces {
-            let n = c.n().max(1);
-            let detail = if moves && box_spin::coarse_while_moving(c.w / n, c.h / n) { box_spin::Detail::Half } else { box_spin::Detail::Full };
-            let t0 = Instant::now();
-            box_spin::paint_at(c, &faces, room, yaw, pitch, detail);
-            bs.painted_in = t0.elapsed();
-            bs.detail = Some(detail);
-        }
-        // Front, Spine, Back: the side nearest in the selection's colour.
         let retro = pocket_ui::retro::on();
         for (side, (x, y, bw, bh)) in Side::ALL.into_iter().zip(buttons) {
             let on = side == shown;
@@ -232,8 +230,55 @@ impl App {
             self.text.draw(c, Face::Body, label, x + (bw - tw) / 2, y + (bh + label_px) / 2 - label_px / 6, if on { p.ink } else { p.chalk }, &word);
             pocket_ui::shares::mark(["box-front", "box-spine", "box-back"][side as usize], x, y, bw, bh);
         }
+    }
+
+    /// The box of `item` turned `yaw` and tilted `pitch` on its calm page in the top `area` of `c`, with Front, Spine and
+    /// Back under it or beside it (the side `shown` lit), at least `touch` tall, their words `label` big. The buttons are
+    /// kept in `bs`. While it `moves`, a panel larger than 640x480 maps it at half detail (`box_spin::Detail`); the frame
+    /// it comes to rest in is whole.
+    fn paint_box_stage(&mut self, c: &mut Canvas, bs: &mut BoxSpin, item: Item, path: &Path, (w, h): (i32, i32), (touch, label): (i32, u32), (yaw, pitch, shown, moves): (f32, f32, Side, bool)) {
+        let p = pal();
+        let label_px = pocket_ui::type_scale::px(label) as i32;
+        let widest = Side::ALL.iter().map(|s| self.text.width(Face::Body, label, s.label())).max().unwrap_or(0);
+        let (room, buttons) = box_spin::layout(w, h, touch.max(label_px * 2), widest);
+        let faces = self.box_spin_faces(bs, item, path, room, moves);
+        // The calm page behind: a soft light where the box is held, the box's shadow under its foot.
+        let (fw, fh) = faces.as_ref().map_or((1.0, 1.0), |f| (f.size.0 / f.size.1.max(1.0), 1.0));
+        let extent = faces.as_ref().map(|f| bs.extent_for(f.size));
+        let scale = extent.map_or(room.3 as f32 / 2.0, |ext| box_spin::fit_for_extent(ext, room));
+        let back_key = (c.w, c.h, p.void, (fw * 100.0) as i32, scale as i32);
+        if bs.backdrop.as_ref().is_none_or(|(k, _)| *k != back_key) {
+            bs.backdrop = Some((back_key, backdrop(c.w, c.h, room, p.void, (fw * scale, fh * scale))));
+        }
+        if let Some((_, px)) = bs.backdrop.as_ref() {
+            c.copy_design(0, 0, c.w as usize, px, None);
+        }
+        let mut painted_rect = None;
+        if let (Some(faces), Some(ext)) = (faces, extent) {
+            let n = c.n().max(1);
+            let detail = if moves && box_spin::coarse_while_moving(c.w / n, c.h / n) { box_spin::Detail::Half } else { box_spin::Detail::Full };
+            let t0 = Instant::now();
+            painted_rect = Some(box_spin::paint_at_extent(c, &faces, room, yaw, pitch, detail, ext));
+            bs.painted_in = t0.elapsed();
+            bs.detail = Some(detail);
+        }
+        // Front, Spine, Back: the side nearest in the selection's colour.
+        self.paint_box_buttons(c, buttons, label, shown);
         bs.buttons = Some(buttons);
         bs.logical = (c.w, c.h);
+        bs.last_rect = painted_rect;
+        bs.last_room = Some(room);
+        bs.last_shown = Some(shown);
+        bs.last_partial_key = Some((
+            c.w,
+            c.h,
+            p.void,
+            self.text.style(),
+            pocket_ui::i18n::current(),
+            pocket_ui::type_scale::px(24),
+            pocket_ui::retro::on(),
+            path.to_path_buf(),
+        ));
     }
 
     /// Game details › Manual & media › Spin the box: the open card's box on the whole screen, above the hint bar. The turn
@@ -252,16 +297,151 @@ impl App {
         // Above the hint bar; the buttons as tall as two lines of their words (the page's type follows the panel's size).
         let area = (c.w, pocket_ui::kit::hint_bar_top(c.h));
         self.paint_box_stage(c, &mut bs, item, &path, area, (0, LABEL_MAIN), turn);
+        bs.retained_clean = true;
         self.box_inspect = bs;
         if let Some(open) = self.card.as_ref() {
             open.card.paint_inspect_hints(c, &mut self.text);
         }
     }
 
+    /// True when the rotatable 3D Box can repaint only the box (and changed buttons/hints) over the retained frame instead of
+    /// copying the entire backdrop and re-hashing every row.
+    pub(crate) fn inspect_partial_frame(&mut self) -> bool {
+        let Some(open) = self.card.as_ref().filter(|o| o.card.inspect().is_some_and(|i| !i.reading())) else { return false };
+        let bs = &self.box_inspect;
+        if !bs.retained_clean || bs.last_rect.is_none() || bs.last_room.is_none() || bs.backdrop.is_none() || bs.buttons.is_none() {
+            return false;
+        }
+        let now = Instant::now();
+        if self.painted != super::Painter::Card
+            || self.android_files_ask
+            || self.notice_over_page_now()
+            || self.notice_painted
+            || self.toast_painted
+            || self.toast.is_some()
+            || self.sys.is_open()
+            || self.leave.is_some()
+            || self.tv_sheet.is_some()
+            || self.sleep.overlay().is_some()
+            || self.desk_dock.is_active()
+            || self.launch_at.is_some()
+            || self.running.is_some()
+            || self.fader.animating(now)
+            || self.boot_fade.darkness(now).is_some()
+            || self.motion_animating(now)
+            || pocket_ui::text::boxes::on()
+            || pocket_ui::frame_dump::on()
+        {
+            return false;
+        }
+        let want = (
+            bs.logical.0,
+            bs.logical.1,
+            pal().void,
+            self.text.style(),
+            pocket_ui::i18n::current(),
+            pocket_ui::type_scale::px(24),
+            pocket_ui::retro::on(),
+            open.path.clone(),
+        );
+        bs.last_partial_key.as_ref() == Some(&want)
+    }
+
+    /// Repaints only the spinning box (restoring its previous bounding rect from `backdrop`), plus the buttons and hint
+    /// bar if the nearest side changed, directly over the retained frame. Returns the dirty row spans for `RowHashes`.
+    pub(crate) fn paint_inspect_partial(&mut self, c: &mut Canvas) -> pocket_ui::damage::Rows {
+        use pocket_ui::damage::Rows;
+        let now = pocket_ui::frame_clock::now();
+        let Some((item, path)) = self.card.as_ref().filter(|o| o.card.inspect().is_some()).map(|o| (o.item, o.path.clone())) else {
+            return Rows::All;
+        };
+        let Some(insp) = self.card.as_mut().and_then(|o| o.card.inspect_mut()) else {
+            return Rows::All;
+        };
+        let was_dragging = insp.spin.dragging();
+        insp.spin.tick(now);
+        if was_dragging && !insp.spin.dragging() {
+            insp.finger = false;
+        }
+        let (yaw, pitch, shown, moves) = (insp.spin.yaw(), insp.spin.pitch(), insp.spin.nearest(), insp.spin.moving() || insp.spin.dragging());
+        let mut bs = std::mem::take(&mut self.box_inspect);
+        let (Some(room), Some(buttons), Some(prev_rect)) = (bs.last_room, bs.buttons, bs.last_rect) else {
+            self.box_inspect = bs;
+            self.paint_inspect(c);
+            return Rows::All;
+        };
+        let faces = self.box_spin_faces(&mut bs, item, &path, room, moves);
+        let fw = faces.as_ref().map_or(1.0, |f| f.size.0 / f.size.1.max(1.0));
+        let extent = faces.as_ref().map(|f| bs.extent_for(f.size));
+        let scale = extent.map_or(room.3 as f32 / 2.0, |ext| box_spin::fit_for_extent(ext, room));
+        let back_key = (c.w, c.h, pal().void, (fw * 100.0) as i32, scale as i32);
+        // If newly-arrived box art changed the case proportions, fall back to a full frame once.
+        if bs.backdrop.as_ref().is_none_or(|(k, _)| *k != back_key) || faces.is_none() {
+            let area = (c.w, pocket_ui::kit::hint_bar_top(c.h));
+            self.paint_box_stage(c, &mut bs, item, &path, area, (0, LABEL_MAIN), (yaw, pitch, shown, moves));
+            bs.retained_clean = true;
+            self.box_inspect = bs;
+            if let Some(open) = self.card.as_ref() {
+                open.card.paint_inspect_hints(c, &mut self.text);
+            }
+            return Rows::All;
+        }
+        let mut dirty = Rows::none();
+        let add_rect_rows = |dirty: &mut Rows, (_, ry, _, rh): (i32, i32, i32, i32), max_h: i32| {
+            let y0 = ry.max(0) as u32;
+            let y1 = (ry + rh).clamp(0, max_h) as u32;
+            dirty.add(y0, y1);
+        };
+        if let Some((_, px)) = bs.backdrop.as_ref() {
+            restore_backdrop_rect(c, px, c.w as usize, prev_rect);
+            add_rect_rows(&mut dirty, prev_rect, c.h);
+        }
+        if let (Some(faces), Some(ext)) = (faces, extent) {
+            let n = c.n().max(1);
+            let detail = if moves && box_spin::coarse_while_moving(c.w / n, c.h / n) { box_spin::Detail::Half } else { box_spin::Detail::Full };
+            let t0 = Instant::now();
+            let rect = box_spin::paint_at_extent(c, &faces, room, yaw, pitch, detail, ext);
+            bs.painted_in = t0.elapsed();
+            bs.detail = Some(detail);
+            bs.last_rect = Some(rect);
+            add_rect_rows(&mut dirty, rect, c.h);
+        }
+        let prev_shown = bs.last_shown;
+        if prev_shown != Some(shown) {
+            if let Some((_, px)) = bs.backdrop.as_ref() {
+                for &(bx, by, bw, bh) in &buttons {
+                    let pad = (bx - 1, by - 1, bw + 2, bh + 2);
+                    restore_backdrop_rect(c, px, c.w as usize, pad);
+                    add_rect_rows(&mut dirty, pad, c.h);
+                }
+            }
+            self.paint_box_buttons(c, buttons, LABEL_MAIN, shown);
+            bs.last_shown = Some(shown);
+            // The hint bar's A label switches between "Show back" (Front) and "Show front" (Spine/Back).
+            if (prev_shown == Some(Side::Front)) != (shown == Side::Front) {
+                let hint_top = pocket_ui::kit::hint_bar_top(c.h);
+                let hint_rect = (0, hint_top, c.w, (c.h - hint_top).max(0));
+                if let Some((_, px)) = bs.backdrop.as_ref() {
+                    restore_backdrop_rect(c, px, c.w as usize, hint_rect);
+                }
+                if let Some(open) = self.card.as_ref() {
+                    open.card.paint_inspect_hints(c, &mut self.text);
+                }
+                add_rect_rows(&mut dirty, hint_rect, c.h);
+            }
+        }
+        bs.retained_clean = true;
+        self.box_inspect = bs;
+        dirty
+    }
+
     /// Advances the open Spin the box when idle (cleaning up expired stale drags once), requests a redraw when moving
     /// or settling back to full detail, and returns when the main loop should wake next (None: at rest).
     pub(crate) fn inspect_tick(&mut self, now: Instant) -> Option<Instant> {
         let insp = self.card.as_mut().and_then(|o| o.card.inspect_mut())?;
+        if insp.reading() {
+            return None;
+        }
         let (wake, redraw) = inspect_tick_with(insp, now);
         if redraw {
             self.request_redraw();
@@ -271,7 +451,7 @@ impl App {
 
     /// When the open box wants its next frame (None: at rest, the screen sleeps).
     pub(crate) fn inspect_wake(&self, now: Instant) -> Option<Instant> {
-        self.card.as_ref().and_then(|o| o.card.inspect()).and_then(|i| i.spin.wake(now))
+        self.card.as_ref().and_then(|o| o.card.inspect()).filter(|i| !i.reading()).and_then(|i| i.spin.wake(now))
     }
 
     /// A touch on the main screen while the box is open, at `(x, y)` screen pixels of a `w` x `h` screen. True when the
@@ -285,6 +465,9 @@ impl App {
         let (x, y) = (x * lw as f32 / w.max(1) as f32, y * lh as f32 / h.max(1) as f32);
         let buttons = self.box_inspect.buttons;
         let Some(insp) = self.card.as_mut().and_then(|o| o.card.inspect_mut()) else { return false };
+        if insp.reading() {
+            return false;
+        }
         if phase == Phase::Down {
             insp.finger = (y as i32) < pocket_ui::kit::hint_bar_top(lh);
         }
@@ -301,10 +484,20 @@ impl App {
     }
 
     /// The box's six sides for `item`, made at the size it is shown in `room`: again only when a picture of it changed.
-    fn box_spin_faces(&mut self, bs: &mut BoxSpin, item: Item, path: &Path, room: (i32, i32, i32, i32)) -> Option<Rc<Faces>> {
-        let (system, name, _) = self.card_game(item)?;
+    /// While `moves` is true and cached faces already match `(path, case_h, look)`, returns immediately without polling
+    /// cabinet art or rebuilding `card_pictures()` every spin frame.
+    fn box_spin_faces(&mut self, bs: &mut BoxSpin, item: Item, path: &Path, room: (i32, i32, i32, i32), moves: bool) -> Option<Rc<Faces>> {
         // The pictures at about the size the box stands on screen, so the front is mapped about one to one.
         let case_h = (room.3 as f32 * 0.82).round().max(64.0) as i32;
+        if moves {
+            if let Some((k, f)) = bs.made.as_ref() {
+                let look = (pal(), self.text.style(), pocket_ui::i18n::current(), pocket_ui::type_scale::px(24));
+                if k.path == path && k.room_h == case_h && k.look == look {
+                    return Some(f.clone());
+                }
+            }
+        }
+        let (system, name, _) = self.card_game(item)?;
         self.cabinet_poll();
         let (m, look, front) = self.box_front(item, case_h);
         let photo = self.spine_photo(&system, path);
@@ -553,6 +746,9 @@ impl App {
                 "r1" => self.card_input_at(Button::R1, step(16)),
                 "a" => self.card_input_at(Button::East, step(16)),
                 "b" => self.card_input_at(Button::South, step(16)),
+                "y" => self.card_input_at(Button::West, step(16)),
+                "x" => self.card_input_at(Button::North, step(16)),
+                "select" => self.card_input_at(Button::Select, step(16)),
                 "deg" | "tilt" => {
                     if let Some(i) = self.card.as_mut().and_then(|o| o.card.inspect_mut()) {
                         let v = nums.first().copied().unwrap_or(0.0).to_radians();
@@ -591,6 +787,7 @@ impl App {
                 }
             }
             match self.card.as_ref().and_then(|o| o.card.inspect()) {
+                Some(i) if i.reading() => println!("spin the box: after {m} fullscreen back"),
                 Some(i) => println!("spin the box: after {m} the box is at {:.1} degrees, tilt {:.1}, {}", i.spin.degrees(), i.spin.pitch().to_degrees(), if rested { "at rest" } else { "still moving" }),
                 None => println!("spin the box: after {m} the box is closed"),
             }
@@ -607,6 +804,34 @@ impl App {
             i.spin.set((k as f32 * 4.0).to_radians(), 0.0);
             i.spin.keys(i8::from(moving), 0, pocket_ui::frame_clock::now());
         }
+    }
+}
+
+/// Restores only `rect` (design pixels `(x, y, w, h)`) from `backdrop` (`bw` pixels wide) into `c`.
+/// Exact bit-for-bit match with `c.copy_design(0, 0, bw, backdrop, None)` inside `rect` when `c.n() == 1`.
+fn restore_backdrop_rect(c: &mut Canvas, backdrop: &[u32], bw: usize, (rx, ry, rw, rh): (i32, i32, i32, i32)) {
+    if c.n() != 1 {
+        c.copy_design(0, 0, bw, backdrop, None);
+        return;
+    }
+    if bw == 0 || rw <= 0 || rh <= 0 {
+        return;
+    }
+    let stride = c.stride();
+    let bh = backdrop.len() / bw;
+    let sh = c.pixels().len() / stride.max(1);
+    let x0 = rx.max(0) as usize;
+    let y0 = ry.max(0) as usize;
+    let x1 = (rx + rw).clamp(0, stride.min(bw) as i32) as usize;
+    let y1 = (ry + rh).clamp(0, sh.min(bh) as i32) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let dst = c.pixels_mut();
+    for y in y0..y1 {
+        let s = y * bw;
+        let d = y * stride;
+        dst[d + x0..d + x1].copy_from_slice(&backdrop[s + x0..s + x1]);
     }
 }
 
@@ -698,5 +923,103 @@ mod tests {
         let (wake_after, redraw_after) = inspect_tick_with(insp, deadline + Duration::from_millis(16));
         assert_eq!(wake_after, None);
         assert!(!redraw_after);
+    }
+
+    #[test]
+    fn retained_partial_restore_matches_full_render_with_zero_pixel_diff_across_ten_frame_spin() {
+        let (w, h) = (1024i32, 768i32);
+        let (room, buttons) = box_spin::layout(w, h - 56, 68, 120);
+        let (tw, th) = (136i32, 192i32);
+        let front_px: Vec<u32> = (0..th).flat_map(|y| {
+            (0..tw).map(move |x| {
+                let corner = (x < 5 || x >= tw - 5) && (y < 5 || y >= th - 5);
+                let a = if corner { 0x80u32 } else { 0xffu32 };
+                (a << 24) | (((x * 255 / tw) as u32) << 16) | (((y * 255 / th) as u32) << 8) | 0x44
+            })
+        }).collect();
+        let faces = Faces {
+            front: Tex::new(tw, th, front_px),
+            spine: Tex::solid(24, th, vec![0x884422; (24 * th) as usize]),
+            back: Tex::solid(tw, th, vec![0x224488; (tw * th) as usize]),
+            edge: 0x302820,
+            size: (135.0, 190.0, 16.0),
+        };
+        let ext = box_spin::fit_extent(faces.size);
+        let scale = box_spin::fit_for_extent(ext, room);
+        let bg = backdrop(w, h, room, 0x161412, (faces.size.0 / faces.size.1 * scale, scale));
+
+        let paint_buttons = |c: &mut Canvas, shown: Side| {
+            for (side, (bx, by, bw, bh)) in Side::ALL.into_iter().zip(buttons) {
+                let col = if side == shown { 0xf4a840 } else { 0x332d28 };
+                c.round_rect(bx, by, bw, bh, 16, col);
+            }
+        };
+
+        // 10 frames spinning from Front (0 deg) through Spine (90 deg) to Back (180 deg), ending at Detail::Full rest.
+        let steps: [(f32, f32, Side, box_spin::Detail); 11] = [
+            (0.0, 0.0, Side::Front, box_spin::Detail::Full),
+            (18.0, 0.05, Side::Front, box_spin::Detail::Half),
+            (38.0, 0.10, Side::Front, box_spin::Detail::Half),
+            (58.0, 0.12, Side::Spine, box_spin::Detail::Half),
+            (78.0, 0.08, Side::Spine, box_spin::Detail::Half),
+            (96.0, 0.04, Side::Spine, box_spin::Detail::Half),
+            (118.0, -0.05, Side::Spine, box_spin::Detail::Half),
+            (140.0, -0.10, Side::Back, box_spin::Detail::Half),
+            (162.0, -0.06, Side::Back, box_spin::Detail::Half),
+            (176.0, -0.02, Side::Back, box_spin::Detail::Half),
+            (180.0, 0.0, Side::Back, box_spin::Detail::Full),
+        ];
+
+        // Frame 0: establish retained buffer via full render.
+        let mut retained = vec![0u32; (w * h) as usize];
+        let mut prev_rect;
+        let mut prev_shown;
+        {
+            let mut c = Canvas::new(&mut retained, w as u32, h as u32);
+            c.copy_design(0, 0, w as usize, &bg, None);
+            let (deg, pitch, shown, detail) = steps[0];
+            prev_rect = box_spin::paint_at_extent(&mut c, &faces, room, deg.to_radians(), pitch, detail, ext);
+            paint_buttons(&mut c, shown);
+            prev_shown = shown;
+        }
+        let mut hashes_partial = pocket_ui::damage::RowHashes::default();
+        let mut hashes_full = pocket_ui::damage::RowHashes::default();
+        hashes_partial.changed(&retained, w as u32, h as u32);
+        hashes_full.changed(&retained, w as u32, h as u32);
+
+        for (step_idx, &(deg, pitch, shown, detail)) in steps.iter().enumerate().skip(1) {
+            // Full reference frame from scratch.
+            let mut full = vec![0u32; (w * h) as usize];
+            {
+                let mut c = Canvas::new(&mut full, w as u32, h as u32);
+                c.copy_design(0, 0, w as usize, &bg, None);
+                box_spin::paint_at_extent(&mut c, &faces, room, deg.to_radians(), pitch, detail, ext);
+                paint_buttons(&mut c, shown);
+            }
+            // Partial restore + repaint into retained buffer.
+            let mut dirty = pocket_ui::damage::Rows::none();
+            {
+                let mut c = Canvas::new(&mut retained, w as u32, h as u32);
+                restore_backdrop_rect(&mut c, &bg, w as usize, prev_rect);
+                dirty.add(prev_rect.1.max(0) as u32, (prev_rect.1 + prev_rect.3).clamp(0, h) as u32);
+                let rect = box_spin::paint_at_extent(&mut c, &faces, room, deg.to_radians(), pitch, detail, ext);
+                dirty.add(rect.1.max(0) as u32, (rect.1 + rect.3).clamp(0, h) as u32);
+                prev_rect = rect;
+                if prev_shown != shown {
+                    for &(bx, by, bw, bh) in &buttons {
+                        let pad = (bx - 1, by - 1, bw + 2, bh + 2);
+                        restore_backdrop_rect(&mut c, &bg, w as usize, pad);
+                        dirty.add(pad.1.max(0) as u32, (pad.1 + pad.3).clamp(0, h) as u32);
+                    }
+                    paint_buttons(&mut c, shown);
+                    prev_shown = shown;
+                }
+            }
+            let diff_px = retained.iter().zip(&full).filter(|(a, b)| a != b).count();
+            assert_eq!(diff_px, 0, "step {step_idx} ({deg} deg): partial restore differed from full render by {diff_px} pixels");
+            let r_partial = hashes_partial.update_rows(&retained, w as u32, h as u32, &dirty);
+            let r_full = hashes_full.changed(&full, w as u32, h as u32);
+            assert_eq!(r_partial, r_full, "step {step_idx}: dirty row spans must match full row hash");
+        }
     }
 }

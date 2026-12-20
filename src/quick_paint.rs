@@ -462,12 +462,9 @@ impl Sys {
             Row::NightLight | Row::Performance | Row::Fan | Row::RommGames => &[("< >", "Change"), ("B", "Close"), ("A", "Next")],
             _ => &[("B", "Close"), ("A", "Choose")],
         };
-        // The rows stop over the explanation as it stands (up to four lines beside the hints): a fixed 140 lines over the
-        // hint bar let the list run into a long one (Portuguese "Até que velocidade o …" under "Energia…" at 1024x768,
-        // where the shorter header gave the rows their full height, 0.6 pre-release).
-        let pill_x = if hints.is_empty() { c.w - PAD } else { c.w - PAD - crate::kit::pill_width(text, (c.w, c.h), hints) };
-        let (desc_top, _) = crate::kit::footer_top(text, &desc, c.w, c.h, pill_x, 4);
-        self.paint_rows(c, text, top, &views, sel, (crate::kit::hint_bar_top(c.h) - 140).min(desc_top - 12));
+        // Reserve a fixed 4-line footer height so the visible row count never jumps between short and long descriptions.
+        let fixed_foot = crate::kit::footer_reserved_top(c.h, 4);
+        self.paint_rows(c, text, top, &views, sel, (crate::kit::hint_bar_top(c.h) - 140).min(fixed_foot - 12));
         // The explanation beside the hints or over them, left aligned, as on every Settings page (`kit::footer`).
         crate::kit::footer(c, text, &mut self.hits, hints, &desc, 4, color);
     }

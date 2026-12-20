@@ -69,6 +69,36 @@ pub fn alarm_file(sys: &Path) -> (PathBuf, bool) {
     (sys.join(name).join("wakealarm"), false)
 }
 
+/// A reading from the alarm device, without converting its epoch to the system clock.
+#[derive(Clone, Debug)]
+pub(crate) struct Reading {
+    pub name: String,
+    pub since_epoch: Option<u64>,
+    pub wakealarm: String,
+}
+
+impl Reading {
+    pub fn delta(&self, before: &Self) -> Option<u64> {
+        (self.name == before.name).then_some(())?;
+        self.since_epoch?.checked_sub(before.since_epoch?)
+    }
+
+    /// The kernel reports an absolute second after a relative write. Allow for a tick during readback.
+    pub fn armed_for(&self, seconds: u64) -> Option<u64> {
+        let target = self.wakealarm.parse::<u64>().ok()?;
+        let left = target.checked_sub(self.since_epoch?)?;
+        (left > 0 && left.abs_diff(seconds) <= 1).then_some(target)
+    }
+
+    /// Only a still-armed, matching alarm that expired near this wake can corroborate missing sleep.
+    pub fn expired(&self, before: &Self, target: u64) -> bool {
+        before.wakealarm.parse::<u64>() == Ok(target)
+            && before.since_epoch.is_some_and(|t| t < target)
+            && self.wakealarm == "none"
+            && self.since_epoch.is_some_and(|t| t >= target && t - target <= 5)
+    }
+}
+
 /// The device node of the RTC that keeps the time (`for_time`), under `dev` (`/dev`).
 pub fn time_device(sys: &Path, dev: &Path) -> PathBuf {
     dev.join(for_time(sys).unwrap_or_else(|| FALLBACK.into()))

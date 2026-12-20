@@ -84,6 +84,10 @@ pub(crate) enum RommNews {
     BatchDone(Box<RunReport>, u64),
     /// A manual single-game save sync from a game card finished.
     ManualSyncDone { path: PathBuf, line: String, is_error: bool, came: bool },
+    /// Background computation of RomM-owned save paths finished (`romm_saves_owned_update`).
+    SavesOwned { gen: u64, games: Vec<PathBuf> },
+    /// Background scan of pending save/state retries finished (`romm_saves_retry`).
+    RetryReady { candidates: Vec<(String, PathBuf)>, dirs: Arc<Vec<pocket_ui::library::SysInfo>> },
 }
 
 /// State of a manual single-game save sync started from a game card.
@@ -604,12 +608,16 @@ pub(crate) struct RommUi {
     sheet: Option<BatchSheet>,
     /// Latest manual single-game save sync from a game card.
     manual_sync: Option<ManualSyncState>,
+    /// Monotonic generation for async `romm_saves_owned_update` workers.
+    owned_gen: u64,
 }
 
 impl RommUi {
     pub(crate) fn load(data_dir: &Path) -> RommUi {
         let account = romm::account(data_dir);
         let server = std::fs::read_to_string(romm::dir(data_dir).join(SERVER_FILE)).ok().and_then(|s| romm::normalize_server(&s).ok());
+        let book = romm_saves::Book::load(data_dir);
+        let on = Arc::new(AtomicBool::new(book.on != Some(false)));
         RommUi {
             token: account.as_ref().and_then(|_| romm::token(data_dir)),
             catalog: account.as_ref().and_then(|_| romm::load_catalog(data_dir)).map(Arc::new),
@@ -617,12 +625,12 @@ impl RommUi {
             server,
             page: None,
             refreshing: false,
-            book: romm_saves::Book::load(data_dir),
+            book,
             gate: Arc::new(romm_saves::Gate::default()),
             line_later: None,
             warned_at: None,
             warnings: Default::default(),
-            on: Arc::new(AtomicBool::new(romm_saves::Book::load(data_dir).on != Some(false))),
+            on,
             fetch: None,
             shelf: pocket_ui::romm_shelf::Prefs::load(data_dir),
             card_art: Default::default(),
@@ -639,6 +647,7 @@ impl RommUi {
             news_count: 0,
             sheet: None,
             manual_sync: None,
+            owned_gen: 0,
         }
     }
 }
@@ -903,7 +912,7 @@ impl App {
                 r.sheet = None;
                 r.manual_sync = None;
                 let shelf = r.shelf;
-                let dirs: Vec<PathBuf> = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default().into_iter().map(|s| s.path).collect();
+                let es = self.es_systems.clone();
                 let proxy = self.proxy.clone();
                 // The shelf is read again only once the files are gone (a scan before would still find the list).
                 spawn("romm-unpair", move || {
@@ -911,6 +920,7 @@ impl App {
                     // pairing again is no first pairing).
                     let _ = pocket_ui::romm_shelf::Prefs::update(&data, |p| *p = shelf);
                     romm::forget(&data);
+                    let dirs: Vec<PathBuf> = pocket_ui::library::all_systems(&es).unwrap_or_default().into_iter().map(|s| s.path).collect();
                     romm::forget_parts(&dirs);
                     Self::send_romm(&proxy, RommNews::Forgotten);
                 });
@@ -1325,6 +1335,31 @@ impl App {
                     self.romm_refresh(false);
                 }
             }
+            RommNews::SavesOwned { gen, games } => {
+                if self.romm.get().owned_gen == gen {
+                    self.pocket_sync_set_owned(games);
+                }
+                return;
+            }
+            RommNews::RetryReady { candidates, dirs } => {
+                if self.running.is_some() || candidates.is_empty() {
+                    return;
+                }
+                let jobs: Vec<Arc<SaveSync>> = candidates
+                    .into_iter()
+                    .filter_map(|(system, path)| self.romm_save_job_with_dirs(&system, &path, Some(&dirs)).map(Arc::new))
+                    .collect();
+                if jobs.is_empty() {
+                    return;
+                }
+                let proxy = self.proxy.clone();
+                spawn("romm-save-retry", move || {
+                    for job in jobs {
+                        Self::send_romm(&proxy, job.after());
+                    }
+                });
+                return;
+            }
         }
         self.request_redraw();
     }
@@ -1390,6 +1425,10 @@ impl App {
 
     /// [`App::romm_save_sync`] before it is shared, for a start or a game's end to add what they know.
     fn romm_save_job(&mut self, system: &str, path: &Path) -> Option<SaveSync> {
+        self.romm_save_job_with_dirs(system, path, None)
+    }
+
+    fn romm_save_job_with_dirs(&mut self, system: &str, path: &Path, cached_dirs: Option<&[pocket_ui::library::SysInfo]>) -> Option<SaveSync> {
         let r = self.romm.get();
         let (Some(account), Some(token), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
         if !romm_saves::enabled(account, &r.book) {
@@ -1402,7 +1441,14 @@ impl App {
         // Only RomM's game itself, where its download goes: another game of the card with the same file name elsewhere
         // (a subfolder, another build) is not RomM's and keeps its own save. Compare filenames case-insensitively inside
         // the system folder so FAT32/exFAT cards still sync when a file differs only in letter case.
-        let dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
+        let owned_dirs;
+        let dirs: &[pocket_ui::library::SysInfo] = match cached_dirs {
+            Some(d) => d,
+            None => {
+                owned_dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
+                &owned_dirs
+            }
+        };
         if !dirs.iter().filter(|s| s.id == system).any(|s| same_rom_path(&entry.path_in(&s.path), path, entry.launch.is_some())) {
             return None;
         }
@@ -1421,7 +1467,7 @@ impl App {
         );
         wanted_exts.sort();
         wanted_exts.dedup();
-        if self.romm_save_ambiguous(system, path) {
+        if self.romm_save_ambiguous_with_dirs(system, path, dirs) {
             println!("romm: no save sync for {}: another game of its system has the same name", path.display());
             return None;
         }
@@ -1454,31 +1500,23 @@ impl App {
     /// The (system, name) of every game on the card as the RomM save sync tells games apart: the system's own folders
     /// and any folder the library takes for it by name, the file's name without its ending, small letters. Shown and
     /// hidden games, while their file is there.
-    fn romm_game_names(&self) -> Vec<(String, String, PathBuf)> {
-        let infos = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
-        let system_of = |p: &Path| -> Option<String> {
-            if let Some(s) = infos.iter().find(|s| p.starts_with(&s.path)) {
-                return Some(s.id.clone());
-            }
-            p.ancestors().skip(1).filter_map(|a| a.file_name()?.to_str()).find_map(|n| romm::system_for(n, "", "", &infos))
-        };
-        // Shown games are on the card (or RomM's own, where their download will go); hidden ones only while their file is.
-        let shown = self.systems.iter().flat_map(|s| s.games.iter().map(|g| g.path.clone()));
-        let hidden = self.library.hidden_games().filter(|p| p.exists()).map(Path::to_path_buf);
-        let mut seen = std::collections::HashSet::new();
-        shown
-            .chain(hidden)
-            .filter(|p| seen.insert(p.clone()))
-            .filter_map(|p| Some((system_of(&p)?, p.file_stem()?.to_str()?.to_lowercase(), p)))
-            .collect()
+    fn romm_game_names_with(&self, infos: &[pocket_ui::library::SysInfo]) -> Vec<(String, String, PathBuf)> {
+        let shown: Vec<PathBuf> = self.systems.iter().flat_map(|s| s.games.iter().map(|g| g.path.clone())).collect();
+        let hidden: Vec<PathBuf> = self.library.hidden_games().map(Path::to_path_buf).collect();
+        romm_game_names_from(infos, &shown, &hidden)
     }
 
     /// A RomM game the save sync can't tell apart for sure: another game of its system has the same name (in any case
     /// of letters, in any folder, shown or hidden: twins, a translation beside it, several "Disc 1.cue"). Such a game
     /// doesn't sync; its card says so (`romm_card_line`).
     fn romm_save_ambiguous(&self, system: &str, path: &Path) -> bool {
+        let infos = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
+        self.romm_save_ambiguous_with_dirs(system, path, &infos)
+    }
+
+    fn romm_save_ambiguous_with_dirs(&self, system: &str, path: &Path, infos: &[pocket_ui::library::SysInfo]) -> bool {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_lowercase) else { return true };
-        self.romm_game_names().iter().any(|(sys, st, p)| sys == system && *st == stem && p != path)
+        self.romm_game_names_with(infos).iter().any(|(sys, st, p)| sys == system && *st == stem && p != path)
     }
 
     /// The game card's quiet RomM line: a RomM game whose saves would sync but can't, for its name.
@@ -1553,7 +1591,7 @@ impl App {
             if busy || !r.warnings.is_empty() {
                 return;
             }
-            self.notice = Some(pocket_ui::notice::Notice::new(line));
+            self.notice = Some(pocket_ui::notice::Notice::new(line).more(pocket_ui::notice::more::ROMM));
             return;
         }
         if busy {
@@ -1569,7 +1607,7 @@ impl App {
     fn romm_warn_now(&mut self, line: String) {
         let r = self.romm.get_mut();
         r.warned_at = Some(std::time::Instant::now());
-        self.notice = Some(pocket_ui::notice::Notice::new(line));
+        self.notice = Some(pocket_ui::notice::Notice::new(line).more(pocket_ui::notice::more::ROMM));
         let proxy = self.proxy.clone();
         spawn("romm-next-warning", move || {
             std::thread::sleep(WARNING_FOR);
@@ -1625,81 +1663,49 @@ impl App {
     }
 
     /// Saves that couldn't go up yet go now, one after the other (after the list was read: RomM answers).
+    /// Reads retry books, `es_systems.cfg`, and ROM existence off the UI thread.
     fn romm_saves_retry(&mut self) {
-        let mut waiting = self.romm.get().book.to_retry();
-        // And Continue moments that wait to go up (`romm_states`).
-        for id in romm_states::Book::load(&self.data_dir).pending() {
-            if !waiting.contains(&id) {
-                waiting.push(id);
-            }
-        }
-        // Games that started and never had their sync after (powered off from the game, Cartridge mode's Quit).
-        for id in romm_saves::played_marks(&self.data_dir) {
-            if !waiting.contains(&id) {
-                waiting.push(id);
-            }
-        }
-        if waiting.is_empty() || self.running.is_some() {
+        if self.running.is_some() {
             return;
         }
-        let dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
-        let jobs: Vec<Arc<SaveSync>> = waiting
-            .into_iter()
-            .filter_map(|id| {
-                let cat = self.romm.get().catalog.clone()?;
-                let e = cat.games.iter().find(|e| e.id == id)?;
-                // Any of the system's folders (Android: internal storage and the cards).
-                let path = dirs.iter().filter(|s| s.id == e.system).map(|s| e.path_in(&s.path)).find(|p| p.exists())?;
-                self.romm_save_sync(&e.system, &path)
-            })
-            .collect();
-        if jobs.is_empty() {
+        let r = self.romm.get();
+        let (Some(account), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return };
+        if !romm_saves::enabled(account, &r.book) {
             return;
         }
+        let book_retry = r.book.to_retry();
+        let cat = Arc::clone(cat);
+        let data = self.data_dir.clone();
+        let es = self.es_systems.clone();
         let proxy = self.proxy.clone();
-        spawn("romm-save-retry", move || {
-            for job in jobs {
-                Self::send_romm(&proxy, job.after());
+        spawn("romm-retry-scan", move || {
+            let (candidates, dirs) = romm_retry_candidates(&data, &es, &cat, book_retry);
+            if !candidates.is_empty() {
+                Self::send_romm(&proxy, RommNews::RetryReady { candidates, dirs: Arc::new(dirs) });
             }
         });
     }
 
     /// Tells Pocket Sync which games RomM save sync owns now: every RomM game while it is on, none while it is off.
+    /// Runs `es_systems.cfg` resolution and catalog traversal on a worker thread so the UI thread never blocks.
     pub(crate) fn romm_saves_owned_update(&mut self) {
-        let r = self.romm.get();
+        let r = self.romm.get_mut();
+        r.owned_gen = r.owned_gen.wrapping_add(1);
+        let gen = r.owned_gen;
         let on = r.account.as_ref().is_some_and(|a| romm_saves::enabled(a, &r.book));
-        let games: Vec<PathBuf> = match (&r.catalog, on) {
-            (Some(cat), true) => {
-                let cat = cat.clone();
-                let dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
-                // A game in a folder: its saves may be beside its start file or, where saves have a folder of their own
-                // (the Brick, dArkOS), at `<system>/<start file's name>`: both are RomM's.
-                let mut count: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
-                for (sys, stem, _) in self.romm_game_names() {
-                    *count.entry((sys, stem)).or_insert(0) += 1;
-                }
-                let mut games = Vec::new();
-                for e in &cat.games {
-                    // A game RomM save sync leaves alone for its name (another game of its system has it too) stays
-                    // Pocket Sync's. The game itself is one of them.
-                    let start = e.launch.as_deref().unwrap_or(&e.file);
-                    let stem = start.rsplit_once('.').map_or(start, |(s, _)| s).to_lowercase();
-                    if count.get(&(e.system.clone(), stem)).is_some_and(|n| *n > 1) {
-                        continue;
-                    }
-                    for s in dirs.iter().filter(|s| s.id == e.system) {
-                        games.push(e.path_in(&s.path));
-                        // Only where saves have a folder of their own: beside the games, `<system>/<name>` is another game.
-                        if let Some(start) = e.launch.as_ref().filter(|_| std::env::var_os("POCKET_CORE_SAVE_DIR").is_some_and(|d| !d.is_empty())) {
-                            games.push(s.path.join(start));
-                        }
-                    }
-                }
-                games
-            }
-            _ => Vec::new(),
+        let cat = if on { r.catalog.clone() } else { None };
+        let Some(cat) = cat else {
+            self.pocket_sync_set_owned(Vec::new());
+            return;
         };
-        self.pocket_sync_set_owned(games);
+        let es = self.es_systems.clone();
+        let shown: Vec<PathBuf> = self.systems.iter().flat_map(|s| s.games.iter().map(|g| g.path.clone())).collect();
+        let hidden: Vec<PathBuf> = self.library.hidden_games().map(Path::to_path_buf).collect();
+        let proxy = self.proxy.clone();
+        spawn("romm-owned", move || {
+            let games = compute_romm_owned_games(&cat, &es, &shown, &hidden);
+            Self::send_romm(&proxy, RommNews::SavesOwned { gen, games });
+        });
     }
 
     /// The Sync saves switch for syncs under way (set at once on a press; the book on the card follows on a thread).
@@ -2114,7 +2120,8 @@ impl App {
             SheetMode::Running { .. } => ("Stops after the current piece. Already downloaded games stay.", pal().text),
             SheetMode::Done(_) => ("Downloaded games stay on this Pocket and play offline.", pal().text),
         };
-        let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, footer_text, 2, footer_color);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, footer_text, 2, footer_color);
+        let foot_top = pocket_ui::kit::footer_reserved_top(c.h, 2);
         let (pad, left) = (NU_PAD, NU_PAD + NU_BTN_PAD);
         let right = c.w - pad;
         let width = right - NU_BTN_PAD - left;
@@ -2581,7 +2588,8 @@ impl App {
             _ => "Open",
         };
         let hints = [("B", if page.confirm_free { "Keep" } else { "Back" }), ("A", a)];
-        let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, &page.footer(), 2, if page.confirm_free { pal().alert } else { pal().text });
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, &page.footer(), 2, if page.confirm_free { pal().alert } else { pal().text });
+        let foot_top = pocket_ui::kit::footer_reserved_top(c.h, 2);
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         let rows = page.rows();
         // Every row and the status panel stay above the footer: a short page in Large text with every row offered (Delete art,
@@ -2781,6 +2789,81 @@ impl App {
         }
         self.nu_hints(c, &[("B", "Cancel")]);
     }
+}
+
+/// Resolves `(system, lowercase stem, path)` for shown and existing hidden games using pre-loaded `SystemInfo`s.
+fn romm_game_names_from(infos: &[pocket_ui::library::SysInfo], shown: &[PathBuf], hidden: &[PathBuf]) -> Vec<(String, String, PathBuf)> {
+    let system_of = |p: &Path| -> Option<String> {
+        if let Some(s) = infos.iter().find(|s| p.starts_with(&s.path)) {
+            return Some(s.id.clone());
+        }
+        p.ancestors().skip(1).filter_map(|a| a.file_name()?.to_str()).find_map(|n| romm::system_for(n, "", "", infos))
+    };
+    let mut seen = std::collections::HashSet::new();
+    shown
+        .iter()
+        .cloned()
+        .chain(hidden.iter().filter(|p| p.exists()).cloned())
+        .filter(|p| seen.insert(p.clone()))
+        .filter_map(|p| Some((system_of(&p)?, p.file_stem()?.to_str()?.to_lowercase(), p)))
+        .collect()
+}
+
+/// Computes the list of ROM paths owned by RomM save sync (run on a worker thread, single `all_systems` lookup).
+fn compute_romm_owned_games(cat: &Catalog, es: &Path, shown: &[PathBuf], hidden: &[PathBuf]) -> Vec<PathBuf> {
+    let dirs = pocket_ui::library::all_systems(es).unwrap_or_default();
+    let mut count: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+    for (sys, stem, _) in romm_game_names_from(&dirs, shown, hidden) {
+        *count.entry((sys, stem)).or_insert(0) += 1;
+    }
+    let has_save_dir = std::env::var_os("POCKET_CORE_SAVE_DIR").is_some_and(|d| !d.is_empty());
+    let mut games = Vec::new();
+    for e in &cat.games {
+        let start = e.launch.as_deref().unwrap_or(&e.file);
+        let stem = start.rsplit_once('.').map_or(start, |(s, _)| s).to_lowercase();
+        if count.get(&(e.system.clone(), stem)).is_some_and(|n| *n > 1) {
+            continue;
+        }
+        for s in dirs.iter().filter(|s| s.id == e.system) {
+            games.push(e.path_in(&s.path));
+            if let Some(start) = e.launch.as_ref().filter(|_| has_save_dir) {
+                games.push(s.path.join(start));
+            }
+        }
+    }
+    games
+}
+
+/// Collects pending RomM save/state retries and resolves their existing ROM paths off the UI thread.
+fn romm_retry_candidates(
+    data_dir: &Path,
+    es: &Path,
+    cat: &Catalog,
+    mut waiting: Vec<u64>,
+) -> (Vec<(String, PathBuf)>, Vec<pocket_ui::library::SysInfo>) {
+    for id in romm_states::Book::load(data_dir).pending() {
+        if !waiting.contains(&id) {
+            waiting.push(id);
+        }
+    }
+    for id in romm_saves::played_marks(data_dir) {
+        if !waiting.contains(&id) {
+            waiting.push(id);
+        }
+    }
+    if waiting.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let dirs = pocket_ui::library::all_systems(es).unwrap_or_default();
+    let candidates = waiting
+        .into_iter()
+        .filter_map(|id| {
+            let e = cat.games.iter().find(|e| e.id == id)?;
+            let path = dirs.iter().filter(|s| s.id == e.system).map(|s| e.path_in(&s.path)).find(|p| p.exists())?;
+            Some((e.system.clone(), path))
+        })
+        .collect();
+    (candidates, dirs)
 }
 
 /// RomM's files of a game as they lie on the card (start file first), with RomM's size and MD5 of each.
@@ -3096,5 +3179,52 @@ mod bios_start_tests {
             assert_eq!(std::fs::read(game).unwrap(), b"VOXELS", "{status}");
             assert!(!bios.join("gba_bios.bin").exists(), "{status}");
         }
+    }
+
+    #[test]
+    fn romm_owned_and_retry_helpers_avoid_redundant_es_systems_parses() {
+        let d = tempfile::tempdir().unwrap();
+        let roms = d.path().join("roms/gba");
+        let data = d.path().join("data");
+        std::fs::create_dir_all(&roms).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let es = d.path().join("es_systems.cfg");
+        std::fs::write(
+            &es,
+            format!(
+                "<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system></systemList>",
+                roms.display()
+            ),
+        )
+        .unwrap();
+        let alpha = roms.join("Alpha.gba");
+        let twin_a = roms.join("Twin.gba");
+        let twin_b = roms.join("sub/Twin.gba");
+        std::fs::write(&alpha, b"ROM").unwrap();
+        let cat = Catalog {
+            server: "http://example.test".into(),
+            fetched: 0,
+            games: vec![
+                Entry { id: 1, system: "gba".into(), file: "Alpha.gba".into(), name: "Alpha".into(), size: 3, parts: Vec::new(), launch: None, cover: None, cover_url: None, summary: None },
+                Entry { id: 2, system: "gba".into(), file: "Twin.gba".into(), name: "Twin".into(), size: 3, parts: Vec::new(), launch: None, cover: None, cover_url: None, summary: None },
+            ],
+            skipped: 0,
+            cut: false,
+            md5s: Default::default(),
+            index: Default::default(),
+        };
+        let shown = vec![alpha.clone(), twin_a, twin_b];
+        let before = pocket_ui::library::all_systems_parses();
+        let owned = compute_romm_owned_games(&cat, &es, &shown, &[]);
+        let after_first = pocket_ui::library::all_systems_parses();
+        let owned_again = compute_romm_owned_games(&cat, &es, &shown, &[]);
+        let (candidates, dirs) = romm_retry_candidates(&data, &es, &cat, vec![1, 2]);
+        let after_second = pocket_ui::library::all_systems_parses();
+        assert_eq!(owned, vec![alpha.clone()], "unique RomM game is owned while ambiguous twin stays Pocket Sync's");
+        assert_eq!(owned_again, owned);
+        assert_eq!(candidates, vec![("gba".to_string(), alpha)]);
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(after_first - before, 1, "first compute parses es_systems.cfg once");
+        assert_eq!(after_second, after_first, "repeated owned and retry scans reuse cached es_systems.cfg");
     }
 }

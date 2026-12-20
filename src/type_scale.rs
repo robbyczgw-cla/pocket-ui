@@ -29,6 +29,8 @@ thread_local! {
     static DRAWING: Cell<bool> = const { Cell::new(false) };
     /// Sizes without Departure Mono's half step on 2:1 panels (`without_half_step`).
     static NO_HALF_STEP: Cell<bool> = const { Cell::new(false) };
+    /// Per-thread density override for off-thread companion rendering (`with_ppi`), avoiding races on `DENSITY`.
+    static DENSITY_OVERRIDE: Cell<Option<Option<f32>>> = const { Cell::new(None) };
 }
 
 /// `measure` with the sizes as they are but for Departure Mono's half step on 2:1 panels (`retro_screen_grid_floor`):
@@ -171,6 +173,11 @@ pub fn set(size: TextSize) {
 /// Custom-drawn text has no framework sp conversion: use the larger preference.
 pub fn set_system_scale(scale: f32) {
     SYSTEM.with(|s| s.set(if scale.is_finite() { scale.clamp(0.85, 2.0) } else { 1.0 }));
+}
+
+/// The system font scale set on this thread (`set_system_scale`).
+pub fn system_scale() -> f32 {
+    SYSTEM.with(|s| s.get())
 }
 
 pub fn get() -> TextSize {
@@ -516,9 +523,26 @@ pub fn set_density(density: Option<f32>) {
     DENSITY.with(|d| d.store(bits, std::sync::atomic::Ordering::Relaxed));
 }
 
-/// The density `set_density` set.
+/// Runs `paint` with `density()` overridden for a display at `ppi` on the current thread only, without
+/// touching the process-global `DENSITY` or `SECOND_PPI` atomics used by the main UI/GL thread.
+pub fn with_ppi<R>(ppi: Option<f32>, logical: (u32, u32), panel: (u32, u32), paint: impl FnOnce() -> R) -> R {
+    struct Guard(Option<Option<f32>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DENSITY_OVERRIDE.with(|o| o.set(self.0));
+        }
+    }
+    let density = ppi.and_then(|p| density_from_ppi(p, logical, panel));
+    let _guard = Guard(DENSITY_OVERRIDE.with(|o| o.replace(Some(density))));
+    paint()
+}
+
+/// The density `set_density` set (or the current thread's `with_ppi` override).
 #[inline]
 pub fn density() -> Option<f32> {
+    if let Some(overridden) = DENSITY_OVERRIDE.with(|o| o.get()) {
+        return overridden;
+    }
     #[cfg(not(test))]
     let bits = DENSITY.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]

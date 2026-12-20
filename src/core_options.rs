@@ -262,6 +262,26 @@ pub const PPSSPP_GL: (&str, &str) = ("ppsspp_backend", "opengl");
 pub const BRICK_MUPEN64: &[(&str, &str)] =
     &[("mupen64plus-EnableCopyColorToRDRAM", "Off"), ("mupen64plus-ThreadedRenderer", "True"), ("mupen64plus-EnableNativeResFactor", "1")];
 
+/// Dreamcast (Flycast) defaults on the Brick card (`curation`).
+pub const BRICK_FLYCAST: &[(&str, &str)] = &[
+    ("flycast_per_content_vmus", "VMU A1"),
+    ("flycast_internal_resolution", "640x480"),
+    ("flycast_threaded_rendering", "enabled"),
+    ("flycast_alpha_sorting", "per-triangle (normal)"),
+    ("flycast_anisotropic_filtering", "off"),
+    ("flycast_mipmapping", "disabled"),
+];
+
+const FLYCAST_HIDDEN: &[&str] = &[
+    "flycast_per_content_vmus",
+    "flycast_vmu*",
+    "flycast_lightgun*",
+    "flycast_show_*",
+    "flycast_network_output",
+    "flycast_upnp",
+    "flycast_emulate_bba",
+];
+
 /// Our curation of one core: values that suit a handheld better than the core's own defaults, and
 /// options that only confuse there (they keep their default and stay out of the menu). Keys a core
 /// doesn't have, and values it doesn't offer, are ignored, so entries for newer or older versions
@@ -519,17 +539,24 @@ pub fn curation(core: &str) -> Curation {
         },
         // Dreamcast. One memory card per game, as ROCKNIX's standalone Flycast keeps them; pocket-core
         // links it to that emulator's file (`vfs::share_flycast_vmus`), so saves carry over both ways.
+        // On the Brick card, Flycast keeps its fast PowerVR GE8300 defaults when selected as fallback.
+        "flycast" if cfg!(feature = "brick") => Curation { defaults: BRICK_FLYCAST, hidden: FLYCAST_HIDDEN, only: &[] },
         "flycast" => Curation {
             defaults: &[("flycast_per_content_vmus", "VMU A1")],
-            hidden: &[
-                "flycast_per_content_vmus",
-                "flycast_vmu*",
-                "flycast_lightgun*",
-                "flycast_show_*",
-                "flycast_network_output",
-                "flycast_upnp",
-                "flycast_emulate_bba",
+            hidden: FLYCAST_HIDDEN,
+            only: &[],
+        },
+        // Dreamcast (Nodosumi): fast hardware depth on tile GPUs (accurate depth remains selectable),
+        // 640x480 native internal resolution, 1x RTT, and debug statistics logging hidden.
+        "nodosumi" => Curation {
+            defaults: &[
+                ("nodosumi_internal_resolution", "640x480"),
+                ("nodosumi_rtt_upscale", "1x"),
+                ("nodosumi_accurate_depth", "disabled"),
+                ("nodosumi_bios", "disabled"),
+                ("nodosumi_stats", "disabled"),
             ],
+            hidden: &["nodosumi_bios", "nodosumi_stats"],
             only: &[],
         },
         // Nintendo DS. The 1240x1080 screen is nearly square, so the two screens stacked fill it best
@@ -2092,5 +2119,52 @@ mod tests {
         let mut pico_std = OptionSet::new(curation("picodrive"), &[]).with_profile_defaults(unknown.core_option_defaults("picodrive"));
         pico_std.declare(vec![], vec![def("picodrive_input1", &["3 button pad", "6 button pad"])]);
         assert_eq!(pico_std.get("picodrive_input1"), Some("3 button pad"), "unknown handheld keeps core default");
+    }
+
+    #[test]
+    fn nodosumi_and_brick_flycast_curations_apply_fast_powervr_defaults() {
+        let mut n = OptionSet::new(curation("nodosumi"), &[]);
+        n.declare(
+            vec![],
+            vec![
+                def("nodosumi_region", &["japan", "usa", "europe"]),
+                def("nodosumi_internal_resolution", &["1280x960", "640x480", "320x240"]),
+                def("nodosumi_rtt_upscale", &["2x", "1x"]),
+                def("nodosumi_accurate_depth", &["enabled", "disabled"]),
+                def("nodosumi_bios", &["enabled", "disabled"]),
+                def("nodosumi_stats", &["enabled", "disabled"]),
+            ],
+        );
+        assert_eq!(n.get("nodosumi_internal_resolution"), Some("640x480"));
+        assert_eq!(n.get("nodosumi_rtt_upscale"), Some("1x"));
+        assert_eq!(n.get("nodosumi_accurate_depth"), Some("disabled"));
+        assert_eq!(n.get("nodosumi_bios"), Some("disabled"));
+        assert_eq!(n.get("nodosumi_stats"), Some("disabled"));
+        let (_, visible) = n.snapshot();
+        let keys: Vec<&str> = visible.iter().map(|s| s.key.as_str()).collect();
+        assert!(keys.contains(&"nodosumi_internal_resolution") && keys.contains(&"nodosumi_accurate_depth"), "{keys:?}");
+        assert!(!keys.contains(&"nodosumi_bios") && !keys.contains(&"nodosumi_stats"), "debug/bios switches stay hidden: {keys:?}");
+
+        let mut f = OptionSet::new(curation("flycast"), &[]);
+        f.declare(
+            vec![],
+            vec![
+                def("flycast_per_content_vmus", &["disabled", "VMU A1"]),
+                def("flycast_internal_resolution", &["1280x960", "640x480"]),
+                def("flycast_threaded_rendering", &["disabled", "enabled"]),
+                def("flycast_alpha_sorting", &["per-pixel (accurate)", "per-triangle (normal)"]),
+                def("flycast_anisotropic_filtering", &["4", "off"]),
+                def("flycast_mipmapping", &["enabled", "disabled"]),
+            ],
+        );
+        assert_eq!(f.get("flycast_per_content_vmus"), Some("VMU A1"));
+        #[cfg(feature = "brick")]
+        {
+            assert_eq!(f.get("flycast_internal_resolution"), Some("640x480"));
+            assert_eq!(f.get("flycast_threaded_rendering"), Some("enabled"));
+            assert_eq!(f.get("flycast_alpha_sorting"), Some("per-triangle (normal)"));
+            assert_eq!(f.get("flycast_anisotropic_filtering"), Some("off"));
+            assert_eq!(f.get("flycast_mipmapping"), Some("disabled"));
+        }
     }
 }

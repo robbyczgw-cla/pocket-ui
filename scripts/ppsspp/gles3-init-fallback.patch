@@ -1,0 +1,34 @@
+From: hrydgard/ppsspp upstream commit 2b9d556772 (GPL-2.0-or-later)
+Subject: OpenGL: fall back to GLES 2.0 when gl3stubInit fails and guard glGetStringi
+
+If GLES 3 entry points fail to load, drop gl_extensions.ver back to 2.0 so
+downstream code does not call a null glGetStringi pointer, and guard
+glGetStringi results against NULL.
+
+diff --git a/Common/GPU/OpenGL/GLFeatures.cpp b/Common/GPU/OpenGL/GLFeatures.cpp
+--- a/Common/GPU/OpenGL/GLFeatures.cpp
++++ b/Common/GPU/OpenGL/GLFeatures.cpp
+@@ -310,6 +310,13 @@ bool CheckGLExtensions() {
+ 			// Otherwise, let's trust GL_MAJOR_VERSION.  Note that Mali is intentionally not banned here.
+ 			if (gl_extensions.ver[0] >= 3) {
+ 				gl_extensions.GLES3 = gl3stubInit();
++				if (!gl_extensions.GLES3) {
++					// We failed to load the ES3 entry points, so we can't use any of them - including
++					// glGetStringi below, which is one of the ones gl3stubInit() checks for. Drop back
++					// to 2.0 so nothing downstream keys off the version and calls into a null pointer.
++					gl_extensions.ver[0] = 2;
++					gl_extensions.ver[1] = 0;
++				}
+ 			}
+ 		}
+ #else
+@@ -335,6 +342,9 @@ bool CheckGLExtensions() {
+ 		g_set_gl_extensions.clear();
+ 		for (GLint i = 0; i < numExtensions; ++i) {
+ 			const char *ext = (const char *)glGetStringi(GL_EXTENSIONS, i);
++			if (!ext) {
++				continue;
++			}
+ 			g_set_gl_extensions.insert(ext);
+ 			g_all_gl_extensions += ext;
+ 			g_all_gl_extensions += " ";

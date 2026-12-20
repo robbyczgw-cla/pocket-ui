@@ -3,3 +3,4 @@
 gpsp|or-later|5819380|main.c, cheats.c, input.c: "either version 2 of the License, or (at your option) any later version"; COPYING is GPLv2
 fceumm|or-later|e0f3086|src/fceu.c: "either version 2 of the License, or (at your option) any later version"; Copying is GPLv2
 yabause|or-later|8926b0c|yabause/src/vidsoft.c: GPL version 2 or later; software renderer, interpreter build
+nodosumi|v3|70c5be7|LICENSE.txt and COPYRIGHT.md: GPL-3.0-or-later (v1.4.0 with PRs 3-7); vixl, capstone, libchdr and inih BSD-3-Clause, glad MIT/Public Domain

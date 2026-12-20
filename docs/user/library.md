@@ -19,7 +19,7 @@ details with that section still picked. When you close something you opened from
 - **Play & options** lets you play or resume, choose an emulator under **Runs on**, and open **Game options**.
 - **Saves** shows your save states. When available, **Sync saves**, **Older saves** and save conflicts appear here too.
 - **Info** opens the description, the full record under **About the game**, your status and rating, and achievements.
-- **Manual & media** has [Artwork & match](#artwork--match), the **3D Box**, [Spin the box](#spin-the-box), plus the game's manual and screenshots when available.
+- **Manual & media** has [Artwork & match](#artwork--match), the [3D Box](#the-game-box), plus the game's manual and screenshots when available.
 - **Cozy extras** has your note and favourite switch. Look here for Similar games, Stickers, Hide and Delete.
 
 If a ROM file is empty and can't launch, a **Problem** notice on the info page, box front/back and full card explains
@@ -62,49 +62,41 @@ subtitle (up to three lines, scaling down before truncating) without shifting co
 
 ## The game box
 
-Press **SELECT** in Game details or tap the case to see the game's box full screen. It can be a cardboard cartridge box (horizontal
-for SNES), PS1/Saturn jewel case, colour-coded PS2/GameCube/Wii/Xbox DVD case, Mega Drive clamshell, PSP UMD case, DS
-case, or pocket-ui's signature case. As it opens, the cartridge, card or disc slides partway out at true scale while
-artwork finishes loading asynchronously. Without cover art, cartridge labels display the game title in its original
-language. With [ScreenScraper](extras.md#screenscraper) on, the cartridge carries its real label (in the box and on its
-way into the console; Mega Drive and DS keep the cover's art), and with **Real box backs** on, flipping the box shows its
-real back first, with the description and facts below it.
+Press **SELECT** in Game details, tap the case beside the title, or choose **3D Box** under **Manual & media** to hold
+the game's case in your hands. It can be a cardboard cartridge box (horizontal for SNES), PS1/Saturn jewel case,
+colour-coded PS2/GameCube/Wii/Xbox DVD case, Mega Drive clamshell, PSP UMD case, DS case, or pocket-ui's signature case.
+The whole case stands on a calm page, and you can turn it all the way round to see its front, its spine and its back.
+With [ScreenScraper](extras.md#screenscraper) on and **Real box backs** enabled, turning the box shows its real back.
 
-| Button | On the box |
-|---|---|
-| L2 or horizontal swipe | Turn the box in small steps and stop at an angle. |
-| D-pad Left / Right | Flip the box between front and back *(on a [Just Play](curator.md#just-play) card, Right rolls a new pick and Left flips)*. |
-| D-pad Down (front) | With [Photos of big moments](#photos-of-big-moments) On, opens the case to browse your milestone photos (the hint bar shows **Photos** in place of START when photos exist). |
-| D-pad Up / Down, L1 / R1 | Scroll the back of the box; Down also steps into linked developer, publisher, series and genre pills. |
-| R2 | On a real box back: zoom in to read it. The D-pad moves around; B or R2 zooms back out. |
-| A | Play the game, or follow a highlighted fact into [Connections](#connections). |
-| B, Y | Back, status & rating. |
-| X | Open **More** for **Details**, **Game options**, **Note** or the [console page](console-pages.md), where available. |
-| START | Open [Game options](options.md#game-options), with **Runs on** for this game's emulator. The hint bar shows **START Game options**. |
-| SELECT or B | Return to Game details. B closes a zoom or an open album first. |
-
-Pressing L1/R1 leaves any highlighted fact so A plays the game again.
-
-The back mirrors a real retail box: title banner up top, gameplay screenshot and title screen beside the blurb, metadata
-and your play stats underneath, and the console logo at the bottom. If no description is cached yet, it tells you why
-("No Wikipedia article for this game" vs "Offline: the description comes with Wi-Fi", which fetches automatically next
-time you're online).
-
-## Spin the box
-
-Under **Manual & media**, choose **Spin the box** to hold the game's case in your hands. The whole case stands on a calm
-page, and you can turn it all the way round to see its front, its spine and its back.
-
-| Button | In Spin the box |
+| Button | In 3D Box |
 |---|---|
 | D-pad Left / Right | Hold to turn the box. Let go and it slows down softly. |
 | D-pad Up / Down | Hold to tilt the box and see its top or its bottom. |
 | L1 / R1 | Step to the previous or next side: front, spine, back. |
 | A | Show the back, or the front again when the box is turned away. |
-| B | Return to Manual & media. |
+| Y | Open the fullscreen readable back (press **Y** or **B** to return to the 3D Box). |
+| X | Open the photo album when saved milestone photos exist (with [Photos of big moments](#photos-of-big-moments) On), or open the **More** menu otherwise. |
+| START | Open [Game options](options.md#game-options), with **Runs on** for this game's emulator. |
+| SELECT | Return to Game details. |
+| B | Return to where you opened the 3D Box from (Manual & media, Game details, or the shelf). |
 
 The side you are looking at is lit in the row of **Front**, **Spine** and **Back** under the box. On a touch screen, drag
 the box with your finger, flick it to let it spin, double tap it to see the front, or tap **Front**, **Spine** or **Back**.
+
+Press **Y** for the **Full back** reading view whenever you want to read the back at full width on smaller screens:
+
+| Button | In Full back view |
+|---|---|
+| D-pad Up / Down, L1 / R1 | Scroll the description and facts; Up/Down also steps through linked developer, publisher, series and genre pills. |
+| A | Follow a highlighted fact into [Connections](#connections). |
+| R2 | On a real box back: zoom in to read it. The D-pad pans around; **B**, **Y** or **R2** zooms back out. |
+| Y or B | Return to the rotatable 3D Box. |
+| SELECT | Return to Game details. |
+
+Pressing L1/R1 leaves any highlighted fact. The back mirrors a real retail box: title banner up top, gameplay screenshot
+and title screen beside the blurb, metadata and your play stats underneath, and the console logo at the bottom. If no
+description is cached yet, it tells you why ("No Wikipedia article for this game" vs "Offline: the description comes
+with Wi-Fi", which fetches automatically next time you're online).
 
 ## Where you are in the game
 

@@ -155,9 +155,9 @@ pub fn wanted(rel: &str) -> bool {
     if top == "savestates" {
         return true;
     }
-    // Dreamcast: Flycast's memory cards lie among the BIOS files (`vfs::share_flycast_vmus`), and only they count there.
+    // Dreamcast: Flycast's and Nodosumi's memory cards lie in `bios/dc`, and only they count there.
     if top.eq_ignore_ascii_case("bios") {
-        return below.split_once('/').is_some_and(|(dir, name)| dir.eq_ignore_ascii_case("dc") && is_flycast_vmu(name));
+        return below.split_once('/').is_some_and(|(dir, rest)| dir.eq_ignore_ascii_case("dc") && (is_flycast_vmu(rest) || is_nodosumi_vmu(rest)));
     }
     // Beside the games. BIOS files and the 3DS's installed games have their own rule above, and nothing else of them counts.
     if NEVER.iter().any(|n| n.eq_ignore_ascii_case(top))
@@ -217,6 +217,23 @@ fn is_flycast_vmu(name: &str) -> bool {
     let Some((before, slot)) = stem.rsplit_once("vmu_save_") else { return false };
     let b = slot.as_bytes();
     b.len() == 2 && (b'a'..=b'd').contains(&b[0]) && (b'1'..=b'2').contains(&b[1]) && (before.is_empty() || before.ends_with('_'))
+}
+
+/// A Dreamcast memory card as Nodosumi names it under `bios/dc`:
+/// `vmu/<game>/vmu0.bin`..`vmu3.bin` (per-game) or `vmu0.bin`..`vmu3.bin` (shared).
+/// Rejects BIOS/flash files, config, shader caches, and backups.
+fn is_nodosumi_vmu(rest: &str) -> bool {
+    fn is_slot(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        let Some(slot) = lower.strip_prefix("vmu").and_then(|s| s.strip_suffix(".bin")) else { return false };
+        slot.len() == 1 && (b'0'..=b'3').contains(&slot.as_bytes()[0])
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        [file] => is_slot(file),
+        [dir, game, file] => dir.eq_ignore_ascii_case("vmu") && !game.is_empty() && is_slot(file),
+        _ => false,
+    }
 }
 
 /// ScummVM's save folder relative to `/storage`, outside the games.
@@ -897,6 +914,12 @@ mod tests {
         "roms/psx/Game.pstate",
         "roms/snes/Game.pstate.auto",
         "roms/savestates/gba/Game.state1",
+        "roms/savestates/dreamcast/Game.pstate",
+        "roms/savestates/dreamcast/.cores/nodosumi/Game.pstate",
+        "roms/savestates/dreamcast/.cores/nodosumi/Game.pstate.png",
+        "roms/savestates/dreamcast/.cores/nodosumi/Game.pstate.auto.z",
+        "roms/savestates/dreamcast/.cores/nodosumi/Game.pstate.undo",
+        "roms/savestates/dreamcast/.cores/nodosumi/Game.pstate.earlier1",
         "roms/savestates/gba/Game.pstate1",
         "roms/savestates/gba/Game.pstate.earlier-3",
         "roms/ps2/Mcd001.ps2",
@@ -919,6 +942,9 @@ mod tests {
         "roms/psp/RPG/Japan/Disc 1/PSP/SAVEDATA/ULJS00001/DATA.BIN",
         "roms/bios/dc/MK-5111750_vmu_save_A1.bin",
         "roms/bios/dc/vmu_save_B2.bin",
+        "roms/bios/dc/vmu/Sonic Adventure/vmu0.bin",
+        "roms/bios/dc/vmu/Jet Grind Radio/vmu3.bin",
+        "roms/bios/dc/vmu0.bin",
         "saves/gba/Game.srm",
         "saves/gb/Pokemon.rtc",
         "saves/psp/PSP/SAVEDATA/ULUS10041000/DATA.BIN",
@@ -955,6 +981,12 @@ mod tests {
         "saves/psp/PSP/SAVEDATA/ULUS10041000/Game.chd",
         "roms/bios/dc/dc_boot.bin",
         "roms/bios/dc/dc_flash.bin",
+        "roms/bios/dc/boot.bin",
+        "roms/bios/dc/flash.bin",
+        "roms/bios/dc/config",
+        "roms/bios/dc/shaders/abcd1234.bin",
+        "roms/bios/dc/vmu/Sonic Adventure/vmu4.bin",
+        "roms/bios/dc/vmu/Sonic Adventure/vmu0.bin.bak",
         "roms/bios/dc/MK-5111750_vmu_save_A1.bin.pocket-core.bak",
         "roms/bios/vmu_save_A1.bin",
         "saves/backup/pocket-ui-history/saves/gba/A-0123/1000-0.srm",

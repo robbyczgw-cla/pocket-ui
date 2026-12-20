@@ -1,0 +1,211 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -960,7 +960,10 @@
+ 	target_compile_definitions(Common PUBLIC GLES_SILENCE_DEPRECATION)
+ endif()
+ 
+-target_link_libraries(Common Ext::Snappy cpu_features)
++if(NOT (LIBRETRO AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64"))
++    message(FATAL_ERROR "This core requires the Linux AArch64 libretro target")
++endif()
++target_link_libraries(Common Ext::Snappy)
+ 
+ if(NOT LIBRETRO)
+     target_link_libraries(Common imgui)
+@@ -1771,12 +1774,6 @@
+ )
+ target_compile_definitions(sfmt19937 PRIVATE SFMT_MEXP=19937)
+ target_include_directories(sfmt19937 PRIVATE ext/sfmt19937)
+-
+-add_library(xbrz STATIC
+-	ext/xbrz/xbrz.cpp
+-	ext/xbrz/xbrz.h
+-)
+-target_include_directories(xbrz PRIVATE ext/xbrz)
+ 
+ add_library(xxhash STATIC
+ 	ext/xxhash.c
+@@ -2629,7 +2626,7 @@
+ 	include_directories(ext/libchdr/include)
+ endif()
+ 
+-target_link_libraries(${CoreLibName} Common native chdr kirk cityhash sfmt19937 xbrz xxhash rcheevos minimp3 at3_standalone lua ${GlslangLibs}
++target_link_libraries(${CoreLibName} Common native chdr kirk cityhash sfmt19937 xxhash rcheevos minimp3 at3_standalone lua ${GlslangLibs}
+ 	${CoreExtraLibs} ${OPENGL_LIBRARIES} ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+ 
+ # Winsock
+diff --git a/ext/CMakeLists.txt b/ext/CMakeLists.txt
+--- a/ext/CMakeLists.txt
++++ b/ext/CMakeLists.txt
+@@ -21,10 +21,6 @@
+ if(ANDROID)
+ set(ENABLE_HLSL OFF CACHE BOOL "let's not build HLSL support we don't need" FORCE)
+ endif()
+-
+-# This works around a bug in cpu_features when ${CMAKE_BINARY_DIR} != ${CMAKE_CURRENT_BINRARY_DIR}.
+-# We also disable the list_cpu_features binary.
+-add_subdirectory(cmake/cpu_features EXCLUDE_FROM_ALL)
+ 
+ set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
+ set(ENABLE_GLSLANG_INSTALL OFF)
+diff --git a/Common/ArmCPUDetect.cpp b/Common/ArmCPUDetect.cpp
+--- a/Common/ArmCPUDetect.cpp
++++ b/Common/ArmCPUDetect.cpp
+@@ -33,11 +33,8 @@
+ #define USE_CPU_FEATURES 1
+ #endif
+ #elif PPSSPP_ARCH(ARM64)
+-#include "ext/cpu_features/include/cpuinfo_aarch64.h"
+-
+-#if defined(CPU_FEATURES_OS_LINUX) || defined(CPU_FEATURES_OS_ANDROID) || defined(CPU_FEATURES_OS_WINDOWS)
+-#define USE_CPU_FEATURES 1
+-#endif
++#include <sys/auxv.h>
++#include <asm/hwcap.h>
+ #endif
+ 
+ #include <cstring>
+@@ -369,13 +366,20 @@
+ 	bIDIVa = info.features.idiva;
+ 	bIDIVt = info.features.idivt;
+ #endif
+-#if PPSSPP_ARCH(ARM64) && defined(USE_CPU_FEATURES)
+-	cpu_features::Aarch64Info info = cpu_features::GetAarch64Info();
+-	bFP = info.features.fp;
+-	bASIMD = info.features.asimd;
+-	bSVE = info.features.sve;
+-	bSVE2 = info.features.sve2;
+-	bFRINT = info.features.frint;
++#if PPSSPP_ARCH(ARM64)
++	const auto hwcap = getauxval(AT_HWCAP);
++	bFP = (hwcap & HWCAP_FP) != 0;
++	bASIMD = (hwcap & HWCAP_ASIMD) != 0;
++	bSVE = bSVE2 = bFRINT = false;
++#ifdef HWCAP_SVE
++	bSVE = (hwcap & HWCAP_SVE) != 0;
++#endif
++#if defined(AT_HWCAP2) && defined(HWCAP2_SVE2)
++	bSVE2 = (getauxval(AT_HWCAP2) & HWCAP2_SVE2) != 0;
++#endif
++#if defined(AT_HWCAP2) && defined(HWCAP2_FRINT)
++	bFRINT = (getauxval(AT_HWCAP2) & HWCAP2_FRINT) != 0;
++#endif
+ #endif
+ }
+ 
+diff --git a/GPU/Common/TextureScalerCommon.h b/GPU/Common/TextureScalerCommon.h
+--- a/GPU/Common/TextureScalerCommon.h
++++ b/GPU/Common/TextureScalerCommon.h
+@@ -37,7 +37,7 @@
+ 	enum { XBRZ = 0, HYBRID = 1, BICUBIC = 2, HYBRID_BICUBIC = 3 };
+ 
+ protected:
+-	static void ScaleXBRZ(int factor, u32* source, u32* dest, int width, int height);
++	static void ScaleNearest(int factor, u32* source, u32* dest, int width, int height);
+ 	void ScaleBilinear(int factor, u32* source, u32* dest, int width, int height);
+ 	static void ScaleBicubicBSpline(int factor, u32* source, u32* dest, int width, int height);
+ 	static void ScaleBicubicMitchell(int factor, u32* source, u32* dest, int width, int height);
+diff --git a/GPU/Common/TextureScalerCommon.cpp b/GPU/Common/TextureScalerCommon.cpp
+--- a/GPU/Common/TextureScalerCommon.cpp
++++ b/GPU/Common/TextureScalerCommon.cpp
+@@ -27,7 +27,6 @@
+ #include "Common/Log.h"
+ #include "Common/Math/SIMDHeaders.h"
+ #include "Common/Thread/ParallelLoop.h"
+-#include "ext/xbrz/xbrz.h"
+ 
+ // Report the time and throughput for each larger scaling operation in the log
+ //#define SCALING_MEASURE_TIME
+@@ -598,7 +597,7 @@
+ 	// scale 
+ 	switch (g_Config.iTexScalingType) {
+ 	case XBRZ:
+-		ScaleXBRZ(factor, inputBuf, outputBuf, width, height);
++		ScaleNearest(factor, inputBuf, outputBuf, width, height);
+ 		break;
+ 	case HYBRID:
+ 		ScaleHybrid(factor, inputBuf, outputBuf, width, height);
+@@ -648,9 +647,11 @@
+ 
+ const int MIN_LINES_PER_THREAD = 4;
+ 
+-void TextureScalerCommon::ScaleXBRZ(int factor, u32* source, u32* dest, int width, int height) {
+-	xbrz::ScalerCfg cfg;
+-	ParallelRangeLoop(&g_threadManager, std::bind(&xbrz::scale, factor, source, dest, width, height, xbrz::ColorFormat::ARGB, cfg, std::placeholders::_1, std::placeholders::_2), 0, height, MIN_LINES_PER_THREAD);
++void TextureScalerCommon::ScaleNearest(int factor, u32* source, u32* dest, int width, int height) {
++	// Older configurations can still select this scaler directly or through a hybrid filter.
++	for (int y = 0; y < height * factor; ++y)
++		for (int x = 0; x < width * factor; ++x)
++			dest[y * width * factor + x] = source[(y / factor) * width + x / factor];
+ }
+ 
+ void TextureScalerCommon::ScaleBilinear(int factor, u32* source, u32* dest, int width, int height) {
+@@ -671,7 +672,7 @@
+ void TextureScalerCommon::ScaleHybrid(int factor, u32* source, u32* dest, int width, int height, bool bicubic) {
+ 	// Basic algorithm:
+ 	// 1) determine a feature mask C based on a sobel-ish filter + splatting, and upscale that mask bilinearly
+-	// 2) generate 2 scaled images: A - using Bilinear filtering, B - using xBRZ
++	// 2) generate 2 scaled images: A - using Bilinear filtering, B - using nearest neighbour
+ 	// 3) output = A*C + B*(1-C)
+ 
+ 	const static int KERNEL_SPLAT[3][3] = {
+@@ -687,8 +688,8 @@
+ 	ScaleBilinear(factor, bufTmp2.data(), bufTmp3.data(), width, height);
+ 	// mask C is now in bufTmp3
+ 
+-	ScaleXBRZ(factor, source, bufTmp2.data(), width, height);
+-	// xBRZ upscaled source is in bufTmp2
++	ScaleNearest(factor, source, bufTmp2.data(), width, height);
++	// Nearest neighbour result is in bufTmp2
+ 
+ 	if (bicubic) ScaleBicubicBSpline(factor, source, dest, width, height);
+ 	else ScaleBilinear(factor, source, dest, width, height);
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -616,13 +616,10 @@
+       NULL,
+       "video",
+       {
+-         { "xbrz",           "xBRZ" },
+-         { "hybrid",         "Hybrid" },
+          { "bicubic",        "Bicubic" },
+-         { "hybrid_bicubic", "Hybrid + Bicubic" },
+-         { NULL, NULL },
+-      },
+-      "xbrz"
++         { NULL, NULL },
++      },
++      "bicubic"
+    },
+    {
+       "ppsspp_texture_scaling_level",
+@@ -660,8 +657,6 @@
+       "video",
+       {
+          { "disabled", NULL },
+-         { "2xBRZ",    "Tex2xBRZ" },
+-         { "4xBRZ",    "Tex4xBRZ" },
+          { "MMPX",     "TexMMPX" },
+          { NULL, NULL },
+       },
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -904,14 +904,7 @@
+    {
+       sTextureShaderName_prev = g_Config.sTextureShaderName;
+ 
+-      if (!strcmp(var.value, "disabled"))
+-         g_Config.sTextureShaderName = "Off";
+-      else if (!strcmp(var.value, "2xBRZ"))
+-         g_Config.sTextureShaderName = "Tex2xBRZ";
+-      else if (!strcmp(var.value, "4xBRZ"))
+-         g_Config.sTextureShaderName = "Tex4xBRZ";
+-      else if (!strcmp(var.value, "MMPX"))
+-         g_Config.sTextureShaderName = "TexMMPX";
++      g_Config.sTextureShaderName = !strcmp(var.value, "MMPX") ? "TexMMPX" : "Off";
+    }
+ 
+    var.key = "ppsspp_texture_anisotropic_filtering";

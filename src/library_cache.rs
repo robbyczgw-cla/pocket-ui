@@ -25,6 +25,13 @@ use std::sync::Mutex;
 
 /// The cache's file in the data dir.
 pub const FILE: &str = "library-cache.json";
+/// Per-folder scan stamp cache in the data dir (`dir_scan`), avoiding redundant `read_dir` walks
+/// and `.cue`/`.m3u`/`.gdi` reads for unchanged system folders during rescans.
+pub const DIR_CACHE_FILE: &str = "library-dir-cache.json";
+const DIR_CACHE_VERSION: u32 = 1;
+/// FAT32 stores modification times in 2-second steps: a folder modified within this window of
+/// `scanned_at` is treated as unsettled and re-walked on the next check (same invariant as `dir_index`).
+const DIR_COARSE_SECS: i64 = 2;
 /// The cache format; a file of another version is read as missing. 2 (2026-10-24): names of the same game twice in a
 /// system carry what tells them apart, versions are taken off names ("Pipes.v1.02"), and a disc whose track file is
 /// missing is left out: a list of format 1 would show the old names until the rescan swapped them.
@@ -128,6 +135,8 @@ fn write_numbered(data_dir: &Path, key: &Key, systems: &[System], seq: u64) -> i
     crate::fsutil::write_atomic(&file, &bytes)?;
     written.retain(|(p, _)| *p != file);
     written.push((file, seq));
+    drop(written);
+    flush_dir_cache(data_dir);
     Ok(())
 }
 
@@ -226,6 +235,9 @@ pub fn rescan(data_dir: &Path, es_systems: &Path, shown: &[System], cached_key: 
     if crate::background_io::check().is_err() { return Rescan::Same; }
     let same = fresh == shown;
     if same && key.as_ref() == cached_key {
+        if enabled() {
+            flush_dir_cache(data_dir);
+        }
         return Rescan::Same;
     }
     let written = key.filter(|k| {
@@ -284,6 +296,267 @@ pub fn empty_game(name: &str, path: &Path) -> Option<String> {
         return Some("Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.".into());
     }
     is_empty_file(path).then(|| format!("{name} can't start: its file is empty (0 bytes), so the copy didn't finish. Copy the game to the card again."))
+}
+
+// ---- per-folder directory-mtime scan cache (P-11) -----------------------------------------------------
+
+/// Filesystem identity and timestamps for one directory or watched sheet/config file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct EntryStamp {
+    pub exists: bool,
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+    pub mtime: i64,
+    pub mtime_ns: i64,
+    pub ctime: i64,
+    pub ctime_ns: i64,
+}
+
+impl EntryStamp {
+    /// Reads metadata for `path`; `Some(missing)` on `NotFound`, `None` on permission/I/O/cancel errors.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        match crate::background_io::metadata(path) {
+            Ok(m) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    Some(Self {
+                        exists: true,
+                        dev: m.dev(),
+                        ino: m.ino(),
+                        len: m.len(),
+                        mtime: m.mtime(),
+                        mtime_ns: m.mtime_nsec(),
+                        ctime: m.ctime(),
+                        ctime_ns: m.ctime_nsec(),
+                    })
+                }
+                #[cfg(not(unix))]
+                {
+                    let secs = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs() as i64);
+                    Some(Self { exists: true, dev: 0, ino: 0, len: m.len(), mtime: secs, mtime_ns: 0, ctime: secs, ctime_ns: 0 })
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Self {
+                exists: false,
+                dev: 0,
+                ino: 0,
+                len: 0,
+                mtime: 0,
+                mtime_ns: 0,
+                ctime: 0,
+                ctime_ns: 0,
+            }),
+            Err(_) => None,
+        }
+    }
+
+    /// True when the entry cannot suffer a same-tick / FAT32 2-second racy write relative to `scanned_at`.
+    fn is_settled(&self, scanned_at: (i64, i64)) -> bool {
+        if !self.exists {
+            return true;
+        }
+        (self.mtime.saturating_add(DIR_COARSE_SECS), self.mtime_ns) < scanned_at
+            && (self.ctime.saturating_add(DIR_COARSE_SECS), self.ctime_ns) < scanned_at
+    }
+}
+
+/// Complete invalidation fingerprint for one scanned ROM folder (root dir, 1st-level subdirs, and
+/// any disc sheet / symlink / trigger files whose contents or presence affect `scan_for`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DirTreeStamp {
+    pub scanned_at_secs: i64,
+    pub scanned_at_ns: i64,
+    pub root: EntryStamp,
+    pub subdirs: Vec<(String, EntryStamp)>,
+    pub watched_files: Vec<(String, EntryStamp)>,
+}
+
+impl DirTreeStamp {
+    pub(crate) fn now_unix() -> (i64, i64) {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+            .unwrap_or((0, 0))
+    }
+
+    /// True only when the clock has not moved backwards, every recorded entry was settled by at
+    /// least `DIR_COARSE_SECS` before `scanned_at`, and every live `stat()` matches identically.
+    pub(crate) fn is_fresh(&self, dir: &Path, now: (i64, i64)) -> bool {
+        let scanned = (self.scanned_at_secs, self.scanned_at_ns);
+        if now < scanned || !self.root.is_settled(scanned) {
+            return false;
+        }
+        if EntryStamp::of(dir) != Some(self.root) {
+            return false;
+        }
+        for (rel, expected) in &self.subdirs {
+            if !expected.is_settled(scanned) || EntryStamp::of(&dir.join(rel)) != Some(*expected) {
+                return false;
+            }
+        }
+        for (rel, expected) in &self.watched_files {
+            if !expected.is_settled(scanned) || EntryStamp::of(&dir.join(rel)) != Some(*expected) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+struct DirCacheKey {
+    system: String,
+    dir: PathBuf,
+    exts: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct DirCacheEntry {
+    stamp: DirTreeStamp,
+    games: Vec<crate::library::Game>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedDirCache {
+    version: u32,
+    app: String,
+    entries: Vec<(DirCacheKey, DirCacheEntry)>,
+}
+
+#[derive(Default)]
+struct DirScanStore {
+    entries: std::collections::HashMap<DirCacheKey, DirCacheEntry>,
+    loaded_dirs: std::collections::HashSet<PathBuf>,
+    dirty_dirs: std::collections::HashSet<PathBuf>,
+    /// Which cache keys belong to each `data_dir` so flushes persist only that card's folders.
+    dir_keys: std::collections::HashMap<PathBuf, std::collections::HashSet<DirCacheKey>>,
+}
+
+static DIR_SCAN_STORE: std::sync::OnceLock<Mutex<DirScanStore>> = std::sync::OnceLock::new();
+
+fn dir_store() -> &'static Mutex<DirScanStore> {
+    DIR_SCAN_STORE.get_or_init(|| Mutex::new(DirScanStore::default()))
+}
+
+fn dir_cache_key(system: &str, dir: &Path, exts: &[String]) -> DirCacheKey {
+    let mut norm: Vec<String> = exts.to_vec();
+    norm.sort();
+    norm.dedup();
+    DirCacheKey { system: system.to_string(), dir: dir.to_path_buf(), exts: norm }
+}
+
+fn ensure_dir_cache_loaded(store: &mut DirScanStore, data_dir: &Path) {
+    if !store.loaded_dirs.insert(data_dir.to_path_buf()) {
+        return;
+    }
+    let file = data_dir.join(DIR_CACHE_FILE);
+    let Ok(f) = crate::background_io::open(&file) else { return };
+    let Ok(parsed): Result<PersistedDirCache, _> = serde_json::from_reader(io::BufReader::new(f)) else { return };
+    if parsed.version != DIR_CACHE_VERSION || parsed.app != crate::update::app_version() {
+        return;
+    }
+    let bucket = store.dir_keys.entry(data_dir.to_path_buf()).or_default();
+    for (k, v) in parsed.entries {
+        if store.entries.len() >= 512 && !store.entries.contains_key(&k) {
+            break;
+        }
+        bucket.insert(k.clone());
+        store.entries.entry(k).or_insert(v);
+    }
+}
+
+/// Looks up a cached raw folder scan; returns `Some(games)` only when the directory tree stamp is
+/// settled and matches every directory, subfolder, and watched sheet file on disk.
+pub(crate) fn lookup_dir_scan(data_dir: Option<&Path>, system: &str, dir: &Path, exts: &[String]) -> Option<Vec<crate::library::Game>> {
+    if !enabled() {
+        return None;
+    }
+    let key = dir_cache_key(system, dir, exts);
+    let candidate = {
+        let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = data_dir {
+            ensure_dir_cache_loaded(&mut store, d);
+        }
+        store.entries.get(&key).cloned()
+    }?;
+    let now = DirTreeStamp::now_unix();
+    if candidate.stamp.is_fresh(dir, now) {
+        Some(candidate.games)
+    } else {
+        None
+    }
+}
+
+/// Records a freshly scanned folder's games and filesystem stamp in the in-memory scan cache.
+pub(crate) fn store_dir_scan(
+    data_dir: Option<&Path>,
+    system: &str,
+    dir: &Path,
+    exts: &[String],
+    stamp: DirTreeStamp,
+    games: &[crate::library::Game],
+) {
+    if !enabled() {
+        return;
+    }
+    let key = dir_cache_key(system, dir, exts);
+    let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    if store.entries.len() >= 512 && !store.entries.contains_key(&key) {
+        store.entries.clear();
+        store.dir_keys.clear();
+    }
+    store.entries.insert(key.clone(), DirCacheEntry { stamp, games: games.to_vec() });
+    if let Some(d) = data_dir {
+        store.loaded_dirs.insert(d.to_path_buf());
+        store.dir_keys.entry(d.to_path_buf()).or_default().insert(key);
+        store.dirty_dirs.insert(d.to_path_buf());
+    }
+}
+
+/// Persists dirty directory scan stamps for `data_dir` atomically so cold boots skip unchanged folders.
+pub(crate) fn flush_dir_cache(data_dir: &Path) {
+    if !enabled() {
+        return;
+    }
+    let payload = {
+        let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+        if !store.dirty_dirs.remove(data_dir) {
+            return;
+        }
+        let Some(keys) = store.dir_keys.get(data_dir) else { return };
+        let entries: Vec<(DirCacheKey, DirCacheEntry)> = keys
+            .iter()
+            .filter_map(|k| store.entries.get(k).map(|v| (k.clone(), v.clone())))
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        PersistedDirCache {
+            version: DIR_CACHE_VERSION,
+            app: crate::update::app_version().to_string(),
+            entries,
+        }
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        if let Err(e) = crate::fsutil::write_atomic(&data_dir.join(DIR_CACHE_FILE), &bytes) {
+            eprintln!("library: dir scan cache not written: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_dir_scan_memory() {
+    let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    store.entries.clear();
+    store.loaded_dirs.clear();
+    store.dirty_dirs.clear();
+    store.dir_keys.clear();
 }
 
 #[cfg(test)]
@@ -637,5 +910,136 @@ mod tests {
         let third = crate::rom_id::run_until(&f.data(), &games, &|_| Some(dat2.clone()), true, || false);
         assert!(third.disk_changed, "replaced ROM with new title must report disk_changed");
         crate::library::names_ready(prev_ready);
+    }
+
+    #[test]
+    fn dir_scan_cache_skips_unchanged_folders_and_invalidates_rom_m3u_and_p8_png_changes() {
+        let dir = TestDir::new("libcache-dir-mtime");
+        let data = dir.join("data");
+        let gba = dir.join("roms/gba");
+        let psx = dir.join("roms/psx");
+        let pico = dir.join("roms/pico-8");
+        let pico_carts = pico.join("carts");
+        for d in [&data, &gba, &psx, &pico, &pico_carts] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(gba.join("Alpha.gba"), b"a").unwrap();
+        std::fs::write(gba.join("Beta.gba"), b"b").unwrap();
+        std::fs::write(psx.join("RPG (Disc 1).chd"), b"d1").unwrap();
+        std::fs::write(psx.join("RPG (Disc 2).chd"), b"d2").unwrap();
+        std::fs::write(psx.join("RPG.m3u"), "RPG (Disc 1).chd\nRPG (Disc 2).chd\n").unwrap();
+        std::fs::write(pico_carts.join("Celeste.p8.png"), b"\x89PNG\r\n\x1a\ncart").unwrap();
+
+        let es = dir.join("es_systems.cfg");
+        std::fs::write(
+            &es,
+            format!(
+                "<systemList>\
+                 <system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system>\
+                 <system><name>psx</name><fullname>PlayStation</fullname><path>{}</path><extension>.chd .m3u .cue</extension></system>\
+                 <system><name>pico-8</name><fullname>PICO-8</fullname><path>{}</path><extension>.p8 .png</extension></system>\
+                 </systemList>",
+                gba.display(),
+                psx.display(),
+                pico.display(),
+            ),
+        )
+        .unwrap();
+
+        // 1. Freshly created dirs (< 2s old) are unsettled: initial scan walks all 3, and immediate
+        //    second scan ALSO safely walks (FAT32 coarse-mtime / same-tick guard).
+        crate::library::reset_thread_dir_walks();
+        let initial = crate::library::load_shown(&es, &data).unwrap();
+        assert_eq!(crate::library::thread_dir_walks(), 3, "cold scan walks all 3 system dirs");
+        assert_eq!(initial.len(), 3);
+
+        crate::library::reset_thread_dir_walks();
+        let racy = crate::library::load_shown(&es, &data).unwrap();
+        assert_eq!(racy, initial);
+        assert_eq!(crate::library::thread_dir_walks(), 3, "unsettled (<2s) dirs must re-walk safely");
+
+        // 2. Wait >2s so filesystem mtime/ctime are genuinely settled (no fake clock cheating!).
+        std::thread::sleep(std::time::Duration::from_millis(2150));
+        let key = Key::now(&es).unwrap();
+        crate::library::reset_thread_dir_walks();
+        let settled = crate::library::load_shown(&es, &data).unwrap();
+        assert_eq!(settled, initial);
+        assert_eq!(crate::library::thread_dir_walks(), 3, "first settled scan records settled timestamps");
+        write(&data, &key, &settled).unwrap();
+        assert!(data.join(DIR_CACHE_FILE).is_file(), "dir scan cache persisted alongside library cache");
+
+        // 3. Warm in-memory hit AND cold-restart disk-cache hit walk ZERO system dirs!
+        crate::library::reset_thread_dir_walks();
+        assert_eq!(rescan(&data, &es, &settled, Some(&key)), Rescan::Same);
+        assert_eq!(crate::library::thread_dir_walks(), 0, "warm rescan over settled folders walks 0 dirs");
+
+        clear_dir_scan_memory();
+        crate::library::reset_thread_dir_walks();
+        assert_eq!(rescan(&data, &es, &settled, Some(&key)), Rescan::Same);
+        assert_eq!(crate::library::thread_dir_walks(), 0, "cold restart loads persisted dir cache and walks 0 dirs");
+
+        // 4. Adding a ROM to gba/ walks ONLY gba/ (1 walk), leaving psx/ and pico-8/ cached!
+        std::fs::write(gba.join("Gamma.gba"), b"g").unwrap();
+        crate::library::reset_thread_dir_walks();
+        let Rescan::Changed { systems: after_add, .. } = rescan(&data, &es, &settled, Some(&key)) else {
+            panic!("adding Gamma.gba must invalidate gba");
+        };
+        assert_eq!(crate::library::thread_dir_walks(), 1, "only changed gba folder walks on add");
+        let gba_names = |s: &[System]| s.iter().find(|x| x.name == "gba").unwrap().games.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+        assert_eq!(gba_names(&after_add), ["Alpha", "Beta", "Gamma"]);
+
+        // 5. Renaming & deleting ROMs in gba/ invalidates immediately.
+        std::fs::rename(gba.join("Beta.gba"), gba.join("Delta.gba")).unwrap();
+        std::fs::remove_file(gba.join("Alpha.gba")).unwrap();
+        crate::library::reset_thread_dir_walks();
+        let Rescan::Changed { systems: after_ren, .. } = rescan(&data, &es, &after_add, Some(&key)) else {
+            panic!("renaming/deleting in gba must invalidate");
+        };
+        assert_eq!(crate::library::thread_dir_walks(), 1, "only changed gba folder walks on rename/delete");
+        assert_eq!(gba_names(&after_ren), ["Delta", "Gamma"]);
+
+        // Wait for gba to settle so subsequent psx/pico-8 checks isolate exactly 1 walk each.
+        std::thread::sleep(std::time::Duration::from_millis(2150));
+        assert_eq!(rescan(&data, &es, &after_ren, Some(&key)), Rescan::Same);
+
+        // 6. Editing RPG.m3u IN PLACE (same directory entries, pointing to missing disc!) invalidates ONLY psx/!
+        std::fs::write(psx.join("RPG.m3u"), "MissingDisc.chd\n").unwrap();
+        crate::library::reset_thread_dir_walks();
+        let Rescan::Changed { systems: after_m3u, .. } = rescan(&data, &es, &after_ren, Some(&key)) else {
+            panic!("in-place .m3u edit must invalidate psx");
+        };
+        assert_eq!(crate::library::thread_dir_walks(), 1, "only psx walks when .m3u changes in place");
+        let psx_names: Vec<String> = after_m3u.iter().find(|x| x.name == "psx").unwrap().games.iter().map(|g| g.name.clone()).collect();
+        // With RPG.m3u broken, Disc 1 and Disc 2 are no longer hidden by the playlist.
+        assert_eq!(psx_names, ["RPG (Disc 1)", "RPG (Disc 2)"]);
+
+        // 7. Adding a .p8.png in pico-8/carts/ subfolder invalidates ONLY pico-8/!
+        std::thread::sleep(std::time::Duration::from_millis(2150));
+        assert_eq!(rescan(&data, &es, &after_m3u, Some(&key)), Rescan::Same);
+        std::fs::write(pico_carts.join("PicoGolf.p8.png"), b"\x89PNG\r\n\x1a\ngolf").unwrap();
+        crate::library::reset_thread_dir_walks();
+        let Rescan::Changed { systems: after_p8, .. } = rescan(&data, &es, &after_m3u, Some(&key)) else {
+            panic!("new .p8.png in subfolder must invalidate pico-8");
+        };
+        assert_eq!(crate::library::thread_dir_walks(), 1, "only pico-8 walks when carts/.p8.png changes");
+        let p8_names: Vec<String> = after_p8.iter().find(|x| x.name == "pico-8").unwrap().games.iter().map(|g| g.name.clone()).collect();
+        assert_eq!(p8_names, ["Celeste", "PicoGolf"]);
+
+        // 8. Corrupt persisted dir cache falls back gracefully to full scan without error.
+        std::fs::write(data.join(DIR_CACHE_FILE), b"{corrupt json").unwrap();
+        clear_dir_scan_memory();
+        crate::library::reset_thread_dir_walks();
+        assert_eq!(rescan(&data, &es, &after_p8, Some(&key)), Rescan::Same);
+        assert_eq!(crate::library::thread_dir_walks(), 3, "corrupt dir cache falls back to full walk");
+    }
+
+    #[test]
+    fn case_insensitive_sort_matches_to_lowercase_for_ascii_and_unicode() {
+        let samples = ["zeta", "Alpha", "beta", "ALPHA", "Über", "uber", "Äpfel", "apfel", "1942", "Öl"];
+        let mut by_cmp: Vec<&str> = samples.to_vec();
+        by_cmp.sort_by(|a, b| crate::library::cmp_ignore_case(a, b));
+        let mut by_lower: Vec<&str> = samples.to_vec();
+        by_lower.sort_by_key(|s| s.to_lowercase());
+        assert_eq!(by_cmp, by_lower);
     }
 }

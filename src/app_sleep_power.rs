@@ -129,7 +129,20 @@ impl App {
         };
         #[cfg(not(feature = "brick"))]
         let lines = if testing_off { 5 } else { 4 };
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &desc, lines, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &desc, lines, pal().text);
+        // Reserve a constant footer height across all rows of this page so the visible row count never jumps as selection moves.
+        let screen_off_only = pocket_ui::device::current().screen_off_only();
+        #[cfg(feature = "brick")]
+        let base_note_here = !pocket_ui::sleep_settings::brick_choice();
+        #[cfg(not(feature = "brick"))]
+        let base_note_here = true;
+        let widest_hints: &[(&str, &str)] = &[("B", "Back"), ("A", "Next"), ("< >", "Change")];
+        let pill_x = c.w - NU_PAD - pocket_ui::kit::pill_width(&mut self.text, (c.w, c.h), widest_hints);
+        let all_descs: Vec<String> = rows()
+            .iter()
+            .map(|&r| footer_desc(config, r, screen_off_only, base_note_here && r != Row::Swivel, testing_off))
+            .collect();
+        let foot = pocket_ui::kit::footer_stable_top(&mut self.text, c.w, c.h, pill_x, lines, all_descs.iter().map(String::as_str));
         // Reserve the group heading as well as complete rows, even when the scroll window begins inside that group.
         let visible = (((foot - 12 - top - heading_h - 14) / row).max(1) as usize).min(rows().len());
         let first = super::window_start(page.sel, visible, rows().len());

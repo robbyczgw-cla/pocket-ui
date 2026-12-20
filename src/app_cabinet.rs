@@ -523,8 +523,8 @@ struct LaunchShelfKey {
     size: (i32, i32, usize, usize),
     /// The page colour: the appearance and the colour set, also both pictures of a change between dark and light.
     void: u32,
-    /// The cases made again (a sealed game's film off, `cabinet_frozen_changed`).
-    gen: u64,
+    /// The cases made again (global `colors_gen`, targeted `art_rev`).
+    gen: (u64, u64),
     /// Room lighting/decor rebuild count (`ROOM_REBUILDS`).
     room_gen: usize,
     /// Shelf vs Cabinet look.
@@ -540,7 +540,7 @@ struct LaunchShelfKey {
 struct CabinetBodyKey {
     size: (i32, i32, usize, usize),
     void: u32,
-    gen: u64,
+    gen: (u64, u64),
     room_gen: usize,
     sel: (usize, usize),
     show_bottom: i32,
@@ -786,8 +786,10 @@ pub(crate) struct CabinetUi {
     shelf_front_for: Option<Item>,
     shelf_waiting: bool,
     shelf_props: HashMap<(Prop, i32), Rc<Pic>>,
-    /// Counts the covers' colours that came in: a spine or tile kept by the Shelf look is made again after one.
+    /// Global generation for shelf-wide visual changes (language, stickers, spine refresh, series, library swap).
     colors_gen: u64,
+    /// Monotonic counter bumped on targeted single-file cover color or spine photo arrivals (launch snapshot cache keys only).
+    art_rev: u64,
     /// The library's case artwork last seen by the Shelf's row/tile caches (also changes after sync or a reload).
     case_generation: Option<u64>,
     /// The room for the case out of its shelf (`showcase`), and where the selected shelf's top is, gliding with the
@@ -915,6 +917,7 @@ impl Default for CabinetUi {
             show_room: 360,
             show_top: Tween::new(0.0, cabinet::SCROLL),
             colors_gen: 0,
+            art_rev: 0,
             case_generation: None,
             reader: None,
             pending: 0,
@@ -977,8 +980,11 @@ impl CabinetUi {
         self.walls.clear();
         self.boards = None;
         self.shelf_board = None;
+        self.backdrop = [None, None, None, None];
+        self.era_spot = (None, None);
         if let Some(row) = self.shelf_row.as_mut() {
             row.tiles.clear();
+            row.halves.clear();
         }
     }
 
@@ -1158,6 +1164,27 @@ impl CabinetUi {
         self.stand.retain(|(key, _), _| !port(&key.rom));
         self.shelf_shown.retain(|(key, _), _| !port(&key.rom));
         self.covers_changed();
+    }
+
+    /// Applies a single arriving cover colour (`is_color = true`) or spine photo (`is_color = false`)
+    /// to `shelf_row` without bumping global `colors_gen`. Only entries and tiles referencing `file`
+    /// are invalidated; `art_rev` advances so whole-screen launch snapshots refresh.
+    fn apply_single_file_art<'a>(&mut self, file: &Path, is_color: bool, mut item_path: impl FnMut(Item) -> Option<&'a Path>) -> usize {
+        self.art_rev += 1;
+        let Some(mut row) = self.shelf_row.take() else { return 0 };
+        let n = row.invalidate_matching(|_, item| {
+            if is_color && matches!(item, Item::Series(_)) {
+                return true;
+            }
+            let Some(rom) = item_path(item) else { return false };
+            if is_color {
+                self.cover_files.get(rom).is_some_and(|p| p.as_deref() == Some(file))
+            } else {
+                self.side_files.get(rom).is_some_and(|p| p.as_deref() == Some(file))
+            }
+        });
+        self.shelf_row = Some(row);
+        n
     }
 
     /// Every glide as if it had started `by` earlier.
@@ -2078,10 +2105,13 @@ impl App {
             let launcher = rom.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
             candidates.extend(pocket_ui::ports::launcher_images(&launcher));
         }
-        // Then the picture in the player's EmulationStation gamelist (`app_gamelist`).
+        // Then the picture in the player's EmulationStation gamelist (`app_gamelist`), and for PICO-8 `.p8.png`
+        // cartridges (including Splore favourites in `bbs/carts/`) the cartridge image itself.
         let found = match candidates.into_iter().find(|p| p.exists()) {
             Some(p) => Some(p),
-            None => self.gamelist_cover(system, rom),
+            None => self.gamelist_cover(system, rom).or_else(|| {
+                (system == "pico-8").then(|| pocket_ui::pico8_splore::cart_cover(rom)).flatten()
+            }),
         };
         self.cabinet.cover_files.insert(rom.to_path_buf(), found.clone());
         found
@@ -2149,20 +2179,37 @@ impl App {
     fn cabinet_got(&mut self, file: PathBuf, kind: Kind, got: Got) {
         match (kind, got) {
             (Kind::Color(_), Got::Color(c)) => {
-                self.cabinet.colors_gen += 1;
-                self.cabinet.colors.insert(file, c.map_or(Slot::Missing, Slot::Ready));
+                let arrived = c.is_some();
+                self.cabinet.colors.insert(file.clone(), c.map_or(Slot::Missing, Slot::Ready));
+                if arrived {
+                    self.invalidate_shelf_row_for_file(&file, true);
+                }
             }
             (Kind::Cover(m, h), Got::Cover(img)) => {
                 self.cabinet.labels.insert((file, m, h), img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
             }
             (Kind::Spine, Got::Spine(img)) => {
-                if img.is_some() {
-                    self.cabinet.colors_gen += 1;
+                let arrived = img.is_some();
+                self.cabinet.photos.insert(file.clone(), img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
+                if arrived {
+                    self.invalidate_shelf_row_for_file(&file, false);
                 }
-                self.cabinet.photos.insert(file, img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
             }
             _ => {}
         }
+    }
+
+    /// Invalidates only the `ShelfRow` spines, posed spines, and tiles affected by an arriving
+    /// cover colour (`is_color = true`) or spine photo (`is_color = false`), keeping every other
+    /// cached entry and tile untouched without bumping global `colors_gen`.
+    fn invalidate_shelf_row_for_file(&mut self, file: &Path, is_color: bool) {
+        let systems = &self.systems;
+        let recents = &self.recents;
+        self.cabinet.apply_single_file_art(file, is_color, |item| match item {
+            Item::Game(s, g) => systems.get(s).and_then(|s| s.games.get(g)).map(|g| g.path.as_path()),
+            Item::Recent(r) => recents.list.get(r).map(|e| e.path.as_path()),
+            _ => None,
+        });
     }
 
     /// A game is about to start: if it has box art, the first frame that shows its case reads the cover (colours and
@@ -2578,6 +2625,9 @@ impl App {
     /// placed it (the same on every shelf), clear of it by a gap, and not in the left 30 % where the case out of the
     /// shelf stands (it passes in front of the lamp anyway); none without a TV, outside an era theme, or where it doesn't fit.
     fn era_lamp_spot(&mut self, w: i32, board: i32, earned: &pocket_ui::room_deco::Earned) -> Option<(Rc<Pic>, i32, i32)> {
+        if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
+            return None;
+        }
         let era = pocket_ui::palette::era_now()?;
         let left = self.cabinet.tv.left?;
         let prop = Prop::room_lamp(era);
@@ -2908,7 +2958,7 @@ impl App {
         let body_key = can_cache_body.then(|| CabinetBodyKey {
             size: (c.w, c.h, c.stride(), c.pixels().len()),
             void: pal().void,
-            gen: self.cabinet.colors_gen,
+            gen: (self.cabinet.colors_gen, self.cabinet.art_rev),
             room_gen: ROOM_REBUILDS.load(std::sync::atomic::Ordering::Relaxed),
             sel: (cs, ci),
             show_bottom,
@@ -3218,14 +3268,17 @@ impl App {
         let room = shelf_h - cabinet::HEADROOM / 2;
         let games_end = inner_x + shelf_w - cabinet::INSET;
         let right = inner_x + view - 36;
+        let deco_on = pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations);
         let mut plan = Vec::new();
-        let bookend = self.room_prop_pic(Prop::Bookend, earned, media::shelf_scale());
         let mut free_from = games_end + 60;
         let mut after = games_end + 2;
-        if bookend.h <= room && games_end + 2 + bookend.w <= inner_x + view {
-            free_from += bookend.w;
-            after += bookend.w;
-            plan.push((bookend, games_end + 2, false));
+        if deco_on {
+            let bookend = self.room_prop_pic(Prop::Bookend, earned, media::shelf_scale());
+            if bookend.h <= room && games_end + 2 + bookend.w <= inner_x + view {
+                free_from += bookend.w;
+                after += bookend.w;
+                plan.push((bookend, games_end + 2, false));
+            }
         }
         // What was earned, in a row after the bookend: whatever fits whole.
         // The Cabinet's cups stand on its Trophies shelf, not again on their consoles' shelves.
@@ -3242,14 +3295,16 @@ impl App {
             free_from = free_from.max(x + deco[i].w + 30);
             plan.push((deco[i].clone(), x, false));
         }
-        let breath = pocket_ui::room_props::Breath::at(pocket_ui::room_props::elapsed_ms());
-        if let Some(prop) = media::Prop::beside_in(pocket_ui::palette::era_now(), seed, room, self.companion, breath) {
-            let pic = self.room_prop_pic(prop, earned, media::shelf_scale());
-            // Somewhere in the free part of the shelf, the same place every time.
-            let free = right - pic.w - free_from;
-            if free >= 0 && pic.h <= room {
-                let x = free_from + (seed >> 3) as i32 % (free + 1).min(240);
-                plan.push((pic, x, prop.glows()));
+        if deco_on {
+            let breath = pocket_ui::room_props::Breath::at(pocket_ui::room_props::elapsed_ms());
+            if let Some(prop) = media::Prop::beside_in(pocket_ui::palette::era_now(), seed, room, self.companion, breath) {
+                let pic = self.room_prop_pic(prop, earned, media::shelf_scale());
+                // Somewhere in the free part of the shelf, the same place every time.
+                let free = right - pic.w - free_from;
+                if free >= 0 && pic.h <= room {
+                    let x = free_from + (seed >> 3) as i32 % (free + 1).min(240);
+                    plan.push((pic, x, prop.glows()));
+                }
             }
         }
         plan
@@ -3699,7 +3754,7 @@ impl App {
         Some(LaunchShelfKey {
             size: (c.w, c.h, c.stride(), c.pixels().len()),
             void: pal().void,
-            gen: self.cabinet.colors_gen,
+            gen: (self.cabinet.colors_gen, self.cabinet.art_rev),
             room_gen: ROOM_REBUILDS.load(std::sync::atomic::Ordering::Relaxed),
             cabinet,
             clock: pocket_ui::status_corner::clock(),
@@ -5250,6 +5305,115 @@ fn shelf_group(item: Item) -> u8 {
     }
 }
 
+/// LRU-bounded per-index `Pic` cache for `ShelfRow::pics` and `ShelfRow::posed`.
+/// Keeps O(1) indexed access while bounding both entry count and resident image bytes so
+/// scrolling through large multi-thousand-game shelves cannot pin 40-100 MB of `Rc<Pic>` sprites
+/// past the central `stand` budget.
+struct RowPicSlot {
+    gen: u64,
+    pic: Rc<Pic>,
+    used: u64,
+    bytes: usize,
+}
+
+pub(crate) struct RowPicCache {
+    slots: Vec<Option<RowPicSlot>>,
+    live_list: Vec<usize>,
+    clock: u64,
+    live_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+/// Entry and byte caps for `ShelfRow::pics` (standing spines) and `ShelfRow::posed` (leaning/lying).
+fn shelf_row_pic_limits(small_memory: bool) -> (usize, usize) {
+    if small_memory { (64, 6 * 1024 * 1024) } else { (128, 24 * 1024 * 1024) }
+}
+
+fn shelf_row_posed_limits(small_memory: bool) -> (usize, usize) {
+    if small_memory { (48, 4 * 1024 * 1024) } else { (96, 16 * 1024 * 1024) }
+}
+
+impl RowPicCache {
+    fn new(len: usize, max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            slots: (0..len).map(|_| None).collect(),
+            live_list: Vec::with_capacity(max_entries.min(len) + 1),
+            clock: 0,
+            live_bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn get(&mut self, i: usize, gen: u64) -> Option<Rc<Pic>> {
+        let slot = self.slots.get_mut(i)?.as_mut()?;
+        if slot.gen != gen {
+            return None;
+        }
+        self.clock += 1;
+        slot.used = self.clock;
+        Some(slot.pic.clone())
+    }
+
+    fn has_fresh(&self, i: usize, gen: u64) -> bool {
+        self.slots.get(i).and_then(Option::as_ref).is_some_and(|s| s.gen == gen)
+    }
+
+    fn insert(&mut self, i: usize, gen: u64, pic: Rc<Pic>) {
+        if i >= self.slots.len() {
+            return;
+        }
+        let bytes = pic.image_bytes(false);
+        self.clock += 1;
+        if let Some(old) = self.slots[i].replace(RowPicSlot { gen, pic, used: self.clock, bytes }) {
+            self.live_bytes = self.live_bytes.saturating_sub(old.bytes).saturating_add(bytes);
+        } else {
+            self.live_list.push(i);
+            self.live_bytes = self.live_bytes.saturating_add(bytes);
+        }
+        while (self.live_list.len() > self.max_entries || self.live_bytes > self.max_bytes) && self.live_list.len() > 1 {
+            let Some((pos, &victim)) = self
+                .live_list
+                .iter()
+                .enumerate()
+                .filter(|(_, &idx)| idx != i)
+                .min_by_key(|(_, &idx)| self.slots[idx].as_ref().map_or(0, |s| s.used))
+            else {
+                break;
+            };
+            self.live_list.swap_remove(pos);
+            if let Some(evicted) = self.slots[victim].take() {
+                self.live_bytes = self.live_bytes.saturating_sub(evicted.bytes);
+            }
+        }
+    }
+
+    fn invalidate(&mut self, i: usize) -> bool {
+        let Some(slot) = self.slots.get_mut(i) else { return false };
+        let Some(old) = slot.take() else { return false };
+        self.live_bytes = self.live_bytes.saturating_sub(old.bytes);
+        if let Some(pos) = self.live_list.iter().position(|&idx| idx == i) {
+            self.live_list.swap_remove(pos);
+        }
+        true
+    }
+
+    fn live_indices(&self) -> &[usize] {
+        &self.live_list
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.live_list.len()
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.live_bytes
+    }
+}
+
 /// The Shelf look's row as laid out last: for these entries at this scale, each spine's place along the shelf, its
 /// width and its case; and how long the row is.
 pub(crate) struct ShelfRow {
@@ -5260,11 +5424,11 @@ pub(crate) struct ShelfRow {
     lead: i32,
     /// The spines' title size (`media::spine_px`'s `want`): Settings → Text size.
     want: f32,
-    /// Each entry's spine as painted last, with the colours' generation it was made in (`CabinetUi::colors_gen`): a
-    /// frame copies it without looking anything up.
-    pics: Vec<Option<(u64, Rc<Pic>)>>,
-    /// The row painted in tiles (`shelf_tile`), with the colours' generation and the page colour they were made for.
-    tiles: HashMap<i32, (u64, u32, Rc<Vec<u32>>)>,
+    /// LRU-bounded standing spine cache, keyed by row index and global `CabinetUi::colors_gen`.
+    pics: RowPicCache,
+    /// The row painted in tiles (`shelf_tile`), with `(colors_gen, page_key, lru_used, pixels)`.
+    tiles: HashMap<i32, (u64, u32, u64, Rc<Vec<u32>>)>,
+    tile_clock: u64,
     /// Painted natively (docs/dev/native-paint.md): each tile at half size for a place within a screen pixel
     /// (`cabinet_art::half_tile`), with the tile it was made from (a new tile makes a new one).
     halves: HashMap<(i32, u8, u8), (Rc<Vec<u32>>, Rc<Vec<u32>>)>,
@@ -5277,10 +5441,75 @@ pub(crate) struct ShelfRow {
     /// Lived-in shelf (`pocket_ui::lived_in`): each entry's pose, how high above the board its outline
     /// starts (a case lying on the stack) and how high the outline is; empty when the row stands straight.
     lived: Vec<(pocket_ui::lived_in::Plan, i32, i32)>,
-    /// The leaning and lying spines as painted last, with the colours' generation they were made in.
-    posed: Vec<Option<(u64, Rc<Pic>)>>,
+    /// LRU-bounded leaning and lying spine cache, keyed by row index and global `CabinetUi::colors_gen`.
+    posed: RowPicCache,
     /// Record-store cardstock divider tabs placed at letter boundaries on larger alphabetical game shelves.
     tabs: Vec<pocket_ui::shelf_tabs::DividerTab>,
+}
+
+impl ShelfRow {
+    /// Invalidates only the cached spines, posed spines, tiles, and half-tiles belonging to
+    /// entries matched by `matches`, leaving all other cached entries and tiles intact.
+    pub(crate) fn invalidate_matching(&mut self, mut matches: impl FnMut(usize, Item) -> bool) -> usize {
+        let mut candidates: Vec<usize> = Vec::new();
+        for &i in self.pics.live_indices().iter().chain(self.posed.live_indices().iter()) {
+            if !candidates.contains(&i) {
+                candidates.push(i);
+            }
+        }
+        if !self.tiles.is_empty() {
+            let tile_xs: Vec<i32> = self.tiles.keys().map(|&t| t * TILE_W).collect();
+            for (i, &(x, w, _)) in self.spines.iter().enumerate() {
+                if tile_xs.iter().any(|&x0| !(x + w + 8 <= x0 || x >= x0 + TILE_W)) && !candidates.contains(&i) {
+                    candidates.push(i);
+                }
+            }
+        }
+        let mut affected_spans: Vec<(i32, i32)> = Vec::new();
+        let mut invalidated = 0usize;
+        for i in candidates {
+            if let Some(&item) = self.items.get(i) {
+                if matches(i, item) {
+                    self.pics.invalidate(i);
+                    self.posed.invalidate(i);
+                    if let Some(&(x, w, _)) = self.spines.get(i) {
+                        affected_spans.push((x, w));
+                    }
+                    invalidated += 1;
+                }
+            }
+        }
+        if !affected_spans.is_empty() {
+            let mut removed_tiles = Vec::new();
+            self.tiles.retain(|&t, _| {
+                let x0 = t * TILE_W;
+                let hit = affected_spans.iter().any(|&(x, w)| !(x + w + 8 <= x0 || x >= x0 + TILE_W));
+                if hit {
+                    removed_tiles.push(t);
+                }
+                !hit
+            });
+            if !removed_tiles.is_empty() {
+                self.halves.retain(|(t, _, _), _| !removed_tiles.contains(t));
+            }
+        }
+        invalidated
+    }
+
+    /// Posed spine indices nearest to `sel` that fit within the `posed` LRU budget and still need rendering.
+    fn lived_warm_candidates(&self, sel: usize, gen: u64) -> Vec<usize> {
+        let warm_cap = self.posed.max_entries.saturating_sub(4).max(1);
+        let mut near: Vec<usize> = (0..self.lived.len())
+            .filter(|&i| self.lived[i].0.pose != pocket_ui::lived_in::Pose::Up)
+            .collect();
+        if near.len() > warm_cap {
+            near.select_nth_unstable_by_key(warm_cap, |&i| (i.abs_diff(sel), i));
+            near.truncate(warm_cap);
+        }
+        near.sort_by_key(|&i| (i.abs_diff(sel), i));
+        near.retain(|&i| !self.posed.has_fresh(i, gen));
+        near
+    }
 }
 
 impl App {
@@ -5652,16 +5881,20 @@ impl App {
                 kinds.push(m);
             }
         }
+        let small = pocket_ui::device::small_memory();
+        let (pic_entries, pic_bytes) = shelf_row_pic_limits(small);
+        let (posed_entries, posed_bytes) = shelf_row_posed_limits(small);
         self.cabinet.shelf_row = Some(ShelfRow {
             items: self.items.clone(),
             f,
             view,
             lead,
             want,
-            pics: vec![None; spines.len()],
+            pics: RowPicCache::new(spines.len(), pic_entries, pic_bytes),
             tiles: HashMap::new(),
+            tile_clock: 0,
             halves: HashMap::new(),
-            posed: vec![None; spines.len()],
+            posed: RowPicCache::new(spines.len(), posed_entries, posed_bytes),
             spines,
             len: spines_end,
             tallest,
@@ -5973,15 +6206,15 @@ impl App {
         self.cabinet.shelf_row = None;
     }
 
-    /// How many of the shelf row's posed spines are still to make (0 without a row, or one of other entries).
+    /// How many of the shelf row's posed spines in the warm window around selection are still to make.
     pub(crate) fn lived_left(&self) -> usize {
         let gen = self.cabinet.colors_gen;
         let Some(row) = self.cabinet.shelf_row.as_ref().filter(|r| r.items == self.items) else { return 0 };
-        (0..row.lived.len()).filter(|&i| row.lived[i].0.pose != pocket_ui::lived_in::Pose::Up && !matches!(&row.posed[i], Some((g, _)) if *g == gen)).count()
+        row.lived_warm_candidates(self.sel, gen).len()
     }
 
-    /// Makes the row's posed spines not made yet, nearest to the selection first, until `budget` of wall time is
-    /// used (at least one); how many are left.
+    /// Makes the row's posed spines not made yet (within the LRU warm window around selection),
+    /// nearest to the selection first, until `budget` of wall time is used (at least one); how many are left.
     pub(crate) fn lived_warm(&mut self, budget: Duration) -> usize {
         let gen = self.cabinet.colors_gen;
         let Some(mut row) = self.cabinet.shelf_row.take() else { return 0 };
@@ -5989,10 +6222,7 @@ impl App {
             self.cabinet.shelf_row = Some(row);
             return 0;
         }
-        let mut todo: Vec<usize> = (0..row.lived.len())
-            .filter(|&i| row.lived[i].0.pose != pocket_ui::lived_in::Pose::Up && !matches!(&row.posed[i], Some((g, _)) if *g == gen))
-            .collect();
-        todo.sort_by_key(|&i| i.abs_diff(self.sel));
+        let todo = row.lived_warm_candidates(self.sel, gen);
         let t0 = Instant::now();
         let total = todo.len();
         let mut left = total;
@@ -6032,10 +6262,8 @@ impl App {
             return None;
         }
         let gen = self.cabinet.colors_gen;
-        if let Some((g, pic)) = &row.posed[i] {
-            if *g == gen {
-                return Some(pic.clone());
-            }
+        if let Some(pic) = row.posed.get(i, gen) {
+            return Some(pic);
         }
         let t0 = Instant::now();
         let up = self.row_pic(row, i, row.f);
@@ -6045,7 +6273,7 @@ impl App {
         });
         self.cabinet.made("posed spine", t0);
         LIVED_POSED.set(LIVED_POSED.get() + 1);
-        row.posed[i] = Some((gen, pic.clone()));
+        row.posed.insert(i, gen, pic.clone());
         Some(pic)
     }
 
@@ -6630,17 +6858,15 @@ impl App {
         self.meta_short(item).is_some_and(|short| meta_whole(&mut self.text, &short, w - indent, 1).is_some())
     }
 
-    /// Entry `i`'s spine on the row, kept with the colours' generation it was made in: no look-up while it holds.
+    /// Entry `i`'s spine on the row, kept in an LRU-bounded cache for the current generation.
     fn row_pic(&mut self, row: &mut ShelfRow, i: usize, f: f32) -> Rc<Pic> {
         let gen = self.cabinet.colors_gen;
-        match &row.pics[i] {
-            Some((g, pic)) if *g == gen => pic.clone(),
-            _ => {
-                let pic = self.stand_pic(row.items[i], row.spines[i].2, f);
-                row.pics[i] = Some((gen, pic.clone()));
-                pic
-            }
+        if let Some(pic) = row.pics.get(i, gen) {
+            return pic;
         }
+        let pic = self.stand_pic(row.items[i], row.spines[i].2, f);
+        row.pics.insert(i, gen, pic.clone());
+        pic
     }
 
     /// Tile `t` of the row (`TILE_W` wide from `t * TILE_W` along it, `room` high down to the board, on the page's
@@ -6657,13 +6883,20 @@ impl App {
             None => page,
         };
         let wall = wall.map(|(_, p)| p);
-        if let Some((g, p, tile)) = row.tiles.get(&t) {
+        if let Some((g, p, used, tile)) = row.tiles.get_mut(&t) {
             if (*g, *p) == (gen, page_key) {
+                row.tile_clock += 1;
+                *used = row.tile_clock;
                 return tile.clone();
             }
         }
-        if row.tiles.len() > 8 {
-            row.tiles.clear();
+        while row.tiles.len() >= 8 {
+            if let Some(oldest) = row.tiles.iter().min_by_key(|(_, (_, _, used, _))| *used).map(|(&k, _)| k) {
+                row.tiles.remove(&oldest);
+                row.halves.retain(|(tile_id, _, _), _| *tile_id != oldest);
+            } else {
+                break;
+            }
         }
         let t0 = Instant::now();
         let mut buf = vec![page; (TILE_W * room) as usize];
@@ -6746,7 +6979,8 @@ impl App {
         }
         self.cabinet.made("shelf tile", t0);
         let tile = Rc::new(buf);
-        row.tiles.insert(t, (gen, page_key, tile.clone()));
+        row.tile_clock += 1;
+        row.tiles.insert(t, (gen, page_key, row.tile_clock, tile.clone()));
         tile
     }
 
@@ -6757,16 +6991,19 @@ impl App {
     /// the evening and night light; whatever doesn't fit whole is left out. At the shelf's scale `f`, standing on the
     /// bottom of `c` (`room` high).
     fn paint_shelf_props(&mut self, c: &mut Canvas, end: i32, right: i32, room: i32, f: f32, seed: u32) {
+        let deco_on = pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations);
         let (light, earned) = (self.cabinet.room.lit, self.room_earned());
         let shade = light.case_shade();
-        let bookend = self.prop_pic(Prop::Bookend, f);
         let mut x = end + 6;
-        if x + bookend.w > right || bookend.h > room {
-            return;
+        if deco_on {
+            let bookend = self.prop_pic(Prop::Bookend, f);
+            if x + bookend.w > right || bookend.h > room {
+                return;
+            }
+            art::blit(c, &bookend, x, room - bookend.h, shade, (0, room));
+            pocket_ui::scene_check::put_pic("the bookend after the row", &bookend, x, room - bookend.h, pocket_ui::scene_check::Rests::Settled, true);
+            x += bookend.w;
         }
-        art::blit(c, &bookend, x, room - bookend.h, shade, (0, room));
-        pocket_ui::scene_check::put_pic("the bookend after the row", &bookend, x, room - bookend.h, pocket_ui::scene_check::Rests::Settled, true);
-        x += bookend.w;
         let system = match self.items.first() {
             Some(Item::Game(s, _)) => self.systems.get(*s).map(|sys| sys.name.clone()),
             _ => None,
@@ -6782,6 +7019,9 @@ impl App {
             art::blit(c, &deco[i], at, room - deco[i].h, shade, (0, room));
             pocket_ui::scene_check::put_pic(format!("decoration {i} after the row"), &deco[i], at, room - deco[i].h, pocket_ui::scene_check::Rests::Settled, true);
             x = at + deco[i].w;
+        }
+        if !deco_on {
+            return;
         }
         // The shelf's own prop, centred in what is left.
         let prop = Prop::beside_in(pocket_ui::palette::era_now(), seed, room * 2 / 3, self.companion, pocket_ui::room_props::Breath::Rest);
@@ -7463,6 +7703,189 @@ mod shelf_tests {
         assert!(after <= max_bytes, "pruned cache {after} B must fit within {max_bytes} B");
         assert!(cache.contains_key(&78) && cache.contains_key(&79), "current-frame sprites must stay");
         assert!(!cache.contains_key(&0) && !cache.contains_key(&1), "oldest sprites must be evicted first");
+    }
+
+    #[test]
+    fn shelf_row_pic_cache_evicts_lru_entries_and_releases_rc_memory() {
+        let cap = 16;
+        let mut cache = RowPicCache::new(100, cap, 64 * 1024 * 1024);
+        let mut weaks = Vec::new();
+        for i in 0..cap {
+            let pic = Rc::new(Pic::new(32, 160, 0xff00_0000 + i as u32));
+            weaks.push(Rc::downgrade(&pic));
+            cache.insert(i, 1, pic);
+        }
+        assert_eq!(cache.len(), cap);
+        // Touch index 0 so it becomes most-recently-used; index 1 is now the oldest.
+        assert!(cache.get(0, 1).is_some());
+
+        // Insert 10 more entries past the cap: cache stays strictly <= cap, index 0 survives, old entries drop their Rc.
+        for i in cap..(cap + 10) {
+            let pic = Rc::new(Pic::new(32, 160, 0xff00_0000 + i as u32));
+            weaks.push(Rc::downgrade(&pic));
+            cache.insert(i, 1, pic);
+            assert!(cache.len() <= cap, "entry count {} must stay <= cap {cap}", cache.len());
+        }
+        assert!(cache.has_fresh(0, 1), "recently used entry 0 must survive LRU eviction");
+        assert!(weaks[0].upgrade().is_some());
+        for evicted in 1..=10 {
+            assert!(!cache.has_fresh(evicted, 1), "LRU entry {evicted} must be evicted");
+            assert!(weaks[evicted].upgrade().is_none(), "evicted Rc<Pic> {evicted} must actually be freed");
+        }
+
+        // Byte-budget cap also evicts even when entry count is below max_entries.
+        let pic_bytes = Pic::new(64, 160, 0xff11_2233).image_bytes(false);
+        let mut byte_cache = RowPicCache::new(50, 50, pic_bytes * 4);
+        for i in 0..10 {
+            byte_cache.insert(i, 1, Rc::new(Pic::new(64, 160, 0xff11_2233 + i as u32)));
+            assert!(byte_cache.bytes() <= pic_bytes * 4, "resident bytes {} must fit cap {}", byte_cache.bytes(), pic_bytes * 4);
+        }
+        assert_eq!(byte_cache.len(), 4);
+        assert!(byte_cache.has_fresh(9, 1) && byte_cache.has_fresh(6, 1) && !byte_cache.has_fresh(0, 1));
+    }
+
+    #[test]
+    fn shelf_row_targeted_invalidation_keeps_unrelated_spines_and_tiles_cached() {
+        let n = 40usize;
+        let items: Vec<Item> = (0..n).map(|g| Item::Game(0, g)).collect();
+        // 40 spines spaced 60 px apart: 0..40 span x = 0..2400 across multiple TILE_W tiles.
+        let spines: Vec<(i32, i32, Medium)> = (0..n).map(|i| (i as i32 * 60, 48, Medium::Gba)).collect();
+        let lived: Vec<(pocket_ui::lived_in::Plan, i32, i32)> = (0..n)
+            .map(|i| (
+                pocket_ui::lived_in::Plan {
+                    pose: if i % 4 == 0 { pocket_ui::lived_in::Pose::Lean(6.0) } else { pocket_ui::lived_in::Pose::Up },
+                    forward: false,
+                    back: false,
+                    extra: 0,
+                },
+                0,
+                160,
+            ))
+            .collect();
+        let mut row = ShelfRow {
+            items,
+            f: 1.0,
+            view: 1024,
+            lead: 0,
+            want: 30.0,
+            pics: RowPicCache::new(n, 64, 6 * 1024 * 1024),
+            tiles: HashMap::new(),
+            tile_clock: 0,
+            halves: HashMap::new(),
+            spines,
+            len: n as i32 * 60,
+            tallest: 160.0,
+            kinds: vec![Medium::Gba],
+            lived,
+            posed: RowPicCache::new(n, 48, 4 * 1024 * 1024),
+            tabs: Vec::new(),
+        };
+        let gen = 5u64;
+        for i in 0..n {
+            row.pics.insert(i, gen, Rc::new(Pic::new(24, 100, 0xff01_0000 + i as u32)));
+            if i % 4 == 0 {
+                row.posed.insert(i, gen, Rc::new(Pic::new(28, 100, 0xff02_0000 + i as u32)));
+            }
+        }
+        // Populate 3 tiles covering x = [0..TILE_W), [TILE_W..2*TILE_W), [2*TILE_W..3*TILE_W).
+        let tile0 = Rc::new(vec![0u32; 16]);
+        let tile1 = Rc::new(vec![1u32; 16]);
+        let tile2 = Rc::new(vec![2u32; 16]);
+        row.tiles.insert(0, (gen, 0, 1, tile0.clone()));
+        row.tiles.insert(1, (gen, 0, 2, tile1.clone()));
+        row.tiles.insert(2, (gen, 0, 3, tile2.clone()));
+        row.halves.insert((0, 0, 0), (tile0.clone(), Rc::new(vec![0u32; 4])));
+        row.halves.insert((1, 0, 0), (tile1.clone(), Rc::new(vec![1u32; 4])));
+        row.halves.insert((2, 0, 0), (tile2.clone(), Rc::new(vec![2u32; 4])));
+
+        let keep_pic = row.pics.get(20, gen).unwrap();
+        let keep_posed = row.posed.get(20, gen).unwrap();
+
+        // Target only item 0 (x = 0..48, lives exclusively inside tile 0).
+        let count = row.invalidate_matching(|_, item| item == Item::Game(0, 0));
+        assert_eq!(count, 1);
+        assert!(!row.pics.has_fresh(0, gen), "affected spine pic must be invalidated");
+        assert!(!row.posed.has_fresh(0, gen), "affected posed pic must be invalidated");
+        assert!(!row.tiles.contains_key(&0), "overlapping tile 0 must be invalidated");
+        assert!(!row.halves.contains_key(&(0, 0, 0)), "half tile for tile 0 must be invalidated");
+
+        // Unrelated spines and tiles remain 100% cached (exact same Rc instances).
+        assert!(Rc::ptr_eq(&row.pics.get(20, gen).unwrap(), &keep_pic));
+        assert!(Rc::ptr_eq(&row.posed.get(20, gen).unwrap(), &keep_posed));
+        assert!(row.tiles.contains_key(&1) && row.tiles.contains_key(&2), "non-overlapping tiles must stay cached");
+        assert!(row.halves.contains_key(&(1, 0, 0)) && row.halves.contains_key(&(2, 0, 0)));
+
+        // Warming candidates stay bounded below posed.max_entries even on a 500-game shelf.
+        let big_n = 500usize;
+        let big_row = ShelfRow {
+            items: (0..big_n).map(|g| Item::Game(0, g)).collect(),
+            f: 1.0,
+            view: 1024,
+            lead: 0,
+            want: 30.0,
+            pics: RowPicCache::new(big_n, 64, 6 * 1024 * 1024),
+            tiles: HashMap::new(),
+            tile_clock: 0,
+            halves: HashMap::new(),
+            spines: (0..big_n).map(|i| (i as i32 * 50, 40, Medium::Gba)).collect(),
+            len: big_n as i32 * 50,
+            tallest: 160.0,
+            kinds: vec![Medium::Gba],
+            lived: (0..big_n)
+                .map(|_| (pocket_ui::lived_in::Plan { pose: pocket_ui::lived_in::Pose::Lean(5.0), forward: false, back: false, extra: 0 }, 0, 160))
+                .collect(),
+            posed: RowPicCache::new(big_n, 48, 4 * 1024 * 1024),
+            tabs: Vec::new(),
+        };
+        let cands = big_row.lived_warm_candidates(250, gen);
+        assert!(cands.len() < 48, "warm window {} must stay strictly below posed cap 48", cands.len());
+        // Also exercise CabinetUi::apply_single_file_art end-to-end: global colors_gen must not bump!
+        let mut cab = CabinetUi::default();
+        let rom_a = PathBuf::from("/roms/gba/GameA.gba");
+        let rom_b = PathBuf::from("/roms/gba/GameB.gba");
+        let cover_a = PathBuf::from("/covers/gba/GameA.png");
+        let cover_b = PathBuf::from("/covers/gba/GameB.png");
+        cab.cover_files.insert(rom_a.clone(), Some(cover_a.clone()));
+        cab.cover_files.insert(rom_b.clone(), Some(cover_b.clone()));
+        let mut row2 = ShelfRow {
+            items: vec![Item::Game(0, 0), Item::Game(0, 1)],
+            f: 1.0,
+            view: 1024,
+            lead: 0,
+            want: 30.0,
+            pics: RowPicCache::new(2, 64, 6 * 1024 * 1024),
+            tiles: HashMap::new(),
+            tile_clock: 0,
+            halves: HashMap::new(),
+            spines: vec![(0, 48, Medium::Gba), (TILE_W + 40, 48, Medium::Gba)],
+            len: TILE_W + 100,
+            tallest: 160.0,
+            kinds: vec![Medium::Gba],
+            lived: Vec::new(),
+            posed: RowPicCache::new(2, 48, 4 * 1024 * 1024),
+            tabs: Vec::new(),
+        };
+        let gen0 = cab.colors_gen;
+        let rev0 = cab.art_rev;
+        let pic_a = Rc::new(Pic::new(24, 100, 0xff11_1111));
+        let pic_b = Rc::new(Pic::new(24, 100, 0xff22_2222));
+        row2.pics.insert(0, gen0, pic_a);
+        row2.pics.insert(1, gen0, pic_b.clone());
+        row2.tiles.insert(0, (gen0, 0, 1, Rc::new(vec![0u32; 8])));
+        row2.tiles.insert(1, (gen0, 0, 2, Rc::new(vec![1u32; 8])));
+        cab.shelf_row = Some(row2);
+
+        let roms = [&rom_a, &rom_b];
+        let hit = cab.apply_single_file_art(&cover_a, true, |item| match item {
+            Item::Game(0, g) => roms.get(g).map(|p| p.as_path()),
+            _ => None,
+        });
+        assert_eq!(hit, 1);
+        assert_eq!(cab.colors_gen, gen0, "single cover arrival must NOT bump global colors_gen");
+        assert_eq!(cab.art_rev, rev0 + 1, "art_rev must bump so launch snapshots refresh");
+        let row2 = cab.shelf_row.as_mut().unwrap();
+        assert!(!row2.pics.has_fresh(0, gen0) && !row2.tiles.contains_key(&0));
+        assert!(Rc::ptr_eq(&row2.pics.get(1, gen0).unwrap(), &pic_b) && row2.tiles.contains_key(&1));
     }
 }
 

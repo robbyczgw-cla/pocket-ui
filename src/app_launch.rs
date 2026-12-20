@@ -108,6 +108,7 @@ impl App {
         let (twin_path, twin_system, twin_emulator) = (path.clone(), system.clone(), emulator.clone());
         let shared = move || {
             if !matches!(twin_emulator.as_str(), "pocket-core" | "retroarch") { return false; }
+            if shown_games.is_empty() && hidden_games.is_empty() { return false; }
             let system_dirs: Vec<PathBuf> = pocket_ui::library::read_sources(&es_systems)
                 .into_iter()
                 .filter(|(id, _)| id == &twin_system)
@@ -141,8 +142,11 @@ impl App {
         let app_game = system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile();
         let animation = if port { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
         // Android with a second display: the display a one-screen game opens on (`app_android_second`).
+        // Any 17 MiB `PUILOW04` deck file is handed to the launch-prep worker thread below so the UI thread never blocks on flash I/O.
         #[cfg(all(target_os = "android", feature = "handheld"))]
-        self.android_second_game(&system, &run.core, &path, &run.name, hosted);
+        let second_deck_write = self.android_second_game(&system, &run.core, &path, &run.name, hosted);
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        let second_deck_write: Option<(PathBuf, Vec<u8>)> = None;
         // A sealed game is unwrapped for good now, in every look (the Cozy launch tore its film off already).
         self.unseal(&path);
         self.launch_at = Some(Instant::now());
@@ -177,6 +181,12 @@ impl App {
         let trim_heap = discard.is_some()
             || (animation.is_none() && pocket_ui::device::small_memory() && self.cabinet.release_cold_for_game() > 0);
         std::thread::spawn(move || {
+            if let Some((file, bytes)) = second_deck_write {
+                if let Err(e) = pocket_ui::fsutil::replace_file(&file, &bytes) {
+                    std::fs::remove_file(&file).ok();
+                    eprintln!("second display: the paused deck for the player wasn't written: {e}");
+                }
+            }
             if let Some(discard) = discard {
                 drop(discard);
             }

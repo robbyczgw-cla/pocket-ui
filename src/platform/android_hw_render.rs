@@ -358,6 +358,14 @@ fn shared_entry_points(resolve: impl Fn(*const c_char) -> *const c_void) -> bool
     ].iter().all(|name| !resolve(name.as_ptr()).is_null())
 }
 
+fn has_wait_sync(resolve: impl Fn(*const c_char) -> *const c_void) -> bool {
+    !resolve(c"glWaitSync".as_ptr()).is_null()
+}
+
+fn has_invalidate_framebuffer(resolve: impl Fn(*const c_char) -> *const c_void) -> bool {
+    !resolve(c"glInvalidateFramebuffer".as_ptr()).is_null()
+}
+
 pub(crate) fn created_fence(result: Result<glow::Fence, String>) -> Option<glow::Fence> {
     // glow's native wrapper returns Ok even when the driver returns NULL.
     result.ok().filter(|fence| !fence.0.is_null())
@@ -507,6 +515,236 @@ enum Backend {
     Vulkan(Box<vulkan::VulkanContext>),
 }
 
+struct ColorSlot {
+    texture: glow::Texture,
+    /// Dedicated FBO for readback or mipmap cropping when this slot is published (not bound on `self.fbo`).
+    fbo: Option<glow::Framebuffer>,
+    size: Cell<(u32, u32)>,
+}
+
+/// GPU-side cross-context fence and ping-pong attachment state for GLES 3 shared rendering.
+/// Uses server-side `glWaitSync` (zero CPU stall) when GLES 3 exposes `glWaitSync`, falling back
+/// cleanly to bounded `glClientWaitSync` when absent, and discards transient depth/stencil tiles via
+/// `glInvalidateFramebuffer` on tile-based mobile GPUs (Adreno/Mali).
+pub(crate) struct GlesSync {
+    produced: Cell<Option<glow::Fence>>,
+    slot_sampled: [Cell<Option<glow::Fence>>; 2],
+    crop_sampled: Cell<Option<glow::Fence>>,
+    render_slot: Cell<usize>,
+    published_slot: Cell<usize>,
+    sampled_crop: Cell<bool>,
+    shared: Cell<bool>,
+    has_wait_sync: bool,
+    has_invalidate_framebuffer: bool,
+}
+
+impl GlesSync {
+    pub(crate) fn new(shared: bool, has_wait_sync: bool, has_invalidate_framebuffer: bool) -> Self {
+        Self {
+            produced: Cell::new(None),
+            slot_sampled: [const { Cell::new(None) }; 2],
+            crop_sampled: Cell::new(None),
+            render_slot: Cell::new(0),
+            published_slot: Cell::new(0),
+            sampled_crop: Cell::new(false),
+            shared: Cell::new(shared),
+            has_wait_sync,
+            has_invalidate_framebuffer,
+        }
+    }
+
+    pub(crate) fn shared(&self) -> bool {
+        self.shared.get()
+    }
+
+    pub(crate) fn render_slot(&self) -> usize {
+        self.render_slot.get()
+    }
+
+    unsafe fn fence_into(&self, gl: &glow::Context, pending: &Cell<Option<glow::Fence>>) {
+        if let Some(old) = pending.take() {
+            gl.delete_sync(old);
+        }
+        match created_fence(gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)) {
+            Some(fence) => {
+                // Flush the producer context so the fence is visible in the GPU command stream
+                // before the consumer context executes `glWaitSync`.
+                gl.flush();
+                pending.set(Some(fence));
+            }
+            None => self.finish_for_readback(gl),
+        }
+    }
+
+    /// Consumes a cross-context fence in the consumer context: GPU-side `glWaitSync` when available
+    /// (zero CPU stall), otherwise bounded `glClientWaitSync` fallback.
+    unsafe fn consume_fence(&self, gl: &glow::Context, pending: &Cell<Option<glow::Fence>>) {
+        let Some(fence) = pending.take() else { return };
+        if self.has_wait_sync {
+            gl.wait_sync(fence, 0, glow::TIMEOUT_IGNORED);
+            gl.delete_sync(fence);
+        } else {
+            self.complete_blocking_fence(gl, fence);
+        }
+    }
+
+    unsafe fn complete_blocking(&self, gl: &glow::Context, pending: &Cell<Option<glow::Fence>>) {
+        let Some(fence) = pending.take() else { return };
+        self.complete_blocking_fence(gl, fence);
+    }
+
+    unsafe fn complete_blocking_fence(&self, gl: &glow::Context, fence: glow::Fence) {
+        let budget = 250_000_000;
+        let mut wait = gl.client_wait_sync(fence, glow::SYNC_FLUSH_COMMANDS_BIT, budget);
+        if wait == glow::TIMEOUT_EXPIRED {
+            self.shared.set(false);
+            eprintln!("Player EGL fence exceeded its frame budget; using CPU capture");
+            // Give the pending work one last bounded chance before any
+            // readback or drawing can touch the same texture.
+            wait = gl.client_wait_sync(fence, glow::SYNC_FLUSH_COMMANDS_BIT, budget);
+        }
+        gl.delete_sync(fence);
+        match wait {
+            glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => (),
+            glow::WAIT_FAILED => self.finish_for_readback(gl),
+            _ => {
+                eprintln!("Player EGL frame fence still did not signal ({wait:#x})");
+                stop_lost_player();
+            }
+        }
+    }
+
+    unsafe fn finish_for_readback(&self, gl: &glow::Context) {
+        self.shared.set(false);
+        gl.finish();
+        if gl.get_error() == glow::CONTEXT_LOST {
+            stop_lost_player();
+        }
+        eprintln!("Player EGL sync is unavailable; using CPU capture");
+    }
+
+    /// Finishes the core's render pass in the core context: discards depth/stencil tiles, flushes
+    /// a producer fence for the just-rendered slot, and swaps `fbo`'s `COLOR_ATTACHMENT0` to the
+    /// ping-pong spare texture (zero copy) before queuing the spare slot's GPU-side sampled fence.
+    /// Returns the published slot index whose texture holds the completed frame.
+    pub(crate) unsafe fn finish_core_frame(
+        &self,
+        gl: &glow::Context,
+        fbo: glow::Framebuffer,
+        depth: bool,
+        stencil: bool,
+        prepare_next: impl FnOnce(usize) -> Option<glow::Texture>,
+    ) -> usize {
+        let published = self.render_slot.get();
+        let old_draw_fbo = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+        let mut bound_fbo = old_draw_fbo == fbo.0.get() as i32;
+
+        // 1. Invalidate depth/stencil BEFORE flushing or changing FBO attachments so TBDR GPUs discard
+        //    the tile buffers instead of storing them to RAM.
+        if self.has_invalidate_framebuffer && (depth || stencil) {
+            if !bound_fbo {
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
+                bound_fbo = true;
+            }
+            if stencil {
+                gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]);
+            } else {
+                gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
+            }
+        }
+
+        if self.shared.get() {
+            // 2. Signal the completed color buffer before touching the next render slot.
+            self.fence_into(gl, &self.produced);
+            if self.shared.get() {
+                let next = published ^ 1;
+                if let Some(next_texture) = prepare_next(next) {
+                    if !bound_fbo {
+                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
+                        bound_fbo = true;
+                    }
+                    // 3. Zero-copy ping-pong: attach the spare texture to `self.fbo` for the next core frame.
+                    gl.framebuffer_texture_2d(
+                        glow::DRAW_FRAMEBUFFER,
+                        glow::COLOR_ATTACHMENT0,
+                        glow::TEXTURE_2D,
+                        Some(next_texture),
+                        0,
+                    );
+                    self.render_slot.set(next);
+                    self.published_slot.set(published);
+                    self.sampled_crop.set(false);
+                    // 4. Synchronize GPU writes to `next` after the frontend finished sampling it (zero CPU stall).
+                    self.consume_fence(gl, &self.slot_sampled[next]);
+                } else {
+                    self.shared.set(false);
+                    eprintln!("Player shared GLES ping-pong slot unavailable; using CPU capture");
+                }
+            }
+        }
+
+        if bound_fbo && old_draw_fbo != fbo.0.get() as i32 {
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, non_zero_gl_id(old_draw_fbo).map(glow::NativeFramebuffer));
+        }
+        published
+    }
+
+    /// Called after the frontend EGL context becomes current to wait GPU-side for the latest frame.
+    pub(crate) unsafe fn on_frontend_current(&self, gl: &glow::Context) {
+        self.consume_fence(gl, &self.produced);
+    }
+
+    /// Called after the core EGL context becomes current to wait GPU-side if the active slot has a pending fence.
+    pub(crate) unsafe fn on_core_current(&self, gl: &glow::Context) {
+        self.consume_fence(gl, &self.slot_sampled[self.render_slot.get()]);
+    }
+
+    /// Records that the frontend will sample the mipmap crop texture on this frame (including cache hits).
+    pub(crate) fn note_crop_sampled(&self) {
+        self.sampled_crop.set(true);
+    }
+
+    /// Called in the frontend EGL context immediately after sampling the published texture.
+    pub(crate) unsafe fn on_after_sampling(&self, gl: &glow::Context) {
+        if self.shared.get() {
+            if self.sampled_crop.replace(false) {
+                self.fence_into(gl, &self.crop_sampled);
+            } else {
+                self.fence_into(gl, &self.slot_sampled[self.published_slot.get()]);
+            }
+        } else {
+            self.finish_for_readback(gl);
+        }
+    }
+
+    /// Waits GPU-side before overwriting the mipmap crop texture in the core context.
+    pub(crate) unsafe fn before_crop_write(&self, gl: &glow::Context) {
+        self.consume_fence(gl, &self.crop_sampled);
+    }
+
+    /// Publishes a freshly populated mipmap crop texture to the frontend context.
+    pub(crate) unsafe fn after_crop_write(&self, gl: &glow::Context) {
+        self.fence_into(gl, &self.produced);
+        self.sampled_crop.set(true);
+    }
+
+    /// Waits on pending GPU work before reallocating texture storage on a rare resize.
+    unsafe fn drain_for_resize(&self, gl: &glow::Context) {
+        self.complete_blocking(gl, &self.produced);
+        self.complete_blocking(gl, &self.slot_sampled[0]);
+        self.complete_blocking(gl, &self.slot_sampled[1]);
+        self.complete_blocking(gl, &self.crop_sampled);
+    }
+
+    unsafe fn delete_all_fences(&self, gl: &glow::Context) {
+        for cell in [&self.produced, &self.slot_sampled[0], &self.slot_sampled[1], &self.crop_sampled] {
+            if let Some(fence) = cell.take() {
+                gl.delete_sync(fence);
+            }
+        }
+    }
+}
+
 struct GlesContext {
     display: *mut c_void,
     frontend: *mut c_void,
@@ -516,15 +754,11 @@ struct GlesContext {
     read: Cell<*mut c_void>,
     gl: glow::Context,
     fbo: glow::Framebuffer,
-    render_color: glow::Texture,
-    held: Option<(glow::Texture, glow::Framebuffer)>,
-    held_size: Cell<(u32, u32)>,
-    shared: Cell<bool>,
+    slots: [Option<ColorSlot>; 2],
+    sync: GlesSync,
     cropped: Cell<Option<Crop>>,
     serial: Cell<u64>,
     captures: Cell<u64>,
-    produced: Cell<Option<glow::Fence>>,
-    sampled: Cell<Option<glow::Fence>>,
     depth: Option<glow::Renderbuffer>,
     request: Request,
     actual_minor: c_uint,
@@ -761,7 +995,7 @@ impl HwContext {
 
 impl GlesContext {
     fn use_cpu_capture(&self) {
-        self.shared.set(false);
+        self.sync.shared.set(false);
     }
 
     fn create(width: u32, height: u32, preferred_minor: c_uint, min_minor: c_uint, request: Request) -> Result<Self, String> {
@@ -791,6 +1025,8 @@ impl GlesContext {
                 return Err("Cannot activate core EGL context".into());
             }
             let gl = glow::Context::from_loader_function_cstr(|n| eglGetProcAddress(n.as_ptr()));
+            let wait_sync = has_wait_sync(|name| eglGetProcAddress(name));
+            let invalidate_fb = has_invalidate_framebuffer(|name| eglGetProcAddress(name));
             // Once the EGL context exists, hold it in an owner before allocating GL objects.
             let allocation = (|| -> Result<_, String> {
                 let max_size = query_max_framebuffer_size(&gl, request.depth || request.stencil);
@@ -813,9 +1049,21 @@ impl GlesContext {
                     }
                     Ok(color)
                 };
-                let render_color = allocate_color()?;
+                let attach_read_fbo = |texture: glow::Texture| -> Option<glow::Framebuffer> {
+                    let read_fbo = gl.create_framebuffer().ok()?;
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(read_fbo));
+                    gl.framebuffer_texture_2d(
+                        glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0,
+                    );
+                    if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                        gl.delete_framebuffer(read_fbo);
+                        return None;
+                    }
+                    Some(read_fbo)
+                };
+                let slot0_tex = allocate_color()?;
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(render_color), 0);
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(slot0_tex), 0);
                 let depth = if request.depth || request.stencil {
                     let d = gl.create_renderbuffer()?;
                     gl.bind_renderbuffer(glow::RENDERBUFFER, Some(d));
@@ -833,28 +1081,39 @@ impl GlesContext {
                 if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
                     return Err("Incomplete core framebuffer".into());
                 }
-                // Keep the core's attachment unchanged for cores that update only part of it.
-                // The spare texture is optional. A valid core FBO can still use CPU capture.
-                let held = shared_entry_points(|name| eglGetProcAddress(name))
-                    .then(allocate_color).and_then(Result::ok).and_then(|texture| {
-                    let Ok(held_fbo) = gl.create_framebuffer() else {
-                        gl.delete_texture(texture);
-                        return None;
-                    };
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(held_fbo));
-                    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
-                    if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
-                        gl.delete_framebuffer(held_fbo);
-                        gl.delete_texture(texture);
-                        return None;
+                // Double-buffered ping-pong color attachments on the same FBO handle: the published slot
+                // stays intact for frontend sampling and duplicate frames with zero texture copy.
+                let mut slot0_fbo = None;
+                let mut slot1 = None;
+                if shared_entry_points(|name| eglGetProcAddress(name)) {
+                    if let Some(fbo0) = attach_read_fbo(slot0_tex) {
+                        if let Ok(tex1) = allocate_color() {
+                            if let Some(fbo1) = attach_read_fbo(tex1) {
+                                slot0_fbo = Some(fbo0);
+                                slot1 = Some(ColorSlot {
+                                    texture: tex1,
+                                    fbo: Some(fbo1),
+                                    size: Cell::new((width, height)),
+                                });
+                            } else {
+                                gl.delete_texture(tex1);
+                                gl.delete_framebuffer(fbo0);
+                            }
+                        } else {
+                            gl.delete_framebuffer(fbo0);
+                        }
                     }
-                    Some((texture, held_fbo))
-                });
+                }
+                let slot0 = ColorSlot {
+                    texture: slot0_tex,
+                    fbo: slot0_fbo,
+                    size: Cell::new((width, height)),
+                };
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                gl.bind_texture(glow::TEXTURE_2D, Some(render_color));
-                Ok((fbo, render_color, held, depth, max_size))
+                gl.bind_texture(glow::TEXTURE_2D, Some(slot0_tex));
+                Ok((fbo, [Some(slot0), slot1], depth, max_size))
             })();
-            let (fbo, render_color, held, depth, max_size) = match allocation {
+            let (fbo, slots, depth, max_size) = match allocation {
                 Ok(v) => v,
                 Err(e) => {
                     eglMakeCurrent(display, draw, read, frontend);
@@ -862,6 +1121,7 @@ impl GlesContext {
                     return Err(e);
                 }
             };
+            let shared = slots[1].is_some();
             let mut result = Self {
                 display,
                 frontend,
@@ -871,15 +1131,11 @@ impl GlesContext {
                 read: Cell::new(read),
                 gl,
                 fbo,
-                render_color,
-                held,
-                held_size: Cell::new((width, height)),
-                shared: Cell::new(held.is_some()),
+                slots,
+                sync: GlesSync::new(shared, wait_sync, invalidate_fb),
                 cropped: Cell::new(None),
                 serial: Cell::new(0),
                 captures: Cell::new(0),
-                produced: Cell::new(None),
-                sampled: Cell::new(None),
                 depth,
                 request,
                 actual_minor,
@@ -895,7 +1151,10 @@ impl GlesContext {
             }
             result.initialized = true;
             result.frontend_current();
-            eprintln!("Android core GLES 3.{actual_minor} framebuffer: {width}x{height} (shared_context={})", shared_context_requested());
+            eprintln!(
+                "Android core GLES 3.{actual_minor} framebuffer: {width}x{height} (shared_context={}, wait_sync={wait_sync}, invalidate={invalidate_fb})",
+                shared_context_requested(),
+            );
             Ok(result)
         }
     }
@@ -905,18 +1164,19 @@ impl GlesContext {
         unsafe {
             let current = eglGetCurrentContext();
             if current == self.core {
+                self.sync.on_core_current(&self.gl);
                 return true;
             }
             if current != self.frontend {
                 return false;
             }
             let (draw, read) = (eglGetCurrentSurface(0x3059), eglGetCurrentSurface(0x305a));
-            self.complete(&self.sampled);
             if eglMakeCurrent(self.display, draw, read, self.core) == 0 {
                 return false;
             }
             self.draw.set(draw);
             self.read.set(read);
+            self.sync.on_core_current(&self.gl);
             true
         }
     }
@@ -938,26 +1198,31 @@ impl GlesContext {
             if !eglGetCurrentContext().is_null() || eglMakeCurrent(self.display, ptr::null_mut(), ptr::null_mut(), self.core) == 0 {
                 return false;
             }
+            self.detached_cleanup.set(true);
+            self.sync.on_core_current(&self.gl);
         }
-        self.detached_cleanup.set(true);
-        self.complete(&self.sampled);
         true
     }
 
     pub fn frontend_current(&self) {
         unsafe {
-            if eglGetCurrentContext() != self.core {
+            let current = eglGetCurrentContext();
+            if current == self.frontend {
+                self.sync.on_frontend_current(&self.gl);
                 return;
             }
-            self.complete(&self.produced);
+            if current != self.core {
+                return;
+            }
             if eglMakeCurrent(self.display, self.draw.get(), self.read.get(), self.frontend) == 0 {
                 stop_lost_player();
             }
+            self.sync.on_frontend_current(&self.gl);
         }
     }
 
     pub fn shared(&self) -> bool {
-        self.shared.get()
+        self.sync.shared()
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -1021,8 +1286,7 @@ impl GlesContext {
         }
         let was_frontend = unsafe { eglGetCurrentContext() == self.frontend };
         self.core_current();
-        self.complete(&self.produced);
-        self.complete(&self.sampled);
+        unsafe { self.sync.drain_for_resize(&self.gl) };
         let result = allocate(target);
         match result {
             Ok(()) => {
@@ -1063,6 +1327,9 @@ impl GlesContext {
     }
 
     unsafe fn allocate_storage(&self, (width, height): (u32, u32)) -> Result<(), String> {
+        let slot = self.slots[self.sync.render_slot()]
+            .as_ref()
+            .ok_or_else(|| "Missing active GLES color slot".to_string())?;
         let gl = &self.gl;
         let old_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D);
         let old_pbo = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
@@ -1073,7 +1340,7 @@ impl GlesContext {
         clear_gl_errors(gl);
 
         gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
-        gl.bind_texture(glow::TEXTURE_2D, Some(self.render_color));
+        gl.bind_texture(glow::TEXTURE_2D, Some(slot.texture));
         gl.tex_image_2d(
             glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0,
             glow::RGBA, glow::UNSIGNED_BYTE, None,
@@ -1082,7 +1349,7 @@ impl GlesContext {
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
         gl.framebuffer_texture_2d(
-            glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.render_color), 0,
+            glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(slot.texture), 0,
         );
         if let Some(d) = self.depth {
             let (format, attachment) = if self.request.stencil {
@@ -1115,13 +1382,16 @@ impl GlesContext {
         if status != glow::FRAMEBUFFER_COMPLETE {
             return Err(format!("Incomplete resized core framebuffer ({status:#x})"));
         }
+        slot.size.set((width, height));
         Ok(())
     }
 
-    unsafe fn resize_held(&self, texture: glow::Texture, fbo: glow::Framebuffer, (width, height): (u32, u32)) -> bool {
+    unsafe fn resize_slot(&self, index: usize, (width, height): (u32, u32)) -> bool {
+        let Some(slot) = self.slots[index].as_ref() else { return false };
+        let Some(read_fbo) = slot.fbo else { return false };
         let gl = &self.gl;
-        self.complete(&self.produced);
-        self.complete(&self.sampled);
+        // Wait for any in-flight frontend sampling of this spare slot before reallocating its texture.
+        self.sync.complete_blocking(gl, &self.sync.slot_sampled[index]);
         let old_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D);
         let old_pbo = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
         let old_draw_fbo = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
@@ -1130,15 +1400,15 @@ impl GlesContext {
         clear_gl_errors(gl);
 
         gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.bind_texture(glow::TEXTURE_2D, Some(slot.texture));
         gl.tex_image_2d(
             glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0,
             glow::RGBA, glow::UNSIGNED_BYTE, None,
         );
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(read_fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(slot.texture), 0);
         let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
         let error = gl.get_error();
 
@@ -1154,12 +1424,12 @@ impl GlesContext {
             clear_gl_errors(gl);
             return false;
         }
-        self.held_size.set((width, height));
+        slot.size.set((width, height));
         true
     }
 
-    /// Consume a new hardware delivery. The GPU copy keeps the last accepted
-    /// image intact even when a core writes to its target and then duplicates.
+    /// Consume a new hardware delivery. Ping-pong attachment swapping publishes the completed color
+    /// texture directly with zero texture copy while keeping the previous frame intact on duplicates.
     pub fn picture(&self) -> Option<Picture> {
         let size = FRAME.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         if self.broken.get() {
@@ -1180,25 +1450,31 @@ impl GlesContext {
             return None;
         }
         self.core_current();
-        let mut texture = self.render_color;
-        let mut texture_size = current_size;
-        if let Some((held, held_fbo)) = self.held.filter(|_| self.shared()) {
-            let held_ready = self.held_size.get() == current_size
-                || unsafe { self.resize_held(held, held_fbo, current_size) };
-            if held_ready && self.copy_to(self.fbo, held, size, false) {
-                self.fence(&self.produced);
-                if self.shared() {
-                    texture = held;
-                    texture_size = self.held_size.get();
-                }
-            } else {
-                self.shared.set(false);
-                eprintln!("Player shared GLES image copy failed; using CPU capture");
-            }
-        }
+        let published = unsafe {
+            self.sync.finish_core_frame(
+                &self.gl,
+                self.fbo,
+                self.request.depth,
+                self.request.stencil,
+                |next| {
+                    let slot = self.slots[next].as_ref()?;
+                    if slot.size.get() != current_size && !self.resize_slot(next, current_size) {
+                        return None;
+                    }
+                    Some(slot.texture)
+                },
+            )
+        };
+        let slot = self.slots[published].as_ref()?;
         let serial = self.serial.get() + 1;
         self.serial.set(serial);
-        Some(Picture { texture, size, bottom_left: self.request.bottom_left, texture_size, serial })
+        Some(Picture {
+            texture: slot.texture,
+            size,
+            bottom_left: self.request.bottom_left,
+            texture_size: slot.size.get(),
+            serial,
+        })
     }
 
     fn copy_to(&self, source: glow::Framebuffer, texture: glow::Texture, size: (u32, u32), allocate: bool) -> bool {
@@ -1215,10 +1491,14 @@ impl GlesContext {
                 }
             });
             gl.bind_texture(glow::TEXTURE_2D, std::num::NonZeroU32::new(bound as u32).map(glow::NativeTexture));
-            match gl.get_error() {
-                glow::NO_ERROR => true,
-                glow::CONTEXT_LOST => stop_lost_player(),
-                _ => false,
+            if allocate || cfg!(debug_assertions) {
+                match gl.get_error() {
+                    glow::NO_ERROR => true,
+                    glow::CONTEXT_LOST => stop_lost_player(),
+                    _ => false,
+                }
+            } else {
+                true
             }
         }
     }
@@ -1232,6 +1512,7 @@ impl GlesContext {
         let gl = &self.gl;
         let mut crop = match self.cropped.get() {
             Some(crop) if crop.serial == picture.serial => {
+                self.sync.note_crop_sampled();
                 return Some(Picture { texture: crop.texture, texture_size: crop.size, ..picture });
             }
             Some(crop) => crop,
@@ -1242,6 +1523,7 @@ impl GlesContext {
             }
         };
         self.core_current();
+        unsafe { self.sync.before_crop_write(gl) };
         if !self.copy_to(self.read_fbo(picture), crop.texture, picture.size, picture.size != crop.size) {
             self.cropped.set(Some(crop));
             return None;
@@ -1249,71 +1531,26 @@ impl GlesContext {
         crop.size = picture.size;
         crop.serial = picture.serial;
         self.cropped.set(Some(crop));
-        self.fence(&self.produced);
+        unsafe { self.sync.after_crop_write(gl) };
         self.shared().then_some(Picture { texture: crop.texture, texture_size: crop.size, ..picture })
-    }
-
-    fn fence(&self, pending: &Cell<Option<glow::Fence>>) {
-        unsafe {
-            if let Some(old) = pending.take() {
-                self.gl.delete_sync(old);
-            }
-            match created_fence(self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)) {
-                Some(fence) => {
-                    self.gl.flush();
-                    pending.set(Some(fence));
-                }
-                None => self.finish_for_readback(),
-            }
-        }
-    }
-
-    fn complete(&self, pending: &Cell<Option<glow::Fence>>) {
-        let Some(fence) = pending.take() else { return };
-        unsafe {
-            let budget = 250_000_000;
-            let mut wait = self.gl.client_wait_sync(fence, glow::SYNC_FLUSH_COMMANDS_BIT, budget);
-            if wait == glow::TIMEOUT_EXPIRED {
-                self.shared.set(false);
-                eprintln!("Player EGL fence exceeded its frame budget; using CPU capture");
-                // Give the pending work one last bounded chance before any
-                // readback or drawing can touch the same texture.
-                wait = self.gl.client_wait_sync(fence, glow::SYNC_FLUSH_COMMANDS_BIT, budget);
-            }
-            self.gl.delete_sync(fence);
-            match wait {
-                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => (),
-                glow::WAIT_FAILED => self.finish_for_readback(),
-                _ => {
-                    eprintln!("Player EGL frame fence still did not signal ({wait:#x})");
-                    stop_lost_player();
-                }
-            }
-        }
-    }
-
-    fn finish_for_readback(&self) {
-        self.shared.set(false);
-        unsafe {
-            self.gl.finish();
-            if self.gl.get_error() == glow::CONTEXT_LOST {
-                stop_lost_player();
-            }
-        }
-        eprintln!("Player EGL sync is unavailable; using CPU capture");
     }
 
     /// Called with the Activity context current, after the game texture was sampled.
     pub fn after_sampling(&self) {
-        if self.shared() {
-            self.fence(&self.sampled);
-        } else {
-            self.finish_for_readback();
-        }
+        unsafe { self.sync.on_after_sampling(&self.gl) };
     }
 
     fn read_fbo(&self, picture: Picture) -> glow::Framebuffer {
-        self.held.filter(|(texture, _)| *texture == picture.texture).map_or(self.fbo, |(_, held_fbo)| held_fbo)
+        let active = self.sync.render_slot();
+        if self.slots[active].as_ref().is_some_and(|slot| slot.texture == picture.texture) {
+            return self.fbo;
+        }
+        for slot in self.slots.iter().flatten() {
+            if slot.texture == picture.texture {
+                return slot.fbo.unwrap_or(self.fbo);
+            }
+        }
+        self.fbo
     }
 
     fn with_color_attachment(&self, fbo: glow::Framebuffer, operation: impl FnOnce()) {
@@ -1416,18 +1653,18 @@ impl Drop for GlesContext {
             if !had_callback || self.initialized {
                 self.gl.finish();
             }
+            self.sync.drain_for_resize(&self.gl);
             self.gl.delete_framebuffer(self.fbo);
-            self.gl.delete_texture(self.render_color);
-            if let Some((texture, fbo)) = self.held {
-                self.gl.delete_framebuffer(fbo);
-                self.gl.delete_texture(texture);
+            for slot in self.slots.iter().flatten() {
+                if let Some(read_fbo) = slot.fbo {
+                    self.gl.delete_framebuffer(read_fbo);
+                }
+                self.gl.delete_texture(slot.texture);
             }
             if let Some(crop) = self.cropped.take() {
                 self.gl.delete_texture(crop.texture);
             }
-            if let Some(fence) = self.produced.take() {
-                self.gl.delete_sync(fence);
-            }
+            self.sync.delete_all_fences(&self.gl);
             if let Some(d) = self.depth {
                 self.gl.delete_renderbuffer(d);
             }
@@ -1516,5 +1753,248 @@ mod shared_tests {
             "the replacement context is current, but the names belong to the old one"
         );
         assert_eq!(FrontendCleanup::decide(now, now, true), FrontendCleanup { gl: true, egl: true }, "objects of the new context");
+    }
+
+    #[test]
+    fn gles3_steady_state_uses_gpu_wait_sync_zero_copy_ping_pong_and_invalidates_depth_stencil() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Call {
+            Invalidate(u32, Vec<u32>),
+            FenceSync(usize),
+            Flush,
+            WaitSync { fence: usize, flags: u32, timeout: u64 },
+            ClientWaitSync(usize),
+            DeleteSync(usize),
+            FramebufferTex2D { target: u32, attachment: u32, texture: u32 },
+            BindFramebuffer { target: u32, fbo: u32 },
+            CopyTexSubImage2D,
+            CopyTexImage2D,
+            GetError,
+            Finish,
+        }
+
+        static LOG: Mutex<Vec<Call>> = Mutex::new(Vec::new());
+        static NEXT_FENCE: AtomicUsize = AtomicUsize::new(1);
+        static BOUND_DRAW_FBO: AtomicU32 = AtomicU32::new(77);
+        static CLIENT_WAIT_RESULT: AtomicU32 = AtomicU32::new(glow::CONDITION_SATISFIED);
+
+        unsafe extern "C" fn mock_get_string(name: u32) -> *const u8 {
+            match name {
+                glow::VERSION => c"OpenGL ES 3.0".as_ptr().cast(),
+                _ => c"".as_ptr().cast(),
+            }
+        }
+        unsafe extern "C" fn mock_get_integerv(name: u32, data: *mut i32) {
+            if data.is_null() {
+                return;
+            }
+            *data = match name {
+                glow::DRAW_FRAMEBUFFER_BINDING => BOUND_DRAW_FBO.load(Ordering::Relaxed) as i32,
+                _ => 0,
+            };
+        }
+        unsafe extern "C" fn mock_bind_framebuffer(target: u32, fbo: u32) {
+            if target == glow::DRAW_FRAMEBUFFER || target == glow::FRAMEBUFFER {
+                BOUND_DRAW_FBO.store(fbo, Ordering::Relaxed);
+            }
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::BindFramebuffer { target, fbo });
+        }
+        unsafe extern "C" fn mock_invalidate_framebuffer(target: u32, count: i32, attachments: *const u32) {
+            let slice = if count > 0 && !attachments.is_null() {
+                std::slice::from_raw_parts(attachments, count as usize).to_vec()
+            } else {
+                Vec::new()
+            };
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::Invalidate(target, slice));
+        }
+        unsafe extern "C" fn mock_fence_sync(_condition: u32, _flags: u32) -> *mut c_void {
+            let id = NEXT_FENCE.fetch_add(1, Ordering::Relaxed);
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::FenceSync(id));
+            id as *mut c_void
+        }
+        unsafe extern "C" fn mock_flush() {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::Flush);
+        }
+        unsafe extern "C" fn mock_wait_sync(sync: *mut c_void, flags: u32, timeout: u64) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::WaitSync {
+                fence: sync as usize,
+                flags,
+                timeout,
+            });
+        }
+        unsafe extern "C" fn mock_client_wait_sync(sync: *mut c_void, _flags: u32, _timeout: u64) -> u32 {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::ClientWaitSync(sync as usize));
+            CLIENT_WAIT_RESULT.load(Ordering::Relaxed)
+        }
+        unsafe extern "C" fn mock_delete_sync(sync: *mut c_void) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::DeleteSync(sync as usize));
+        }
+        unsafe extern "C" fn mock_framebuffer_tex2d(
+            target: u32,
+            attachment: u32,
+            _textarget: u32,
+            texture: u32,
+            _level: i32,
+        ) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::FramebufferTex2D {
+                target,
+                attachment,
+                texture,
+            });
+        }
+        unsafe extern "C" fn mock_copy_tex_sub(_: u32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::CopyTexSubImage2D);
+        }
+        unsafe extern "C" fn mock_copy_tex(_: u32, _: i32, _: u32, _: i32, _: i32, _: i32, _: i32, _: i32) {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::CopyTexImage2D);
+        }
+        unsafe extern "C" fn mock_get_error() -> u32 {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::GetError);
+            glow::NO_ERROR
+        }
+        unsafe extern "C" fn mock_finish() {
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).push(Call::Finish);
+        }
+
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| match name {
+                "glGetString" => mock_get_string as *const c_void,
+                "glGetIntegerv" => mock_get_integerv as *const c_void,
+                "glBindFramebuffer" => mock_bind_framebuffer as *const c_void,
+                "glInvalidateFramebuffer" => mock_invalidate_framebuffer as *const c_void,
+                "glFenceSync" => mock_fence_sync as *const c_void,
+                "glFlush" => mock_flush as *const c_void,
+                "glWaitSync" => mock_wait_sync as *const c_void,
+                "glClientWaitSync" => mock_client_wait_sync as *const c_void,
+                "glDeleteSync" => mock_delete_sync as *const c_void,
+                "glFramebufferTexture2D" => mock_framebuffer_tex2d as *const c_void,
+                "glCopyTexSubImage2D" => mock_copy_tex_sub as *const c_void,
+                "glCopyTexImage2D" => mock_copy_tex as *const c_void,
+                "glGetError" => mock_get_error as *const c_void,
+                "glFinish" => mock_finish as *const c_void,
+                _ => ptr::null(),
+            })
+        };
+
+        let fbo = glow::NativeFramebuffer(std::num::NonZeroU32::new(11).unwrap());
+        let textures = [
+            glow::NativeTexture(std::num::NonZeroU32::new(101).unwrap()),
+            glow::NativeTexture(std::num::NonZeroU32::new(102).unwrap()),
+        ];
+
+        // --- Part 1: GLES 3.0 steady-state with glWaitSync + glInvalidateFramebuffer ---
+        LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        NEXT_FENCE.store(1, Ordering::Relaxed);
+        BOUND_DRAW_FBO.store(77, Ordering::Relaxed);
+        CLIENT_WAIT_RESULT.store(glow::CONDITION_SATISFIED, Ordering::Relaxed);
+
+        let sync = GlesSync::new(true, true, true);
+        let mut published_slots = Vec::new();
+        for frame in 0..5 {
+            let stencil = frame < 3;
+            unsafe {
+                sync.on_core_current(&gl);
+                let published = sync.finish_core_frame(&gl, fbo, true, stencil, |next| Some(textures[next]));
+                published_slots.push(published);
+                // Core's custom DRAW_FRAMEBUFFER binding (77) must be restored after every frame.
+                assert_eq!(BOUND_DRAW_FBO.load(Ordering::Relaxed), 77);
+                sync.on_frontend_current(&gl);
+                sync.on_after_sampling(&gl);
+            }
+        }
+        // Simulate a duplicate redraw (frontend resamples the published slot without a new core frame).
+        unsafe {
+            sync.on_frontend_current(&gl);
+            sync.on_after_sampling(&gl);
+        }
+        // Simulate a CRT/SoftGlow mipmap crop cycle and teardown.
+        unsafe {
+            sync.before_crop_write(&gl);
+            sync.after_crop_write(&gl);
+            sync.on_frontend_current(&gl);
+            sync.on_after_sampling(&gl);
+            // Switch back from crop to normal slot on a duplicate frame without leaking crop flag.
+            sync.on_after_sampling(&gl);
+            sync.delete_all_fences(&gl);
+        }
+
+        assert!(sync.shared());
+        assert_eq!(published_slots, vec![0, 1, 0, 1, 0], "slots alternate with zero copy");
+
+        let log = std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner()));
+        let client_waits = log.iter().filter(|c| matches!(c, Call::ClientWaitSync(_))).count();
+        let copies = log.iter().filter(|c| matches!(c, Call::CopyTexSubImage2D | Call::CopyTexImage2D)).count();
+        let get_errors = log.iter().filter(|c| matches!(c, Call::GetError)).count();
+        let wait_syncs: Vec<_> = log.iter().filter(|c| matches!(c, Call::WaitSync { .. })).collect();
+        let invalidates: Vec<_> = log.iter().filter_map(|c| match c {
+            Call::Invalidate(target, atts) => Some((*target, atts.clone())),
+            _ => None,
+        }).collect();
+        let fences_created = log.iter().filter(|c| matches!(c, Call::FenceSync(_))).count();
+        let fences_deleted = log.iter().filter(|c| matches!(c, Call::DeleteSync(_))).count();
+        let swaps: Vec<u32> = log.iter().filter_map(|c| match c {
+            Call::FramebufferTex2D { target: glow::DRAW_FRAMEBUFFER, attachment: glow::COLOR_ATTACHMENT0, texture } => Some(*texture),
+            _ => None,
+        }).collect();
+
+        assert_eq!(client_waits, 0, "steady-state GLES 3 must execute zero CPU-blocking glClientWaitSync calls");
+        assert_eq!(copies, 0, "ping-pong publish must execute zero glCopyTexSubImage2D calls");
+        assert_eq!(get_errors, 0, "steady-state frames must execute zero glGetError stalls");
+        assert!(wait_syncs.len() >= 9, "expected GPU-side glWaitSync calls on both core and frontend, got {}", wait_syncs.len());
+        assert!(
+            wait_syncs.iter().all(|c| matches!(c, Call::WaitSync { flags: 0, timeout, .. } if *timeout == glow::TIMEOUT_IGNORED)),
+            "every glWaitSync must pass flags=0 and TIMEOUT_IGNORED"
+        );
+        assert_eq!(fences_created, fences_deleted, "every created fence must be deleted without leaks");
+        assert_eq!(swaps, vec![102, 101, 102, 101, 102], "FBO color attachment ping-pongs cleanly between slots");
+        assert_eq!(
+            invalidates,
+            vec![
+                (glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                (glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                (glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                (glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT]),
+                (glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT]),
+            ],
+            "each 3D render pass must invalidate depth (and stencil when present)"
+        );
+        // Verify first invalidate precedes first fence and first FBO attachment swap.
+        let first_inv = log.iter().position(|c| matches!(c, Call::Invalidate(..))).unwrap();
+        let first_fence = log.iter().position(|c| matches!(c, Call::FenceSync(_))).unwrap();
+        let first_swap = log.iter().position(|c| matches!(c, Call::FramebufferTex2D { .. })).unwrap();
+        assert!(first_inv < first_fence && first_fence < first_swap, "must invalidate before fencing and swapping");
+
+        // --- Part 2: Fallback when glWaitSync & glInvalidateFramebuffer are absent ---
+        NEXT_FENCE.store(1, Ordering::Relaxed);
+        let fallback = GlesSync::new(true, false, false);
+        unsafe {
+            fallback.finish_core_frame(&gl, fbo, true, true, |next| Some(textures[next]));
+            fallback.on_frontend_current(&gl);
+            fallback.on_after_sampling(&gl);
+            // Second frame triggers fallback client wait on slot_sampled[0] after swap.
+            fallback.finish_core_frame(&gl, fbo, true, true, |next| Some(textures[next]));
+            fallback.on_frontend_current(&gl);
+            fallback.delete_all_fences(&gl);
+        }
+        let fb_log = std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner()));
+        assert!(fallback.shared());
+        assert_eq!(fb_log.iter().filter(|c| matches!(c, Call::WaitSync { .. })).count(), 0);
+        assert_eq!(fb_log.iter().filter(|c| matches!(c, Call::Invalidate(..))).count(), 0);
+        assert_eq!(fb_log.iter().filter(|c| matches!(c, Call::ClientWaitSync(_))).count(), 3);
+        assert_eq!(
+            fb_log.iter().filter(|c| matches!(c, Call::FenceSync(_))).count(),
+            fb_log.iter().filter(|c| matches!(c, Call::DeleteSync(_))).count(),
+        );
+    }
+
+    #[test]
+    fn probe_detects_wait_sync_and_invalidate_framebuffer_entry_points() {
+        let non_null = std::ptr::NonNull::<u8>::dangling().as_ptr();
+        assert!(has_wait_sync(|_| non_null.cast()));
+        assert!(!has_wait_sync(|_| ptr::null()));
+        assert!(has_invalidate_framebuffer(|_| non_null.cast()));
+        assert!(!has_invalidate_framebuffer(|_| ptr::null()));
     }
 }

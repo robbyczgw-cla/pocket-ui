@@ -981,9 +981,11 @@ mod tests {
         use super::*;
         assert!(in_lock("picodrive"), "picodrive must be pinned in android/cores.lock.json");
         assert_eq!(bundled_core("sega32x"), Some("picodrive"));
+        assert_eq!(bundled_core("segacd"), Some("picodrive"));
         assert_eq!(bundled_core("pcenginecd"), Some("mednafen_pce_fast"));
         assert_eq!(bundled_core("fds"), Some("nestopia"));
         assert_eq!(own_core("sega32x", false), Some("picodrive"));
+        assert_eq!(own_core("segacd", false), Some("picodrive"));
         assert_eq!(own_core("pcenginecd", false), Some("mednafen_pce_fast"));
         assert_eq!(own_core("fds", false), Some("nestopia"));
 
@@ -992,11 +994,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(phone.way("sega32x", None, None), Way::Own { core: "picodrive".into() });
+        assert_eq!(phone.way("segacd", None, None), Way::Own { core: "picodrive".into() });
         assert_eq!(phone.way("pcenginecd", None, None), Way::Own { core: "mednafen_pce_fast".into() });
         assert_eq!(phone.way("fds", None, None), Way::Own { core: "nestopia".into() });
 
         let bare = Phone::default();
         assert_eq!(bare.way("sega32x", None, None), Way::NeedsCore { core: "picodrive".into() });
+        assert_eq!(bare.way("segacd", None, None), Way::NeedsCore { core: "picodrive".into() });
         assert_eq!(bare.way("pcenginecd", None, None), Way::NeedsCore { core: "mednafen_pce_fast".into() });
         assert_eq!(bare.way("fds", None, None), Way::NeedsCore { core: "nestopia".into() });
     }

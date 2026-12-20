@@ -130,7 +130,7 @@ Opened via START on any PortMaster card ([Performance & fan](performance.md#port
 | Time zone (first start) | Up / Down pick Looks right (Keep UTC) or Choose another…; A confirms; X chooses another; B goes back. |
 | Your games | Up / Down pick Continue, Add more… / Add games… / I'll add games later, and Box art (toggle with A or Left/Right); A on Real box pictures opens its page; B goes back. |
 | Real box pictures (first start, New in this version) | Up / Down pick a kind; A ticks or unticks it; START turns ScreenScraper on with the kinds ticked; B (Not now) leaves it off. |
-| How your games stand | Up / Down pick layouts, Style, Theme and Appearance; Left / Right cycle; A finishes straight onto your shelf; B goes back. |
+| How your games stand | Up / Down pick layouts, Style, Theme and Appearance. Left / Right cycle. A continues to the cozy settings. X picks Easy + Quick and resumes the last game on power-up (Linux). B goes back. |
 | Choose a look (Settings) | Up / Down pick layouts, Appearance, Motion and Game start animation; Left / Right cycle; A saves; B cancels. |
 | How you like to play (Settings) | Up / Down pick The shelf, Easy, Enthusiast or Choose for yourself; A applies; B goes back. |
 | Feature cards (Choose for yourself, New in this version) | Up / Down pick On, Off or Later; A applies and advances; L1/R1 or Left/Right flip cards; B steps back or closes; START skips the rest. |

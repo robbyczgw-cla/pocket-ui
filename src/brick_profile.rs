@@ -264,6 +264,16 @@ pub fn is_pad(name: &str) -> bool {
     name.trim() == PAD
 }
 
+/// Dreamcast cores offered in `Runs on` on the Brick standalone card when Nodosumi is packaged beside Flycast.
+pub fn dreamcast_cores_on_card(has_nodosumi: bool) -> &'static [&'static str] {
+    if has_nodosumi { &["flycast", "nodosumi"] } else { &[] }
+}
+
+/// Whether `nodosumi_libretro.so` is available in the configured cores folder (`store::core_path`).
+pub fn has_nodosumi_core() -> bool {
+    crate::store::core_path("nodosumi").is_file()
+}
+
 /// Additional software cores built for our standalone card. The NextUI pak keeps its existing systems.
 pub fn additional_core(system: &str) -> Option<&'static str> {
     if !crate::device::brick() || !standalone() {
@@ -276,7 +286,7 @@ fn additional_core_on_card(system: &str) -> Option<&'static str> {
     match system {
         "fds" => Some("fceumm"),
         "sg-1000" => Some("gearsystem"),
-        "segacd" => Some("picodrive"),
+        "segacd" | "megacd" | "megacdjp" => Some("picodrive"),
         "sega32x" => Some("picodrive"),
         "pcenginecd" => Some("beetle_pce_fast"),
         "supergrafx" => Some("beetle_supergrafx"),
@@ -298,6 +308,7 @@ fn additional_core_on_card(system: &str) -> Option<&'static str> {
         // The 3D cores (GLES 3, no Vulkan): they draw through pocket-core's own context (`brick_gles`).
         "n64" => Some("mupen64plus_next"),
         "psp" => Some("ppsspp"),
+        // An installed alternative must never silently change a game's memory cards.
         "dreamcast" => Some("flycast"),
         _ => None,
     }
@@ -486,6 +497,26 @@ mod tests {
         }
         for system in ["naomi", "atomiswave"] {
             assert_eq!(additional_core_on_card(system), None);
+        }
+    }
+
+    #[test]
+    fn dreamcast_keeps_flycast_by_default_and_respects_an_installed_choice() {
+        use crate::emu_choice::{resolve, Cfg, Ctx};
+        for installed in [true, false] {
+            let ctx = Ctx {
+                system: "dreamcast", emulators: &[], pocket_core: additional_core_on_card("dreamcast"),
+                pocket_cores: dreamcast_cores_on_card(installed), file_ok: true, fell_back: false,
+                default_override: None, rocknix_first: false,
+            };
+            let menu = crate::emu_choice::choices(&ctx);
+            assert_eq!(menu[0].core, "flycast");
+            assert_eq!(menu.iter().any(|r| r.core == "nodosumi"), installed);
+            let play = |text| resolve(&ctx, &Cfg::parse(text), Some("Game.chd")).runner.core;
+            assert_eq!(play(""), "flycast");
+            assert_eq!(play("dreamcast.emulator=pocket-core\ndreamcast.core=flycast"), "flycast");
+            assert_eq!(play("dreamcast.emulator=pocket-core\ndreamcast.core=nodosumi"),
+                if installed { "nodosumi" } else { "flycast" });
         }
     }
 

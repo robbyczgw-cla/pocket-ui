@@ -1601,6 +1601,16 @@ impl Sys {
         true
     }
 
+    /// Opens or closes Quick settings on the shelf (used by hardware shortcuts such as TrimUI Brick F1/F2).
+    pub fn toggle_quick(&mut self, now: Instant) {
+        if self.quick_open() {
+            self.screen = Screen::Closed;
+            self.over_game = false;
+        } else {
+            self.open_quick(now);
+        }
+    }
+
     /// "Quick settings" in the pause menu: the same panel over the paused game (the caller paints the game behind
     /// it), so a brightness change shows on the game itself. B or HOME closes it, back to the pause menu. `game`:
     /// what the Performance and Fan rows need to know about it (`quick_profiles::GameView`).

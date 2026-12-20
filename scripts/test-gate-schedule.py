@@ -97,6 +97,21 @@ if kind==os.environ.get('FIXTURE_FAIL'):sys.exit(1)
 case " $* " in
  *"nextest --version"*) echo "cargo-nextest 0.9.99"; exit 0 ;;
  *"nextest run "*)
+  # Brick nextest runs in brick_stage (has --features brick): record brick env/cache and stage brick, not rust!
+  case " $* " in
+   *" --features brick "*)
+    printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${NEXTEST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >>"$FIXTURE_EVENTS/brick.envs"
+    if [ ! -f "$FIXTURE_EVENTS/brick.env" ]; then
+     printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${NEXTEST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >"$FIXTURE_EVENTS/brick.env"
+    fi
+    if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ] && [ ! -f "$FIXTURE_EVENTS/brick.start" ]; then
+     stage brick || exit $?
+    fi
+    [ "$FIXTURE_FAIL" != "brick-run" ] || exit 1
+    touch "$FIXTURE_EVENTS/brick"
+    echo '     Summary [   0.200s] 7 tests run: 7 passed, 0 skipped'
+    exit 0 ;;
+  esac
   # cargo-nextest writes junit.xml under the workspace's target/nextest/default/ even when CARGO_TARGET_DIR is elsewhere.
   printf '%s\n' "$*" >>"$FIXTURE_EVENTS/nextest.args"
   jdir="$PWD/target/nextest/default"
@@ -126,9 +141,27 @@ case " $* " in
   touch "$FIXTURE_EVENTS/check-$stage"
   [ "$FIXTURE_FAIL" != "$stage" ] || exit 1
   echo "compile check"; exit 0 ;;
- *" --no-run "*) touch "$FIXTURE_EVENTS/build"; exit 0 ;;
+ *" --no-run "*)
+  case " $* " in
+   *" --features brick "*)
+    printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >>"$FIXTURE_EVENTS/brick.envs"
+    if [ ! -f "$FIXTURE_EVENTS/brick.env" ]; then
+     printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >"$FIXTURE_EVENTS/brick.env"
+    fi
+    if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ] && [ ! -f "$FIXTURE_EVENTS/brick.start" ]; then
+     stage brick || exit $?
+    fi
+    if [ "${FIXTURE_BRICK_WAIT_RUNNER:-0}" = 1 ]; then
+     sleep 0.15
+    fi
+    exit 0 ;;
+  esac
+  touch "$FIXTURE_EVENTS/build"; exit 0 ;;
  *" --features brick "*)
-  printf '%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" >"$FIXTURE_EVENTS/brick.env"
+  printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >>"$FIXTURE_EVENTS/brick.envs"
+  if [ ! -f "$FIXTURE_EVENTS/brick.env" ]; then
+   printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >"$FIXTURE_EVENTS/brick.env"
+  fi
   if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ]; then
    if [ ! -f "$FIXTURE_EVENTS/brick.start" ]; then
     stage brick || exit $?
@@ -192,10 +225,17 @@ echo 'test result: ok. 1 passed'
     check((events/'timing').exists(),"timing follows complete lanes including Brick")
     check((events/'brick').exists(),"parallel Brick ran")
     check([(events/f'{lane}.start').read_text() for lane in ('rust','launcher','small','brick')]==['0,1,2,3,4,5','6','7','0,1,2,3,4,5'],"lane affinity including Brick")
-    btarget, bjobs, bthreads = (events/'brick.env').read_text().strip().split('|')
+    btarget, bjobs, bthreads, bcache = (events/'brick.env').read_text().strip().split('|')
     check(btarget == str(default_target) + '-brick', f'parallel Brick isolated target: {btarget}')
-    check(int(bjobs) <= 2 and int(bthreads) <= 2, f'parallel Brick bounded concurrency: jobs={bjobs} threads={bthreads}')
+    check(int(bjobs) <= 2 and int(bthreads) <= 2, f'parallel Brick bounded concurrency before runner.done: jobs={bjobs} threads={bthreads}')
+    check(bcache.endswith('/snapshots-brick'), f'parallel Brick isolated snapshot cache: {bcache}')
     check('GATE: ok' in out.stdout,"parallel success")
+    # Dynamic post-runner unthrottling + nextest in brick_stage: jobs=2 while runner runs, unthrottled (6) after runner.done.
+    out=run('brick-unthrottle',extra={'GATE_RUNNER':'nextest','FIXTURE_BRICK_WAIT_RUNNER':'1'})
+    check(out.returncode==0,out.stdout)
+    benvs=[line.split('|') for line in (events/'brick.envs').read_text().strip().splitlines()]
+    check(len(benvs) >= 2 and int(benvs[0][1]) <= 2 and int(benvs[-1][2]) == 6 and all(row[3].endswith('/snapshots-brick') for row in benvs),
+          f'Brick unthrottles after runner.done with snapshots-brick cache: {benvs}')
     # Explicit serial Brick fallback keeps default target and runs after lanes finish.
     out=run('brick-serial',extra={'GATE_BRICK_PARALLEL':'0'})
     check(out.returncode==0,out.stdout)
@@ -203,7 +243,7 @@ echo 'test result: ok. 1 passed'
     check((events/'brick.env').read_text().strip().split('|')[0] == str(default_target), "serial Brick uses default target")
     # Parallel Brick failure must fail the gate and never permit timing.
     out=run('red-brick',fail='brick-run')
-    check(out.returncode==1 and 'parallel Brick stage FAILED' in out.stdout and 'GATE: ok' not in out.stdout,out.stdout)
+    check(out.returncode==1 and 'parallel Brick stage FAILED' in out.stdout and 'GATE: Brick tests FAILED' in out.stdout and 'GATE: ok' not in out.stdout,out.stdout)
     check(not(events/'timing').exists(),"failed Brick never permits timing")
     # Nextest run prints the Top 20 slowest tests from junit.xml in descending order.
     out=run('nextest-slowest',extra={'GATE_RUNNER':'nextest'})

@@ -246,11 +246,11 @@ mod tests {
     fn the_lone_game_starts_and_each_reason_against_it_shows_the_shelf() {
         let g = Path::new("/storage/roms/gba/Golden Sun.gba");
         assert_eq!(decide(&facts(g, None)), Ok(()), "no record yet: a new cartridge");
-        let other = LastGame { path: "/storage/roms/snes/F-Zero.sfc".into(), ended: Ended::Failed };
+        let other = LastGame::new(Path::new("/storage/roms/snes/F-Zero.sfc"), Ended::Failed);
         assert_eq!(decide(&facts(g, Some(&other))), Ok(()), "another game's end doesn't count");
-        let ok = LastGame { path: g.into(), ended: Ended::Ok };
+        let ok = LastGame::new(g, Ended::Ok);
         assert_eq!(decide(&facts(g, Some(&ok))), Ok(()));
-        let (failed, running) = (LastGame { path: g.into(), ended: Ended::Failed }, LastGame { path: g.into(), ended: Ended::Playing });
+        let (failed, running) = (LastGame::new(g, Ended::Failed), LastGame::new(g, Ended::Playing));
         let against: [(Facts, &str); 8] = [
             (Facts { setting: false, ..facts(g, None) }, "off"),
             (Facts { onboarded: false, ..facts(g, None) }, "setup"),

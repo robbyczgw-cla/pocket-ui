@@ -1195,4 +1195,25 @@ mod tests {
             assert!(!default_on(s), "{s}");
         }
     }
+
+    #[test]
+    fn submit_copy_is_non_blocking_and_wait_guarantees_visibility() {
+        let dir = crate::testutil::TestDir::new("timeline-nonblocking");
+        let base = dir.join("game");
+        let auto = crate::slots::auto_path(&base);
+        let payload = vec![0x5au8; 256 * 1024];
+        crate::state_file::write(&auto, &payload).unwrap();
+        let preview = crate::slots::preview_path(&auto);
+        let mut timeline = Timeline::default();
+        let t0 = Instant::now();
+        timeline.submit_copy(&base, Kind::Started, &auto, &preview);
+        let submit_elapsed = t0.elapsed();
+        assert!(submit_elapsed < Duration::from_millis(200), "submit_copy blocked caller for {submit_elapsed:?}");
+        // Waiting before saving over auto or listing Earlier guarantees the started1 copy finished intact.
+        timeline.wait();
+        let found = entries(&base);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, Name { kind: Kind::Started, n: 1 });
+        assert_eq!(crate::state_file::read(&found[0].path).unwrap(), payload);
+    }
 }

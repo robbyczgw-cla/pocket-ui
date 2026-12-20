@@ -162,6 +162,145 @@ fn suspend_command(command: &str, origin: SuspendOrigin) -> String {
     }
 }
 
+/// A late logind request can enter suspend even after our worker timed out.
+/// The UI owns this guard for its entire run, including time outside our own suspends.
+pub struct SuspendSession(Arc<Mutex<Option<H700Suspend>>>);
+
+impl SuspendSession {
+    pub fn start() -> Option<Self> {
+        if !cfg!(target_os = "linux") || crate::device::android_profile() || std::env::var_os("POCKETUI_MOCK").is_some() {
+            return None;
+        }
+        Self::for_model(
+            crate::device::current().model, Path::new("/sys/power"),
+            std::env::var("POCKETUI_H700_SUSPEND_MODE").ok().as_deref(),
+        )
+    }
+
+    fn for_model(model: Option<crate::device::Model>, power: &Path, mode: Option<&str>) -> Option<Self> {
+        // Some Rockchip ports reuse the H700 variant but have their own board table.
+        let crate::device::Model::H700(board) = model? else { return None };
+        if !crate::device::H700_BOARDS.contains(board) {
+            return None;
+        }
+        let mode = match mode {
+            Some("inherit") => "inherit",
+            Some("deep") => "deep",
+            _ => "s2idle",
+        };
+        let mut settings = H700Suspend {
+            mode,
+            mem: SuspendControl::new(power.join("mem_sleep")),
+            pm: SuspendControl::new(power.join("pm_async")),
+        };
+        let mut line = format!("sleep: H700 session mode={mode}");
+        settings.apply(&mut line);
+        println!("{line}");
+        Some(Self(Arc::new(Mutex::new(Some(settings)))))
+    }
+
+    pub fn attach(&self, sleep: &mut Sleep) {
+        sleep.sys.h700_suspend = Some(self.0.clone());
+    }
+}
+
+impl Drop for SuspendSession {
+    fn drop(&mut self) {
+        // process::exit skips destructors. The UI drops the owner explicitly on
+        // a clean exit, even if a worker still holds a copy of the handle.
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(settings) = state.take() {
+            settings.pm.restore();
+            settings.mem.restore();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct H700Suspend {
+    mode: &'static str,
+    mem: SuspendControl,
+    pm: SuspendControl,
+}
+
+impl H700Suspend {
+    fn apply(&mut self, handoff: &mut String) {
+        self.select_mem_sleep(handoff);
+        match std::fs::read_to_string(&self.pm.path) {
+            Ok(value) if matches!(value.trim(), "0" | "1") => {
+                let active = value.trim();
+                handoff.push_str(&format!(" pm_async={active}"));
+                if self.mode != "inherit" {
+                    self.pm.select(active, "0", handoff);
+                }
+            }
+            Ok(_) => handoff.push_str(" pm_async=unknown"),
+            Err(e) => handoff.push_str(&format!(" pm_async=unavailable ({e})")),
+        }
+    }
+
+    fn select_mem_sleep(&mut self, handoff: &mut String) {
+        let modes = match std::fs::read_to_string(&self.mem.path) {
+            Ok(modes) => modes,
+            Err(e) => {
+                handoff.push_str(&format!(" mem_sleep=unavailable ({e})"));
+                return;
+            }
+        };
+        let mut selected = modes.split_whitespace()
+            .filter_map(|s| s.strip_prefix('[')?.strip_suffix(']'));
+        let (Some(active @ ("s2idle" | "shallow" | "deep")), None) = (selected.next(), selected.next()) else {
+            handoff.push_str(" mem_sleep=unknown");
+            return;
+        };
+        handoff.push_str(&format!(" mem_sleep={active}"));
+        if self.mode == "inherit" {
+            return;
+        }
+        if active == self.mode || modes.split_whitespace().any(|s| s == self.mode) {
+            self.mem.select(active, self.mode, handoff);
+        } else {
+            handoff.push_str(&format!(" ({} unavailable)", self.mode));
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SuspendControl {
+    path: PathBuf,
+    original: Option<String>,
+    changed: bool,
+}
+
+impl SuspendControl {
+    fn new(path: PathBuf) -> Self {
+        Self { path, original: None, changed: false }
+    }
+
+    fn select(&mut self, active: &str, target: &str, handoff: &mut String) {
+        // Preserve the initial selection even if a later hook changes it.
+        self.original.get_or_insert_with(|| active.to_owned());
+        if active == target {
+            return;
+        }
+        match std::fs::write(&self.path, target) {
+            Ok(()) => {
+                self.changed = true;
+                handoff.push_str(&format!("->{target}"));
+            }
+            Err(e) => handoff.push_str(&format!(" (cannot set {target}: {e})")),
+        }
+    }
+
+    fn restore(self) {
+        if let Some(original) = self.original.filter(|_| self.changed) {
+            if let Err(e) = std::fs::write(&self.path, &original) {
+                eprintln!("sleep: cannot restore {} to {original}: {e}", self.path.display());
+            }
+        }
+    }
+}
+
 /// How long the suspend command may run before it counts as hung. `systemctl suspend` returns at once and a test
 /// command blocks for seconds; the time the device sleeps doesn't count (a monotonic clock). A logind stuck behind
 /// a hung bus would otherwise hold the deep-sleep worker, and with it every later sleep, for good.
@@ -178,7 +317,7 @@ fn run_suspend_within(command: &str, limit: Duration) -> bool {
             let error = String::from_utf8_lossy(&output.stderr);
             eprint!("{error}");
             if !output.status.success() && error.to_ascii_lowercase().contains("inhibit") {
-                eprintln!("sleep: suspend blocked by a logind sleep inhibitor; staying in light sleep");
+                eprintln!("sleep: suspend blocked by a logind sleep inhibitor");
             }
             output.status.success()
         }
@@ -685,9 +824,8 @@ enum Msg {
     /// The system is back from the suspend of deep sleep number `seq` (`at_us`: when the worker saw it, trace clock);
     /// ROCKNIX's wake hooks may still be running. Screen and game come on now.
     Resumed { seq: u64, at_us: u64 },
-    /// Deep sleep number `seq` is over (`slept`: the system really suspended; then the wake hooks are done too and
-    /// the volume is set, at `hooks_us` and `volume_us`).
-    Woke { seq: u64, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
+    /// The attempt is over. A restored screen can also mean cancellation or an inconclusive request.
+    Woke { seq: u64, restored: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
     /// `systemctl poweroff` failed; the message was shown, the device stays on.
     PowerOffFailed,
     /// A requested power off stays on: the game's save isn't confirmed (`Refusal`).
@@ -714,9 +852,8 @@ enum Msg {
     /// The system is back from the suspend of deep sleep number `seq` (`at_us`: when the worker saw it, trace clock);
     /// ROCKNIX's wake hooks may still be running. Screen and game come on now.
     Resumed { seq: u64, at_us: u64 },
-    /// Deep sleep number `seq` is over (`slept`: the system really suspended; then the wake hooks are done too and
-    /// the volume is set, at `hooks_us` and `volume_us`).
-    Woke { seq: u64, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
+    /// The attempt is over. A restored screen can also mean cancellation or an inconclusive request.
+    Woke { seq: u64, restored: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
     /// `systemctl poweroff` failed; the message was shown, the device stays on.
     PowerOffFailed,
     /// A requested power off stays on: the game's save isn't confirmed (`Refusal`).
@@ -837,6 +974,10 @@ struct System {
     backlight: Option<PathBuf>,
     dark_file: PathBuf,
     suspend_cmd: String,
+    suspend_timeout: Duration,
+    h700_suspend: Option<Arc<Mutex<Option<H700Suspend>>>>,
+    /// An opening or Power down consumed by the UI during the current deep transition.
+    deep_input: Arc<AtomicBool>,
     poweroff_cmd: String,
     reboot_cmd: String,
     bootloader_cmd: String,
@@ -898,6 +1039,9 @@ impl System {
             backlight,
             dark_file: PathBuf::from(DARK_FILE),
             suspend_cmd,
+            suspend_timeout: SUSPEND_TIMEOUT,
+            h700_suspend: None,
+            deep_input: Default::default(),
             poweroff_cmd: default_command(PowerAction::PowerOff),
             reboot_cmd: default_command(PowerAction::Reboot),
             bootloader_cmd: default_command(PowerAction::RebootBootloader),
@@ -1100,7 +1244,8 @@ pub fn hold_power_key() -> Option<PowerKeyHold> {
     Some(PowerKeyHold(i))
 }
 
-/// Seconds the system has spent suspended since boot (CLOCK_BOOTTIME runs on in suspend, MONOTONIC doesn't).
+/// Sleep counted by CLOCK_BOOTTIME but not CLOCK_MONOTONIC since boot.
+/// On some kernels both clocks advance during s2idle, so this difference stays flat.
 pub fn suspended_secs() -> f64 {
     #[cfg(target_os = "linux")]
     {
@@ -1132,7 +1277,7 @@ pub fn boottime_nap(d: Duration) {
 
 /// What tells whether the system has slept since a suspend was asked for: the kernel's counters of suspends that
 /// worked and that failed (`/sys/power/suspend_stats`; None where there are none, as in the virtual device) and the
-/// seconds spent suspended since boot.
+/// sleep recorded by the difference between the two kernel clocks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SuspendProbe {
     stats: Option<(u64, u64)>,
@@ -1228,23 +1373,96 @@ fn watcher_tick(
     }
 }
 
-/// Some(true): the system slept and is back; Some(false): the kernel says the suspend failed; None: can't tell yet.
-/// `blocked`: how long the suspend command ran (a test command that blocks stands for a suspend). A suspend shorter
-/// than a second (power pressed right after the device went down) is only seen through the kernel's counter; before
-/// 2026-10-24 it wasn't seen at all, and the screen stayed dark until the 30 s timeout.
-fn suspend_outcome(before: SuspendProbe, now: SuspendProbe, blocked: Duration) -> Option<bool> {
-    if blocked > BLOCKING_SUSPEND {
-        return Some(true);
-    }
+/// Even an override can end in systemctl (for example after arming a test alarm).
+/// Only a custom command's own runtime can stand in for sleep, never time spent polling.
+fn custom_block(command: &str, runtime: Duration) -> Option<Duration> {
+    let systemctl = command.split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'))
+        .any(|word| word == "systemctl");
+    (!systemctl).then_some(runtime)
+}
+
+/// None while an asynchronous request is still pending.
+fn suspend_outcome(before: SuspendProbe, now: SuspendProbe, blocked: Option<Duration>) -> Option<bool> {
     if let (Some((ok0, fail0)), Some((ok1, fail1))) = (before.stats, now.stats) {
+        if fail1 != fail0 || ok1 < ok0 {
+            return Some(false);
+        }
         if ok1 > ok0 {
             return Some(true);
         }
-        if fail1 > fail0 {
-            return Some(false);
+    }
+    (now.asleep - before.asleep > 1.0 || blocked.is_some_and(|d| d >= BLOCKING_SUSPEND)).then_some(true)
+}
+
+#[derive(Debug, PartialEq)]
+enum SuspendResult {
+    Failed,
+    /// Cancelled or inconclusive. Restore the screen without acting on the plan.
+    Wake,
+    Slept,
+    /// The kernel clocks alone cannot show sleep. The alarm confirms it.
+    RtcAlarm { missing: f64 },
+}
+
+struct SuspendSample {
+    probe: SuspendProbe,
+    boot: f64,
+    rtc: crate::rtc::Reading,
+}
+
+impl SuspendSample {
+    fn read(rtc: &crate::auto_off::Rtc, probe: SuspendProbe) -> Self {
+        Self { probe, boot: crate::auto_off::clock(), rtc: rtc.reading() }
+    }
+
+    fn describe(&self) -> String {
+        let (success, fail) = self.probe.stats.unzip();
+        format!("boottime={:.3} monotonic={:.3} success={success:?} fail={fail:?} rtc={} since_epoch={:?} wakealarm={}",
+            self.boot, self.boot - self.probe.asleep, self.rtc.name, self.rtc.since_epoch, self.rtc.wakealarm)
+    }
+
+    /// When both clocks stop or advance together, require one successful suspend and the same RTC.
+    /// A positive correction counts only time missing from BOOTTIME. Zero means BOOTTIME already
+    /// counted the interval, as on H700 in s2idle. Allow for whole RTC seconds and sampling skew.
+    fn rtc_correction(&self, before: &Self) -> Option<f64> {
+        let (ok, fail) = before.probe.stats?;
+        let boot = self.boot - before.boot;
+        let delta = self.rtc.delta(&before.rtc)?;
+        if self.probe.stats != Some((ok.checked_add(1)?, fail))
+            || (self.probe.asleep - before.probe.asleep).abs() >= 0.25
+            || boot < 0.0 || delta > 24 * 3600
+        {
+            return None;
+        }
+        let gap = delta as f64 - boot;
+        if gap > 2.0 {
+            return Some(gap);
+        }
+        // A short return or an RTC that fell behind cannot establish sleep.
+        (boot > 2.0 && delta > 2 && gap.abs() <= 2.0).then_some(0.0)
+    }
+
+    fn result(&self, before: &Self, target: Option<u64>, ran: bool, blocked: Option<Duration>) -> SuspendResult {
+        match (ran, suspend_outcome(before.probe, self.probe, blocked)) {
+            (true, Some(true)) => self.resume(before, target),
+            (true, Some(false)) | (false, None) if blocked.is_some() => SuspendResult::Failed,
+            // A timeout or rejected request is not permission to retry against logind or run auto-off.
+            _ => SuspendResult::Wake,
         }
     }
-    (now.asleep - before.asleep > 1.0).then_some(true)
+
+    fn resume(&self, before: &Self, target: Option<u64>) -> SuspendResult {
+        if self.probe.asleep - before.probe.asleep >= 0.25 {
+            return SuspendResult::Slept;
+        }
+        // A slow command or an incremented counter alone cannot authorise a timer action.
+        if target.is_some_and(|t| self.rtc.expired(&before.rtc, t)) {
+            if let Some(missing) = self.rtc_correction(before) {
+                return SuspendResult::RtcAlarm { missing };
+            }
+        }
+        SuspendResult::Wake
+    }
 }
 
 /// When the kernel saw the power key go down last (`trace::now_us`, 0: never), from the event's own time stamp; set by
@@ -1603,14 +1821,14 @@ trait DeepSteps {
     fn close_ui_audio(&mut self) {}
     /// Flushes filesystems before suspending (may take up to 45 s; a wake during this cancels the suspend).
     fn sync_fs(&mut self) {}
-    /// Asks for the suspend; true once the system has slept and is back.
-    fn suspend(&mut self, origin: SuspendOrigin) -> bool;
+    fn suspend(&mut self, origin: SuspendOrigin, watch: Watch) -> SuspendResult;
+    fn deep_input(&self) -> bool { false }
     /// The system is back: the UI turns the screen on and the game continues, now.
     fn resumed(&mut self);
     /// Waits until ROCKNIX's wake hooks are done.
     fn wait_for_hooks(&mut self);
-    /// The end: the UI hears whether it slept.
-    fn done(&mut self, slept: bool);
+    /// The end: the UI hears whether the worker requested a normal wake.
+    fn done(&mut self, restored: bool);
     /// Seconds on CLOCK_BOOTTIME (`auto_off::clock`).
     fn clock(&mut self) -> f64;
     /// The RTC alarm this many seconds from now, or none (`auto_off::Rtc`).
@@ -1652,12 +1870,14 @@ struct Watch {
 
 /// What `Watch` reads: the deep sleep's steps, and the switch-off's own thread after it (`SysSigns`).
 trait Signs {
+    fn ui_input(&self) -> bool;
     fn presses(&mut self) -> u64;
     fn openings(&mut self) -> u64;
     fn lid_now(&mut self) -> Option<bool>;
 }
 
 impl<T: DeepSteps> Signs for T {
+    fn ui_input(&self) -> bool { self.deep_input() }
     fn presses(&mut self) -> u64 {
         self.power_presses()
     }
@@ -1670,17 +1890,20 @@ impl<T: DeepSteps> Signs for T {
 }
 
 /// The pad thread's power key presses so far.
+#[cfg(not(test))]
 fn live_power_presses() -> u64 {
     POWER_KEY_PRESSES.load(Ordering::SeqCst)
 }
 
 /// The pad thread's lid openings so far, on a real clamshell only (`on_clamshell`); 0 elsewhere.
+#[cfg(not(test))]
 fn live_lid_opens() -> u64 {
     on_clamshell(crate::device::current(), || LID_OPENS.load(Ordering::SeqCst)).unwrap_or(0)
 }
 
 /// A real clamshell's lid now (`DeepSteps::lid_closed`). One sysfs search and one open of the lid's event node: on a
 /// worker thread, never the UI's.
+#[cfg(not(test))]
 fn live_lid_closed() -> Option<bool> {
     #[cfg(target_os = "linux")]
     return on_clamshell(crate::device::current(), crate::pad::linux::lid_level_now).flatten();
@@ -1688,10 +1911,11 @@ fn live_lid_closed() -> Option<bool> {
     None
 }
 
-/// The readings of `Signs` from the switch-off's thread (`Sleep::shut_down_for`); tests read their own (`System::signs`).
-struct SysSigns<'a>(#[cfg_attr(not(test), allow(dead_code))] &'a System);
+/// Shared input readings across the UI, suspend and switch-off threads.
+struct SysSigns<'a>(&'a System);
 
 impl Signs for SysSigns<'_> {
+    fn ui_input(&self) -> bool { self.0.deep_input.load(Ordering::SeqCst) }
     fn presses(&mut self) -> u64 {
         #[cfg(test)]
         let n = self.0.signs.lock().map(|s| s.presses).unwrap_or(0);
@@ -1725,6 +1949,12 @@ struct TestSigns {
 }
 
 impl Watch {
+    /// Capture counters on the UI thread. The worker samples the device node before saving.
+    fn at_transition(sys: &System, origin: SuspendOrigin, lid_closed: bool) -> Watch {
+        let mut signs = SysSigns(sys);
+        Watch { presses: signs.presses(), lid_opens: signs.openings(), lid_was_closed: origin == SuspendOrigin::Lid || lid_closed }
+    }
+
     fn start(s: &mut impl Signs) -> Watch {
         Watch { presses: s.presses(), lid_opens: s.openings(), lid_was_closed: s.lid_now() == Some(true) }
     }
@@ -1738,7 +1968,9 @@ impl Watch {
 
     /// Someone is there since `start`, and what says so; None: nobody.
     fn someone(&self, s: &mut impl Signs) -> Option<&'static str> {
-        if s.presses() != self.presses {
+        if s.ui_input() {
+            Some("input during the transition")
+        } else if s.presses() != self.presses {
             Some("the power key")
         } else if s.openings() != self.lid_opens {
             Some("the lid opened")
@@ -1766,12 +1998,12 @@ const SWITCH_OFF_GAP: Duration = Duration::from_secs(2);
 /// it again.
 ///
 /// `plan`: switch off after sleeping (`auto_off`). The RTC alarm goes off when its time is up; a wake before that costs
-/// one clock read on its way to the screen, and the alarm is cleared only after the screen and the game are on.
-fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>, mut origin: SuspendOrigin) {
+/// a clock check on its way to the screen. The alarm is cleared after the normal wake starts.
+fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>, mut origin: SuspendOrigin, watch: Watch) {
     use crate::auto_off::Verdict;
     // Watched from before the first save: that save takes its moment, and a lid opened or the power key pressed
     // meanwhile is someone there, never suspended on in their hands.
-    let mut watch = Watch::start(s);
+    let mut watch = watch.again(s);
     s.save();
     // The volume PipeWire has now, also as ROCKNIX's `audio.volume`, which its wake hook reads.
     let volume = s.volume();
@@ -1779,7 +2011,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
         s.set_volume(v, false);
     }
     let mut first = true;
-    let slept = loop {
+    let wake = loop {
         // A power off began while this sequence went round again (asleep again on the charger, a clock set): it ends
         // here, without arming or suspending. No `done`: the state is the power off's now.
         if s.shutting_down() {
@@ -1794,22 +2026,37 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
         }
         first = false;
         watch = watch.again(s);
+        let offset = s.wall_offset();
         if let Some(p) = plan {
             let now = s.clock();
             s.alarm(Some(p.secs_left(now)));
         }
-        let offset = s.wall_offset();
         s.close_ui_audio();
         s.sync_fs();
         if let Some(who) = watch.someone(s) {
             println!("sleep: {who} during sync; awake as always");
             break true;
         }
-        let slept = s.suspend(origin);
+        let result = s.suspend(origin, watch);
+        if s.shutting_down() {
+            return;
+        }
+        let correction = match result {
+            SuspendResult::Failed => break watch.someone(s).is_some(),
+            SuspendResult::Wake => break true,
+            SuspendResult::Slept => None,
+            SuspendResult::RtcAlarm { missing } => Some(missing),
+        };
         // The press authorises this first suspend only, never an unattended RTC/clock-step re-suspend.
         origin = SuspendOrigin::Other;
-        let Some(p) = plan.filter(|_| slept) else { break slept };
-        if !p.due(s.clock()) {
+        let Some(p) = plan else { break true };
+        let now = s.clock();
+        if let Some(missing) = correction {
+            // Validate the deadline and wall clock even when BOOTTIME needs no correction.
+            if watch.someone(s).is_some() || !p.due_with_gap(now, missing, s.wall_offset() - offset) {
+                break true;
+            }
+        } else if !p.due(now) {
             // The wall clock was set or stepped (by hand, NTP) since the alarm was armed: the RTC alarm, a time on that
             // clock, may have gone off early. That is no wake of a player and no new start of the count: a look
             // for a key press, and asleep again for what is left (the plan is unchanged), the screen never on.
@@ -1868,14 +2115,14 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             }
         }
     };
-    if slept {
+    if wake {
         s.resumed();
     }
     // After the screen and the game: an alarm left set must not switch off a Pocket that is awake or dark in light sleep.
     if plan.is_some() {
         s.alarm(None);
     }
-    if slept {
+    if wake {
         if let Some(v) = volume {
             s.set_volume(v, true);
         }
@@ -1884,7 +2131,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             s.set_volume(v, true);
         }
     }
-    s.done(slept);
+    s.done(wake);
 }
 
 /// The switch-off plan for a deep sleep that starts `now`: the dark spell's own when it has one (kept across failed
@@ -1901,6 +2148,9 @@ fn plan_for_deep(minutes: Option<u32>, before: Option<crate::auto_off::Plan>, no
 /// The real steps, on the deep sleep's worker thread.
 struct DeepWorker {
     seq: u64,
+    attempt: u32,
+    inhibitor: &'static str,
+    alarm_target: Option<u64>,
     /// The Brick's own card: no PipeWire sink to read or kick (its mixer comes back with the codec).
     #[cfg(feature = "brick")]
     brick_card: bool,
@@ -1958,30 +2208,55 @@ impl DeepSteps for DeepWorker {
         sync_filesystems(&self.sys);
     }
 
-    fn suspend(&mut self, origin: SuspendOrigin) -> bool {
-        let before = SuspendProbe::now();
+    fn deep_input(&self) -> bool {
+        self.sys.deep_input.load(Ordering::SeqCst)
+    }
+
+    fn suspend(&mut self, origin: SuspendOrigin, watch: Watch) -> SuspendResult {
+        self.attempt += 1;
         let command = suspend_command(&self.sys.suspend_cmd, origin);
-        println!("sleep: suspending ({command}, {origin:?}) after {:?}", self.t0.elapsed());
+        let id = format!("seq={}.{} origin={origin:?}", self.seq, self.attempt);
+        let before = SuspendSample::read(&self.rtc, SuspendProbe::now());
+        let mut handoff = format!("sleep: suspending {id} lid_closed={:?} inhibitor={} {}",
+            self.lid_closed(), self.inhibitor, before.describe());
+        if let Some(session) = &self.sys.h700_suspend {
+            if let Some(settings) = session.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                settings.apply(&mut handoff);
+            }
+        }
+        println!("{handoff}");
         crate::trace::step("sleep: suspending");
+        // The normal log collector may freeze before its next flush.
+        crate::shutdown_log::event(&self.data_dir, &handoff);
+        if self.rtc.shut() || watch.someone(self).is_some() {
+            crate::shutdown_log::event(&self.data_dir, &format!("sleep: cancelled {id} before command"));
+            return SuspendResult::Wake;
+        }
         let asked = Instant::now();
         let ran = run_suspend(&command);
-        // `systemctl suspend` returns before the system sleeps; a test command blocks instead.
-        let mut outcome = suspend_outcome(before, SuspendProbe::now(), asked.elapsed());
-        while ran && outcome.is_none() && asked.elapsed() < SUSPEND_TIMEOUT {
+        let blocked = custom_block(&command, asked.elapsed());
+        let mut probe = SuspendProbe::now();
+        let mut outcome = suspend_outcome(before.probe, probe, blocked);
+        while ran && outcome.is_none() && asked.elapsed() < self.sys.suspend_timeout {
             boottime_nap(RESUME_POLL);
-            outcome = suspend_outcome(before, SuspendProbe::now(), asked.elapsed());
+            probe = SuspendProbe::now();
+            outcome = suspend_outcome(before.probe, probe, blocked);
         }
-        let slept = ran && outcome == Some(true);
-        self.own_asleep.store(suspended_secs().to_bits(), Ordering::SeqCst);
-        if slept {
-            println!(
-                "sleep: woke after {:.0} s asleep; screen and game on now, the volume after ROCKNIX's wake hooks",
-                (suspended_secs() - before.asleep).max(0.0)
-            );
-        } else {
-            eprintln!("sleep: the system didn't suspend ({}, ran {ran}, {outcome:?})", self.sys.suspend_cmd);
+        let after = SuspendSample::read(&self.rtc, probe);
+        self.own_asleep.store(probe.asleep.to_bits(), Ordering::SeqCst);
+        let result = after.result(&before, self.alarm_target, ran, blocked);
+        println!("sleep: returned {id} ran={ran} outcome={outcome:?} lid_closed={:?} {} boottime_delta={:.3} rtc_delta={:?} result={result:?}",
+            self.lid_closed(), after.describe(), after.boot - before.boot, after.rtc.delta(&before.rtc));
+        if ran && outcome == Some(true) {
+            match after.rtc_correction(&before) {
+                Some(0.0) => println!("sleep: woke after {:.0} s including hooks; {id}", after.boot - before.boot),
+                missing => {
+                    let asleep = (probe.asleep - before.probe.asleep).max(0.0) + missing.unwrap_or_default();
+                    println!("sleep: woke after {asleep:.0} s asleep; {id}");
+                }
+            }
         }
-        slept
+        result
     }
 
     fn resumed(&mut self) {
@@ -2000,16 +2275,16 @@ impl DeepSteps for DeepWorker {
         crate::trace::step("sleep: wake hooks done");
     }
 
-    fn done(&mut self, slept: bool) {
+    fn done(&mut self, restored: bool) {
         #[cfg(feature = "brick")]
-        if !slept && self.brick_card && self.game.is_some() {
+        if !restored && self.brick_card && self.game.is_some() {
             clear_resume(&self.data_dir);
         }
         self.own_asleep.store(suspended_secs().to_bits(), Ordering::SeqCst);
         self.own.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Woke {
             seq: self.seq,
-            slept,
+            restored,
             hooks_us: self.hooks_us,
             volume_us: self.volume_us,
         });
@@ -2023,6 +2298,7 @@ impl DeepSteps for DeepWorker {
     fn alarm(&mut self, secs: Option<u64>) {
         // Once per run: the virtual device has no RTC.
         static SAID: AtomicBool = AtomicBool::new(false);
+        self.alarm_target = None;
         if !self.rtc.set(secs) {
             if secs.is_some() && self.rtc.shut() {
                 println!("sleep: a power off is under way; no RTC alarm set");
@@ -2037,6 +2313,7 @@ impl DeepSteps for DeepWorker {
                 );
             }
         } else if let Some(s) = secs {
+            self.alarm_target = self.rtc.reading().armed_for(s);
             // Read back at once: which RTC, the alarm it holds, its clock and whether it may wake the system. A Pocket
             // that slept on past its time shows here whether the alarm was ever there.
             println!("sleep: RTC alarm in {s} s (switch off after sleeping; {})", self.rtc.readback());
@@ -2044,15 +2321,15 @@ impl DeepSteps for DeepWorker {
     }
 
     fn power_presses(&mut self) -> u64 {
-        live_power_presses()
+        SysSigns(&self.sys).presses()
     }
 
     fn lid_opens(&mut self) -> u64 {
-        live_lid_opens()
+        SysSigns(&self.sys).openings()
     }
 
     fn lid_closed(&mut self) -> Option<bool> {
-        live_lid_closed()
+        SysSigns(&self.sys).lid_now()
     }
 
     fn settle(&mut self) {
@@ -2117,6 +2394,8 @@ pub struct Sleep {
     /// backup, a game starting or quitting): dark in light sleep, and the lid's suspend comes once that is over and the
     /// Pocket is still dark (`lid_tick`). Never an idle timer's suspend meanwhile.
     lid_held: bool,
+    /// Last clamshell level delivered to the UI (also when a screen-off timer later requests deep sleep).
+    lid_closed: bool,
     /// When the current game was started (`SWIVEL_LAUNCH_HOLD`).
     game_since: Option<Instant>,
     retroarch_load_until: Option<Instant>,
@@ -2336,6 +2615,7 @@ impl Sleep {
             swivel_source: None,
             swivel_hold_said: false,
             lid_held: false,
+            lid_closed: false,
             game_since: None,
             retroarch_load_until: None,
             stopped_game: false,
@@ -2577,6 +2857,10 @@ impl Sleep {
     /// Every pad event goes through here first. Returns true when it was sleep's (it woke the device,
     /// started sleep, or arrived while asleep) and must not reach the UI or the menu.
     pub fn on_pad(&mut self, e: &PadEvent, ctx: Ctx) -> bool {
+        if self.state == State::Deep && (matches!(e, PadEvent::Button { button: Button::Power, pressed: true, .. })
+            || (!self.lid_turns && matches!(e, PadEvent::Lid { closed: false, .. }))) {
+            self.sys.deep_input.store(true, Ordering::SeqCst);
+        }
         if let PadEvent::Lid { closed, source } = *e {
             // The RG Rotate: a reader's first event (a new source) is the level it read at its start (`pad::lid_at_start`),
             // also after a restart with the swivel closed in the gap: no closing edge.
@@ -2671,6 +2955,7 @@ impl Sleep {
         if self.lid_turns {
             return self.on_swivel(closed);
         }
+        self.lid_closed = closed;
         if !self.power_key_ours() {
             println!("sleep: lid {}, left to logind", if closed { "closed" } else { "opened" });
             return true;
@@ -2981,7 +3266,7 @@ impl Sleep {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Resumed { seq, at_us } if seq == self.deep_seq && self.state == State::Deep => self.resumed(at_us),
-                Msg::Woke { seq, slept, hooks_us, volume_us } if seq == self.deep_seq => self.woke(slept, hooks_us, volume_us),
+                Msg::Woke { seq, restored, hooks_us, volume_us } if seq == self.deep_seq => self.woke(restored, hooks_us, volume_us),
                 // A deep sleep that a newer one overtook (asleep again while its wake hooks still ran): nothing of it is
                 // current, and a `wake` for pocket-core now would wake the game of the newer one.
                 Msg::Resumed { .. } | Msg::Woke { .. } => {}
@@ -3109,7 +3394,7 @@ impl Sleep {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Resumed { seq, at_us } if seq == self.deep_seq && self.state == State::Deep => self.resumed(at_us),
-                Msg::Woke { seq, slept, hooks_us, volume_us } if seq == self.deep_seq => self.woke(slept, hooks_us, volume_us),
+                Msg::Woke { seq, restored, hooks_us, volume_us } if seq == self.deep_seq => self.woke(restored, hooks_us, volume_us),
                 // A deep sleep that a newer one overtook (asleep again while its wake hooks still ran): nothing of it is
                 // current, and a `wake` for pocket-core now would wake the game of the newer one.
                 Msg::Resumed { .. } | Msg::Woke { .. } => {}
@@ -3367,6 +3652,7 @@ impl Sleep {
         }
         self.screen_job = self.sys.screen_on_soon(self.brightness);
         self.woke_news = true;
+        self.sys.deep_input.store(false, Ordering::SeqCst);
         self.stopped_game = false;
         self.state = State::Awake;
         crate::battery_history::set_asleep(false);
@@ -3535,65 +3821,6 @@ impl Sleep {
         crate::play_log::paused();
     }
     /// Saves, then suspends, in a worker thread; `tick` sees it come back.
-    #[cfg(not(feature = "brick"))]
-    fn deep(&mut self, _ctx: Ctx, origin: SuspendOrigin) {
-        // Closed in `light` already; again here in case a path ever reaches the suspend without it.
-        crate::phone_upload::sleeping();
-        crate::report_share::sleeping();
-        // Final barrier: no worker, suspend command or RTC alarm on this platform.
-        if self.screen_only {
-            return;
-        }
-        self.pause_dark_game();
-        self.state = State::Deep;
-        self.deep_seq += 1;
-        self.deep_origin = Some(origin);
-        // Switch off after sleeping: counted from the dark spell's first suspend; a time that passed while nothing
-        // could act (on the charger in light sleep) starts over.
-        self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64());
-        let plan = self.auto_off;
-        let worker = DeepWorker {
-            seq: self.deep_seq,
-            game: self.game.clone(),
-            // Stopped by us or by the open pause menu: stopped again after saving.
-            stopped: self.stopped_game || self.menu_open,
-            sys: self.sys.clone(),
-            data_dir: self.data_dir.clone(),
-            tx: self.tx.clone(),
-            notify: self.notify.clone(),
-            own: self.own_suspend.clone(),
-            own_asleep: self.own_asleep_base.clone(),
-            t0: Instant::now(),
-            hooks_us: None,
-            volume_us: None,
-            rtc: self.rtc.clone(),
-        };
-        let turn = self.suspend_turn.clone();
-        self.own_suspend.store(true, Ordering::SeqCst);
-        let run = move || {
-            let mut worker = worker;
-            // An earlier deep sleep still waiting for its wake hooks finishes first.
-            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-            // A power off disarmed the alarm while this one waited its turn: no suspend on the way down.
-            if worker.rtc.shut() {
-                println!("sleep: a power off is under way; this deep sleep does not start");
-                worker.own.store(false, Ordering::SeqCst);
-                return;
-            }
-            worker.own.store(true, Ordering::SeqCst);
-            worker.t0 = Instant::now();
-            deep_sequence(&mut worker, plan, origin);
-            // Ended by a power off without `done`: the next sleep is not "ours" any more.
-            worker.own.store(false, Ordering::SeqCst);
-        };
-        if let Err(e) = std::thread::Builder::new().name("deep-sleep".into()).spawn(run) {
-            eprintln!("sleep: no thread for the suspend ({e}); staying awake");
-            self.own_suspend.store(false, Ordering::SeqCst);
-            self.wake_light("no deep sleep");
-        }
-    }
-
-    #[cfg(feature = "brick")]
     fn deep(&mut self, _ctx: Ctx, origin: SuspendOrigin) {
         // Closed in `light` already; again here in case a path ever reaches the suspend without it.
         crate::phone_upload::sleeping();
@@ -3603,6 +3830,8 @@ impl Sleep {
             return;
         }
         self.pause_dark_game();
+        self.sys.deep_input.store(false, Ordering::SeqCst);
+        let watch = Watch::at_transition(&self.sys, origin, self.lid_closed);
         self.state = State::Deep;
         self.deep_seq += 1;
         self.deep_origin = Some(origin);
@@ -3612,6 +3841,14 @@ impl Sleep {
         let plan = self.auto_off;
         let worker = DeepWorker {
             seq: self.deep_seq,
+            attempt: 0,
+            alarm_target: None,
+            inhibitor: match &mut self.inhibitor {
+                InhibitorSlot::Taking(_) => "pending",
+                InhibitorSlot::Have(Some(i)) => if i.held() { "held" } else { "lost" },
+                InhibitorSlot::Have(None) => "none",
+            },
+            #[cfg(feature = "brick")]
             brick_card: self.brick_card,
             game: self.game.clone(),
             // Stopped by us or by the open pause menu: stopped again after saving.
@@ -3641,7 +3878,7 @@ impl Sleep {
             }
             worker.own.store(true, Ordering::SeqCst);
             worker.t0 = Instant::now();
-            deep_sequence(&mut worker, plan, origin);
+            deep_sequence(&mut worker, plan, origin, watch);
             // Ended by a power off without `done`: the next sleep is not "ours" any more.
             worker.own.store(false, Ordering::SeqCst);
         };
@@ -3680,8 +3917,13 @@ impl Sleep {
     }
 
     /// The deep sleep's worker is done: after a suspend, ROCKNIX's wake hooks are over and the volume is set again.
-    fn woke(&mut self, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64>) {
-        if !slept {
+    fn woke(&mut self, restored: bool, hooks_us: Option<u64>, volume_us: Option<u64>) {
+        if !restored {
+            // An event may have reached the UI after the worker's last check but before this message.
+            if self.state == State::Deep && self.sys.deep_input.load(Ordering::SeqCst) {
+                self.wake_after_suspend("input during failed suspend");
+                return;
+            }
             #[cfg(feature = "brick")]
             if self.brick_card {
                 if self.state == State::Deep {
@@ -3698,7 +3940,7 @@ impl Sleep {
             return;
         }
         println!(
-            "{}",
+            "{} seq={}",
             wake_timeline(
                 self.resumed_us,
                 POWER_KEY_US.load(Ordering::SeqCst),
@@ -3706,7 +3948,7 @@ impl Sleep {
                 self.game_on_us,
                 hooks_us,
                 volume_us
-            )
+            ), self.deep_seq
         );
         // Dark again since (the light sleep's `lightsleep`): the game stays as it is, the screen dark.
         if self.state != State::Awake {
@@ -4601,6 +4843,11 @@ mod tests {
         assert_eq!(take_resume(&dir), None);
     }
 
+    fn run_sequence(s: &mut impl DeepSteps, plan: Option<crate::auto_off::Plan>, origin: SuspendOrigin) {
+        let watch = Watch::start(s);
+        deep_sequence(s, plan, origin, watch);
+    }
+
     /// How a suspend of `FakeDeep` ends.
     #[derive(Clone, Copy, Debug)]
     enum Ends {
@@ -4663,6 +4910,12 @@ mod tests {
         /// The lid opens while the battery is read (Some(seen): whether the pad thread reads the opening).
         lid_open_at_power: Option<bool>,
         saves_done: usize,
+        open_during_sync: bool,
+        open_on_failure: bool,
+        measured: Option<(SuspendResult, f64)>,
+        power_reads: usize,
+        clock_step: f64,
+        key_at_resume: bool,
     }
 
     fn fake(volume: Option<(u32, bool)>, slept: bool) -> FakeDeep {
@@ -4691,6 +4944,12 @@ mod tests {
             press_at_save: None,
             lid_open_at_power: None,
             saves_done: 0,
+            open_during_sync: false,
+            open_on_failure: false,
+            measured: None,
+            power_reads: 0,
+            clock_step: 0.0,
+            key_at_resume: false,
         }
     }
 
@@ -4719,19 +4978,32 @@ mod tests {
         fn set_volume(&mut self, _: (u32, bool), kick: bool) {
             self.log.push(if kick { "volume again" } else { "store volume" });
         }
-        fn close_ui_audio(&mut self) {
-        crate::ui_sound::close_for_sleep();
-    }
-
-    fn suspend(&mut self, origin: SuspendOrigin) -> bool {
+        fn sync_fs(&mut self) {
+            if self.open_during_sync {
+                self.open_lid(true);
+            }
+        }
+        fn suspend(&mut self, origin: SuspendOrigin, _: Watch) -> SuspendResult {
             self.origins.push(origin);
             self.log.push("suspend");
-            let Some(ends) = self.script.pop_front() else { return self.slept };
+            if self.open_on_failure {
+                self.open_lid(true);
+                return SuspendResult::Failed;
+            }
+            if let Some((result, elapsed)) = self.measured.take() {
+                self.clock += elapsed;
+                self.offset += self.clock_step;
+                self.presses += self.key_at_resume as u64;
+                return result;
+            }
+            let Some(ends) = self.script.pop_front() else {
+                return if self.slept { SuspendResult::Slept } else { SuspendResult::Failed };
+            };
             let alarm = |f: &mut FakeDeep| {
                 f.clock = f.rtc.take().expect("asleep with no alarm set: it would never wake");
             };
             match ends {
-                Ends::Fails => return false,
+                Ends::Fails => return SuspendResult::Failed,
                 Ends::Key(after) => match self.rtc {
                     Some(at) if at <= self.clock + after => alarm(self),
                     _ => {
@@ -4755,7 +5027,7 @@ mod tests {
                     self.open_lid(matches!(ends, Ends::LidOpens(_)));
                 }
             }
-            true
+            SuspendResult::Slept
         }
         fn resumed(&mut self) {
             self.log.push("screen and game on");
@@ -4792,6 +5064,7 @@ mod tests {
             }
         }
         fn power(&mut self) -> Option<crate::low_battery::Level> {
+            self.power_reads += 1;
             if let Some(seen) = self.lid_open_at_power.take() {
                 self.open_lid(seen);
             }
@@ -4818,7 +5091,7 @@ mod tests {
 
     fn run_deep(volume: Option<(u32, bool)>, slept: bool) -> Vec<&'static str> {
         let mut f = fake(volume, slept);
-        deep_sequence(&mut f, None, SuspendOrigin::Other);
+        run_sequence(&mut f, None, SuspendOrigin::Other);
         f.log
     }
 
@@ -4839,7 +5112,7 @@ mod tests {
         f.script = script.iter().copied().collect();
         f.power = power.iter().copied().collect();
         let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(f.script.is_empty(), "every suspend of the script happened");
         f
     }
@@ -4850,13 +5123,13 @@ mod tests {
         f.script = [Ends::RtcJump(60.0), Ends::Alarm, Ends::Key(1.0)].into();
         f.power = [on_charger()].into();
         let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::PowerKey);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::PowerKey);
         assert!(f.script.is_empty());
         assert_eq!(f.origins, [SuspendOrigin::PowerKey, SuspendOrigin::Other, SuspendOrigin::Other]);
 
         let mut blocked = fake(None, false);
         let plan = crate::auto_off::Plan::new(blocked.clock, 180, MIN);
-        deep_sequence(&mut blocked, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut blocked, Some(plan), SuspendOrigin::Other);
         assert_eq!(blocked.origins, [SuspendOrigin::Other]);
         assert_eq!(blocked.rtc, None, "a refused suspend leaves no alarm armed");
         assert_eq!(blocked.log.last(), Some(&"failed"));
@@ -4887,7 +5160,7 @@ mod tests {
         f.power = [on_battery()].into();
         f.saves = [true, false].into();
         let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(f.script.is_empty());
         assert_eq!(f.switched_off, None, "no power off without the game saved");
         assert_eq!(f.alarms, [Some(3 * 3600), None], "no alarm armed again: it stays asleep until woken");
@@ -4905,7 +5178,7 @@ mod tests {
         f.power = [on_battery()].into();
         f.saves = [false, true].into();
         let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(f.switched_off.is_some(), "saved at the switch-off time: switched off");
     }
 
@@ -4981,7 +5254,7 @@ mod tests {
         g.script = [Ends::RtcJump(600.0)].into_iter().collect();
         g.press_at_settle = true;
         let plan = crate::auto_off::Plan::new(g.clock, 180, MIN);
-        deep_sequence(&mut g, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut g, Some(plan), SuspendOrigin::Other);
         assert_eq!(g.switched_off, None);
         assert_eq!(
             g.log,
@@ -5010,7 +5283,7 @@ mod tests {
             f.script = [ends].into();
             f.power = [on_battery()].into();
             let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
-            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
             assert_eq!(f.switched_off, None, "{ends:?}: switched off in the player's hands");
             assert_eq!(f.log, awake, "{ends:?}");
             assert_eq!(f.rtc, None, "no alarm left armed while awake");
@@ -5022,7 +5295,7 @@ mod tests {
         f.power = [on_battery()].into();
         f.lid_open_at_settle = true;
         let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
         assert_eq!(f.switched_off, None);
         assert_eq!(f.log, awake);
         // The lid stays closed (in a bag): the alarm switches it off as chosen.
@@ -5031,7 +5304,7 @@ mod tests {
         f.script = [Ends::Alarm].into();
         f.power = [on_battery()].into();
         let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
         assert_eq!(f.switched_off.map(|p| p.minutes), Some(60), "closed and nobody there: switched off");
     }
 
@@ -5044,7 +5317,7 @@ mod tests {
         g.script = [Ends::RtcJump(600.0)].into();
         g.lid_open_at_settle = true;
         let plan = crate::auto_off::Plan::new(g.clock, 180, MIN);
-        deep_sequence(&mut g, Some(plan), SuspendOrigin::Lid);
+        run_sequence(&mut g, Some(plan), SuspendOrigin::Lid);
         assert_eq!(g.switched_off, None);
         assert_eq!(
             g.log,
@@ -5057,7 +5330,7 @@ mod tests {
             f.script = [Ends::RtcJump(600.0), Ends::Alarm].into();
             f.power = [on_battery()].into();
             let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
             f
         };
         assert_eq!(f.alarms, [Some(3 * 3600), Some(3 * 3600 - 601), None]);
@@ -5074,7 +5347,7 @@ mod tests {
             f.script = [Ends::Alarm].into();
             f.power = [on_battery()].into();
             let plan = crate::auto_off::Plan::new(f.clock, 30, MIN);
-            deep_sequence(&mut f, Some(plan), origin);
+            run_sequence(&mut f, Some(plan), origin);
             assert_eq!(f.switched_off.map(|p| p.minutes), Some(30), "{origin:?}");
             assert_eq!(f.log.last(), Some(&"switch off"));
         }
@@ -5106,7 +5379,7 @@ mod tests {
         f.power = [on_battery()].into();
         f.lid_open_at_save = Some(2);
         let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
         assert_eq!(f.switched_off, None);
         assert_eq!(
             f.log,
@@ -5134,7 +5407,7 @@ mod tests {
                 }
                 f.power = [on_battery()].into();
                 let plan = planned.then(|| crate::auto_off::Plan::new(f.clock, 60, MIN));
-                deep_sequence(&mut f, plan, SuspendOrigin::Lid);
+                run_sequence(&mut f, plan, SuspendOrigin::Lid);
                 let case = format!("lid {lid}, key {press}, planned {planned}");
                 assert!(f.origins.is_empty(), "{case}: no suspend");
                 assert!(f.alarms.iter().all(Option::is_none), "{case}: no alarm armed");
@@ -5161,7 +5434,7 @@ mod tests {
             f.power = [on_charger()].into();
             f.lid_open_at_power = Some(seen);
             let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
-            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
             assert_eq!(f.switched_off, None, "seen {seen}");
             assert_eq!(f.origins.len(), 1, "seen {seen}: no second suspend");
             assert_eq!(
@@ -5217,7 +5490,7 @@ mod tests {
         let mut f = fake(Some((60, false)), true);
         f.shutting = true;
         let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(!f.log.contains(&"alarm") && !f.log.contains(&"suspend") && !f.log.contains(&"done"), "{:?}", f.log);
         assert!(f.alarms.is_empty());
     }
@@ -5245,7 +5518,7 @@ mod tests {
         g.power = [on_battery()].into_iter().collect();
         g.press_at_pause = true;
         let plan = crate::auto_off::Plan::new(g.clock, 180, MIN);
-        deep_sequence(&mut g, Some(plan), SuspendOrigin::Other);
+        run_sequence(&mut g, Some(plan), SuspendOrigin::Other);
         assert_eq!(g.switched_off, None);
         assert!(g.log.contains(&"screen and game on"), "{:?}", g.log);
     }
@@ -5303,17 +5576,498 @@ mod tests {
     }
 
     #[test]
+    fn hardening_slow_systemctl_hooks_are_not_sleep() {
+        let start = SuspendProbe { stats: Some((7, 1)), asleep: 4.0 };
+        let slow = Duration::from_secs(8);
+        let default = default_command(PowerAction::Sleep);
+        for command in [
+            suspend_command(&default, SuspendOrigin::Lid),
+            suspend_command(&default, SuspendOrigin::Other),
+            "sync; /usr/bin/systemctl suspend".into(),
+        ] {
+            let blocked = custom_block(&command, slow);
+            assert_eq!(suspend_outcome(start, start, blocked), None, "{command}");
+            let bare = SuspendProbe { stats: None, ..start };
+            assert_eq!(suspend_outcome(bare, bare, blocked), None);
+            let failed = SuspendProbe { stats: Some((7, 2)), ..start };
+            assert_eq!(suspend_outcome(start, failed, blocked), Some(false));
+            let back = SuspendProbe { stats: Some((8, 1)), ..start };
+            assert_eq!(suspend_outcome(start, back, blocked), Some(true));
+        }
+        assert_eq!(suspend_outcome(start, start, custom_block("sleep 8", slow)), Some(true));
+    }
+
+    fn rtc_cycle() -> (SuspendSample, SuspendSample) {
+        let dir = TestDir::new("sleep-rtc1");
+        let path = dir.join("rtc1");
+        std::fs::create_dir(&path).unwrap();
+        let rtc = crate::auto_off::Rtc::at(path.join("wakealarm"));
+        let read = |success, epoch: &str, alarm: &str| {
+            std::fs::write(path.join("since_epoch"), epoch).unwrap();
+            std::fs::write(rtc.path(), alarm).unwrap();
+            SuspendSample {
+                probe: SuspendProbe { stats: Some((success, 0)), asleep: 8.0 },
+                boot: 1000.0,
+                rtc: rtc.reading(),
+            }
+        };
+        (read(3, "87145\n", "88045\n"), read(4, "88045\n", ""))
+    }
+
+    fn measured_wake(result: SuspendResult, key: bool, step: f64) -> FakeDeep {
+        let mut f = fake(None, false);
+        f.measured = Some((result, 0.0));
+        f.key_at_resume = key;
+        f.clock_step = step;
+        f.power = [on_battery()].into();
+        let plan = crate::auto_off::Plan::new(f.clock, 15, MIN);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Other);
+        f
+    }
+
+    #[test]
+    fn hardening_rtc1_restores_only_missing_sleep_and_honours_the_alarm() {
+        let (before, mut after) = rtc_cycle();
+        let target = before.rtc.armed_for(900);
+        assert_eq!(target, Some(88045));
+        assert_eq!(after.result(&before, target, false, None), SuspendResult::Wake);
+        assert_eq!(before.result(&before, target, true, None), SuspendResult::Wake);
+        assert_eq!(after.rtc_correction(&before), Some(900.0));
+        let f = measured_wake(after.result(&before, target, true, None), false, 0.0);
+        assert_eq!(f.switched_off.map(|p| p.minutes), Some(15));
+        assert_eq!(f.pauses, 2);
+        assert!(!f.log.contains(&"screen and game on"));
+        for (key, step) in [(true, 0.0), (false, 3600.0), (false, -3600.0)] {
+            let f = measured_wake(after.result(&before, target, true, None), key, step);
+            assert_eq!(f.switched_off, None);
+            assert!(f.log.contains(&"screen and game on"));
+            assert!(!f.log.contains(&"settle in the dark"));
+            assert_eq!(f.origins.len(), 1);
+        }
+        // Nine RTC seconds include four seconds of awake work in the hooks.
+        after.boot += 4.0;
+        after.rtc.since_epoch = Some(87154);
+        assert_eq!(after.rtc_correction(&before), Some(5.0));
+        after.boot += 5.0;
+        after.probe.asleep += 5.0;
+        assert_eq!(after.rtc_correction(&before), None);
+        after.rtc.since_epoch = Some(88045);
+        assert_eq!(after.rtc_correction(&before), None, "a running suspend clock wins over an RTC step");
+    }
+
+    #[test]
+    fn hardening_uncertain_rtc_evidence_never_switches_off_or_retries() {
+        for case in 0..13 {
+            let (before, mut after) = rtc_cycle();
+            let mut target = before.rtc.armed_for(900);
+            match case {
+                0 => after.rtc.since_epoch = None,
+                1 => after.rtc.since_epoch = Some(87100),
+                2 => after.rtc.since_epoch = Some(u64::MAX),
+                3 => after.rtc.since_epoch = Some(89045),
+                4 => after.rtc.name = "rtc0".into(),
+                5 => after.rtc.wakealarm = "88045".into(),
+                6 => after.probe.stats = None,
+                7 => after.probe.stats = before.probe.stats,
+                8 => target = None,
+                9 => target = Some(88044),
+                10 => after.probe.stats = Some((4, 1)),
+                11 => after.boot -= 1.0,
+                _ => after.probe.stats = Some((5, 0)),
+            }
+            let result = after.result(&before, target, true, None);
+            assert_eq!(result, SuspendResult::Wake, "{case}");
+            let f = measured_wake(result, false, 0.0);
+            assert_eq!(f.switched_off, None, "{case}");
+            assert_eq!(f.alarms, [Some(900), None], "{case}");
+            assert!(f.log.contains(&"screen and game on"), "{case}");
+        }
+    }
+
+    fn s2idle_cycle(boot: f64, monotonic: f64, rtc: u64, period: u64) -> (SuspendSample, SuspendSample) {
+        let (mut before, mut after) = rtc_cycle();
+        let start = before.rtc.since_epoch.unwrap();
+        before.rtc.wakealarm = (start + period).to_string();
+        after.boot += boot;
+        after.probe.asleep += boot - monotonic;
+        after.rtc.since_epoch = Some(start + rtc);
+        (before, after)
+    }
+
+    fn run_s2idle(before: &SuspendSample, after: &SuspendSample, period: u64, f: &mut FakeDeep) {
+        let plan = crate::auto_off::Plan::new(f.clock, 15, period as f64 / 15.0);
+        let target = before.rtc.armed_for(plan.secs_left(f.clock));
+        f.measured = Some((after.result(before, target, true, None), after.boot - before.boot));
+        run_sequence(f, Some(plan), SuspendOrigin::PowerKey);
+    }
+
+    #[test]
+    fn s2idle_alarm_on_battery_checks_power_three_times_and_saves_before_switching_off() {
+        // Both clocks advance together, even with a small negative change in their difference.
+        for (boot, mono, rtc, period) in [(8.5465, 8.5470, 9, 8), (900.0, 900.0, 900, 900)] {
+            let (before, after) = s2idle_cycle(boot, mono, rtc, period);
+            let mut f = fake(None, false);
+            f.power = [on_battery()].into();
+            run_s2idle(&before, &after, period, &mut f);
+            assert_eq!(f.power_reads, 3);
+            assert_eq!(f.switched_off.map(|p| p.minutes), Some(15));
+            assert_eq!(f.alarms, [Some(period), None]);
+            assert!(f.log.ends_with(&["save", "clear alarm", "switch off"]));
+            assert!(!f.log.contains(&"screen and game on"));
+        }
+    }
+
+    #[test]
+    fn s2idle_alarm_on_usb_rearms_a_full_period_and_suspends_without_lighting_the_screen() {
+        let (before, after) = s2idle_cycle(900.0, 900.0, 900, 900);
+        let mut f = fake(None, false);
+        f.power = [on_charger()].into();
+        // Stop the sequence at the second suspend.
+        f.script = [Ends::Fails].into();
+        run_s2idle(&before, &after, 900, &mut f);
+        assert_eq!(f.power_reads, 1);
+        assert_eq!(f.origins, [SuspendOrigin::PowerKey, SuspendOrigin::Other]);
+        assert_eq!(f.alarms, [Some(900), Some(900), None]);
+        assert_eq!(f.switched_off, None);
+        assert!(!f.log.contains(&"screen and game on"));
+    }
+
+    #[test]
+    fn s2idle_early_wake_power_key_and_open_lid_restore_the_game() {
+        for case in ["early", "power", "lid"] {
+            let elapsed = if case == "early" { 60 } else { 900 };
+            let (before, mut after) = s2idle_cycle(elapsed as f64, elapsed as f64, elapsed, 900);
+            if case == "early" {
+                after.rtc.wakealarm = before.rtc.wakealarm.clone();
+            }
+            let mut f = fake(None, false);
+            f.key_at_resume = case == "power";
+            f.lid = Some(true);
+            f.lid_open_at_settle = case == "lid";
+            f.power = [on_battery()].into();
+            run_s2idle(&before, &after, 900, &mut f);
+            assert_eq!(f.lid_opens, u64::from(case == "lid"));
+            assert_eq!(f.switched_off, None, "{case}");
+            assert_eq!(f.alarms, [Some(900), None], "{case}");
+            assert!(f.log.contains(&"screen and game on"), "{case}");
+            assert_eq!(f.log.last(), Some(&"done"));
+        }
+    }
+
+    #[test]
+    fn s2idle_alarm_cannot_override_a_clock_step_or_an_unconfirmed_save() {
+        let (before, after) = s2idle_cycle(900.0, 900.0, 900, 900);
+        for step in [-3600.0, 3600.0] {
+            let mut f = fake(None, false);
+            f.power = [on_battery()].into();
+            f.clock_step = step;
+            run_s2idle(&before, &after, 900, &mut f);
+            assert_eq!(f.power_reads, 0);
+            assert!(f.log.contains(&"screen and game on"));
+            assert_eq!(f.switched_off, None);
+        }
+        let mut f = fake(None, false);
+        f.power = [on_battery()].into();
+        f.saves = [true, false].into();
+        run_s2idle(&before, &after, 900, &mut f);
+        assert_eq!(f.alarms, [Some(900), None]);
+        assert_eq!(f.origins, [SuspendOrigin::PowerKey, SuspendOrigin::Other]);
+        assert_eq!(f.switched_off, None);
+        assert!(!f.log.contains(&"screen and game on"));
+    }
+
+    #[test]
+    fn s2idle_needs_one_success_and_a_matching_expired_alarm_even_if_the_command_blocked() {
+        for case in ["unchanged", "failed", "multiple", "no stats", "no RTC", "other RTC",
+                     "no target", "wrong target", "still armed", "late", "short", "clock mismatch"] {
+            let (mut before, mut after) = s2idle_cycle(900.0, 900.0, 900, 900);
+            let mut target = before.rtc.armed_for(900);
+            match case {
+                "unchanged" => after.probe.stats = before.probe.stats,
+                "failed" => after.probe.stats = Some((4, 1)),
+                "multiple" => after.probe.stats = Some((5, 0)),
+                "no stats" => { before.probe.stats = None; after.probe.stats = None; }
+                "no RTC" => after.rtc.since_epoch = None,
+                "other RTC" => after.rtc.name = "rtc0".into(),
+                "no target" => target = None,
+                "wrong target" => target = Some(88044),
+                "still armed" => after.rtc.wakealarm = before.rtc.wakealarm.clone(),
+                "late" => { after.boot += 6.0; after.rtc.since_epoch = Some(88051); }
+                "short" => {
+                    (before, after) = s2idle_cycle(0.1, 0.1, 1, 1);
+                    target = before.rtc.armed_for(1);
+                }
+                "clock mismatch" => after.boot += 10.0,
+                _ => unreachable!(),
+            }
+            for blocked in [None, Some(Duration::from_secs(900))] {
+                let result = after.result(&before, target, true, blocked);
+                if case == "failed" && blocked.is_some() {
+                    assert_eq!(result, SuspendResult::Failed);
+                } else {
+                    assert_eq!(result, SuspendResult::Wake, "{case} {blocked:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hardening_input_while_waiting_for_the_previous_worker_restores_the_screen() {
+        for case in ["edge", "level", "power", "ui"] {
+            let (dir, mut s, file) = test_sleep("waiting-for-turn");
+            let ran = dir.join("ran");
+            s.sys.suspend_cmd = format!("touch {}; exit 1", ran.display());
+            s.light(Ctx::default());
+            let turn = s.suspend_turn.clone();
+            let previous = turn.lock().unwrap();
+            s.deep(Ctx::default(), SuspendOrigin::Lid);
+            assert_eq!(s.state(), State::Deep);
+            match case {
+                "edge" => s.sys.signs.lock().unwrap().lid_opens += 1,
+                "level" => s.sys.signs.lock().unwrap().lid = Some(false),
+                "power" => s.sys.signs.lock().unwrap().presses += 1,
+                _ => assert!(press(&mut s, Button::Power)),
+            }
+            drop(previous);
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
+            while s.state() == State::Deep && Instant::now() < end {
+                s.tick(Ctx::default());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!ran.exists(), "suspended after {case}");
+            assert_eq!(s.state(), State::Awake, "{case}");
+            s.screen_job.take().unwrap().join().unwrap();
+            assert_eq!(level(&file), "120");
+        }
+    }
+
+    #[test]
+    fn hardening_opening_during_sync_cancels_the_command() {
+        let mut f = fake(None, false);
+        f.lid = Some(true);
+        f.open_during_sync = true;
+        let plan = crate::auto_off::Plan::new(f.clock, 15, MIN);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        assert!(f.origins.is_empty());
+        assert_eq!(f.alarms, [Some(900), None]);
+        assert!(f.log.contains(&"screen and game on"));
+    }
+
+    #[test]
+    fn hardening_opening_during_a_failed_suspend_is_a_wake() {
+        let mut f = fake(None, false);
+        f.lid = Some(true);
+        f.open_on_failure = true;
+        let plan = crate::auto_off::Plan::new(f.clock, 15, MIN);
+        run_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        assert_eq!(f.origins, [SuspendOrigin::Lid]);
+        assert_eq!(f.alarms, [Some(900), None]);
+        assert!(f.log.contains(&"screen and game on"));
+        assert!(f.switched_off.is_none());
+    }
+
+    #[test]
+    fn h700_suspend_protects_the_whole_session_on_every_board() {
+        let power = TestDir::new("sleep-h700");
+        let mem = power.join("mem_sleep");
+        let pm = power.join("pm_async");
+        for board in crate::device::H700_BOARDS {
+            let model = crate::device::from_override(board.key).model;
+            std::fs::write(&mem, "s2idle [deep]\n").unwrap();
+            std::fs::write(&pm, "1\n").unwrap();
+            {
+                let _session = SuspendSession::for_model(model, &power, None).unwrap();
+                assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle", "{}", board.key);
+                assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0", "{}", board.key);
+            }
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "deep", "{}", board.key);
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1", "{}", board.key);
+        }
+    }
+
+    #[test]
+    fn h700_suspend_leaves_other_devices_and_inherited_values_alone() {
+        use crate::device::{Model, RK3326_BOARDS, RK3566_BOARDS};
+        let power = TestDir::new("sleep-other");
+        let mem = power.join("mem_sleep");
+        let pm = power.join("pm_async");
+        std::fs::write(&mem, "s2idle [deep]\n").unwrap();
+        std::fs::write(&pm, "1\n").unwrap();
+        let others = Model::FIXED.into_iter()
+            .chain(RK3326_BOARDS.iter().map(Model::Rk3326))
+            .chain(RK3566_BOARDS.iter().map(Model::Rk3566))
+            .chain(crate::devices::DARKOS_BOARDS.iter().map(Model::H700));
+        #[cfg(feature = "brick")]
+        let others = others.chain(crate::brick_profile::Board::ALL.into_iter().map(Model::Brick));
+        for model in others.map(Some).chain([None]) {
+            let _session = SuspendSession::for_model(model, &power, None);
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle [deep]\n", "{model:?}");
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1\n", "{model:?}");
+        }
+        let model = crate::device::from_override("rg35xx-sp").model;
+        for (mode, during, after) in [("inherit", "1\n", "1\n"), ("deep", "0", "1")] {
+            let guard = SuspendSession::for_model(model, &power, Some(mode)).unwrap();
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle [deep]\n");
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), during);
+            drop(guard);
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle [deep]\n");
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), after);
+        }
+    }
+
+    #[test]
+    fn h700_suspend_handles_each_control_independently_and_skips_redundant_writes() {
+        let power = TestDir::new("sleep-options");
+        let mem = power.join("mem_sleep");
+        let pm = power.join("pm_async");
+        let model = crate::device::from_override("rg35xx-plus").model;
+        drop(SuspendSession::for_model(model, &power, None).unwrap());
+        assert!(!mem.exists() && !pm.exists());
+        std::fs::write(&mem, "s2idle [shallow] deep\n").unwrap();
+        let guard = SuspendSession::for_model(model, &power, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle");
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "shallow");
+        assert!(!pm.exists());
+        for modes in ["[s2idle] deep\n", "[deep]\n", "s2idle deep", "[shallow] [deep] s2idle"] {
+            std::fs::write(&mem, modes).unwrap();
+            std::fs::write(&pm, "0\n").unwrap();
+            let guard = SuspendSession::for_model(model, &power, None).unwrap();
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), modes);
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0\n");
+            drop(guard);
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), modes);
+            assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0\n");
+        }
+        std::fs::remove_file(&mem).unwrap();
+        std::fs::write(&pm, "1\n").unwrap();
+        let guard = SuspendSession::for_model(model, &power, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0");
+        drop(guard);
+        assert!(!mem.exists());
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn h700_suspend_an_unwritable_control_does_not_block_the_other() {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::fs::symlink;
+        let power = TestDir::new("sleep-sealed");
+        let model = crate::device::from_override("rg35xx-plus").model;
+        for (locked, value, other, old, target, restored) in [
+            ("mem_sleep", "s2idle [deep]", "pm_async", "1\n", "0", "1"),
+            ("pm_async", "1\n", "mem_sleep", "s2idle [deep]", "s2idle", "deep"),
+        ] {
+            // A sealed file rejects writes even when tests run as root.
+            // SAFETY: the name is terminated and the new descriptor belongs to this test.
+            let fd = unsafe { libc::memfd_create(c"sleep".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+            assert!(fd >= 0);
+            // SAFETY: the descriptor is valid and ownership passes to the File exactly once.
+            let _file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let path = power.join(locked);
+            symlink(format!("/proc/self/fd/{fd}"), &path).unwrap();
+            std::fs::write(&path, value).unwrap();
+            // SAFETY: fd is still open and F_ADD_SEALS takes an integer mask.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK) }, 0);
+            let writable = power.join(other);
+            std::fs::write(&writable, old).unwrap();
+            let guard = SuspendSession::for_model(model, &power, None).unwrap();
+            assert_eq!(std::fs::read_to_string(&writable).unwrap(), target);
+            drop(guard);
+            assert_eq!(std::fs::read_to_string(&writable).unwrap(), restored);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), value);
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_file(writable).unwrap();
+        }
+    }
+
+    #[test]
+    fn h700_suspend_stays_safe_after_a_request_times_out() {
+        let (dir, mut s, _) = test_sleep("late-suspend");
+        let mem = dir.join("mem_sleep");
+        let pm = dir.join("pm_async");
+        std::fs::write(&mem, "s2idle [deep]").unwrap();
+        std::fs::write(&pm, "1").unwrap();
+        let model = crate::device::from_override("rg35xx-plus").model;
+        let session = SuspendSession::for_model(model, &dir, None).unwrap();
+        session.attach(&mut s);
+        // sysfs shows the selected mode in brackets on the next read.
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle");
+        std::fs::write(&mem, "[s2idle] deep").unwrap();
+        s.sys.suspend_cmd = format!("touch {}", dir.join("requested").display());
+        s.sys.suspend_timeout = Duration::ZERO;
+        s.config.off_after = None;
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::Other);
+        wake_up(&mut s, Ctx::default());
+        assert!(dir.join("requested").exists());
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "[s2idle] deep");
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0");
+        drop(session);
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "deep");
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1");
+    }
+
+    #[test]
+    fn hardening_the_command_can_read_its_own_handoff_in_the_report() {
+        let (dir, mut s, _) = test_sleep("handoff");
+        let copy = dir.join("at-command");
+        let log = dir.join("logs/shutdown.log");
+        let mem = dir.join("mem_sleep");
+        let pm = dir.join("pm_async");
+        std::fs::write(&mem, "s2idle [deep]").unwrap();
+        std::fs::write(&pm, "1").unwrap();
+        let model = crate::device::from_override("rg35xx-sp").model;
+        let session = SuspendSession::for_model(model, &dir, None).unwrap();
+        session.attach(&mut s);
+        // A hook reset both controls. Reapply them without losing the initial mode.
+        std::fs::write(&mem, "s2idle [shallow] deep").unwrap();
+        std::fs::write(&pm, "1").unwrap();
+        s.sys.suspend_cmd = format!("cp {} {}; cp {} {}; cp {} {}; exit 1",
+            log.display(), copy.display(), mem.display(), dir.join("mode").display(), pm.display(), dir.join("async").display());
+        s.config.off_after = None;
+        s.sys.signs.lock().unwrap().lid = Some(true);
+        std::fs::write(dir.join("since_epoch"), "87145").unwrap();
+        std::fs::write(s.rtc.path(), "87153").unwrap();
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::Lid);
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
+        while s.own_suspend.load(Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("mode")).unwrap(), "s2idle");
+        assert_eq!(std::fs::read_to_string(dir.join("async")).unwrap(), "0");
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle");
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "0");
+        let line = std::fs::read_to_string(copy).expect("handoff on disk before the command");
+        assert!(line.contains("mem_sleep=shallow->s2idle pm_async=1->0"), "{line}");
+        for field in ["seq=1.1", "origin=Lid", "lid_closed=Some(true)", "inhibitor=none", "boottime=",
+            "monotonic=", "success=", "fail=", "since_epoch=Some(87145)", "wakealarm=87153"] {
+            assert!(line.contains(field), "missing {field} in {line}");
+        }
+        // The worker has returned, but the UI has yet to consume its failure.
+        s.force_power_key = true;
+        s.on_pad(&lid(false), Ctx::default());
+        wake_up(&mut s, Ctx::default());
+        s.screen_job.take().unwrap().join().unwrap();
+        drop(session);
+        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "deep");
+        assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1");
+    }
+
+    #[test]
     fn a_suspend_is_seen_by_the_kernels_counters_short_ones_too() {
         let p = |ok, fail, asleep| SuspendProbe { stats: Some((ok, fail)), asleep };
         let bare = |asleep| SuspendProbe { stats: None, asleep };
-        let ms = Duration::from_millis;
+        let ms = |n| Some(Duration::from_millis(n));
         assert_eq!(suspend_outcome(p(3, 0, 10.0), p(3, 0, 10.0), ms(100)), None, "not yet");
         assert_eq!(suspend_outcome(p(3, 0, 10.0), p(4, 0, 10.3), ms(900)), Some(true), "under a second asleep (power pressed at once)");
         assert_eq!(suspend_outcome(p(3, 0, 10.0), p(3, 1, 10.0), ms(500)), Some(false), "the kernel says it failed: no 30 s wait");
         assert_eq!(suspend_outcome(p(3, 0, 10.0), p(3, 0, 40.0), ms(500)), Some(true), "the clock says so too");
         assert_eq!(suspend_outcome(bare(10.0), bare(40.0), ms(500)), Some(true), "no counters (virtual device): the clock");
         assert_eq!(suspend_outcome(bare(10.0), bare(10.5), ms(500)), None);
-        assert_eq!(suspend_outcome(bare(0.0), bare(0.0), Duration::from_secs(4)), Some(true), "a test command that blocks");
+        assert_eq!(suspend_outcome(bare(0.0), bare(0.0), Some(Duration::from_secs(4))), Some(true), "a test command that blocks");
     }
 
     #[test]
@@ -5766,7 +6520,7 @@ mod tests {
         s.deep_seq = 2;
         let plan = crate::auto_off::Plan::new(crate::auto_off::clock() - 4.0 * HOUR, 180, MIN);
         s.auto_off = Some(plan);
-        s.tx.send(Msg::Woke { seq: 2, slept: false, hooks_us: None, volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 2, restored: false, hooks_us: None, volume_us: None }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::Light);
         // On the charger (or not read yet): it stays dark and looks again a minute on.
@@ -5844,7 +6598,7 @@ mod tests {
         s.light(Ctx::default());
         s.state = State::Deep;
         s.deep_seq = 10;
-        s.tx.send(Msg::Woke { seq: 10, slept: false, hooks_us: None, volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 10, restored: false, hooks_us: None, volume_us: None }).unwrap();
         s.tick(Ctx::default());
         assert!(s.state() == State::Light && !s.touched(), "dark and paused again");
         assert!(s.on_pad(&press(Button::South), Ctx::default()));
@@ -5869,7 +6623,6 @@ mod tests {
     }
 
     /// Ticks as the app does until the deep sleep's worker has come back (at most 10 s).
-    #[cfg(feature = "brick")]
     fn wake_up(s: &mut Sleep, ctx: Ctx) {
         let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
         while s.state() != State::Awake {
@@ -6957,7 +7710,7 @@ mod tests {
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::Deep);
         // The suspend failed: back in light sleep, the guard's power-off with the screen on ("Battery empty").
-        s.tx.send(Msg::Woke { seq: 1, slept: false, hooks_us: None, volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 1, restored: false, hooks_us: None, volume_us: None }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::PoweringOff);
         s.screen_job.take().unwrap().join().unwrap();
@@ -6990,7 +7743,7 @@ mod tests {
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::Deep);
         std::fs::write(battery.join("status"), "Charging").unwrap();
-        s.tx.send(Msg::Woke { seq: 1, slept: false, hooks_us: None, volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 1, restored: false, hooks_us: None, volume_us: None }).unwrap();
         s.tick(Ctx::default());
         assert_ne!(s.state(), State::PoweringOff, "on the charger by the time it acts");
         assert!(!powered_off(&dir));
@@ -7035,7 +7788,7 @@ mod tests {
         assert!(s.take_woke() && !s.take_woke(), "once");
         // A hook turns the backlight off; then the worker ends: on again, still awake, no second wake.
         std::fs::write(&file, "0").unwrap();
-        s.tx.send(Msg::Woke { seq: 7, slept: true, hooks_us: Some(crate::trace::now_us()), volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 7, restored: true, hooks_us: Some(crate::trace::now_us()), volume_us: None }).unwrap();
         s.tick(ctx);
         s.screen_job.take().unwrap().join().unwrap();
         assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"));
@@ -7048,7 +7801,7 @@ mod tests {
         s.light(Ctx::default());
         s.state = State::Deep;
         s.deep_seq = 1;
-        s.tx.send(Msg::Woke { seq: 1, slept: false, hooks_us: None, volume_us: None }).unwrap();
+        s.tx.send(Msg::Woke { seq: 1, restored: false, hooks_us: None, volume_us: None }).unwrap();
         s.tick(Ctx::default());
         assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"));
         assert!(s.screen_job.is_none() && !s.take_woke());
@@ -7196,7 +7949,7 @@ mod tests {
         assert_eq!(before.stats, Some((4, 1)));
         std::fs::write(&debug, "success: 5\nfail: 1\nfailed_freeze: 0\n").unwrap();
         let after = SuspendProbe::at(&missing, &debug);
-        assert_eq!(suspend_outcome(before, after, Duration::from_millis(500)), Some(true));
+        assert_eq!(suspend_outcome(before, after, None), Some(true));
     }
 
     #[test]
@@ -7211,11 +7964,11 @@ mod tests {
             fn volume(&mut self) -> Option<(u32, bool)> { None }
             fn set_volume(&mut self, _: (u32, bool), _: bool) {}
             fn close_ui_audio(&mut self) { self.events.push("close_ui_audio"); }
-            fn suspend(&mut self, _: SuspendOrigin) -> bool {
+            fn suspend(&mut self, _: SuspendOrigin, _: Watch) -> SuspendResult {
                 self.events.push("suspend");
                 self.suspends += 1;
                 self.clock += if self.suspends == 1 { 60.0 } else { 10.0 };
-                true
+                SuspendResult::Slept
             }
             fn resumed(&mut self) { self.events.push("resumed"); }
             fn wait_for_hooks(&mut self) {}
@@ -7238,7 +7991,7 @@ mod tests {
 
         let mut steps = AudioOrderSteps { events: Vec::new(), suspends: 0, clock: 100.0 };
         let plan = crate::auto_off::Plan::new(100.0, 1, 60.0);
-        deep_sequence(&mut steps, Some(plan), SuspendOrigin::PowerKey);
+        run_sequence(&mut steps, Some(plan), SuspendOrigin::PowerKey);
         assert_eq!(steps.suspends, 2, "expected initial suspend and charger re-suspend");
         let close_positions: Vec<usize> = steps.events.iter().enumerate()
             .filter_map(|(i, e)| (*e == "close_ui_audio").then_some(i))

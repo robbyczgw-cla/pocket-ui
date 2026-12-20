@@ -140,6 +140,24 @@ esac
     assert all(v != 'on' for c, v in trace() if c in ['speaker', 'headphone'])
     print('PASS: first restore with a muted physical slider never enables an amplifier')
 
+    # Whitelist check (volume:117): only empty/missing or "mute" mutes on boot; every other FN
+    # switch mode (nothing, fast_forward, night_light, leds_off) must NEVER silence boot audio!
+    for mode in ['nothing', 'fast_forward', 'night_light', 'leds_off', 'future_mode']:
+        (d / 'brick-muted').unlink(missing_ok=True)
+        (d / 'slider-cfg').write_text(mode + '\n')
+        (d / 'trace').write_text('')
+        run('volume', 'restore')
+        assert not (d / 'brick-muted').exists(), f'mode {mode!r} must NOT mute on volume restore'
+    for mute_cfg in ['', 'mute\n', '  mute \r\n']:
+        (d / 'brick-muted').unlink(missing_ok=True)
+        (d / 'slider-cfg').write_text(mute_cfg)
+        (d / 'trace').write_text('')
+        run('volume', 'restore')
+        assert (d / 'brick-muted').exists(), f'mute config {mute_cfg!r} must mute on volume restore'
+        assert all(v != 'on' for c, v in trace() if c in ['speaker', 'headphone'])
+    (d / 'slider-cfg').unlink(missing_ok=True)
+    print('PASS: volume restore strictly whitelists empty/mute and never mutes new FN switch modes')
+
     # Upgrade from either shipped curve: no surprise increase on the codec OR Bluetooth.
     env.pop('BRICK_HW')
     (d / 'brick-muted').unlink(missing_ok=True)

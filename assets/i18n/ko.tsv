@@ -7136,6 +7136,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD에는 BIOS가 필요해요. 선택한 폴더에 syscard3.pce를 넣고 게임 점검을 실행하세요.
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD에는 BIOS가 필요해요: syscard3.pce를 ROMs/bios에 넣으세요.
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD에는 BIOS가 필요해요: syscard3.pce를 게임 옆의 bios 폴더에 넣으세요.
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD에는 BIOS가 필요해요. 선택한 폴더에 bios_CD_U.bin, bios_CD_E.bin 또는 bios_CD_J.bin을 넣고 게임 점검을 실행하세요.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD에는 BIOS가 필요해요: bios_CD_U.bin, bios_CD_E.bin 또는 bios_CD_J.bin을 ROMs/bios에 넣으세요.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD에는 BIOS가 필요해요: bios_CD_U.bin, bios_CD_E.bin 또는 bios_CD_J.bin을 게임 옆의 bios 폴더에 넣으세요.
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System에는 BIOS가 필요해요. 선택한 폴더에 disksys.rom을 넣고 게임 점검을 실행하세요.
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System에는 BIOS가 필요해요: disksys.rom을 ROMs/bios에 넣으세요.
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System에는 BIOS가 필요해요: disksys.rom을 게임 옆의 bios 폴더에 넣으세요.
@@ -7496,6 +7499,11 @@ Toggle switches fast-forward on and off.	토글은 누를 때마다 빨리감기
 Hold fast-forwards only while the button is held.	길게 누르기는 누르고 있는 동안만 빨리감기합니다.
 Button or chord held to rewind.	길게 눌러 되감는 버튼이나 조합입니다.
 A single button is reserved for rewind and not sent to the game.	단독 버튼은 되감기 전용으로 게임에 전달되지 않습니다.
+{s} turns fast-forward on and off.	{s}로 빨리감기를 켜고 꺼요.
+Hold {s} to fast-forward.	{s}를 길게 눌러 빨리감기해요.
+Fast-forward button is off.	빨리감기 버튼이 꺼져 있어요.
+Hold {s}. Uses extra battery.	{s}를 길게 누르세요. 배터리를 조금 더 써요.
+Rewind button is off. Uses extra battery.	되감기 버튼이 꺼져 있어요. 배터리를 조금 더 써요.
 Toggle	토글
 Menu + R2	메뉴 + R2
 Menu + L2	메뉴 + L2
@@ -7663,3 +7671,8 @@ Save slots are off in Kids mode	키즈 모드에서는 저장 슬롯이 꺼져 �
 Tap Load again to go back to slot {n}.	슬롯 {n}으로 돌아가려면 불러오기를 다시 탭하세요.
 Tap Save again to replace slot {n}.	슬롯 {n}을 덮어쓰려면 저장을 다시 탭하세요.
 {n} of {n2} points	{n}/{n2}점
+Full back	뒷면 크게
+Look: {s}	화면 스타일: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	예시 게임입니다. X로 시작 시 자동 이어하기를 켭니다.
+Pick how your shelf looks with your own games. X enables auto-resume.	내 게임 미리보기. X로 시작 시 자동 이어하기를 켭니다.
+Easy + Quick	간편 + 빠르게

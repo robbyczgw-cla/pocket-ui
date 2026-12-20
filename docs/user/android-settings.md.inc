@@ -7,14 +7,19 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 
 | Category | What is inside |
 |---|---|
-| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, style, theme (seven colour themes plus 80s, 90s, 2000s and Firefly rooms, shared across Barlow and Retro), text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
+| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, style, theme (eleven colour themes plus 80s, 90s, 2000s and Firefly rooms, shared across Barlow and Retro), text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
 | Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. DS and 3DS games in the built-in player use both screens, with the touch screen below, also while it is off. |
 | Controls | Buttons (Button symbols and Game buttons: Auto, Xbox or Nintendo, in case A and B are swapped in games) and Game rumble (global On/Off; Off overrides each game's own Rumble option). Pair external controllers in Android's settings. |
 | Playing | Emulators (pick the player or app per console, plus pause menu in emulator apps), Remind me where I was, screen frames, Photos of big moments and RetroAchievements. |
 | Games | Shelf space, RomM, Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Systems on the shelf, Hidden games (restore titles you hid from the shelf), Curator, Screenshots and Ports & apps. |
-| System | Updates, Language, Home app, Android extras, Save backup (export and import your saves and save states), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen and Run in background). |
+| System | Updates, Language, Home app, Android extras, Save backup (export and import your saves and save states), Artwork storage (keep downloaded covers, pictures and manuals on internal storage or a memory card), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen and Run in background). |
 | Help & tools | Shortcuts (essential controls on one page; also opens with **X** anywhere in Settings), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
 | Connections | Web companion: your library in any browser on your home network, at the address the page shows (it ends in `:8080`). Browse and filter your games, star favourites, set play status, rating and notes, change covers and upload games. Every browser pairs once with a code from **Pair a browser**. |
+
+## Choose a look
+
+Open Settings → Look → **Layout** to choose Shelf, Easy, Split or Cabinet. If you used Minimal or Cards, your shelf
+now opens in Split.
 
 ## Emulators
 
@@ -121,12 +126,27 @@ the notice. Install whenever you're ready under Settings › System › **Update
 that version again until a newer release comes out (if you swipe pocket-ui away from Recents before dismissing it, the
 banner returns next time).
 
+## Unexpected shutdowns and crashes
+
+A freeze or power loss can shut the device down. A crash can close a game or restart pocket-ui.
+Your games and saves are safe. You may lose unsaved progress.
+
+## Report a problem
+
+Open Settings → Help & tools → **Report a problem** and share the report with a short description of what happened.
+If you see **Last restart** in the same menu, you can also share its code.
+
+## Settings reset to defaults
+
+pocket-ui couldn't read your settings file or its backup, so it loaded the defaults. Your games and saves are safe.
+Open Settings to choose your preferences again.
+
 ## Save backup
 
 Settings › System › **Save backup** protects your progress across reinstalls and handheld switches (Android deletes an app's private data when you uninstall it).
 
 - **Save mirror:** mirrors built-in saves, save states and central settings into a visible `pocket-ui/` folder on internal storage or a removable card (great for Syncthing and computer backups). Uses atomic writes, never follows symlinks, and never overwrites newer saves.
-- **Emulator app saves:** snapshots visible saves from Dolphin, DuckStation, PPSSPP, NetherSX2 / AetherSX2 and Azahar / Citra into `pocket-ui/standalone-saves/` without blocking any emulator.
+- **Emulator app saves:** snapshots visible saves from Dolphin, DuckStation, PPSSPP, ARMSX2, NetherSX2 / AetherSX2 and Azahar / Citra into `pocket-ui/standalone-saves/` without blocking any emulator.
 - **Mirror now & Restore from folder:** update your `pocket-ui/` folder right away, or restore saves and settings from an existing folder without overwriting newer local files. On a fresh install, pocket-ui detects an existing `pocket-ui/` folder and restores it automatically.
 - **Export saves:** packs all in-game saves, save states and slot thumbnails from pocket-ui's built-in player into a single `pocket-ui-saves-<date>.zip` wherever you choose in Android's file picker.
 - **Import saves:** restores from a backup ZIP. Games with no local saves restore right away. Where saves already exist, you choose **Keep the saves here** (fill in missing saves only) or **Use the backup's saves** (overwrite). Nothing is overwritten without asking, and incomplete backups are rejected automatically.

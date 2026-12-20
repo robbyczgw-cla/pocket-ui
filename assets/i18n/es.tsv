@@ -4985,7 +4985,7 @@ Add more…	Añadir más…
 Add games…	Añadir juegos…
 I'll add games later	Añadiré juegos más tarde
 Style	Estilo
-How your games stand	Cómo se colocan tus juegos
+How your games stand	Vista de juegos
 Dark or light, the colours and the type of every page. The look stays as you picked it.	Oscuro o claro, los colores y la letra de cada página. La disposición se queda como la elegiste.
 Pick how your shelf looks. Shown with sample games until yours arrive.	Elige cómo se colocan tus juegos. Con juegos de ejemplo hasta que estén los tuyos.
 Pick how your shelf looks with your own games. Try each one.	Elige cómo se colocan tus juegos. Son tus propios juegos: prueba cada una.
@@ -7140,6 +7140,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD necesita una BIOS. Añade syscard3.pce a una carpeta seleccionada y ejecuta Revisar juegos.
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD necesita una BIOS: pon syscard3.pce en ROMs/bios.
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD necesita una BIOS: pon syscard3.pce en una carpeta llamada bios junto a tus juegos.
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD necesita una BIOS. Añade bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin a una carpeta seleccionada y ejecuta Revisar juegos.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD necesita una BIOS: pon bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin en ROMs/bios.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD necesita una BIOS: pon bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin en una carpeta llamada bios junto a tus juegos.
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System necesita una BIOS. Añade disksys.rom a una carpeta seleccionada y ejecuta Revisar juegos.
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System necesita una BIOS: pon disksys.rom en ROMs/bios.
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System necesita una BIOS: pon disksys.rom en una carpeta llamada bios junto a tus juegos.
@@ -7500,6 +7503,11 @@ Toggle switches fast-forward on and off.	Alternar enciende y apaga el avance rá
 Hold fast-forwards only while the button is held.	Mantener acelera solo mientras mantienes el botón.
 Button or chord held to rewind.	Botón o combinación mantenida para rebobinar.
 A single button is reserved for rewind and not sent to the game.	Un botón único se reserva para rebobinar y no llega al juego.
+{s} turns fast-forward on and off.	{s} activa y desactiva el avance rápido.
+Hold {s} to fast-forward.	Mantén pulsado {s} para el avance rápido.
+Fast-forward button is off.	El botón de avance rápido está desactivado.
+Hold {s}. Uses extra battery.	Mantén pulsado {s}. Gasta algo más de energía.
+Rewind button is off. Uses extra battery.	El botón de rebobinar está desactivado. Gasta algo más de energía.
 Toggle	Alternar
 Menu + R2	Menú + R2
 Menu + L2	Menú + L2
@@ -7667,3 +7675,8 @@ Pixel Transparency, GBA colours	Transparencia píxel, colores GBA
 Reflective LCD backing with soft pixel shadows and a fine grid.	Fondo LCD reflectante con suaves sombras de píxel y rejilla fina.
 Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Fondo LCD reflectante, sombras y rejilla, con los colores de la GBA.
 A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Fondo LCD reflectante con textura de papel, sutiles sombras de píxel y rejilla fina, ajustado a cada portátil. Añade al cuadro en lugar de quitarle.
+Full back	Reverso
+Look: {s}	Aspecto: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	Juegos de muestra. Con X retomas la partida al encender.
+Pick how your shelf looks with your own games. X enables auto-resume.	Vista previa con tus juegos. Con X retomas la partida al encender.
+Easy + Quick	Fácil + Rápido

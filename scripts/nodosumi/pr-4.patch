@@ -1,0 +1,95 @@
+diff --git a/src/core/exception_handler.c b/src/core/exception_handler.c
+index f0e8ca5..f26a439 100644
+--- a/src/core/exception_handler.c
++++ b/src/core/exception_handler.c
+@@ -57,6 +57,14 @@ void exception_handler_remove(struct exception_handler *handler) {
+   }
+ }
+ 
++void exception_handler_reinstall() {
++#if PLATFORM_LINUX
++  if (!list_empty(&live_handlers)) {
++    exception_handler_reinstall_platform();
++  }
++#endif
++}
++
+ int exception_handler_handle(struct exception_state *ex) {
+   list_for_each_entry(handler, &live_handlers, struct exception_handler, it) {
+     if (handler->cb(handler->data, ex)) {
+diff --git a/src/core/exception_handler.h b/src/core/exception_handler.h
+index 14250f4..54651b0 100644
+--- a/src/core/exception_handler.h
++++ b/src/core/exception_handler.h
+@@ -48,10 +48,17 @@ struct exception_state {
+ 
+ int exception_handler_install_platform();
+ void exception_handler_uninstall_platform();
++void exception_handler_reinstall_platform();
+ 
+ struct exception_handler *exception_handler_add(void *data,
+                                                 exception_handler_cb cb);
+ void exception_handler_remove(struct exception_handler *handler);
+ int exception_handler_handle(struct exception_state *ex);
+ 
++/* re-arm the signal handlers. a frontend may install its own SIGSEGV handler
++   after the core loaded (retroarch's terminal keyboard handler does this when
++   stdin is a tty), clobbering the fastmem handler. call this after the
++   frontend has finished initializing. */
++void exception_handler_reinstall();
++
+ #endif
+diff --git a/src/core/exception_handler_linux.c b/src/core/exception_handler_linux.c
+index d2bf47a..837acd0 100644
+--- a/src/core/exception_handler_linux.c
++++ b/src/core/exception_handler_linux.c
+@@ -134,6 +134,18 @@ int exception_handler_install_platform() {
+   return 1;
+ }
+ 
++void exception_handler_reinstall_platform() {
++  struct sigaction new_sa;
++  new_sa.sa_flags = SA_SIGINFO;
++  sigemptyset(&new_sa.sa_mask);
++  new_sa.sa_sigaction = &signal_handler;
++
++  /* keep the handlers captured at the first install, so an unhandled fault
++     still ends up in whatever the frontend or the default action wants */
++  sigaction(SIGSEGV, &new_sa, NULL);
++  sigaction(SIGILL, &new_sa, NULL);
++}
++
+ void exception_handler_uninstall_platform() {
+   sigaction(SIGSEGV, &old_sigsegv, NULL);
+   sigaction(SIGILL, &old_sigill, NULL);
+diff --git a/src/host/retro_host.c b/src/host/retro_host.c
+index 8cdaf35..498eaa7 100644
+--- a/src/host/retro_host.c
++++ b/src/host/retro_host.c
+@@ -4,6 +4,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "core/core.h"
++#include "core/exception_handler.h"
+ #include "core/filesystem.h"
+ #include "core/ftrace.h"
+ #include "core/string.h"
+@@ -957,6 +958,18 @@ void retro_run() {
+     g_stats = getenv("NODOSUMI_STATS") != NULL;
+   }
+ 
++#if PLATFORM_LINUX
++  /* retroarch installs a SIGSEGV handler to restore the terminal when stdin
++     is a tty, after the core has already installed its fastmem handler. that
++     hides every mmio access behind a crash. put the core's handler back now
++     that the frontend has finished initializing. */
++  static int exc_reinstalled;
++  if (!exc_reinstalled) {
++    exception_handler_reinstall();
++    exc_reinstalled = 1;
++  }
++#endif
++
+   static int ft_named;
+   if (!ft_named) {
+     ftrace_thread("video");

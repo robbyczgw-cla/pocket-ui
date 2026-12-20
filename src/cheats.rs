@@ -79,7 +79,7 @@ pub fn folder(system: &str) -> Option<&'static str> {
         "mastersystem" | "sms" => "Sega - Master System - Mark III",
         "gamegear" | "ggh" => "Sega - Game Gear",
         "sega32x" => "Sega - 32X",
-        "segacd" | "megacd" => "Sega - Mega-CD - Sega CD",
+        "segacd" | "megacd" | "megacdjp" => "Sega - Mega-CD - Sega CD",
         "pcengine" | "tg16" => "NEC - PC Engine - TurboGrafx 16",
         "pcenginecd" | "tg16cd" => "NEC - PC Engine CD - TurboGrafx-CD",
         "supergrafx" => "NEC - PC Engine SuperGrafx",

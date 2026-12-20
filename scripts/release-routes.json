@@ -8,6 +8,7 @@
       "nes": ["pocket-core", "nestopia", "base"],
       "snes": ["pocket-core", "snes9x", "base"],
       "megadrive": ["pocket-core", "genesis_plus_gx", "base"],
+      "segacd": ["pocket-core", "genesis_plus_gx", "base"],
       "mastersystem": ["pocket-core", "gearsystem", "base"],
       "gamegear": ["pocket-core", "gearsystem", "base"],
       "sg-1000": ["pocket-core", "gearsystem", "base"],
@@ -47,6 +48,7 @@
       "nes": ["pocket-core", "fceumm", "base"],
       "snes": ["pocket-core", "snes9x", "base"],
       "megadrive": ["pocket-core", "genesis_plus_gx", "base"],
+      "segacd": ["pocket-core", "genesis_plus_gx", "base"],
       "mastersystem": ["pocket-core", "genesis_plus_gx", "base"],
       "gamegear": ["pocket-core", "genesis_plus_gx", "base"],
       "sg-1000": ["pocket-core", "genesis_plus_gx", "base"],
@@ -240,6 +242,16 @@
         "POCKETUI_BRICK_STANDALONE": "1",
         "POCKETUI_BRICK_CARD": "/mnt/SDCARD/pocket-ui"
       },
+      "variants": {
+        "dreamcast-nodosumi": {
+          "files": {
+            "/storage/.config/system/configs/system.cfg": "dreamcast.emulator=pocket-core\ndreamcast.core=nodosumi\n"
+          },
+          "routes": {
+            "dreamcast": ["pocket-core", "nodosumi", "payload"]
+          }
+        }
+      },
       "routes": {
         "gb": ["pocket-core", "gambatte", "payload"],
         "gbc": ["pocket-core", "gambatte", "payload"],
@@ -247,6 +259,7 @@
         "nes": ["pocket-core", "nestopia", "payload"],
         "snes": ["pocket-core", "snes9x", "payload"],
         "megadrive": ["pocket-core", "picodrive", "payload"],
+        "segacd": ["pocket-core", "picodrive", "payload"],
         "mastersystem": ["pocket-core", "picodrive", "payload"],
         "gamegear": ["pocket-core", "picodrive", "payload"],
         "pcengine": ["pocket-core", "beetle_pce_fast", "payload"],

@@ -1,0 +1,5 @@
+• Sega CD / Mega-CD läuft jetzt im integrierten Player (BIOS in ROMs/bios)
+• 3D-Hülle mit Vollbild-Rückseite (Y zum Lesen, R2 zum Zoomen) und flüssigerem Drehen
+• Zweitbildschirm aktualisiert Spielstände und Erfolge im Hintergrund, flüssigere 3D-Frames
+• ARMSX2 (PS2) und vollständiger Konfig-Spiegel im Save-Backup; pausiert beim Spielen
+• Schnellere Shader, dynamische Hotkey-Hinweise in allen 10 Sprachen und klarere BIOS-/Absturz-Hinweise

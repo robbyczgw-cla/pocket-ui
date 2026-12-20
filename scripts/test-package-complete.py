@@ -50,7 +50,7 @@ class Brick(unittest.TestCase):
 
     def test_card_with_every_core_s_files_is_complete(self):
         with tempfile.TemporaryDirectory() as t:
-            card = self.card(t, ['gambatte', 'ppsspp', 'scummvm'], SCUMM + complete.PSP)
+            card = self.card(t, ['gambatte', 'ppsspp', 'scummvm', 'flycast', 'nodosumi'], SCUMM + complete.PSP)
             self.assertEqual(run('brick', card)[0], 0)
 
     def test_an_empty_system_file_counts_as_missing(self):

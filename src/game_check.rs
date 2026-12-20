@@ -228,7 +228,7 @@ const KNOWN_BIOS: &[SystemBios] = &[
         tip: Some("PlayStation games start without a BIOS, and a few run better with one."),
     },
     SystemBios {
-        systems: &["segacd", "megacd"],
+        systems: &["segacd", "megacd", "megacdjp"],
         files: &[k("bios_CD_U.bin", 131072, 0xC6D10268), k("bios_CD_E.bin", 131072, 0x529AC15A), k("bios_CD_J.bin", 131072, 0x9D2DA8F2)],
         tip: None,
     },

@@ -165,12 +165,31 @@ impl App {
         let sel = sel.min(lines.len().saturating_sub(1));
         let font = 34u32;
         let row = pocket_ui::type_scale::row(54, font);
-        // Under the rows: the selected row's explanation, then any notes. On the top-level overview
-        // (4 calm group rows) reserve just enough room for its 1-2 line blurb and notes so all 4
-        // groups fit without scrolling on 1280x720.
+        // Reserve two lines for every explanation. On narrow screens and in longer
+        // translations the overview needs more. Size it once for all choices so
+        // changing rows never moves the notes or changes how many rows fit.
+        let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
         let hints_top = pocket_ui::kit::hint_bar_top(c.h) - 16;
+        let desc_step = pocket_ui::type_scale::line(NU_SMALL, 12);
+        let mut desc_lines = 2;
+        let mut desc_inset = 30;
+        if matches!(page.mode, Mode::List) {
+            for (_, _, desc) in &lines {
+                let mut count = 0;
+                for line in desc.lines() {
+                    let wrapped = self.text.wrap(Face::Body, NU_SMALL, line, width);
+                    // Leave clear space under the full height of the selection bar.
+                    if let Some(first) = wrapped.first().filter(|_| count == 0) {
+                        desc_inset = desc_inset.max(self.text.ink_top(Face::Body, NU_SMALL, first) + 10);
+                    }
+                    count += wrapped.len();
+                }
+                desc_lines = desc_lines.max(count);
+            }
+        }
+        let desc_height = desc_lines as i32 * desc_step;
         let below = match page.mode {
-            Mode::List => 2 * pocket_ui::type_scale::line(NU_SMALL, 12) + 2 * pocket_ui::type_scale::line(24, 8) + 28,
+            Mode::List => desc_height + 2 * pocket_ui::type_scale::line(24, 8) + desc_inset,
             _ => 4 * pocket_ui::type_scale::line(NU_SMALL, 12) + 3 * pocket_ui::type_scale::line(24, 8) + 28,
         };
         let visible = (((hints_top - top - below) / row).max(3) as usize).min(lines.len().max(1));
@@ -220,19 +239,23 @@ impl App {
         }
 
         // What the selected row is for, then where the settings come from.
-        let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
-        let mut y = top + visible as i32 * row + 30;
-        let desc = lines.get(sel).map(|l| l.2.clone()).unwrap_or_default();
+        let desc_top = top + visible as i32 * row + desc_inset;
+        let desc = lines.get(sel).map_or("", |l| l.2.as_str());
         // Lower by as much as its first line's letters would meet the last row's name (Vietnamese marks in Large on the
         // 720x720 square reached into "Phím tắt: Lưu trạng thái").
         let last_base = top + (visible as i32 - 1) * row + row / 2 + pocket_ui::type_scale::mid(font);
-        if let (Some((last, _, _)), Some(first_line)) = (lines.get(first + visible - 1), desc.lines().next()) {
-            y += self.text.lower_under((Face::Body, font, last), (Face::Body, NU_SMALL, first_line), y - last_base);
-        }
+        let last = lines.get(first + visible - 1).map_or("", |l| l.0.as_str());
+        let clear = lines.iter().enumerate()
+            .filter(|(i, _)| *i == sel || matches!(page.mode, Mode::List))
+            .filter_map(|(_, l)| l.2.lines().next())
+            .map(|line| self.text.lower_under((Face::Body, font, last), (Face::Body, NU_SMALL, line), desc_top - last_base))
+            .max().unwrap_or(0);
+        let mut y = desc_top + clear;
         for line in desc.lines() {
-            y = self.text.paragraph(c, Face::Body, NU_SMALL, (left, y), width, pocket_ui::type_scale::line(NU_SMALL, 12), hints_top, pal().dust, line);
+            y = self.text.paragraph(c, Face::Body, NU_SMALL, (left, y), width, desc_step, hints_top, pal().dust, line);
         }
-        y += 8;
+        // Keep the reserved space even for a single line.
+        y = y.max(desc_top + clear + desc_height) + 8;
         let mut notes: Vec<(String, u32)> = Vec::new();
         if let Some(n) = &page.note {
             notes.push((n.clone(), pal().amber));

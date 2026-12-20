@@ -4,11 +4,15 @@
 //! the game when it hit Continue. Taps on the desk or the reading while playing stay Java's: they never come here, and
 //! `nativeLowerTap` acts only under the pause menu's main page anyway. All on the GL thread, as the player itself.
 //!
-//! While a one-screen game plays, the companion's home is the companion deck (`pocket_ui::companion_deck`): painted here
-//! on the GL thread whenever what it shows changed (never every frame), handed to Java as pixels (`nativeCompanionPixels`,
-//! any thread), and its taps act through the player's own functions (`nativeCompanionTap`).
+//! While a one-screen game plays, the companion's home is the companion deck (`pocket_ui::companion_deck`): disk slot
+//! and achievement checks plus software painting run asynchronously on the dedicated `pocket-companion` worker thread
+//! (`player_lower_core`) with reusable pixel buffers and dirty-flag gating, keeping the game GL thread free of disk I/O,
+//! 8+ MiB allocations, and CPU rendering stalls.
 
-use super::{Menu, PLAYER};
+use super::{
+    player_lower_core::{now_secs, CompanionInputs, CompanionState, PictureSlot},
+    Menu, PLAYER,
+};
 use jni::{
     errors::LogErrorAndDefault,
     objects::{JClass, JIntArray, JObject, JString},
@@ -16,152 +20,54 @@ use jni::{
     EnvUnowned,
 };
 use pocket_ui::{
-    companion_deck::{self as deck, Decision, Model, Page},
+    companion_deck::{self as deck, Decision, Page},
     lower_deck::LowerDeck,
 };
 use std::{
     cell::RefCell,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
-    time::{Duration, Instant},
+    sync::{atomic::AtomicU64, Arc, Mutex, OnceLock},
 };
 
 thread_local! {
     static LOWER: RefCell<Option<LowerDeck>> = const { RefCell::new(None) };
-    static COMPANION: RefCell<Option<Companion>> = const { RefCell::new(None) };
+    static COMPANION: RefCell<Option<CompanionState>> = const { RefCell::new(None) };
 }
 
-/// The companion deck's last picture for Java: width, height, its generation and pixels (0xAARRGGBB). Written on the GL
-/// thread, taken by Java's reader thread.
-static PICTURE: Mutex<Option<(u32, u32, u64, Vec<u32>)>> = Mutex::new(None);
+/// Shared picture handoff + reusable pixel buffer pool between the companion worker thread and Java's reader thread.
+static PICTURES: OnceLock<Arc<Mutex<PictureSlot>>> = OnceLock::new();
 
 /// The companion deck's pictures are numbered as they are painted, over the whole session (a new window's deck goes on
 /// counting): Java hands the number of the picture on the panel back with a tap, and a tap on any but the last one
 /// does nothing (`companion_deck::tap`).
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+static GENERATION: OnceLock<Arc<AtomicU64>> = OnceLock::new();
+
+fn pictures() -> Arc<Mutex<PictureSlot>> {
+    Arc::clone(PICTURES.get_or_init(|| Arc::new(Mutex::new(PictureSlot::default()))))
+}
+
+fn generation() -> Arc<AtomicU64> {
+    Arc::clone(GENERATION.get_or_init(|| Arc::new(AtomicU64::new(0))))
+}
 
 /// `nativeLowerState`'s bit: the companion deck has a new picture (`nativeCompanionPixels`).
 const COMPANION_CHANGED: i32 = 0x20;
 /// `nativeCompanionTap`'s answers Java acts on.
 const TAP_READING: jint = 2;
 const TAP_SCREEN_OFF: jint = 3;
-/// How often the slots' files and the achievements' list are looked at while the deck shows.
-const LOOK_EVERY: Duration = Duration::from_millis(500);
-/// How long a button's answer stays under the slots.
-const SAID_FOR: Duration = Duration::from_secs(5);
 
-/// The companion deck on the GL thread: what it shows, where its places are, and what it was painted from.
-struct Companion {
-    model: Model,
-    layout: deck::Layout,
-    size: (u32, u32),
-    /// The lower panel's pixels an inch and Android's density class (`touch_px`).
-    ppi: Option<f32>,
-    dpi: f32,
-    text: pocket_ui::text::Text,
-    /// The generation of the picture last painted (its places are `layout`).
-    painted: u64,
-    /// The achievements list's file and its time.
-    list_stamp: Option<std::time::SystemTime>,
-    looked: Option<Instant>,
-    said_at: Option<Instant>,
-    started: Instant,
-    dirty: bool,
-    /// A picture Java hasn't been told of yet.
-    fresh: bool,
-    /// True while the pause menu was open on the previous tick, so resuming immediately refreshes slot thumbnails.
-    was_paused: bool,
-}
-
-impl Companion {
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
-    }
-
-    fn say(&mut self, line: String) {
-        self.model.message = line;
-        self.said_at = Some(Instant::now());
-        self.dirty = true;
-    }
-
-    /// Brings the model up to the player's state; true when the picture must be painted again.
-    fn refresh(&mut self, p: &super::Player) -> bool {
-        let (ff, muted, base, title) = p.companion_state();
-        let no_states = p.companion_no_states();
-        if ff != self.model.fast_forward || muted != self.model.muted || no_states != self.model.no_states.as_deref() || title != self.model.title {
-            (self.model.fast_forward, self.model.muted) = (ff, muted);
-            self.model.no_states = no_states.map(str::to_string);
-            self.model.title = title.to_string();
-            self.dirty = true;
-        }
-        if self.model.armed.is_some_and(|a| !a.live(self.now_ms())) {
-            self.model.armed = None;
-            self.dirty = true;
-        }
-        if self.said_at.is_some_and(|t| t.elapsed() >= SAID_FOR) {
-            self.said_at = None;
-            self.model.message.clear();
-            self.dirty = true;
-        }
-        if self.looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
-            self.looked = Some(Instant::now());
-            if deck::look_at_slots(&mut self.model, base) {
-                self.model.now_secs = now_secs();
-                self.dirty = true;
-            }
-            self.look_at_achievements(p);
-        }
-        std::mem::take(&mut self.dirty)
-    }
-
-    /// The session's list as it last wrote it (no request: the session writes it on unlocks and when asked), read again
-    /// when the file changed. Without a session (no account signed in) there is no list and no tab for it.
-    fn look_at_achievements(&mut self, p: &super::Player) {
-        let Some((file, rom)) = p.companion_trophies_file() else { return };
-        let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-        if stamp == self.list_stamp && self.model.trophies.is_some() {
-            return;
-        }
-        self.list_stamp = stamp;
-        let list = pocket_ui::achievements::snapshot::Snapshot::read(&file, &rom)
-            .unwrap_or(pocket_ui::achievements::snapshot::Snapshot { state: pocket_ui::achievements::snapshot::State::Loading, ..Default::default() });
-        self.model.trophies = Some(deck::Trophies::Live(list));
-        self.dirty = true;
-    }
-
-    /// Paints the deck at the lower panel's own size and type (its millimetres, `type_scale::on_second_display`) and
-    /// hands the pixels over. The player sets the main display's step and type again before its next frame.
-    fn paint(&mut self) {
-        let (w, h) = self.size;
-        if w == 0 || h == 0 {
-            return;
-        }
-        pocket_ui::scaled_layout::set_step((w, h), (w, h));
-        pocket_ui::type_scale::set_second_ppi(self.ppi);
-        let touch = deck::touch_px(self.ppi, self.dpi, h as i32);
-        let mut px = vec![0u32; (w * h) as usize];
-        let now = self.now_ms();
-        let (layout, _) = pocket_ui::type_scale::on_second_display((w, h), (w, h), || {
-            let mut c = pocket_ui::gfx::Canvas::new(&mut px, w, h);
-            deck::paint(&mut c, &mut self.text, &self.model, touch, now)
-        });
-        self.layout = layout;
-        self.painted = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-        for p in &mut px {
-            *p |= 0xff00_0000;
-        }
-        *PICTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, h, self.painted, px));
-        self.fresh = true;
+fn companion_inputs(p: &super::Player) -> CompanionInputs<'_> {
+    let (fast_forward, muted, base, title) = p.companion_state();
+    CompanionInputs {
+        fast_forward,
+        muted,
+        base,
+        title,
+        no_states: p.companion_no_states(),
+        trophies_file: p.companion_trophies_file(),
     }
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// Drops the GL thread's lower-deck state when the player session ends.
+/// Drops the GL thread's lower-deck state when the player session ends and releases cached pixel buffers.
 pub(super) fn clear() {
     LOWER.with(|l| {
         l.borrow_mut().take();
@@ -169,29 +75,23 @@ pub(super) fn clear() {
     COMPANION.with(|c| {
         c.borrow_mut().take();
     });
-    PICTURE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(slot) = PICTURES.get() {
+        slot.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
-/// After a frame, while the game plays and the companion is up: the deck brought up to the player's state and painted
-/// again when that changed. Frozen while paused; refreshes slots immediately on resume. True when Java should take the
+/// After a frame, while the game plays and the companion is up: drains completed worker pictures and schedules
+/// off-thread dirty/disk checks without touching disk or painting on the GL thread. True when Java should take the
 /// new picture.
 fn companion_tick(paused: bool) -> bool {
     COMPANION.with(|c| {
         let mut c = c.borrow_mut();
         let Some(comp) = c.as_mut() else { return false };
-        if paused {
-            comp.was_paused = true;
-            return false;
-        }
-        if comp.was_paused {
-            comp.was_paused = false;
-            comp.looked = None;
-        }
-        let changed = PLAYER.with(|p| p.borrow().as_ref().is_some_and(|p| !p.paused && comp.refresh(p)));
-        if changed {
-            comp.paint();
-        }
-        std::mem::take(&mut comp.fresh)
+        PLAYER.with(|p| {
+            let p = p.borrow();
+            let inputs = p.as_ref().filter(|p| !p.paused).map(companion_inputs);
+            comp.tick(paused, inputs)
+        })
     })
 }
 
@@ -203,7 +103,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeLowerOpen(mut 
         .with_env(|env| Ok::<_, jni::errors::Error>((super::string(env, &mode), super::string(env, &picture))))
         .resolve::<LogErrorAndDefault>();
     let Some(lower) = LowerDeck::open(&mode, std::path::Path::new(&picture)) else { return };
-    if lower.missing_picture() {
+    if !picture.is_empty() && lower.missing_picture() {
         log::warn!("lower display: no paused deck in {picture:?}, black under the pause");
     }
     LOWER.with(|l| *l.borrow_mut() = Some(lower));
@@ -246,48 +146,38 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionOpen(_:
     }
     let size = (w as u32, h as u32);
     let ppi = pocket_ui::type_scale::android_ppi_from(xdpi, ydpi, dpi as f32, size);
+    let reading = deck::Reading::from_tab(reading);
     COMPANION.with(|c| {
         let mut c = c.borrow_mut();
         let comp = c.get_or_insert_with(|| {
             log::info!("lower display: companion deck {w}x{h} ppi {ppi:?}");
-            Companion {
-                model: Model::default(),
-                layout: deck::Layout::default(),
-                size,
-                ppi,
-                dpi: dpi as f32,
-                text: pocket_ui::text::Text::builtin().following_font(),
-                painted: 0,
-                list_stamp: None,
-                looked: None,
-                said_at: None,
-                started: Instant::now(),
-                dirty: true,
-                fresh: false,
-                was_paused: false,
-            }
+            CompanionState::new(size, ppi, dpi as f32, pictures(), generation())
         });
-        (comp.size, comp.ppi, comp.dpi) = (size, ppi, dpi as f32);
-        comp.model.reading = deck::Reading::from_tab(reading);
-        comp.looked = None;
-        comp.dirty = true;
+        comp.reconfigure(size, ppi, dpi as f32, reading);
     });
 }
 
 /// The companion deck's picture as last painted: width, height, its generation (high and low 32 bits), then the
-/// pixels; null before the first.
+/// pixels; null before the first. Recycles the pixel buffer back into `PICTURES` immediately after the JNI copy.
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionPixels<'local>(mut env: EnvUnowned<'local>, _: JClass<'local>) -> JIntArray<'local> {
-    let Some((w, h, generation, px)) = PICTURE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return JIntArray::default() };
-    env.with_env(|env| {
-        let out = env.new_int_array(px.len() + 4)?;
-        out.set_region(env, 0, &[w as jint, h as jint, (generation >> 32) as u32 as jint, generation as u32 as jint])?;
-        // SAFETY of the cast: u32 and i32 have one layout; Java reads the same bits as ARGB.
-        let ints: &[jint] = unsafe { std::slice::from_raw_parts(px.as_ptr() as *const jint, px.len()) };
-        out.set_region(env, 4, ints)?;
-        Ok::<_, jni::errors::Error>(out)
-    })
-    .resolve::<LogErrorAndDefault>()
+    let Some(slot) = PICTURES.get() else { return JIntArray::default() };
+    let Some(frame) = slot.lock().unwrap_or_else(|e| e.into_inner()).take_pending() else {
+        return JIntArray::default();
+    };
+    let (w, h, generation, px) = (frame.width, frame.height, frame.generation, frame.pixels);
+    let array = env
+        .with_env(|env| {
+            let out = env.new_int_array(px.len() + 4)?;
+            out.set_region(env, 0, &[w as jint, h as jint, (generation >> 32) as u32 as jint, generation as u32 as jint])?;
+            // SAFETY of the cast: u32 and i32 have one layout; Java reads the same bits as ARGB.
+            let ints: &[jint] = unsafe { std::slice::from_raw_parts(px.as_ptr() as *const jint, px.len()) };
+            out.set_region(env, 4, ints)?;
+            Ok::<_, jni::errors::Error>(out)
+        })
+        .resolve::<LogErrorAndDefault>();
+    slot.lock().unwrap_or_else(|e| e.into_inner()).recycle(px);
+    array
 }
 
 /// A finger lifted on the companion deck at (`x`, `y`), the picture's own pixels, on the picture of generation
@@ -300,6 +190,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionTap(_: 
     COMPANION.with(|c| {
         let mut c = c.borrow_mut();
         let Some(comp) = c.as_mut() else { return 0 };
+        comp.poll_completed();
         PLAYER.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(p) = slot.as_mut() else { return 0 };
@@ -319,7 +210,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionTap(_: 
             if !matches!(decision, Decision::Arm(_)) {
                 comp.model.armed = None;
             }
-            comp.dirty = true;
+            comp.mark_dirty();
+            let mut check_disk = false;
             let answer = match decision {
                 Decision::Act(action) => {
                     let said = match action {
@@ -334,13 +226,15 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionTap(_: 
                         }
                     };
                     p.core.frontend_current();
-                    comp.model.print = None;
-                    comp.looked = None;
+                    comp.invalidate_slots();
+                    check_disk = true;
                     comp.say(said.unwrap_or_else(|e| e));
                     0
                 }
                 Decision::Arm(a) => {
                     comp.model.armed = Some(a);
+                    // The tap may have discovered a new save since the worker last read the cards.
+                    check_disk = true;
                     0
                 }
                 Decision::Refuse(why) => {
@@ -352,7 +246,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionTap(_: 
                     if page == Page::Achievements {
                         // The session writes its list now (no request: from what it holds).
                         p.companion_ask_achievements();
-                        comp.looked = None;
+                        comp.invalidate_look();
+                        check_disk = true;
                     }
                     0
                 }
@@ -364,9 +259,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionTap(_: 
                 Decision::ScreenOff => TAP_SCREEN_OFF,
                 Decision::Nothing => 0,
             };
-            // The picture follows at once; Java takes it after the next frame (`nativeLowerState`).
-            comp.refresh(p);
-            comp.paint();
+            // Schedule the updated picture on the companion worker immediately (zero GL thread stall);
+            // Java picks it up via `nativeLowerState` on the next frame once ready.
+            comp.schedule_now(companion_inputs(p), check_disk);
             answer
         })
     })
@@ -378,7 +273,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionClose(_
     COMPANION.with(|c| {
         c.borrow_mut().take();
     });
-    PICTURE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(slot) = PICTURES.get() {
+        slot.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 /// The first four slots for the paused deck (`lower_deck::slot_snapshot`): their fingerprint, then a line each, the

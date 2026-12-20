@@ -185,6 +185,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("genh", "megadrive"),
     ("ggh", "gamegear"),
     ("megacd", "segacd"),
+    ("megacdjp", "segacd"),
     ("tg16", "pcengine"),
     ("wiiware", "wii"),
     ("pc98", "pc-9800"),
@@ -390,6 +391,7 @@ pub fn core_name(core: &str) -> String {
         "parallel_n64" => "ParaLLEl N64",
         "ppsspp" => "PPSSPP",
         "flycast" => "Flycast",
+        "nodosumi" => "Nodosumi",
         "dsperate" => "DSperate",
         "melondsds" => "melonDS DS",
         "melonds" => "melonDS",
@@ -752,6 +754,7 @@ mod tests {
             ("ggh", "gamegear"),
             ("wiiware", "wii"),
             ("megacd", "segacd"),
+            ("megacdjp", "segacd"),
         ] {
             assert_eq!(for_system(alias).map(|c| c.id.as_str()), Some(id), "{alias}");
         }

@@ -530,6 +530,7 @@ fn average4(p: [u32; 4]) -> u32 {
 }
 
 /// The picture at (u, v) (0 to 1 across and down), smoothly between its pixels: (colour, cover 0 to 1).
+#[cfg(test)]
 #[inline]
 fn sample((w, h, px): (i32, i32, &[u32]), opaque: bool, u: f32, v: f32) -> (f32, f32, f32, f32) {
     let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
@@ -588,12 +589,39 @@ const SIDES: [(Part, [[i8; 3]; 4]); 6] = [
 /// How far the eye is from the box's middle, in box heights: a hand's length, a gentle perspective.
 const EYE: f32 = 4.5;
 
-/// The box's corners on screen and how far each is, for `yaw` and `pitch`, fitted into `room` (x, y, w, h) so that it
-/// stays inside at every turn and tilt (no zooming as it turns).
-fn project(size: (f32, f32, f32), room: (i32, i32, i32, i32), yaw: f32, pitch: f32) -> ([[f32; 3]; 8], f32) {
+/// Screen pixels per box height for a box `size` in `room`: as large as keeps it inside at every turn, level (no zooming
+/// as it turns), some of its tilt too (the rest is held inside by `project`).
+pub fn fit(size: (f32, f32, f32), room: (i32, i32, i32, i32)) -> f32 {
+    fit_for_extent(fit_extent(size), room)
+}
+
+/// Maximum projected half-width and half-height (at unit scale) across all turns and tilts of a box `size`.
+/// Depends only on `size`, so callers can cache it once per game box instead of re-projecting 72 turns every frame.
+pub fn fit_extent(size: (f32, f32, f32)) -> (f32, f32) {
+    let dims = dims(size);
+    let (mut far_x, mut far_y) = (1e-3f32, 1e-3f32);
+    for step in 0..72 {
+        // Room for some of the tilt at every turn; the rest of it where the box leaves room (`project`).
+        for p in [-0.6 * PITCH_MAX, 0.0, 0.6 * PITCH_MAX] {
+            for c in corners(dims, step as f32 * TAU / 72.0, p) {
+                far_x = far_x.max(c[0].abs());
+                far_y = far_y.max(c[1].abs());
+            }
+        }
+    }
+    (far_x, far_y)
+}
+
+/// Screen pixels per box height for a precomputed [`fit_extent`] in `room`.
+pub fn fit_for_extent((far_x, far_y): (f32, f32), room: (i32, i32, i32, i32)) -> f32 {
+    (room.2 as f32 / 2.0 / far_x).min(room.3 as f32 / 2.0 / far_y) * 0.98
+}
+
+/// The box's corners on screen and how far each is, using a precomputed `extent` (`fit_extent(size)`).
+fn project_with_extent(size: (f32, f32, f32), extent: (f32, f32), room: (i32, i32, i32, i32), yaw: f32, pitch: f32) -> ([[f32; 3]; 8], f32) {
     let dims = dims(size);
     let (rx, ry, rw, rh) = room;
-    let s = fit(size, room);
+    let s = fit_for_extent(extent, room);
     // The tilt as far as the box stays inside: a box seen from its long side tilts less than one seen face on.
     let inside = |p: f32| corners(dims, yaw, p).iter().all(|c| (c[1] * s).abs() <= rh as f32 / 2.0 - 2.0 && (c[0] * s).abs() <= rw as f32 / 2.0 - 2.0);
     let pitch = if inside(pitch) {
@@ -614,23 +642,6 @@ fn project(size: (f32, f32, f32), room: (i32, i32, i32, i32), yaw: f32, pitch: f
 /// The box's width, height and depth with its height 1.
 fn dims((bw, bh, bd): (f32, f32, f32)) -> (f32, f32, f32) {
     (bw / bh.max(1e-3), 1.0, bd / bh.max(1e-3))
-}
-
-/// Screen pixels per box height for a box `size` in `room`: as large as keeps it inside at every turn, level (no zooming
-/// as it turns), some of its tilt too (the rest is held inside by `project`).
-pub fn fit(size: (f32, f32, f32), room: (i32, i32, i32, i32)) -> f32 {
-    let dims = dims(size);
-    let (mut far_x, mut far_y) = (1e-3f32, 1e-3f32);
-    for step in 0..72 {
-        // Room for some of the tilt at every turn; the rest of it where the box leaves room (`project`).
-        for p in [-0.6 * PITCH_MAX, 0.0, 0.6 * PITCH_MAX] {
-            for c in corners(dims, step as f32 * TAU / 72.0, p) {
-                far_x = far_x.max(c[0].abs());
-                far_y = far_y.max(c[1].abs());
-            }
-        }
-    }
-    (room.2 as f32 / 2.0 / far_x).min(room.3 as f32 / 2.0 / far_y) * 0.98
 }
 
 /// The eight corners of a box `dims` (width, height, depth, height 1) turned and tilted, in perspective at the unit scale
@@ -679,9 +690,14 @@ pub fn coarse_while_moving(w: i32, h: i32) -> bool {
 
 /// `paint` at `detail`.
 pub fn paint_at(c: &mut Canvas, faces: &Faces, room: (i32, i32, i32, i32), yaw: f32, pitch: f32, detail: Detail) -> (i32, i32, i32, i32) {
+    paint_at_extent(c, faces, room, yaw, pitch, detail, fit_extent(faces.size))
+}
+
+/// `paint_at` with a cached `extent` from [`fit_extent`], avoiding per-frame 72-turn bounding projections.
+pub fn paint_at_extent(c: &mut Canvas, faces: &Faces, room: (i32, i32, i32, i32), yaw: f32, pitch: f32, detail: Detail, extent: (f32, f32)) -> (i32, i32, i32, i32) {
     // Painted natively in the screen's pixels: on a panel painted at half the design size (`Canvas::n`) the room is halved.
     let n = c.n().max(1);
-    let (pts, _) = project(faces.size, (room.0 / n, room.1 / n, room.2 / n, room.3 / n), yaw, pitch);
+    let (pts, _) = project_with_extent(faces.size, extent, (room.0 / n, room.1 / n, room.2 / n, room.3 / n), yaw, pitch);
     // Which sides face the eye: those whose outward normal points toward it (the eye at -EYE, in box heights).
     let mut seen = [false; 6];
     let mut quads = [[[0.0f32; 3]; 4]; 6];
@@ -752,19 +768,139 @@ fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
     rb | g
 }
 
-/// `sample` of an opaque picture, in whole numbers (a side's inside, where most of the box's pixels are).
+/// Scales packed `0x00RRGGBB` pixel `p` by `q8` in `0..=256` with rounding (SWAR integer lighting).
 #[inline]
-fn sample_opaque((w, h, px): (i32, i32, &[u32]), u: f32, v: f32) -> u32 {
-    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (fx as i32, fy as i32);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (tx, ty) = (((fx - x0 as f32) * 256.0) as u32, ((fy - y0 as f32) * 256.0) as u32);
-    let (r0, r1) = ((y0 * w) as usize, (y1 * w) as usize);
-    let top = lerp_px(px[r0 + x0 as usize], px[r0 + x1 as usize], tx);
-    let bottom = lerp_px(px[r1 + x0 as usize], px[r1 + x1 as usize], tx);
-    lerp_px(top, bottom, ty)
+fn mul_px(p: u32, q8: u32) -> u32 {
+    let rb = (((p & 0x00ff_00ff) * q8 + 0x0080_0080) >> 8) & 0x00ff_00ff;
+    let g = (((p & 0x0000_ff00) * q8 + 0x0000_8000) >> 8) & 0x0000_ff00;
+    rb | g
 }
+
+/// 512-entry Q15 lookup table for `exp(-t²)` over `t² ∈ [0, 2.6²]` (`2.6² = 6.76`): replaces per-pixel `expf()`
+/// with a single 1 KiB L1-resident array load (< 0.37/255 sheen error).
+const EXP_LUT_LEN: usize = 512;
+const EXP_LUT_MAX_T2: f64 = 2.6 * 2.6;
+const EXP_LUT_SCALE: f32 = (EXP_LUT_LEN - 1) as f32 / (2.6 * 2.6);
+const EXP_LUT: [u16; EXP_LUT_LEN] = make_exp_lut();
+
+const fn make_exp_lut() -> [u16; EXP_LUT_LEN] {
+    let mut lut = [0u16; EXP_LUT_LEN];
+    let mut i = 0;
+    while i < EXP_LUT_LEN {
+        let x = (i as f64) * EXP_LUT_MAX_T2 / ((EXP_LUT_LEN - 1) as f64);
+        // Range-reduce by 16 (`y <= 0.4225`) so a 12-term alternating Taylor series is accurate to < 1e-13.
+        let y = x / 16.0;
+        let mut sum = 1.0;
+        let mut term = 1.0;
+        let mut k = 1;
+        while k <= 12 {
+            term = -term * y / (k as f64);
+            sum += term;
+            k += 1;
+        }
+        // Raise to the 16th power by 4 squarings.
+        let mut v = sum;
+        v *= v;
+        v *= v;
+        v *= v;
+        v *= v;
+        let q = (v * 32768.0 + 0.5) as u32;
+        lut[i] = if q > 32768 { 32768 } else { q as u16 };
+        i += 1;
+    }
+    lut
+}
+
+#[inline]
+fn exp_neg_sq_q15(t2: f32) -> u32 {
+    let idx = (t2 * EXP_LUT_SCALE + 0.5) as usize;
+    if idx < EXP_LUT_LEN { EXP_LUT[idx] as u32 } else { 0 }
+}
+
+/// 1-tap nearest texel lookup from Q16 texel coordinates (used for `Detail::Half` interior while spinning,
+/// where `Tex::level` already picked the matching mipmap). Returns `(0x00RRGGBB, alpha 0..=255)`.
+#[inline]
+fn sample_nearest_q16((w, h, px): (i32, i32, &[u32]), opaque: bool, ux: i32, vy: i32) -> (u32, u32) {
+    let x = ((ux + 0x8000) >> 16).clamp(0, w - 1) as usize;
+    let y = ((vy + 0x8000) >> 16).clamp(0, h - 1) as usize;
+    let p = px[y * w as usize + x];
+    let a = if opaque { 255 } else { p >> 24 };
+    (p & 0x00ff_ffff, a)
+}
+
+/// Integer bilinear texel lookup from Q16 texel coordinates with an opaque-4-texel SWAR fastpath: even when a
+/// case front or spine has rounded transparent corners (`Tex::opaque == false`), >99% of interior pixels hit the
+/// 3-`lerp_px` fastpath without float conversions, falling back to alpha-weighted blending only at transparent corners.
+#[inline]
+fn sample_bilinear_q16((w, h, px): (i32, i32, &[u32]), opaque: bool, ux: i32, vy: i32) -> (u32, u32) {
+    let ux = ux.clamp(0, (w - 1) << 16);
+    let vy = vy.clamp(0, (h - 1) << 16);
+    let x0 = (ux >> 16) as usize;
+    let y0 = (vy >> 16) as usize;
+    let wu = w as usize;
+    let x1 = (x0 + 1).min(wu - 1);
+    let y1 = (y0 + 1).min(h as usize - 1);
+    let r0 = y0 * wu;
+    let r1 = y1 * wu;
+    let p00 = px[r0 + x0];
+    let p10 = px[r0 + x1];
+    let p01 = px[r1 + x0];
+    let p11 = px[r1 + x1];
+    let tx = ((ux >> 8) & 0xff) as u32;
+    let ty = ((vy >> 8) & 0xff) as u32;
+    if opaque || (p00 & p10 & p01 & p11) >= 0xff00_0000 {
+        let top = lerp_px(p00, p10, tx);
+        let bot = lerp_px(p01, p11, tx);
+        return (lerp_px(top, bot, ty), 255);
+    }
+    let (sx, sy) = (256 - tx, 256 - ty);
+    let qs = [(p00, sx * sy), (p10, tx * sy), (p01, sx * ty), (p11, tx * ty)];
+    let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+    for (c, w16) in qs {
+        let ca = c >> 24;
+        if ca == 0 {
+            continue;
+        }
+        let k = (w16 * ca + 128) >> 8;
+        a += k;
+        r += ((c >> 16) & 0xff) * k;
+        g += ((c >> 8) & 0xff) * k;
+        b += (c & 0xff) * k;
+    }
+    if a == 0 {
+        return (0, 0);
+    }
+    let col = (((r / a).min(255)) << 16) | (((g / a).min(255)) << 8) | (b / a).min(255);
+    let alpha = ((a + 128) >> 8).min(255);
+    (col, alpha)
+}
+
+/// Applies SWAR lighting and optional glossy sheen (`EXP_LUT`) to an RGB pixel.
+#[inline]
+fn shade_rgb(rgb: u32, light_q8: u32, k_q16: u32, t: f32) -> u32 {
+    let mut col = mul_px(rgb, light_q8);
+    if k_q16 != 0 && t.abs() < 2.6 {
+        let s_q8 = (k_q16 * exp_neg_sq_q15(t * t) + (1 << 22)) >> 23;
+        if s_q8 > 0 {
+            col = lerp_px(col, 0x00ff_ffff, s_q8);
+        }
+    }
+    col
+}
+
+/// Writes an interior shaded pixel with alpha `0..=255` onto `dst`.
+#[inline]
+fn put_alpha(dst: &mut u32, col: u32, alpha: u32) {
+    if alpha >= 255 {
+        *dst = col;
+    } else if alpha > 0 {
+        *dst = mix(*dst, col, alpha + (alpha >> 7));
+    }
+}
+
+/// Affine span length in screen pixels: perspective error at `EYE = 4.5` stays under 0.1 texel across 16 pixels,
+/// cutting per-pixel `1.0 / den` divisions by 16×.
+const AFFINE_SPAN: i32 = 16;
 
 /// One side: the quad `q` (screen x, y and depth per corner, in the order of `SIDES`) filled with its picture (or `edge`),
 /// lit by `light`, with smooth outlines and a sheen across a glossy print turned `sheen` from facing you, at `detail`.
@@ -801,46 +937,45 @@ fn fill_side(c: &mut Canvas, q: &[[f32; 3]; 4], inner: [bool; 4], tex: Option<&T
     };
     let level = tex.map(|t| t.level(((t.w * t.h) as f32 / area).sqrt()));
     let opaque = tex.is_none_or(|t| t.opaque);
-    let (er, eg, eb) = (((edge >> 16) & 0xff) as f32, ((edge >> 8) & 0xff) as f32, (edge & 0xff) as f32);
+    let light_q8 = (light.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let plain_col = mul_px(edge, light_q8);
     // The sheen: a soft band of light across the print that slides over it as the box turns, strongest face on.
-    let glow = sheen.map(|a| {
-        let a = wrap(a);
-        (0.5 - a * 1.4, 0.22 * a.cos().max(0.0))
-    }).filter(|(_, k)| *k > 0.002);
-    // A side's colour at a screen point: (colour, cover of the picture there).
-    let shade = |pxf: f32, py: f32| -> Option<(u32, f32)> {
+    let glow = sheen
+        .map(|a| {
+            let a = wrap(a);
+            (0.5 - a * 1.4, 0.22 * a.cos().max(0.0))
+        })
+        .filter(|(_, k)| *k > 0.002)
+        .map(|(mid, k)| (mid, (k * 65536.0).round() as u32));
+    const INV_022: f32 = 1.0 / 0.22;
+    // Projective (u, v) at one screen coordinate (pxf, py), unclamped so affine span endpoints never skew slopes.
+    let proj_uv_raw = |pxf: f32, py: f32| -> Option<(f32, f32)> {
         let den = inv[6] * pxf + inv[7] * py + inv[8];
         if den.abs() < 1e-9 {
             return None;
         }
         let k = 1.0 / den;
-        let u = ((inv[0] * pxf + inv[1] * py + inv[2]) * k).clamp(0.0, 1.0);
-        let v = ((inv[3] * pxf + inv[4] * py + inv[5]) * k).clamp(0.0, 1.0);
-        let (mut r, mut g, mut b, a) = match level {
-            Some(l) if opaque => {
-                let p = sample_opaque(l, u, v);
-                (((p >> 16) & 0xff) as f32, ((p >> 8) & 0xff) as f32, (p & 0xff) as f32, 1.0)
-            }
-            Some(l) => sample(l, opaque, u, v),
-            None => (er, eg, eb, 1.0),
+        let u = (inv[0] * pxf + inv[1] * py + inv[2]) * k;
+        let v = (inv[3] * pxf + inv[4] * py + inv[5]) * k;
+        Some((u, v))
+    };
+    // Exact per-pixel shade for the 1-2 px anti-aliased silhouette border on each row.
+    let shade_edge = |pxf: f32, py: f32| -> Option<(u32, u32)> {
+        let Some(l) = level else {
+            return Some((plain_col, 255));
         };
-        if a <= 0.0 {
+        let (u, v) = proj_uv_raw(pxf, py)?;
+        let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+        let ux = ((u * l.0 as f32 - 0.5) * 65536.0) as i32;
+        let vy = ((v * l.1 as f32 - 0.5) * 65536.0) as i32;
+        let (rgb, a) = sample_bilinear_q16(l, opaque, ux, vy);
+        if a == 0 {
             return None;
         }
-        r *= light;
-        g *= light;
-        b *= light;
-        if let Some((mid, k)) = glow {
-            let t = (u + 0.35 * v - 0.17 - mid) / 0.22;
-            // Past 2.6 widths the band adds less than a tenth of a step: not worth its exp.
-            if t.abs() < 2.6 {
-                let s = k * (-t * t).exp();
-                r += (255.0 - r) * s;
-                g += (255.0 - g) * s;
-                b += (255.0 - b) * s;
-            }
-        }
-        let col = ((r.clamp(0.0, 255.0) as u32) << 16) | ((g.clamp(0.0, 255.0) as u32) << 8) | b.clamp(0.0, 255.0) as u32;
+        let col = match glow {
+            Some((mid, k_q16)) => shade_rgb(rgb, light_q8, k_q16, (u + 0.35 * v - 0.17 - mid) * INV_022),
+            None => mul_px(rgb, light_q8),
+        };
         Some((col, a))
     };
     let half = detail == Detail::Half;
@@ -893,27 +1028,11 @@ fn fill_side(c: &mut Canvas, q: &[[f32; 3]; 4], inner: [bool; 4], tex: Option<&T
         }
         above = Some((y, ia, ib));
         let row = &mut px[y as usize * stride..][..w as usize];
-        let mut x = xa;
-        while x < xb {
-            if x >= ca && x < cb {
-                x = cb;
-                continue;
-            }
+
+        // 1. Left anti-aliased edge: xa..ia (or xa..xb when there is no interior).
+        let left_end = if ib > ia { ia } else { xb };
+        for x in xa..left_end {
             let pxf = x as f32 + 0.5;
-            if x >= ia && x < ib {
-                // Inside: no edge to measure; at half detail one picture pixel for two screen pixels.
-                if let Some((col, a)) = shade(if half { pxf + 0.5 } else { pxf }, py) {
-                    let n = if half && x + 1 < ib && !(x + 1 >= ca && x + 1 < cb) { 2 } else { 1 };
-                    for d in 0..n {
-                        let dst = &mut row[(x + d) as usize];
-                        *dst = if a >= 0.999 { col } else { mix(*dst, col, (a * 256.0) as u32) };
-                    }
-                    x += n;
-                } else {
-                    x += 1;
-                }
-                continue;
-            }
             let mut cover = 1.0f32;
             for &(nx, ny, cc, pad) in &lines {
                 let d = nx * pxf + ny * py + cc + pad;
@@ -922,15 +1041,147 @@ fn fill_side(c: &mut Canvas, q: &[[f32; 3]; 4], inner: [bool; 4], tex: Option<&T
                 }
             }
             if cover > 0.0 {
-                if let Some((col, a)) = shade(pxf, py) {
-                    let cover = cover * a;
-                    if cover > 0.0 {
-                        let dst = &mut row[x as usize];
-                        *dst = if cover >= 0.999 { col } else { mix(*dst, col, (cover * 256.0) as u32) };
+                if let Some((col, a)) = shade_edge(pxf, py) {
+                    let ca = (cover * (a as f32 / 255.0) * 256.0) as u32;
+                    let dst = &mut row[x as usize];
+                    if ca >= 256 {
+                        *dst = col;
+                    } else if ca > 0 {
+                        *dst = mix(*dst, col, ca);
                     }
                 }
             }
-            x += 1;
+        }
+
+        // 2. Interior spans (ia..ib excluding the copied half-detail band ca..cb): affine 16-px spans, zero edge math.
+        if ib > ia {
+            let segs = if cb > ca { [(ia, ca), (cb, ib)] } else { [(ia, ib), (0, 0)] };
+            for (sa, sb) in segs {
+                if sb <= sa {
+                    continue;
+                }
+                let Some(l) = level else {
+                    row[sa as usize..sb as usize].fill(plain_col);
+                    continue;
+                };
+                let (tw_q16, th_q16) = (l.0 as f32 * 65536.0, l.1 as f32 * 65536.0);
+                let mut sx = sa;
+                let sample_off = if half { 1.0f32 } else { 0.5f32 };
+                let mut uv_start = proj_uv_raw(sx as f32 + sample_off, py);
+                while sx < sb {
+                    let ex = (sx + AFFINE_SPAN).min(sb);
+                    let len = ex - sx;
+                    let uv_end = proj_uv_raw(ex as f32 + sample_off, py);
+                    if let (Some((u0, v0)), Some((u1, v1))) = (uv_start, uv_end) {
+                        let inv_len = 1.0 / len as f32;
+                        let (du, dv) = ((u1 - u0) * inv_len, (v1 - v0) * inv_len);
+                        let mut ux = ((u0 * l.0 as f32 - 0.5) * 65536.0) as i32;
+                        let mut vy = ((v0 * l.1 as f32 - 0.5) * 65536.0) as i32;
+                        let dux = (du * tw_q16) as i32;
+                        let dvy = (dv * th_q16) as i32;
+                        // Skip sheen evaluation for the entire 16-px span when both endpoints lie outside |t| < 2.6 on the same side.
+                        let span_sheen = glow.and_then(|(mid, k_q16)| {
+                            let t0 = (u0 + 0.35 * v0 - 0.17 - mid) * INV_022;
+                            let t1 = (u1 + 0.35 * v1 - 0.17 - mid) * INV_022;
+                            if (t0 >= 2.6 && t1 >= 2.6) || (t0 <= -2.6 && t1 <= -2.6) {
+                                None
+                            } else {
+                                Some((k_q16, t0, (t1 - t0) * inv_len))
+                            }
+                        });
+                        if half {
+                            let (dux2, dvy2) = (dux.wrapping_mul(2), dvy.wrapping_mul(2));
+                            match span_sheen {
+                                None => {
+                                    let mut x = sx;
+                                    while x < ex {
+                                        let (rgb, a) = sample_nearest_q16(l, opaque, ux, vy);
+                                        if a > 0 {
+                                            let col = mul_px(rgb, light_q8);
+                                            put_alpha(&mut row[x as usize], col, a);
+                                            if x + 1 < ex {
+                                                put_alpha(&mut row[(x + 1) as usize], col, a);
+                                            }
+                                        }
+                                        ux = ux.wrapping_add(dux2);
+                                        vy = vy.wrapping_add(dvy2);
+                                        x += 2;
+                                    }
+                                }
+                                Some((k_q16, mut t, dt)) => {
+                                    let dt2 = dt * 2.0;
+                                    let mut x = sx;
+                                    while x < ex {
+                                        let (rgb, a) = sample_nearest_q16(l, opaque, ux, vy);
+                                        if a > 0 {
+                                            let col = shade_rgb(rgb, light_q8, k_q16, t);
+                                            put_alpha(&mut row[x as usize], col, a);
+                                            if x + 1 < ex {
+                                                put_alpha(&mut row[(x + 1) as usize], col, a);
+                                            }
+                                        }
+                                        ux = ux.wrapping_add(dux2);
+                                        vy = vy.wrapping_add(dvy2);
+                                        t += dt2;
+                                        x += 2;
+                                    }
+                                }
+                            }
+                        } else {
+                            match span_sheen {
+                                None => {
+                                    for x in sx..ex {
+                                        let (rgb, a) = sample_bilinear_q16(l, opaque, ux, vy);
+                                        if a > 0 {
+                                            let col = mul_px(rgb, light_q8);
+                                            put_alpha(&mut row[x as usize], col, a);
+                                        }
+                                        ux = ux.wrapping_add(dux);
+                                        vy = vy.wrapping_add(dvy);
+                                    }
+                                }
+                                Some((k_q16, mut t, dt)) => {
+                                    for x in sx..ex {
+                                        let (rgb, a) = sample_bilinear_q16(l, opaque, ux, vy);
+                                        if a > 0 {
+                                            let col = shade_rgb(rgb, light_q8, k_q16, t);
+                                            put_alpha(&mut row[x as usize], col, a);
+                                        }
+                                        ux = ux.wrapping_add(dux);
+                                        vy = vy.wrapping_add(dvy);
+                                        t += dt;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    uv_start = uv_end;
+                    sx = ex;
+                }
+            }
+
+            // 3. Right anti-aliased edge: ib..xb.
+            for x in ib..xb {
+                let pxf = x as f32 + 0.5;
+                let mut cover = 1.0f32;
+                for &(nx, ny, cc, pad) in &lines {
+                    let d = nx * pxf + ny * py + cc + pad;
+                    if d < 1.0 {
+                        cover = cover.min(d.max(0.0));
+                    }
+                }
+                if cover > 0.0 {
+                    if let Some((col, a)) = shade_edge(pxf, py) {
+                        let ca = (cover * (a as f32 / 255.0) * 256.0) as u32;
+                        let dst = &mut row[x as usize];
+                        if ca >= 256 {
+                            *dst = col;
+                        } else if ca > 0 {
+                            *dst = mix(*dst, col, ca);
+                        }
+                    }
+                }
+            }
         }
     }
     Some((bx0, by0, bx1, by1))
@@ -1362,5 +1613,171 @@ mod tests {
         assert!(flick.moving() && flick.wake(at(t0, 30)).is_some(), "flick is active before surface loss");
         flick.stop_for_surface_loss();
         assert!(!flick.moving() && !flick.dragging() && flick.wake(at(t0, 30)).is_none(), "surface loss halts spin and wakeups");
+    }
+
+    /// Reference float renderer (per-pixel `1/den` + float `sample` + `expf`) used to guard the fast integer/affine path.
+    fn paint_reference_full(c: &mut Canvas, faces: &Faces, room: (i32, i32, i32, i32), yaw: f32, pitch: f32) {
+        let (pts, _) = project_with_extent(faces.size, fit_extent(faces.size), room, yaw, pitch);
+        let mut seen = [false; 6];
+        let mut quads = [[[0.0f32; 3]; 4]; 6];
+        for (i, (_, cs)) in SIDES.iter().enumerate() {
+            let q: [[f32; 3]; 4] = std::array::from_fn(|k| pts[corner(cs[k])]);
+            quads[i] = q;
+            let area: f32 = (0..4).map(|k| { let (a, b) = (q[k], q[(k + 1) % 4]); a[0] * b[1] - b[0] * a[1] }).sum();
+            seen[i] = area > 0.5;
+        }
+        let lights = side_light(yaw, pitch);
+        let stride = c.stride().max(1);
+        let (w, h) = (stride as i32, (c.pixels().len() / stride) as i32);
+        for i in 0..6 {
+            if !seen[i] {
+                continue;
+            }
+            let cs = SIDES[i].1;
+            let inner: [bool; 4] = std::array::from_fn(|k| {
+                let (a, b) = (corner(cs[k]), corner(cs[(k + 1) % 4]));
+                (0..6).any(|j| j != i && seen[j] && (0..4).any(|m| corner(SIDES[j].1[m]) == b && corner(SIDES[j].1[(m + 1) % 4]) == a))
+            });
+            let part = SIDES[i].0;
+            let tex = match part {
+                Part::Front => Some(&faces.front),
+                Part::Back => Some(&faces.back),
+                Part::Spine => Some(&faces.spine),
+                Part::Plain => None,
+            };
+            let sheen = match part {
+                Part::Front => Some(yaw),
+                Part::Back => Some(yaw - PI),
+                _ => None,
+            };
+            let q = &quads[i];
+            let minx = q.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+            let maxx = q.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+            let miny = q.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+            let maxy = q.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+            let (bx0, bx1) = (((minx - 1.0).floor() as i32).max(0), ((maxx + 1.0).ceil() as i32).min(w));
+            let (by0, by1) = (((miny - 1.0).floor() as i32).max(0), ((maxy + 1.0).ceil() as i32).min(h));
+            let lines: [(f32, f32, f32, f32); 4] = std::array::from_fn(|k| {
+                let (a, b) = (q[k], q[(k + 1) % 4]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+                let (nx, ny) = (-dy / len, dx / len);
+                (nx, ny, -(nx * a[0] + ny * a[1]), if inner[k] { 1.0 } else { 0.5 })
+            });
+            let Some(inv) = square_to_quad(q).and_then(invert) else { continue };
+            let area = {
+                let s: f32 = (0..4).map(|k| { let (a, b) = (q[k], q[(k + 1) % 4]); a[0] * b[1] - b[0] * a[1] }).sum();
+                (s / 2.0).abs().max(1.0)
+            };
+            let level = tex.map(|t| t.level(((t.w * t.h) as f32 / area).sqrt()));
+            let opaque = tex.is_none_or(|t| t.opaque);
+            let (er, eg, eb) = (((faces.edge >> 16) & 0xff) as f32, ((faces.edge >> 8) & 0xff) as f32, (faces.edge & 0xff) as f32);
+            let glow = sheen.map(|a| { let a = wrap(a); (0.5 - a * 1.4, 0.22 * a.cos().max(0.0)) }).filter(|(_, k)| *k > 0.002);
+            let light = lights[i];
+            let px = c.pixels_mut();
+            for y in by0..by1 {
+                let py = y as f32 + 0.5;
+                for x in bx0..bx1 {
+                    let pxf = x as f32 + 0.5;
+                    let mut cover = 1.0f32;
+                    for &(nx, ny, cc, pad) in &lines {
+                        let d = nx * pxf + ny * py + cc + pad;
+                        if d < 1.0 { cover = cover.min(d.max(0.0)); }
+                    }
+                    if cover <= 0.0 { continue; }
+                    let den = inv[6] * pxf + inv[7] * py + inv[8];
+                    if den.abs() < 1e-9 { continue; }
+                    let k = 1.0 / den;
+                    let u = ((inv[0] * pxf + inv[1] * py + inv[2]) * k).clamp(0.0, 1.0);
+                    let v = ((inv[3] * pxf + inv[4] * py + inv[5]) * k).clamp(0.0, 1.0);
+                    let (mut r, mut g, mut b, a) = match level {
+                        Some(l) => sample(l, opaque, u, v),
+                        None => (er, eg, eb, 1.0),
+                    };
+                    if a <= 0.0 { continue; }
+                    r *= light;
+                    g *= light;
+                    b *= light;
+                    if let Some((mid, gk)) = glow {
+                        let t = (u + 0.35 * v - 0.17 - mid) / 0.22;
+                        if t.abs() < 2.6 {
+                            let s = gk * (-t * t).exp();
+                            r += (255.0 - r) * s;
+                            g += (255.0 - g) * s;
+                            b += (255.0 - b) * s;
+                        }
+                    }
+                    let col = ((r.clamp(0.0, 255.0) as u32) << 16) | ((g.clamp(0.0, 255.0) as u32) << 8) | b.clamp(0.0, 255.0) as u32;
+                    let total = cover * a;
+                    let dst = &mut px[y as usize * stride + x as usize];
+                    *dst = if total >= 0.999 { col } else { mix(*dst, col, (total * 256.0) as u32) };
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_affine_swar_exp_lut_matches_exact_float_reference_within_two_steps() {
+        // Check EXP_LUT accuracy directly across its domain.
+        for i in 0..EXP_LUT_LEN {
+            let t2 = i as f32 * (2.6 * 2.6) / (EXP_LUT_LEN - 1) as f32;
+            let got = EXP_LUT[i] as f32 / 32768.0;
+            let want = (-t2).exp();
+            assert!((got - want).abs() < 2e-4, "EXP_LUT[{i}]={got} vs exp(-{t2})={want}");
+        }
+        // Build a smooth gradient front with transparent rounded corners (testing opaque-4-texel fastpath + alpha corners),
+        // gradient spine, and solid back.
+        let (tw, th) = (136i32, 192i32);
+        let front_px: Vec<u32> = (0..th).flat_map(|y| {
+            (0..tw).map(move |x| {
+                let corner = (x < 6 || x >= tw - 6) && (y < 6 || y >= th - 6);
+                let a = if corner { 0x60u32 } else { 0xffu32 };
+                let r = (x * 255 / tw) as u32;
+                let g = (y * 255 / th) as u32;
+                let b = ((x + y) * 127 / (tw + th)) as u32;
+                (a << 24) | (r << 16) | (g << 8) | b
+            })
+        }).collect();
+        let spine_px: Vec<u32> = (0..th).flat_map(|y| (0..24i32).map(move |x| 0xff00_0000 | (((x * 10) as u32) << 16) | (((y * 255 / th) as u32) << 8) | 0x55)).collect();
+        let back_px: Vec<u32> = (0..th).flat_map(|y| (0..tw).map(move |x| (((255 - x * 255 / tw) as u32) << 16) | (((y * 255 / th) as u32) << 8) | 0x90)).collect();
+        let faces = Faces {
+            front: Tex::new(tw, th, front_px),
+            spine: Tex::new(24, th, spine_px),
+            back: Tex::solid(tw, th, back_px),
+            edge: 0x3a322c,
+            size: (135.0, 190.0, 16.0),
+        };
+        assert!(!faces.front.opaque, "front exercises transparent rounded corners with opaque interior fastpath");
+        let (w, h) = (640, 480);
+        let room = (40, 20, 560, 440);
+        for deg in [0.0f32, 28.0, 90.0, 180.0] {
+            let yaw = deg.to_radians();
+            let pitch = if deg == 28.0 { 0.12 } else { 0.0 };
+            let mut fast_px = vec![0x1c1816u32; (w * h) as usize];
+            let mut ref_px = vec![0x1c1816u32; (w * h) as usize];
+            let fast_rect = paint_at(&mut Canvas::new(&mut fast_px, w as u32, h as u32), &faces, room, yaw, pitch, Detail::Full);
+            paint_reference_full(&mut Canvas::new(&mut ref_px, w as u32, h as u32), &faces, room, yaw, pitch);
+            let mut max_diff = 0i32;
+            let mut sq_err = 0f64;
+            for (i, (&a, &b)) in fast_px.iter().zip(&ref_px).enumerate() {
+                for shift in [16, 8, 0] {
+                    let d = (((a >> shift) & 0xff) as i32 - ((b >> shift) & 0xff) as i32).abs();
+                    max_diff = max_diff.max(d);
+                    sq_err += (d * d) as f64;
+                    assert!(d <= 2, "yaw={deg} px ({}, {}) ch shift {shift}: fast={a:#08x} ref={b:#08x} diff={d}", i % w as usize, i / w as usize);
+                }
+            }
+            // Nothing painted outside fast_rect (guarantees partial-rect-restore leaves zero ghost pixels).
+            let (rx0, ry0, rw, rh) = fast_rect;
+            for y in 0..h {
+                for x in 0..w {
+                    if x < rx0 || x >= rx0 + rw || y < ry0 || y >= ry0 + rh {
+                        assert_eq!(fast_px[(y * w + x) as usize], 0x1c1816, "yaw={deg}: pixel outside returned rect {fast_rect:?} at ({x},{y})");
+                    }
+                }
+            }
+            let rmse = (sq_err / (w as f64 * h as f64 * 3.0)).sqrt();
+            assert!(rmse < 0.5, "yaw={deg}: rmse={rmse:.3} max_diff={max_diff}");
+        }
     }
 }

@@ -91,3 +91,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	将游戏复制到 dArkOS 的 EASYROMS 对应主机文件夹中，然后重启 pocket-ui。
 Sleep failed. Still on.	进入休眠失败。设备仍处于开机状态。
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	时钟似乎不对，游戏记录和存档日期会有偏差。请在 dArkOS 中设置时钟。
+LEDs: On	灯光：开
+LEDs: Off	灯光：关
+Night light: On	夜间护眼：开
+Night light: Off	夜间护眼：关
+Switch Look	切换风格
+LEDs on/off	开关灯光
+In games: save to the active slot.	游戏中：保存到当前存档槽。
+In games: load the active slot.	游戏中：读取当前存档槽。
+In games: toggle fast-forward.	游戏中：开关快进。
+In games: hold to rewind.	游戏中：按住倒带。
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	游戏中：在清晰、LCD 网格、像素透明和老式电视之间切换。
+In games: take a screenshot.	游戏中：截取游戏画面。
+Anywhere: toggle the Brick lights on or off.	任意界面：开关 Brick 灯光。
+Anywhere: toggle Night light on or off.	任意界面：开关夜间护眼。
+Anywhere: open Recent games.	任意界面：打开最近游玩。
+In games: open the pause menu.	游戏中：打开暂停菜单。
+On the shelf: jump to Favourites.	书架上：跳转到收藏。
+On the shelf: open Search.	书架上：打开搜索。
+Anywhere: open Quick settings.	任意界面：打开快捷设置。
+Does nothing.	无操作。
+FN switch	FN 开关
+The Brick's lights, the F1 and F2 keys and the FN switch.	Brick 的灯光、F1 和 F2 键以及 FN 开关。
+LEDs off	关闭 LED
+Temporary override while the side FN switch is down; flipping back restores your setting.	侧边 FN 开关拨下时临时覆盖当前状态；拨回后恢复你的原设置。
+Mutes audio while down; restores your saved volume when up.	拨下时静音；拨回后恢复已保存的音量。
+Fast-forwards games while down; keeps your shortcut setting intact.	拨下时快进游戏；不影响你原有的快捷键设置。
+Turns Night light on while down; restores your mode and schedule when up.	拨下时开启夜间护眼；拨回后恢复你的模式和定时计划。
+Turns all Brick lights off while down; restores your colours and effects when up.	拨下时关闭全部 Brick 灯光；拨回后恢复你的颜色和灯效。
+Leaves the switch inactive.	不启用此开关。

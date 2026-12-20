@@ -639,7 +639,7 @@ fn info_names(system: &str) -> Vec<&str> {
         "genesis" | "genh" | "megadriveh" | "megadrive-japan" => "megadrive",
         "tg16" => "pcengine",
         "tg16cd" => "pcenginecd",
-        "megacd" => "segacd",
+        "megacd" | "megacdjp" => "segacd",
         "atarilynx" => "lynx",
         "wonderswan" => "wswan",
         "wonderswancolor" => "wswanc",
@@ -810,37 +810,10 @@ pub fn compose(view_w: u32, view_h: u32, game: Rect, bezel: Option<&Bezel>, pic_
 const VS: &str = include_str!("shaders/video.vert");
 pub(crate) const FS: &str = include_str!("shaders/bezel.frag");
 
-/// Compiles and links a vertex and a fragment shader (GLSL ES 3.00, see `video::glsl_for`).
+/// Compiles and links a vertex and a fragment shader (GLSL ES 3.00, see `video::glsl_for`),
+/// reusing the persistent `glProgramBinary` cache when supported by the driver.
 pub(crate) fn compile(gl: &glow::Context, vs: &str, fs: &str) -> Result<glow::Program, String> {
-    unsafe {
-        let program = gl.create_program()?;
-        let mut shaders = Vec::new();
-        for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
-            let sh = gl.create_shader(kind)?;
-            gl.shader_source(sh, &crate::video::glsl_for(gl, src));
-            gl.compile_shader(sh);
-            if !gl.get_shader_compile_status(sh) {
-                let log = gl.get_shader_info_log(sh);
-                gl.delete_shader(sh);
-                gl.delete_program(program);
-                return Err(log);
-            }
-            gl.attach_shader(program, sh);
-            shaders.push(sh);
-        }
-        gl.link_program(program);
-        let ok = gl.get_program_link_status(program);
-        for sh in shaders {
-            gl.detach_shader(program, sh);
-            gl.delete_shader(sh);
-        }
-        if !ok {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            return Err(log);
-        }
-        Ok(program)
-    }
+    crate::video_program::ProgramCache::for_context(gl).compile_or_load(gl, vs, fs)
 }
 
 /// The four bands around `game` (top-left origin), as screen rectangles x, y, w, h; empty ones left out.
@@ -901,7 +874,11 @@ pub struct Layer {
     system: String,
     /// Where frame packs and bezel sets are read from, in order (`frame_dirs`).
     frames_dirs: Vec<PathBuf>,
-    program: Option<(glow::Program, Option<glow::UniformLocation>, Option<glow::UniformLocation>)>,
+    program: Option<(glow::Program, Option<glow::UniformLocation>, Option<glow::UniformLocation>, Option<glow::UniformLocation>)>,
+    /// RGB multiplier applied in `bezel.frag` (`u_tint`), matching `video.frag` for Night Light / Extra Dim.
+    tint: [f32; 3],
+    tint_set: std::cell::Cell<Option<[u32; 3]>>,
+    rect_set: std::cell::Cell<Option<[u32; 4]>>,
     texture: Option<glow::Texture>,
     loaded: Option<Source>,
     /// Size and hole of what is in the texture; None when the source has nothing to draw.
@@ -937,6 +914,9 @@ impl Layer {
             system: String::new(),
             frames_dirs: Vec::new(),
             program: None,
+            tint: [1.0; 3],
+            tint_set: std::cell::Cell::new(None),
+            rect_set: std::cell::Cell::new(None),
             texture: None,
             loaded: None,
             bezel: None,
@@ -959,6 +939,11 @@ impl Layer {
     /// scissor boxes count from. The default (0, 0) is the whole framebuffer, as on Linux.
     pub fn set_origin(&mut self, x: i32, y_from_bottom: i32) {
         self.origin = (x, y_from_bottom);
+    }
+
+    /// Sets the Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied in `bezel.frag`.
+    pub fn set_tint(&mut self, tint: [f32; 3]) {
+        self.tint = tint;
     }
 
     /// On: a frame that isn't ready is prepared (read from the cache or drawn) on a thread, and `draw` draws no frame
@@ -1013,8 +998,14 @@ impl Layer {
         if self.program.is_none() {
             match compile(gl, VS, FS) {
                 Ok(p) => unsafe {
-                    let (rect, tex) = (gl.get_uniform_location(p, "rect"), gl.get_uniform_location(p, "tex"));
-                    self.program = Some((p, rect, tex));
+                    let rect = gl.get_uniform_location(p, "rect");
+                    let tex = gl.get_uniform_location(p, "tex");
+                    let u_tint = gl.get_uniform_location(p, "u_tint");
+                    gl.use_program(Some(p));
+                    gl.uniform_1_i32(tex.as_ref(), 0);
+                    self.tint_set.set(None);
+                    self.rect_set.set(None);
+                    self.program = Some((p, rect, tex, u_tint));
                 },
                 Err(log) => {
                     eprintln!("bezel: shader failed: {log}");
@@ -1134,16 +1125,25 @@ impl Layer {
 
     /// Binds the program and texture with the frame placed on `game`; false when there is no frame.
     fn bind(&self, gl: &glow::Context, view_w: u32, view_h: u32, game: Rect) -> bool {
-        let (Some((w, h, hole)), Some(texture), Some((program, rect, tex))) = (self.bezel, self.texture, self.program.as_ref()) else { return false };
+        let (Some((w, h, hole)), Some(texture), Some((program, rect, _tex, u_tint))) = (self.bezel, self.texture, self.program.as_ref()) else { return false };
         let (x, y, pw, ph) = Bezel::new(w, h, Vec::new(), hole).placement(game);
         let (vw, vh) = (view_w as f32, view_h as f32);
         let ndc = |p: f32, total: f32| p / total * 2.0 - 1.0;
+        let r = [ndc(x, vw), -ndc(y + ph, vh), ndc(x + pw, vw), -ndc(y, vh)];
+        let r_bits = r.map(f32::to_bits);
+        let t_bits = self.tint.map(f32::to_bits);
         unsafe {
             gl.use_program(Some(*program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.uniform_4_f32(rect.as_ref(), ndc(x, vw), -ndc(y + ph, vh), ndc(x + pw, vw), -ndc(y, vh));
-            gl.uniform_1_i32(tex.as_ref(), 0);
+            if self.rect_set.get() != Some(r_bits) {
+                gl.uniform_4_f32(rect.as_ref(), r[0], r[1], r[2], r[3]);
+                self.rect_set.set(Some(r_bits));
+            }
+            if self.tint_set.get() != Some(t_bits) {
+                gl.uniform_3_f32(u_tint.as_ref(), self.tint[0], self.tint[1], self.tint[2]);
+                self.tint_set.set(Some(t_bits));
+            }
         }
         true
     }

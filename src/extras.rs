@@ -14,6 +14,9 @@ use crate::rumble::Strength;
 /// Set by pocket-ui for a Kids Mode game (`app_kids`): no HOME shortcut does anything.
 pub const NO_SHORTCUTS: &str = "POCKET_CORE_NO_SHORTCUTS";
 
+/// Set by pocket-ui (`"1"`) when a game launches with the TrimUI Brick FN switch already active in Fast-forward mode.
+pub const FF_SWITCH_ENV: &str = "POCKET_CORE_FF_SWITCH";
+
 /// Set by pocket-ui for a Easy game (`app_big_shelf`): nothing is drawn over the game and HOME + Y does nothing,
 /// whatever Over the game says anywhere. The setting itself is untouched, so another look has it back.
 pub const NO_OVER_GAME: &str = "POCKET_CORE_NO_OVER_GAME";
@@ -155,8 +158,10 @@ pub struct Extras {
     pub hotkeys: Arc<Mutex<Hotkeys>>,
     pub power: Power,
     pub rewind: Rewind,
-    /// Fast-forward was switched on with its shortcut.
+    /// Fast-forward was switched on with its shortcut (`HOME + R2` / F-key).
     pub ff_on: bool,
+    /// Temporary fast-forward overlay held by a hardware 2-position FN switch (orthogonal to `ff_on`).
+    pub ff_switch: bool,
     /// The rewind shortcut over the refreshes (`play_speed::RewindHold`): held before, frames stepped back.
     pub rewind_hold: crate::play_speed::RewindHold,
     /// Scratch buffer for `retro_serialize`.
@@ -186,6 +191,7 @@ impl Extras {
             power,
             rewind: Rewind::new(REWIND_BYTES, REWIND_FRAMES),
             ff_on: false,
+            ff_switch: std::env::var_os(FF_SWITCH_ENV).is_some_and(|v| v == "1"),
             rewind_hold: Default::default(),
             scratch: Vec::new(),
             capture: Capture::default(),
@@ -196,10 +202,10 @@ impl Extras {
         };
         let mut ex = ex;
         ex.apply_settings(cfg);
-        // On the Brick, Auto (in place before anything is applied) is full speed already: say it to the CPU once.
+        // On the Brick, Auto selects the steady per-system CPU clock tier: apply it once at launch.
         #[cfg(feature = "brick")]
-        if game_performance(Performance::Auto) != Performance::Auto && cfg.performance == Performance::Auto {
-            ex.power.set_performance(game_performance(Performance::Auto));
+        if cfg.performance == Performance::Auto && crate::device::brick() {
+            ex.power.set_performance(Performance::Auto);
         }
         if cfg.performance == Performance::Auto && crate::device::current().model.is_some_and(|m| m.h700_class()) {
             ex.power.set_performance(Performance::Auto);
@@ -219,13 +225,12 @@ impl Extras {
             if dark {
                 self.power.set_dark();
             } else {
-                self.power.set_performance(game_performance(self.cfg.performance));
+                self.power.set_performance(self.cfg.performance);
             }
         }
     }
 
     /// Switches to `new`, doing only what changed.
-    #[cfg(not(feature = "brick"))]
     pub fn apply_settings(&mut self, new: Settings) {
         let old = std::mem::replace(&mut self.cfg, new);
         if new.rumble != old.rumble {
@@ -233,34 +238,6 @@ impl Extras {
         }
         if new.performance != old.performance {
             self.power.set_performance(new.performance);
-        }
-        if new.fan != old.fan {
-            match &self.fan_request {
-                Some(p) => crate::fan_curve::request(p, new.fan),
-                None => {
-                    self.power.set_fan(new.fan);
-                }
-            }
-        }
-        if !new.rewind {
-            self.rewind.clear();
-            self.verify.iter_mut().for_each(|v| v.hashes.clear());
-        }
-        self.hotkeys.lock().unwrap().enabled = allowed_shortcuts(new.shortcuts);
-        self.ahead.configure(new.run_ahead);
-        if new.over_game != old.over_game {
-            self.over_game = new.over_game;
-        }
-    }
-
-    #[cfg(feature = "brick")]
-    pub fn apply_settings(&mut self, new: Settings) {
-        let old = std::mem::replace(&mut self.cfg, new);
-        if new.rumble != old.rumble {
-            crate::rumble::set_strength(new.rumble);
-        }
-        if game_performance(new.performance) != game_performance(old.performance) {
-            self.power.set_performance(game_performance(new.performance));
         }
         if new.fan != old.fan {
             match &self.fan_request {
@@ -310,22 +287,13 @@ impl Extras {
         }
     }
 
-    /// The speed to run at while fast-forward is on.
+    /// The speed to run at while fast-forward is on (pad hotkey OR hardware FN switch overlay).
+    /// The hardware FN switch follows the fast-forward shortcut policy (off in Kids Mode or when
+    /// fast-forward shortcuts are disabled), while never mutating `ff_on` or saved settings.
     pub fn fast_forward(&self) -> Option<FastForward> {
-        self.ff_on.then_some(self.cfg.fast_forward)
+        let switch_on = self.ff_switch && self.hotkeys.lock().unwrap().enabled.fast_forward;
+        (self.ff_on || switch_on).then_some(self.cfg.fast_forward)
     }
-}
-
-/// The CPU profile a game runs with. Auto is "what the system does": on ROCKNIX its runemu.sh sets the governor for the game; the Brick's
-/// firmware stays on `ondemand`, which held a GBA game at 1.0-1.2 of 2.0 GHz with audio underruns (crackling, 03.11. on the real Brick),
-/// so there Auto is full speed for the game (`performance`, put back when it ends). Battery and Max stay what they say.
-#[cfg(feature = "brick")]
-pub fn game_performance(chosen: Performance) -> Performance {
-    #[cfg(feature = "brick")]
-    if chosen == Performance::Auto && crate::device::brick() {
-        return Performance::Performance;
-    }
-    chosen
 }
 
 #[cfg(test)]
@@ -466,5 +434,40 @@ mod tests {
         assert!(ex.ahead.needs_admit());
         ex.set("run_ahead", "off");
         assert!(!ex.ahead.needs_admit());
+    }
+
+    #[test]
+    fn fast_forward_switch_overlays_independently_of_hotkey_and_respects_shortcuts_policy() {
+        let dir = TestDir::new("extras-ff-switch");
+        let mut ex = Extras::new(&values(&[("ff_speed", "3")]), Power::with_root(dir.to_path_buf(), dir.join("r.json")));
+        assert_eq!(ex.fast_forward(), None);
+
+        // Switch alone enables fast-forward and cleanly restores off when released.
+        ex.ff_switch = true;
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+        ex.ff_switch = false;
+        assert_eq!(ex.fast_forward(), None);
+
+        // Hotkey ON + switch ON -> releasing switch MUST leave hotkey ON untouched!
+        ex.ff_on = true;
+        ex.ff_switch = true;
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+        ex.ff_switch = false;
+        assert!(ex.ff_on, "releasing FN switch must not clear hotkey state");
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+
+        // Turning hotkey OFF while switch is ON keeps fast-forward active until switch releases.
+        ex.ff_switch = true;
+        ex.ff_on = false;
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+        ex.ff_switch = false;
+        assert_eq!(ex.fast_forward(), None);
+
+        // Shortcuts disabled (e.g. Options > Shortcuts or Kids Mode) suppress the FN switch overlay without losing its state.
+        ex.ff_switch = true;
+        ex.set("hk_ff", "off");
+        assert_eq!(ex.fast_forward(), None);
+        ex.set("hk_ff", "on");
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
     }
 }

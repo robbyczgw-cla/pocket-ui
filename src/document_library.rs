@@ -71,7 +71,7 @@ pub struct Part {
 /// retain `document_check::MAX_IN_MEMORY` as a product cap, even when their core also sets `need_fullpath`.
 /// `GameCopy.PLAYED_FROM_FILE` names these cores: change them together.
 pub fn plays_from_its_file(system: &str) -> bool {
-    matches!(system, "psp" | "psx" | "saturn" | "dreamcast" | "pcenginecd" | "pc" | "gamecube" | "wii" | "3ds")
+    matches!(system, "psp" | "psx" | "saturn" | "dreamcast" | "segacd" | "pcenginecd" | "pc" | "gamecube" | "wii" | "3ds")
 }
 
 /// The size of a PlayStation BIOS file.
@@ -93,7 +93,7 @@ pub fn has_ps1_bios(folder: &Path) -> bool {
         entries.flatten().any(|e| is_ps1_bios_name(&e.file_name().to_string_lossy()) && e.metadata().is_ok_and(|m| m.is_file() && m.len() == PS1_BIOS_BYTES as u64))
     })
 }
-/// Missing-BIOS guidance before a start. Saturn, PC Engine CD and Famicom Disk System require one; PS1 and Dreamcast can use their built-in replacements.
+/// Missing-BIOS guidance before a start. Saturn, Sega CD, PC Engine CD and Famicom Disk System require one; PS1 and Dreamcast can use their built-in replacements.
 /// The copy worker checks real lengths and readability again, before the core starts.
 pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'static str> {
     let found = among_folders.iter().any(|p| bios_file(&p.name).is_some_and(|b| b.0 == system && (system != "dreamcast" || b.1 == "dc/dc_boot.bin")));
@@ -101,6 +101,7 @@ pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'
         "psx" => has_ps1_bios(kept),
         "saturn" => ["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin"].iter().any(|n| kept.join(n).metadata().is_ok_and(|m| m.is_file() && m.len() == PS1_BIOS_BYTES as u64)),
         "dreamcast" => kept.join("dc/dc_boot.bin").metadata().is_ok_and(|m| m.is_file() && m.len() == 2 << 20),
+        "segacd" => ["bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"].iter().any(|n| kept.join(n).metadata().is_ok_and(|m| m.is_file() && m.len() == 128 << 10)),
         "pcenginecd" => [("syscard3.pce", 256 << 10), ("syscard2.pce", 256 << 10), ("syscard1.pce", 256 << 10), ("gexpress.pce", 32 << 10)]
             .iter()
             .any(|(n, sz)| kept.join(n).metadata().is_ok_and(|m| m.is_file() && m.len() == *sz as u64)),
@@ -112,6 +113,7 @@ pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'
         "psx" => Some(PS1_BIOS_MISSING),
         "saturn" => Some(SATURN_BIOS_MISSING),
         "dreamcast" => Some(DREAMCAST_BIOS_MISSING),
+        "segacd" => Some(SEGACD_BIOS_MISSING),
         "pcenginecd" => Some(PCECD_BIOS_MISSING),
         "fds" => Some(FDS_BIOS_MISSING),
         _ => None,
@@ -133,8 +135,8 @@ pub fn ps1_bios(documents: &[Document]) -> Vec<Part> {
 }
 
 /// A BIOS accepted by our bundled players: system, private relative name and exact length. No ROMs are bundled.
-/// Names are matched without case; Dreamcast's files go in Flycast's `dc/` system subfolder. The Mega-CD's are known (never
-/// a game) but no player of ours takes them: its games go to an emulator app.
+/// Names are matched without case; Dreamcast's files go in Flycast's `dc/` system subfolder, and Sega CD's region
+/// files normalize to PicoDrive's canonical `bios_CD_{U,E,J}.bin` names.
 pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
     let name = name.to_ascii_lowercase();
     let leaf = name.strip_prefix("dc/").unwrap_or(&name);
@@ -159,6 +161,7 @@ pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
 }
 pub const SATURN_BIOS_MISSING: &str = "Saturn needs a BIOS. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a selected folder, then run Game check.";
 pub const DREAMCAST_BIOS_MISSING: &str = "No Dreamcast BIOS. Flycast uses its built-in replacement. For better compatibility, add dc_boot.bin and dc_flash.bin to a selected bios folder.";
+pub const SEGACD_BIOS_MISSING: &str = "Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.";
 pub const PCECD_BIOS_MISSING: &str = "PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.";
 pub const FDS_BIOS_MISSING: &str = "Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.";
 /// All supported BIOS files among the granted folders. Metadata of an unknown size is checked again while copying.
@@ -520,7 +523,7 @@ mod tests {
     #[test]
     fn every_bios_we_know_is_one_the_player_keeps_for_a_system_it_plays() {
         let java = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/java/xyz/pocketui/app/BiosFiles.java")).unwrap();
-        let to_an_app = ["segacd"];
+        let to_an_app: [&str; 0] = [];
         for name in ["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin", "dc_boot.bin", "dc_bios.bin", "dc_flash.bin", "gb_bios.bin", "gbc_bios.bin",
             "gba_bios.bin", "bios_CD_E.bin", "bios_cd_u.bin", "bios_CD_J.bin", "SYSCARD3.PCE", "syscard2.pce", "syscard1.pce", "gexpress.pce", "disksys.rom", "DISKSYS.ROM", "scph5501.bin", "SCPH1001.BIN"] {
             let (system, kept, size) = bios_file(name).unwrap_or_else(|| panic!("{name} is a BIOS"));
@@ -923,5 +926,36 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(bios_hint("pcenginecd", &found_bios, empty.path()), None);
         assert_eq!(bios_hint("fds", &found_bios, empty.path()), None);
+    }
+
+    #[test]
+    fn segacd_discs_stream_from_file_stage_cue_sets_and_check_bios() {
+        assert!(plays_from_its_file("segacd"), "Sega CD discs must bypass the 512 MiB cartridge limit");
+        let cue = "FILE \"Sonic CD (Track 01).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\nFILE \"Sonic CD (Track 02).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n";
+        let docs = vec![
+            sized("c1", "segacd/Sonic CD/Sonic CD.cue", cue, 180),
+            sized("t1", "segacd/Sonic CD/Sonic CD (Track 01).bin", "", 400 << 20),
+            sized("t2", "segacd/Sonic CD/Sonic CD (Track 02).bin", "", 220 << 20),
+            sized("d1", "megacd/Lunar.chd", "", 350 << 20),
+            sized("d2", "megacdjp/Silpheed.iso", "", 300 << 20),
+        ];
+        let games = scan(docs);
+        assert_eq!(games.len(), 3, "cue+bin collapses to one game, plus megacd CHD and megacdjp ISO: {:?}", games.iter().map(|g| &g.name).collect::<Vec<_>>());
+        assert!(games.iter().all(|g| g.system_id == "segacd"));
+        let sonic = games.iter().find(|g| g.name == "Sonic CD").expect("Sonic CD cue game");
+        assert_eq!(sonic.parts.len(), 2, "both .bin tracks must be staged alongside the .cue sheet");
+
+        let kept = tempfile::tempdir().unwrap();
+        assert_eq!(bios_hint("segacd", &[], kept.path()), Some(SEGACD_BIOS_MISSING));
+        std::fs::write(kept.path().join("bios_CD_U.bin"), vec![0u8; 64]).unwrap();
+        assert_eq!(bios_hint("segacd", &[], kept.path()), Some(SEGACD_BIOS_MISSING), "wrong-size Sega CD BIOS must not count");
+        std::fs::write(kept.path().join("bios_CD_U.bin"), vec![0u8; 128 << 10]).unwrap();
+        assert_eq!(bios_hint("segacd", &[], kept.path()), None);
+
+        let granted = player_bios(&[sized("b", "bios/bios_cd_j.bin", "", 128 << 10)]);
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted[0].name, "bios_CD_J.bin");
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(bios_hint("segacd", &granted, empty.path()), None);
     }
 }

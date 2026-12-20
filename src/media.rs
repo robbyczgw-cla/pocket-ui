@@ -233,7 +233,7 @@ impl Medium {
             "megadrive" | "genesis" | "megadrive-japan" | "megadriveh" | "genh" | "sega32x" => Medium::MegaDrive,
             "mastersystem" | "gamegear" | "ggh" | "sg-1000" | "sg1000" => Medium::MasterSystem,
             "psx" | "ps1" | "playstation" => Medium::Ps1,
-            "saturn" | "dreamcast" | "segacd" | "megacd" => Medium::SegaDisc,
+            "saturn" | "dreamcast" | "segacd" | "megacd" | "megacdjp" => Medium::SegaDisc,
             "ps2" => Medium::Ps2,
             "gamecube" | "gc" => Medium::GameCube,
             "wii" => Medium::Wii,

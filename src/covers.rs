@@ -3,6 +3,7 @@
 //! (`disc_serial`), else by file name (No-Intro style names match best), and cached on the SD card in
 //! `<data>/covers/<system>/<rom stem>.png`. Network calls use the system's curl and block.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::platform::http::{curl_listing, curl_with};
 
@@ -55,7 +56,7 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         "megadrive" | "genesis" => "Sega - Mega Drive - Genesis",
         "mastersystem" => "Sega - Master System - Mark III",
         "gamegear" => "Sega - Game Gear",
-        "segacd" | "megacd" => "Sega - Mega-CD - Sega CD",
+        "segacd" | "megacd" | "megacdjp" => "Sega - Mega-CD - Sega CD",
         "sega32x" => "Sega - 32X",
         "saturn" => "Sega - Saturn",
         "dreamcast" => "Sega - Dreamcast",
@@ -640,6 +641,101 @@ pub fn scrape_until(data_dir: &Path, games: &[(String, PathBuf)], progress: impl
     scrape_from(&crate::game_pictures::Libretro, data_dir, games, false, progress, stop)
 }
 
+/// How many new `.missing` entries accumulate per system before flushing to disk.
+const MISSING_FLUSH_EVERY: usize = 20;
+
+struct MissingFile {
+    path: PathBuf,
+    entries: HashSet<String>,
+    lines: Vec<String>,
+    dirty: usize,
+}
+
+impl MissingFile {
+    fn load(path: PathBuf) -> Self {
+        let raw = crate::background_io::read_to_string(&path).unwrap_or_default();
+        let mut entries = HashSet::new();
+        let mut lines = Vec::new();
+        for line in raw.lines() {
+            if !line.is_empty() && entries.insert(line.to_string()) {
+                lines.push(line.to_string());
+            }
+        }
+        Self { path, entries, lines, dirty: 0 }
+    }
+
+    fn contains(&self, stem: &str) -> bool {
+        self.entries.contains(stem)
+    }
+
+    fn record(&mut self, stem: &str) {
+        if self.entries.insert(stem.to_string()) {
+            self.lines.push(stem.to_string());
+            self.dirty += 1;
+            if self.dirty >= MISSING_FLUSH_EVERY {
+                self.flush();
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.dirty == 0 {
+            return;
+        }
+        let mut out = String::with_capacity(self.lines.iter().map(|s| s.len() + 1).sum());
+        for line in &self.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        crate::fsutil::write_atomic(&self.path, out.as_bytes()).ok();
+        self.dirty = 0;
+    }
+}
+
+struct MissingStore {
+    covers_dir: PathBuf,
+    files: HashMap<String, MissingFile>,
+    last_sys: Option<String>,
+}
+
+impl MissingStore {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            covers_dir: crate::media_place::dir(data_dir).join("covers"),
+            files: HashMap::new(),
+            last_sys: None,
+        }
+    }
+
+    fn for_system(&mut self, sys: &str) -> &mut MissingFile {
+        if self.last_sys.as_deref() != Some(sys) {
+            if let Some(prev) = self.last_sys.take() {
+                if let Some(file) = self.files.get_mut(&prev) {
+                    file.flush();
+                }
+            }
+            self.last_sys = Some(sys.to_string());
+        }
+        if !self.files.contains_key(sys) {
+            let path = self.covers_dir.join(sys).join(".missing");
+            self.files.insert(sys.to_string(), MissingFile::load(path));
+        }
+        self.files.get_mut(sys).expect("missing file entry inserted")
+    }
+
+    fn flush_all(&mut self) {
+        for file in self.files.values_mut() {
+            file.flush();
+        }
+    }
+}
+
+impl Drop for MissingStore {
+    fn drop(&mut self) {
+        self.flush_all();
+    }
+}
+
 /// `scrape_until` against any `Remote` (replaced in the tests). Only the collection's listing lacking a game marks it
 /// as without a cover; a server that doesn't answer, an error page or a broken file leaves it for the next run.
 pub(crate) fn scrape_from(
@@ -657,6 +753,7 @@ pub(crate) fn scrape_from(
     let mut looked_up = Vec::new();
     let mut unreachable = false;
     let mut index = None::<crate::game_pictures::Catalog>;
+    let mut missing_store = MissingStore::new(data_dir);
     // The proper names the games' checksums gave (`rom_id`), worked out before the download.
     let names = crate::rom_id::known_for_pictures(data_dir, games);
     for (sys, rom) in todo {
@@ -666,10 +763,9 @@ pub(crate) fn scrape_from(
         looked_up.push(rom.clone());
         let list = playlist(sys).unwrap_or_default();
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let missing_file = crate::media_place::dir(data_dir).join("covers").join(sys).join(".missing");
-        let missing = crate::background_io::read_to_string(&missing_file).unwrap_or_default();
+        let already_missing = missing_store.for_system(sys).contains(stem);
         if stop() { break; }
-        if retry_missing || !missing.lines().any(|l| l == stem) {
+        if retry_missing || !already_missing {
             let catalog = Catalog::for_playlist(&mut index, remote, list, Kind::Box);
             match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &cover_path(data_dir, sys, rom)) {
                 Lookup::Got => {
@@ -679,8 +775,8 @@ pub(crate) fn scrape_from(
                 Lookup::Failed | Lookup::Unusable => failures += 1,
                 Lookup::Missing => {
                     failures = 0;
-                    if !stop() && !missing.lines().any(|line| line == stem) {
-                        let _ = crate::fsutil::write_atomic(&missing_file, format!("{missing}{stem}\n").as_bytes());
+                    if !stop() {
+                        missing_store.for_system(sys).record(stem);
                     }
                 }
             }
@@ -692,6 +788,7 @@ pub(crate) fn scrape_from(
             break;
         }
     }
+    missing_store.flush_all();
     Scraped { found, looked_up, unreachable }
 }
 
@@ -1131,5 +1228,59 @@ mod tests {
         assert_eq!(out.found, 1);
         assert_eq!(missing_list(&d), "Zzzz Qqqq Xxxx (USA)\n", "the collection's 404 is remembered");
         assert!(!out.unreachable);
+    }
+
+    #[test]
+    fn missing_list_flushes_are_batched_instead_of_fsyncing_every_game() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::testutil::TestDir::new("cover-missing-batch");
+        let stems: Vec<String> = (0..50).map(|i| format!("Zzzz Unlisted Title {i:03} (USA)")).collect();
+        let games: Vec<(String, PathBuf)> = stems
+            .iter()
+            .map(|s| ("gba".to_string(), PathBuf::from(format!("/storage/roms/gba/{s}.gba"))))
+            .collect();
+        let server = Server {
+            listing: index(&["Known Box Art (USA)"]).names().to_vec(),
+            answer: crate::game_pictures::Fetched::Got,
+            asked: Default::default(),
+        };
+        let missing_path = d.join("covers/gba/.missing");
+        let writes = std::cell::Cell::new(0usize);
+        let last_stamp = std::cell::Cell::new(None::<(u64, u64)>);
+        let observe = || {
+            if let Ok(m) = std::fs::metadata(&missing_path) {
+                let stamp = (m.ino(), m.len());
+                if last_stamp.get() != Some(stamp) {
+                    last_stamp.set(Some(stamp));
+                    writes.set(writes.get() + 1);
+                }
+            }
+        };
+        let out = scrape_from(&server, &d, &games, false, |_, _, _| observe(), || false);
+        observe();
+        assert!(!out.unreachable);
+        assert_eq!(out.found, 0);
+        // 50 missing games with batch size 20 -> 2 periodic flushes + 1 final flush = 3 writes (>90% reduction vs 50).
+        assert!(
+            writes.get() <= 4,
+            "expected batched .missing flushes (<= 4 writes for 50 misses), observed {}",
+            writes.get()
+        );
+        let saved: Vec<String> = missing_list(&d).lines().map(str::to_string).collect();
+        assert_eq!(saved, stems, "every missing game must still be persisted once flushed");
+
+        // Early stop mid-batch must flush already recorded misses via Drop before returning.
+        let d2 = crate::testutil::TestDir::new("cover-missing-stop-flush");
+        let done_count = std::cell::Cell::new(0usize);
+        let _ = scrape_from(
+            &server,
+            &d2,
+            &games[..10],
+            false,
+            |done, _, _| done_count.set(done),
+            || done_count.get() >= 5,
+        );
+        let partial: Vec<String> = missing_list(&d2).lines().map(str::to_string).collect();
+        assert_eq!(partial, stems[..5], "early stop must flush recorded misses on exit");
     }
 }

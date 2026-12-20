@@ -235,6 +235,16 @@ pub const OVER_GAME_DESC: &str = "FPS shows frame rate and CPU load in the top-l
 /// Fast-forward speed's values and their labels, Linux's (`options`' row), and its line.
 pub const FF_VALUES: [(&str, &str); 5] = [("2", "2x"), ("3", "3x"), ("4", "4x"), ("8", "8x"), ("max", "As fast as possible")];
 pub const FF_DESC: &str = "Game speed while fast-forwarding.\nHOME + R2 turns fast-forward on and off.\nAudio is muted meanwhile.";
+/// Dynamic fast-forward description reflecting the configured Android trigger and Toggle/Hold mode.
+/// Keeps `"HOME"` as the menu key token so `i18n::pause_key_text` rewrites it to `"BACK"` on handhelds.
+pub fn ff_desc_for(hotkeys: crate::android_hotkeys::HotkeyConfig) -> String {
+    let second = match (hotkeys.ff_trigger.shortcut_key("HOME"), hotkeys.ff_mode) {
+        (Some(key), crate::android_hotkeys::FfMode::Toggle) => format!("{key} turns fast-forward on and off."),
+        (Some(key), crate::android_hotkeys::FfMode::Hold) => format!("Hold {key} to fast-forward."),
+        (None, _) => "Fast-forward button is off.".to_string(),
+    };
+    format!("Game speed while fast-forwarding.\n{second}\nAudio is muted meanwhile.")
+}
 /// The label of a speed; Left/Right step through `FF_VALUES` (`ff_step`).
 pub fn ff_label(speed: crate::play_speed::FastForward) -> &'static str {
     let v = speed.value();
@@ -248,6 +258,15 @@ pub fn ff_step(speed: crate::play_speed::FastForward, delta: i32) -> crate::play
 }
 /// Rewind's line, Linux's.
 pub const REWIND_DESC: &str = "Buffers the last minute so you can rewind.\nHold HOME + L2. Uses extra battery.";
+/// Dynamic rewind description reflecting the effective Android trigger (honouring fast-forward conflict priority).
+/// Keeps `"HOME"` as the menu key token so `i18n::pause_key_text` rewrites it to `"BACK"` on handhelds.
+pub fn rewind_desc_for(hotkeys: crate::android_hotkeys::HotkeyConfig) -> String {
+    let second = match hotkeys.effective_rw_trigger().shortcut_key("HOME") {
+        Some(key) => format!("Hold {key}. Uses extra battery."),
+        None => "Rewind button is off. Uses extra battery.".to_string(),
+    };
+    format!("Buffers the last minute so you can rewind.\n{second}")
+}
 /// Android player fast-forward button row description.
 pub const FF_BUTTON_DESC: &str = "Button or chord for fast-forward.\nA single button is reserved for fast-forward and not sent to the game.";
 /// Android player fast-forward mode row description.
@@ -1377,5 +1396,29 @@ mod tests {
         with_play_on_available(true, || {
             assert!(!crate::option_table::applies_in(PLAY_ON_KEY, "snes", false), "Linux must never show Android Play on");
         });
+    }
+
+    #[test]
+    fn dynamic_ff_and_rewind_descriptions_reflect_configured_hotkeys_and_conflicts() {
+        use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+        // Defaults match the built-in Linux/Android descriptions exactly.
+        let def = HotkeyConfig::default();
+        assert_eq!(ff_desc_for(def), FF_DESC);
+        assert_eq!(rewind_desc_for(def), REWIND_DESC);
+
+        // Single-button R2 hold + L2 rewind.
+        let hold = HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L2 };
+        assert_eq!(ff_desc_for(hold), "Game speed while fast-forwarding.\nHold R2 to fast-forward.\nAudio is muted meanwhile.");
+        assert_eq!(rewind_desc_for(hold), "Buffers the last minute so you can rewind.\nHold L2. Uses extra battery.");
+
+        // Single-button toggle + conflict (FF and Rewind both on L3 -> Rewind yields to Off).
+        let conflict = HotkeyConfig { ff_trigger: FfTrigger::L3, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::L3 };
+        assert_eq!(ff_desc_for(conflict), "Game speed while fast-forwarding.\nL3 turns fast-forward on and off.\nAudio is muted meanwhile.");
+        assert_eq!(rewind_desc_for(conflict), "Buffers the last minute so you can rewind.\nRewind button is off. Uses extra battery.");
+
+        // Explicitly disabled triggers.
+        let off = HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off };
+        assert_eq!(ff_desc_for(off), "Game speed while fast-forwarding.\nFast-forward button is off.\nAudio is muted meanwhile.");
+        assert_eq!(rewind_desc_for(off), "Buffers the last minute so you can rewind.\nRewind button is off. Uses extra battery.");
     }
 }

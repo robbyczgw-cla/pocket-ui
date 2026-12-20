@@ -439,7 +439,7 @@ pub const HANDHELDS: &[&str] = &[
 /// disc systems with changing resolutions are scaled to fit and kept crisp, the DS's two screens likewise. Names are ROCKNIX system names.
 pub fn console_default(system: &str, key: &str) -> Option<&'static str> {
     // 3D systems render at changing, often non-integer resolutions too (and higher than native).
-    const DISC: &[&str] = &["psx", "segacd", "megacd", "pcenginecd", "tg16cd", "saturn", "n64", "psp", "dreamcast", "naomi", "atomiswave", "gamecube", "wii"];
+    const DISC: &[&str] = &["psx", "segacd", "megacd", "megacdjp", "pcenginecd", "tg16cd", "saturn", "n64", "psp", "dreamcast", "naomi", "atomiswave", "gamecube", "wii"];
     // 320x200 adventures: whole-number scaling stops at 3x, 960 of the 1240 px, with black all around.
     const ADVENTURE: &[&str] = &["scummvm"];
     // Two screens stacked (DS 256x384, 3DS 400x480): as large as fits, crisp, no scanlines or frame.

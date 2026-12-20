@@ -176,6 +176,7 @@ impl App {
             self.cases_look_changed();
         }
         if e == Extra::Decorations {
+            self.cases_look_changed();
             self.cabinet.room_changed();
             self.second_redraw();
         }
@@ -252,7 +253,8 @@ impl App {
                 None => self.extra_row_line(*e, e.blurb()).to_string(),
             },
         };
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &[("B", "Back"), ("A", "Change")], &desc, 4, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &[("B", "Back"), ("A", "Change")], &desc, 4, pal().text);
+        let foot = pocket_ui::kit::footer_reserved_top(c.h, 4);
         let visible = (((foot - 12 - top) / row).max(1) as usize).min(len);
         let first = window_start(sel, visible, len);
         for i in first..(first + visible).min(len) {

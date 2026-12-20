@@ -1,15 +1,19 @@
 Source code and licences for pocket-ui for Android @VERSION@
 ==========================================================
 
-pocket-ui for Android is free software (GPL version 2 or later; LICENSE and NOTICE.md in this app's licences list
-what is not ours). Its emulator cores are separate programs with their own free licences (GPL, LGPL, MPL, AGPL and
-permissive ones). You may have the complete source code of all of them, exactly as built into this app.
+pocket-ui itself is free software under the GNU General Public License, version 2 or later.
+The emulator cores are separate programs. Each core and its dependencies have their own licence terms.
+PicoDrive includes code under MAME-NonCommercial. You may not sell redistributed copies of that code
+or use them in a commercial product or activity.
+
+The source bundle includes the complete corresponding source for @BUNDLED@ in the APK and @DOWNLOADS@.
+The list below identifies each core's licences, delivery method and exact source revision.
 
 
 Where it is
 -----------
 
-Next to the APK, on @RELEASE_URL@ :
+You can download both files alongside the APK from @RELEASE_URL@.
 
   @ARCHIVE@
       For every core below: the complete corresponding source at the commit named, with the patches already applied
@@ -20,9 +24,9 @@ Next to the APK, on @RELEASE_URL@ :
 
 pocket-ui's own source is the public repository, at the commit of this release.
 
-The licence texts are in the app as well: Settings -> Licences lists every core with its licence, upstream commit and
-patches. The files are in the APK under assets/licences/, for every core (all of them are part of the APK; a core that
-is ever an optional download keeps its own licences/ folder next to its library too).
+In the app, Settings -> Help & tools -> Licences lists each core's licence, upstream commit and patches.
+The APK includes LICENSE, NOTICE.md and the licence texts for every listed core under assets/licences/.
+Each optional download also includes its own licences/ folder alongside the core library.
 
 
 The cores
@@ -35,6 +39,6 @@ Written offer
 -------------
 
 For at least three years from the release of this app, anyone can get the complete corresponding source code of the
-GPL-, LGPL-, MPL- and AGPL-licensed software in it, for no charge beyond the cost of providing it. To ask, open an issue
-titled "Source request" at @ISSUES_URL@ and name this app: pocket-ui for Android @VERSION@.
+GPL-, LGPL-, MPL- and AGPL-licensed software in this release for no charge beyond the cost of providing it.
+To ask, open an issue titled "Source request" at @ISSUES_URL@ and name this app: pocket-ui for Android @VERSION@.
 This offer is valid for anyone who has this information.

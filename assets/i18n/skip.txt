@@ -219,6 +219,7 @@ fast math
 delayed sync
 shadow ram
 VMU A1
+per-triangle (normal)
 Libretro
 Top
 wild arms xf
@@ -489,6 +490,11 @@ cartridge mode: the shelf, {s}
 cartridge mode: the shelf, no game
 # src/on_start.rs
 On start is Home
+version changed
+automatic launch interrupted
+B held at start
+no game to launch
+cannot protect automatic launch
 the first-start setup runs
 the last run ended in a crash or without a clean shutdown
 no recent game
@@ -586,6 +592,9 @@ cpu{s} at {s} of {s} MHz
 the power key
 the lid opened
 the lid is open
+input during the transition
+input during failed suspend
+sleep: cancelled {s} before command
 back from deep sleep
 @DEFAULT_SINK@
 a stick
@@ -940,6 +949,11 @@ nothing recorded
 sleep: wake timeline, ms after the system was back: {s}
 sleep: volume set
 sleep: suspending
+sleep: H700 session mode={s}
+pm_async=unavailable ({s})
+mem_sleep=unavailable ({s})
+({s} unavailable)
+(cannot set {s}: {s})
 {s} --check-inhibitors=yes
 sleep: resumed
 sleep: wake hooks done
@@ -1627,6 +1641,8 @@ pocket_grab {s}
 # src/platform/android_hw_render.rs: GLES entry points and a driver allocation diagnostic.
 glFenceSync
 glClientWaitSync
+glWaitSync
+glInvalidateFramebuffer
 glDeleteSync
 glGenSamplers
 glSamplerParameteri
@@ -2820,6 +2836,7 @@ pocket-ui part 1\nserver {s}\nrom {s}\nfile {s} {s}\nsize {s}\nmd5 {s}
 # src/platform/android_hw_render.rs: internal GLES framebuffer resize diagnostics
 Core framebuffer {s}x{s} exceeds {s} pixels
 Cannot resize GLES core framebuffer ({s})
+Missing active GLES color slot
 Incomplete resized core framebuffer ({s})
 GLES core framebuffer is invalid after failed resize
 {s}; rollback to {s}x{s} failed: {s}
@@ -3092,3 +3109,6 @@ not a plain path
 {s} is not a folder
 the copy of {s} differs
 {s} is in the way
+ff-switch on
+ff-switch off
+glDiscardFramebufferEXT

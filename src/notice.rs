@@ -98,6 +98,16 @@ pub const MORE_HINT: &str = "Press SELECT for more, B to close.";
 /// be a page of the manual with that heading, on every build (`more_places_are_in_the_manual`).
 pub mod more {
     pub const START_FAILED: &str = "troubleshooting#will-my-games-start";
+    pub const CRASH: &str = "troubleshooting#unexpected-shutdowns-and-crashes";
+    pub const SETTINGS_RESET: &str = "troubleshooting#settings-reset-to-defaults";
+    pub const LOOK: &str = "settings#choose-a-look";
+    pub const ADD_GAMES: &str = "quick-manual#add-your-games";
+    pub const ARTWORK: &str = "library#artwork--match";
+    pub const TOOLS: &str = "settings-system#tools";
+    #[cfg(not(feature = "brick"))]
+    pub const STREAM: &str = "pc-streaming#if-it-does-not-start";
+    pub const CONTROLS: &str = "controls-settings#controller-setup";
+    pub const CARD_UPDATE: &str = "updates#no-wi-fi-update-from-the-card";
     pub const BIOS: &str = "game-check";
     pub const ZIP: &str = "troubleshooting#a-zip-game-says-it-holds-several-games-is-damaged-or-cant-be-opened";
     pub const UPDATES: &str = "updates#the-updates-page";
@@ -106,6 +116,9 @@ pub mod more {
     pub const NEARLY_FULL: &str = "storage#when-the-sd-card-is-nearly-full";
     pub const CARD_CHECK: &str = "storage#sd-card-check";
     pub const SAVES: &str = "pause-menu-saves#when-your-progress-cant-be-saved";
+    #[cfg(feature = "brick")]
+    pub const SECOND_CARD: &str = "copy-games#which-folder";
+    #[cfg(not(feature = "brick"))]
     pub const SECOND_CARD: &str = "copy-games#with-a-second-sd-card";
     pub const BATTERY: &str = "settings-system#battery";
     pub const STUCK: &str = "continue#a-game-that-got-stuck";
@@ -135,11 +148,14 @@ pub mod more {
     pub const LAST_RESTART: &str = "safe-mode#last-restart-code";
     /// Continue's saved moment: started fresh, shared, gone.
     pub const CONTINUE: &str = "continue";
-    /// Any notice no other place is about: the manual's answers to what goes wrong.
-    pub const TROUBLE: &str = "troubleshooting";
+    /// When no specific topic fits, explain how to report the problem.
+    pub const TROUBLE: &str = "troubleshooting#report-a-problem";
     pub const ALL: &[&str] = &[
-        START_FAILED, BIOS, ZIP, UPDATES, CLOCK, GAME_CLOCK, NEARLY_FULL, CARD_CHECK, SAVES, SECOND_CARD, BATTERY, STUCK, BACKUP, SLEEP,
-        GAME_CHECK, ROMM, POCKET_SYNC, TWO_VERSIONS, EMULATOR, SAFE_MODE, LAST_RESTART, CONTINUE, TROUBLE,
+        START_FAILED, CRASH, SETTINGS_RESET, LOOK, ADD_GAMES, ARTWORK, CONTROLS, BIOS, ZIP, UPDATES, CARD_UPDATE, CLOCK,
+        TOOLS, GAME_CLOCK, NEARLY_FULL, CARD_CHECK, SAVES, SECOND_CARD, BATTERY, STUCK, NOT_RESUMED, BACKUP, SLEEP, GAME_CHECK,
+        ROMM, POCKET_SYNC, TWO_VERSIONS, EMULATOR, SAFE_MODE, LAST_RESTART, CONTINUE, TROUBLE,
+        #[cfg(not(feature = "brick"))]
+        STREAM,
     ];
 }
 
@@ -147,7 +163,7 @@ pub mod more {
 /// needs no code of its own to lead on, and a notice that waited behind another (`App::warn`) still does. The words
 /// are the English ones the code writes (a notice is translated when it is painted). A caller that knows more (the
 /// game's own file for Game check, `start_failed::lead_on`; the clock question) sets its own with [`Notice::go`] and
-/// [`Notice::more`]. Anything the table doesn't know still has a page: the manual's troubleshooting answers.
+/// [`Notice::more`]. Other notices explain how to report the problem.
 /// A only where a page puts it right and only on pocket-ui OS: Android's Storage has Hidden games only, and its
 /// handheld view has its own ways to the rest.
 pub fn lead_for(text: &str, android: bool) -> (Option<Go>, &'static str) {
@@ -163,6 +179,16 @@ pub fn lead_for(text: &str, android: bool) -> (Option<Go>, &'static str) {
     if text.starts_with("Not synced with ") || (text.contains(" not synced with ") && text.split(' ').next().is_some_and(|n| n.parse::<usize>().is_ok())) {
         return (None, more::POCKET_SYNC);
     }
+    if text.contains(" ended at once with an error. The log has the details") {
+        return (None, more::TOOLS);
+    }
+    #[cfg(not(feature = "brick"))]
+    if text.starts_with("Couldn't start the stream.") {
+        return (None, more::STREAM);
+    }
+    if text.ends_with(" isn't on your shelf right now.") || text.starts_with("No games here yet.") {
+        return (None, more::ADD_GAMES);
+    }
     if contains(&["RomM ·", "RomM's", "to RomM", "from RomM", "reach RomM", "RomM took", "with RomM"]) {
         return (None, more::ROMM);
     }
@@ -177,6 +203,24 @@ pub fn lead_for(text: &str, android: bool) -> (Option<Go>, &'static str) {
     }
     if contains(&["Share this code when you report a problem"]) {
         return (None, more::LAST_RESTART);
+    }
+    if crate::crash::is_notice(text) {
+        return (None, more::CRASH);
+    }
+    if text == crate::settings::DAMAGED_NOTE {
+        return (None, more::SETTINGS_RESET);
+    }
+    if text == crate::settings::RETIRED_LOOK_NOTE {
+        return (None, more::LOOK);
+    }
+    if text.starts_with("Controls for ") && text.ends_with(" were reset to match this controller.") {
+        return (None, more::CONTROLS);
+    }
+    if text == crate::emu_choice_page::UNAVAILABLE_NOTICE || text.contains("which isn't installed. Get it from") {
+        return (None, more::EMULATOR);
+    }
+    if text.starts_with("Game couldn't start") || matches!(text, crate::save_trouble::START_FAILED | crate::android_handheld::AZAHAR_SETUP) {
+        return (None, more::START_FAILED);
     }
     if contains(&["needs a BIOS file", "No Saturn BIOS", "BIOS files come from"]) {
         return (None, more::BIOS);
@@ -202,8 +246,8 @@ pub fn lead_for(text: &str, android: bool) -> (Option<Go>, &'static str) {
     if contains(&["battery", "Battery"]) {
         return (None, more::BATTERY);
     }
-    if contains(&["settings file"]) {
-        return (None, more::TROUBLE);
+    if contains(&["picture picker", "that picture", "That picture is", "change the cover", "isn't in your library anymore"]) {
+        return (None, more::ARTWORK);
     }
     if contains(&["SD card", "save", "Save"]) {
         return (None, more::SAVES);
@@ -211,12 +255,21 @@ pub fn lead_for(text: &str, android: bool) -> (Option<Go>, &'static str) {
     (None, more::TROUBLE)
 }
 
-/// A place in a manual that hasn't its page (Android's handheld view has four, `manual::ANDROID_PAGES`): the nearest
-/// page it has, so SELECT still leads somewhere (it went away). A game's trouble is about playing,
-/// the rest about its settings.
+/// The closest section in the shorter Android manual.
 fn nearest_page(place: &str) -> &'static str {
     match place {
-        more::START_FAILED | more::BIOS | more::ZIP | more::EMULATOR | more::CONTINUE | more::STUCK | more::GAME_CLOCK | more::SAVES => "playing",
+        more::CRASH | more::LAST_RESTART => "settings#unexpected-shutdowns-and-crashes",
+        more::SETTINGS_RESET => "settings#settings-reset-to-defaults",
+        more::ARTWORK => "quick-manual#box-art-and-screenscraper",
+        more::UPDATES | more::CARD_UPDATE => "settings#updates",
+        more::EMULATOR => "settings#emulators",
+        more::START_FAILED | more::BIOS | more::ZIP => "playing#starting-a-game",
+        more::CONTINUE | more::STUCK | more::NOT_RESUMED => "playing#continue",
+        more::BATTERY => "playing#low-battery",
+        more::SLEEP => "playing#sleep",
+        more::GAME_CLOCK | more::SAVES => "playing#the-pause-menu",
+        more::BACKUP => "settings#save-backup",
+        more::TROUBLE => "settings#report-a-problem",
         _ => "settings",
     }
 }
@@ -326,11 +379,10 @@ impl Notice {
         Notice { go, ..self }
     }
 
-    /// SELECT opens the manual at `place` (one of [`more`]); a build whose manual has no such page (Android's handheld
-    /// view has fewer pages) offers no SELECT at all.
+    /// Use the closest Android section if its shorter manual lacks the requested page.
     pub fn more(self, place: &'static str) -> Notice {
-        let page = place.split('#').next().unwrap_or(place);
-        let place = if crate::manual::page(page).is_some() { Some(place) } else { Some(nearest_page(place)).filter(|p| crate::manual::page(p).is_some()) };
+        let available = |p: &str| crate::manual::page(p.split('#').next().unwrap_or(p)).is_some();
+        let place = [place, nearest_page(place)].into_iter().find(|p| available(p));
         Notice { more: place, ..self }
     }
 
@@ -393,7 +445,7 @@ impl Notice {
         }
     }
 
-    /// pocket-core's own reason for a game that didn't start (it carries the report line).
+    /// A player error with a report hint, including a crash during play.
     pub fn reports(&self) -> bool {
         self.report
     }
@@ -521,14 +573,83 @@ mod tests {
     /// out: `manual::BRICK_SKIPS`).
     #[test]
     fn more_places_are_in_the_manual() {
-        for place in more::ALL {
-            // The Brick has one card slot and its own page about the card: no second card to send anyone to.
-            if cfg!(feature = "brick") && *place == more::SECOND_CARD {
-                continue;
+        for &place in more::ALL {
+            let target = Notice::new("x").more(place).more_at().expect(place);
+            if !crate::device::android_profile() {
+                assert_eq!(target, place);
             }
-            assert!(crate::manual::has_place(place), "{place}: no such page and heading in the manual");
+            assert_ne!(target, "troubleshooting", "{place} opens Known limits");
+            assert!(crate::manual::has_place(target), "{place} -> {target}: missing manual section");
+            let page = target.split('#').next().unwrap();
+            assert!(!crate::manual::title(crate::manual::page(page).unwrap()).is_empty(), "{target}");
         }
         assert!(!crate::manual::has_place("troubleshooting#no-such-heading"));
+    }
+
+    #[test]
+    fn unexpected_stop_notices_show_the_explanation_on_the_first_screen() {
+        use crate::{crash, kit, manual, scaled_layout};
+
+        let dir = crate::testutil::TestDir::new("notice-restart");
+        let error = dir.join("pocket-core.error");
+        crash::record_unclean(&dir, 100, 90, &[], None);
+        let shutdown = Notice::new(crash::take_marker(&dir).unwrap());
+        crash::record(&dir, None, "pocket-ui", 110, "panic", "shelf");
+        let app = Notice::new(crash::take_marker(&dir).unwrap());
+        crash::record(&dir, Some(&error), "gba", 120, "panic", "player");
+        let game = Notice::take_from(&error).unwrap();
+        assert!(game.reports());
+        // The shelf also offers Game check on errors from the player.
+        let after_game = crate::start_failed::lead_on(game, "Demo", "gba", &dir.join("Demo.gba"));
+        assert!(matches!(after_game.leads_to(), Some(Go::GameCheck { .. })));
+
+        let android = crate::device::android_profile();
+        let expected = if android { "settings#unexpected-shutdowns-and-crashes" } else { "troubleshooting#unexpected-shutdowns-and-crashes" };
+        let panel = if cfg!(feature = "brick") { (1024, 768) } else { (640, 480) };
+        let draw = |panel: (u32, u32)| {
+            scaled_layout::set_step(scaled_layout::logical_size(panel), panel);
+            let mut pixels = vec![0; (panel.0 * panel.1) as usize];
+            let mut c = Canvas::screen(&mut pixels, panel, scaled_layout::step());
+            let mut text = Text::new();
+            text.set_translate(false);
+            let left = kit::PAD + kit::BTN_PAD;
+            let top = kit::header_bottom(c.h) + 12;
+            let bottom = kit::hint_bar_top(c.h) - 16;
+            let width = c.w - 2 * left;
+            let mut reader = manual::Reader::new();
+            for n in [&shutdown, &app, &after_game] {
+                assert!(n.keys().contains(&("SELECT", MORE_ABOUT_THIS)));
+                let place = n.more_at().unwrap();
+                assert!(reader.open_at(place), "{place}");
+                let (_, drawn) = crate::text::boxes::capture_drawn(|| reader.paint(&mut c, &mut text, left, top, width, bottom - top));
+                let visible = drawn.iter().filter(|((_, y, _, end), cut, _)| !cut && *y >= top && *end <= bottom)
+                    .map(|(_, _, word)| word.as_str()).collect::<Vec<_>>().join(" ");
+                println!("{} -> {place} on {panel:?}: {visible}", n.text());
+                assert_eq!(place, expected, "{} opened {visible}", n.text());
+                assert!(visible.starts_with("Unexpected shutdowns and crashes"), "{visible}");
+                assert!(visible.contains("restart pocket-ui") && visible.contains("games and saves are safe"), "{visible}");
+                assert!(visible.contains("Report a problem"), "{visible}");
+                reader.scroll_by(1000);
+            }
+        };
+        draw(panel);
+        // Pixelify at Large can wrap the section title and push the reporting instructions below the fold.
+        let _font = crate::font_style::for_this_thread(crate::font_style::FontStyle::Retro, crate::font_style::RetroLetters::Pixelify);
+        crate::type_scale::set(crate::type_scale::TextSize::Large);
+        draw((1024, 768));
+
+        // The Android profile is cached for the lifetime of the process.
+        #[cfg(not(feature = "brick"))]
+        if !android {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "notice::tests::unexpected_stop_notices_show_the_explanation_on_the_first_screen",
+                    "notice::tests::more_places_are_in_the_manual", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output().unwrap();
+            let output = String::from_utf8_lossy(&out.stdout);
+            println!("{output}");
+            assert!(out.status.success() && output.contains("2 passed"), "{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 
     /// The last line names every way the card leads, in the order A, SELECT, B; a notice that leads nowhere keeps
@@ -585,10 +706,20 @@ mod tests {
             ("Not synced with Pocket Two: pair again".to_string(), more::POCKET_SYNC),
             ("Two memory card versions: Zelda. Pick in Settings › Connections › Syncthing".to_string(), more::TWO_VERSIONS),
             ("Couldn't reach RomM · playing this Pocket's save".to_string(), more::ROMM),
-            (crate::settings::DAMAGED_NOTE.to_string(), more::TROUBLE),
+            (crate::settings::DAMAGED_NOTE.to_string(), more::SETTINGS_RESET),
+            (crate::tools::never_started("Demo", 0, false, false).unwrap(), more::TOOLS),
+            #[cfg(not(feature = "brick"))]
+            (crate::moonlight::never_started(0, false, false).unwrap().to_string(), more::STREAM),
+            (crate::stale_controls::reset_line("saturn"), more::CONTROLS),
+            (crate::save_trouble::START_FAILED.to_string(), more::START_FAILED),
+            (crate::emu_choice_page::UNAVAILABLE_NOTICE.to_string(), more::EMULATOR),
+            (crate::document_check::app_missing("ps2").unwrap().to_string(), more::EMULATOR),
+            (crate::android_handheld::AZAHAR_SETUP.to_string(), more::START_FAILED),
+            (crate::covers::custom::Refused::TooBig.message().to_string(), more::ARTWORK),
+            ("No games here yet. Add a game first".to_string(), more::ADD_GAMES),
             ("Could not finish restoring an older save. Check the SD card before starting.".to_string(), more::SAVES),
             ("The emulator choice couldn't be saved on the card. Nothing was changed.".to_string(), more::SAVES),
-            (crate::settings::RETIRED_LOOK_NOTE.to_string(), more::TROUBLE),
+            (crate::settings::RETIRED_LOOK_NOTE.to_string(), more::LOOK),
         ] {
             assert_eq!(os(&text), (None, place), "{text}");
         }
@@ -606,14 +737,9 @@ mod tests {
         assert_eq!(os("Two memory card versions: BIOS Agent. Pick in Settings › Connections › Syncthing"), (None, more::TWO_VERSIONS));
         assert_eq!(os("BIOS Agent didn't start. Its emulator crashed while loading the game."), (None, more::START_FAILED));
         assert_eq!(os("See Settings › Games › Game check"), (Some(Go::GameCheckAll), more::GAME_CHECK));
-        // Android's short manual: every place has a page of it to fall back on.
-        for place in more::ALL {
-            let page = nearest_page(place);
-            assert!(crate::manual::ANDROID_PAGES.iter().any(|(n, _)| *n == page), "{place} -> {page}");
-        }
-        // Every notice has a page: whatever the table doesn't know goes to the troubleshooting answers.
+        // A message without a specific topic still tells the player how to report it.
         assert_eq!(os("Something nobody wrote a rule for."), (None, more::TROUBLE));
-        assert!(Notice::new("Something nobody wrote a rule for.").more_at().is_some());
+        assert_eq!(Notice::new("Something nobody wrote a rule for.").more_at(), Some("troubleshooting#report-a-problem"));
     }
 
     /// 0.9 (A2 + A7): the notice's own hint bar names what its keys do, A where it leads ("Check closely" for Game

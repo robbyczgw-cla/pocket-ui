@@ -28,6 +28,10 @@ Anbernic handhelds powered by the H700 chip: **RG35XX** (Plus, SP, H, Pro, 2024)
   ROCKNIX's emulators, while DS (DSperate) and PSP (PPSSPP) run in pocket-ui's own player. PS2, GameCube, Wii and 3DS
   are not supported on H700 ([Game Boy Advance on H700](systems.md#game-boy-advance-on-h700)).
 - **Small screen?** Set Settings → Look → Text size → **Large** for bigger on-screen hints on 640×480 displays.
+- **Sleep and auto-off:** Anbernic H700 handhelds use a lighter sleep mode (`s2idle`) where available to help prevent black
+  screens on wake. This can use more battery while asleep than deep sleep, so turn on **Switch off after sleeping** under
+  Settings → System → [Sleep & power](quick-settings.md#sleep--power-settings) for longer breaks. Timed auto-off alarms
+  fire reliably while asleep in this mode.
 - **RGB lights:** The RG40XX and RG CubeXX stick LED rings remain under ROCKNIX's control.
 
 ## Known limits

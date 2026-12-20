@@ -1027,9 +1027,11 @@ impl Server {
                 self.anim = None;
                 self.shown_by_picture = true;
                 let layer = self.picture.as_mut().expect("checked above");
+                let tint = self.hud.as_ref().map_or([1.0; 3], |(_, _, hud)| hud.tint);
+                layer.set_tint(tint);
                 let drawn = layer.draw(pixels, b.width, b.height, b.stride, (self.fb.width, self.fb.height));
                 if let (Ok(()), Some((hgl, overlay, hud))) = (&drawn, self.hud.as_mut()) {
-                    overlay.draw(hgl, hud, self.fb.width, self.fb.height);
+                    overlay.draw_without_tint(hgl, hud, self.fb.width, self.fb.height);
                 }
                 let shown = drawn.and_then(|()| gl.egl.swap());
                 if let Err(e) = shown {

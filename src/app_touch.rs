@@ -87,9 +87,9 @@ impl App {
         let (x, y) = touch::to_px((ev.x, ev.y), w, h);
         // The page in front takes the finger (`app_where`, the page `paint` painted): never one under it.
         let place = self.where_now().place;
-        // Spin the box: a finger on the box turns it, as on the lower screen (`app_box_spin::inspect_touch`); one on the
-        // hint bar is the bar's.
-        if matches!(place, Place::Card(_)) && self.card.as_ref().is_some_and(|o| o.card.inspect().is_some())
+        // 3D Box: a finger on the box turns it, as on the lower screen (`app_box_spin::inspect_touch`); one on the
+        // hint bar is the bar's. In fullscreen back reading mode, normal vertical touch scrolling takes over.
+        if place == Place::Box && self.card.as_ref().is_some_and(|o| o.card.inspect().is_some_and(|i| !i.reading()))
             && self.inspect_touch(ev.phase, (x, y), (w, h), std::time::Instant::now()) {
             return self.request_redraw();
         }

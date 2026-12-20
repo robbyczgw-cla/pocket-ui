@@ -13,6 +13,8 @@ public final class GameDirectTest {
         for(String[] game:cartridges)require(GameDirect.policy(game[0],game[1],false)==null,"unnecessary copy: "+game[0]+" "+game[1]);
         for(String suffix:new String[]{"cue","M3U","ccd","mds","gdi"})require(GameDirect.policy("pcsx_rearmed","Game."+suffix,false)!=null,"sibling-dependent format has no safe path plan: "+suffix);
         require(GameDirect.policy("ppsspp","Standalone.chd",false)==null,"standalone CHD must get a descriptor attempt");
+        require(GameDirect.policy("picodrive","Sonic CD.chd",false)==null,"standalone Sega CD CHD must get a descriptor attempt");
+        require(GameDirect.policy("picodrive","Sonic CD.cue",false)!=null,"Sega CD cue sheet must route through multi-file staging");
         require(GameDirect.policy("ppsspp","Game.iso",true)!=null,"a known dependency must not disappear");
         require(GameDirect.policy("unchecked_core","Game.bin",false)!=null,"an unchecked loader needs the safe fallback");
         for(int version:new int[]{3,4,5}){

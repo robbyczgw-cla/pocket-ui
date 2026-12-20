@@ -328,6 +328,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("genh", "megadrive"),
     ("ggh", "gamegear"),
     ("megacd", "segacd"),
+    ("megacdjp", "segacd"),
     ("tg16", "pcengine"),
     ("tg16cd", "pcenginecd"),
     // The other folder ids of the regional pairs (`region_pairs::PAIRS`): a game in one starts as that id.
@@ -763,6 +764,7 @@ mod tests {
             ("wiiware", "wii"),
             ("n3ds", "3ds"),
             ("megacd", "segacd"),
+            ("megacdjp", "segacd"),
             ("tg16cd", "pcenginecd"),
             ("ngp", "ngpc"),
             ("mame", "arcade"),

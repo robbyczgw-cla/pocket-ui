@@ -86,6 +86,8 @@ COVERAGE = {
 UNIT_COVERAGE = {
     # PICO-8's aarch64 folder: missing, empty (removed before the start) and with other files (start_pico8.sh's reading).
     'hostsys.rs': [('src/hostsys.rs', 'pico8_stays_with_the_official_binary_when_it_is_there')],
+    # PICO-8 Splore favourites.txt and cached .p8.png carts: missing, empty, non-UTF-8, truncated/corrupt PNGs and path escapes.
+    'pico8_splore.rs': [('src/pico8_splore.rs', 'file_source_rule_pico8_splore_favourites')],
     # The RK817 behind sysfs and /dev/i2c-N: missing sysfs, no rk817, no i2c device; the next-start note missing and taken once.
     'fuel_gauge.rs': [
         ('src/fuel_gauge.rs', 'the_row_is_there_only_with_an_rk817_and_its_i2c_device'),
@@ -162,6 +164,8 @@ UNIT_COVERAGE = {
     'screenscraper.rs': [('src/screenscraper_tests.rs', 'file_source_rule_screenscraper_login_index_and_state')],
     # PortMaster games from the card: zips, port.json inside them, runtime files.
     'ports_card.rs': [('src/ports_card_tests.rs', 'file_source_rule_card_ports')],
+    # Disk cache for compiled GL shader program binaries (`ProgramCache`).
+    'video_program.rs': [('src/video_program.rs', 'file_source_rule_shader_program_cache')],
 }
 
 BIN_UNIT_COVERAGE = {

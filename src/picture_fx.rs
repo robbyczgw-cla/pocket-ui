@@ -188,6 +188,8 @@ pub const GBA_GAMMA: f32 = 2.2;
 pub const GBA_DARKEN: f32 = 0.5;
 pub const GBA_LUM: f32 = 0.94;
 pub const GBA_MATRIX: [[f32; 3]; 3] = [[0.82, 0.125, 0.195], [0.24, 0.665, 0.075], [-0.06, 0.21, 0.73]];
+/// Edge length of the 3D colour lookup table baked for `LCD_COLOUR` (`32×32×32` matches 5-bit GBA RGB555 exactly).
+pub const GBA_LUT_SIZE: usize = 32;
 
 /// The constants as GLSL `#define`s, inserted after the shader's `#version` line.
 pub fn defines() -> String {
@@ -206,7 +208,7 @@ pub fn defines() -> String {
          #define TRINITRON_MASK {}\n#define TRINITRON_MASK_FADE_LO {}\n#define TRINITRON_MASK_FADE_HI {}\n\
          #define TRINITRON_BOOST_DARK {}\n#define TRINITRON_BOOST_BRIGHT {}\n\
          #define SOFT_GLOW_LINES {}\n#define SOFT_GLOW_GAIN {}\n#define SMOOTH_TOL {}\n\
-         #define GBA_GAMMA {}\n#define GBA_DARKEN {}\n#define GBA_LUM {}\n#define GBA_MATRIX mat3({}, {}, {}, {}, {}, {}, {}, {}, {})\n",
+         #define GBA_GAMMA {}\n#define GBA_DARKEN {}\n#define GBA_LUM {}\n#define GBA_LUT_SIZE {}\n#define GBA_MATRIX mat3({}, {}, {}, {}, {}, {}, {}, {}, {})\n",
         f(GAMMA),
         f(BEAM_DARK),
         f(BEAM_BRIGHT),
@@ -259,6 +261,7 @@ pub fn defines() -> String {
         f(GBA_GAMMA),
         f(GBA_DARKEN),
         f(GBA_LUM),
+        f(GBA_LUT_SIZE as f32),
         f(m[0][0]),
         f(m[0][1]),
         f(m[0][2]),
@@ -645,6 +648,60 @@ pub fn gba_colour(c: [f32; 3]) -> [f32; 3] {
     let l = c.map(|x| (x.max(0.0).powf(GBA_GAMMA + GBA_DARKEN) * GBA_LUM).min(1.0));
     let m = GBA_MATRIX;
     [0, 1, 2].map(|row| (m[0][row] * l[0] + m[1][row] * l[1] + m[2][row] * l[2]).clamp(0.0, 1.0).powf(GAMMA / GBA_GAMMA))
+}
+
+/// Baked `GBA_LUT_SIZE³` RGBA8 3D lookup table storing encoded `enc(gba_colour(e))` in OpenGL `GL_TEXTURE_3D` order
+/// (`x = R`, `y = G`, `z = B`, index `((b * N + g) * N + r) * 4`). Lattice points `k / 31` match 5-bit GBA RGB555
+/// colours with zero interpolation error and store perceptual gamma-2.0 values for uniform 8-bit precision.
+pub fn gba_lut_table() -> &'static [u8] {
+    static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let n = GBA_LUT_SIZE;
+        let denom = (n - 1) as f32;
+        let mut data = vec![0u8; n * n * n * 4];
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let e = [r as f32 / denom, g as f32 / denom, b as f32 / denom];
+                    let p = gba_colour(e).map(enc);
+                    let i = ((b * n + g) * n + r) * 4;
+                    data[i] = (p[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    data[i + 1] = (p[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    data[i + 2] = (p[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    data[i + 3] = 255;
+                }
+            }
+        }
+        data
+    })
+}
+
+/// CPU trilinear sample of `gba_lut_table()` matching GPU `GL_TEXTURE_3D` `GL_LINEAR` `GL_CLAMP_TO_EDGE` at
+/// `e * ((N - 1) / N) + 0.5 / N`. Returns encoded RGB (`0..1`).
+pub fn gba_lut_sample(e: [f32; 3]) -> [f32; 3] {
+    let lut = gba_lut_table();
+    let n = GBA_LUT_SIZE;
+    let last = (n - 1) as f32;
+    let axis = |v: f32| {
+        let p = v.clamp(0.0, 1.0) * last;
+        let i0 = (p.floor() as usize).min(n - 1);
+        let i1 = (i0 + 1).min(n - 1);
+        (i0, i1, p - i0 as f32)
+    };
+    let (r0, r1, fr) = axis(e[0]);
+    let (g0, g1, fg) = axis(e[1]);
+    let (b0, b1, fb) = axis(e[2]);
+    let at = |r: usize, g: usize, b: usize, ch: usize| lut[((b * n + g) * n + r) * 4 + ch] as f32 / 255.0;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    [0, 1, 2].map(|ch| {
+        let c00 = lerp(at(r0, g0, b0, ch), at(r1, g0, b0, ch), fr);
+        let c10 = lerp(at(r0, g1, b0, ch), at(r1, g1, b0, ch), fr);
+        let c01 = lerp(at(r0, g0, b1, ch), at(r1, g0, b1, ch), fr);
+        let c11 = lerp(at(r0, g1, b1, ch), at(r1, g1, b1, ch), fr);
+        let c0 = lerp(c00, c10, fg);
+        let c1 = lerp(c01, c11, fg);
+        lerp(c0, c1, fb)
+    })
 }
 
 /// Lines a console draws natively, for 3D cores whose internal resolution can be raised.
@@ -1135,5 +1192,50 @@ mod tests {
         let dmg_shadow = pixel_transparency_apply(dmg_light, dmg_dark, 0.0, 0.0, 5.0, [16.5, 16.5], [0.5, 0.5], PtProfile::Gb, false);
         assert!(dmg_plain[1] > dmg_plain[2] + 0.55, "DMG green palette must keep strong green chroma: {dmg_plain:?}");
         assert!(dmg_shadow[1] < dmg_plain[1] - 0.025, "DMG dark shade must cast visible shadow onto light shade: {dmg_plain:?} vs {dmg_shadow:?}");
+    }
+
+    #[test]
+    fn gba_3d_lut_matches_exact_f32_formula_over_all_32768_rgb555_colours() {
+        assert_eq!(gba_lut_table().len(), GBA_LUT_SIZE * GBA_LUT_SIZE * GBA_LUT_SIZE * 4);
+        assert_eq!(gba_lut_sample([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0], "pure black stays pure black");
+        let mut max_err = 0.0f32;
+        for b in 0..32u32 {
+            for g in 0..32u32 {
+                for r in 0..32u32 {
+                    let e = [r as f32 / 31.0, g as f32 / 31.0, b as f32 / 31.0];
+                    let want = gba_colour(e).map(enc);
+                    let got = gba_lut_sample(e);
+                    for ch in 0..3 {
+                        let err = (got[ch] - want[ch]).abs();
+                        max_err = max_err.max(err);
+                        assert!(err <= 1.0 / 255.0, "RGB555 ({r},{g},{b}) ch {ch}: lut={} ref={} err={err}", got[ch], want[ch]);
+                    }
+                }
+            }
+        }
+        // Intermediate 8-bit colours between 5-bit lattice points stay accurate on average (< 0.5/255) and bounded
+        // even right on the steep sqrt(0+) clamp cliff where GBA_MATRIX's negative -0.06 red-from-blue term hits 0.
+        let mut max_mid_err = 0.0f32;
+        let mut sum_mid_err = 0.0f64;
+        let mut mid_samples = 0u64;
+        for b in (0..=255u32).step_by(17) {
+            for g in (0..=255u32).step_by(17) {
+                for r in (0..=255u32).step_by(17) {
+                    let e = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+                    let want = gba_colour(e).map(enc);
+                    let got = gba_lut_sample(e);
+                    for ch in 0..3 {
+                        let err = (got[ch] - want[ch]).abs();
+                        max_mid_err = max_mid_err.max(err);
+                        sum_mid_err += f64::from(err);
+                        mid_samples += 1;
+                    }
+                }
+            }
+        }
+        let mean_mid_err = (sum_mid_err / mid_samples as f64) as f32;
+        assert!(max_err <= 0.55 / 255.0, "RGB555 lattice max error should be <= 0.55/255, got {max_err}");
+        assert!(mean_mid_err <= 0.5 / 255.0, "RGB888 mean error got {mean_mid_err}");
+        assert!(max_mid_err <= 9.0 / 255.0, "RGB888 max error got {max_mid_err}");
     }
 }

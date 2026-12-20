@@ -361,7 +361,7 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     #[cfg(feature = "brick")]
     if pocket_ui::device::brick() {
         match SETTINGS[i].1 {
-            Opens::Leds => return "The Brick's lights, the F1 and F2 keys and the mute slider.",
+            Opens::Leds => return "The Brick's lights, the F1 and F2 keys and the FN switch.",
             Opens::Haptics => return "Light tactile clicks as you browse, and their strength. Game rumble is the next row.",
             // Nothing on the card updates TrimUI's system: "and the system" promised what the page can't do.
             Opens::Updates => return "New versions of pocket-ui.",

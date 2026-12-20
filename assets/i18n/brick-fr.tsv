@@ -90,3 +90,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Copie les jeux dans les dossiers de dArkOS (la partie EASYROMS, un dossier par système), puis relance pocket-ui.
 Sleep failed. Still on.	Échec de la veille. La console reste allumée.
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	L'horloge semble fausse, donc l'historique de jeu et les dates des sauvegardes seront décalés. Règle-la dans dArkOS.
+LEDs: On	LED : activées
+LEDs: Off	LED : désactivées
+Night light: On	Mode nuit : activé
+Night light: Off	Mode nuit : désactivé
+Switch Look	Changer l'aspect
+LEDs on/off	LED oui/non
+In games: save to the active slot.	En jeu : sauve dans l'emplacement actif.
+In games: load the active slot.	En jeu : charge l'emplacement actif.
+In games: toggle fast-forward.	En jeu : active ou coupe l'avance rapide.
+In games: hold to rewind.	En jeu : maintenir pour rembobiner.
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	En jeu : alterne entre Net, Grille LCD, Transparence de pixels et Vieille TV.
+In games: take a screenshot.	En jeu : prend une capture d'écran.
+Anywhere: toggle the Brick lights on or off.	Partout : allume ou éteint les lumières du Brick.
+Anywhere: toggle Night light on or off.	Partout : active ou coupe le mode nuit.
+Anywhere: open Recent games.	Partout : ouvre les jeux récents.
+In games: open the pause menu.	En jeu : ouvre le menu pause.
+On the shelf: jump to Favourites.	Sur l'étagère : va dans les Favoris.
+On the shelf: open Search.	Sur l'étagère : ouvre la Recherche.
+Anywhere: open Quick settings.	Partout : ouvre les Réglages rapides.
+Does nothing.	Ne fait rien.
+FN switch	Interrupteur FN
+The Brick's lights, the F1 and F2 keys and the FN switch.	Les lumières du Brick, les touches F1 et F2 et l'interrupteur FN.
+LEDs off	LED éteintes
+Temporary override while the side FN switch is down; flipping back restores your setting.	Priorité temporaire tant que l'interrupteur latéral FN est abaissé ; le relever rétablit ton réglage.
+Mutes audio while down; restores your saved volume when up.	Coupe le son tant qu'il est abaissé ; le relever rétablit le volume enregistré.
+Fast-forwards games while down; keeps your shortcut setting intact.	Accélère les jeux tant qu'il est abaissé ; conserve ton réglage de raccourci.
+Turns Night light on while down; restores your mode and schedule when up.	Active le mode nuit tant qu'il est abaissé ; le relever rétablit ton mode et ton horaire.
+Turns all Brick lights off while down; restores your colours and effects when up.	Éteint toutes les lumières du Brick tant qu'il est abaissé ; le relever rétablit tes couleurs et tes effets.
+Leaves the switch inactive.	Laisse l'interrupteur inactif.

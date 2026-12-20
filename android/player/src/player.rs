@@ -46,6 +46,9 @@ use player_video::png;
 #[path = "player_touch.rs"]
 mod player_touch;
 /// A dual-screen handheld's lower display during the game (black, the paused deck, its Continue).
+use pocket_ui as ui;
+#[path = "player_lower_core.rs"]
+mod player_lower_core;
 #[path = "player_lower.rs"]
 mod player_lower;
 /// A DS game over two displays: the second display's surface and what `PlayerSecond.java` found (`ds_dual`).
@@ -358,6 +361,8 @@ struct Player {
     frames: u64,
     /// Fresh pictures delivered by the core, separate from emulation ticks and display presentations.
     video_frames: u64,
+    /// Monotonic counter bumped whenever the displayed game picture changes (core delivery or loaded state preview).
+    picture_gen: u64,
     diagnostic_buttons_seen: u16,
     last_flush: Instant,
     /// A panel with a mode of 80 Hz or more (the frame-rate vote went through, or it runs that fast now): its rate is
@@ -770,9 +775,10 @@ impl Player {
         let mut timeline = pocket_ui::timeline::Timeline::default();
         if picture.earlier_on(&system) {
             if let Some(started) = core.resumed_from() {
+                // Non-blocking: let the background writer copy the auto-resume state while Frame 1 starts;
+                // `save_auto`, `refresh_earlier` and shutdown wait before overwriting or listing.
                 timeline.submit_copy(&base, pocket_ui::timeline::Kind::Started, started,
                     &pocket_ui::slots::preview_path(&pocket_ui::slots::auto_path(&base)));
-                timeline.wait();
             }
         }
         let filled_slots = std::array::from_fn(|i| pocket_ui::slots::state_path(&base, i).is_file());
@@ -920,6 +926,7 @@ impl Player {
             display_hz,
             frames: 0,
             video_frames: 0,
+            picture_gen: 1,
             diagnostic_buttons_seen: 0,
             last_flush: now,
             fast_panel,
@@ -987,6 +994,7 @@ impl Player {
         self.core.apply_geometry_changes(av, geometry);
         if self.core.hw.as_ref().is_some_and(|hw| hw.is_broken()) {
             self.hw_picture = None;
+            self.picture_gen = self.picture_gen.wrapping_add(1).max(1);
         }
     }
 
@@ -1009,6 +1017,7 @@ impl Player {
             None => return,
         }
         self.video_frames += 1;
+        self.picture_gen = self.picture_gen.wrapping_add(1).max(1);
     }
 
     /// Cache the same game picture for the pause sheet, previews and screenshots.
@@ -1104,6 +1113,8 @@ impl Player {
             self.overlay_size = None;
             return battery.map_err(|e| e.line().to_string());
         }
+        // Finish any pending session-start copy reading `auto_path` before overwriting it.
+        self.timeline.wait();
         let moment = self.state(&path);
         if moment.is_ok() {
             pocket_ui::slots::auto_written(&path);
@@ -1177,6 +1188,7 @@ impl Player {
         if let Some(image) = loaded_picture {
             self.cpu_frame = None;
             self.frame = Some(std::sync::Arc::new(image));
+            self.picture_gen = self.picture_gen.wrapping_add(1).max(1);
         }
         self.held = Default::default();
         self.buttons = 0;
@@ -2130,6 +2142,7 @@ impl Player {
     }
     /// Both menus use Linux's timeline row: the ring and session starts, with their names and times intact.
     fn refresh_earlier(&mut self) {
+        self.timeline.wait();
         let mut row = pocket_ui::timeline::Row::new(pocket_ui::timeline::entries(&self.base),
             pocket_ui::timeline::Zone::Local);
         if let Some(last) = pocket_ui::slots::last_earlier_raw(&self.data, &self.system, &self.key)
@@ -2661,7 +2674,12 @@ impl Player {
                         pause_options::Entry::Rumble => pause_options::rumble_label(self.picture.value(pause_options::RUMBLE_KEY)),
                         _ => pause_options::over_game_label(self.picture.over_game),
                     };
-                    rows.push(OptRow::new(entry.label(), value, entry.desc(keep_game)));
+                    let desc: std::borrow::Cow<'static, str> = match entry {
+                        pause_options::Entry::FastForward => pause_options::ff_desc_for(self.picture.hotkeys).into(),
+                        pause_options::Entry::Rewind => pause_options::rewind_desc_for(self.picture.hotkeys).into(),
+                        _ => entry.desc(keep_game).into(),
+                    };
+                    rows.push(OptRow::new(entry.label(), value, desc));
                     targets.push(OptTarget::Top(entry));
                 }
             }
@@ -3634,6 +3652,7 @@ impl Player {
         if self.hw_picture.is_some() && self.core.hw.as_ref().is_some_and(|hw| !hw.shared()) {
             self.capture_picture();
             self.hw_picture = None;
+            self.picture_gen = self.picture_gen.wrapping_add(1).max(1);
         }
         if self.last_font_scale != font_scale {self.overlay_size=None;self.last_font_scale=font_scale;}
 
@@ -3739,7 +3758,9 @@ impl Player {
             }
             if let Some(audio) = &mut self.audio {
                 audio.set_steady_pacing(false);
-                audio.push(&vec![0; self.speed.nominal_samples]);
+                self.silence.clear();
+                self.silence.resize(self.speed.nominal_samples, 0);
+                audio.push(&self.silence);
             }
         }
         // Fast-forward skips picture and sound where the core supports GET_AUDIO_VIDEO_ENABLE. Hardware cores can
@@ -3931,7 +3952,10 @@ impl Player {
         if ff.is_some() && ticks > 0 {
             if let Some(audio) = &mut self.audio {
                 audio.set_steady_pacing(false);
-                audio.push(&vec![0; if ff_samples == 0 { self.speed.nominal_samples } else { ff_samples }]);
+                let len = if ff_samples == 0 { self.speed.nominal_samples } else { ff_samples };
+                self.silence.clear();
+                self.silence.resize(len, 0);
+                audio.push(&self.silence);
             }
         }
         // Rewind on: the refresh's state goes into the history (one per refresh, as pocket-core keeps it).
@@ -3999,7 +4023,7 @@ impl Player {
         pocket_ui::mark!("android-present", "phase=begin frame={}", self.frames);
         let paint_started = Instant::now();
         let paint_cpu0 = pocket_ui::run_ahead::thread_cpu_ms();
-        self.paint();
+        self.paint(emulated);
         let paint_wall = paint_started.elapsed();
         let paint_cpu = Duration::from_secs_f64((pocket_ui::run_ahead::thread_cpu_ms() - paint_cpu0).max(0.0) / 1000.0);
         // Subtract idle sleep inside `glClear` (Mali deferred `dequeueBuffer` vsync wait) so the pacer, ADPF, and
@@ -4183,7 +4207,7 @@ impl Player {
     fn dual_frame_size(&self) -> Option<(u32, u32)> {
         self.raw_frame_size().filter(|&f| pocket_ui::ds_dual::stacked_for(&self.dual.core, f))
     }
-    fn paint(&mut self) {
+    fn paint(&mut self, emulated_ticks: u32) {
         palette::set_blend(if self.light { 255 } else { 0 });
         if let Some(opening) = &mut self.opening {
             let bypass = self.paused || self.hw_picture.is_some() || self.reminder.is_some()
@@ -4370,7 +4394,7 @@ impl Player {
             self.gfx.backdrop = 0;
             let hw = self.core.hw.as_ref().filter(|_| sample);
             self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::Empty, &crt, frame_plan.as_ref(), (pic_size, pic_view));
-            present_lower(&mut self.gfx, &self.system, &self.dual);
+            present_lower(&mut self.gfx, &self.system, &mut self.dual, emulated_ticks, self.picture_gen);
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
@@ -4380,7 +4404,7 @@ impl Player {
             self.core.frontend_current();
             let hw = self.core.hw.as_ref().filter(|_| sample);
             self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::Rows(y0, y1), &crt, frame_plan.as_ref(), (pic_size, pic_view));
-            present_lower(&mut self.gfx, &self.system, &self.dual);
+            present_lower(&mut self.gfx, &self.system, &mut self.dual, emulated_ticks, self.picture_gen);
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
@@ -4388,7 +4412,7 @@ impl Player {
             self.core.frontend_current();
             let hw = self.core.hw.as_ref().filter(|_| sample);
             self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::None, &crt, frame_plan.as_ref(), (pic_size, pic_view));
-            present_lower(&mut self.gfx, &self.system, &self.dual);
+            present_lower(&mut self.gfx, &self.system, &mut self.dual, emulated_ticks, self.picture_gen);
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
@@ -4652,7 +4676,7 @@ impl Player {
             _ => player_graphics::Upload::All,
         };
         self.gfx.present_frame(&self.pixels, tex_size, self.view, game, upload, &crt, frame_plan.as_ref(), (pic_size, pic_view));
-        present_lower(&mut self.gfx, &self.system, &self.dual);
+        present_lower(&mut self.gfx, &self.system, &mut self.dual, emulated_ticks, self.picture_gen);
         if let Some(hw) = hw { hw.after_sampling(); }
         self.overlay_size = if self.paused { None } else { Some(self.logical) };
     }
@@ -5166,12 +5190,29 @@ fn said(error: String, instead: &'static str) -> String {
 }
 
 /// The second display of a split DS game, drawn with the picture the main display just showed, before the core may
-/// write its next one (`hw_render::after_sampling`).
-fn present_lower(gfx: &mut Graphics, system: &str, dual: &player_dual::Dual) {
-    if pocket_ui::ds_dual::supports(system, &dual.core) {
-        let half = dual.lower;
-        player_dual::on_lower(dual.output.map(|(g, _)| g), |size| gfx.draw_lower(size, half));
+/// write its next one (`hw_render::after_sampling`). Skips redundant EGL surface switches and GPU draws on idle
+/// refreshes (`emulated_ticks == 0`) or duplicate frames when no picture, layout, shader, or surface state changed.
+fn present_lower(gfx: &mut Graphics, system: &str, dual: &mut player_dual::Dual, emulated_ticks: u32, picture_gen: u64) {
+    if !pocket_ui::ds_dual::supports(system, &dual.core) {
+        return;
     }
+    let shown = dual.output.map(|(g, _)| g);
+    let (surface, surface_needs_draw) = player_dual::surface_state(shown);
+    let key = player_lower_core::LowerPresentKey {
+        picture_gen,
+        half: dual.lower,
+        variant: gfx.variant,
+        upscaled_3d: gfx.upscaled_3d,
+        has_last: gfx.has_last(),
+        surface,
+    };
+    if !dual.lower_present.should_draw(emulated_ticks, key, surface_needs_draw) {
+        dual.lower_present.record_skipped();
+        return;
+    }
+    let half = dual.lower;
+    let drawn = player_dual::on_lower(shown, |size| gfx.draw_lower(size, half));
+    dual.lower_present.record_result(key, drawn);
 }
 fn string(env: &Env, value: &JString) -> String {
     value.try_to_string(env).unwrap_or_default()
@@ -5315,6 +5356,11 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                     player.night_volume = night_volume;
                     player.headphone_pause = headphone_pause;
                     PLAYER_UNPAUSED.store(!player.paused, std::sync::atomic::Ordering::Release);
+                    if player.list_menu {
+                        if let Some(rom) = prefs["settings_rom"].as_str() {
+                            pocket_ui::launch_start::record_playing(&player.data.join("handheld"), &player.system, Path::new(rom), None);
+                        }
+                    }
                     *slot.borrow_mut() = Some(player);
                     player_battery::start();
                     String::new()

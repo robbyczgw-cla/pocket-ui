@@ -402,7 +402,8 @@ impl App {
         let d6 = g(44) + g(24) + g(37) + pocket_ui::type_scale::grow(37) + g(24) + g(37) + g(28);
         // (Its login line is 47 px higher on such a screen, `paint_sync_details`.)
         let lines = if page.on() && c.h < 768 && y0 + 314 + d6 - 47 + 6 > two_lines_top { 1 } else { 2 };
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, page.describe(page.row()), lines, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, page.describe(page.row()), lines, pal().text);
+        let foot = pocket_ui::kit::footer_reserved_top(c.h, lines);
         self.paint_sync_details(c, &page, y0, foot, pill_x);
         self.sync.page = Some(page);
     }

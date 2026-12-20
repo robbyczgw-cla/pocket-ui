@@ -86,7 +86,7 @@ class BrickPro(unittest.TestCase):
         # writes its choice, start.sh the 23-LED raw picture), and no board gets a file its driver lacks.
         text = (ROOT / 'deploy/brick/start.sh').read_text()
         start = text.index('LA=${BRICK_LED_ANIM')
-        block = text[start:text.index('# Wi-Fi: on', start)]
+        block = text[start:text.index('# --- 4.', start)]
         pro = {'effect_enable': '1', 'anim_frames_enable': '1', 'frame_hex': 'pro-frame',
                **{f'effect_{z}': '4' for z in ['l', 'r', 'lr', 'm', 'f1', 'f2', 'rear']},
                'max_scale': '14', 'max_scale_lr': '60', 'max_scale_f1f2': '60', 'max_scale_rear': '40'}

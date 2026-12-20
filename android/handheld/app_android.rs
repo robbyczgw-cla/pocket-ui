@@ -39,8 +39,8 @@ static APP_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// This window lost the focus (or went) since the last start in another emulator app (`back_from_app`): its next focus can be
 /// the way back. Not yet on a cold start from the Continue widget, whose first focus comes after the hand-over.
 static APP_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Why a game of a folder read through Android didn't start (`watch_document_start`), for `game_exited`'s notice, once.
-static DOCUMENT_START_FAILED: Mutex<Option<String>> = Mutex::new(None);
+/// The launch refusal, including a localized BIOS message from a path or a picked folder.
+static LAUNCH_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// The start (`LAUNCH_TURN`) whose route `HandheldActivity.startGame` confirmed, and which hand-over to Android it was
 /// (`HandheldActivity.HAND_OFFS`): only a view in front said after it is that start's way back (`way_back_in_front`).
 /// A failed route leaves it unset, so its notice (`android_launch_route`) is never taken for a way back.
@@ -631,9 +631,13 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     // Only a game in another emulator app names its app (`spawn_app_game`): a quick way back from our own player is no Azahar's.
     *APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()) = None;
     APP_HANDED.store(0, std::sync::atomic::Ordering::SeqCst);
+    // Keep an unsaved previous recovery safe. The next note is only written
+    // after core initialization or a successful handoff to an external app.
+    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
     let failed = |why: &str| {
         log::warn!("launch: {why}");
-        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+        *LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.to_owned());
+        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
         None
     };
     // An Android game: its app, started as a home screen starts it (`app_android_games`).
@@ -655,7 +659,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     let document = picked_document(&run.path);
     // A placeholder whose document isn't known yet (its folder's listing is being saved): no empty file to the player.
     if document.is_none() && pocket_ui::android_handheld::picked::is_placeholder(&run.path) {
-        return failed("a picked folder's game whose document isn't known yet");
+        return failed(pocket_ui::save_trouble::START_FAILED);
     }
     let launcher = launcher_json();
     let gambatte = pocket_ui::android_handheld::gambatte_key(core, pocket_ui::play_route::gambatte_from_json(&launcher));
@@ -664,7 +668,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
         None => pocket_ui::android_handheld::game_key(&run.path, &run.system, gambatte),
     };
     let (true, Some(key)) = (!core.is_empty(), key) else {
-        return failed(&format!("no core of ours for {} ({})", run.system, run.path.display()));
+        return failed(pocket_ui::save_trouble::START_FAILED);
     };
     let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let title = pocket_ui::android_handheld::player_title(&run.name, &run.path);
@@ -717,10 +721,6 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     }
     log::info!("launch: {} {path} core {core} key {key} hold {hold:?}", run.system);
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
-    // Also on the card: Android may end this process while the player has the screen; the next start ends the session.
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
-    let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "at": unix}).to_string().as_bytes());
     use std::sync::atomic::Ordering;
     RELEASED.store(hold.is_none(), Ordering::SeqCst);
     let turn = LAUNCH_TURN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -772,9 +772,9 @@ fn watch_document_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     log::warn!("launch: the game of a picked folder didn't start ({why})");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let _ = std::fs::remove_file(playing_note());
-    *DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = (!why.is_empty()).then_some(why);
-    // Not a start that failed in the player: no retry in another emulator, the reason is the notice (`document_start_error`).
-    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+    *LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = (!why.is_empty()).then_some(why);
+    // Not a start that failed in the player: no retry in another emulator, the reason is the notice (`launch_error`).
+    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
 }
 
 /// A game in another emulator app (PPSSPP, Dolphin, Azahar, ARMSX2, RetroArch ...): the start's scene runs first as for our own
@@ -805,7 +805,7 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
         bridge("releaseLaunch", &[]);
         // The shelf says why (`app_start_failed`), not a guess at a missing BIOS from the Linux folders.
         *APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Some(pocket_ui::android_handheld::start_refused_word(&said).to_string()));
-        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
         return None;
     }
     log::info!("launch: {} {path} in {package} hold {hold:?}", run.system);
@@ -817,9 +817,6 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
     RELEASED.store(hold.is_none(), std::sync::atomic::Ordering::SeqCst);
     // This start's number: the watch after the scene acts only while it is the start (`watch_app_start`).
     let turn = LAUNCH_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
-    let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "at": unix}).to_string().as_bytes());
     if let Some(until) = hold {
         let skip = pocket_ui::startup::skip_path();
         std::thread::spawn(move || {
@@ -879,18 +876,18 @@ fn watch_app_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     // A picked folder's game (`launchGame`) leaves its reason with the Activity, not in the file.
     let said = bridge("takeLaunchError", &[]);
     if why.is_none() && !said.is_empty() {
-        *DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(said);
+        *LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(said);
     }
     log::warn!("launch: the emulator app wasn't opened ({why:?})");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let _ = std::fs::remove_file(playing_note());
     *APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
-    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
 }
 
-/// `game_exited`'s notice for a start of a picked folder's game `watch_document_start` ended, once.
-pub(crate) fn take_document_start_error() -> Option<String> {
-    DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take()
+/// Why our player could not start a path or a picked document, once.
+pub(crate) fn take_launch_error() -> Option<String> {
+    LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
 /// `game_exited`'s notice for a start `watch_app_start` ended, once.
@@ -898,7 +895,7 @@ pub(crate) fn take_app_start_error(name: &str) -> Option<String> {
     // Both slots taken at once, so neither is left for a later start. A picked folder's game handed to the
     // app as its document (`launchGame`) has the Activity's own sentence.
     let why = APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take();
-    if let Some(line) = DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take() {
+    if let Some(line) = LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take() {
         return Some(line);
     }
     Some(pocket_ui::android_handheld::app_start_failed(name, why?.as_deref()))
@@ -923,14 +920,11 @@ fn spawn_android_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str,
     if !refused.is_empty() {
         log::warn!("launch: android app {package}: {refused}");
         bridge("releaseLaunch", &[]);
-        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+        let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
         return None;
     }
     log::info!("launch: android app {package} hold {hold:?}");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
-    let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "name": run.name, "at": unix}).to_string().as_bytes());
     // Home or the screen off during the scene cancels it, as for any start (`android_suspended`).
     RELEASED.store(hold.is_none(), Ordering::SeqCst);
     let turn = LAUNCH_TURN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -991,7 +985,7 @@ pub(crate) fn extras_action(what: &str, arg: &str) -> String {
 
 /// Apps (PC streaming, tools) are Linux's; here they end at once.
 pub(crate) fn spawn_app(proxy: EventLoopProxy<UserEvent>, _cmd: std::process::Command) -> Option<i32> {
-    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
+    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
     None
 }
 
@@ -1462,7 +1456,7 @@ impl App {
             bridge("cancelLaunch", &[]);
             let _ = std::fs::remove_file(playing_note());
             log::info!("launch: cancelled, the view went before the game came");
-            self.game_exited(0, false, Default::default(), false);
+            self.game_exited(0, false, pocket_ui::fallback::StartOutcome::Rejected, false);
         }
         // In the background Android may end the process at any time: recents, play time and settings handed to the card
         // writer (`fsutil::write_json_soon`) are on the disk first.
@@ -1494,9 +1488,6 @@ impl App {
         // Opened by the home screen's Continue (widget, shortcut, tile): which game, taken once.
         let asked = take_continue();
         let save_error = pocket_ui::save_trouble::take_moment(&pocket_ui::platform::android::data_dir().join("player-save-error"));
-        // The player couldn't start the game: it came straight back and left why, said here in the shelf's notice as on
-        // Linux (no Android dialog in the player).
-        let start_error = pocket_ui::save_trouble::take_start_failed(&pocket_ui::platform::android::data_dir().join("player-start-error"));
         if let Some(line) = &save_error {
             self.notice = Some(pocket_ui::notice::Notice::new(line.clone()));
             self.request_redraw();
@@ -1564,7 +1555,13 @@ impl App {
             return;
         }
         SECONDARY_SESSION.clear();
+        // An early resume on the other display must leave the player's failure for the actual return.
+        let start_error = pocket_ui::save_trouble::take_start_failed(&pocket_ui::platform::android::data_dir().join("player-start-error"));
         let Some((started, path, system)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+            if let Some(line) = start_error {
+                self.notice = Some(pocket_ui::notice::Notice::new(line));
+                self.request_redraw();
+            }
             // No game out from this process. One a process before this one ended in was taken at the cold start, before the
             // shelf (`startup_recents`); a note left because its save failed waits for the next start.
             // The zone libc uses here (Android's own, `system_ctl::mock_owns_clock`): Two versions, Pocket Sync's times.
@@ -1579,11 +1576,21 @@ impl App {
             }
             return;
         };
-        let _ = pocket_ui::android_handheld::files::take_playing_note(&playing_note());
+        let result = pocket_ui::android_handheld::files::finish_playing(&playing_note(), &path, start_error);
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let note = pocket_ui::eject::LastPicture::take(&pocket_ui::platform::android::data_dir(), now_ms);
         log::info!("back from {} after {:?}: last picture {:?}", path.display(), started.elapsed(), note.as_ref().map(|n| (n.saved, n.picture.is_some())));
         // The end before the way back: the shelf after Quit first (`game_exited`), then its scene (`begin_eject`).
+        if let Err(line) = result {
+            log::info!("back from {}: it couldn't start ({line})", path.display());
+            *LAUNCH_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(line);
+            self.game_exited(0, false, pocket_ui::fallback::StartOutcome::Rejected, false);
+            self.request_redraw();
+            if let Some(asked) = asked {
+                let _ = self.continue_from_home_screen(&asked);
+            }
+            return;
+        }
         self.game_exited(started.elapsed().as_secs(), true, Default::default(), false);
         // Mirror updated saves, states, central settings and standalone emulator saves in the background.
         self.android_save_mirror_background();
@@ -1594,16 +1601,6 @@ impl App {
             self.notice = Some(pocket_ui::notice::Notice::new(line));
         }
         if let Some(line) = save_error { self.notice = Some(pocket_ui::notice::Notice::new(line)); }
-        if let Some(line) = start_error {
-            log::info!("back from {}: it couldn't start ({line})", path.display());
-            self.notice = Some(pocket_ui::notice::Notice::new(line));
-            self.request_redraw();
-            // A tap on the home screen's Continue meanwhile is still a start (it was dropped here).
-            if let Some(asked) = asked {
-                let _ = self.continue_from_home_screen(&asked);
-            }
-            return;
-        }
         // Left for the home screen and back by its Continue: the game it names starts now (the same game again too: the
         // player or the app takes it up), with no way back's scene in between.
         // A game that can't start now (gone, hidden): the way back's scene as without the tap.
@@ -1687,11 +1684,14 @@ impl App {
             let _ = std::fs::remove_file(playing_note());
             let _ = APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()).take();
             log::warn!("launch route failed for {}: {error}", path.display());
-            self.game_exited(0, false, Default::default(), false);
+            self.game_exited(0, false, pocket_ui::fallback::StartOutcome::Rejected, false);
             let msg = if error.trim().is_empty() { "Game couldn't start.".to_string() } else { format!("Game couldn't start: {error}") };
             self.notice = Some(pocket_ui::notice::Notice::new(msg));
             self.request_redraw();
             return;
+        }
+        if let Some(run) = self.running.as_ref().filter(|r| !r.hosted() && !r.is_app() && hand_off != 0) {
+            pocket_ui::launch_start::record_playing(&self.data_dir, &run.system, &run.path, Some(&run.name));
         }
         if secondary {
             log::info!("launch route confirmed on secondary display (launch_id={launch_id})");
@@ -1706,10 +1706,8 @@ impl App {
     fn continue_feed_write(&mut self) {
         use pocket_ui::android_handheld::continue_feed::{self as feed, Action, Wanted};
         let t0 = Instant::now();
-        // The game out now (our player or another app): first, though the list has it only when it ends. Not one whose
-        // start's scene still plays: Home now cancels it (`android_suspended`), and it never was played.
-        // Nor one the scene let go that the Activity hasn't handed to Android yet: Home cancels that too.
-        let released = RELEASED.load(std::sync::atomic::Ordering::SeqCst) && bridge("launchOnItsWay", &[]) != "true";
+        // A game still in the launch scene or waiting for the player must not replace Continue.
+        let released = RELEASED.load(std::sync::atomic::Ordering::SeqCst) && playing_note().is_file();
         let playing = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|_| released).map(|(_, path, system)| (path.clone(), system.clone()));
         let front = playing.map(|(path, system)| {
             let name = self.recents.list.iter().find(|r| r.path == path).map(|r| r.name.clone()).or_else(|| {

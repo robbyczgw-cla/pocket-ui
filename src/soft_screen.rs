@@ -32,8 +32,6 @@ pub struct SoftScreen {
     /// The picture goes out at the core's own size, for the bridge's shaders (`brick_picture`), not scaled here.
     #[cfg(feature = "brick")]
     native: bool,
-    #[cfg(feature = "brick")]
-    scratch: Vec<u8>,
     /// The look the tables below were made from (rebuilt only when it changes; a fade step is a change).
     look: Look,
     /// The look's tables while it tints (`Look::tables`); None for a neutral or compositor-applied look.
@@ -96,8 +94,6 @@ impl SoftScreen {
             size: (0, 0),
             #[cfg(feature = "brick")]
             native: false,
-            #[cfg(feature = "brick")]
-            scratch: Vec::new(),
             look: Look::default(),
             tables: None,
             hud: crate::soft_hud::SoftHud::new(),
@@ -247,26 +243,14 @@ impl SoftScreen {
     fn show_native(&mut self, frame: &Frame) -> Option<(u32, u32)> {
         let window = self.window.inner_size();
         let (w, h) = (frame.width, frame.height);
-        // An XRGB8888 picture without padding (a 3D core's read-back) is copied from where it is, not through `scratch` first.
-        let pixels: &[u8] = match as_is(frame) {
-            Some(p) => p,
-            None => {
-                crate::brick_picture::to_xrgb(frame, &mut self.scratch);
-                &self.scratch
-            }
-        };
         let (nw, nh) = (NonZeroU32::new(w)?, NonZeroU32::new(h)?);
         if self.size != (w, h) {
             self.surface.resize(nw, nh).ok()?;
             self.size = (w, h);
         }
         let mut buffer = self.surface.buffer_mut().ok()?;
-        // The night light and the colour temperature go through the tables here too: the bridge's shaders draw the
-        // picture as it comes.
-        for (d, s) in buffer.iter_mut().zip(pixels.as_chunks::<4>().0) {
-            let p = u32::from_le_bytes([s[0], s[1], s[2], 0]);
-            *d = match &self.tables { Some(t) => tint(p, t), None => p };
-        }
+        // Convert directly into the surface buffer in one pass without an intermediate scratch copy.
+        copy_native(frame, &mut buffer, self.tables.as_ref());
         match self.crt {
             CrtOverlay::Off => {}
             CrtOverlay::Dark => {
@@ -283,11 +267,85 @@ impl SoftScreen {
     }
 }
 
-/// The frame's bytes when they already are the native window's: XRGB8888, rows without padding, all of them there.
-#[cfg(feature = "brick")]
-fn as_is(frame: &Frame) -> Option<&[u8]> {
-    let len = frame.width as usize * frame.height as usize * 4;
-    (frame.format == PIXEL_XRGB8888 && frame.pitch == frame.width as usize * 4).then(|| frame.data.get(..len)).flatten()
+/// Converts a libretro frame directly into `0RGB` `u32` surface pixels at its own dimensions in a single pass,
+/// applying the optional Soft colour look tables inline. Rows past the end of `frame.data` are zeroed.
+pub fn copy_native(frame: &Frame, dst: &mut [u32], tables: Option<&[[u8; 256]; 3]>) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let total = (w * h).min(dst.len());
+    if w == 0 || h == 0 || total == 0 {
+        return;
+    }
+    let rows = total / w;
+    let expand = |v: u32, bits: u32| (v << (8 - bits)) | (v >> (2 * bits - 8));
+    for y in 0..rows {
+        let dst_row = &mut dst[y * w..(y + 1) * w];
+        let Some(row) = frame.data.get(y * frame.pitch..) else {
+            dst[y * w..rows * w].fill(0);
+            return;
+        };
+        match (frame.format, tables) {
+            (PIXEL_XRGB8888, None) => {
+                if let Some(src) = row.get(..w * 4) {
+                    for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(4)) {
+                        *d = u32::from_le_bytes([s[0], s[1], s[2], 0]);
+                    }
+                } else {
+                    dst_row.fill(0);
+                }
+            }
+            (PIXEL_XRGB8888, Some(t)) => {
+                if let Some(src) = row.get(..w * 4) {
+                    for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(4)) {
+                        *d = tint(u32::from_le_bytes([s[0], s[1], s[2], 0]), t);
+                    }
+                } else {
+                    dst_row.fill(0);
+                }
+            }
+            (PIXEL_RGB565, None) => {
+                let Some(src) = row.get(..w * 2) else {
+                    dst[y * w..rows * w].fill(0);
+                    return;
+                };
+                for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(2)) {
+                    let v = u32::from(u16::from_le_bytes([s[0], s[1]]));
+                    *d = (expand(v >> 11, 5) << 16) | (expand((v >> 5) & 0x3f, 6) << 8) | expand(v & 0x1f, 5);
+                }
+            }
+            (PIXEL_RGB565, Some(t)) => {
+                let Some(src) = row.get(..w * 2) else {
+                    dst[y * w..rows * w].fill(0);
+                    return;
+                };
+                for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(2)) {
+                    let v = u32::from(u16::from_le_bytes([s[0], s[1]]));
+                    let p = (expand(v >> 11, 5) << 16) | (expand((v >> 5) & 0x3f, 6) << 8) | expand(v & 0x1f, 5);
+                    *d = tint(p, t);
+                }
+            }
+            (_, None) => {
+                let Some(src) = row.get(..w * 2) else {
+                    dst[y * w..rows * w].fill(0);
+                    return;
+                };
+                for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(2)) {
+                    let v = u32::from(u16::from_le_bytes([s[0], s[1]]));
+                    *d = (expand((v >> 10) & 0x1f, 5) << 16) | (expand((v >> 5) & 0x1f, 5) << 8) | expand(v & 0x1f, 5);
+                }
+            }
+            (_, Some(t)) => {
+                let Some(src) = row.get(..w * 2) else {
+                    dst[y * w..rows * w].fill(0);
+                    return;
+                };
+                for (d, s) in dst_row.iter_mut().zip(src.chunks_exact(2)) {
+                    let v = u32::from(u16::from_le_bytes([s[0], s[1]]));
+                    let p = (expand((v >> 10) & 0x1f, 5) << 16) | (expand((v >> 5) & 0x1f, 5) << 8) | expand(v & 0x1f, 5);
+                    *d = tint(p, t);
+                }
+            }
+        }
+    }
 }
 
 /// Where the picture goes: the largest whole-number scale, centred; a picture larger than the screen is fitted instead.
@@ -477,16 +535,20 @@ mod tests {
 
     #[test]
     #[cfg(feature = "brick")]
-    fn a_tight_xrgb_picture_goes_out_as_it_is_and_others_through_the_copy() {
+    fn copy_native_matches_brick_picture_to_xrgb_for_tight_padded_and_rgb565_frames() {
+        let to_u32 = |bytes: &[u8]| -> Vec<u32> { bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], 0])).collect() };
         let data: Vec<u8> = (0..2 * 2 * 4 + 8).map(|i| i as u8).collect();
-        let tight = Frame { width: 2, height: 2, pitch: 8, format: PIXEL_XRGB8888, data: data.clone() };
-        let mut copied = Vec::new();
-        crate::brick_picture::to_xrgb(&tight, &mut copied);
-        assert_eq!(as_is(&tight), Some(&copied[..]), "the same bytes the copy would give");
-        let padded = Frame { width: 2, height: 2, pitch: 12, format: PIXEL_XRGB8888, data: data.clone() };
-        assert_eq!(as_is(&padded), None);
-        assert_eq!(as_is(&Frame { width: 2, height: 2, pitch: 8, format: PIXEL_XRGB8888, data: data[..12].to_vec() }), None, "a short frame");
-        assert_eq!(as_is(&two_pixels(PIXEL_RGB565, 0xffff, 0xf800)), None);
+        for frame in [
+            Frame { width: 2, height: 2, pitch: 8, format: PIXEL_XRGB8888, data: data.clone() },
+            Frame { width: 2, height: 2, pitch: 12, format: PIXEL_XRGB8888, data: data.clone() },
+            two_pixels(PIXEL_RGB565, 0xffff, 0xf800),
+        ] {
+            let mut copied = Vec::new();
+            crate::brick_picture::to_xrgb(&frame, &mut copied);
+            let mut got = vec![0xdead_beefu32; (frame.width * frame.height) as usize];
+            copy_native(&frame, &mut got, None);
+            assert_eq!(got, to_u32(&copied), "copy_native must match brick_picture::to_xrgb bit-for-bit");
+        }
     }
 
     #[test]
@@ -598,5 +660,39 @@ mod tests {
             blit_placed(&frame, &mut got, tw as usize, th as usize, (0, 0, tw, th), turns);
             assert_eq!(got, want, "turns={turns}");
         }
+    }
+
+    #[test]
+    fn copy_native_matches_two_step_conversion_for_every_format_and_padding() {
+        let night = Look { soft: true, night: 3800, ..Look::default() }.tables();
+        // Padded RGB565 (2x2 with 2 extra padding bytes per row).
+        let mut rgb565 = Vec::new();
+        for (a, b) in [(0xffffu16, 0xf800u16), (0x07e0u16, 0x001fu16)] {
+            rgb565.extend_from_slice(&a.to_le_bytes());
+            rgb565.extend_from_slice(&b.to_le_bytes());
+            rgb565.extend_from_slice(&[0xaa, 0xbb]);
+        }
+        let f565 = Frame { width: 2, height: 2, pitch: 6, format: PIXEL_RGB565, data: rgb565 };
+        let mut dst = vec![0xdead_beefu32; 4];
+        copy_native(&f565, &mut dst, None);
+        assert_eq!(dst, vec![0x00ff_ffff, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff]);
+        let mut tinted_dst = vec![0u32; 4];
+        copy_native(&f565, &mut tinted_dst, Some(&night));
+        assert_eq!(tinted_dst, dst.iter().map(|&p| tint(p, &night)).collect::<Vec<_>>());
+
+        // 0RGB1555 with a truncated second row: missing row is cleared even on a reused dirty surface buffer.
+        let mut rgb1555 = Vec::new();
+        rgb1555.extend_from_slice(&0x7fffu16.to_le_bytes());
+        rgb1555.extend_from_slice(&0x001fu16.to_le_bytes());
+        let f1555 = Frame { width: 2, height: 2, pitch: 4, format: PIXEL_0RGB1555, data: rgb1555 };
+        let mut dst2 = vec![0xdead_beefu32; 4];
+        copy_native(&f1555, &mut dst2, None);
+        assert_eq!(dst2, vec![0x00ff_ffff, 0x0000_00ff, 0, 0]);
+
+        // Padded XRGB8888 clears top X byte.
+        let f8888 = Frame { width: 1, height: 2, pitch: 8, format: PIXEL_XRGB8888, data: vec![0x11, 0x22, 0x33, 0xff, 0, 0, 0, 0, 0x44, 0x55, 0x66, 0xee, 0, 0, 0, 0] };
+        let mut dst3 = vec![0u32; 2];
+        copy_native(&f8888, &mut dst3, None);
+        assert_eq!(dst3, vec![0x0033_2211, 0x0066_5544]);
     }
 }

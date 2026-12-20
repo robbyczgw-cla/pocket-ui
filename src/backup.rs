@@ -18,15 +18,30 @@ pub const ROOT: &str = "/storage/roms/backup/pocket-ui";
 pub const MANIFEST: &str = "backup.json";
 
 /// pocket-ui's settings: what a reset puts back to the start.
-pub const SETTINGS_FILES: &[&str] = &["settings.json", "sleep.json", "sounds.json", "haptics.json", "leds.json", "performance.json", "curator.json"];
+pub const SETTINGS_FILES: &[&str] = &[
+    "settings.json",
+    "sleep.json",
+    "sounds.json",
+    "haptics.json",
+    "leds.json",
+    "performance.json",
+    "curator.json",
+    "display.json",
+    "night-light.json",
+    "shelf_space.json",
+    "controllers.json",
+    "brick-keys.json",
+    "brick-lights.json",
+];
 /// Settings per console and per game (Options in the pause menu): reset too.
 pub const SETTINGS_DIRS: &[&str] = &["game-settings", "core-options", "cheats"];
 /// Settings of services that keep their own state elsewhere (Syncthing's folders, the Tailscale name): backed up and
 /// restored, but a reset leaves them, so it never switches a service off or renames the device.
 pub const SERVICE_FILES: &[&str] = &["sync.json", "tailscale.json", "web.json"];
 /// The library's notes: play status, notes, time played, stickers, favourites, recent games, emulator fallbacks,
-/// paired PCs. Backed up and restored; a reset keeps them.
-pub const LIBRARY_FILES: &[&str] = &["library.json", "favorites.json", "recents.json", "fallback.json", "moonlight-pcs.json"];
+/// active soft-patch assignments (kept across settings reset so patch-isolated saves are never orphaned), paired PCs.
+/// Backed up and restored; a reset keeps them.
+pub const LIBRARY_FILES: &[&str] = &["library.json", "favorites.json", "recents.json", "fallback.json", "softpatches.json", "moonlight-pcs.json"];
 
 /// Why a backup was made.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -466,5 +481,43 @@ mod tests {
         std::fs::remove_file(b.dir.join("leds.json")).unwrap();
         assert!(restore(&data, &b.dir, &root, 1_792_752_000, "1").is_err());
         assert!(std::fs::read_to_string(data.join("settings.json")).unwrap().contains("automatic"));
+    }
+
+    #[test]
+    fn extended_user_configs_are_backed_up_restored_and_reset_cleanly() {
+        let (_dir, data, root) = dirs("extended-configs");
+        device(&data);
+        let resettable = [
+            "display.json",
+            "night-light.json",
+            "shelf_space.json",
+            "controllers.json",
+            "brick-keys.json",
+            "brick-lights.json",
+        ];
+        for f in resettable {
+            write(&data, f, &format!(r#"{{"file":"{f}"}}"#));
+        }
+        write(&data, "softpatches.json", r#"{"gba/game.gba":"patch.ips"}"#);
+
+        let b = create(&data, &root, Reason::Manual, 1_792_744_800, "0.12.1").unwrap();
+        for f in resettable.into_iter().chain(["softpatches.json"]) {
+            assert!(b.manifest.files.iter().any(|x| x == f), "{f} must be included in backup manifest");
+            assert!(b.dir.join(f).exists(), "{f} must be copied into backup folder");
+        }
+
+        // Reset settings clears resettable user settings while keeping softpatches.json intact (like fallback.json).
+        reset(&data, &root, 1_792_748_400, "0.12.1").unwrap();
+        for f in resettable {
+            assert!(!data.join(f).exists(), "{f} must be cleared on reset");
+        }
+        assert!(data.join("softpatches.json").exists(), "softpatches.json must survive settings reset");
+
+        // Restoring the manual backup puts every single config back.
+        std::fs::remove_file(data.join("softpatches.json")).unwrap();
+        restore(&data, &b.dir, &root, 1_792_752_000, "0.12.1").unwrap();
+        for f in resettable.into_iter().chain(["softpatches.json"]) {
+            assert!(data.join(f).exists(), "{f} must be restored from backup");
+        }
     }
 }

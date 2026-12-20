@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use glow::HasContext;
 use libloading::Library;
 
-use crate::brick_gl::Egl;
+use crate::brick_gl::{Egl, EGL_CONTEXT_LOST};
 use crate::hw_render::{self, Api, Request};
 use crate::libretro::{Frame, PIXEL_XRGB8888};
 
@@ -154,7 +154,13 @@ pub struct BrickGles {
     egl: Egl,
     request: Request,
     fbo: glow::Framebuffer,
-    color: glow::Texture,
+    /// Two ping-pong colour textures attached alternately to `fbo` so the direct path can sample the
+    /// presented frame directly (zero-blit) while the core renders the next frame into the other slot.
+    colors: [glow::Texture; 2],
+    write_idx: usize,
+    /// Deferred colour clear of the newly attached write texture, executed in `before_run` so PowerVR's
+    /// TBDR merges it as `LoadOp = CLEAR` at the start of the core's next render pass (0 extra passes).
+    pending_fbo_clear: bool,
     depth: Option<glow::Renderbuffer>,
     size: (u32, u32),
     rgba: Vec<u8>,
@@ -164,20 +170,24 @@ pub struct BrickGles {
     bgra: bool,
     frames: u32,
     cost: Cost,
-    /// Frames the core presented (diagnostics: `POCKET_CORE_BRICK_DUMP_AT`).
+    /// Frames the core presented (diagnostics: `POCKET_CORE_BRICK_DUMP_AT`, and `resume_in` countdown across direct claim).
     seen: u32,
     /// A fence after each frame on the screen, the newest last (`before_run`).
     fences: std::collections::VecDeque<glow::Fence>,
     /// What `before_run` waited, summed, and how often it waited at all.
     waited: Duration,
     waits: u32,
+    /// Cached diagnostic/tuning env vars read once in `new()` instead of every frame.
+    dump_at: Option<u32>,
+    no_clear: bool,
+    gpu_behind: usize,
     /// `POCKET_CORE_BRICK_DIRECT=1`: the prototype that shows frames on the screen itself (`Direct`).
     direct: Option<Direct>,
 }
 
 /// Frames read back the usual way before pocket-core takes the screen at a game's start: the game's window has its first pictures and
 /// pocket-ui's start has handed over to it (`docs/TRIMUI-BRICK.md`, "The direct way").
-pub const CLAIM_AFTER: u32 = 30;
+pub const CLAIM_AFTER: u32 = 8;
 /// After Continue pocket-ui gives the screen to the window it had in front, the native port: the next frame takes it.
 pub const CLAIM_AFTER_RESUME: u32 = 1;
 /// Frames the claim may wait for the frame around the picture (prepared on a thread, `Layer::ready`) before it takes the screen anyway.
@@ -197,6 +207,14 @@ pub fn direct_wanted(var: Option<&std::ffi::OsStr>, board: Option<crate::brick_p
 
 /// Frames the GPU may run behind the core on the direct way (`before_run`).
 pub const GPU_BEHIND: usize = 0;
+/// Consecutive direct swap errors before falling back to read-back and releasing the screen to the bridge.
+pub const SWAP_ERROR_LIMIT: u32 = 3;
+
+/// Whether direct `show` creates a GL fence for `before_run` to wait on.
+/// When `behind == 0` no fence is ever waited on, so creating and deleting one every frame is pure driver overhead.
+pub fn should_fence(behind: usize) -> bool {
+    behind > 0
+}
 
 /// What a frame from the core does on the direct way (`Owner::frame`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,11 +250,12 @@ pub struct Owner {
     waited: u32,
     paused: bool,
     refused: bool,
+    swap_errors: u32,
 }
 
 impl Default for Owner {
     fn default() -> Owner {
-        Owner { registered: false, claimed: false, countdown: CLAIM_AFTER, waited: 0, paused: false, refused: false }
+        Owner { registered: false, claimed: false, countdown: CLAIM_AFTER, waited: 0, paused: false, refused: false, swap_errors: 0 }
     }
 }
 
@@ -263,9 +282,28 @@ impl Owner {
                 self.claimed = true;
                 self.registered = true;
                 self.waited = 0;
+                self.swap_errors = 0;
             }
             Claimed::NotYet => self.waited += 1,
             Claimed::Refused => self.refused = true,
+        }
+    }
+
+    /// Outcome of a direct-way swap (or window surface switch). Returns `true` when the direct path must fall back
+    /// permanently to read-back (immediately on `EGL_CONTEXT_LOST`, or after `SWAP_ERROR_LIMIT` consecutive failures).
+    pub fn swap_result(&mut self, ok: bool, context_lost: bool) -> bool {
+        if ok {
+            self.swap_errors = 0;
+            return false;
+        }
+        self.swap_errors = self.swap_errors.saturating_add(1);
+        if context_lost || self.swap_errors >= SWAP_ERROR_LIMIT {
+            self.claimed = false;
+            self.refused = true;
+            self.swap_errors = 0;
+            true
+        } else {
+            false
         }
     }
 
@@ -316,13 +354,160 @@ struct Direct {
     worst: Duration,
 }
 
+/// Which groups of GL state [`Kept`] saves, neutralises and restores around our work on the core's context.
+/// Steady-state direct `show()` frames only touch a minimal draw subset (~15 `glGet*` vs 41 for `FULL`),
+/// while cold paths (`set_picture`, `claim`, `release`, `snapshot`, `keep`, `kept`, `shot`, `dump`) keep `FULL`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeptScope {
+    pub read_fb: bool,
+    pub renderbuffer: bool,
+    pub array_buffer: bool,
+    pub pack: bool,
+    pub unpack: bool,
+    pub scissor_box: bool,
+    pub blend: bool,
+    pub blend_color: bool,
+    pub extra_caps: bool,
+}
+
+impl KeptScope {
+    pub(crate) const FULL: KeptScope = KeptScope {
+        read_fb: true,
+        renderbuffer: true,
+        array_buffer: true,
+        pack: true,
+        unpack: true,
+        scissor_box: true,
+        blend: true,
+        blend_color: true,
+        extra_caps: true,
+    };
+
+    /// Hot-path scope for steady-state direct `show()` frames.
+    pub(crate) const fn draw(can_sample_direct: bool, shows_frame: bool, frame_pending: bool, hud_active: bool) -> KeptScope {
+        KeptScope {
+            read_fb: !can_sample_direct,
+            renderbuffer: false,
+            array_buffer: false,
+            pack: false,
+            unpack: hud_active || frame_pending,
+            scissor_box: shows_frame,
+            blend: hud_active || !can_sample_direct,
+            blend_color: !can_sample_direct,
+            extra_caps: false,
+        }
+    }
+}
+
+/// Minimal GL interface used by [`Kept`] and the TBDR FBO helpers so real mock-GL tests can verify
+/// state save/restore counts, zero-blit ping-pong rotation, and `glInvalidateFramebuffer` calls.
+pub(crate) trait StateGl {
+    unsafe fn get_i32(&self, param: u32) -> i32;
+    unsafe fn get_i32_4(&self, param: u32) -> [i32; 4];
+    unsafe fn get_f32_4(&self, param: u32) -> [f32; 4];
+    unsafe fn is_cap_enabled(&self, cap: u32) -> bool;
+    unsafe fn enable_cap(&self, cap: u32);
+    unsafe fn disable_cap(&self, cap: u32);
+    unsafe fn active_tex(&self, unit: u32);
+    unsafe fn bind_fb(&self, target: u32, fb: Option<u32>);
+    unsafe fn bind_rb(&self, rb: Option<u32>);
+    unsafe fn use_prog(&self, prog: Option<u32>);
+    unsafe fn bind_vao(&self, vao: Option<u32>);
+    unsafe fn bind_buf(&self, target: u32, buf: Option<u32>);
+    unsafe fn bind_tex_2d(&self, tex: Option<u32>);
+    unsafe fn bind_samp(&self, unit: u32, sampler: Option<u32>);
+    unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32);
+    unsafe fn set_scissor(&self, x: i32, y: i32, w: i32, h: i32);
+    unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32);
+    unsafe fn set_blend_color(&self, r: f32, g: f32, b: f32, a: f32);
+    unsafe fn set_blend_func_sep(&self, sr: u32, dr: u32, sa: u32, da: u32);
+    unsafe fn set_blend_eq_sep(&self, rgb: u32, alpha: u32);
+    unsafe fn set_color_mask(&self, r: bool, g: bool, b: bool, a: bool);
+    unsafe fn set_pixel_store(&self, param: u32, value: i32);
+    unsafe fn clear_color_bit(&self);
+    unsafe fn attach_color_tex(&self, fbo: u32, tex: u32);
+    unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]);
+}
+
+impl StateGl for glow::Context {
+    unsafe fn get_i32(&self, param: u32) -> i32 { self.get_parameter_i32(param) }
+    unsafe fn get_i32_4(&self, param: u32) -> [i32; 4] {
+        let mut v = [0i32; 4];
+        self.get_parameter_i32_slice(param, &mut v);
+        v
+    }
+    unsafe fn get_f32_4(&self, param: u32) -> [f32; 4] {
+        let mut v = [0f32; 4];
+        self.get_parameter_f32_slice(param, &mut v);
+        v
+    }
+    unsafe fn is_cap_enabled(&self, cap: u32) -> bool { self.is_enabled(cap) }
+    unsafe fn enable_cap(&self, cap: u32) { self.enable(cap); }
+    unsafe fn disable_cap(&self, cap: u32) { self.disable(cap); }
+    unsafe fn active_tex(&self, unit: u32) { self.active_texture(unit); }
+    unsafe fn bind_fb(&self, target: u32, fb: Option<u32>) {
+        self.bind_framebuffer(target, fb.and_then(std::num::NonZeroU32::new).map(glow::NativeFramebuffer));
+    }
+    unsafe fn bind_rb(&self, rb: Option<u32>) {
+        self.bind_renderbuffer(glow::RENDERBUFFER, rb.and_then(std::num::NonZeroU32::new).map(glow::NativeRenderbuffer));
+    }
+    unsafe fn use_prog(&self, prog: Option<u32>) {
+        self.use_program(prog.and_then(std::num::NonZeroU32::new).map(glow::NativeProgram));
+    }
+    unsafe fn bind_vao(&self, vao: Option<u32>) {
+        self.bind_vertex_array(vao.and_then(std::num::NonZeroU32::new).map(glow::NativeVertexArray));
+    }
+    unsafe fn bind_buf(&self, target: u32, buf: Option<u32>) {
+        self.bind_buffer(target, buf.and_then(std::num::NonZeroU32::new).map(glow::NativeBuffer));
+    }
+    unsafe fn bind_tex_2d(&self, tex: Option<u32>) {
+        self.bind_texture(glow::TEXTURE_2D, tex.and_then(std::num::NonZeroU32::new).map(glow::NativeTexture));
+    }
+    unsafe fn bind_samp(&self, unit: u32, sampler: Option<u32>) {
+        self.bind_sampler(unit, sampler.and_then(std::num::NonZeroU32::new).map(glow::NativeSampler));
+    }
+    unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32) { self.viewport(x, y, w, h); }
+    unsafe fn set_scissor(&self, x: i32, y: i32, w: i32, h: i32) { self.scissor(x, y, w, h); }
+    unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32) { self.clear_color(r, g, b, a); }
+    unsafe fn set_blend_color(&self, r: f32, g: f32, b: f32, a: f32) { self.blend_color(r, g, b, a); }
+    unsafe fn set_blend_func_sep(&self, sr: u32, dr: u32, sa: u32, da: u32) { self.blend_func_separate(sr, dr, sa, da); }
+    unsafe fn set_blend_eq_sep(&self, rgb: u32, alpha: u32) { self.blend_equation_separate(rgb, alpha); }
+    unsafe fn set_color_mask(&self, r: bool, g: bool, b: bool, a: bool) { self.color_mask(r, g, b, a); }
+    unsafe fn set_pixel_store(&self, param: u32, value: i32) { self.pixel_store_i32(param, value); }
+    unsafe fn clear_color_bit(&self) { self.clear(glow::COLOR_BUFFER_BIT); }
+    unsafe fn attach_color_tex(&self, fbo: u32, tex: u32) {
+        self.bind_framebuffer(glow::FRAMEBUFFER, std::num::NonZeroU32::new(fbo).map(glow::NativeFramebuffer));
+        self.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            std::num::NonZeroU32::new(tex).map(glow::NativeTexture),
+            0,
+        );
+    }
+    unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
+        self.invalidate_framebuffer(target, attachments);
+    }
+}
+
 /// The core's GL state that the direct way's drawing changes on the core's own context, read before and put back after (cores keep a
-/// copy of their state, GLideN64's and PPSSPP's among them): bindings, the first texture unit, blending, the masks, the tests, the
-/// pixel store. `neutral` then sets what our drawing needs whatever the core left (no depth or stencil test, no culling, all colours
-/// written, no pack or unpack buffer, our empty vertex array).
+/// copy of their state, GLideN64's and PPSSPP's among them). Scoped via [`KeptScope`] so steady-state frames avoid querying and
+/// re-writing untouched pack/unpack/blend/scissor state.
 struct Kept {
-    ints: [i32; 14],
-    pixel: [i32; 10],
+    scope: KeptScope,
+    draw_fb: i32,
+    read_fb: i32,
+    renderbuffer: i32,
+    program: i32,
+    vao: i32,
+    array_buffer: i32,
+    pack_buffer: i32,
+    unpack_buffer: i32,
+    active_texture: i32,
+    texture0: i32,
+    sampler0: i32,
+    unpack_pixel: [i32; 6],
+    pack_pixel: [i32; 4],
     viewport: [i32; 4],
     scissor_box: [i32; 4],
     color_mask: [i32; 4],
@@ -330,58 +515,87 @@ struct Kept {
     blend_eq: [i32; 2],
     clear: [f32; 4],
     blend_color: [f32; 4],
-    caps: [bool; 9],
+    core_caps: [bool; 6],
+    extra_caps: [bool; 3],
 }
 
-const KEPT_CAPS: [u32; 9] = [glow::BLEND, glow::SCISSOR_TEST, glow::DEPTH_TEST, glow::STENCIL_TEST, glow::CULL_FACE, glow::POLYGON_OFFSET_FILL, glow::SAMPLE_ALPHA_TO_COVERAGE, glow::SAMPLE_COVERAGE, glow::RASTERIZER_DISCARD];
-const KEPT_PIXEL: [u32; 10] = [glow::UNPACK_ALIGNMENT, glow::UNPACK_ROW_LENGTH, glow::UNPACK_SKIP_ROWS, glow::UNPACK_SKIP_PIXELS, glow::UNPACK_IMAGE_HEIGHT, glow::UNPACK_SKIP_IMAGES, glow::PACK_ALIGNMENT, glow::PACK_ROW_LENGTH, glow::PACK_SKIP_ROWS, glow::PACK_SKIP_PIXELS];
-/// Where `neutral` leaves the pixel store: GL's defaults.
-const PIXEL_DEFAULTS: [i32; 10] = [4, 0, 0, 0, 0, 0, 4, 0, 0, 0];
+const CORE_CAPS: [u32; 6] = [glow::BLEND, glow::SCISSOR_TEST, glow::DEPTH_TEST, glow::STENCIL_TEST, glow::CULL_FACE, glow::RASTERIZER_DISCARD];
+const EXTRA_CAPS: [u32; 3] = [glow::POLYGON_OFFSET_FILL, glow::SAMPLE_ALPHA_TO_COVERAGE, glow::SAMPLE_COVERAGE];
+const UNPACK_PIXEL: [u32; 6] = [glow::UNPACK_ALIGNMENT, glow::UNPACK_ROW_LENGTH, glow::UNPACK_SKIP_ROWS, glow::UNPACK_SKIP_PIXELS, glow::UNPACK_IMAGE_HEIGHT, glow::UNPACK_SKIP_IMAGES];
+const UNPACK_DEFAULTS: [i32; 6] = [4, 0, 0, 0, 0, 0];
+const PACK_PIXEL: [u32; 4] = [glow::PACK_ALIGNMENT, glow::PACK_ROW_LENGTH, glow::PACK_SKIP_ROWS, glow::PACK_SKIP_PIXELS];
+const PACK_DEFAULTS: [i32; 4] = [4, 0, 0, 0];
 
 impl Kept {
     /// # Safety
     /// A GL context is current on this thread.
     unsafe fn take(gl: &glow::Context) -> Kept {
-        let int = |p| gl.get_parameter_i32(p);
-        let active = int(glow::ACTIVE_TEXTURE);
-        gl.active_texture(glow::TEXTURE0);
-        let ints = [
-            int(glow::DRAW_FRAMEBUFFER_BINDING),
-            int(glow::READ_FRAMEBUFFER_BINDING),
-            int(glow::RENDERBUFFER_BINDING),
-            int(glow::CURRENT_PROGRAM),
-            int(glow::VERTEX_ARRAY_BINDING),
-            int(glow::ARRAY_BUFFER_BINDING),
-            int(glow::PIXEL_PACK_BUFFER_BINDING),
-            int(glow::PIXEL_UNPACK_BUFFER_BINDING),
-            active,
-            int(glow::TEXTURE_BINDING_2D),
-            int(glow::SAMPLER_BINDING),
-            int(glow::BLEND_EQUATION_RGB),
-            int(glow::BLEND_EQUATION_ALPHA),
-            0,
-        ];
-        let four = |p| {
-            let mut v = [0i32; 4];
-            gl.get_parameter_i32_slice(p, &mut v);
-            v
+        Self::take_scoped(gl, KeptScope::FULL)
+    }
+
+    /// # Safety
+    /// A GL context is current on this thread.
+    unsafe fn take_scoped<G: StateGl>(gl: &G, scope: KeptScope) -> Kept {
+        let active_texture = gl.get_i32(glow::ACTIVE_TEXTURE);
+        gl.active_tex(glow::TEXTURE0);
+        let draw_fb = gl.get_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+        let read_fb = if scope.read_fb { gl.get_i32(glow::READ_FRAMEBUFFER_BINDING) } else { 0 };
+        let renderbuffer = if scope.renderbuffer { gl.get_i32(glow::RENDERBUFFER_BINDING) } else { 0 };
+        let program = gl.get_i32(glow::CURRENT_PROGRAM);
+        let vao = gl.get_i32(glow::VERTEX_ARRAY_BINDING);
+        let array_buffer = if scope.array_buffer { gl.get_i32(glow::ARRAY_BUFFER_BINDING) } else { 0 };
+        let pack_buffer = if scope.pack { gl.get_i32(glow::PIXEL_PACK_BUFFER_BINDING) } else { 0 };
+        let unpack_buffer = if scope.unpack { gl.get_i32(glow::PIXEL_UNPACK_BUFFER_BINDING) } else { 0 };
+        let texture0 = gl.get_i32(glow::TEXTURE_BINDING_2D);
+        let sampler0 = gl.get_i32(glow::SAMPLER_BINDING);
+        let unpack_pixel = if scope.unpack { UNPACK_PIXEL.map(|p| gl.get_i32(p)) } else { UNPACK_DEFAULTS };
+        let pack_pixel = if scope.pack { PACK_PIXEL.map(|p| gl.get_i32(p)) } else { PACK_DEFAULTS };
+        let viewport = gl.get_i32_4(glow::VIEWPORT);
+        let scissor_box = if scope.scissor_box { gl.get_i32_4(glow::SCISSOR_BOX) } else { [0; 4] };
+        let color_mask = gl.get_i32_4(glow::COLOR_WRITEMASK);
+        let blend_func = if scope.blend {
+            [
+                gl.get_i32(glow::BLEND_SRC_RGB),
+                gl.get_i32(glow::BLEND_DST_RGB),
+                gl.get_i32(glow::BLEND_SRC_ALPHA),
+                gl.get_i32(glow::BLEND_DST_ALPHA),
+            ]
+        } else {
+            [0; 4]
         };
-        let fourf = |p| {
-            let mut v = [0f32; 4];
-            gl.get_parameter_f32_slice(p, &mut v);
-            v
+        let blend_eq = if scope.blend {
+            [gl.get_i32(glow::BLEND_EQUATION_RGB), gl.get_i32(glow::BLEND_EQUATION_ALPHA)]
+        } else {
+            [0; 2]
         };
+        let clear = gl.get_f32_4(glow::COLOR_CLEAR_VALUE);
+        let blend_color = if scope.blend_color { gl.get_f32_4(glow::BLEND_COLOR) } else { [0.0; 4] };
+        let core_caps = CORE_CAPS.map(|c| gl.is_cap_enabled(c));
+        let extra_caps = if scope.extra_caps { EXTRA_CAPS.map(|c| gl.is_cap_enabled(c)) } else { [false; 3] };
         Kept {
-            ints,
-            pixel: KEPT_PIXEL.map(int),
-            viewport: four(glow::VIEWPORT),
-            scissor_box: four(glow::SCISSOR_BOX),
-            color_mask: four(glow::COLOR_WRITEMASK),
-            blend_func: [int(glow::BLEND_SRC_RGB), int(glow::BLEND_DST_RGB), int(glow::BLEND_SRC_ALPHA), int(glow::BLEND_DST_ALPHA)],
-            blend_eq: [ints[11], ints[12]],
-            clear: fourf(glow::COLOR_CLEAR_VALUE),
-            blend_color: fourf(glow::BLEND_COLOR),
-            caps: KEPT_CAPS.map(|c| gl.is_enabled(c)),
+            scope,
+            draw_fb,
+            read_fb,
+            renderbuffer,
+            program,
+            vao,
+            array_buffer,
+            pack_buffer,
+            unpack_buffer,
+            active_texture,
+            texture0,
+            sampler0,
+            unpack_pixel,
+            pack_pixel,
+            viewport,
+            scissor_box,
+            color_mask,
+            blend_func,
+            blend_eq,
+            clear,
+            blend_color,
+            core_caps,
+            extra_caps,
         }
     }
 
@@ -390,64 +604,169 @@ impl Kept {
     /// # Safety
     /// The context `take` read is current.
     unsafe fn neutral(gl: &glow::Context, vao: Option<&mut Option<glow::VertexArray>>) {
-        for c in KEPT_CAPS {
-            gl.disable(c);
-        }
-        gl.color_mask(true, true, true, true);
-        gl.blend_equation(glow::FUNC_ADD);
-        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
-        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
-        for (p, v) in KEPT_PIXEL.iter().zip(PIXEL_DEFAULTS) {
-            gl.pixel_store_i32(*p, v);
-        }
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_sampler(0, None);
-        // Copies and reads draw nothing: no vertex array for them.
-        if let Some(vao) = vao {
-            if vao.is_none() {
-                *vao = gl.create_vertex_array().ok();
+        let vao_id = vao.and_then(|slot| {
+            if slot.is_none() {
+                *slot = gl.create_vertex_array().ok();
             }
-            gl.bind_vertex_array(*vao);
+            slot.map(|v| v.0.get())
+        });
+        Self::neutral_scoped(gl, KeptScope::FULL, vao_id);
+    }
+
+    /// # Safety
+    /// The context `take_scoped` read is current.
+    unsafe fn neutral_scoped<G: StateGl>(gl: &G, scope: KeptScope, vao: Option<u32>) {
+        for c in CORE_CAPS {
+            gl.disable_cap(c);
+        }
+        if scope.extra_caps {
+            for c in EXTRA_CAPS {
+                gl.disable_cap(c);
+            }
+        }
+        gl.set_color_mask(true, true, true, true);
+        if scope.blend {
+            gl.set_blend_eq_sep(glow::FUNC_ADD, glow::FUNC_ADD);
+        }
+        if scope.pack {
+            gl.bind_buf(glow::PIXEL_PACK_BUFFER, None);
+            for (p, v) in PACK_PIXEL.iter().zip(PACK_DEFAULTS) {
+                gl.set_pixel_store(*p, v);
+            }
+        }
+        if scope.unpack {
+            gl.bind_buf(glow::PIXEL_UNPACK_BUFFER, None);
+            for (p, v) in UNPACK_PIXEL.iter().zip(UNPACK_DEFAULTS) {
+                gl.set_pixel_store(*p, v);
+            }
+        }
+        gl.active_tex(glow::TEXTURE0);
+        gl.bind_samp(0, None);
+        if let Some(vao_id) = vao {
+            gl.bind_vao(Some(vao_id));
         }
     }
 
     /// # Safety
-    /// The context `take` read is current.
-    unsafe fn put_back(&self, gl: &glow::Context) {
-        let name = |n: i32| std::num::NonZeroU32::new(n as u32);
-        let i = &self.ints;
-        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, name(i[0]).map(glow::NativeFramebuffer));
-        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, name(i[1]).map(glow::NativeFramebuffer));
-        gl.bind_renderbuffer(glow::RENDERBUFFER, name(i[2]).map(glow::NativeRenderbuffer));
-        gl.use_program(name(i[3]).map(glow::NativeProgram));
-        gl.bind_vertex_array(name(i[4]).map(glow::NativeVertexArray));
-        gl.bind_buffer(glow::ARRAY_BUFFER, name(i[5]).map(glow::NativeBuffer));
-        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, name(i[6]).map(glow::NativeBuffer));
-        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, name(i[7]).map(glow::NativeBuffer));
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, name(i[9]).map(glow::NativeTexture));
-        gl.bind_sampler(0, name(i[10]).map(glow::NativeSampler));
-        gl.active_texture(i[8] as u32);
-        let v = self.viewport;
-        gl.viewport(v[0], v[1], v[2], v[3]);
-        let b = self.scissor_box;
-        gl.scissor(b[0], b[1], b[2], b[3]);
-        let c = self.clear;
-        gl.clear_color(c[0], c[1], c[2], c[3]);
-        let c = self.blend_color;
-        gl.blend_color(c[0], c[1], c[2], c[3]);
-        let f = self.blend_func.map(|v| v as u32);
-        gl.blend_func_separate(f[0], f[1], f[2], f[3]);
-        gl.blend_equation_separate(self.blend_eq[0] as u32, self.blend_eq[1] as u32);
-        let m = self.color_mask.map(|v| v != 0);
-        gl.color_mask(m[0], m[1], m[2], m[3]);
-        for (c, on) in KEPT_CAPS.iter().zip(self.caps) {
-            if on { gl.enable(*c) } else { gl.disable(*c) }
+    /// The context `take` / `take_scoped` read is current.
+    unsafe fn put_back<G: StateGl>(&self, gl: &G) {
+        let opt = |n: i32| (n > 0).then_some(n as u32);
+        let s = self.scope;
+        gl.bind_fb(glow::DRAW_FRAMEBUFFER, opt(self.draw_fb));
+        if s.read_fb {
+            gl.bind_fb(glow::READ_FRAMEBUFFER, opt(self.read_fb));
         }
-        for (p, v) in KEPT_PIXEL.iter().zip(self.pixel) {
-            gl.pixel_store_i32(*p, v);
+        if s.renderbuffer {
+            gl.bind_rb(opt(self.renderbuffer));
+        }
+        gl.use_prog(opt(self.program));
+        gl.bind_vao(opt(self.vao));
+        if s.array_buffer {
+            gl.bind_buf(glow::ARRAY_BUFFER, opt(self.array_buffer));
+        }
+        if s.pack {
+            gl.bind_buf(glow::PIXEL_PACK_BUFFER, opt(self.pack_buffer));
+        }
+        if s.unpack {
+            gl.bind_buf(glow::PIXEL_UNPACK_BUFFER, opt(self.unpack_buffer));
+        }
+        gl.active_tex(glow::TEXTURE0);
+        gl.bind_tex_2d(opt(self.texture0));
+        gl.bind_samp(0, opt(self.sampler0));
+        gl.active_tex(self.active_texture as u32);
+        let v = self.viewport;
+        gl.set_viewport(v[0], v[1], v[2], v[3]);
+        if s.scissor_box {
+            let b = self.scissor_box;
+            gl.set_scissor(b[0], b[1], b[2], b[3]);
+        }
+        let c = self.clear;
+        gl.set_clear_color(c[0], c[1], c[2], c[3]);
+        if s.blend_color {
+            let c = self.blend_color;
+            gl.set_blend_color(c[0], c[1], c[2], c[3]);
+        }
+        if s.blend {
+            let f = self.blend_func.map(|v| v as u32);
+            gl.set_blend_func_sep(f[0], f[1], f[2], f[3]);
+            gl.set_blend_eq_sep(self.blend_eq[0] as u32, self.blend_eq[1] as u32);
+        }
+        let m = self.color_mask.map(|v| v != 0);
+        gl.set_color_mask(m[0], m[1], m[2], m[3]);
+        for (c, on) in CORE_CAPS.iter().zip(self.core_caps) {
+            if on { gl.enable_cap(*c) } else { gl.disable_cap(*c) }
+        }
+        if s.extra_caps {
+            for (c, on) in EXTRA_CAPS.iter().zip(self.extra_caps) {
+                if on { gl.enable_cap(*c) } else { gl.disable_cap(*c) }
+            }
+        }
+        if s.unpack {
+            for (p, v) in UNPACK_PIXEL.iter().zip(self.unpack_pixel) {
+                gl.set_pixel_store(*p, v);
+            }
+        }
+        if s.pack {
+            for (p, v) in PACK_PIXEL.iter().zip(self.pack_pixel) {
+                gl.set_pixel_store(*p, v);
+            }
         }
     }
+}
+
+/// Invalidates depth/stencil attachments on the core's FBO after a 3D frame completes so PowerVR
+/// TBDR drops them on-chip instead of writing dead depth/stencil tiles back to LPDDR4 RAM.
+unsafe fn invalidate_core_depth_stencil<G: StateGl>(gl: &G, fbo: u32, depth: bool, stencil: bool) {
+    if !depth && !stencil {
+        return;
+    }
+    gl.bind_fb(glow::FRAMEBUFFER, Some(fbo));
+    match (depth, stencil) {
+        (true, true) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+        (true, false) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]),
+        (false, true) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::STENCIL_ATTACHMENT]),
+        (false, false) => {}
+    }
+}
+
+/// Executes the zero-blit ping-pong handoff on `gl`: discards dead depth/stencil on the core's FBO,
+/// returns the texture ID holding the finished frame (for direct sampling without `glBlitFramebuffer`),
+/// and attaches the alternate colour texture to the same FBO handle for the next core frame.
+unsafe fn rotate_ping_pong_fbo<G: StateGl>(
+    gl: &G,
+    fbo: u32,
+    colors: [u32; 2],
+    write_idx: &mut usize,
+    depth: bool,
+    stencil: bool,
+) -> u32 {
+    invalidate_core_depth_stencil(gl, fbo, depth, stencil);
+    let presented = colors[*write_idx];
+    *write_idx ^= 1;
+    gl.attach_color_tex(fbo, colors[*write_idx]);
+    presented
+}
+
+/// Minimal-state colour clear of the core FBO before `retro_run` (4 saved states instead of 41) so
+/// PowerVR TBDR fuses it as `LoadOp = CLEAR` into the core's next render pass at zero extra pass cost.
+unsafe fn clear_fbo_minimal<G: StateGl>(gl: &G, fbo: u32) {
+    let prev_fb = gl.get_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+    let prev_scissor = gl.is_cap_enabled(glow::SCISSOR_TEST);
+    let prev_mask = gl.get_i32_4(glow::COLOR_WRITEMASK);
+    let prev_clear = gl.get_f32_4(glow::COLOR_CLEAR_VALUE);
+    gl.bind_fb(glow::DRAW_FRAMEBUFFER, Some(fbo));
+    if prev_scissor {
+        gl.disable_cap(glow::SCISSOR_TEST);
+    }
+    gl.set_color_mask(true, true, true, true);
+    gl.set_clear_color(0.0, 0.0, 0.0, 1.0);
+    gl.clear_color_bit();
+    gl.set_clear_color(prev_clear[0], prev_clear[1], prev_clear[2], prev_clear[3]);
+    gl.set_color_mask(prev_mask[0] != 0, prev_mask[1] != 0, prev_mask[2] != 0, prev_mask[3] != 0);
+    if prev_scissor {
+        gl.enable_cap(glow::SCISSOR_TEST);
+    }
+    gl.bind_fb(glow::DRAW_FRAMEBUFFER, (prev_fb > 0).then_some(prev_fb as u32));
 }
 
 /// What the read-back took, summed over the frames: `glReadPixels` (with the wait for the GPU to finish the frame: on the Brick most of
@@ -497,8 +816,11 @@ impl BrickGles {
             return Err("the core wants GLES 3; only GLES 2 here".into());
         }
         // SAFETY: the context of `egl` is current on this thread from here on.
-        let (fbo, color) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?) };
-        let mut hw = BrickGles { egl, request, fbo, color, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, context_lost: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, direct };
+        let (fbo, color0, color1) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?, egl.gl.create_texture()?) };
+        let dump_at = std::env::var("POCKET_CORE_BRICK_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok());
+        let no_clear = std::env::var_os("POCKET_CORE_BRICK_NO_CLEAR").is_some();
+        let gpu_behind = std::env::var("POCKET_CORE_BRICK_GPU_BEHIND").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(GPU_BEHIND);
+        let mut hw = BrickGles { egl, request, fbo, colors: [color0, color1], write_idx: 0, pending_fbo_clear: false, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, context_lost: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, dump_at, no_clear, gpu_behind, direct };
         hw.resize(max)?;
         // SAFETY: the context is current, our framebuffer bound (`resize`): the format is the one its reads have without converting.
         hw.bgra = unsafe { (hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_FORMAT) as u32, hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_TYPE) as u32) == (glow::BGRA, glow::UNSIGNED_BYTE) };
@@ -573,23 +895,41 @@ impl BrickGles {
         }
     }
 
-    /// (Re)allocates the framebuffer for frames up to `w`×`h`; it keeps its name.
+    /// (Re)allocates both ping-pong colour textures and the depth/stencil buffer for frames up to `w`×`h`; `fbo` keeps its name.
     fn resize(&mut self, (w, h): (u32, u32)) -> Result<(), String> {
         let (w, h) = (w.max(1), h.max(1));
         if (w, h) == self.size {
             return Ok(());
         }
         let gl = &self.egl.gl;
+        // Preserve any directly bound frame before reallocating the ping-pong colour textures on a mid-game size change.
+        if self.size != (0, 0) {
+            if let Some(d) = self.direct.as_mut() {
+                // SAFETY: the core's context is current; its state is kept around the copy.
+                unsafe {
+                    let kept = Kept::take(gl);
+                    Kept::neutral(gl, Some(&mut d.vao));
+                    d.layer.materialize();
+                    kept.put_back(gl);
+                }
+            }
+        }
         // SAFETY: the core's context is current.
         unsafe {
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
-            for (p, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST)] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+            for tex in self.colors {
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
+                for (p, v) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+                }
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.color), 0);
             if self.request.depth || self.request.stencil {
                 let rb = match self.depth {
                     Some(rb) => rb,
@@ -605,16 +945,26 @@ impl BrickGles {
                     gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
                 }
             }
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            // Clear both ping-pong textures once so PowerVR never exposes stale VRAM on first use.
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("core framebuffer incomplete: {status:#x}"));
+            for slot in [self.write_idx ^ 1, self.write_idx] {
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.colors[slot]), 0);
+                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    return Err(format!("core framebuffer incomplete: {status:#x}"));
+                }
+                gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
             }
         }
+        self.pending_fbo_clear = false;
         hw_render::set_framebuffer(self.fbo.0.get());
         self.size = (w, h);
         Ok(())
+    }
+
+    /// Number of hardware frames the core has presented so far (increments on both read-back and direct frames).
+    pub fn frames_seen(&self) -> u32 {
+        self.seen
     }
 
     /// After `retro_run`: the frame the core presented, read back as XRGB8888 with its top row first; None when it presented none
@@ -627,7 +977,7 @@ impl BrickGles {
         let (w, h) = (w.min(self.size.0).max(1), h.min(self.size.1).max(1));
         self.seen += 1;
         // Diagnostics: the core's framebuffer as it is after frame N, raw XRGB, to a file.
-        if std::env::var("POCKET_CORE_BRICK_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok()) == Some(self.seen) {
+        if self.dump_at == Some(self.seen) {
             // SAFETY: the core's context is current; its state is put back.
             let mut rgba = vec![0u8; w as usize * h as usize * 4];
             unsafe {
@@ -716,22 +1066,37 @@ impl BrickGles {
         }
     }
 
-    /// The frame the core presented last into the renderer, on the GPU, when a new one came (`fresh`); then the core's framebuffer is
-    /// cleared. PVR's driver gives a texture that the GPU still reads (our copy) fresh memory when the core draws into it again, and keeps
-    /// nothing of what was there: what the core doesn't draw each frame (the black around an N64 picture) showed old frames and noise
-    /// (Brick, 2026-11-25). A whole clear after the copy makes that memory black. What needs the picture later reads the renderer's
-    /// copy (`Layer::read_picture`).
+    /// Zero-blit direct handoff when a fresh frame arrived (`d.fresh`): invalidates dead depth/stencil
+    /// on the core's FBO, binds the finished colour texture directly to `d.layer` (0 `glBlitFramebuffer`),
+    /// attaches the alternate ping-pong colour texture to `self.fbo` for the next core frame, and marks a
+    /// deferred colour clear for `before_run` so PowerVR fuses it as `LoadOp = CLEAR`.
     ///
     /// # Safety
-    /// The core's context is current, its state kept and set for us (`Kept::neutral`).
-    unsafe fn take_fresh(gl: &glow::Context, d: &mut Direct, (fbo, color): (glow::Framebuffer, glow::Texture), bottom_left: bool) {
+    /// The core's context is current, its state kept and set for us (`Kept::neutral_scoped`).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn present_fresh(
+        gl: &glow::Context,
+        d: &mut Direct,
+        fbo: glow::Framebuffer,
+        colors: [glow::Texture; 2],
+        write_idx: &mut usize,
+        tex_size: (u32, u32),
+        request: &Request,
+        no_clear: bool,
+        pending_fbo_clear: &mut bool,
+    ) {
         let (true, Some((w, h))) = (std::mem::take(&mut d.fresh), d.last) else { return };
-        d.layer.take_texture(color, w, h, bottom_left);
-        if std::env::var_os("POCKET_CORE_BRICK_NO_CLEAR").is_none() {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
+        let presented_id = rotate_ping_pong_fbo(
+            gl,
+            fbo.0.get(),
+            [colors[0].0.get(), colors[1].0.get()],
+            write_idx,
+            request.depth,
+            request.stencil,
+        );
+        let presented = if presented_id == colors[0].0.get() { colors[0] } else { colors[1] };
+        d.layer.bind_texture(presented, w, h, tex_size, request.bottom_left_origin);
+        *pending_fbo_clear = !no_clear;
     }
 
     /// Takes the screen from `pocket-fb`: once the picture looks as the bridge drew it (unless `force`), registered as its native port
@@ -739,15 +1104,23 @@ impl BrickGles {
     fn claim(&mut self, force: bool) -> bool {
         use crate::control::ipc;
         let gl = &self.egl.gl;
-        let target = (self.fbo, self.color);
-        let bottom_left = self.request.bottom_left_origin;
+        let fbo = self.fbo;
+        let colors = self.colors;
+        let tex_size = self.size;
+        let request = self.request;
+        let no_clear = self.no_clear;
+        let write_idx = self.write_idx;
         let Some(d) = self.direct.as_mut() else { return false };
         let screen = (d.screen.0 as u32, d.screen.1 as u32);
+        // Bind the current colour texture without rotating `fbo` yet: if the claim is not ready or refused,
+        // `frame()` falls through to `read_back` on `self.fbo`, which must still hold this frame.
         // SAFETY: the core's context is current; its state is put back.
         let ready = unsafe {
             let kept = Kept::take(gl);
             Kept::neutral(gl, Some(&mut d.vao));
-            Self::take_fresh(gl, d, target, bottom_left);
+            if let Some((w, h)) = d.last {
+                d.layer.bind_texture(colors[write_idx], w, h, tex_size, request.bottom_left_origin);
+            }
             let ready = force || d.layer.ready(screen);
             kept.put_back(gl);
             ready
@@ -760,6 +1133,15 @@ impl BrickGles {
         let ok = ipc::request(ipc::RUN_COMMAND, &command, Duration::from_millis(300)).is_ok_and(|r| ipc::all_succeeded(&r));
         eprintln!("[hw] direct: {command}: {}{}", if ok { "the screen is ours" } else { "refused, read back" }, if force { " (the frame around the picture not ready)" } else { "" });
         d.owner.claimed(if ok { Claimed::Ours } else { Claimed::Refused });
+        if ok {
+            // SAFETY: the core's context is current; rotate the ping-pong FBO now that direct mode owns the screen.
+            unsafe {
+                let kept = Kept::take(gl);
+                Kept::neutral(gl, Some(&mut d.vao));
+                Self::present_fresh(gl, d, fbo, colors, &mut self.write_idx, tex_size, &request, no_clear, &mut self.pending_fbo_clear);
+                kept.put_back(gl);
+            }
+        }
         ok
     }
 
@@ -786,13 +1168,13 @@ impl BrickGles {
     pub fn keep(&mut self) -> Option<usize> {
         let gl = &self.egl.gl;
         let d = self.direct.as_mut().filter(|d| d.owner.claimed)?;
-        let (src, w, h) = d.layer.picture()?;
+        let (src, w, h, bottom_left) = d.layer.picture_with_origin()?;
         let slot = d.kept_next % KEPT;
         // SAFETY: the core's context is current; the copies' framebuffers and the slot's texture are ours; the core's state is put back.
         let copied = unsafe {
             let kept = Kept::take(gl);
             Kept::neutral(gl, None);
-            let copied = Self::copy_into(gl, d, slot, src, (w, h));
+            let copied = Self::copy_into(gl, d, slot, src, (w, h), bottom_left);
             kept.put_back(gl);
             copied
         };
@@ -801,11 +1183,11 @@ impl BrickGles {
         Some(slot)
     }
 
-    /// `keep`'s copy, texture to texture on the GPU.
+    /// `keep`'s copy, texture to texture on the GPU, flipped upright when `bottom_left` is true.
     ///
     /// # Safety
     /// The core's context is current, its state kept.
-    unsafe fn copy_into(gl: &glow::Context, d: &mut Direct, slot: usize, src: glow::Texture, (w, h): (u32, u32)) -> Option<()> {
+    unsafe fn copy_into(gl: &glow::Context, d: &mut Direct, slot: usize, src: glow::Texture, (w, h): (u32, u32), bottom_left: bool) -> Option<()> {
         let (read, draw) = match d.copy_fbos {
             Some(f) => f,
             None => *d.copy_fbos.insert((gl.create_framebuffer().ok()?, gl.create_framebuffer().ok()?)),
@@ -824,7 +1206,8 @@ impl BrickGles {
         gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(src), 0);
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(draw));
         gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(*tex), 0);
-        gl.blit_framebuffer(0, 0, w as i32, h as i32, 0, 0, w as i32, h as i32, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+        let (y0, y1) = if bottom_left { (h as i32, 0) } else { (0, h as i32) };
+        gl.blit_framebuffer(0, 0, w as i32, h as i32, 0, y0, w as i32, y1, glow::COLOR_BUFFER_BIT, glow::NEAREST);
         Some(())
     }
 
@@ -859,14 +1242,17 @@ impl BrickGles {
     /// sits in it. None before the direct way had a frame: the bridge's renderer has the picture then.
     pub fn shot(&mut self, w: u32, h: u32) -> Option<(Vec<u8>, Option<crate::preview::GameRect>)> {
         let gl = &self.egl.gl;
-        let target = (self.fbo, self.color);
-        let bottom_left = self.request.bottom_left_origin;
+        let fbo = self.fbo;
+        let colors = self.colors;
+        let tex_size = self.size;
+        let request = self.request;
+        let no_clear = self.no_clear;
         let d = self.direct.as_mut().filter(|d| d.last.is_some() && d.layer.active())?;
         // SAFETY: the core's context is current; its state is put back.
         unsafe {
             let kept = Kept::take(gl);
             Kept::neutral(gl, Some(&mut d.vao));
-            Self::take_fresh(gl, d, target, bottom_left);
+            Self::present_fresh(gl, d, fbo, colors, &mut self.write_idx, tex_size, &request, no_clear, &mut self.pending_fbo_clear);
             let shot = d.layer.shot(w, h).map(|rgba| (rgba, d.layer.game_rect(w, h)));
             kept.put_back(gl);
             shot
@@ -877,41 +1263,93 @@ impl BrickGles {
     /// `draw`), so a duped frame still shows the overlay moving.
     pub fn show(&mut self, hud: &mut crate::overlay::Hud) {
         let gl = &self.egl.gl;
-        let target = (self.fbo, self.color);
-        let bottom_left = self.request.bottom_left_origin;
+        let fbo = self.fbo;
+        let colors = self.colors;
+        let tex_size = self.size;
+        let request = self.request;
+        let no_clear = self.no_clear;
+        let fence = should_fence(self.gpu_behind);
+        let es3 = self.egl.es3;
         let Some(d) = self.direct.as_mut().filter(|d| d.owner.claimed) else { return };
         let t = Instant::now();
         let screen = (d.screen.0 as u32, d.screen.1 as u32);
-        if let Err(e) = self.egl.on_window(true) {
+        if let Err((code, e)) = self.egl.on_window_with_code(true) {
             eprintln!("[hw] direct: {e}");
+            let lost = code == EGL_CONTEXT_LOST;
+            if lost {
+                self.context_lost = true;
+            }
+            if d.owner.swap_result(false, lost) {
+                Self::release_port(d, &e);
+            }
             return;
         }
-        // SAFETY: the core's context is current; its state is kept around our drawing and put back after the swap.
+        let hud_active = d.overlay.is_some() && !hud.quiet();
+        let scope = KeptScope::draw(d.layer.can_sample_direct(), d.layer.shows_frame(), d.layer.frame_pending(), hud_active);
+        // SAFETY: the core's context is current; only the draw-touched state subset is kept around our draw and put back after swap.
         let kept = unsafe {
-            let kept = Kept::take(gl);
-            Kept::neutral(gl, Some(&mut d.vao));
-            Self::take_fresh(gl, d, target, bottom_left);
+            let kept = Kept::take_scoped(gl, scope);
+            let vao_id = {
+                if d.vao.is_none() {
+                    d.vao = gl.create_vertex_array().ok();
+                }
+                d.vao.map(|v| v.0.get())
+            };
+            Kept::neutral_scoped(gl, scope, vao_id);
+            Self::present_fresh(gl, d, fbo, colors, &mut self.write_idx, tex_size, &request, no_clear, &mut self.pending_fbo_clear);
             kept
         };
+        d.layer.set_tint(hud.tint);
         let drawn = d.layer.draw_on(screen);
         if drawn.is_ok() {
             if let Some(o) = d.overlay.as_mut() {
-                o.draw(d.layer.gl(), hud, screen.0, screen.1);
+                if hud_active {
+                    o.draw_without_tint(d.layer.gl(), hud, screen.0, screen.1);
+                }
+            }
+            if es3 {
+                // SAFETY: default window framebuffer is current; discard unused depth/stencil tiles on TBDR GPUs.
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH, glow::STENCIL]);
+                }
             }
         }
         let drew = t.elapsed();
-        if let Err(e) = drawn.and_then(|()| self.egl.swap()) {
+        let swap_err: Option<(bool, String)> = match drawn {
+            Ok(()) => match self.egl.swap_with_code() {
+                Ok(()) => None,
+                Err((code, e)) => Some((code == EGL_CONTEXT_LOST, e)),
+            },
+            Err(e) => Some((false, e)),
+        };
+        if let Some((_, ref e)) = swap_err {
             eprintln!("[hw] direct: {e}");
         }
-        // SAFETY: as above; the fence is `before_run`'s.
+        // SAFETY: as above; the fence is `before_run`'s, skipped when `gpu_behind == 0`.
         unsafe {
-            if let Ok(f) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
-                self.fences.push_back(f);
+            if fence {
+                if let Ok(f) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                    self.fences.push_back(f);
+                }
             }
             kept.put_back(gl);
         }
         if let Err(e) = self.egl.on_window(false) {
             eprintln!("[hw] direct: {e}");
+        }
+        match swap_err {
+            None => {
+                d.owner.swap_result(true, false);
+            }
+            Some((lost, e)) => {
+                if lost {
+                    self.context_lost = true;
+                }
+                if d.owner.swap_result(false, lost) {
+                    Self::release_port(d, &e);
+                }
+            }
         }
         let took = t.elapsed();
         d.shown += 1;
@@ -920,32 +1358,58 @@ impl BrickGles {
         d.worst = d.worst.max(took);
     }
 
-    /// Pause: the screen goes back to `pocket-fb` (the pause menu draws there) with the frame on show read back, for the game's window
-    /// and the previews. None when pocket-core didn't have the screen.
+    /// Hands the screen back to `pocket-fb` after a permanent direct swap failure so read-back takes over visibly.
+    fn release_port(d: &mut Direct, detail: &str) {
+        eprintln!("[hw] direct: falling back to read-back ({detail})");
+        if std::mem::replace(&mut d.owner.registered, false) {
+            use crate::control::ipc;
+            let _ = ipc::request(ipc::RUN_COMMAND, &format!("pocket_port end {}", std::process::id()), Duration::from_millis(300));
+        }
+    }
+
+    /// Pause: the screen goes back to `pocket-fb` (the pause menu draws there) with the frame on show frozen into the
+    /// layer's own texture (so pause previews and Picture settings remain stable) and read back once for the game's window.
+    /// None when pocket-core didn't have the screen.
     pub fn release(&mut self) -> Option<Frame> {
         let gl = &self.egl.gl;
-        let target = (self.fbo, self.color);
-        let bottom_left = self.request.bottom_left_origin;
+        let fbo = self.fbo;
+        let colors = self.colors;
+        let tex_size = self.size;
+        let request = self.request;
+        let no_clear = self.no_clear;
         let d = self.direct.as_mut()?;
         if !d.owner.pause() {
             return None;
         }
-        // SAFETY: the core's context is current; its state is put back.
+        // SAFETY: the core's context is current; its state is kept once across handoff, freeze and read-back.
         unsafe {
             let kept = Kept::take(gl);
             Kept::neutral(gl, Some(&mut d.vao));
-            Self::take_fresh(gl, d, target, bottom_left);
+            Self::present_fresh(gl, d, fbo, colors, &mut self.write_idx, tex_size, &request, no_clear, &mut self.pending_fbo_clear);
+            d.layer.materialize();
+            let frame = d.layer.read_picture();
             kept.put_back(gl);
+            frame
         }
-        Self::read_picture(gl, d)
     }
 
-    /// Before the core runs: on the direct way the GPU may be at most `GPU_BEHIND` frames behind (a fence after each frame on the screen,
-    /// the oldest waited for). The read-back waited for the GPU every frame; without any wait the GPU fell further behind than the
-    /// core's own unfenced reads allow. Usually done already: no wait.
+    /// Drains pending GPU work before system suspend (`Sleep`): leaves the window surface and waits for submitted
+    /// commands to complete so the GPU driver is idle across suspend without disturbing `Owner`'s resume state.
+    pub fn drain_for_sleep(&mut self) {
+        let _ = self.egl.on_window(false);
+        // SAFETY: the core's context is current on this thread.
+        unsafe { self.egl.gl.finish(); }
+    }
+
+    /// Before the core runs: performs any deferred colour clear on the newly active ping-pong FBO (so PowerVR TBDR
+    /// merges it into the core's pass as `LoadOp = CLEAR`) and enforces `GPU_BEHIND` when fences are enabled.
     pub fn before_run(&mut self) {
-        let behind = std::env::var("POCKET_CORE_BRICK_GPU_BEHIND").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(GPU_BEHIND);
-        if behind == 0 {
+        if std::mem::take(&mut self.pending_fbo_clear) {
+            // SAFETY: the core's context is current on its offscreen/core surface; minimal 4-state clear.
+            unsafe { clear_fbo_minimal(&self.egl.gl, self.fbo.0.get()); }
+        }
+        let behind = self.gpu_behind;
+        if !should_fence(behind) {
             while let Some(f) = self.fences.pop_front() {
                 // SAFETY: the core's context is current; the fence is ours.
                 unsafe { self.egl.gl.delete_sync(f) };
@@ -1011,8 +1475,8 @@ impl BrickGles {
             let ms = |t: Duration| t.as_secs_f64() * 1000.0 / f64::from(d.shown);
             eprintln!("[hw] direct: {} frames on the screen, {:.2} ms each: picture and overlay {:.2}, swap {:.2}; worst {:.2} ms; waited for the GPU {} times, {:.2} ms each", d.shown, ms(d.draw + d.swap), ms(d.draw), ms(d.swap), d.worst.as_secs_f64() * 1000.0, self.waits, self.waited.as_secs_f64() * 1000.0 / f64::from(self.waits.max(1)));
         }
-        // SAFETY: `on_window(false)` re-activates the core's context on its pbuffer/off-screen surface.
-        let ok = unsafe { self.request.destroy_context(|| self.egl.on_window(false), &self.egl.gl) };
+        // SAFETY: `ensure_offscreen_current()` forces EGL validation to detect any silent context loss before teardown.
+        let ok = unsafe { self.request.destroy_context(|| self.egl.ensure_offscreen_current(), &self.egl.gl) };
         if !ok {
             self.context_lost = true;
         }
@@ -1100,10 +1564,12 @@ mod tests {
     #[test]
     fn a_pause_before_the_screen_was_taken_keeps_the_starts_count() {
         let mut o = Owner::default();
-        assert_eq!(until_not_read_back(&mut o, false, 10), (10, Step::ReadBack));
+        let early = CLAIM_AFTER / 2;
+        assert!(early > 0 && early < CLAIM_AFTER);
+        assert_eq!(until_not_read_back(&mut o, false, early), (early, Step::ReadBack));
         assert!(!o.pause(), "nothing to give back");
         o.resume();
-        assert_eq!(until_not_read_back(&mut o, false, 500), (CLAIM_AFTER - 10, Step::Claim { force: false }), "the rest of the start's count: the window is the one on show");
+        assert_eq!(until_not_read_back(&mut o, false, 500), (CLAIM_AFTER - early, Step::Claim { force: false }), "the rest of the start's count: the window is the one on show");
     }
 
     /// Two rows of two pixels, red green / blue white, as the GPU's bottom row first.
@@ -1140,5 +1606,346 @@ mod tests {
     #[test]
     fn a_short_read_leaves_the_missing_rows_black() {
         assert_eq!(upright_xrgb(&RGBA_BOTTOM_FIRST[..8], 2, 2, false, false), [255, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn fence_sync_is_skipped_when_gpu_behind_is_zero() {
+        use super::{should_fence, GPU_BEHIND};
+        assert_eq!(GPU_BEHIND, 0);
+        assert!(!should_fence(0));
+        assert!(should_fence(1));
+        assert!(should_fence(2));
+    }
+
+    #[test]
+    fn direct_swap_errors_fall_back_to_read_back_permanently() {
+        use super::SWAP_ERROR_LIMIT;
+        let mut o = Owner::default();
+        until_not_read_back(&mut o, false, 500);
+        o.claimed(Claimed::Ours);
+        assert_eq!(o.frame(false), Step::Show);
+        // Transient errors below limit keep direct mode, and a good swap resets the streak.
+        for _ in 1..SWAP_ERROR_LIMIT {
+            assert!(!o.swap_result(false, false));
+            assert!(o.claimed);
+        }
+        assert!(!o.swap_result(true, false));
+        // Reaching the consecutive limit drops direct mode permanently.
+        for _ in 1..SWAP_ERROR_LIMIT {
+            assert!(!o.swap_result(false, false));
+        }
+        assert!(o.swap_result(false, false));
+        assert!(!o.claimed);
+        assert_eq!(until_not_read_back(&mut o, false, 200), (200, Step::ReadBack));
+        o.pause();
+        o.resume();
+        assert_eq!(until_not_read_back(&mut o, false, 200), (200, Step::ReadBack), "never reclaims after fallback");
+    }
+
+    #[test]
+    fn context_lost_falls_back_to_read_back_immediately() {
+        let mut o = Owner::default();
+        until_not_read_back(&mut o, false, 500);
+        o.claimed(Claimed::Ours);
+        assert!(o.swap_result(false, true));
+        assert!(!o.claimed);
+        assert_eq!(until_not_read_back(&mut o, false, 100), (100, Step::ReadBack));
+    }
+
+    mod mock_gl_tests {
+        use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, Kept, KeptScope, StateGl, CLAIM_AFTER};
+        use std::cell::{Cell, RefCell};
+        use std::collections::BTreeMap;
+
+        #[derive(Debug, Clone, PartialEq)]
+        enum Event {
+            BindFb(u32, Option<u32>),
+            AttachColorTex(u32, u32),
+            InvalidateFb(u32, Vec<u32>),
+            ClearColorBit,
+        }
+
+        struct MockStateGl {
+            gets: Cell<usize>,
+            ints: RefCell<BTreeMap<u32, i32>>,
+            i4: RefCell<BTreeMap<u32, [i32; 4]>>,
+            f4: RefCell<BTreeMap<u32, [f32; 4]>>,
+            caps: RefCell<BTreeMap<u32, bool>>,
+            events: RefCell<Vec<Event>>,
+            pixel_stores: RefCell<Vec<(u32, i32)>>,
+            blend_ops: Cell<usize>,
+        }
+
+        impl MockStateGl {
+            fn core_state() -> Self {
+                let mut ints = BTreeMap::new();
+                ints.insert(glow::ACTIVE_TEXTURE, glow::TEXTURE2 as i32);
+                ints.insert(glow::DRAW_FRAMEBUFFER_BINDING, 7);
+                ints.insert(glow::READ_FRAMEBUFFER_BINDING, 8);
+                ints.insert(glow::RENDERBUFFER_BINDING, 9);
+                ints.insert(glow::CURRENT_PROGRAM, 11);
+                ints.insert(glow::VERTEX_ARRAY_BINDING, 12);
+                ints.insert(glow::ARRAY_BUFFER_BINDING, 13);
+                ints.insert(glow::PIXEL_PACK_BUFFER_BINDING, 14);
+                ints.insert(glow::PIXEL_UNPACK_BUFFER_BINDING, 15);
+                ints.insert(glow::TEXTURE_BINDING_2D, 16);
+                ints.insert(glow::SAMPLER_BINDING, 17);
+                ints.insert(glow::BLEND_SRC_RGB, glow::SRC_ALPHA as i32);
+                ints.insert(glow::BLEND_DST_RGB, glow::ONE_MINUS_SRC_ALPHA as i32);
+                ints.insert(glow::BLEND_SRC_ALPHA, glow::ONE as i32);
+                ints.insert(glow::BLEND_DST_ALPHA, glow::ZERO as i32);
+                ints.insert(glow::BLEND_EQUATION_RGB, glow::FUNC_REVERSE_SUBTRACT as i32);
+                ints.insert(glow::BLEND_EQUATION_ALPHA, glow::FUNC_ADD as i32);
+                ints.insert(glow::UNPACK_ALIGNMENT, 1);
+                ints.insert(glow::UNPACK_ROW_LENGTH, 320);
+                ints.insert(glow::UNPACK_SKIP_ROWS, 2);
+                ints.insert(glow::UNPACK_SKIP_PIXELS, 4);
+                ints.insert(glow::UNPACK_IMAGE_HEIGHT, 0);
+                ints.insert(glow::UNPACK_SKIP_IMAGES, 0);
+                ints.insert(glow::PACK_ALIGNMENT, 2);
+                ints.insert(glow::PACK_ROW_LENGTH, 640);
+                ints.insert(glow::PACK_SKIP_ROWS, 1);
+                ints.insert(glow::PACK_SKIP_PIXELS, 3);
+
+                let mut i4 = BTreeMap::new();
+                i4.insert(glow::VIEWPORT, [10, 20, 640, 480]);
+                i4.insert(glow::SCISSOR_BOX, [5, 6, 300, 200]);
+                i4.insert(glow::COLOR_WRITEMASK, [1, 0, 1, 0]);
+
+                let mut f4 = BTreeMap::new();
+                f4.insert(glow::COLOR_CLEAR_VALUE, [0.25, 0.5, 0.75, 1.0]);
+                f4.insert(glow::BLEND_COLOR, [0.1, 0.2, 0.3, 0.4]);
+
+                let mut caps = BTreeMap::new();
+                caps.insert(glow::BLEND, true);
+                caps.insert(glow::SCISSOR_TEST, true);
+                caps.insert(glow::DEPTH_TEST, true);
+                caps.insert(glow::STENCIL_TEST, false);
+                caps.insert(glow::CULL_FACE, true);
+                caps.insert(glow::RASTERIZER_DISCARD, false);
+                caps.insert(glow::POLYGON_OFFSET_FILL, true);
+                caps.insert(glow::SAMPLE_ALPHA_TO_COVERAGE, false);
+                caps.insert(glow::SAMPLE_COVERAGE, false);
+
+                Self {
+                    gets: Cell::new(0),
+                    ints: RefCell::new(ints),
+                    i4: RefCell::new(i4),
+                    f4: RefCell::new(f4),
+                    caps: RefCell::new(caps),
+                    events: RefCell::new(Vec::new()),
+                    pixel_stores: RefCell::new(Vec::new()),
+                    blend_ops: Cell::new(0),
+                }
+            }
+        }
+
+        impl StateGl for MockStateGl {
+            unsafe fn get_i32(&self, param: u32) -> i32 {
+                self.gets.set(self.gets.get() + 1);
+                *self.ints.borrow().get(&param).unwrap_or(&0)
+            }
+            unsafe fn get_i32_4(&self, param: u32) -> [i32; 4] {
+                self.gets.set(self.gets.get() + 1);
+                *self.i4.borrow().get(&param).unwrap_or(&[0; 4])
+            }
+            unsafe fn get_f32_4(&self, param: u32) -> [f32; 4] {
+                self.gets.set(self.gets.get() + 1);
+                *self.f4.borrow().get(&param).unwrap_or(&[0.0; 4])
+            }
+            unsafe fn is_cap_enabled(&self, cap: u32) -> bool {
+                self.gets.set(self.gets.get() + 1);
+                *self.caps.borrow().get(&cap).unwrap_or(&false)
+            }
+            unsafe fn enable_cap(&self, cap: u32) { self.caps.borrow_mut().insert(cap, true); }
+            unsafe fn disable_cap(&self, cap: u32) { self.caps.borrow_mut().insert(cap, false); }
+            unsafe fn active_tex(&self, unit: u32) { self.ints.borrow_mut().insert(glow::ACTIVE_TEXTURE, unit as i32); }
+            unsafe fn bind_fb(&self, target: u32, fb: Option<u32>) {
+                self.events.borrow_mut().push(Event::BindFb(target, fb));
+                let v = fb.map_or(0, |id| id as i32);
+                if target == glow::FRAMEBUFFER || target == glow::DRAW_FRAMEBUFFER {
+                    self.ints.borrow_mut().insert(glow::DRAW_FRAMEBUFFER_BINDING, v);
+                }
+                if target == glow::FRAMEBUFFER || target == glow::READ_FRAMEBUFFER {
+                    self.ints.borrow_mut().insert(glow::READ_FRAMEBUFFER_BINDING, v);
+                }
+            }
+            unsafe fn bind_rb(&self, rb: Option<u32>) {
+                self.ints.borrow_mut().insert(glow::RENDERBUFFER_BINDING, rb.map_or(0, |id| id as i32));
+            }
+            unsafe fn use_prog(&self, prog: Option<u32>) {
+                self.ints.borrow_mut().insert(glow::CURRENT_PROGRAM, prog.map_or(0, |id| id as i32));
+            }
+            unsafe fn bind_vao(&self, vao: Option<u32>) {
+                self.ints.borrow_mut().insert(glow::VERTEX_ARRAY_BINDING, vao.map_or(0, |id| id as i32));
+            }
+            unsafe fn bind_buf(&self, target: u32, buf: Option<u32>) {
+                let key = match target {
+                    glow::ARRAY_BUFFER => glow::ARRAY_BUFFER_BINDING,
+                    glow::PIXEL_PACK_BUFFER => glow::PIXEL_PACK_BUFFER_BINDING,
+                    glow::PIXEL_UNPACK_BUFFER => glow::PIXEL_UNPACK_BUFFER_BINDING,
+                    _ => target,
+                };
+                self.ints.borrow_mut().insert(key, buf.map_or(0, |id| id as i32));
+            }
+            unsafe fn bind_tex_2d(&self, tex: Option<u32>) {
+                self.ints.borrow_mut().insert(glow::TEXTURE_BINDING_2D, tex.map_or(0, |id| id as i32));
+            }
+            unsafe fn bind_samp(&self, _unit: u32, sampler: Option<u32>) {
+                self.ints.borrow_mut().insert(glow::SAMPLER_BINDING, sampler.map_or(0, |id| id as i32));
+            }
+            unsafe fn set_viewport(&self, x: i32, y: i32, w: i32, h: i32) {
+                self.i4.borrow_mut().insert(glow::VIEWPORT, [x, y, w, h]);
+            }
+            unsafe fn set_scissor(&self, x: i32, y: i32, w: i32, h: i32) {
+                self.i4.borrow_mut().insert(glow::SCISSOR_BOX, [x, y, w, h]);
+            }
+            unsafe fn set_clear_color(&self, r: f32, g: f32, b: f32, a: f32) {
+                self.f4.borrow_mut().insert(glow::COLOR_CLEAR_VALUE, [r, g, b, a]);
+            }
+            unsafe fn set_blend_color(&self, r: f32, g: f32, b: f32, a: f32) {
+                self.blend_ops.set(self.blend_ops.get() + 1);
+                self.f4.borrow_mut().insert(glow::BLEND_COLOR, [r, g, b, a]);
+            }
+            unsafe fn set_blend_func_sep(&self, sr: u32, dr: u32, sa: u32, da: u32) {
+                self.blend_ops.set(self.blend_ops.get() + 1);
+                let mut m = self.ints.borrow_mut();
+                m.insert(glow::BLEND_SRC_RGB, sr as i32);
+                m.insert(glow::BLEND_DST_RGB, dr as i32);
+                m.insert(glow::BLEND_SRC_ALPHA, sa as i32);
+                m.insert(glow::BLEND_DST_ALPHA, da as i32);
+            }
+            unsafe fn set_blend_eq_sep(&self, rgb: u32, alpha: u32) {
+                self.blend_ops.set(self.blend_ops.get() + 1);
+                let mut m = self.ints.borrow_mut();
+                m.insert(glow::BLEND_EQUATION_RGB, rgb as i32);
+                m.insert(glow::BLEND_EQUATION_ALPHA, alpha as i32);
+            }
+            unsafe fn set_color_mask(&self, r: bool, g: bool, b: bool, a: bool) {
+                self.i4.borrow_mut().insert(glow::COLOR_WRITEMASK, [i32::from(r), i32::from(g), i32::from(b), i32::from(a)]);
+            }
+            unsafe fn set_pixel_store(&self, param: u32, value: i32) {
+                self.pixel_stores.borrow_mut().push((param, value));
+                self.ints.borrow_mut().insert(param, value);
+            }
+            unsafe fn clear_color_bit(&self) {
+                self.events.borrow_mut().push(Event::ClearColorBit);
+            }
+            unsafe fn attach_color_tex(&self, fbo: u32, tex: u32) {
+                self.events.borrow_mut().push(Event::AttachColorTex(fbo, tex));
+            }
+            unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
+                self.events.borrow_mut().push(Event::InvalidateFb(target, attachments.to_vec()));
+            }
+        }
+
+        #[test]
+        fn steady_state_kept_scope_cuts_gl_gets_and_restores_every_core_state() {
+            let gl = MockStateGl::core_state();
+            let scope = KeptScope::draw(true, false, false, false);
+            let before_ints = gl.ints.borrow().clone();
+            let before_i4 = gl.i4.borrow().clone();
+            let before_f4 = gl.f4.borrow().clone();
+            let before_caps = gl.caps.borrow().clone();
+
+            unsafe {
+                let kept = Kept::take_scoped(&gl, scope);
+                assert!(gl.gets.get() <= 16, "steady direct draw should issue <= 16 glGet* queries, got {}", gl.gets.get());
+                Kept::neutral_scoped(&gl, scope, Some(99));
+                // Simulate our quad pass mutating program, viewport, colour clear, FBO and texture0.
+                gl.bind_fb(glow::DRAW_FRAMEBUFFER, None);
+                gl.use_prog(Some(42));
+                gl.bind_tex_2d(Some(77));
+                gl.set_viewport(0, 0, 1024, 768);
+                gl.set_clear_color(0.0, 0.0, 0.0, 1.0);
+                kept.put_back(&gl);
+            }
+
+            assert!(gl.pixel_stores.borrow().is_empty(), "steady direct draw must not touch pixel store");
+            assert_eq!(gl.blend_ops.get(), 0, "quiet steady draw must not touch blend functions");
+            assert_eq!(*gl.ints.borrow(), before_ints);
+            assert_eq!(*gl.i4.borrow(), before_i4);
+            assert_eq!(*gl.f4.borrow(), before_f4);
+            assert_eq!(*gl.caps.borrow(), before_caps);
+        }
+
+        #[test]
+        fn full_and_hud_scopes_save_and_restore_extra_blend_scissor_and_unpack_state() {
+            let gl = MockStateGl::core_state();
+            let hud_scope = KeptScope::draw(true, true, false, true);
+            assert!(hud_scope.blend && hud_scope.unpack && hud_scope.scissor_box && !hud_scope.pack);
+            let before_ints = gl.ints.borrow().clone();
+            let before_i4 = gl.i4.borrow().clone();
+            let before_f4 = gl.f4.borrow().clone();
+            let before_caps = gl.caps.borrow().clone();
+
+            unsafe {
+                let kept = Kept::take_scoped(&gl, hud_scope);
+                Kept::neutral_scoped(&gl, hud_scope, Some(88));
+                gl.set_scissor(0, 0, 1024, 768);
+                gl.set_blend_func_sep(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.set_pixel_store(glow::UNPACK_ALIGNMENT, 4);
+                kept.put_back(&gl);
+            }
+            assert_eq!(*gl.ints.borrow(), before_ints);
+            assert_eq!(*gl.i4.borrow(), before_i4);
+            assert_eq!(*gl.f4.borrow(), before_f4);
+            assert_eq!(*gl.caps.borrow(), before_caps);
+        }
+
+        #[test]
+        fn zero_blit_ping_pong_rotates_attachments_invalidates_depth_stencil_and_defers_clear() {
+            let gl = MockStateGl::core_state();
+            let mut write_idx = 0usize;
+            let colors = [101u32, 202u32];
+
+            // Frame 1: core wrote to 101; zero-blit presents 101, invalidates depth+stencil, attaches 202.
+            let p1 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, true) };
+            assert_eq!((p1, write_idx), (101, 1));
+            // Frame 2: core wrote to 202; zero-blit presents 202, attaches 101.
+            let p2 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, true) };
+            assert_eq!((p2, write_idx), (202, 0));
+            // Frame 3: depth-only core invalidates only DEPTH_ATTACHMENT.
+            let p3 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, false) };
+            assert_eq!((p3, write_idx), (101, 1));
+
+            let ev = gl.events.borrow().clone();
+            assert_eq!(
+                ev,
+                vec![
+                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                    Event::AttachColorTex(7, 202),
+                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                    Event::AttachColorTex(7, 101),
+                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT]),
+                    Event::AttachColorTex(7, 202),
+                ]
+            );
+            assert!(!ev.contains(&Event::ClearColorBit), "colour clear is deferred to before_run, never run mid-present");
+
+            // Deferred before_run clear uses only 4 GL queries and restores every mutated core state.
+            let before_ints = gl.ints.borrow().clone();
+            let before_i4 = gl.i4.borrow().clone();
+            let before_f4 = gl.f4.borrow().clone();
+            let before_caps = gl.caps.borrow().clone();
+            gl.gets.set(0);
+            gl.events.borrow_mut().clear();
+            unsafe { clear_fbo_minimal(&gl, 7) };
+            assert_eq!(gl.gets.get(), 4, "deferred clear saves only 4 states");
+            assert!(gl.events.borrow().contains(&Event::ClearColorBit));
+            assert_eq!(*gl.ints.borrow(), before_ints);
+            assert_eq!(*gl.i4.borrow(), before_i4);
+            assert_eq!(*gl.f4.borrow(), before_f4);
+            assert_eq!(*gl.caps.borrow(), before_caps);
+        }
+
+        #[test]
+        fn claim_after_is_reduced_well_below_half_second() {
+            assert_eq!(CLAIM_AFTER, 8);
+            assert!(CLAIM_AFTER < 15);
+        }
     }
 }

@@ -906,7 +906,7 @@ const RIGS: &[Row] = &[
     (&["famicom"], bytes!("famicom", "rig.json"), bytes!("famicom", "base.png"), Some(bytes!("famicom", "over.png")), None, None),
     (&["tg16"], bytes!("tg16", "rig.json"), bytes!("tg16", "base.png"), Some(bytes!("tg16", "over.png")), None, None),
     (&["pc", "dos"], bytes!("pc", "rig.json"), bytes!("pc", "base.png"), Some(bytes!("pc", "over.png")), None, None),
-    (&["segacd", "megacd"], bytes!("segacd", "rig.json"), bytes!("segacd", "base.png"), Some(bytes!("segacd", "over.png")), Some(bytes!("segacd", "tray.png")), None),
+    (&["segacd", "megacd", "megacdjp"], bytes!("segacd", "rig.json"), bytes!("segacd", "base.png"), Some(bytes!("segacd", "over.png")), Some(bytes!("segacd", "tray.png")), None),
     (&["neocd"], bytes!("neocd", "rig.json"), bytes!("neocd", "base.png"), Some(bytes!("neocd", "over.png")), Some(bytes!("neocd", "top.png")), Some(bytes!("neocd", "under.png"))),
     (&["atari2600"], bytes!("atari2600", "rig.json"), bytes!("atari2600", "base.png"), Some(bytes!("atari2600", "over.png")), None, None),
     (&["atari7800"], bytes!("atari7800", "rig.json"), bytes!("atari7800", "base.png"), Some(bytes!("atari7800", "over.png")), None, None),

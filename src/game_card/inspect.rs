@@ -1,34 +1,89 @@
-//! Game details › Manual & media › Spin the box: the game's case as a solid box in the hand on the whole screen, on every
-//! handheld (the two-screen handhelds' Lower screen: Game box, on the main screen). The turn is `box_spin::Spin`, the same
-//! one a finger turns on the lower screen; the pictures and the page are painted by the app (`app_box_spin`).
+//! Game details › 3D Box (SELECT or Manual & media › 3D Box): the game's case as a solid 3D box in the hand on the
+//! whole screen, on every handheld (the two-screen handhelds' Lower screen: Game box, on the main screen), plus a
+//! 1-button fullscreen back reading mode (`Y` = Full back) so small screens read the back comfortably at full width.
 //!
 //! Buttons: left and right held turn it all the way round and let go it runs out softly; up and down held tilt it to see
 //! its top or its foot; L1 and R1 step to the side before or after (Front, Spine, Back); A shows its back, or its front
-//! again when it is turned away; B goes back to the Manual & media row it was opened from. A finger turns it as on the lower
-//! screen (`Inspect::touch`).
+//! again when it is turned away; Y opens or closes the fullscreen readable back (D-pad / L1 / R1 scroll, R2 zooms a
+//! real box back, B or Y returns to the 3D box); B returns to where the 3D box was opened from; SELECT returns to Game
+//! details. A finger turns it as on the lower screen (`Inspect::touch`).
 
 use std::time::Instant;
 
 use super::*;
 use crate::box_spin::{Side, Spin, Tap};
 
-/// The open box: its turn, the buttons held and the row it was opened from.
-#[derive(Clone, Debug)]
+/// Where the unified 3D Box was opened from, so `B` returns cleanly to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectOrigin {
+    /// Opened from Game details › Manual & media › 3D Box (`B` returns to that row).
+    Section(Section, usize),
+    /// Opened via SELECT or tapping the header case on Game details (`B` returns to Game details).
+    Details,
+    /// Opened straight from the shelf via X-hold or R3 (`B` returns to the shelf).
+    Shelf,
+}
+
+/// The open 3D box: its turn, the buttons held, its origin, and optional fullscreen back reading view (`Y`).
 pub struct Inspect {
     pub spin: Spin,
     /// Left, right, up and down as held now (a release ends only its own).
     held: [bool; 4],
     /// A finger came down on the box (not on the hint bar): its moves and lift are the box's.
     pub finger: bool,
-    /// The Manual & media row it was opened from (B goes back to it).
-    from: (Section, usize),
+    /// Where it was opened from (B goes back there).
+    origin: InspectOrigin,
+    /// Fullscreen reading view (`Y` = Full back, or `X` = Photos album when present): native flat `BoxView` back.
+    pub zoom: Option<Box<crate::game_box::BoxView>>,
 }
 
 const DIRS: [Button; 4] = [Button::Left, Button::Right, Button::Up, Button::Down];
 
 impl Inspect {
-    pub(super) fn new(from: (Section, usize)) -> Inspect {
-        Inspect { spin: Spin::default(), held: [false; 4], finger: false, from }
+    pub(super) fn new(origin: InspectOrigin) -> Inspect {
+        Inspect { spin: Spin::default(), held: [false; 4], finger: false, origin, zoom: None }
+    }
+
+    /// True while the 1-button fullscreen back reading view (or album) is open over the 3D box.
+    pub fn reading(&self) -> bool {
+        self.zoom.is_some()
+    }
+
+    pub fn origin(&self) -> InspectOrigin {
+        self.origin
+    }
+
+    pub fn zoom(&self) -> Option<&crate::game_box::BoxView> {
+        self.zoom.as_deref()
+    }
+
+    pub fn zoom_mut(&mut self) -> Option<&mut crate::game_box::BoxView> {
+        self.zoom.as_deref_mut()
+    }
+
+    /// Toggles the 1-button fullscreen back reading mode (`Y`). Opening turns the underlying 3D box to its back so
+    /// leaving lands cleanly on the side being read.
+    pub fn toggle_zoom(&mut self) {
+        if self.zoom.is_some() {
+            self.zoom = None;
+            return;
+        }
+        self.held = [false; 4];
+        self.finger = false;
+        self.spin.stop_for_sleep();
+        self.spin.set(Side::Back.yaw(), 0.0);
+        let mut bx = crate::game_box::BoxView::default();
+        bx.back = true;
+        self.zoom = Some(Box::new(bx));
+    }
+
+    fn open_album(&mut self, count: usize) {
+        self.held = [false; 4];
+        self.finger = false;
+        self.spin.stop_for_sleep();
+        let mut bx = crate::game_box::BoxView::default();
+        bx.album = Some(crate::album::AlbumView::new(count));
+        self.zoom = Some(Box::new(bx));
     }
 
     fn keys(&mut self, now: Instant) {
@@ -54,6 +109,9 @@ impl Inspect {
     /// `buttons`: as on the lower screen, a drag turns it, a tap on a button turns it to that side, a double tap elsewhere
     /// back to its front. The side a tap turned to, if any.
     pub fn touch(&mut self, phase: crate::touch::Phase, (x, y): (f32, f32), (w, h): (f32, f32), buttons: Option<[(i32, i32, i32, i32); 3]>, now: Instant) -> Option<Side> {
+        if self.reading() {
+            return None;
+        }
         // A finger takes over from the buttons.
         if phase == crate::touch::Phase::Down && self.held.iter().any(|h| *h) {
             self.held = [false; 4];
@@ -78,13 +136,16 @@ impl Inspect {
 }
 
 impl Card {
-    /// A on Manual & media's Spin the box: the box on the whole screen, front on.
-    pub(super) fn open_inspect(&mut self, section: Section, sel: usize) -> Out {
-        self.mode = Mode::Inspect(Box::new(Inspect::new((section, sel))));
+    /// Opens the rotatable 3D Box (`Mode::Inspect`), front on, remembering `origin` for `B`.
+    pub(super) fn open_inspect(&mut self, origin: InspectOrigin) -> Out {
+        self.boxed = None;
+        self.box_from_shelf = false;
+        self.focus = None;
+        self.mode = Mode::Inspect(Box::new(Inspect::new(origin)));
         Out::Inspect
     }
 
-    /// The open box, if it is in front.
+    /// The open 3D box, if it is in front.
     pub fn inspect(&self) -> Option<&Inspect> {
         match &self.mode {
             Mode::Inspect(i) => Some(i),
@@ -99,9 +160,68 @@ impl Card {
         }
     }
 
-    /// A button pressed while the box is open: every one is its own (None: the box is not open).
+    fn close_inspect_to_details(&mut self) -> Out {
+        self.mode = Mode::View;
+        self.clear_return_section();
+        Out::Details { boxed: false }
+    }
+
+    /// A button pressed while the 3D box is open: every one is its own (None: the box is not open).
     pub(super) fn inspect_input(&mut self, b: Button, now: Instant) -> Option<Out> {
-        let Mode::Inspect(insp) = &mut self.mode else { return None };
+        if !matches!(self.mode, Mode::Inspect(_)) {
+            return None;
+        }
+        let links = if self.data.plain { 0 } else { self.data.links.len() };
+        let has_album = self.data.album.is_some() && self.data.surprise.is_none();
+        let album_count = self.data.album.as_ref().map_or(0, |a| a.photos.len());
+        let Mode::Inspect(insp) = &mut self.mode else { unreachable!() };
+        if let Some(bx) = insp.zoom.as_deref_mut() {
+            if let Some(view) = bx.album.as_mut() {
+                let photos = self.data.album.as_ref().map_or(&[][..], |a| &a.photos[..]);
+                return Some(match view.press(b, photos) {
+                    crate::album::AlbumOut::None => Out::None,
+                    crate::album::AlbumOut::Shut => {
+                        insp.zoom = None;
+                        Out::None
+                    }
+                    crate::album::AlbumOut::Delete(file) => Out::DeletePhoto(file),
+                });
+            }
+            if bx.zoomed() {
+                match b {
+                    Button::Left => bx.zoom_pan(-1, 0),
+                    Button::Right => bx.zoom_pan(1, 0),
+                    Button::Up => bx.zoom_pan(0, -1),
+                    Button::Down => bx.zoom_pan(0, 1),
+                    Button::South | Button::R2 | Button::West => bx.zoom_toggle(),
+                    Button::Select => return Some(self.close_inspect_to_details()),
+                    _ => {}
+                }
+                return Some(Out::None);
+            }
+            if b == Button::R2 && bx.zoomable() {
+                bx.zoom_toggle();
+                return Some(Out::None);
+            }
+            match b {
+                Button::South | Button::West => {
+                    insp.zoom = None;
+                }
+                Button::Start if !self.data.app_game => return Some(Out::Emulator),
+                Button::Select => return Some(self.close_inspect_to_details()),
+                Button::Up | Button::Down if links > 0 => bx.link_step(b == Button::Down, links, STEP),
+                Button::East if bx.link.is_some_and(|l| l < links) => return Some(Out::Connection(bx.link.unwrap_or(0))),
+                Button::Up | Button::Down | Button::L1 | Button::R1 => {
+                    let step = if matches!(b, Button::L1 | Button::R1) { 4 * STEP } else { STEP };
+                    if matches!(b, Button::L1 | Button::R1) {
+                        bx.link = None;
+                    }
+                    bx.scroll_by(if matches!(b, Button::Up | Button::L1) { -step } else { step });
+                }
+                _ => {}
+            }
+            return Some(Out::None);
+        }
         if let Some(i) = DIRS.iter().position(|d| *d == b) {
             insp.held[i] = true;
             // The opposite way let go: the last pressed wins (a rocking thumb on a worn D-pad).
@@ -112,9 +232,33 @@ impl Card {
         match b {
             Button::L1 | Button::R1 => insp.step(b == Button::R1, now),
             Button::East => insp.turn_over(now),
+            Button::West => insp.toggle_zoom(),
+            Button::North if has_album => {
+                insp.open_album(album_count);
+                return Some(Out::AlbumOpened);
+            }
+            Button::North => {
+                self.mode = Mode::More { sel: 0, rows: self.more_rows() };
+                return Some(Out::None);
+            }
+            Button::Start if !self.data.app_game => return Some(Out::Emulator),
+            Button::Select => return Some(self.close_inspect_to_details()),
             Button::South => {
-                let (section, sel) = insp.from;
-                self.open_section_at(section, sel);
+                let origin = insp.origin;
+                return Some(match origin {
+                    InspectOrigin::Section(section, sel) => {
+                        self.open_section_at(section, sel);
+                        Out::None
+                    }
+                    InspectOrigin::Details => {
+                        self.mode = Mode::View;
+                        Out::Details { boxed: false }
+                    }
+                    InspectOrigin::Shelf => {
+                        self.mode = Mode::View;
+                        Out::Back
+                    }
+                });
             }
             _ => {}
         }
@@ -124,6 +268,9 @@ impl Card {
     /// A button let go: a held turn runs out, a held tilt comes back level.
     pub fn release(&mut self, b: Button, now: Instant) {
         if let Mode::Inspect(insp) = &mut self.mode {
+            if insp.reading() {
+                return;
+            }
             if let Some(i) = DIRS.iter().position(|d| *d == b) {
                 if insp.held[i] {
                     insp.held[i] = false;
@@ -150,19 +297,69 @@ impl Card {
         }
     }
 
+    /// Paints the 1-button fullscreen back reading view (or album) opened from the 3D box (`Y` / `X`).
+    pub fn paint_inspect_zoom(&mut self, c: &mut Canvas, text: &mut Text, inputs: &crate::game_box::Inputs, corner: Option<&crate::status_corner::Corner>) {
+        if !self.inspect().is_some_and(Inspect::reading) {
+            return;
+        }
+        c.clear(pal().void);
+        let top_y = crate::game_box::top_line(c.h);
+        let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, top_y, pal().dust));
+        let system = if text.translating() { crate::i18n::tr_system(&self.data.system) } else { self.data.system.clone() };
+        let line = format!("{system} · {}", self.data.title);
+        text.literal(|text| {
+            let line = text.fit(Face::Body, 28, &line, crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN);
+            text.draw(c, Face::Body, 28, MARGIN, top_y, pal().dust, &line);
+        });
+        if let Mode::Inspect(insp) = &mut self.mode {
+            if let Some(bx) = insp.zoom.as_deref_mut() {
+                bx.paint(c, text, &self.data, &self.pictures, inputs);
+            }
+        }
+        self.paint_hints(c, text);
+    }
+
     /// The hint bar over the open box (its keys can be tapped as every bar's).
     pub fn paint_inspect_hints(&self, c: &mut Canvas, text: &mut Text) {
         self.paint_hints(c, text);
     }
 
     pub(super) fn inspect_hints(&self) -> Vec<(&'static str, &'static str)> {
+        if let Some(bx) = self.inspect().and_then(Inspect::zoom) {
+            if let Some(view) = bx.album.as_ref() {
+                let n = self.data.album.as_ref().map_or(0, |a| a.photos.len());
+                return view.hints(n);
+            }
+            if bx.zoomed() {
+                return vec![("B", "Back"), ("D-PAD", "Move"), ("R2", "Zoom out")];
+            }
+            let mut h = vec![("B", "Back"), ("Y", "3D Box")];
+            if bx.link.is_some() {
+                h.insert(0, ("A", "Open"));
+            }
+            if bx.scrollable() {
+                h.push(("L1 R1", "Scroll"));
+            }
+            if bx.zoomable() {
+                h.push(("R2", "Zoom"));
+            }
+            return h;
+        }
         let a = match self.inspect().map(|i| i.spin.nearest()) {
             Some(Side::Front) | None => "Show back",
             _ => "Show front",
         };
         // Up and down tilt it only while held (it comes back level): a press shows nothing that stays, so the bar leaves
-        // them to the manual and names what a press does.
-        vec![("B", "Back"), ("< >", "Turn"), ("L1 R1", "Side"), ("A", a)]
+        // them to the manual and names what a press does. Y opens the fullscreen readable back on small screens.
+        let mut h = vec![("B", "Back"), ("Y", "Full back"), ("< >", "Turn"), ("A", a)];
+        if self.inspect().is_some_and(|i| i.origin() == InspectOrigin::Shelf) {
+            h.push(("SELECT", "Details"));
+        }
+        h.push(("L1 R1", "Side"));
+        if self.data.album.as_ref().is_some_and(|a| !a.photos.is_empty()) && self.data.surprise.is_none() {
+            h.push(("X", "Photos"));
+        }
+        h
     }
 }
 
@@ -177,7 +374,7 @@ mod tests {
         card.show_details();
         card.open_section_at(Section::Media, 0);
         let Mode::Section { actions, .. } = &card.mode else { panic!("a section") };
-        let at = actions.iter().position(|a| *a == Action::Inspect).expect("Spin the box under Manual & media");
+        let at = actions.iter().position(|a| *a == Action::Inspect).expect("3D Box under Manual & media");
         card.open_section_at(Section::Media, at);
         card
     }
@@ -208,6 +405,41 @@ mod tests {
         assert!(!card.allows_repeat(Button::Right), "a held button turns it, no repeats");
         assert_eq!(card.press_at(Button::South, t0), Out::None);
         assert!(matches!(card.mode, Mode::Section { section: Section::Media, sel: s, .. } if s == sel), "back on its row: {:?}", card.mode_mark());
+    }
+
+    #[test]
+    fn select_from_details_opens_the_rotatable_3d_box_and_y_toggles_fullscreen_back() {
+        let mut card = Card::new(crate::game_card_model::CardData {
+            title: "Chrono Trigger".into(),
+            system: "Super Nintendo".into(),
+            summary: crate::game_card_model::Summary::Wikipedia {
+                title: "Chrono Trigger".into(),
+                text: "An epic time-travel RPG across eras. ".repeat(20),
+            },
+            ..Default::default()
+        });
+        card.show_details();
+        let t0 = Instant::now();
+        // SELECT on Game details opens the rotatable 3D Box directly.
+        assert_eq!(card.press_at(Button::Select, t0), Out::Inspect);
+        assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
+        assert!(card.hints().contains(&("Y", "Full back")), "{:?}", card.hints());
+        // Y opens fullscreen back reading mode and leaves the underlying box turned to its back.
+        assert_eq!(card.press_at(Button::West, t0), Out::None);
+        assert!(card.inspect().unwrap().reading());
+        assert_eq!(card.inspect().unwrap().spin.nearest(), Side::Back);
+        assert!(card.allows_repeat(Button::Down), "fullscreen back allows scrolling repeat");
+        assert!(card.hints().contains(&("Y", "3D Box")), "{:?}", card.hints());
+        // Y again (or B) returns cleanly to the rotatable 3D Box.
+        assert_eq!(card.press_at(Button::West, t0), Out::None);
+        assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
+        // Open again, verify B also returns to 3D Box first, then B returns to Game details.
+        assert_eq!(card.press_at(Button::West, t0), Out::None);
+        assert!(card.inspect().unwrap().reading());
+        assert_eq!(card.press_at(Button::South, t0), Out::None);
+        assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
+        assert_eq!(card.press_at(Button::South, t0), Out::Details { boxed: false });
+        assert!(card.inspect().is_none() && card.on_grid());
     }
 
     #[test]

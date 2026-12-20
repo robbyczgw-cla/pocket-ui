@@ -6,10 +6,10 @@
 //!
 //! How (`sleep.rs` `deep_sequence` runs it on the deep sleep's worker thread):
 //!
-//! - The time counts from the first suspend of a dark spell on CLOCK_BOOTTIME, which runs on in suspend (`Plan`).
+//! - The time counts from the first suspend of a dark spell on CLOCK_BOOTTIME (`Plan`).
 //!   Before each suspend the RTC alarm is set for what is left of it (`Rtc`, the `wakealarm` file of the RTC that can
 //!   wake the system, `rtc::for_alarm`: `rtc0` on most handhelds, `rtc1` on the H700 ones).
-//! - Back from a suspend, the clock alone says whether it can be the alarm (`Plan::due`): a wake before that (the power
+//! - Back from a suspend, the deadline uses `Plan::due` or, for a confirmed RTC gap, `Plan::due_with_gap`. An early wake (the power
 //!   key, the harness's own alarm) is a normal wake and nothing more is done on its way; the alarm is cleared after
 //!   the screen and the game are on.
 //! - The alarm's wake turns nothing on. After ROCKNIX's wake hooks (the charger's state settles meanwhile) `decide`
@@ -62,7 +62,7 @@ pub fn explain(minutes: Option<u32>) -> &'static str {
     }
 }
 
-/// Seconds on CLOCK_BOOTTIME, which runs on while the system is suspended.
+/// Seconds on CLOCK_BOOTTIME. Some kernels omit sleep when the boot RTC is absent.
 pub fn clock() -> f64 {
     #[cfg(target_os = "linux")]
     {
@@ -103,6 +103,13 @@ impl Plan {
     /// The time is up: a wake now can be the alarm's.
     pub fn due(&self, now: f64) -> bool {
         now >= self.at - EARLY_SECS
+    }
+
+    /// Recovered seconds are valid only near the original deadline. Allow one extra second for
+    /// rounding up the relative alarm. A newer plan always starts on the unmodified boot clock.
+    pub(crate) fn due_with_gap(&self, now: f64, missing: f64, wall_step: f64) -> bool {
+        let corrected = now + missing;
+        wall_step.abs() <= CLOCK_STEP_SECS && self.due(corrected) && corrected <= self.at + EARLY_SECS + 1.0
     }
 
     /// Another full period from `now` (asleep again on the charger, or a time that passed while nothing could act).
@@ -270,6 +277,15 @@ impl Rtc {
     fn wakeup(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.path.with_file_name("device").join("power/wakeup")).ok()?;
         Some(text.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    /// Sample the same alarm path for the entire suspend, even if other RTCs appear.
+    pub(crate) fn reading(&self) -> crate::rtc::Reading {
+        crate::rtc::Reading {
+            name: self.name(),
+            since_epoch: self.rtc_now().and_then(|t| t.parse().ok()),
+            wakealarm: self.read_alarm(),
+        }
     }
 
     /// What the RTC says right after an alarm was set, for the log: which RTC, the alarm (an epoch second), its own

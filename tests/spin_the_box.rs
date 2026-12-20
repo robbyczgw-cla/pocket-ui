@@ -192,9 +192,9 @@ fn spin_the_box_shows_every_side_at_every_screen_and_look() {
             let at = format!("{} {:?}", screen.0, look.iter().map(|(_, v)| *v).collect::<Vec<_>>());
             let front = shot(tmp.path(), stub.as_ref(), "spin:snes:chrono", screen, look);
             assert!(!front.out.contains("did not open"), "{at}: {}", front.line("spin the box"));
-            assert!(front.line("spin the box: at").contains("card:Spin the box"), "{at}: {}", front.line("spin the box: at"));
+            assert!(front.line("spin the box: at").contains("at box "), "{at}: {}", front.line("spin the box: at"));
             assert!(front.problems.trim().is_empty(), "{at}: cut off\n{}", front.problems);
-            for word in ["Front", "Spine", "Back"] {
+            for word in ["Front", "Spine", "Back", "Full back"] {
                 assert!(front.seen.contains(word), "{at}: no {word}\n{}", front.seen);
             }
             let boxed = front.mark("box-spin").unwrap_or_else(|| panic!("{at}: no box painted"));
@@ -223,6 +223,13 @@ fn spin_the_box_shows_every_side_at_every_screen_and_look() {
                 let t = shot(tmp.path(), stub.as_ref(), &format!("spin:snes:chrono:deg={deg}"), screen, look);
                 assert!(t.problems.trim().is_empty(), "{at} {deg}: {}", t.problems);
             }
+            // Y opens the 1-button fullscreen back reading mode with zero text clipping.
+            let full = shot(tmp.path(), stub.as_ref(), "spin:snes:chrono:y", screen, look);
+            assert!(full.line("spin the box: after y").contains("fullscreen back"), "{at}: {}", full.line("spin the box: after"));
+            assert!(full.problems.trim().is_empty(), "{at} full back: cut off\n{}", full.problems);
+            assert!(full.seen.contains("3D Box") && full.seen.contains("Chrono Trigger"), "{at}: fullscreen back text missing\n{}", full.seen);
+            let back_again = shot(tmp.path(), stub.as_ref(), "spin:snes:chrono:y,y", screen, look);
+            assert!(back_again.seen.contains("Full back") && back_again.seen.contains("Front"), "{at}: Y returns to 3D Box\n{}", back_again.seen);
         }
     }
 }
@@ -262,7 +269,7 @@ fn the_buttons_turn_and_tilt_it_and_b_comes_back_to_manual_and_media() {
         let closed = shot(tmp.path(), stub.as_ref(), "spin:snes:chrono:right=300,b", screen, look);
         assert!(closed.line("spin the box: after b").ends_with("closed"), "{at}: B closes it: {}", closed.line("spin the box: after"));
         assert!(closed.line("spin the box: at").contains("card:Manual & media"), "{at}: back on Manual & media: {}", closed.line("spin the box: at"));
-        assert!(closed.seen.contains("Spin the box") && !closed.seen.contains("Spine"), "{at}: its row in view, the box gone\n{}", closed.seen);
+        assert!(closed.seen.contains("3D Box") && !closed.seen.contains("Spine"), "{at}: its row in view, the box gone\n{}", closed.seen);
     }
 }
 

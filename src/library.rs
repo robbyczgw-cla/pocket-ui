@@ -195,11 +195,12 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
             let (emulator, core) = default_core(sys);
             // Systems pocket-core hosts may list more: DOS zips, game folders (`hostsys`).
             exts.extend(crate::hostsys::shelf_extensions(&name).iter().map(|e| e.to_string()));
-            let mut games = scan_for(&name, &path, &exts);
+            let data_dir = gamelists.map(|g| g.data_dir);
+            let mut games = scan_for_cached(&name, &path, &exts, data_dir);
             if let Some(dirs) = foreign.get(&name) {
                 let mut have: std::collections::HashSet<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
                 for dir in dirs {
-                    let next = scan_for(&name, dir, &exts);
+                    let next = scan_for_cached(&name, dir, &exts, data_dir);
                     if path.parent() == dir.parent() {
                         games.extend(next.into_iter().filter(|g| have.insert(g.path.clone())));
                         continue;
@@ -224,6 +225,12 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
             }
             // The names the gamelist gives are kept as they are; the others are file names, cased for the shelf below.
             let mut from_list = std::collections::HashSet::new();
+            if name == "pico-8" {
+                for fav in crate::pico8_splore::favourites_for(&path, &games) {
+                    from_list.insert(fav.path.clone());
+                    games.push(fav);
+                }
+            }
             let numbered_titles = name == "snes";
             {
                 let data = gamelists.map(|g| crate::gamelist::system(g.data_dir, g.places, &name, &path));
@@ -290,7 +297,7 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
                     take_known_names(&mut games, &known_lookup.borrow_mut().lookup(g.data_dir, &identifiable));
                 }
             }
-            games.sort_by_key(|g| g.name.to_lowercase());
+            sort_games(&mut games);
             tell_apart(&mut games, numbered_titles);
             for game in games.iter_mut().filter(|g| !from_list.contains(&g.path)) {
                 game.name = title_case(&game.name);
@@ -309,7 +316,7 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
                 parts: Vec::new(),
             };
             if !off.is_empty() {
-                off.sort_by_key(|g| g.name.to_lowercase());
+                sort_games(&mut off);
                 off_shelf.borrow_mut().push(System { games: off, ..system.clone() });
             }
             (!games.is_empty()).then(|| (System { games, ..system }, folders))
@@ -379,7 +386,7 @@ fn join_region_pairs(systems: Vec<(System, Vec<PathBuf>)>) -> Vec<System> {
             Some(p) => p.folders.extend(folders),
             None => shelf.parts.push(Part { name: s.name, fullname: s.fullname, folders, emulator: s.emulator, core: s.core, emulators: s.emulators }),
         }
-        shelf.games.sort_by_key(|g| g.name.to_lowercase());
+        sort_games(&mut shelf.games);
         let numbered = shelf.name == "snes";
         tell_apart(&mut shelf.games, numbered);
     }
@@ -404,7 +411,7 @@ fn join_same_systems(systems: Vec<System>) -> Vec<System> {
         match out.iter_mut().find(|o| o.name == s.name) {
             Some(first) => {
                 first.games.extend(s.games);
-                first.games.sort_by_key(|g| g.name.to_lowercase());
+                sort_games(&mut first.games);
                 tell_apart(&mut first.games, first.name == "snes");
             }
             None => out.push(s),
@@ -521,8 +528,54 @@ pub fn load_shown_with_known(es_systems: &Path, data_dir: &Path, use_cartridge_n
 }
 
 
+static ALL_SYSTEMS_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Number of times `all_systems` actually parsed `es_systems.cfg` from disk (tests).
+pub fn all_systems_parses() -> usize {
+    ALL_SYSTEMS_PARSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SystemsStamp {
+    file: Option<(u64, i64, i64, i64, i64, u64)>,
+    brick: bool,
+    built_in_roms: Option<String>,
+}
+
+fn systems_stamp(es_systems: &Path) -> SystemsStamp {
+    #[cfg(unix)]
+    let file = std::fs::metadata(es_systems).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino())
+    });
+    #[cfg(not(unix))]
+    let file = std::fs::metadata(es_systems).ok().map(|m| {
+        let secs = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        (m.len(), secs, 0, secs, 0, 0)
+    });
+    #[cfg(feature = "brick")]
+    let brick = crate::device::brick();
+    #[cfg(not(feature = "brick"))]
+    let brick = false;
+    let built_in_roms = file.is_none().then(|| std::env::var("POCKETUI_BUILT_IN_ROMS").ok()).flatten();
+    SystemsStamp { file, brick, built_in_roms }
+}
+
 /// Every game system in `es_systems` (not Tools or Music), sorted by full name.
+/// Results are cached in memory per `(path, file stamp)` so launches and background workers do not re-parse XML.
 pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (SystemsStamp, Vec<SysInfo>)>>> =
+        std::sync::OnceLock::new();
+    let stamp = systems_stamp(es_systems);
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_stamp, systems)) = guard.get(es_systems) {
+            if *cached_stamp == stamp {
+                return Ok(systems.clone());
+            }
+        }
+    }
+    ALL_SYSTEMS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (xml, _) = system_list::read(es_systems);
     let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{}: {e}", es_systems.display()))?;
     let child_text = |node: roxmltree::Node, tag: &str| {
@@ -554,6 +607,12 @@ pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
         })
         .collect();
     all.sort_by_key(|s| s.name.to_lowercase());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(es_systems.to_path_buf(), (stamp, all.clone()));
+    }
     Ok(all)
 }
 
@@ -863,6 +922,140 @@ fn default_core(sys: roxmltree::Node) -> (Option<String>, Option<String>) {
     }
 }
 
+thread_local! {
+    static THREAD_DIR_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of actual ROM directory walks performed on the calling thread (for unit tests).
+#[cfg(test)]
+pub(crate) fn thread_dir_walks() -> usize {
+    THREAD_DIR_WALKS.get()
+}
+
+#[cfg(test)]
+pub(crate) fn reset_thread_dir_walks() {
+    THREAD_DIR_WALKS.set(0);
+}
+
+/// Case-insensitive comparison matching `a.to_lowercase().cmp(&b.to_lowercase())` with zero heap
+/// allocations for ASCII strings.
+pub(crate) fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
+
+/// Sorts `games` by case-insensitive title only when out of order, skipping redundant full sorts.
+fn sort_games(games: &mut [Game]) {
+    if !games.windows(2).all(|w| cmp_ignore_case(&w[0].name, &w[1].name) != std::cmp::Ordering::Greater) {
+        games.sort_by(|a, b| cmp_ignore_case(&a.name, &b.name));
+    }
+}
+
+/// Cached variant of `scan_for`: reuses previous results for unchanged, settled directories
+/// (checked via directory, subfolder, and sheet/symlink stamps) without re-walking or re-sorting.
+fn scan_for_cached(system: &str, dir: &Path, exts: &[String], data_dir: Option<&Path>) -> Vec<Game> {
+    if let Some(hit) = crate::library_cache::lookup_dir_scan(data_dir, system, dir, exts) {
+        return hit;
+    }
+    THREAD_DIR_WALKS.set(THREAD_DIR_WALKS.get() + 1);
+    let (scanned_at_secs, scanned_at_ns) = crate::library_cache::DirTreeStamp::now_unix();
+    let root_stamp = crate::library_cache::EntryStamp::of(dir);
+    let mut subdirs = Vec::new();
+    let mut watched_files = Vec::new();
+    let mut games = if crate::hostsys::folders_are_games(system) {
+        scan_flat_stamped(dir, exts, &mut watched_files)
+    } else {
+        scan_stamped(dir, exts, &mut subdirs, &mut watched_files)
+    };
+    if system == "pico-8" {
+        for rel in ["pico8_64", "aarch64/pico8_64"] {
+            if let Some(st) = crate::library_cache::EntryStamp::of(&dir.join(rel)) {
+                watched_files.push((rel.to_string(), st));
+            }
+        }
+    }
+    games.retain(|g| !crate::hostsys::not_a_game(system, &g.path));
+    if let Some(root) = root_stamp {
+        if fs::check().is_ok() {
+            let stamp = crate::library_cache::DirTreeStamp {
+                scanned_at_secs,
+                scanned_at_ns,
+                root,
+                subdirs,
+                watched_files,
+            };
+            crate::library_cache::store_dir_scan(data_dir, system, dir, exts, stamp, &games);
+        }
+    }
+    games
+}
+
+fn is_watched_sheet(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cue") || e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("gdi"))
+}
+
+fn record_watched_files(base: &Path, prefix: &str, files: &[PathBuf], symlinks: &[PathBuf], watched: &mut Vec<(String, crate::library_cache::EntryStamp)>) {
+    for p in files.iter().filter(|p| is_watched_sheet(p)).chain(symlinks.iter()) {
+        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            let rel = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
+            if !watched.iter().any(|(r, _)| r == &rel) {
+                if let Some(st) = crate::library_cache::EntryStamp::of(&base.join(&rel)) {
+                    watched.push((rel, st));
+                }
+            }
+        }
+    }
+}
+
+fn scan_flat_stamped(dir: &Path, exts: &[String], watched: &mut Vec<(String, crate::library_cache::EntryStamp)>) -> Vec<Game> {
+    let (files, _, symlinks) = scan_entries_with_links(dir);
+    record_watched_files(dir, "", &files, &symlinks, watched);
+    scan_files(files, exts, &mut Vec::new())
+}
+
+fn scan_stamped(
+    dir: &Path,
+    exts: &[String],
+    subdirs: &mut Vec<(String, crate::library_cache::EntryStamp)>,
+    watched: &mut Vec<(String, crate::library_cache::EntryStamp)>,
+) -> Vec<Game> {
+    let (files, folders, symlinks) = scan_entries_with_links(dir);
+    record_watched_files(dir, "", &files, &symlinks, watched);
+    let mut broken = Vec::new();
+    let mut games = scan_files(files, exts, &mut broken);
+    let nested = nested_references(&games);
+    for sub in folders {
+        let folder = sub.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if folder.starts_with('_') || computer_litter(folder) || folder.eq_ignore_ascii_case(crate::softpatch::PATCHES_DIR) {
+            continue;
+        }
+        if let Some(st) = crate::library_cache::EntryStamp::of(&sub) {
+            subdirs.push((folder.to_string(), st));
+        }
+        let (sub_files, _, sub_links) = scan_entries_with_links(&sub);
+        record_watched_files(dir, folder, &sub_files, &sub_links, watched);
+        let mut inside = scan_files(sub_files, exts, &mut broken);
+        let lower = folder.to_lowercase();
+        inside.retain(|g| !g.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| nested.contains(&format!("{lower}/{}", n.to_lowercase()))));
+        let is_m3u = |g: &Game| g.path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("m3u"));
+        let playlists: Vec<Game> = inside.iter().filter(|g| is_m3u(g)).cloned().collect();
+        if playlists.len() == 1 {
+            inside = playlists;
+        }
+        if inside.len() == 1 {
+            inside[0].name = display_name(folder);
+        }
+        games.extend(inside);
+    }
+    sort_games(&mut games);
+    games
+}
+
 /// The games of a system's ROM folder: `scan`, except that a system whose game folders pocket-core starts itself
 /// (DOS, ScummVM: `hostsys::folder_games`) is read flat.
 fn scan_for(system: &str, dir: &Path, exts: &[String]) -> Vec<Game> {
@@ -904,7 +1097,7 @@ fn scan_into(dir: &Path, exts: &[String], broken: &mut Vec<BrokenDisc>) -> Vec<G
         }
         games.extend(inside);
     }
-    games.sort_by_key(|g| g.name.to_lowercase());
+    sort_games(&mut games);
     games
 }
 
@@ -922,11 +1115,18 @@ fn scan_flat_into(dir: &Path, exts: &[String], broken: &mut Vec<BrokenDisc>) -> 
 /// to metadata for filesystems without it. Follow symlinks as Path::is_file/is_dir
 /// did, including links to game folders; a broken link is neither.
 fn scan_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let (mut files, mut folders) = (Vec::new(), Vec::new());
+    let (files, folders, _) = scan_entries_with_links(dir);
+    (files, folders)
+}
+
+fn scan_entries_with_links(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut files, mut folders, mut symlinks) = (Vec::new(), Vec::new(), Vec::new());
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let Ok(mut kind) = entry.file_type() else { continue };
-            if kind.is_symlink() {
+            let is_link = kind.is_symlink();
+            if is_link {
+                symlinks.push(entry.path());
                 let Ok(metadata) = fs::metadata(entry.path()) else { continue };
                 kind = metadata.file_type();
             }
@@ -934,7 +1134,7 @@ fn scan_entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
             else if kind.is_dir() { folders.push(entry.path()); }
         }
     }
-    (files, folders)
+    (files, folders, symlinks)
 }
 
 fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>) -> Vec<Game> {
@@ -989,7 +1189,7 @@ fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>
             broken.push(BrokenDisc { sheet: sheet.clone(), missing: missing.clone() });
         }
     }
-    games.sort_by_key(|g| g.name.to_lowercase());
+    sort_games(&mut games);
     games
 }
 
@@ -2364,6 +2564,33 @@ mod tests {
         assert_eq!(super::count_games("pico-8", &pico, &exts), 3);
         assert!(names(super::load(&cfg).unwrap()).contains(&"Splore.png".to_string()));
         assert_eq!(super::look_at_folder("pico-8", &pico, &exts).0, 3);
+    }
+
+    #[test]
+    fn all_systems_caches_parsed_es_systems_and_invalidates_on_change() {
+        let t = TestDir::new("all-systems-cache");
+        let cfg = t.join("es_systems.cfg");
+        let xml1 = "<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>/storage/roms/gba</path><extension>.gba</extension></system></systemList>";
+        std::fs::write(&cfg, xml1).unwrap();
+        let before = super::all_systems_parses();
+        let a = super::all_systems(&cfg).unwrap();
+        let after_first = super::all_systems_parses();
+        let b = super::all_systems(&cfg).unwrap();
+        let c = super::all_systems(&cfg).unwrap();
+        let after_hits = super::all_systems_parses();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, "gba");
+        assert_eq!(a.len(), b.len());
+        assert_eq!(b.len(), c.len());
+        assert!(after_first > before, "first call must parse");
+        assert_eq!(after_hits, after_first, "repeated calls on unchanged es_systems.cfg must hit cache");
+
+        // Rewriting es_systems.cfg with a second system invalidates the cache.
+        let xml2 = "<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>/storage/roms/gba</path><extension>.gba</extension></system><system><name>snes</name><fullname>Super Nintendo</fullname><path>/storage/roms/snes</path><extension>.sfc</extension></system></systemList>";
+        std::fs::write(&cfg, xml2).unwrap();
+        let d = super::all_systems(&cfg).unwrap();
+        assert_eq!(d.len(), 2);
+        assert!(super::all_systems_parses() > after_hits, "modified es_systems.cfg must re-parse");
     }
 }
 

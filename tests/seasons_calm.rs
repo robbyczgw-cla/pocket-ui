@@ -64,7 +64,9 @@ fn walk_lines(tmp: &Path, stub: &Option<Stub>, name: &str, look: &str, size: &st
     if let Some(s) = stub {
         cmd.env("WAYLAND_DISPLAY", &s.1);
     }
-    cmd.env("POCKETUI_ROOM_DATE", "12-15").env("POCKETUI_SEASONS_WALK_MS", "300");
+    cmd.env("POCKETUI_ROOM_DATE", "12-15")
+        .env("POCKETUI_SEASONS_WALK_MS", "300")
+        .env("POCKETUI_SNAPSHOT_PNG", "0");
     for (k, v) in env {
         cmd.env(k, v);
     }

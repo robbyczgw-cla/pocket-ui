@@ -36,7 +36,8 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 | PlayStation | `psx` | PCSX ReARMed |
 | Virtual Boy | `virtualboy` | Beetle VB |
 | Sega Saturn | `saturn` | YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro |
-| Dreamcast | `dreamcast` | Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
+| Dreamcast | `dreamcast` | Flycast by default. TrimUI Brick/Smart Pro also offers Nodosumi. [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
+| Sega CD / Mega-CD | `segacd`, `megacd`, `megacdjp` | Genesis Plus GX on ROCKNIX. PicoDrive on TrimUI Brick/Smart Pro and Android. See below for dArkOS and the required BIOS. |
 | PC Engine / TurboGrafx-16 | `pcengine`, `tg16` | Beetle PCE Fast |
 | PC Engine SuperGrafx | `supergrafx` (HuCards, see below) | Beetle SuperGrafx |
 | WonderSwan, WonderSwan Color | `wonderswan`, `wonderswancolor` | Beetle WonderSwan |
@@ -53,8 +54,18 @@ Folders ending in `h` (`nesh`, `snesh`, `gbh`, `gbch`, `gbah`) hold ROM hacks an
 Boy Advance Video carts.
 
 Run [Game check](game-check.md) (Settings → Games) anytime to spot missing, misplaced or mismatched BIOS files. Aside
-from Saturn and Famicom Disk System, none of the systems above require a BIOS (Dreamcast uses `roms/bios/dc/dc_boot.bin`
+from Saturn, Sega CD and Famicom Disk System, none of the systems above require a BIOS (Dreamcast uses `roms/bios/dc/dc_boot.bin`
 if present and starts fine without it).
+
+**Sega CD / Mega-CD:** drop `bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin` (128 KiB) into `roms/bios` (matching the
+region of your discs). ROCKNIX uses Genesis Plus GX. TrimUI Brick/Smart Pro and pocket-ui for Android use PicoDrive.
+On dArkOS, pocket-core uses Genesis Plus GX or PicoDrive when available. You can play `.chd`, `.cue`/`.bin` and `.iso`
+games and use `.m3u` playlists for games on several discs.
+
+**Dreamcast on TrimUI Brick/Smart Pro** starts in Flycast. If your card includes Nodosumi, you can select it under
+**Runs on**. Each emulator has its own memory cards, save slots and Continue progress. Choose Flycast again to
+return to your Flycast saves. Saves backup includes both sets. Nodosumi is experimental and can show visual glitches
+after resume.
 
 **Famicom Disk System:** drop `disksys.rom` into `roms/bios` (required in both pocket-core and RetroArch; missing BIOS
 shows a clear card). Uses `.fds` files. Press **L1** to flip disk sides and **R1** to eject (listed in Pause → Controls);
@@ -120,7 +131,9 @@ Neither core supports reliable save states (Quit saves no moment, though in-game
 normally). To run native PICO-8 on pocket-ui OS, copy `pico8_64` and `pico8.dat` from the official Raspberry Pi
 download into `roms/pico-8/aarch64` (or `roms/pico-8`). That also unlocks **Splore**, PICO-8's built-in game browser:
 the system places an empty `Splore.png` in `roms/pico-8` (and empty `Splore.p8` or `zzzsplore.p8` trigger files work as
-well) to open Splore directly. An empty `aarch64` folder next to `pico8_64` in `roms/pico-8` is removed at start so
+well) to open Splore directly. On Linux handhelds with official PICO-8 installed, carts you favourite in Splore
+(`favourites.txt`) also appear straight on the PICO-8 shelf next to Splore. Cached carts show their own cartridge
+artwork and launch directly without duplicating carts already placed in `roms/pico-8`. An empty `aarch64` folder next to `pico8_64` in `roms/pico-8` is removed at start so
 the binary one level up is found. Without the official program, Splore stays hidden and your carts play with FAKE-08
 (pause menu shows Continue, Options, Quit; RetroArch's FAKE-08 for a cart pocket-core can't launch), and the start says so.
 
@@ -238,7 +251,7 @@ sun sensor. Settings › Playing › [Emulators](options.md#runs-on) shows **Def
 
 ## On RetroArch
 
-All other systems run via RetroArch, including Sega CD, 32X, PC Engine CD, Neo Geo Pocket, Lynx, Atari 7800, arcade
+Other systems run via RetroArch, including 32X, PC Engine CD, Neo Geo Pocket, Lynx, Atari 7800, arcade
 boards, SuperGrafx CD and fallback titles.
 
 On pocket-ui for Android, the 32X (PicoDrive), PC Engine CD (Beetle PCE Fast) and Famicom Disk System (Nestopia) play in
@@ -366,7 +379,7 @@ its own. pocket-ui shows each of these consoles as one shelf with the games of a
 | NES / Famicom | `nes`, `famicom`, `fc` |
 | PC Engine / TurboGrafx-16 | `pcengine`, `tg16`, `turbografx` (dArkOS) |
 | PC Engine CD / TurboGrafx-CD | `pcenginecd`, `tg16cd`, `turbografxcd` (dArkOS) |
-| Mega-CD / Sega CD | `segacd`, `megacd` |
+| Mega-CD / Sega CD | `segacd`, `megacd`, `megacdjp` |
 
 Nothing moves on your SD card. Each game keeps its saves, states, play time, favourite star, covers and notes, and it
 still starts with the emulator chosen for its folder (Runs on of a game in `genesis` shows the Genesis folder's choice).
@@ -389,7 +402,7 @@ Beyond the rated highlights above, pocket-ui recognizes over 70 systems with ded
 | Family | Systems and folders |
 |---|---|
 | Nintendo (14) | Game Boy (`gb`), Game Boy Color (`gbc`), Game Boy Advance (`gba`), Nintendo DS (`nds`), Nintendo 3DS (`3ds`), NES / Famicom (`nes`, `famicom`), Famicom Disk System (`fds`), Super Nintendo / Super Famicom (`snes`, `sfc`, `satellaview`, `sufami`), Nintendo 64 (`n64`, `n64dd`), GameCube (`gamecube`, `gc`, `gcn`), Wii (`wii`), Wii U (`wiiu`), Virtual Boy (`virtualboy`), Pokémon mini (`pokemini`) |
-| Sega (10) | Master System (`mastersystem`, `sms`), Game Gear (`gamegear`, `gg`), SG-1000 (`sg-1000`), Mega Drive / Genesis (`megadrive`, `genesis`, `megadrive-japan`), Mega-CD / Sega CD (`segacd`, `megacd`), Sega 32X (`sega32x`, `32x`), Sega Saturn (`saturn`), Dreamcast (`dreamcast`), Sega Naomi (`naomi`, `naomi2`), Atomiswave (`atomiswave`) |
+| Sega (10) | Master System (`mastersystem`, `sms`), Game Gear (`gamegear`, `gg`), SG-1000 (`sg-1000`), Mega Drive / Genesis (`megadrive`, `genesis`, `megadrive-japan`), Mega-CD / Sega CD (`segacd`, `megacd`, `megacdjp`), Sega 32X (`sega32x`, `32x`), Sega Saturn (`saturn`), Dreamcast (`dreamcast`), Sega Naomi (`naomi`, `naomi2`), Atomiswave (`atomiswave`) |
 | Sony & Microsoft (7) | PlayStation (`psx`, `ps1`), PlayStation 2 (`ps2`), PlayStation 3 (`ps3`), PlayStation Portable (`psp`), PlayStation Vita (`psvita`, `vita`), Xbox (`xbox`), Xbox 360 (`xbox360`) |
 | NEC, SNK, Bandai & Arcade (12) | PC Engine / TurboGrafx-16 (`pcengine`, `tg16`), PC Engine CD / TurboGrafx-CD (`pcenginecd`, `tg16cd`), PC Engine SuperGrafx (`supergrafx`), PC-FX (`pcfx`), Neo Geo (`neogeo`), Neo Geo CD (`neocd`), Neo Geo Pocket (`ngp`), Neo Geo Pocket Color (`ngpc`), WonderSwan (`wonderswan`), WonderSwan Color (`wonderswancolor`), Arcade (`arcade`, `mame`, `fbneo`), Capcom Play System I / II / III (`cps1`, `cps2`, `cps3`) |
 | Atari & Classic Consoles (14) | Atari 2600 (`atari2600`), Atari 5200 (`atari5200`), Atari 7800 (`atari7800`), Atari 800 (`atari800`), Atari Lynx (`atarilynx`, `lynx`), Atari Jaguar (`atarijaguar`, `jaguar`), Atari ST (`atarist`), ColecoVision (`colecovision`), Intellivision (`intellivision`), Vectrex (`vectrex`), Magnavox Odyssey 2 / Videopac (`odyssey2`, `videopac`), Fairchild Channel F (`channelf`), 3DO (`3do`), Philips CD-i (`cdi`) |

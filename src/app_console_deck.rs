@@ -146,7 +146,7 @@ struct Lit {
 
 /// What a kept room was made for: its size, the table's back edge, the page's colour, the room's light, the era and the
 /// wall's block size.
-type RoomKey = (i32, i32, i32, u32, u32, Option<pocket_ui::era_room::Era>, i32);
+type RoomKey = (i32, i32, i32, u32, u32, Option<pocket_ui::era_room::Era>, i32, bool);
 /// A season's piece and its scale.
 type PieceKey = (pocket_ui::seasons::Piece, i32);
 
@@ -1263,7 +1263,8 @@ impl App {
             static KEPT: std::cell::RefCell<Option<(RoomKey, Rc<DeckRoom>)>> = const { std::cell::RefCell::new(None) };
         }
         let era = pocket_ui::palette::era_now();
-        let key = (w, h, l.table_top, pocket_ui::palette::page_key(), self.deck_light_key(), era, pocket_ui::retro::wall_block());
+        let deco = pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations);
+        let key = (w, h, l.table_top, pocket_ui::palette::page_key(), self.deck_light_key(), era, pocket_ui::retro::wall_block(), deco);
         if let Some(room) = KEPT.with(|k| k.borrow().as_ref().filter(|(at, _)| *at == key).map(|(_, r)| r.clone())) {
             return room;
         }
@@ -1290,6 +1291,9 @@ impl App {
         let k = pocket_ui::retro::wall_block();
         let mut wall = pocket_ui::era_room::wall(spec, w, h, l.table_top, None, None, k);
         self.cabinet.room.lit.tint_all(&mut wall.px);
+        if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
+            return DeckRoom { wall: Some(wall), table, lamp: None };
+        }
         // Start from the original pixels, before the shelf's fractional enlargement.
         // The widest console and medium are centred as a pair. Keep the lamp clear
         // of both even when a tall cartridge reaches back past the table edge.

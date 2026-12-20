@@ -5,6 +5,38 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-20
+
+### Added
+
+- **Sega CD and Mega-CD in the built-in player** · Play `.chd`, `.iso`, `.cue`/`.bin` and multi-disc `.m3u` games from `segacd`, `megacd` or `megacdjp` on pocket-ui OS (Genesis Plus GX), TrimUI Brick/Smart Pro, Android (PicoDrive) and dArkOS when installed, using your own 128 KiB BIOS (`bios_CD_U/E/J.bin`) in `bios`.
+- **3D Box Full back reading view** · Press **SELECT** in Game details to open **3D Box**, turn with **L1** or **R1**, press **Y** for the full-width back, and press **R2** to zoom in on scanned real box backs.
+- **Easy + Quick setup option (Linux)** · Press **X** during layout setup for one large game at a time, shorter animations and quick resume into your last game. Hold **B** during startup to open the shelf instead.
+- **PICO-8 Splore favourites (Linux)** · With official PICO-8 installed, carts favourited in Splore appear directly on the PICO-8 shelf with their own cached artwork.
+- **Expanded TrimUI Brick shortcuts and FN switch** · **Settings → Controls → Lights & buttons** now offers 14 actions for **F1** and **F2** (including Rewind, Fast-forward, Switch Look, LEDs on/off, Night light, Favourites, Search and Quick settings) and temporary **FN switch** overrides for Mute, Fast-forward, Night light, LEDs off or Nothing.
+- **Experimental Nodosumi Dreamcast option on TrimUI Brick** · Flycast stays the default; select **Nodosumi** under **Game options → Runs on** with separate VMUs, save slots and Continue states (experimental; may show visual glitches after resume).
+- **ARMSX2 in Android Save backup** · **Settings → System → Save backup** now also mirrors **ARMSX2 (PS2)** memory cards and save states (`memcards` and `sstates`), plus shelf space, soft-patch links, controller order and per-game emulator fallbacks.
+
+### Changed
+
+- **Faster startup, browsing and Android second-screen refresh** · TrimUI Brick defers Wi-Fi until the first picture appears, Linux skips unchanged game folders, Cabinet caches recent spines, compiled shaders are reused from disk, and Android refreshes second-screen save previews and trophies in the background while pipelining 3D frames.
+- **Lighter sleep on Anbernic H700 handhelds** · H700 models now select `s2idle` with serialized driver suspend where available to help prevent black screens on wake (this may use more battery while asleep).
+- **Separated Android licence list** · **Settings → Help & tools → Licences** separates built-in cores from optional downloads, and the GPL source bundle includes all three DSperate patches.
+
+### Fixed
+
+- **H700 timed auto-off in `s2idle`** · Confirmed timed auto-off alarms now fire reliably on Anbernic H700 handhelds even when both kernel clocks advance together during `s2idle` sleep.
+- **Sleep cancel and safe startup guards (Linux)** · Pressing power or opening the lid while preparing to sleep cancels the pending sleep request, and pocket-ui opens the shelf once after a version change or an interrupted automatic launch.
+- **Android missing Sega CD BIOS and dual-screen tap safety** · A missing Sega CD BIOS names the required files without adding play time or overwriting Continue, second-screen slot confirmations wait for the tapped card's prompt, and background save mirroring pauses while playing or updating.
+- **TrimUI Brick 3D, PSP and box-turn polish** · Two graphics fixes help PSP games start on the Brick, Flycast uses threaded rendering, Auto performance scales CPU speed per system, 2D fast-forward skips frames accurately, box turns are smoother, and the setup preview fits Brick and Smart Pro screens.
+- **Pause input bleed and backup completeness** · Closing the pause menu in supported Linux standalone emulators no longer passes the closing button to the game; Linux backups now include display, Night light, controller and Brick shortcut settings, and resetting settings preserves soft-patch links.
+- **Menus, Large text and decorations** · Game options descriptions stay clear of the selected row with Large text, wrapped hints keep lists stable, Decorations Off hides shelf decorations in every theme, and all five ScreenScraper rows fit under the status card.
+- **3D Box and notice manual shortcuts** · **X** in 3D Box falls back to **More** when no photos exist, and **SELECT** on crash, unexpected shutdown or settings reset notices opens the matching manual section.
+- **Dynamic speed hotkey descriptions** · **Pause menu → Options → Speed & rumble** shows the configured Fast-forward and Rewind button or chord across all 10 languages.
+- **Cover batching, RomM checks and Brick PPSSPP cleanup** · Cover downloads flush progress in batches, RomM checks pending save uploads in the background, and the Brick PPSSPP build no longer includes the xBRZ filter.
+
+**Thank you** to kubrick89 for suggesting Splore favourites on the shelf, to thaBadfish for flagging the sleep problem on the RG35XX SP, and to everyone who tested games and sent reports.
+
 ## [0.12.0] - 2026-12-18
 
 ### Added
@@ -15,7 +47,6 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 - **Console desk live tabs** · Tabs on the lower screen open **Manual**, **Map**, **Box**, **Guide** and live **Trophies** while you play.
 - **Lower screen Game box** · Under **Settings → Screen & sound → Lower screen → Game box**, turn the selected game's 3D case below the shelf with your finger, double tap or jump directly to **Front**, **Spine** and **Back**.
 - **Lower touch search keyboard** · Searching on a built-in lower touch panel opens large thumb keys (**123**, **Shift**, **Space**, **Clear**, **Done**) below while the upper screen keeps the full game list.
-- **Dual-screen pause and Update tour** · Dual-screen pause keeps both panels uniformly dark and legible while paused, and the **Update tour** now syncs live previews onto the lower screen.
 
 #### Display looks
 
@@ -37,7 +68,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 #### Settings, audio and handhelds
 
-- **Night volume** · Three extra quiet volume steps (50%, 25% and 10%) below step 1 on headphones, Bluetooth, TrimUI Brick, Mini V2 and Android. On Anbernic H700 built-in speakers, pressing down from 5% mutes cleanly instead of dropping below the amplifier's noise floor.
+- **Night volume** · Three extra quiet volume steps (50%, 25% and 10%) below step 1 on headphones, Bluetooth, TrimUI Brick, Mini V2 and Android.
 - **Headphone pause** · Mutes and pauses playback automatically the moment headphones disconnect (on by default under **Settings → Screen & sound**).
 - **In-game Bluetooth (Linux)** · On pocket-ui OS and the TrimUI Brick, **Pause menu → Options → Bluetooth** connects or disconnects paired headphones and controllers without leaving the game.
 - **Box art from RomM first** · **Settings → Games → RomM → Box art from RomM first** prefers covers from your own RomM server before usual sources.
@@ -55,6 +86,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 - **ROCKNIX PSP `.PMF` movie freezes** · PSP games with `.PMF` videos (such as WipEout Pure and Jeanne d'Arc) no longer freeze at the end of movies on pocket-ui OS.
 - **H700 and Linux HDMI unplug audio recovery** · Unplugging HDMI now reliably restores audio to the built-in speaker instead of staying stuck on a phantom headphones profile.
+- **H700 built-in speaker 5% mute floor** · On Anbernic H700 built-in speakers, pressing down from 5% mutes cleanly instead of dropping below the amplifier's noise floor.
+- **Dual-screen Light-theme pause panels** · Opening the pause menu on dual-screen handhelds keeps both panels uniformly dark and legible in Light and Dark themes without a bright flash.
+- **Dual-screen Update tour live previews** · The **Update tour** now syncs live previews cleanly onto the lower screen while stepping through pages.
 - **3D box spin and lower-screen polish** · Turning a 3D box never settles on the blank opening edge, losing the lower display surface stops the spin cleanly instead of waking at 60 Hz, and multi-touch lifts never hijack a drag or type an unintended key.
 - **Lower keyboard and bulk-hide resilience** · The upper search keyboard stays available if the lower display surface disconnects, and in-flight library scans never bring back games hidden by bulk-hide.
 

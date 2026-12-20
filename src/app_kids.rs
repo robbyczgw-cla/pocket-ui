@@ -192,6 +192,8 @@ impl App {
         self.prev_sel = 0;
         self.sys.kids_volume_enter(self.kids.cfg.volume, &self.data_dir);
         self.kids_doors(true);
+        #[cfg(feature = "brick")]
+        self.brick_slider_sync();
         // An unset R36S PSP game routes to pocket-core inside the mode (`app_emu_choice::kids_inputs`): its open case too.
         self.frozen_refresh();
         if !std::mem::replace(&mut self.kids.ticking, true) {
@@ -217,6 +219,8 @@ impl App {
         self.kids.page = Page::Shelf;
         self.sys.kids_volume_leave(&self.data_dir);
         self.kids_doors(false);
+        #[cfg(feature = "brick")]
+        self.brick_slider_sync();
         self.rebuild();
         self.sel = Item::first_row(&self.items);
         self.prev_sel = self.sel;

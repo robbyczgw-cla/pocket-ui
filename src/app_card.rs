@@ -1005,8 +1005,8 @@ impl App {
 
     fn paint_card_view(&mut self, c: &mut Canvas) {
         let Some(item) = self.card.as_ref().map(|o| o.item) else { return };
-        // Manual & media's Spin the box: the box on the whole screen (`app_box_spin`).
-        if self.card.as_ref().is_some_and(|o| o.card.inspect().is_some()) {
+        // Unified 3D Box (when not in fullscreen back reading mode): the rotatable box on the whole screen (`app_box_spin`).
+        if self.card.as_ref().is_some_and(|o| o.card.inspect().is_some_and(|i| !i.reading())) {
             self.paint_inspect(c);
             self.paint_card_toast(c);
             return;
@@ -1042,7 +1042,11 @@ impl App {
         let pictures = self.card_pictures(item, c.w);
         let corner = self.status_corner();
         let corner = Some(&corner);
-        if self.card.as_ref().is_some_and(|o| o.card.boxed.is_some()) {
+        let inspect_reading = self.card.as_ref().is_some_and(|o| o.card.inspect().is_some_and(game_card::Inspect::reading));
+        if inspect_reading || self.card.as_ref().is_some_and(|o| o.card.boxed.is_some()) {
+            if inspect_reading {
+                self.box_inspect.retained_clean = false;
+            }
             // The box: the case's front from the shelf's own machinery, at the box's height (`game_box`). Its cover is
             // read on the cabinet's thread: taken here, since the shelf that usually takes it is not painted under a card.
             self.cabinet_poll();
@@ -1057,13 +1061,13 @@ impl App {
             // `POCKETUI_SNAPSHOT_BACK_ZOOM=<x>,<y>`: a snapshot of the real back zoomed there (parts of its width and height).
             if back.is_some() {
                 if let Some((x, y)) = std::env::var("POCKETUI_SNAPSHOT_BACK_ZOOM").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
-                    if let Some(b) = self.card.as_mut().and_then(|o| o.card.boxed.as_mut()).filter(|b| b.back) {
+                    if let Some(b) = self.card.as_mut().and_then(|o| o.card.active_box_mut()).filter(|b| b.back) {
                         b.set_zoom((x, y));
                     }
                 }
             }
             // Zoomed (R2 on it): the same back larger, read on the picture thread only now (`game_box::paint_zoom`).
-            let zoomed = self.card.as_ref().and_then(|o| o.card.boxed.as_ref()).is_some_and(|b| b.zoomed());
+            let zoomed = self.card.as_ref().and_then(|o| o.card.active_box()).is_some_and(|b| b.zoomed());
             let back_zoom = if zoomed && back.is_some() { self.item_rom(item).and_then(|(system, rom)| self.real_back(&system, &rom, 2 * c.w, 2 * c.h)) } else { None };
             let console = self.item_rom(item).and_then(|(system, _)| pocket_ui::system_art::get(&system));
             let kind = self.item_rom(item).map_or_else(
@@ -1074,13 +1078,17 @@ impl App {
             let sealed = self.item_rom(item).filter(|(_, rom)| self.sealed(rom)).map(|(_, rom)| super::app_case_stickers::seed(&rom));
             let Some(open) = self.card.as_mut() else { return };
             open.card.pictures = pictures;
-            if let Some(b) = open.card.boxed.as_mut() {
+            if let Some(b) = open.card.active_box_mut() {
                 b.sealed = sealed;
             }
             let shown = moving.as_ref().map_or(front.as_deref(), |m| Some(&*m.base));
             let stickers: Vec<_> = moving.iter().flat_map(|m| m.stickers.iter()).map(|(pic, at, pose)| pocket_ui::sticker_press::Moving { pic, at: *at, pose: *pose }).collect();
             let inputs = pocket_ui::game_box::Inputs { medium, kind, look, front: shown, game: game.as_deref(), cover: big.as_deref(), console, back: back.as_deref(), back_zoom: back_zoom.as_deref(), moving: &stickers };
-            open.card.paint_box(c, &mut self.text, &inputs, corner);
+            if inspect_reading {
+                open.card.paint_inspect_zoom(c, &mut self.text, &inputs, corner);
+            } else {
+                open.card.paint_box(c, &mut self.text, &inputs, corner);
+            }
             open.card.sheet_targets(&mut self.hits);
             self.paint_card_toast(c);
             return;

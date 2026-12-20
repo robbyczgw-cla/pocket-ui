@@ -7,7 +7,8 @@ use crate::players::{Mode, Order, Seats, MAX};
 use evdev::{uinput::VirtualDevice, AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, BusType, InputEvent, InputId, KeyCode, UinputAbsSetup};
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Once};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use std::collections::BTreeMap;
@@ -15,6 +16,116 @@ use evdev::{EventSummary, FFEffectCode, FFEffectData, FFEffectKind, UInputCode};
 
 pub const NAME: &str = "pocket-ui Controller";
 const VENDOR: u16 = 0x1209;
+
+/// Duration after resuming from `SIGSTOP`/`SIGCONT` during which kernel-buffered evdev events from the pause
+/// menu are drained into `Mux` without being forwarded to uinput.
+pub const RESUME_DRAIN: Duration = Duration::from_millis(80);
+/// Monotonic jump between 10 ms worker ticks that also proves the bridge process was stopped (`SIGSTOP`),
+/// closing the scheduling window before `SIGCONT` runs on another thread.
+pub const PAUSE_GAP: Duration = Duration::from_millis(120);
+
+/// Incremented by the `SIGCONT` handler whenever the bridge's process group wakes from `SIGSTOP`.
+static SIGCONT_SEQ: AtomicU64 = AtomicU64::new(0);
+static SIGCONT_ONCE: Once = Once::new();
+
+extern "C" fn on_sigcont(_sig: libc::c_int) {
+    SIGCONT_SEQ.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Installs an `SA_RESTART` `SIGCONT` handler once so `run_bridged`'s worker observes every pause/resume cycle
+/// without interrupting `Command::status`'s `waitpid`.
+pub fn install_sigcont_handler() {
+    SIGCONT_ONCE.call_once(|| unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_sigcont as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGCONT, &sa, std::ptr::null_mut());
+    });
+}
+
+/// State of the post-pause input gate for bridged standalone emulators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateState {
+    /// Normal play: controller state forwards straight to uinput.
+    Open,
+    /// Just resumed from `SIGSTOP`: emit neutral `(0, [0.0; 6])` while kernel-buffered pause events drain into `Mux`.
+    Draining { until: Instant },
+    /// Drain finished, but at least one button (e.g. `A` on Resume/Save) is still held: keep neutral until all released.
+    WaitRelease,
+}
+
+/// Guards a bridged standalone emulator against pause-menu input bleed after `SIGSTOP`/`SIGCONT`.
+///
+/// On resume, all evdev events queued during pause still feed `Mux` (so `Mux` tracks true physical controller
+/// state), while uinput strictly receives neutral `(0, [0.0; 6])` until `RESUME_DRAIN` elapses and every button
+/// is released (`buttons == 0`).
+#[derive(Clone, Copy, Debug)]
+pub struct ResumeGate {
+    state: GateState,
+    last_tick: Instant,
+    last_sigcont: u64,
+}
+
+impl ResumeGate {
+    pub fn new(now: Instant, sigcont_seq: u64) -> Self {
+        Self { state: GateState::Open, last_tick: now, last_sigcont: sigcont_seq }
+    }
+
+    pub fn state(&self) -> GateState {
+        self.state
+    }
+
+    /// Arms the drain + wait-for-release gate immediately at `now`.
+    pub fn on_resume(&mut self, now: Instant) {
+        self.state = GateState::Draining { until: now + RESUME_DRAIN };
+        self.last_tick = now;
+    }
+
+    /// Checks whether a `SIGCONT` signal or a monotonic `PAUSE_GAP` occurred since the previous tick.
+    /// Returns `true` when a fresh pause wakeup was detected (caller should immediately emit neutral).
+    pub fn observe(&mut self, now: Instant, sigcont_seq: u64) -> bool {
+        let signalled = sigcont_seq != self.last_sigcont;
+        let gapped = now.saturating_duration_since(self.last_tick) >= PAUSE_GAP;
+        self.last_sigcont = sigcont_seq;
+        self.last_tick = now;
+        if signalled || gapped {
+            self.on_resume(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Advances the gate against `now` and the OR of all seated controllers' currently held `buttons`.
+    /// Returns `true` when real controller state may be forwarded to uinput, `false` when neutral must be emitted.
+    pub fn poll(&mut self, now: Instant, buttons: u32) -> bool {
+        match self.state {
+            GateState::Open => true,
+            GateState::Draining { until } => {
+                if now >= until {
+                    if buttons == 0 {
+                        self.state = GateState::Open;
+                        true
+                    } else {
+                        self.state = GateState::WaitRelease;
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            GateState::WaitRelease => {
+                if buttons == 0 {
+                    self.state = GateState::Open;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
 
 pub fn wrap(original: &Command) -> std::io::Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -218,6 +329,7 @@ fn seats() -> std::io::Result<(u16, std::fs::File, Vec<VirtualDevice>)> {
 }
 
 fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path, base: u16, _ids: std::fs::File, mut devices: Vec<VirtualDevice>) -> std::io::Result<i32> {
+    install_sigcont_handler();
     let (tx, rx) = mpsc::channel();
     super::linux::supervise(move |e| tx.send(e).is_ok());
     let mut mux = Mux::default();
@@ -228,30 +340,48 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
     let worker = std::thread::spawn(move || {
         let mut last: [Option<(u32, [f32; 6])>; MAX] = Default::default();
         let mut feedback: [Feedback; MAX] = Default::default();
+        let mut gate = ResumeGate::new(Instant::now(), SIGCONT_SEQ.load(Ordering::SeqCst));
         loop {
-            games_rumble.look(Instant::now());
-            let event = match rx.recv_timeout(Duration::from_millis(10)) {
+            let now = Instant::now();
+            games_rumble.look(now);
+            let mut resumed = gate.observe(now, SIGCONT_SEQ.load(Ordering::SeqCst));
+            let first = match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(e) => Some(e), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
             };
-            if let Some(e) = event {
-            let roster = matches!(e, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
-            mux.feed(e);
-            if roster {
-                let connected = mux.controllers();
-                for c in &connected { seats.connect(c); }
-                let gone: Vec<_> = (0..MAX).filter_map(|p| seats.get(p)).filter(|c| !connected.iter().any(|n| n.key == c.key)).map(|c| c.key.clone()).collect();
-                for key in gone { seats.disconnect(&key); }
-            }
+            let after_wait = Instant::now();
+            resumed |= gate.observe(after_wait, SIGCONT_SEQ.load(Ordering::SeqCst));
+            // Drain all currently queued events into `mux` in one batch so pause-menu events never replay across ticks.
+            let mut feed_event = |e: PadEvent| {
+                let roster = matches!(e, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
+                mux.feed(e);
+                if roster {
+                    let connected = mux.controllers();
+                    for c in &connected { seats.connect(c); }
+                    let gone: Vec<_> = (0..MAX).filter_map(|p| seats.get(p)).filter(|c| !connected.iter().any(|n| n.key == c.key)).map(|c| c.key.clone()).collect();
+                    for key in gone { seats.disconnect(&key); }
+                }
+            };
+            if let Some(e) = first {
+                feed_event(e);
+                while let Ok(e) = rx.try_recv() {
+                    feed_event(e);
+                }
             }
             crate::rumble::set_targets(std::array::from_fn(|p| match seats.get(p) {
                 Some(c) if c.is_builtin() => crate::rumble::Target::Motor,
                 Some(c) => crate::rumble::Target::Node(c.node.clone()),
                 None => crate::rumble::Target::None,
             }));
+            let held_buttons = (0..MAX).fold(0u32, |acc, p| acc | seats.get(p).map_or(0, |c| mux.buttons_of(&c.key)));
+            let allow = gate.poll(after_wait, held_buttons);
             for p in 0..MAX {
                 if feedback[p].poll(&mut devices[p], p).is_err() { return; }
-                let state = seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or((0, [0.0; 6]));
-                if last[p] != Some(state) {
+                let state = if allow {
+                    seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or((0, [0.0; 6]))
+                } else {
+                    (0, [0.0; 6])
+                };
+                if resumed || last[p] != Some(state) {
                     let layout = seats.get(p).map(|c| super::bindings::layout(&c.key)).unwrap_or_default();
                     if devices[p].emit(&events_for(state.0, state.1, &layout)).is_err() { return; }
                     last[p] = Some(state);
@@ -313,5 +443,96 @@ mod tests {
         let e = events_for(Button::South.bit(), axes, &layout);
         assert!(e.iter().any(|e| e.event_type().0 == 1 && e.code() == KeyCode::BTN_SOUTH.0 && e.value() == 1));
         assert!(e.iter().any(|e| e.event_type().0 == 3 && e.code() == Abs::ABS_Z.0 && e.value() == 0));
+    }
+
+    /// Simulates a full standalone pause/resume cycle (SIGSTOP -> pause-menu D-pad/A presses -> SIGCONT while A
+    /// is still held) and proves that zero buffered inputs leak to uinput, neutral (0, [0; 6]) is emitted right on
+    /// resume, and fresh input forwards only after all buttons are released.
+    #[test]
+    fn resume_gate_drains_pause_events_emits_neutral_and_waits_for_all_buttons_released() {
+        let t0 = Instant::now();
+        let mut gate = ResumeGate::new(t0, 1);
+        let mut mux = Mux::default();
+        mux.feed(PadEvent::Connected {
+            source: 0,
+            controller: crate::pad::Controller {
+                key: "builtin".into(),
+                name: "Built-in".into(),
+                node: "/dev/input/event0".into(),
+                gamepad: true,
+            },
+        });
+        // Normal play: South held before pause forwards normally.
+        mux.feed(PadEvent::Button { source: 0, button: Button::South, pressed: true });
+        assert!(gate.poll(t0 + Duration::from_millis(10), mux.buttons_of("builtin")));
+
+        // SIGSTOP -> user navigates pause menu (Down press/release, East/A press on Save/Resume) -> SIGCONT (seq=2).
+        let wake = t0 + Duration::from_millis(50);
+        assert!(gate.observe(wake, 2), "SIGCONT must arm resume gate");
+        assert!(matches!(gate.state(), GateState::Draining { .. }));
+        // Buffered events drain into Mux while gate suppresses uinput to neutral (0, [0.0; 6]).
+        mux.feed(PadEvent::Button { source: 0, button: Button::South, pressed: false });
+        mux.feed(PadEvent::Button { source: 0, button: Button::Down, pressed: true });
+        mux.feed(PadEvent::Button { source: 0, button: Button::Down, pressed: false });
+        mux.feed(PadEvent::Button { source: 0, button: Button::East, pressed: true });
+        mux.feed(PadEvent::Axis { source: 0, axis: Axis::LeftX, value: 0.9 });
+        assert!(!gate.poll(wake + Duration::from_millis(20), mux.buttons_of("builtin")), "mid-drain must keep neutral");
+        assert!(!gate.poll(wake + RESUME_DRAIN, mux.buttons_of("builtin")), "still holding A after drain must hold WaitRelease");
+        assert_eq!(gate.state(), GateState::WaitRelease);
+
+        // User releases A and recentres stick -> gate opens immediately and next fresh press forwards cleanly.
+        mux.feed(PadEvent::Button { source: 0, button: Button::East, pressed: false });
+        mux.feed(PadEvent::Axis { source: 0, axis: Axis::LeftX, value: 0.0 });
+        assert!(gate.poll(wake + RESUME_DRAIN + Duration::from_millis(10), mux.buttons_of("builtin")));
+        assert_eq!(gate.state(), GateState::Open);
+        mux.feed(PadEvent::Button { source: 0, button: Button::North, pressed: true });
+        assert!(gate.poll(wake + RESUME_DRAIN + Duration::from_millis(20), mux.buttons_of("builtin")));
+        assert_eq!(mux.buttons_of("builtin"), Button::North.bit());
+    }
+
+    #[test]
+    fn monotonic_pause_gap_arms_resume_gate_even_before_sigcont_handler_runs() {
+        let t0 = Instant::now();
+        let mut gate = ResumeGate::new(t0, 5);
+        assert!(!gate.observe(t0 + Duration::from_millis(10), 5));
+        assert_eq!(gate.state(), GateState::Open);
+        // Same SIGCONT sequence number, but monotonic time jumped by >= PAUSE_GAP.
+        let after_stop = t0 + Duration::from_millis(10) + PAUSE_GAP;
+        assert!(gate.observe(after_stop, 5), "monotonic gap must also arm resume gate");
+        assert!(matches!(gate.state(), GateState::Draining { .. }));
+        assert!(!gate.poll(after_stop + Duration::from_millis(10), 0));
+        assert!(gate.poll(after_stop + RESUME_DRAIN, 0), "with buttons == 0, gate opens once drain completes");
+        assert_eq!(gate.state(), GateState::Open);
+    }
+
+    #[test]
+    fn sigcont_handler_increments_sequence_counter_without_terminating() {
+        install_sigcont_handler();
+        let before = SIGCONT_SEQ.load(Ordering::SeqCst);
+        unsafe { libc::raise(libc::SIGCONT); }
+        let after = SIGCONT_SEQ.load(Ordering::SeqCst);
+        assert!(after > before, "SIGCONT handler must advance SIGCONT_SEQ ({before} -> {after})");
+    }
+
+    #[test]
+    fn decoder_syn_dropped_resync_releases_stuck_buttons_and_keeps_live_ones() {
+        let mut dec = super::super::decode::Decoder::with_caps(
+            3,
+            0x1209,
+            0x0001,
+            1,
+            "Test Pad",
+            vec![KeyCode::BTN_SOUTH.0, KeyCode::BTN_EAST.0],
+            vec![],
+        );
+        // Both buttons pressed before kernel ring overflow.
+        dec.event(0, InputEvent::new(1, KeyCode::BTN_SOUTH.0, 1));
+        dec.event(0, InputEvent::new(1, KeyCode::BTN_EAST.0, 1));
+        // After SYN_DROPPED, kernel reports only BTN_EAST still pressed (BTN_SOUTH release was dropped).
+        let synced = dec.resync_state(0, &[KeyCode::BTN_EAST.0], &[]);
+        assert!(
+            matches!(synced.as_slice(), [PadEvent::Button { source: 0, button: Button::South, pressed: false }]),
+            "expected BTN_SOUTH release, got {synced:?}"
+        );
     }
 }

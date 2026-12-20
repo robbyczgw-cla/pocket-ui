@@ -104,33 +104,150 @@ if [ -n "$CHECK" ]; then
   tool
   T=$(mktemp -d)
   trap 'rm -rf "$T"' EXIT
-  bad=0
   # One line per file: kind, version, size, sha256, url (store-tool list).
   "$TOOL" list "$CHECK" >"$T/list" || die "$CHECK can't be read"
-  while IFS='	' read -r kind version size sha url; do
-    where=
-    if ! curl -fsSL --proto =https,file --proto-redir =https --connect-timeout 20 --speed-limit 1 --speed-time 30 --max-time 300 -o "$T/f" "$url"; then
-      # The website's own copy is deployed together with the list: before that, the one in the list's folder counts
-      # (also below it: the Brick's packages are in updates/brick/assets/).
-      in_channel=${url#"$SITE/updates/$(basename "$(dirname "$CHECK")")/"}
-      local_copy=$(dirname "$CHECK")/$in_channel
-      if [ "$in_channel" = "$url" ] || case $in_channel in *..*) true ;; *) false ;; esac || [ ! -f "$local_copy" ]; then
-        echo "  MISSING  $kind $version  $url"; bad=1; continue
-      fi
-      cp "$local_copy" "$T/f"
-      where=" (not live yet: the copy next to the list, deployed with it)"
-    fi
-    got=$("$TOOL" hash "$T/f")
-    if [ "$got" = "$sha  $size bytes" ]; then
-      echo "  ok       $kind $version  $url$where"
-      if [ "$kind" = app ] && [ ! -e "$T/assets-added" ]; then
-        python3 "$ROOT/scripts/list-update-assets.py" "$T/f" >>"$T/list" || die "the app's asset list cannot be checked"
-        touch "$T/assets-added"
-      fi
-    else echo "  CHANGED  $kind $version  $url ($got)"; bad=1; fi
-    rm -f "$T/f"
-  done <"$T/list"
-  [ $bad = 0 ] || die "the list names files that are not there as signed: do not deploy it"
+  CHECK_JOBS=${CHANNEL_CHECK_JOBS:-10}
+  case $CHECK_JOBS in
+    ''|*[!0-9]*) die "bad CHANNEL_CHECK_JOBS: '$CHECK_JOBS' (use 1..32)" ;;
+  esac
+  [ "$CHECK_JOBS" -ge 1 ] && [ "$CHECK_JOBS" -le 32 ] || die "bad CHANNEL_CHECK_JOBS: '$CHECK_JOBS' (use 1..32)"
+  python3 -I - "$TOOL" "$CHECK" "$SITE" "$ROOT" "$T" "$CHECK_JOBS" <<'PY' || die "the list names files that are not there as signed: do not deploy it"
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+
+tool, check_path, site, root, tmpdir, jobs_s = sys.argv[1:7]
+jobs = int(jobs_s)
+check_dir = os.path.dirname(os.path.abspath(check_path))
+channel_name = os.path.basename(check_dir)
+prefix = f"{site}/updates/{channel_name}/"
+
+
+def parse_rows(text):
+    rows = []
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        parts = raw.split("\t")
+        if len(parts) < 5:
+            sys.stderr.write(f"release-channel: malformed list line: {raw}\n")
+            sys.exit(1)
+        rows.append((parts[0], parts[1], parts[2], parts[3], parts[4]))
+    return rows
+
+
+def check_one(idx, row, keep_app):
+    kind, version, size, sha, url = row
+    dest = os.path.join(tmpdir, f"f-{idx}")
+    where = ""
+    keep = False
+    try:
+        dl = subprocess.run(
+            [
+                "curl", "-fsSL",
+                "--proto", "=https,file",
+                "--proto-redir", "=https",
+                "--connect-timeout", "20",
+                "--speed-limit", "1",
+                "--speed-time", "30",
+                "--max-time", "300",
+                "-o", dest,
+                url,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if dl.returncode != 0:
+            # The website's own copy is deployed together with the list: before that, the one in the list's folder counts
+            # (also below it: the Brick's packages are in updates/brick/assets/).
+            in_channel = url[len(prefix):] if url.startswith(prefix) else url
+            local_copy = os.path.join(check_dir, in_channel)
+            if in_channel == url or ".." in in_channel or not os.path.isfile(local_copy):
+                return (idx, False, f"  MISSING  {kind} {version}  {url}", None)
+            shutil.copyfile(local_copy, dest)
+            where = " (not live yet: the copy next to the list, deployed with it)"
+        h = subprocess.run([tool, "hash", dest], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        got = h.stdout.strip()
+        if h.returncode == 0 and got == f"{sha}  {size} bytes":
+            line = f"  ok       {kind} {version}  {url}{where}"
+            if keep_app and kind == "app":
+                keep = True
+                return (idx, True, line, dest)
+            return (idx, True, line, None)
+        return (idx, False, f"  CHANGED  {kind} {version}  {url} ({got})", None)
+    finally:
+        if not keep:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+
+
+def run_batch(rows, offset, keep_app):
+    if not rows:
+        return []
+    workers = min(jobs, len(rows))
+    if workers <= 1:
+        return [check_one(offset + i, row, keep_app) for i, row in enumerate(rows)]
+    results = [None] * len(rows)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {pool.submit(check_one, offset + i, row, keep_app): i for i, row in enumerate(rows)}
+        for fut in concurrent.futures.as_completed(futs):
+            i = futs[fut]
+            results[i] = fut.result()
+    return results
+
+
+with open(os.path.join(tmpdir, "list"), encoding="utf-8") as fh:
+    phase1 = parse_rows(fh.read())
+
+bad = False
+app_file = None
+phase1_res = run_batch(phase1, 0, keep_app=True)
+try:
+    for _, ok, line, kept in phase1_res:
+        print(line, flush=True)
+        if not ok:
+            bad = True
+        elif kept is not None:
+            if app_file is None:
+                app_file = kept
+            else:
+                try:
+                    os.unlink(kept)
+                except OSError:
+                    pass
+    phase2 = []
+    if app_file is not None:
+        listed = subprocess.run(
+            ["python3", os.path.join(root, "scripts/list-update-assets.py"), app_file],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if listed.returncode != 0:
+            if listed.stderr:
+                sys.stderr.write(listed.stderr)
+            sys.stderr.write("release-channel: the app's asset list cannot be checked\n")
+            sys.exit(2)
+        phase2 = parse_rows(listed.stdout)
+finally:
+    if app_file is not None:
+        try:
+            os.unlink(app_file)
+        except OSError:
+            pass
+
+for _, ok, line, _ in run_batch(phase2, len(phase1), keep_app=False):
+    print(line, flush=True)
+    if not ok:
+        bad = True
+
+sys.exit(1 if bad else 0)
+PY
   echo "release-channel: every file of $CHECK is there and matches"
   exit 0
 fi

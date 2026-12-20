@@ -237,6 +237,11 @@ impl Layer {
         self.request.is_some()
     }
 
+    /// Sets the Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied directly inside the shaders.
+    pub fn set_tint(&mut self, tint: [f32; 3]) {
+        self.renderer.set_tint(tint);
+    }
+
     /// The picture is drawn onto the screen (`screen`), no swap. Err when GL says so.
     pub fn draw(&mut self, pixels: &[u8], width: u32, height: u32, stride: usize, screen: (u32, u32)) -> Result<(), String> {
         let Some(request) = &self.request else { return Err("no picture settings".into()) };
@@ -258,10 +263,31 @@ impl Layer {
         self.request.as_ref()
     }
 
-    /// pocket-core's direct way on the Brick (`brick_gles`): a 3D core's frame from its framebuffer's texture `src` (`w`×`h` in its
-    /// corner, bottom row first when `bottom_left`), on the GPU, no CPU copy. Drawn by `draw_on`.
+    /// pocket-core's direct way on the Brick (`brick_gles`): binds the core's FBO texture `src` (`w`×`h` inside a
+    /// `tex_size` texture, bottom row first when `bottom_left`) for zero-blit sampling in `draw_on`.
+    pub fn bind_texture(&mut self, src: glow::Texture, w: u32, h: u32, tex_size: (u32, u32), bottom_left: bool) {
+        self.renderer.bind_hw_texture(src, w, h, tex_size, bottom_left);
+    }
+
+    /// Materializes a directly bound core FBO texture into the layer's own upright texture (used on pause handover).
+    pub fn materialize(&mut self) {
+        self.renderer.materialize_hw_texture();
+    }
+
+    /// pocket-core's direct way on the Brick (`brick_gles`): copies a 3D core's frame from its framebuffer's texture `src`
+    /// (`w`×`h` in its corner, bottom row first when `bottom_left`) into the renderer's own texture on the GPU.
     pub fn take_texture(&mut self, src: glow::Texture, w: u32, h: u32, bottom_left: bool) {
         self.renderer.copy_texture(src, w, h, bottom_left);
+    }
+
+    /// Whether the current Picture settings allow zero-blit direct sampling (no CRT/SoftGlow mipmaps or Ambient frame).
+    pub fn can_sample_direct(&self) -> bool {
+        crate::video::can_sample_direct_hw(&self.settings)
+    }
+
+    /// Whether the current Picture settings draw a screen frame (bezel or Ambient) around the picture.
+    pub fn shows_frame(&self) -> bool {
+        self.settings.shows_frame()
     }
 
     /// The picture taken last (`take_texture`) drawn onto the screen (`screen`) with the settings, as `draw` does. No swap.
@@ -274,9 +300,14 @@ impl Layer {
         Ok(())
     }
 
-    /// The picture taken last (`take_texture`) as its texture and size, for a copy on the GPU.
+    /// The picture taken last (`take_texture` or `bind_texture`) as its texture and size, for a copy on the GPU.
     pub fn picture(&self) -> Option<(glow::Texture, u32, u32)> {
         self.renderer.hw_texture()
+    }
+
+    /// Like `picture`, also returning whether row 0 is the bottom row (`bottom_left_origin`).
+    pub fn picture_with_origin(&self) -> Option<(glow::Texture, u32, u32, bool)> {
+        self.renderer.hw_texture_with_origin()
     }
 
     /// The picture taken last, read back (XRGB8888, upright): a photo, a screenshot, a save state's picture, the window's picture

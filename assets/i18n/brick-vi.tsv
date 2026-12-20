@@ -91,3 +91,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Chép game vào các thư mục EASYROMS của dArkOS (mỗi hệ máy một thư mục), rồi khởi động lại pocket-ui.
 Sleep failed. Still on.	Không thể vào chế độ ngủ. Máy vẫn đang bật.
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	Đồng hồ có vẻ sai nên lịch sử chơi và ngày lưu sẽ lệch. Hãy chỉnh trong dArkOS.
+LEDs: On	Đèn LED: Bật
+LEDs: Off	Đèn LED: Tắt
+Night light: On	Ánh sáng đêm: Bật
+Night light: Off	Ánh sáng đêm: Tắt
+Switch Look	Đổi kiểu hình
+LEDs on/off	Bật/tắt đèn LED
+In games: save to the active slot.	Trong game: lưu vào ô đang chọn.
+In games: load the active slot.	Trong game: tải ô đang chọn.
+In games: toggle fast-forward.	Trong game: bật hoặc tắt tua nhanh.
+In games: hold to rewind.	Trong game: giữ để tua ngược.
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	Trong game: chuyển qua Rõ nét, Lưới LCD, Điểm ảnh trong suốt và TV cũ.
+In games: take a screenshot.	Trong game: chụp ảnh màn hình.
+Anywhere: toggle the Brick lights on or off.	Mọi nơi: bật hoặc tắt đèn của Brick.
+Anywhere: toggle Night light on or off.	Mọi nơi: bật hoặc tắt ánh sáng đêm.
+Anywhere: open Recent games.	Mọi nơi: mở Game gần đây.
+In games: open the pause menu.	Trong game: mở menu tạm dừng.
+On the shelf: jump to Favourites.	Trên kệ: chuyển đến Yêu thích.
+On the shelf: open Search.	Trên kệ: mở Tìm kiếm.
+Anywhere: open Quick settings.	Mọi nơi: mở Cài đặt nhanh.
+Does nothing.	Không làm gì.
+FN switch	Công tắc FN
+The Brick's lights, the F1 and F2 keys and the FN switch.	Đèn của Brick, hai phím F1, F2 và công tắc FN.
+LEDs off	Tắt đèn LED
+Temporary override while the side FN switch is down; flipping back restores your setting.	Ghi đè tạm thời khi công tắc FN bên hông gạt xuống; gạt lại sẽ khôi phục cài đặt của bạn.
+Mutes audio while down; restores your saved volume when up.	Tắt tiếng khi gạt xuống; gạt lên sẽ khôi phục âm lượng đã lưu.
+Fast-forwards games while down; keeps your shortcut setting intact.	Tua nhanh game khi gạt xuống; giữ nguyên cài đặt phím tắt của bạn.
+Turns Night light on while down; restores your mode and schedule when up.	Bật ánh sáng đêm khi gạt xuống; gạt lên sẽ khôi phục chế độ và lịch trình của bạn.
+Turns all Brick lights off while down; restores your colours and effects when up.	Tắt toàn bộ đèn trên Brick khi gạt xuống; gạt lên sẽ khôi phục màu sắc và hiệu ứng của bạn.
+Leaves the switch inactive.	Tắt chức năng của công tắc.

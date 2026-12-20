@@ -201,6 +201,8 @@ struct Shots {
 
 struct Gfx {
     surface: Surface<WindowSurface>,
+    /// Last `(width, height)` passed to `surface.resize` so unchanged frames skip redundant EGL resize calls.
+    surface_size: (u32, u32),
     context: PossiblyCurrentContext,
     video: Renderer,
     /// None when its shaders don't compile: the game still runs, without messages.
@@ -386,6 +388,7 @@ struct App {
     /// A start that runs the console's boot screen with a switch-on: the switch-on waits for the boot screen's first light
     /// (`boot_screen::Wait`); None once it has it, and for every other start.
     boot_wait: Option<pocket_ui::boot_screen::Wait>,
+    boot_wait_buf: Vec<u8>,
     /// Woken from sleep and running: the next frame swapped is the first after the wake (`core-frame wake` in the
     /// trace, for `latency.py measure --wake`).
     woke_frame: bool,
@@ -514,9 +517,13 @@ impl App {
         let context = not_current.make_current(&surface).map_err(|e| format!("make current: {e}"))?;
         surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::new(1).unwrap())).ok();
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        let invalidator = pocket_ui::gl_util::FramebufferInvalidator::probe(&gl, |s| {
+            let p = display.get_proc_address(s);
+            if p.is_null() { pocket_ui::gl_util::resolve_egl_proc(s) } else { p }
+        });
 
         pocket_ui::startup::mark("gfx current/GL");
-        let mut video = Renderer::new(gl).map_err(|e| format!("video shaders: {e}"))?;
+        let mut video = Renderer::new_with_invalidator(gl, invalidator).map_err(|e| format!("video shaders: {e}"))?;
         pocket_ui::startup::mark("gfx renderer");
         video.set_frame_source(&self.video_src.0, &frame_dirs());
         // The screen frame doesn't hold up the first frame: read from the cache or drawn on a thread, it fades in when
@@ -534,7 +541,8 @@ impl App {
             }
             None => None,
         };
-        self.gfx = Some(Gfx { surface, context, video, overlay, hw });
+        let init_size = window.inner_size();
+        self.gfx = Some(Gfx { surface, surface_size: (init_size.width.max(1), init_size.height.max(1)), context, video, overlay, hw });
         self.window = Some(window);
         Ok(())
     }
@@ -692,7 +700,10 @@ impl App {
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         self.view = (w, h);
-        gfx.surface.resize(&gfx.context, NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
+        if gfx.surface_size != (w, h) {
+            gfx.surface.resize(&gfx.context, NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
+            gfx.surface_size = (w, h);
+        }
         let aspect = Self::display_aspect(&self.core, &self.video_src.0);
         gfx.video.set_rotation(self.rotate_override.unwrap_or_else(|| self.core.rotation()));
         let t0 = Instant::now();
@@ -705,21 +716,31 @@ impl App {
             _ => None,
         };
         gfx.video.set_squeeze(squeeze);
+        gfx.video.set_tint(self.hud.tint);
         gfx.video.draw(w, h, aspect, &self.video);
         // A boot screen's start: does the picture have light yet (its middle, read before anything is painted over it)?
+        // On 2D software cores inspect `last_frame` directly in RAM (0 GPU pipeline flushes); on 3D hardware cores
+        // sample at most every 4th frame into a reused scratch buffer instead of stalling GL at 60 Hz.
         if let (Some(wait), None, true) = (self.boot_wait.as_mut(), self.shown_at, gfx.video.has_frame()) {
-            let (x, y, pw, ph) = gfx.video.placement(w, h, aspect, &self.video).map_or((0, 0, w, h), |(r, _)| (r.x as u32, r.y as u32, r.w, r.h));
-            let (rw, rh) = ((pw / 2).max(1), (ph / 2).max(1));
-            let mut px = vec![0u8; (rw * rh * 4) as usize];
-            // SAFETY: reads rw x rh RGBA pixels of the back buffer into a buffer of exactly that size, rows packed 4-aligned.
-            unsafe {
-                use glow::HasContext;
-                let gl = gfx.video.gl();
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
-                gl.read_pixels((x + pw / 4) as i32, (h.saturating_sub(y + ph) + ph / 4) as i32, rw as i32, rh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px));
+            if let Some(frame) = self.last_frame.as_ref().filter(|_| gfx.hw.is_none()) {
+                wait.see(pocket_ui::boot_screen::lit_frame(frame), Instant::now());
+            } else if should_sample_boot_wait(self.frames) {
+                let (x, y, pw, ph) = gfx.video.placement(w, h, aspect, &self.video).map_or((0, 0, w, h), |(r, _)| (r.x as u32, r.y as u32, r.w, r.h));
+                let (rw, rh) = ((pw / 2).max(1), (ph / 2).max(1));
+                let need = (rw * rh * 4) as usize;
+                if self.boot_wait_buf.len() != need {
+                    self.boot_wait_buf.resize(need, 0);
+                }
+                // SAFETY: reads rw x rh RGBA pixels of the back buffer into a buffer of exactly that size, rows packed 4-aligned.
+                unsafe {
+                    use glow::HasContext;
+                    let gl = gfx.video.gl();
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+                    gl.read_pixels((x + pw / 4) as i32, (h.saturating_sub(y + ph) + ph / 4) as i32, rw as i32, rh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut self.boot_wait_buf));
+                }
+                wait.see(pocket_ui::boot_screen::lit(&self.boot_wait_buf), Instant::now());
             }
-            wait.see(pocket_ui::boot_screen::lit(&px), Instant::now());
         }
         if let Some(overlay) = gfx.overlay.as_mut() {
             // The first quarter second: the frame around the picture fades in from the black pocket-ui showed around
@@ -739,14 +760,14 @@ impl App {
                     if quads.is_empty() {
                         self.crt_on = false;
                     } else {
-                        overlay.draw_solid(gfx.video.gl(), w, h, &quads);
+                        overlay.draw_solid_tinted(gfx.video.gl(), w, h, &quads, self.hud.tint);
                     }
                 } else {
                     // The game's first picture isn't there yet: it stays dark.
                     overlay.draw_solid(gfx.video.gl(), w, h, &[pocket_ui::crt_on::Quad::new(area, false, 1.0)]);
                 }
             }
-            overlay.draw(gfx.video.gl(), &mut self.hud, w, h);
+            overlay.draw_without_tint(gfx.video.gl(), &mut self.hud, w, h);
         }
         // Bench runs measure what drawing costs (frame styles, effects); waiting for the GPU here
         // would only add latency in play.
@@ -763,6 +784,7 @@ impl App {
         if pocket_ui::frame_dump::on() {
             pocket_ui::frame_dump::capture_screen(gfx.video.read_screen(w, h), w, h);
         }
+        gfx.video.invalidate_screen_aux();
         pocket_ui::mark!("core-swap-begin", "frame={}", self.stats.emulated);
         let swapped = PROGRESS.display(|| gfx.surface.swap_buffers(&gfx.context).ok());
         // A successful swap of a real game picture is evidence it started. Empty/failed swaps are not.
@@ -1036,7 +1058,12 @@ impl App {
             }
             // Fast-forward shows the last frame of a refresh and mutes the sound: the others are run without
             // picture or sound for cores that can skip them (GET_AUDIO_VIDEO_ENABLE). 3D cores make every frame.
-            let skip = ff.is_some() && self.gfx.as_ref().is_some_and(|g| g.hw.is_none());
+            let gfx_has_hw = self.gfx.as_ref().is_some_and(|g| g.hw.is_some());
+            #[cfg(feature = "brick")]
+            let has_brick_gles = self.brick_gles.is_some();
+            #[cfg(not(feature = "brick"))]
+            let has_brick_gles = false;
+            let skip = fast_forward_skip(ff, gfx_has_hw, has_brick_gles);
             // The CPU time of an ordinary refresh, for the exit report's baseline (`RunAhead::note_plain`).
             let plain_c0 = (ff.is_none() && !ran_ahead && runs > 0).then(pocket_ui::run_ahead::thread_cpu_ms);
             #[cfg(feature = "brick")]
@@ -1159,10 +1186,15 @@ impl App {
         let new_picture = frame.is_some();
         // Continue's freeze guard: plain play only (the pause menu returns before this; sleep, rewind, fast-forward and
         // "Where was I?" don't count). Hardware-rendered cores leave no frame here and are never judged.
+        let gfx_has_hw = self.gfx.as_ref().is_some_and(|g| g.hw.is_some());
+        #[cfg(feature = "brick")]
+        let has_brick_gles = self.brick_gles.is_some();
+        #[cfg(not(feature = "brick"))]
+        let has_brick_gles = false;
         if back || ff.is_some() {
             // Rewound or sped through: what stood still before is no evidence about where the game is now.
             self.freeze.forget();
-        } else if judged && ran > 0 && !self.dark && self.gfx.as_ref().is_none_or(|g| g.hw.is_none()) {
+        } else if freeze_guard_eligible(judged, ran, self.dark, gfx_has_hw, has_brick_gles) {
             // Play time as the pacer counts it (a refresh per frame run): no clock of its own (`core_pacing`'s rule).
             let dt = self.period.saturating_mul(ran);
             let all = if home { 0 } else { u32::from(players.iter().fold(0, |a, b| a | b)) };
@@ -1170,7 +1202,18 @@ impl App {
             let last = &self.last_frame;
             self.freeze.play(dt, all, frame.as_ref().map(|f| f.data.as_slice()), || frame.as_ref().or(last.as_ref()).is_some_and(frame_lit));
         }
-        self.hw_frame(av.is_some()); #[cfg(feature = "brick")] let frame = match self.brick_gles.as_mut().and_then(|h| { h.hold_off(self.dark || self.hold || self.crt_on); h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height)) }) { Some(f) => { if let Some(n) = self.resume_in.as_mut() { *n = n.saturating_sub(1); } Some(f) } None => frame };
+        self.hw_frame(av.is_some());
+        #[cfg(feature = "brick")]
+        let frame = match self.brick_gles.as_mut() {
+            Some(h) => {
+                let seen_before = h.frames_seen();
+                h.hold_off(self.dark || self.hold || self.crt_on);
+                let out = h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height));
+                tick_resume_on_hw_frame(&mut self.resume_in, h.frames_seen() > seen_before);
+                out.or(frame)
+            }
+            None => frame,
+        };
         if frame.is_some() {
             let shown_before = std::mem::replace(&mut self.last_frame, frame);
             self.core.recycle(shown_before, Vec::new());
@@ -1295,8 +1338,13 @@ impl App {
                 eprintln!("[hw] {e}");
             }
         }
+        let frame = hw_render::take_frame();
+        if frame.is_some() {
+            // Core context is still current: discard its depth/stencil tile buffers before switching contexts.
+            hw.invalidate_attachments();
+        }
         context.make_current(surface).ok();
-        if let Some((w, h)) = hw_render::take_frame() {
+        if let Some((w, h)) = frame {
             let (fw, fh) = hw.size();
             video.copy_texture(hw.texture(), w.min(fw), h.min(fh), hw.request.bottom_left_origin);
             // Instant resume for 3D cores waits until they present frames with their GL context:
@@ -2358,6 +2406,21 @@ impl App {
                 self.update_strip();
                 self.hud.toast(format!("Over the game: {}", self.ex.over_game.label()));
             }
+            Action::SwitchLook => {
+                if !pocket_ui::kids::Config::load(&data_dir()).on {
+                    let cur_sharp = pocket_ui::pixel_path::sharpness_value(self.video.sharpness);
+                    let cur_eff = pocket_ui::pixel_path::effect_value(self.video.effect);
+                    let (next, sharp, eff) = pocket_ui::look::next_shortcut(cur_sharp, cur_eff, pocket_ui::look::small_gpu());
+                    self.video.set("sharpness", sharp);
+                    self.video.set("effect", eff);
+                    #[cfg(feature = "brick")]
+                    {
+                        self.brick_picture.changed("sharpness", sharp);
+                        self.brick_picture.changed("effect", eff);
+                    }
+                    self.hud.toast(format!("Look: {}", next.label()));
+                }
+            }
         }
     }
 
@@ -2516,7 +2579,7 @@ impl App {
         let cmds: Vec<String> = self.early.take().into_iter().chain(self.commands.try_iter()).collect();
         // Loads, options, cheats, the pause: the game may have changed from outside (`RunAhead::forget`). Pixel Path's
         // requests, night volume steps and audio diagnostics do not disturb run-ahead.
-        if cmds.iter().any(|c| !c.starts_with(pocket_ui::pixel_path::COMMAND) && !c.starts_with("night-volume ") && c.trim() != "audio stats") {
+        if cmds.iter().any(|c| !c.starts_with(pocket_ui::pixel_path::COMMAND) && !c.starts_with("night-volume ") && !c.starts_with("ff-switch ") && c.trim() != "audio stats") {
             self.ex.ahead.forget();
         }
         // Only the newest preview request is worth drawing; it runs after the settings before it.
@@ -2597,6 +2660,10 @@ impl App {
                         }
                     }
                     #[cfg(feature = "brick")]
+                    if let Some(h) = self.brick_gles.as_mut() {
+                        h.drain_for_sleep();
+                    }
+                    #[cfg(feature = "brick")]
                     if pcm_quiet { pocket_ui::fast_switch::announce_paused(); }
                     // The Brick: the CPU at its lowest speed while the game waits in the dark.
                     #[cfg(feature = "brick")]
@@ -2607,6 +2674,9 @@ impl App {
                 CoreCommand::Sleep => {
                     // An already sleeping game still answers a fresh bounded
                     // screen-off request; a stale earlier pause is insufficient.
+                    if let Some(h) = self.brick_gles.as_mut() {
+                        h.drain_for_sleep();
+                    }
                     if self.audio.as_ref().is_none_or(|a| a.hold(true)) {
                         pocket_ui::fast_switch::announce_paused();
                     }
@@ -2710,6 +2780,13 @@ impl App {
                 CoreCommand::Note(text) => self.hud.note(text),
                 CoreCommand::Osd(wire) => self.hud.osd(wire),
                 CoreCommand::NightVolume(step) => pocket_ui::audio::set_night_step(step),
+                CoreCommand::FastForwardSwitch(on) => {
+                    if self.ex.ff_switch != on {
+                        self.ex.ff_switch = on;
+                        let speed = self.ex.cfg.fast_forward.label();
+                        println!("fast-forward switch {} ({speed})", if on { "on" } else { "off" });
+                    }
+                }
                 // "disc next", or "disc <n>" (1-based) from the pause menu's Disc row (`pocket_ui::disc`).
                 // Every step of the change counts (`Core::change_disc`), and only the disc the core reads back is named;
                 // the pause menu waits for the answer and stays open on a refusal (`pocket_ui::disc::Answer`).
@@ -3361,14 +3438,14 @@ fn main() {
     // A Disc row file this game left in a run that crashed (`publish_discs` writes it anew).
     pocket_ui::disc::forget(Path::new(&args[2]));
     // A panic aborts (Cargo.toml); the hook still leaves crash.log and the reason for pocket-ui to show.
-    pocket_ui::crash::install("pocket-core", data_dir(), Some(PathBuf::from(ERROR_FILE)));
-    // Settings → Language for the overlay's notes (`i18n`; one field of settings.json).
-    pocket_ui::i18n::set(pocket_ui::settings::language(&data_dir()));
-    // Settings → Look → Style: Retro's overlays (`retro`) are pixel windows in its palette and type.
-    let (font, retro_colours, retro_letters) = pocket_ui::settings::style(&data_dir());
-    pocket_ui::font_style::set(font);
-    pocket_ui::retro::set_colours(retro_colours);
-    pocket_ui::font_style::set_retro_letters(retro_letters);
+    let data = data_dir();
+    pocket_ui::crash::install("pocket-core", data.clone(), Some(PathBuf::from(ERROR_FILE)));
+    // Single read/parse of settings.json for all launch-time fields (language, style, boot screen, audio, clock).
+    let launch_cfg = pocket_ui::settings::LaunchConfig::load(&data);
+    pocket_ui::i18n::set(launch_cfg.language);
+    pocket_ui::font_style::set(launch_cfg.font);
+    pocket_ui::retro::set_colours(launch_cfg.colours);
+    pocket_ui::font_style::set_retro_letters(launch_cfg.retro_letters);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
     let bench = arg("--bench").and_then(|s| s.parse().ok()).map(Duration::from_secs);
     unsafe {
@@ -3462,7 +3539,7 @@ fn main() {
             println!("softpatch: migrated {} saves and {} state files from pre-0.10 layout", migrated.saves_copied, migrated.states_copied);
         }
     }
-    let settings = GameSettings::load(&data_dir(), &system, &rom);
+    let settings = GameSettings::load(&data, &system, &rom);
     let saved = core_options::saved_from(&settings.values);
     let core_so = Path::new(&args[1]);
     let core_id = core_options::core_id(core_so);
@@ -3536,7 +3613,7 @@ fn main() {
     let auto = pocket_ui::slots::auto_path(&states);
     let mut boot_ran = false;
     let boot_missing = match pocket_ui::boot_screen::for_start(&pocket_ui::boot_screen::Start {
-        on: pocket_ui::settings::boot_screen(&data_dir()),
+        on: launch_cfg.boot_screen,
         auto: &auto,
         skip_resume: std::env::var_os(pocket_ui::frozen::SKIP_RESUME_ENV).is_some(),
         handed_over: std::env::var_os(pocket_ui::showcase::STATE_ENV).is_some(),
@@ -3554,6 +3631,9 @@ fn main() {
         pocket_ui::boot_screen::Boot::Missing(file) => Some(file),
         pocket_ui::boot_screen::Boot::NotHere => None,
     };
+    if core_id == "nodosumi" {
+        pocket_ui::vfs::prepare_nodosumi_dc_dir(&dc_cards, boot_ran);
+    }
     let option_layers = core_options::OptionLayers {
         underlay: ra_options,
         recommended,
@@ -3628,9 +3708,9 @@ fn main() {
         core.name, core.av.geometry.base_width, core.av.geometry.base_height, core.av.geometry.aspect_ratio, core.av.timing.fps, core.av.timing.sample_rate
     );
 
-    // Settings of this console/game from the pause menu; a crashed run's CPU/fan changes come back first.
-    let data = data_dir();
-    let values = GameSettings::load(&data, &system, &rom).effective();
+    // Reuse the single GameSettings load from above for extras and video settings.
+    let values = settings.effective();
+    let kids_on = pocket_ui::kids::Config::load(&data).on;
     // The CPU is this game's only once the game before (a port's session, a handed-over pocket-core) has put it back:
     // its caps would otherwise be noted as the system's (`power::Lease`). Held until the
     // restore at the end; uncontended it is one `flock`.
@@ -3638,14 +3718,14 @@ fn main() {
     Power::system().recover();
     // Game rumble for every game (Settings > Controls): off wins over this game's Rumble row.
     pocket_ui::rumble::load_games_rumble(&data);
-    let mut ex = Extras::new(&values, Power::system());
+    let mut ex = Extras::new(&values, Power::system().with_system(&system));
     // Run-ahead looks at the core's RetroArch info file and the system when it is switched on (`run_ahead`).
     ex.ahead.set_core(core_so, &system);
-    // The Brick's F1 and F2 do what Settings > F1 button / F2 button say (quick save and load unless chosen otherwise).
+    // The Brick's F1 and F2 do what Settings > Lights & buttons say (quick save and load unless chosen otherwise).
     #[cfg(feature = "brick")]
     if pocket_ui::device::brick() {
         let keys = pocket_ui::brick_hw::FKeys::load(&data);
-        ex.hotkeys.lock().unwrap().set_f_keys([pocket_ui::hotkeys::action_of(keys.f1), pocket_ui::hotkeys::action_of(keys.f2)]);
+        ex.hotkeys.lock().unwrap().set_f_keys_from(keys);
     }
     if let Some(n) = arg("--run-ahead") {
         ex.set("run_ahead", n);
@@ -3694,11 +3774,11 @@ fn main() {
 
     // The sound device is opened while the window and GL come up (`resumed` takes it): connecting to PipeWire took
     // 13-18 ms in the virtual device.
-    pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data));
+    pocket_ui::audio::set_mono(launch_cfg.mono_audio);
     // The pause menu's and quick settings' pill writes the time as Settings → Screen & sound → Clock says.
-    pocket_ui::status_corner::set_clock_format(pocket_ui::settings::clock_format(&data));
+    pocket_ui::status_corner::set_clock_format(launch_cfg.clock_format);
     pocket_ui::audio::set_night_step(load_reconciled_night_step(&data));
-    pocket_ui::audio::set_headphone_pause(pocket_ui::settings::headphone_pause(&data));
+    pocket_ui::audio::set_headphone_pause(launch_cfg.headphone_pause);
     pocket_ui::audio::set_disconnect_mute(false);
     let headphones_disconnected = Arc::new(AtomicBool::new(false));
     let night_data = data.clone();
@@ -3762,7 +3842,7 @@ fn main() {
         states,
         active_patches,
         commands,
-        video: VideoSettings::load(&data, &system, &rom),
+        video: VideoSettings::from_effective(&values, kids_on),
         slot: slots::current(&data, &system, &save_stem),
         album: pocket_ui::album::Camera::start(&data, &system, &rom, pocket_ui::album::on(&data)),
         album_ring: std::collections::VecDeque::new(),
@@ -3780,6 +3860,7 @@ fn main() {
         crt_started: false,
         crt_screen: pocket_ui::crt_on::screen(),
         boot_wait: (boot_ran && pocket_ui::startup::held() && pocket_ui::crt_on::wanted()).then(pocket_ui::boot_screen::Wait::default),
+        boot_wait_buf: Vec::new(),
         woke_frame: false,
         held_mask: [0; players::MAX],
         ds_pad: [pocket_ui::ds_pad::Pad::default(); players::MAX],
@@ -3830,7 +3911,7 @@ fn main() {
     // gets its state once it has presented frames with its GL context (see `hw_frame`).
     if bench.is_none() {
         if hw_render::requested().is_some() {
-            app.resume_in = Some(30);
+            app.resume_in = Some(resume_delay(&core_id));
         } else {
             app.resume();
         }
@@ -4392,6 +4473,102 @@ mod teardown_tests {
             assert_eq!(pacer.missed(), 0, "{label}: wake gap must not count as missed frames");
         }
     }
+
+    #[test]
+    fn fast_forward_skips_frames_for_2d_and_software_cores_but_not_3d_cores() {
+        let ff = Some(pocket_ui::play_speed::FastForward::parse("2"));
+        // Plain Linux 2D (gfx without hw) and Brick/software 2D (no gfx, no brick_gles) both skip skipped frames.
+        assert!(super::fast_forward_skip(ff, false, false));
+        // Hardware-rendered 3D cores on Linux GL or Brick GLES render every frame.
+        assert!(!super::fast_forward_skip(ff, true, false));
+        assert!(!super::fast_forward_skip(ff, false, true));
+        // Normal play never skips.
+        assert!(!super::fast_forward_skip(None, false, false));
+    }
+
+    #[test]
+    fn freeze_guard_excludes_both_linux_and_brick_hardware_cores() {
+        assert!(super::freeze_guard_eligible(true, 1, false, false, false));
+        assert!(!super::freeze_guard_eligible(true, 1, false, true, false));
+        assert!(!super::freeze_guard_eligible(true, 1, false, false, true));
+        assert!(!super::freeze_guard_eligible(false, 1, false, false, false));
+        assert!(!super::freeze_guard_eligible(true, 0, false, false, false));
+        assert!(!super::freeze_guard_eligible(true, 1, true, false, false));
+    }
+
+    #[test]
+    fn resume_delay_matches_per_core_3d_bootstrap_needs() {
+        // PPSSPP needs a longer GE/display bootstrap window than N64/Dreamcast, but still well under 30 frames.
+        assert_eq!(super::resume_delay("ppsspp"), 18);
+        assert!(super::resume_delay("ppsspp") < 30);
+        // N64 and Dreamcast cores are ready quickly (~5 frames).
+        for fast in ["mupen64plus_next", "mupen64plus", "parallel_n64", "arq_n64", "flycast", "nodosumi"] {
+            assert_eq!(super::resume_delay(fast), 5, "{fast}");
+        }
+        // Unknown/other 3D cores use a conservative 10-frame default rather than a blanket 30-frame stall.
+        assert_eq!(super::resume_delay("swanstation"), 10);
+        assert_eq!(super::resume_delay("kronos"), 10);
+    }
+
+    #[test]
+    fn boot_wait_sampling_skips_redundant_60hz_gpu_readbacks() {
+        // First two frames sample immediately so an already-lit boot screen never waits; afterwards every 4th frame.
+        let sampled: Vec<u64> = (0..60).filter(|&f| super::should_sample_boot_wait(f)).collect();
+        assert!(sampled.contains(&0) && sampled.contains(&1));
+        assert!(sampled.len() <= 17, "expected <= 17 readbacks per 60 frames, got {}", sampled.len());
+    }
+
+    #[test]
+    fn resume_in_ticks_on_direct_brick_frames_after_early_claim() {
+        // PPSSPP needs 18 frames before auto-resume while Brick claims direct mode after 8 frames:
+        // direct frames (returning None from BrickGles::frame) still increment `frames_seen` and must decrement `resume_in`.
+        let mut resume_in = Some(super::resume_delay("ppsspp"));
+        for _ in 0..18 {
+            super::tick_resume_on_hw_frame(&mut resume_in, true);
+        }
+        assert_eq!(resume_in, Some(0));
+        // Duped frames (no new HW frame presented) must not decrement the countdown.
+        let mut duped = Some(5);
+        super::tick_resume_on_hw_frame(&mut duped, false);
+        assert_eq!(duped, Some(5));
+    }
+}
+
+/// Decrements a pending 3D auto-resume countdown whenever the hardware core presented a new frame
+/// (whether read back to CPU or presented via Brick zero-blit direct mode).
+fn tick_resume_on_hw_frame(resume_in: &mut Option<u32>, frame_presented: bool) {
+    if frame_presented {
+        if let Some(n) = resume_in.as_mut() {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
+/// Frames a 3D hardware-rendered core runs after GL context setup before auto-resume loads its state.
+fn resume_delay(core_id: &str) -> u32 {
+    match core_id {
+        "ppsspp" => 18,
+        "mupen64plus_next" | "mupen64plus" | "parallel_n64" | "arq_n64" | "flycast" | "nodosumi" => 5,
+        _ => 10,
+    }
+}
+
+/// Cadence for `boot_wait` `glReadPixels` on 3D cores: sample frame 0/1 immediately and every 4th frame thereafter.
+fn should_sample_boot_wait(frames: u64) -> bool {
+    frames <= 1 || frames % 4 == 0
+}
+
+/// Whether fast-forward skips video and audio on non-final emulated frames in a refresh.
+/// Software and 2D cores (including devices where `gfx` is `None`) can skip intermediate frames;
+/// hardware-rendered 3D cores (`gfx.hw` or Brick GLES) must render every frame.
+fn fast_forward_skip(ff: Option<pocket_ui::play_speed::FastForward>, gfx_has_hw: bool, has_brick_gles: bool) -> bool {
+    ff.is_some() && !gfx_has_hw && !has_brick_gles
+}
+
+/// Whether Continue's freeze guard judges this refresh. Hardware-rendered 3D cores on either
+/// Linux GL or Brick GLES leave no software frame here and are excluded.
+fn freeze_guard_eligible(judged: bool, ran: u32, dark: bool, gfx_has_hw: bool, has_brick_gles: bool) -> bool {
+    judged && ran > 0 && !dark && !gfx_has_hw && !has_brick_gles
 }
 
 #[cfg(test)]

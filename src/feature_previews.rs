@@ -2522,7 +2522,7 @@ pub fn paint_lower_tour_preview(c: &mut Canvas, text: &mut Text, preview: &crate
             // Paint the real dark companion deck live on the lower panel so the player sees the exact in-game experience.
             palette::scoped(0, || {
                 use crate::companion_deck::{self as deck, Model, Page, Reading, SlotCard, Trophies};
-                let scene = sample_scene(240, 160);
+                let scene = std::sync::Arc::new(sample_scene(240, 160));
                 let now_secs = 1_760_000_000u64;
                 let slots = [
                     SlotCard { filled: true, picture: Some(scene.clone()), saved_at: Some(now_secs - 180) },

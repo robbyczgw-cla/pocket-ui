@@ -628,6 +628,38 @@ pub fn footer_top(text: &mut Text, desc: &str, w: i32, h: i32, pill_x: i32, line
     (footer_baseline(h) - (n as i32 - 1).max(0) * type_scale::line(px, 10) - 2 * type_scale::mid(px), n)
 }
 
+/// Fixed top y reserved for a footer of up to `lines` lines on a screen `screen_h` high, independent of how many
+/// lines the currently highlighted row's description wraps to (`SMALL` at the active text size). Callers sizing
+/// scrolling lists or panels above `kit::footer` should use this (or `footer_stable_top`) so visible row counts
+/// and row heights never jump while moving between short and long descriptions.
+pub fn footer_reserved_top(screen_h: i32, lines: usize) -> i32 {
+    let lines = lines.max(1) as i32;
+    let step = type_scale::line(SMALL, 10);
+    (footer_baseline(screen_h) - lines * step).min(hint_bar_top(screen_h))
+}
+
+/// Stable top y reserved across every description of a page (each capped at `lines`), so a list with varying
+/// description lengths never changes visible row count as selection moves, while still not reserving unused lines
+/// above the page's tallest actual description.
+pub fn footer_stable_top<'a>(
+    text: &mut Text,
+    w: i32,
+    h: i32,
+    pill_x: i32,
+    lines: usize,
+    descs: impl IntoIterator<Item = &'a str>,
+) -> i32 {
+    let mut top = hint_bar_top(h);
+    for d in descs {
+        if d.trim().is_empty() {
+            continue;
+        }
+        let (t, _) = footer_top(text, d, w, h, pill_x, lines);
+        top = top.min(t);
+    }
+    top
+}
+
 /// The words of a line as it may break: at plain spaces only. A no-break space (French "Complet\u{a0}:") holds its two
 /// sides together; `split_whitespace` broke there and joined them again with a plain space, so ":" could start a line.
 /// A lone "&" holds the words on both sides of it ("Lights & buttons", a page's name): it never starts or ends a line

@@ -433,6 +433,8 @@ impl Ui {
         }
         let saved_keys = card.path().join("template-data/brick-keys.json");
         if saved_keys.exists() { std::fs::copy(saved_keys, data.join("brick-keys.json")).unwrap(); }
+        let saved_slider = card.path().join("template-data/brick-slider");
+        if saved_slider.exists() { std::fs::copy(saved_slider, data.join("brick-slider")).unwrap(); }
         std::fs::copy(card.path().join("template-run-game"), run.join("run-game")).unwrap();
         std::fs::write(run.join("wakealarm"), "+3600").unwrap();
         let log = std::fs::File::create(run.join("ui.log")).unwrap();
@@ -3159,7 +3161,7 @@ fn bricks_fkeys_are_reachable_changeable_and_kept_after_restart() {
     ui.settled(&["start"]).unwrap();
     open_category(&mut ui, "Controls");
     let mut frame = open_named(&mut ui, "Lights & buttons");
-    for (row, wanted) in [("F1 button", "Quick load"), ("F2 button", "Screenshot")] {
+    for (row, wanted) in [("F1 button", "Quick load"), ("F2 button", "Fast-forward")] {
         for _ in 0..MAX_WALK {
             if frame.focused().is_some_and(|s| s.starts_with(row)) { break; }
             frame = ui.settled(&["down"]).unwrap();
@@ -3171,7 +3173,7 @@ fn bricks_fkeys_are_reachable_changeable_and_kept_after_restart() {
     let saved = card.path().join("run-1/data/brick-keys.json");
     let keys: serde_json::Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
     assert_eq!(keys["f1"], "load");
-    assert_eq!(keys["f2"], "screenshot");
+    assert_eq!(keys["f2"], "fast_forward");
     drop(ui);
     std::fs::copy(saved, card.path().join("template-data/brick-keys.json")).unwrap();
     let mut ui = Ui::start(&card, &BRICK, true, 2, &[]);
@@ -3179,7 +3181,47 @@ fn bricks_fkeys_are_reachable_changeable_and_kept_after_restart() {
     open_category(&mut ui, "Controls");
     let frame = open_named(&mut ui, "Lights & buttons");
     assert!(frame.text().lines().any(|s| s == "Quick load"), "F1 action after restart: {}", frame.text());
-    assert!(frame.text().lines().any(|s| s == "Screenshot"), "F2 action after restart: {}", frame.text());
+    assert!(frame.text().lines().any(|s| s == "Fast-forward"), "F2 action after restart: {}", frame.text());
+}
+
+#[cfg(feature = "brick")]
+#[test]
+fn bricks_fn_switch_cycles_modes_saves_and_persists_after_restart() {
+    let card = Card::new(&BRICK);
+    let mut ui = Ui::start(&card, &BRICK, true, 1, &[]);
+    ui.settled(&["start"]).unwrap();
+    open_category(&mut ui, "Controls");
+    let mut frame = open_named(&mut ui, "Lights & buttons");
+    for _ in 0..MAX_WALK {
+        if frame.focused().is_some_and(|s| s.starts_with("FN switch")) { break; }
+        frame = ui.settled(&["down"]).unwrap();
+    }
+    assert!(frame.focused().is_some_and(|s| s.starts_with("FN switch")), "FN switch row missing: {}", frame.text());
+    assert!(frame.text().lines().any(|s| s == "Mute"), "default FN switch is Mute: {}", frame.text());
+    for (wanted_label, wanted_file) in [
+        ("Fast-forward", "fast_forward"),
+        ("Night light", "night_light"),
+        ("LEDs off", "leds_off"),
+        ("Nothing", "nothing"),
+        ("Mute", "mute"),
+        ("Night light", "night_light"),
+    ] {
+        // Step right once except when jumping from Mute to Night light (2 steps).
+        if wanted_label == "Night light" && wanted_file == "night_light" && frame.text().lines().any(|s| s == "Mute") {
+            frame = ui.settled(&["right"]).unwrap();
+        }
+        frame = ui.settled(&["right"]).unwrap();
+        assert!(frame.text().lines().any(|s| s == wanted_label), "expected {wanted_label}: {}", frame.text());
+        let saved = std::fs::read_to_string(card.path().join("run-1/data/brick-slider")).unwrap();
+        assert_eq!(saved.trim(), wanted_file);
+    }
+    drop(ui);
+    std::fs::copy(card.path().join("run-1/data/brick-slider"), card.path().join("template-data/brick-slider")).unwrap();
+    let mut ui = Ui::start(&card, &BRICK, true, 2, &[]);
+    ui.settled(&["start"]).unwrap();
+    open_category(&mut ui, "Controls");
+    let frame = open_named(&mut ui, "Lights & buttons");
+    assert!(frame.text().lines().any(|s| s == "Night light"), "FN switch mode after restart: {}", frame.text());
 }
 /// Launching asks for a response paint even without a window. That paint must
 /// not replace the explicitly captured input's feedback while its reader waits.

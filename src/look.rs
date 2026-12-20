@@ -47,6 +47,22 @@ impl Look {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Look::Clean => "Clean",
+            Look::Smooth => "Smooth",
+            Look::Soft => "Soft",
+            Look::Bloom => "Bloom",
+            Look::LcdGrid => "LCD grid",
+            Look::SimpleTex => "SimpleTex",
+            Look::PixelTransparency => "Pixel Transparency",
+            Look::Scanlines => "Scanlines",
+            Look::OldTv => "Old TV",
+            Look::Trinitron => "Trinitron",
+            Look::Custom => "Custom",
+        }
+    }
+
     pub fn from_value(v: &str) -> Option<Look> {
         ALL.into_iter().find(|l| l.value() == v)
     }
@@ -175,6 +191,25 @@ pub fn explain(look: Look, gba_colours: bool) -> &'static str {
     }
 }
 
+/// The four Looks cycled by the Brick F1/F2 "Switch Look" shortcut (Clean -> LCD grid -> Pixel Transparency -> Old TV).
+pub const SHORTCUT_LOOKS: [Look; 4] = [Look::Clean, Look::LcdGrid, Look::PixelTransparency, Look::OldTv];
+
+/// Cycles to the next Look in [`SHORTCUT_LOOKS`] (skipping heavy CRT effects on `small_gpu`), returning the chosen Look
+/// and its canonical `(sharpness, effect)` pair.
+pub fn next_shortcut(sharpness: &str, effect: &str, small_gpu: bool) -> (Look, &'static str, &'static str) {
+    let available: Vec<Look> = SHORTCUT_LOOKS
+        .into_iter()
+        .filter(|l| l.canonical_for(small_gpu).is_some_and(|(_, e)| effect_full_speed(e, small_gpu)))
+        .collect();
+    let current = derive(sharpness, effect, None);
+    let next = match available.iter().position(|&l| l == current) {
+        Some(i) => available[(i + 1) % available.len()],
+        None => available[0],
+    };
+    let (s, e) = next.canonical_for(small_gpu).unwrap_or(("crisp", "none"));
+    (next, s, e)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +315,28 @@ mod tests {
         assert_eq!(derive("crisp", "pixeltrans", Some("gba")), Look::PixelTransparency);
         assert_eq!(derive("sharp", "pixeltrans", Some("gb")), Look::PixelTransparency);
         assert_eq!(derive("crisp", "trinitron", Some("snes")), Look::Trinitron);
+    }
+
+    #[test]
+    fn shortcut_cycles_clean_lcd_pixel_transparency_and_old_tv() {
+        let mut pair = ("crisp", "none");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let (look, s, e) = next_shortcut(pair.0, pair.1, false);
+            seen.push(look);
+            pair = (s, e);
+        }
+        assert_eq!(seen, [Look::LcdGrid, Look::PixelTransparency, Look::OldTv, Look::Clean]);
+        // Small GPUs skip Old TV automatically.
+        let mut small = ("crisp", "none");
+        let mut small_seen = Vec::new();
+        for _ in 0..3 {
+            let (look, s, e) = next_shortcut(small.0, small.1, true);
+            small_seen.push(look);
+            small = (s, e);
+        }
+        assert_eq!(small_seen, [Look::LcdGrid, Look::PixelTransparency, Look::Clean]);
+        // Any custom or unrelated look steps cleanly to Clean.
+        assert_eq!(next_shortcut("soft", "scanlines", false).0, Look::Clean);
     }
 }

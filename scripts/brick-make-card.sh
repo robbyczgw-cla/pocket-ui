@@ -25,14 +25,22 @@ VERSION=${5:-brick-$COMMIT}
 die() { echo "brick-make-card: $*" >&2; exit 1; }
 for f in pocket-ui pocket-core pocket-fb brick-hw brick-egl; do [ -f "$BINS/$f" ] || die "$BINS/$f is missing"; done
 for f in libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libffi.so.8; do [ -e "$LIBS/$f" ] || die "$LIBS/$f is missing"; done
-for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do [ -f "$CORES/cores/${c}_libretro.so" ] || die "core $c is missing in $CORES/cores"; done
+for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast nodosumi gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do [ -f "$CORES/cores/${c}_libretro.so" ] || die "core $c is missing in $CORES/cores"; done
+sum256() { (command -v sha256sum >/dev/null && sha256sum "$1" || shasum -a 256 "$1") | cut -d' ' -f1; }
+for core in ppsspp flycast nodosumi; do
+  so=${core}_libretro.so
+  expected=$(awk -v id="$core" -v so="$so" '$1 == id && $3 == so {print $4}' "$CORES/CORES.txt")
+  [ -s "$CORES/cores/$so" ] && [ -n "$expected" ] && [ "$expected" = "$(sum256 "$CORES/cores/$so")" ] || die "$so does not match CORES.txt"
+done
+# Refuse older kits even when their manifest still matches their binaries.
+python3 -I "$HERE/brick-elf-exports.py" "$CORES/cores/ppsspp_libretro.so" retro_init --not _ZN4xbrz GetAarch64Info _ZN19TextureScalerCommon9ScaleXBRZ \
+  || die "rebuild PPSSPP without xBRZ and cpu_features"
 for f in tailscale tailscaled curl dropbearmulti syncthing; do [ -f "$PARTS/bin/$f" ] || die "$PARTS/bin/$f is missing (scripts/brick-remote-parts.sh)"; done
 for f in bin/bash bin/portmaster-exec licences/bash/LICENSE sources/bash-5.2.37.tar.gz PORTMASTER-PARTS.txt portmaster-exec.source.sha256; do
   [ -s "$PORTMASTER_PARTS/$f" ] || die "$PORTMASTER_PARTS/$f is missing (scripts/brick-portmaster-parts.sh)"
 done
 # The prebuilt port helper must come from this tree's source, unchanged since: an older one would ship without its
 # cleanup fixes (Rockbox's folder was deleted through a bind by the 0.8.0 helper).
-sum256() { (command -v sha256sum >/dev/null && sha256sum "$1" || shasum -a 256 "$1") | cut -d' ' -f1; }
 [ "$(cat "$PORTMASTER_PARTS/portmaster-exec.source.sha256")" = "$(printf 'source %s\nbinary %s' "$(sum256 "$ROOT/deploy/brick/portmaster-exec.c")" "$(sum256 "$PORTMASTER_PARTS/bin/portmaster-exec")")" ] \
   || die "$PORTMASTER_PARTS/bin/portmaster-exec is not the one built from this deploy/brick/portmaster-exec.c: rebuild it (scripts/brick-portmaster-parts.sh)"
 [ -s "$CORES/assets/bios/scummvm/extra/sky.cpt" ] && [ -s "$CORES/assets/bios/scummvm/theme/scummmodern.zip" ] || die "ScummVM engine data/theme bundle is missing"
@@ -136,8 +144,8 @@ if ! find "$P/licences/cores/fbneo" -iname license.txt -path '*src*' 2>/dev/null
   set -- "$CORES"/sources/fbneo-*.tar.gz
   [ -f "$1" ] && tar -xzOf "$1" src/license.txt >"$P/licences/cores/fbneo/license.txt" 2>/dev/null || die "FBNeo's src/license.txt is not in its source archive"
 fi
-# The three non-commercial cores carry their own licence text word for word (their terms: free to pass on, never to sell).
-for f in snes9x/LICENSE picodrive/COPYING; do [ -s "$P/licences/cores/$f" ] || die "licences/cores/$f is missing"; done
+# Require the licence texts for the three non-commercial cores and both Nodosumi notices.
+for f in snes9x/LICENSE picodrive/COPYING nodosumi/LICENSE.txt nodosumi/COPYRIGHT.md; do [ -s "$P/licences/cores/$f" ] || die "licences/cores/$f is missing"; done
 find "$P/licences/cores/fbneo" -iname license.txt | xargs grep -l "You may not sell" 2>/dev/null | grep -q . || die "FBNeo's licence text is missing"
 python3 -I - "$ROOT/scripts/core-licences.txt" "$CORES/CORES.txt" "$ROOT/deploy/brick/core-licences.txt" >"$P/licences/CORES-LICENCES.txt" <<'PY'
 import sys
@@ -222,7 +230,7 @@ readme cps2 "Capcom Play System II: ZIP ROM sets matching FBNeo f3b7749. Keep ar
 readme cps3 "Capcom Play System III: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
 readme n64 "Nintendo 64 games (.z64, .n64, .v64, or .zip). Played by mupen64plus_next on the GPU."
 readme psp "PSP games (.iso, .cso, .pbp, or .chd). Played by PPSSPP on the GPU."
-readme dreamcast "Dreamcast games (.cdi, .gdi, .chd, .cue, or .m3u). Experimental: Flycast on the GPU, not at full speed (Virtua Tennis 2: 37 fps). Its BIOS files go in ../bios/dc/ (see the README there)."
+readme dreamcast "Dreamcast games (.cdi, .gdi, .chd, .cue, or .m3u). Dreamcast support is experimental. Flycast is the default. You can choose Nodosumi under Runs on. Each uses separate save states and memory cards. Put BIOS files in ../bios/dc/."
 mkdir -p "$CARD/Roms/bios/dc"
 readme bios/dc "Dreamcast BIOS, put here by the owner: dc_boot.bin and dc_flash.bin (from your own console). The card does not include them. Flycast starts without them on its built-in replacement, with lower compatibility."
 readme fds "Famicom Disk System games (.fds or ZIP). Put disksys.rom in Roms/bios."

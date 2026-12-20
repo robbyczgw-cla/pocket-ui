@@ -156,38 +156,74 @@ static void pin_setup(int pin, const char *dir) {
 
 static int slider_value(void) { return sys_read("sys/class/gpio/gpio243/value"); }
 
-/* Settings > Mute slider: "nothing" in the file BRICK_SLIDER_CFG (<data>/brick-slider) leaves the slider without effect (and un-mutes at
- * once); anything else, or no file, is the default: the slider mutes. */
-static int slider_does_nothing(void) {
+/* Settings > Lights & buttons > FN switch: only an absent/empty file or explicit "mute" in
+ * BRICK_SLIDER_CFG (<data>/brick-slider) drives audio mute. Any other mode (nothing,
+ * fast_forward, night_light, leds_off) leaves volume unmuted and is handled as a RAM overlay by
+ * pocket-ui via BRICK_SLIDER_STATE. */
+static int slider_is_mute(void) {
   const char *f = getenv("BRICK_SLIDER_CFG");
-  char buf[16] = {0};
-  if (!f || !*f) return 0;
+  char buf[32] = {0};
+  if (!f || !*f) return 1;
   FILE *fp = fopen(f, "r");
-  if (!fp) return 0;
+  if (!fp) return 1;
   if (!fgets(buf, sizeof buf, fp)) buf[0] = 0;
   fclose(fp);
-  return strncmp(buf, "nothing", 7) == 0;
+  char *s = buf;
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = 0;
+  return n == 0 || strcmp(s, "mute") == 0;
+}
+
+static void publish_slider_state(const char *path, int active, unsigned long seq) {
+  if (!path || !*path) return;
+  char tmp[640];
+  snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  FILE *fp = fopen(tmp, "w");
+  if (!fp) return;
+  fprintf(fp, "%d %lu\n", active ? 1 : 0, seq);
+  fclose(fp);
+  rename(tmp, path);
 }
 
 static int slider_watch(void) {
   const char *cmd = getenv("BRICK_SLIDER_CMD");
   if (!cmd || !*cmd) { fprintf(stderr, "brick-hw: BRICK_SLIDER_CMD is not set\n"); return 2; }
+  const char *state_path = getenv("BRICK_SLIDER_STATE");
   const char *m = getenv("BRICK_SLIDER_MUTED");
-  int muted_at = m && *m == '0' ? 0 : 1;   /* the slider down (1) is muted on the real Brick (03.11., its owner) */
+  int muted_at = m && *m == '0' ? 0 : 1;   /* the slider down (1) is active on the real Brick */
   pin_setup(243, "in");
-  int last = -2;
+  int last_mute = -2;
+  int last_phys = -2;
+  unsigned long seq = 0;
   for (;;) {
     int v = slider_value();
-    /* The state the speaker should have: the slider's, unless the player turned the slider off (2 = unmute for that). */
-    int want = v < 0 ? -1 : slider_does_nothing() ? 0 : (v == muted_at ? 1 : 0);
-    if (want >= 0 && want != last) {
-      char line[700];
-      snprintf(line, sizeof line, "%s %s", cmd, want ? "mute" : "unmute");
-      fprintf(stderr, "brick-hw: slider %d: %s\n", v, line);
-      if (system(line) != 0) fprintf(stderr, "brick-hw: %s failed\n", line);
-      last = want;
+    if (v >= 0) {
+      int active = (v == muted_at) ? 1 : 0;
+      /* Debounce transitions after startup so switch chatter does not spam overlays or audio. */
+      if (last_phys >= 0 && active != last_phys) {
+        usleep(50000);
+        int confirm = slider_value();
+        if (confirm < 0 || ((confirm == muted_at) ? 1 : 0) != active) {
+          usleep(100000);
+          continue;
+        }
+      }
+      if (active != last_phys) {
+        last_phys = active;
+        seq++;
+        publish_slider_state(state_path, active, seq);
+      }
+      int want_mute = slider_is_mute() ? active : 0;
+      if (want_mute != last_mute) {
+        char line[700];
+        snprintf(line, sizeof line, "%s %s", cmd, want_mute ? "mute" : "unmute");
+        fprintf(stderr, "brick-hw: slider %d: %s\n", v, line);
+        if (system(line) != 0) fprintf(stderr, "brick-hw: %s failed\n", line);
+        last_mute = want_mute;
+      }
     }
-    usleep(250000);
+    usleep(150000);
   }
 }
 

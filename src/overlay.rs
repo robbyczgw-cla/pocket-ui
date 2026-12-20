@@ -435,28 +435,8 @@ void main() {
 
 impl Overlay {
     pub fn new(gl: &glow::Context) -> Result<Overlay, String> {
+        let program = crate::video_program::ProgramCache::for_context(gl).compile_or_load(gl, VS, FS)?;
         unsafe {
-            let program = gl.create_program()?;
-            let mut shaders = Vec::new();
-            for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
-                let sh = gl.create_shader(kind)?;
-                // GLSL 3.30 on a desktop OpenGL context (3D cores, see `video::glsl_for`).
-                gl.shader_source(sh, &crate::video::glsl_for(gl, src));
-                gl.compile_shader(sh);
-                if !gl.get_shader_compile_status(sh) {
-                    return Err(gl.get_shader_info_log(sh));
-                }
-                gl.attach_shader(program, sh);
-                shaders.push(sh);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
-            for sh in shaders {
-                gl.detach_shader(program, sh);
-                gl.delete_shader(sh);
-            }
             let piece = || -> Result<Piece, String> {
                 let texture = gl.create_texture()?;
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -496,14 +476,24 @@ impl Overlay {
         }
     }
 
-    /// Draws whatever the HUD currently shows. Cheap when nothing does.
+    /// Draws whatever the HUD currently shows (including the fullscreen tint pass if `hud.tint != [1.0; 3]`).
     pub fn draw(&mut self, gl: &glow::Context, hud: &mut Hud, view_w: u32, view_h: u32) {
+        self.draw_inner(gl, hud, view_w, view_h, true);
+    }
+
+    /// Draws whatever the HUD currently shows when the scene shaders (`video.frag`, `bezel.frag`, `ambient_blit.frag`)
+    /// have already applied `hud.tint` via `u_tint`, skipping the fullscreen multiply pass completely.
+    pub fn draw_without_tint(&mut self, gl: &glow::Context, hud: &mut Hud, view_w: u32, view_h: u32) {
+        self.draw_inner(gl, hud, view_w, view_h, false);
+    }
+
+    fn draw_inner(&mut self, gl: &glow::Context, hud: &mut Hud, view_w: u32, view_h: u32, apply_tint: bool) {
         self.view_w = view_w;
         let toast = hud.toast_text().to_string();
         let fps = if hud.show_fps { hud.fps_text.clone() } else { String::new() };
         let osd_text = hud.osd_text().to_string();
         let texts = [fps, hud.badge.clone(), toast, osd_text];
-        let tinted = hud.tint != [1.0; 3];
+        let tinted = apply_tint && hud.tint != [1.0; 3];
         // The unlock card: which one, and whether its badge is in (a badge arriving later redraws it).
         let unlock_key = hud.current_unlock().map(|u| format!("{}:{}", u.id, u.badge.is_some()));
         let eject = hud.ejecting();
@@ -751,19 +741,13 @@ impl Overlay {
             gl.uniform_1_i32(self.tex.as_ref(), 0);
             let ndc = |px: f32, total: f32| px / total * 2.0 - 1.0;
             for q in quads {
-                if let Some(rgb) = q.color {
-                    // A coloured quad (the AV channel's blue): its colour into the tint texture, once per colour.
-                    let px = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
-                    gl.bind_texture(glow::TEXTURE_2D, Some(self.tint_tex));
-                    if self.tint_set != q.rgb_f32() {
-                        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
-                        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-                        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&px));
-                        self.tint_set = q.rgb_f32();
-                    }
+                let rgb = if let Some(c) = q.color {
+                    let [r, g, b] = [((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0];
+                    Some([r, g, b])
                 } else {
-                    gl.bind_texture(glow::TEXTURE_2D, if q.white { self.white_tex } else { self.veil_tex });
-                }
+                    None
+                };
+                self.bind_solid_quad(gl, rgb, q.white, [1.0; 3]);
                 gl.uniform_1_f32(self.alpha.as_ref(), q.alpha.clamp(0.0, 1.0));
                 let (x, y, w, h) = q.rect;
                 gl.uniform_4_f32(self.rect.as_ref(), ndc(x, vw), -ndc(y + h, vh), ndc(x + w, vw), -ndc(y, vh));
@@ -774,10 +758,82 @@ impl Overlay {
         }
     }
 
+    /// Like `draw_solid`, multiplying each quad's colour by `tint` so power-on animations match `u_tint`.
+    pub fn draw_solid_tinted(&mut self, gl: &glow::Context, view_w: u32, view_h: u32, quads: &[crate::crt_on::Quad], tint: [f32; 3]) {
+        if tint == [1.0; 3] {
+            self.draw_solid(gl, view_w, view_h, quads);
+            return;
+        }
+        if quads.is_empty() {
+            return;
+        }
+        let (vw, vh) = (view_w.max(1) as f32, view_h.max(1) as f32);
+        unsafe {
+            if self.veil_tex.is_none() {
+                let Ok(t) = gl.create_texture() else { return };
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32);
+                }
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&[0, 0, 0, 255]));
+                self.veil_tex = Some(t);
+            }
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.use_program(Some(self.program));
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(self.tex.as_ref(), 0);
+            let ndc = |px: f32, total: f32| px / total * 2.0 - 1.0;
+            for q in quads {
+                let rgb = q.color.map(|_| q.rgb_f32());
+                self.bind_solid_quad(gl, rgb, q.white, tint);
+                gl.uniform_1_f32(self.alpha.as_ref(), q.alpha.clamp(0.0, 1.0));
+                let (x, y, w, h) = q.rect;
+                gl.uniform_4_f32(self.rect.as_ref(), ndc(x, vw), -ndc(y + h, vh), ndc(x + w, vw), -ndc(y, vh));
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+            gl.uniform_1_f32(self.alpha.as_ref(), ALPHA);
+            gl.disable(glow::BLEND);
+        }
+    }
+
+    unsafe fn bind_solid_quad(&mut self, gl: &glow::Context, rgb: Option<[f32; 3]>, white: bool, tint: [f32; 3]) {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        if let Some(c) = rgb {
+            let tinted = [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2]];
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tint_tex));
+            if self.tint_set != tinted {
+                let px = [byte(tinted[0]), byte(tinted[1]), byte(tinted[2]), 255];
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&px));
+                self.tint_set = tinted;
+            }
+        } else if white && tint != [1.0; 3] {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tint_tex));
+            if self.tint_set != tint {
+                let px = [byte(tint[0]), byte(tint[1]), byte(tint[2]), 255];
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&px));
+                self.tint_set = tint;
+            }
+        } else {
+            gl.bind_texture(glow::TEXTURE_2D, if white { self.white_tex } else { self.veil_tex });
+        }
+    }
+
     /// Multiplies the whole picture with the colour `tint` (all channels 0..=1): the Soft colour temperature.
-    fn draw_tint(&mut self, gl: &glow::Context, tint: [f32; 3]) {
+    pub fn draw_tint(&mut self, gl: &glow::Context, tint: [f32; 3]) {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         unsafe {
+            gl.enable(glow::BLEND);
+            gl.use_program(Some(self.program));
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(self.tex.as_ref(), 0);
+            gl.uniform_1_f32(self.alpha.as_ref(), ALPHA);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.tint_tex));
             if self.tint_set != tint {
                 let px = [byte(tint[0]), byte(tint[1]), byte(tint[2]), 255];

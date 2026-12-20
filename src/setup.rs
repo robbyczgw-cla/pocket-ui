@@ -767,6 +767,7 @@ pub struct Setup {
     cozy_extra_preview: Option<Image>,
     /// Its value changed: (feature, value), once for the app (`take_cozy_extra`).
     cozy_extra_taken: Option<(usize, usize)>,
+    start_options: Option<(crate::on_start::OnStart, bool)>,
     /// Settings › Look › Lived-in shelf as the app has it (`with_lived_in`): the cozy page opens on the level it stands at.
     lived_in: bool,
 }
@@ -2211,6 +2212,7 @@ impl Setup {
             cozy_on_extra: false,
             cozy_extra_preview: None,
             cozy_extra_taken: None,
+            start_options: None,
             lived_in: false,
             text_size_chosen: None,
             animations: None,
@@ -2351,6 +2353,12 @@ impl Setup {
     pub fn with_cozy_extra(mut self, id: &str) -> Self {
         self.cozy_extra = features::FEATURES.iter().position(|f| f.id == id);
         self
+    }
+
+    /// Apply just these two choices to the live switches. The setup copy predates
+    /// any changes to style, text size or downloads made on the way here.
+    pub fn take_start_options(&mut self) -> Option<(crate::on_start::OnStart, bool)> {
+        self.start_options.take()
     }
 
     pub fn take_tour(&mut self) -> Option<(Switches, Vec<String>)> {
@@ -5180,6 +5188,15 @@ impl Setup {
                 // The first start's last stage: Finish, the shelf is next (B went back a stage, `press_first_start`).
                 // The first start: "How cozy should it be?" comes next, on the level the switches stand at.
                 Button::East if self.only.is_none() => self.enter_cozy(),
+                Button::North if self.only.is_none() && easy_start_offered() => {
+                    self.answer_look(Some(Profile::JustPlay));
+                    self.animations = Some(Animations::Quick);
+                    self.animations_changed = true;
+                    self.start_options = Some((crate::on_start::OnStart::Continue, true));
+                    // Skip the level choice. Back still opens it on the current mix.
+                    self.enter_cozy();
+                    self.step = Step::Buttons { back_sel: self.cozy_start, back_extra: false };
+                }
                 Button::East | Button::Start => self.step = Step::Done,
                 _ => {}
             },
@@ -7269,14 +7286,17 @@ impl Setup {
         let title = if first { "How your games stand" } else { "Choose a look" };
         // Cut to the page: Spanish in the Retro style ran off a 1024 px screen. Under 960 lines the title moves up beside
         // the first start's dots and Big text key (`paint_step_count`): there it ends before them, in smaller type first.
-        let title_y = look_down(c.h, 140);
+        // Leave enough room for descenders and accents even on a short panel.
+        let title_y = look_down(c.h, 140).min(look_down(c.h, 192) - 48);
         let room = match self.step_count_left(c, text) {
             Some(left) if title_y - 52 < STEP_COUNT_BOTTOM => left - 24 - MARGIN,
             _ => c.w - 2 * MARGIN,
         };
-        let (title_px, title) = text.fit_sizes(Face::Title, &[67, 58, 50], title, room);
+        let (title_px, title) = text.fit_sizes(Face::Title, &[67, 58, 50, 42, 36, 32], title, room);
         text.draw(c, Face::Title, title_px, MARGIN, title_y, pal().chalk, &title);
         let sub = match (first, sample) {
+            (true, true) if easy_start_offered() => "Pick how your shelf looks. Sample games shown. X enables auto-resume.",
+            (true, false) if easy_start_offered() => "Pick how your shelf looks with your own games. X enables auto-resume.",
             (true, true) => "Pick how your shelf looks. Shown with sample games until yours arrive.",
             (true, false) => "Pick how your shelf looks with your own games. Try each one.",
             (false, true) => "Preview each layout with sample games until yours are on the card.",
@@ -7489,7 +7509,12 @@ impl Setup {
             }
             painted.push(MORE_LINE.to_string());
         }
-        hints(c, text, &look_hints(false, self.look_row > 0));
+        let mut keys = look_hints(false, self.look_row > 0);
+        if easy_start_offered() {
+            keys.insert(0, ("X", "Easy + Quick"));
+        }
+        let _keep = crate::kit::start_yields(easy_start_offered());
+        hints(c, text, &keys);
         painted
     }
 
@@ -7954,6 +7979,10 @@ fn found_rows_top(h: i32, rows: usize) -> i32 {
 /// The pitch of those rows: a little closer on a short screen (1024x768), where the hint bar is as tall as on 1080 lines.
 fn found_row(h: i32) -> i32 {
     crate::type_scale::row(if h < 900 { 62 } else { 70 }, 37)
+}
+
+fn easy_start_offered() -> bool {
+    !crate::device::hides_here("on_start") && !crate::device::hides_here("remember_quit")
 }
 
 /// The look step's hint bar: the keys that work on the focused row (`below`: a row under the layouts). Left/Right change
@@ -11296,7 +11325,7 @@ mod tests {
         let mut s = shelf_setup("shelf-first").at_stage("look");
         assert_eq!(s.at(), "look");
         press(&mut s, &[Button::North]);
-        assert_eq!(s.at(), "look", "X opens no page in the first start: Style is a row of the look, no systems page");
+        assert_eq!(s.at(), "your 4 buttons", "X takes Easy, not the systems list");
 
         // Settings → Look has no X key any more: the Systems on the shelf row opens the page straight.
         let mut s = shelf_setup("shelf-settings").only(Only::Look);
@@ -11328,6 +11357,59 @@ mod tests {
         // Settings > Look starts from what was chosen before.
         let s = setup("look-animations-2", "UTC", None).0.only(Only::Look).with_animations(Some(Animations::Quick));
         assert_eq!(s.animations_shown(), Animations::Quick);
+    }
+
+    #[test]
+    fn easy_start_shows_the_action_in_the_hint_bar() {
+        use crate::font_style::{FontStyle, RetroLetters};
+        use crate::text_size::TextSize;
+        let mut s = shelf_setup("easy-start-bar").at_stage("look");
+        for (style, letters) in [(FontStyle::Barlow, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Pixelify)] {
+            let _style = crate::font_style::for_this_thread(style, letters);
+            let mut text = Text::builtin().following_font();
+            for size in [TextSize::Normal, TextSize::Large] {
+                crate::type_scale::set(size);
+                for panel in [(640, 480), (720, 720), (1024, 768), (1920, 1080)] {
+                    let (w, h) = crate::scaled_layout::logical_size(panel);
+                    crate::scaled_layout::set_step((w, h), panel);
+                    let mut pixels = vec![0; (w * h) as usize];
+                    s.paint_look(&mut Canvas::new(&mut pixels, w, h), &mut text, &[], false);
+                    let hints = crate::kit::take_painted_hints();
+                    for key in [Button::North, Button::East, Button::South] {
+                        let (a, _) = hints.iter().find(|(_, b)| *b == key)
+                            .unwrap_or_else(|| panic!("{panel:?} {style:?} {size:?}: missing {key:?}"));
+                        // The right side must contain actual label ink, beyond the key cap.
+                        assert!((a.y..a.y + a.h).any(|y| (a.x + a.w / 2..a.x + a.w).any(|x| {
+                            pixels.get((y * w as i32 + x) as usize) == Some(&pal().soft)
+                        })), "{panel:?} {style:?} {size:?}: blank {key:?}");
+                    }
+                }
+            }
+        }
+        crate::type_scale::set(TextSize::Normal);
+        crate::scaled_layout::set_step((1024, 768), (1024, 768));
+    }
+
+    #[test]
+    fn easy_start_takes_only_the_four_choices_and_skips_the_level() {
+        let mut s = shelf_setup("easy-start").with_animations(Some(Animations::Cozy)).at_stage("look");
+        s.switches.remember_quit = false;
+        s.switches.on_start = crate::on_start::OnStart::Home;
+        let before = s.switches.clone();
+        assert!(!s.press(Button::North));
+        assert_eq!(s.at(), "your 4 buttons");
+        assert_eq!(crate::settings::Theme::ALL[s.take_profile_look().unwrap()], crate::settings::Theme::Big);
+        assert_eq!(s.take_animations(), Some(Animations::Quick));
+        assert_eq!(s.take_start_options(), Some((crate::on_start::OnStart::Continue, true)));
+        assert_eq!(s.take_start_options(), None);
+        assert_eq!(s.take_cozy(), None);
+        assert_eq!(s.take_tour(), None);
+        assert_eq!(s.switches, before);
+        s.press(Button::South);
+        assert_eq!(s.at(), "how cozy");
+        s.press(Button::East);
+        assert_eq!(s.take_cozy(), None);
+        assert!(s.press(Button::East));
     }
 
     #[test]

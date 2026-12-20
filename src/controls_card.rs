@@ -192,6 +192,10 @@ const PADS: &[Pad] = &[
     Pad {systems: &["dreamcast"], cores: &["flycast"],
         buttons: &[(0,"A"),(8,"B"),(1,"X"),(9,"Y"),(12,"L"),(13,"R"),(3,"Start")],
         left_stick: Some("Analog stick"), right_stick: None, note: None, extras: &[], special: (&[], &[])},
+    // Nodosumi maps Dreamcast face buttons by label (retro_host.c:48-62).
+    Pad {systems: &["dreamcast"], cores: &["nodosumi"],
+        buttons: &[(8,"A"),(0,"B"),(9,"X"),(1,"Y"),(12,"L"),(13,"R"),(3,"Start")],
+        left_stick: Some("Analog stick"), right_stick: None, note: None, extras: &[], special: (&[], &[])},
     // Gambatte, Nestopia: A and B, Turbo on X and Y.
     Pad {
         systems: &["gb", "gbc", "nes", "famicom"],

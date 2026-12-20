@@ -468,6 +468,8 @@ impl BiosNeed {
         match (self.system, in_chosen) {
             ("saturn", false) => "Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.",
             ("saturn", true) => "Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.",
+            ("segacd", false) => "Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.",
+            ("segacd", true) => "Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.",
             ("pcenginecd", false) => "PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.",
             ("pcenginecd", true) => "PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.",
             ("fds", false) => "Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.",
@@ -480,10 +482,10 @@ impl BiosNeed {
     }
 }
 
-/// The systems among `found` that want a BIOS, in the order needed first: Saturn, PC Engine CD, FDS, then PlayStation and Dreamcast.
+/// The systems among `found` that want a BIOS, in the order needed first: Saturn, Sega CD, PC Engine CD, FDS, then PlayStation and Dreamcast.
 /// `has(system)`: a BIOS for it is there already (in the games' bios folder or the player's own copy).
 pub fn missing_bios(found: &[&str], has: impl Fn(&str) -> bool) -> Vec<BiosNeed> {
-    [("saturn", true), ("pcenginecd", true), ("fds", true), ("psx", false), ("dreamcast", false)]
+    [("saturn", true), ("segacd", true), ("pcenginecd", true), ("fds", true), ("psx", false), ("dreamcast", false)]
         .into_iter()
         .filter(|(s, _)| found.contains(s) && !has(s))
         .map(|(system, required)| BiosNeed { system, required })
@@ -751,9 +753,13 @@ mod tests {
         // Systems without games get no offer, however many apps are installed (RetroArch takes many).
         assert!(app_offers(&p, &Map::new(), &["gba"]).is_empty());
         let ra = phone(r#"{"retroarch:clownmdemu": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}], "retroarch:mame": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}]}"#);
-        let both = app_offers(&ra, &Map::new(), &["segacd", "neogeo"]);
+        assert!(app_offers(&ra, &Map::new(), &["segacd"]).is_empty(), "Sega CD plays in pocket-ui via PicoDrive");
+        let neogeo = app_offers(&ra, &Map::new(), &["neogeo"]);
+        assert_eq!(neogeo.len(), 1);
+        assert_eq!(offer_names(&neogeo), ["RetroArch"], "{neogeo:?}");
+        let both = app_offers(&p, &Map::new(), &["gamecube", "wii"]);
         assert_eq!(both.len(), 2);
-        assert_eq!(offer_names(&both), ["RetroArch"], "{both:?}");
+        assert_eq!(offer_names(&both), ["Dolphin Emulator"], "{both:?}");
         // PSP and PlayStation play in pocket-ui itself: named as "also on this device", never offered over the own player.
         assert_eq!(other_apps(&p), ["RetroArch", "PPSSPP", "DuckStation"]);
         // Same for N64 external apps: built-in Mupen64Plus-Next stays default, while Gopher64/Joey64/M64Plus FZ show up in other_apps.

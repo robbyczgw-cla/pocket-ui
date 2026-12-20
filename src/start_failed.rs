@@ -137,6 +137,8 @@ pub fn lead_on(n: crate::notice::Notice, name: &str, system: &str, rom: &std::pa
     let check = Go::GameCheck { rom: rom.to_path_buf(), system: system.to_string(), name: name.to_string() };
     let zip = |t: &str| [".zip", ".7z"].iter().any(|z| t.to_lowercase().contains(z));
     match why(name, n.text()) {
+        // A crash also leaves a player error file. Keep its explanation when adding Game check.
+        _ if crate::crash::is_notice(n.text()) => n.go(check),
         _ if system == "ports" => n.more(more::START_FAILED),
         // The files' names are Game check's (A): the card says what and why, short, and asks no report.
         Why::Bios { system: sys, .. } => {

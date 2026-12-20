@@ -112,7 +112,7 @@ pub const ALLOWED: &[(&[&str], &[&str], u64)] = &[
     (&["wii"], &["iso", "rvz", "wbfs"], DISC),
     (&["dreamcast"], &["gdi", "cue", "cdi", "chd", "bin", "raw", "wav", "m3u"], DISC),
     (&["saturn"], &["cue", "bin", "wav", "chd", "iso", "m3u"], DISC),
-    (&["segacd", "megacd"], &["cue", "bin", "wav", "chd", "iso", "m3u"], DISC),
+    (&["segacd", "megacd", "megacdjp"], &["cue", "bin", "wav", "chd", "iso", "m3u"], DISC),
     (&["pcenginecd", "tg16cd"], &["cue", "bin", "img", "iso", "wav", "chd", "m3u"], DISC),
     (&["neocd"], &["cue", "bin", "wav", "chd"], DISC),
     (&["3do"], &["iso", "chd", "cue", "bin", "wav"], DISC),

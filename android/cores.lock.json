@@ -732,7 +732,8 @@
     {
       "id": "picodrive",
       "systems": [
-        "sega32x"
+        "sega32x",
+        "segacd"
       ],
       "source": "https://github.com/libretro/picodrive",
       "revision": "733c711a477a642fd2006d5a7a581b2790ec36b4",

@@ -43,9 +43,10 @@ cd "$dir" || exit 2
 #   main2..mainN = worker full-gate nextest partition count:K/N only (default 2/2 for main2, GATE_FULL=1)
 #   brick = only the Brick stage (GATE_FULL=1)
 #   fast1 = primary partitioned merge-gate shard (full fast/merge tier incl. Brick when selected,
-#           nextest --partition count:1/N; default 1/2, GATE_FULL unset)
+#           nextest --partition count:1/N; default 1/2, GATE_FULL unset; GATE_SKIP_BRICK=1 delegates Brick to fast-brick)
 #   fast2..fastN = worker merge-gate nextest partition count:K/N only (exact same diff-based target
 #           and filter selection as fast1; default 2/2 for fast2, GATE_FULL unset)
+#   fast-brick = diff-selected merge-gate Brick stage only (GATE_FULL unset, no GATE_NEXTEST_PART)
 # GATE_NEXTEST_PART (optional I/N, 1 <= I <= N, N >= 2) overrides the partition for main1..mainN and fast1..fastN.
 # GATE_FAIL_FAST=1 (merge gate only, ignored when GATE_FULL=1): pass --fail-fast to nextest and stop
 # parallel lanes early on test failure instead of running the rest of the suite. Default: --no-fail-fast.
@@ -64,6 +65,9 @@ case $shard in
     brick)
         [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
         [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART cannot be combined with GATE_SHARD=brick"; exit 2; } ;;
+    fast-brick)
+        [ -z "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard is for the merge gate only (use GATE_SHARD=brick with GATE_FULL=1)"; exit 2; }
+        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART cannot be combined with GATE_SHARD=fast-brick"; exit 2; } ;;
     main)
         [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
         [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN, not main"; exit 2; } ;;
@@ -101,7 +105,18 @@ case $shard in
                 echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (want I/N with 1 <= I <= N, N >= 2)"; exit 2 ;;
         esac
         [ "$shard_num" -eq 1 ] || is_worker_shard=1 ;;
-    *) echo "GATE: unknown GATE_SHARD=$shard (use all, main, main1..mainN, fast1..fastN or brick)"; exit 2 ;;
+    *) echo "GATE: unknown GATE_SHARD=$shard (use all, main, main1..mainN, fast1..fastN, fast-brick or brick)"; exit 2 ;;
+esac
+skip_brick=0
+case ${GATE_SKIP_BRICK:-0} in
+    0|'') ;;
+    1)
+        if [ "$shard" != fast1 ] || [ -n "${GATE_FULL:-}" ]; then
+            echo "GATE: GATE_SKIP_BRICK=1 is only permitted with GATE_SHARD=fast1 in non-full merge gates"
+            exit 2
+        fi
+        skip_brick=1 ;;
+    *) echo "GATE: unknown GATE_SKIP_BRICK=${GATE_SKIP_BRICK} (use 0 or 1)"; exit 2 ;;
 esac
 if [ -n "$nextest_part" ]; then
     case ${GATE_RUNNER:-auto} in
@@ -327,8 +342,8 @@ CACHE
 fi
 
 # Private-data scan and fast checks (fail-fast, before any compile): independent read-only checks run in parallel
-# so the leak scan overlaps the Python audits. Skipped for GATE_SHARD=brick (the main shard checks the same commit).
-if [ "$shard" != brick ]; then
+# so the leak scan overlaps the Python audits. Skipped for GATE_SHARD=brick and GATE_SHARD=fast-brick (main/fast1 checks the same commit).
+if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
     leaks_pid= leaks_log=/tmp/gate-leaks-$name.log leaks_rc=0 leaks_start=$(date +%s) leaks_done=0
     if [ -f scripts/check-leaks.sh ] && [ -z "${GATE_LEAKS_DONE:-}" ]; then
         sh scripts/check-leaks.sh "$(pwd)" >"$leaks_log" 2>&1 &
@@ -395,7 +410,13 @@ if [ "$shard" != brick ]; then
     fi
     [ -z "$fast_names" ] || echo "gate: fast checks ok:$fast_names ($(( $(date +%s) - fast_started )) s)"
 else
-    changed=
+    changed= base=
+    if [ "$shard" = fast-brick ]; then
+        if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
+        elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
+            changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+        fi
+    fi
     tool_changed() { return 1; }
 fi
 if [ "$quick" -eq 1 ]; then
@@ -494,78 +515,191 @@ if [ "$tier" = fast ] || [ "$parts_ran" -eq 1 ]; then
     echo "gate: left to the nightly run: the time budgets, the timing tier, the layout matrices beyond their sample${skip:+; suites $skip}${nightly_tests:+; $(echo $nightly_tests | wc -w) single tests (gate-parts.py NIGHTLY_TESTS)}"
 fi
 # The Brick stage as one function: the whole gate calls it in parallel (when gate_parallel=1) or after the runner,
-# and the brick shard (GATE_SHARD=brick) calls only it. One body, so every mode runs the exact same Brick commands.
+# and the brick/fast-brick shards call only it. One body, so every mode runs the exact same Brick commands.
 brick_parallel=0
 brick_target="${CARGO_TARGET_DIR:-$PWD/target}-brick"
 brick_jobs=${CARGO_BUILD_JOBS:-4}
 [ "$brick_jobs" -le 2 ] || brick_jobs=2
 brick_threads=${RUST_TEST_THREADS:-4}
 [ "$brick_threads" -le 2 ] || brick_threads=2
+brick_unthrottled=$gate_cores
+[ "$brick_unthrottled" -le 8 ] || brick_unthrottled=8
 run_brick_cmd() {
-    if [ "$brick_parallel" -eq 1 ]; then
-        run_rust env CARGO_TARGET_DIR="$brick_target" CARGO_BUILD_JOBS="$brick_jobs" RUST_TEST_THREADS="$brick_threads" "$@"
-    else
-        nice -n "$nice_increment" "$@"
+    _bc=
+    if [ -n "${RCD:-}" ]; then
+        _bc="$RCD/snapshots-brick"
+        mkdir -p "$_bc"
     fi
+    if [ "$brick_parallel" -eq 1 ]; then
+        _bj=$brick_jobs _bt=$brick_threads
+        if [ -n "${RCD:-}" ] && [ -f "$RCD/runner.done" ]; then
+            _bj=$brick_unthrottled
+            _bt=$brick_unthrottled
+        fi
+        if [ -n "$_bc" ]; then
+            run_rust env POCKETUI_SNAPSHOT_CACHE_DIR="$_bc" CARGO_TARGET_DIR="$brick_target" CARGO_BUILD_JOBS="$_bj" RUST_TEST_THREADS="$_bt" NEXTEST_TEST_THREADS="$_bt" "$@"
+        else
+            run_rust env CARGO_TARGET_DIR="$brick_target" CARGO_BUILD_JOBS="$_bj" RUST_TEST_THREADS="$_bt" NEXTEST_TEST_THREADS="$_bt" "$@"
+        fi
+    else
+        if [ -n "$_bc" ]; then
+            nice -n "$nice_increment" env POCKETUI_SNAPSHOT_CACHE_DIR="$_bc" "$@"
+        else
+            nice -n "$nice_increment" "$@"
+        fi
+    fi
+}
+brick_passed_count() {
+    awk '
+        /^test result: ok\./ { n += $4 }
+        /tests run: [0-9]+ passed/ {
+            s = $0; sub(/.*tests run: /, "", s); sub(/ passed.*/, "", s); n += s + 0
+        }
+        END { print n + 0 }
+    ' "$1" 2>/dev/null
 }
 brick_stage() {
 out_log=${1:-$T}
+b_rc=0
 has_brick=0
 if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+if [ "$docs_only" -ne 0 ] || [ "$has_brick" -eq 0 ]; then return 0; fi
+brick_targets= brick_expr=
 # Settings visibility crosses shared Linux and Brick code, so the ordered Brick
 # profiles run even when the diff does not mention Brick.
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && [ -f src/settings_visibility_snapshot.rs ]; then
-    run_brick_cmd cargo test $pflag --features brick --bin pocket-ui -q settings_visibility_by_profile >>"$out_log" 2>&1 || trc=1
+if [ -f src/settings_visibility_snapshot.rs ]; then
+    brick_targets="--bin pocket-ui"
+    brick_expr="(kind(bin) & binary(=pocket-ui) & test(settings_visibility_by_profile))"
 fi
 # brick_full=0 with brick_text=1 (only translations or manual text changed): the Brick's text-fit cases run, the
 # corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
-    # The library's unit tests with the Brick feature are the Brick stage's biggest build;
-    # the text-fit cases below are integration tests and do not need it.
+if [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
     if [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib input_corpus_tests -q >>"$out_log" 2>&1 || trc=1
+        brick_targets="${brick_targets:+$brick_targets }--lib"
+        brick_expr="${brick_expr:+$brick_expr | }(kind(lib) & (test(input_corpus_tests) | test(the_saved_slider_choice_reaches_the_card_watcher)))"
     fi
-    # The Settings writer and the card's hardware watcher must agree on the slider file, including legacy cards.
-    if [ "$trc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$out_log" 2>&1 || trc=1
-    fi
-    # The ordinary integration tier excludes the Brick settings walk and the
-    # Brick-only text regressions. Run those cases, keeping the public text matrix in its usual tier. The Smart Pro's
-    # D-pad explorer (same card, 1280x720; its text fit is in brick_settings_walk) runs here too.
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
-        [ "$trc" -eq 0 ] || break
         [ -f "tests/$suite.rs" ] || continue
-        # Only the text-fit cases without a Brick path (the text lane, gate-parts.py): the long game names wait for the nightly run.
+        [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources|long_titles) continue ;; esac
+        brick_targets="${brick_targets:+$brick_targets }--test $suite"
+        case $suite in
+            nav_explorer) _be="(kind(test) & binary(=nav_explorer) & (test(brick) | test(on_the_smart_pro)))" ;;
+            text_size)    _be="(kind(test) & binary(=text_size) & test(textfit_brick_031_))" ;;
+            long_titles)  _be="(kind(test) & binary(=long_titles) & test(info_titles_031_))" ;;
+            *)            _be="(kind(test) & binary(=$suite))" ;;
+        esac
+        brick_expr="${brick_expr:+$brick_expr | }$_be"
+    done
+fi
+[ -n "$brick_targets" ] || return 0
+b_runner=${GATE_RUNNER:-auto}
+if [ "$b_runner" = auto ]; then
+    if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then b_runner=nextest; else b_runner=cargo; fi
+fi
+if [ "$b_runner" = nextest ]; then
+    # One batched compile (respects jobs=2 while parallel with runner, unthrottles after runner.done)
+    # followed by one cargo nextest run across all selected Brick binaries and filters.
+    # shellcheck disable=SC2086
+    run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
+    if [ "$b_rc" -eq 0 ]; then
+        _bnt_default=$gate_cores; [ "$_bnt_default" -le 8 ] || _bnt_default=8
+        _bnt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$_bnt_default}}
+        # shellcheck disable=SC2086
+        NEXTEST_TEST_THREADS=$_bnt run_brick_cmd cargo nextest run --cargo-profile "$profile" --features brick $brick_targets "$nextest_ff" -E "$brick_expr" \
+            --status-level retry --final-status-level flaky >>"$out_log" 2>&1 || b_rc=1
+    fi
+    return "$b_rc"
+fi
+# Fallback when GATE_RUNNER=cargo or cargo-nextest is unavailable: sequential cargo test invocations.
+if [ -f src/settings_visibility_snapshot.rs ]; then
+    run_brick_cmd cargo test $pflag --features brick --bin pocket-ui -q settings_visibility_by_profile >>"$out_log" 2>&1 || b_rc=1
+fi
+if [ "$b_rc" -eq 0 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
+    if [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --lib input_corpus_tests -q >>"$out_log" 2>&1 || b_rc=1
+    fi
+    if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$out_log" 2>&1 || b_rc=1
+    fi
+    for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
+        [ "$b_rc" -eq 0 ] || break
+        [ -f "tests/$suite.rs" ] || continue
         [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources|long_titles) continue ;; esac
         case $suite in
             nav_explorer)
-                # libtest's filters are ORed: every present/future Brick case, plus the Smart Pro's walks.
-                run_brick_cmd cargo test $pflag --features brick --test "$suite" -q -- brick on_the_smart_pro >>"$out_log" 2>&1 || trc=1
+                run_brick_cmd cargo test $pflag --features brick --test "$suite" -q -- brick on_the_smart_pro >>"$out_log" 2>&1 || b_rc=1
                 continue ;;
             text_size) filter=textfit_brick_031_ ;;
             long_titles) filter=info_titles_031_ ;;
             *) filter= ;;
         esac
-        run_brick_cmd cargo test $pflag --features brick --test "$suite" $filter -q >>"$out_log" 2>&1 || trc=1
+        run_brick_cmd cargo test $pflag --features brick --test "$suite" $filter -q >>"$out_log" 2>&1 || b_rc=1
     done
 fi
+return "$b_rc"
 }
 # GATE_SHARD=brick: this host runs only the Brick stage of a full gate whose other part runs elsewhere (GATE_SHARD=main).
 # No compile-first, cheap checks, runner, shells or timing here: the main shard runs them on the same commit.
 if [ "$shard" = brick ]; then
-    trap 'rc=$?; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+    RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shard result directory"; exit 1; }
+    trap 'rc=$?; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
     trap 'exit 143' HUP INT TERM
     : >"$T"; trc=0
     brick_started=$(date +%s)
-    brick_stage
+    brick_stage "$T" || trc=$?
     brick_done=$(date +%s)
+    rm -rf "$RCD"
     [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml) or no src/input_corpus_tests.rs"; exit 1; }
     echo "gate: tier $tier; shard brick"
     echo "gate: shard brick; profile $profile; brick corpus+UI $((brick_done - brick_started)) s"
     if [ "$trc" -ne 0 ]; then
-        echo "GATE: tests FAILED ($T)"; grep -E "FAILED|panicked|^error" "$T" | head -10; exit 1
+        echo "GATE: tests FAILED ($T)"; grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10; exit 1
     fi
-    echo "GATE: ok ($(awk '/^test result: ok\./ { n += $4 } END { print n + 0 }' "$T") passed)"
+    echo "GATE: ok ($(brick_passed_count "$T") passed)"
+    exit 0
+fi
+# GATE_SHARD=fast-brick: merge-tier diff-selected Brick stage only (paired with GATE_SHARD=fast1 GATE_SKIP_BRICK=1).
+# Keeps Brick failure output in /tmp/gate-brick-<name>.log so non-Brick probes never parse Brick-only test names.
+if [ "$shard" = fast-brick ]; then
+    if [ "$docs_only" -eq 1 ] || [ "$comments_only" -eq 1 ]; then
+        echo "gate: tier fast; shard fast-brick (skipped: docs/comment-only)"
+        echo "GATE: ok (0 passed)"
+        exit 0
+    fi
+    has_brick=0
+    if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+    fb_needed=0
+    if [ "$has_brick" -eq 1 ] && { [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
+        fb_needed=1
+    fi
+    if [ "$fb_needed" -eq 0 ]; then
+        echo "gate: tier $tier; shard fast-brick (skipped: no Brick tests selected)"
+        echo "GATE: ok (0 passed)"
+        exit 0
+    fi
+    RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shard result directory"; exit 1; }
+    trap 'rc=$?; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+    trap 'exit 143' HUP INT TERM
+    BRICK_LOG=/tmp/gate-brick-$name.log
+    : >"$BRICK_LOG"; trc=0
+    brick_started=$(date +%s)
+    brick_stage "$BRICK_LOG" || trc=$?
+    brick_done=$(date +%s)
+    rm -rf "$RCD"
+    cp "$BRICK_LOG" /tmp/gate-brick.log 2>/dev/null || true
+    flaky=$(grep -E '^ *FLAKY ' "$BRICK_LOG" 2>/dev/null | sed 's/^ *FLAKY *[0-9]*\/[0-9]* *\[[^]]*\] *([^)]*) *//' | sort -u)
+    if [ -n "$flaky" ]; then
+        echo "gate: flaky (failed once, passed on the one retry): $(echo "$flaky" | wc -l)"
+        echo "$flaky" | sed 's/^/gate:   flaky: /'
+    fi
+    echo "gate: tier $tier; shard fast-brick"
+    echo "gate: shard fast-brick; profile $profile; brick corpus+UI $((brick_done - brick_started)) s"
+    if [ "$trc" -ne 0 ]; then
+        echo "GATE: Brick tests FAILED ($BRICK_LOG)"
+        grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$BRICK_LOG" | head -10
+        exit 1
+    fi
+    echo "GATE: ok ($(brick_passed_count "$BRICK_LOG") passed)"
     exit 0
 fi
 # Check every Rust configuration before any test or lane can start. In particular,
@@ -807,7 +941,7 @@ shell_rc() {
 # run the Brick build and tests in an isolated target directory alongside nextest and the shell lanes
 # after default test compilation finishes, keeping peak RAM bounded under ~15 GB hosts.
 brick_needed=0
-if { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
+if [ "$skip_brick" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
     if [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
         brick_needed=1
     fi
@@ -825,7 +959,7 @@ if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ]; then
     esac
 fi
 BRICK_LOG=/tmp/gate-brick-$name.log
-brick_rc=0 brick_started=0 brick_done=0
+brick_rc=0 brick_fail=0 brick_started=0 brick_done=0
 brick_wait() {
     [ -n "$brick_pid" ] || return 0
     wait "$brick_pid" || brick_rc=$?
@@ -836,10 +970,11 @@ brick_wait() {
     brick_done=$(cat "$RCD/brick.end" 2>/dev/null)
     case $brick_started in ''|*[!0-9]*) brick_started=0 ;; esac
     case $brick_done in ''|*[!0-9]*) brick_done=0 ;; esac
-    [ ! -s "$BRICK_LOG" ] || cat "$BRICK_LOG" >>"$T"
+    # Keep Brick output in $BRICK_LOG (never merged into $T) so non-Brick probes cannot parse Brick-only test names.
+    cp "$BRICK_LOG" /tmp/gate-brick.log 2>/dev/null || true
     if [ "$brick_rc" -ne 0 ]; then
         echo "gate: parallel Brick stage FAILED (exit $brick_rc; $BRICK_LOG)"
-        trc=1
+        brick_fail=1
     fi
 }
 
@@ -883,11 +1018,11 @@ fi
 if [ "$brick_parallel" -eq 1 ]; then
     : >"$BRICK_LOG"
     (
-        unset POCKETUI_SNAPSHOT_CACHE_DIR
-        trc=0
+        export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots-brick"
+        mkdir -p "$POCKETUI_SNAPSHOT_CACHE_DIR"
         date +%s >"$RCD/brick.start"
         brick_stage "$BRICK_LOG"
-        echo "$trc" >"$RCD/brick.rc"
+        echo "$?" >"$RCD/brick.rc"
         date +%s >"$RCD/brick.end"
     ) &
     brick_pid=$!
@@ -977,6 +1112,7 @@ case $runner in
     *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
 esac
 runner_done=$(date +%s)
+: >"$RCD/runner.done"
 stop_tree() {
     for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do stop_tree "$_c"; done
     kill -TERM "$1" 2>/dev/null || true
@@ -1028,8 +1164,12 @@ fi
 # public exports without this feature keep their ordinary integration tier.
 if [ "$shard" = main ] || [ "$shard" = main1 ]; then
     echo "gate: shard $shard: the Brick corpus and UI walk run in the brick shard (GATE_SHARD=brick, same commit)"
-elif [ "$brick_parallel" -eq 0 ]; then
-    brick_stage
+elif [ "$skip_brick" -eq 1 ]; then
+    echo "gate: shard $shard: the Brick corpus and UI walk run in the fast-brick shard (GATE_SHARD=fast-brick, same commit)"
+elif [ "$brick_parallel" -eq 0 ] && [ "$trc" -eq 0 ]; then
+    : >"$BRICK_LOG"
+    brick_stage "$BRICK_LOG" || brick_fail=1
+    cp "$BRICK_LOG" /tmp/gate-brick.log 2>/dev/null || true
 fi
 # The text lane (30.11.2026, gate-parts.py TEXT_LANE): a change to visible text also runs the release's cheap text-fit checks
 # (#[ignore], scripts/pre-release.sh "text-fit"): state names, the 960x544 panel, the no-Wi-Fi walk and the Large-text matrix as
@@ -1087,7 +1227,7 @@ unset POCKETUI_SNAPSHOT_CACHE_DIR
 # attempt, one test thread, and runs after compilation; failure stays red.
 if [ -z "${GATE_FULL:-}" ] && { [ "$tier" = fast ] || [ "$merge_full" -eq 1 ]; }; then
     :   # the timing tier runs nightly and before a release (GATE_FULL=1)
-elif [ "$trc" -eq 0 ] && [ "$shell_run_rc" -eq 0 ]; then
+elif [ "$trc" -eq 0 ] && [ "$brick_fail" -eq 0 ] && [ "$shell_run_rc" -eq 0 ]; then
     if [ "$docs_only" -eq 1 ]; then timing_targets="--lib --bins"; else timing_targets=; fi
     nice -n "$nice_increment" sh scripts/test-timing.sh "$profile" $timing_targets >>"$T" 2>&1 || trc=1
 elif [ "$shell_run_rc" -ne 0 ]; then
@@ -1181,6 +1321,11 @@ if [ $trc -ne 0 ]; then
   grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10
   fail=1
 fi
+if [ "$brick_fail" -ne 0 ]; then
+  echo "GATE: Brick tests FAILED ($BRICK_LOG)"
+  grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$BRICK_LOG" | head -10
+  fail=1
+fi
 if [ $prc_platforms -ne 0 ]; then
   echo "GATE: platform check FAILED ($platforms_log)"
   head -20 "$platforms_log"
@@ -1229,7 +1374,7 @@ if [ $brc -ne 0 ]; then
   fail=1
 fi
 # Tests that failed once and passed on the retry (nextest runner): green, but listed, so they get fixed.
-flaky=$(grep -E '^ *FLAKY ' "$T" 2>/dev/null | sed 's/^ *FLAKY *[0-9]*\/[0-9]* *\[[^]]*\] *([^)]*) *//' | sort -u)
+flaky=$(grep -hE '^ *FLAKY ' "$T" "$BRICK_LOG" 2>/dev/null | sed 's/^ *FLAKY *[0-9]*\/[0-9]* *\[[^]]*\] *([^)]*) *//' | sort -u)
 if [ -n "$flaky" ]; then
   echo "gate: flaky (failed once, passed on the one retry): $(echo "$flaky" | wc -l)"
   echo "$flaky" | sed 's/^/gate:   flaky: /'
@@ -1238,6 +1383,6 @@ fi
 if [ "$runner" = nextest ]; then
     summary=$(sed -n 's/.*tests run: \([0-9][0-9]*\) passed.*/\1 passed/p' "$T" | tail -1)
 else
-    summary=$(awk '/^test result: ok\./ { n += $4 } END { print n " passed" }' "$T")
+    summary=$(awk '/^test result: ok\./ { n += $4 } END { print n " passed" }' "$T" $([ -f "$BRICK_LOG" ] && printf '%s' "$BRICK_LOG"))
 fi
 echo "GATE: ok (${summary:-tests passed})"

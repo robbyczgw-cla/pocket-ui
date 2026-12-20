@@ -117,8 +117,9 @@ until they are closed. A game that did not start uses the same card. Every notic
 from one table (`notice::lead_for`, by what the notice says, so a new message needs no code of its own; a caller that
 knows more, as `start_failed::lead_on` with the game's file, sets its own): where something can be put right, A goes
 there (Game check opened at that game, Game check, Time, Storage, Backup & reset, Updates, Web companion); SELECT
-opens the manual at the heading about it, the notice waiting under it (a notice the table knows nothing about opens
-the troubleshooting answers); B closes. While a notice is up it owns A and B: the page under it is dimmed toward its
+opens the relevant manual section. Unexpected shutdowns and crashes share one explanation, even when Game check
+is available. Unrecognised notices open Report a problem. B returns to the notice, then closes it.
+While a notice is up it owns A and B: the page under it is dimmed toward its
 background (a sheet over the darkened page, as Pixel Path's paragraph) and its hint bar gives way (`kit::HintsHidden`)
 to the **notice's own bar** (`Notice::keys`), the same pill in the same place: "A Check closely" (or where A goes:
 "Set the clock", "See what takes space", "Copy to a computer"), "SELECT More about this", "B Close" (the clock question: "B

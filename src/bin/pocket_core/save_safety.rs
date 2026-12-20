@@ -52,6 +52,7 @@ pub(super) fn app(root: &Path) -> App {
         crt_started: false,
         crt_screen: pocket_ui::crt_on::Screen::Tv,
         boot_wait: None,
+        boot_wait_buf: Vec::new(),
         woke_frame: false,
         held_mask: [0; players::MAX],
         ds_pad: Default::default(),

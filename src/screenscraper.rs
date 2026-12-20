@@ -338,7 +338,7 @@ pub fn system_id(system: &str) -> Option<u32> {
         "3ds" | "n3ds" => 17,
         "wiiu" => 18,
         "sega32x" => 19,
-        "segacd" | "megacd" => 20,
+        "segacd" | "megacd" | "megacdjp" => 20,
         "gamegear" => 21,
         "saturn" => 22,
         "dreamcast" => 23,
@@ -1998,6 +1998,92 @@ fn ordered_want(system: &str, rom: &Path, want: &[Face]) -> Vec<Face> {
         .collect()
 }
 
+/// How many modified games accumulate per system before flushing `<system>.tsv` to disk.
+const INDEX_FLUSH_EVERY: usize = 16;
+
+struct BatchIndex {
+    index: Index,
+    dirty: bool,
+    dirty_games: usize,
+}
+
+struct IndexBatch<'a> {
+    data_dir: &'a Path,
+    by_sys: HashMap<String, BatchIndex>,
+    last_sys: Option<String>,
+}
+
+impl<'a> IndexBatch<'a> {
+    fn new(data_dir: &'a Path) -> Self {
+        Self { data_dir, by_sys: HashMap::new(), last_sys: None }
+    }
+
+    fn ensure_sys(&mut self, sys: &str) -> &mut BatchIndex {
+        if self.last_sys.as_deref() != Some(sys) {
+            if let Some(prev) = self.last_sys.take() {
+                self.flush_sys(&prev);
+            }
+            self.last_sys = Some(sys.to_string());
+        }
+        if !self.by_sys.contains_key(sys) {
+            self.by_sys.insert(
+                sys.to_string(),
+                BatchIndex { index: Index::load(self.data_dir, sys), dirty: false, dirty_games: 0 },
+            );
+        }
+        self.by_sys.get_mut(sys).expect("system index inserted")
+    }
+
+    fn get(&mut self, sys: &str) -> &Index {
+        &self.ensure_sys(sys).index
+    }
+
+    fn set(&mut self, sys: &str, stem: &str, id: &Identity, entry: Entry) {
+        let slot = self.ensure_sys(sys);
+        slot.index.set(stem, id, entry);
+        slot.dirty = true;
+    }
+
+    fn note_game_done(&mut self, sys: &str) {
+        if let Some(slot) = self.by_sys.get_mut(sys) {
+            if slot.dirty {
+                slot.dirty_games += 1;
+                if slot.dirty_games >= INDEX_FLUSH_EVERY {
+                    slot.index.save(self.data_dir, sys).ok();
+                    slot.dirty = false;
+                    slot.dirty_games = 0;
+                }
+            }
+        }
+    }
+
+    fn flush_sys(&mut self, sys: &str) {
+        if let Some(slot) = self.by_sys.get_mut(sys) {
+            if slot.dirty {
+                slot.index.save(self.data_dir, sys).ok();
+                slot.dirty = false;
+                slot.dirty_games = 0;
+            }
+        }
+    }
+
+    fn flush_all(&mut self) {
+        for (sys, slot) in &mut self.by_sys {
+            if slot.dirty {
+                slot.index.save(self.data_dir, sys).ok();
+                slot.dirty = false;
+                slot.dirty_games = 0;
+            }
+        }
+    }
+}
+
+impl Drop for IndexBatch<'_> {
+    fn drop(&mut self) {
+        self.flush_all();
+    }
+}
+
 /// Fetches the `want`ed pictures that are missing for `games` (system id, ROM path): `ssuserInfos` once for the
 /// account's limits, then for each game its line in the index or one `jeuInfos`, then a `mediaJeu` per missing
 /// picture. `stop` is asked before every request and while waiting; `progress` after each game.
@@ -2064,7 +2150,7 @@ pub fn run_until(
     let sums = crate::rom_id::Cache::load(data_dir);
     // Discs (`disc`): the serials read off them and the names their lists give, loaded at the first disc.
     let mut discs: Option<(crate::disc_serial::Cache, crate::rom_id::Names)> = None;
-    let mut indexes: HashMap<String, Index> = HashMap::new();
+    let mut indexes = IndexBatch::new(data_dir);
     // Arcade sets asked for by name (`arcade_names`): the FBNeo list once, and each folder's misses in a row this run.
     let mut sets: Option<Option<HashMap<String, String>>> = None;
     let mut arcade_misses: HashMap<String, usize> = HashMap::new();
@@ -2110,13 +2196,13 @@ pub fn run_until(
             continue;
         };
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        let index = indexes.entry(sys.clone()).or_insert_with(|| Index::load(data_dir, sys));
         // While no answer has said the day's limit (a new handheld's first run over an index from a card), a known game
         // is asked for again: its answer says the limit, before any picture goes on a guess. Not an arcade set it
         // didn't know: asked by name again it would only miss again.
-        let in_index = index.get(&stem, &id).cloned();
+        let in_index = indexes.get(sys).get(&stem, &id).cloned();
         // A disc found by its name this run (not its serial): its pictures' misses are guarded like a guess's.
         let mut name_found = false;
+        let mut index_dirty = false;
         let was_known = in_index.is_some();
         let known = if client.limit_known() || (guess && in_index == Some(Entry::Missing)) { in_index } else { None };
         // An arcade folder whose names keep missing (another naming, a folder of something else) stops costing the day's
@@ -2128,7 +2214,7 @@ pub fn run_until(
             let here = present.entry(sys.clone()).or_insert_with(|| {
                 games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), stamp(r)?.0))).collect()
             });
-            arcade_misses.get(sys).is_some_and(|&n| n >= ARCADE_MISSES) || index.only_misses(ARCADE_HOLD, here)
+            arcade_misses.get(sys).is_some_and(|&n| n >= ARCADE_MISSES) || indexes.get(sys).only_misses(ARCADE_HOLD, here)
         };
         if held_back {
             run.no_checksum += 1;
@@ -2246,8 +2332,8 @@ pub fn run_until(
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
                     continue;
                 };
-                index.set(&stem, &id, entry.clone());
-                let _ = index.save(data_dir, sys);
+                indexes.set(sys, &stem, &id, entry.clone());
+                index_dirty = true;
                 entry
             }
         };
@@ -2298,12 +2384,16 @@ pub fn run_until(
             }
             if !nothing.is_empty() {
                 let medias = medias.iter().filter(|m| !nothing.contains(m)).cloned().collect();
-                index.set(&stem, &id, Entry::Found { game: *game, system: *game_system, medias, rom_regions: rom_regions.clone(), series: series.clone() });
-                let _ = index.save(data_dir, sys);
+                indexes.set(sys, &stem, &id, Entry::Found { game: *game, system: *game_system, medias, rom_regions: rom_regions.clone(), series: series.clone() });
+                index_dirty = true;
             }
+        }
+        if index_dirty {
+            indexes.note_game_done(sys);
         }
         progress(Progress { done: done + 1, total, pictures: run.pictures });
     }
+    indexes.flush_all();
     run
 }
 

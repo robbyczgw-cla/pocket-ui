@@ -26,8 +26,8 @@ goes up again. Your choice is kept after a restart.
 ### Where the sound goes
 
 The small text beside the Volume bar is where the sound plays right now: **Speaker**, or **Bluetooth: name** for Bluetooth
-headphones or a speaker ([Bluetooth](bluetooth.md)). The mute slider on the side mutes the sound (Settings → Controls →
-**Lights & buttons** → Mute slider). Wired headphones in the jack are not followed by the row.
+headphones or a speaker ([Bluetooth](bluetooth.md)). By default, the side FN switch mutes the sound (Settings → Controls →
+**Lights & buttons** → FN switch, where you can also assign Fast-forward, Night light, LEDs off, or Nothing). Wired headphones in the jack are not followed by the row.
 
 The lower half of the volume range has gentler steps and is easier to hear. Levels from 50% upward and
 the maximum stay the same; zero is silent. After an update the displayed percentage may be lower to
@@ -37,9 +37,10 @@ to choose the new lowest step. The mute slider remembers the level and ignores v
 ## Lights and F1/F2
 
 Settings → Controls → **Lights & buttons**. Choose **F1 button** or **F2 button** with Up/Down;
-Left/Right changes its action and saves it immediately. Choices are Quick save, Quick load, Screenshot,
-Recent games, Pause menu and Nothing. They are shortcuts for all games; the game-button setup is separate.
-Without a choice, F1 stays Quick save and F2 stays Quick load. A new game uses the saved choice.
+Left/Right changes its action and saves it immediately. Choices are Quick save, Quick load, Fast-forward, Rewind,
+Switch Look, Screenshot, LEDs on/off, Night light, Recent games, Pause menu, Favourites, Search, Quick settings and
+Nothing. They are shortcuts for all games (with shelf and anywhere actions working outside games too); the game-button
+setup is separate. Without a choice, F1 stays Quick save and F2 stays Quick load. A new game uses the saved choice.
 
 Lights are Off by default. **Colour** sets one uniform colour and brightness across every light, while **Custom** adds a
 **Custom LEDs** row to tune each light's colour, effect and brightness on its own. Colour and Custom lights go out while
@@ -47,8 +48,8 @@ the screen is dark and return with the same colour and brightness when it wakes.
 charging indication, including one under Custom LEDs, can stay on.
 
 On the TrimUI Brick Pro (experimental), **Lights** sets all its lights together (stick rings, shoulders, top bar, F1 and
-F2 keys): Off, Colour with **Colour** and **Brightness**, or Battery & charging. It has no **Custom LEDs** row and no mute
-slider. The TrimUI Smart Pro (experimental) has no **Lights & buttons** page: its lights stay off.
+F2 keys): Off, Colour with **Colour** and **Brightness**, or Battery & charging. It has no **Custom LEDs** row and no FN
+switch. The TrimUI Smart Pro (experimental) has no **Lights & buttons** page: its lights stay off.
 
 ## Sleep and power
 

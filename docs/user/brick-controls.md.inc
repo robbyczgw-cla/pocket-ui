@@ -5,14 +5,16 @@ show the buttons that screen uses.
 
 By default on the Brick, **F1 saves to the current slot** and **F2 loads that slot** while a game runs on
 pocket-ui's own host. MENU opens the pause menu. Settings → Controls → Lights & buttons
-lets you choose a global shortcut for each F key: quick save, quick load, screenshot, Recent games,
-the pause menu, or nothing. They cannot be assigned to game buttons in Options → Controls or Controller setup,
+lets you choose a global shortcut for each F key: Quick save, Quick load, Fast-forward, Rewind, Switch Look,
+Screenshot, LEDs on/off, Night light, Recent games, Pause menu, Favourites, Search, Quick settings, or Nothing.
+They cannot be assigned to game buttons in Options → Controls or Controller setup,
 including in mGBA. Choosing Nothing disables the shortcut; it does not turn the F key into a game button.
-The game's Shortcuts switches and Kids mode still apply. A changed save/load/screenshot choice takes effect
+The game's Shortcuts switches and Kids mode still apply. A changed in-game shortcut choice takes effect
 the next time you start a game.
 
-Settings → Controls → Lights & buttons → **Mute slider** chooses Mutes or Does nothing.
-Does nothing ignores the slider and releases its mute; the remembered volume stays the same.
+Settings → Controls → Lights & buttons → **FN switch** chooses what the side switch temporarily overrides while it is down:
+**Mute** (default), **Fast-forward** (in games), **Night light**, **LEDs off**, or **Nothing**.
+Flipping the switch back up restores your saved volume, shortcuts, night light schedule, or light colours without changing your settings.
 
 **Used to an Xbox controller?** Settings → Controls → Buttons → [**Button layout**](settings-sound.md#button-layout) set to **Xbox**
 puts A at the bottom and B on the right in every menu of pocket-ui; games keep their own ([Button layout](#button-layout)).

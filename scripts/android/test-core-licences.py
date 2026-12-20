@@ -99,14 +99,15 @@ class CoreLicences(unittest.TestCase):
                               'notices': [{'asset': c['id'] + '--LICENSE', 'sha256': sha(b'x')}],
                               'corresponding_source': c['id'] + '.tar.gz', 'source_sha256': sha(b'y')})
             self.assertEqual(cl.check({'cores': cores}, lock, cache), [])
-            text = cl.offer({'cores': cores}, '0.4.0-android.1', '', {'ppsspp'})
+            optional = {c['id'] for c in cores if c.get('delivery') == 'download'}
+            text = cl.offer({'cores': cores}, '1.0.0-android.1', '', optional)
             for c in lock['cores']:
                 self.assertIn(c['revision'], text, c['id'])
                 self.assertIn(c['source'].removeprefix('https://'), text)
                 for p in c.get('patches', []):
                     self.assertIn(Path(p['path']).name, text)
             self.assertNotIn('@', text.replace('@@', ''), 'a placeholder of the template is left')
-            self.assertIn('ppsspp (psp), optional download', text)
+            self.assertIn('ppsspp (psp), in the APK', text)
             gba_ds = next((c for c in lock['cores'] if c['id'] == 'gba_ds'), None)
             self.assertIsNotNone(gba_ds, 'gba_ds must be pinned in android/cores.lock.json')
             self.assertEqual(gba_ds['systems'], ['gba'])
@@ -120,7 +121,7 @@ class CoreLicences(unittest.TestCase):
             # PCSX ReARMed stays before SwanStation so PlayStation's bundled default never shifts silently.
             order = [c['id'] for c in lock['cores']]
             self.assertLess(order.index('pcsx_rearmed'), order.index('swanstation'))
-            # Non-commercial cores must never slip into the Android lock.
+            # These arcade cores are excluded from the Android packages.
             self.assertTrue({'fbneo', 'mame2003_plus', 'mame2003'}.isdisjoint(order))
             # Optional download cores Azahar and Dolphin are pinned in the lock with delivery=download.
             by_id = {c['id']: c for c in lock['cores']}
@@ -128,12 +129,13 @@ class CoreLicences(unittest.TestCase):
             self.assertEqual(by_id['dolphin'].get('delivery'), 'download')
             self.assertEqual(by_id['azahar']['systems'], ['3ds'])
             self.assertEqual(by_id['dolphin']['systems'], ['gamecube', 'wii'])
-            opt_offer = cl.offer({'cores': cores}, '0.11.0-android.1', '', {'azahar', 'dolphin'})
-            self.assertIn('azahar (3ds), optional download', opt_offer)
-            self.assertIn('dolphin (gamecube, wii), optional download', opt_offer)
+            self.assertIn('azahar (3ds), optional download', text)
+            self.assertIn('dolphin (gamecube, wii), optional download', text)
             picodrive = next((c for c in lock['cores'] if c['id'] == 'picodrive'), None)
             self.assertIsNotNone(picodrive, 'picodrive must be pinned in android/cores.lock.json')
-            self.assertEqual(picodrive['systems'], ['sega32x'])
+            self.assertEqual(picodrive['systems'], ['sega32x', 'segacd'])
+            self.assertIn('MAME-NonCommercial', picodrive['licence'])
+            self.assertIn('picodrive (sega32x, segacd), in the APK\n    licence:  ' + picodrive['licence'], text)
             self.assertEqual(picodrive['source'], 'https://github.com/libretro/picodrive')
             self.assertRegex(picodrive['revision'], r'^[0-9a-f]{40}$')
             pce = next((c for c in lock['cores'] if c['id'] == 'mednafen_pce_fast'), None)
@@ -163,6 +165,15 @@ class CoreLicences(unittest.TestCase):
         self.assertTrue(any('differs from the recorded one' in p for p in self.f.problems()))
         (self.f.root / 'android/patches/demo.patch').unlink()
         self.assertTrue(any('demo.patch is missing' in p for p in self.f.problems()))
+
+    def test_patches_from_different_directories_cannot_overwrite_each_other(self):
+        patch = {'path': 'scripts/plain/demo.patch', 'sha256': sha(b'another patch')}
+        path = self.f.root / patch['path']
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'another patch')
+        self.f.lock['cores'][1]['patches'] = [patch]
+        self.f.manifest['cores'][1]['patches'] = [patch]
+        self.assertTrue(any('patch filename collision' in p for p in self.f.problems()))
 
     def test_extra_files_and_submodule_revisions_are_checked_against_the_lock(self):
         lock = cl.lock()

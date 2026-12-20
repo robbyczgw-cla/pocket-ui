@@ -281,6 +281,7 @@ sys|ggh|hostsys.rs (pocket-core), library.rs|ggh|/storage/roms/gamegearh .bin .g
 sys|sg-1000|hostsys.rs (pocket-core), library.rs|sg-1000|/storage/roms/sg-1000 .bin .sg .zip .7z
 sys|segacd|hostsys.rs (pocket-core), library.rs|segacd|/storage/roms/segacd .chd .cue .iso .m3u
 sys|megacd|hostsys.rs (pocket-core), library.rs|megacd|/storage/roms/megacd .chd .cue .iso .m3u
+sys|megacdjp|hostsys.rs (pocket-core), library.rs|megacdjp|-
 sys|sega32x|hostsys.rs (pocket-core), library.rs|sega32x|/storage/roms/sega32x .32x .smd .bin .md .zip .7z
 sys|pcengine|hostsys.rs (pocket-core), library.rs|pcengine|/storage/roms/pcengine .pce .bin .zip .7z
 sys|tg16|hostsys.rs (pocket-core), library.rs|tg16|/storage/roms/tg16 .pce .bin .zip .7z

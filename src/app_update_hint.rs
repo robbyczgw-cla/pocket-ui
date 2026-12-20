@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use pocket_ui::gfx::Canvas;
-use pocket_ui::notice::Notice;
+use pocket_ui::notice::{more, Notice};
 use pocket_ui::palette::pal;
 use pocket_ui::update::{self, Manifest};
 use pocket_ui::update_hint::{self, State};
@@ -617,7 +617,7 @@ impl App {
     pub(crate) fn android_install(&mut self, now: Instant) {
         let url = self.updates.manifest_url.clone().unwrap_or_else(|| self.hint_url());
         let Some(app) = self.updates.manifest.as_ref().and_then(|m| m.app.as_ref()) else {
-            self.notice = Some(Notice::new("Couldn't reach the update server. Check Wi-Fi."));
+            self.notice = Some(Notice::new("Couldn't reach the update server. Check Wi-Fi.").more(more::UPDATES));
             self.request_redraw();
             return;
         };
@@ -644,7 +644,7 @@ impl App {
         match update_hint::android_progress(&phase, bytes, total, &message, cancellable) {
             Some((line, cancels)) => {
                 let over = matches!(phase.as_str(), "failed" | "cancelled");
-                let card = if over { Notice::new(line) } else { Notice::update_progress(line, cancels) };
+                let card = if over { Notice::new(line).more(more::UPDATES) } else { Notice::update_progress(line, cancels) };
                 if self.notice.as_ref().map(|n| (n.text(), n.cancels_update())) != Some((card.text(), card.cancels_update())) {
                     self.notice = Some(card);
                     self.notice_painted = false;

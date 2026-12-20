@@ -125,6 +125,7 @@ Azahar
 Dolphin
 PPSSPP
 Flycast
+Nodosumi
 DuckStation
 SwanStation
 melonDS
@@ -896,6 +897,7 @@ Dolphin (GC/Wii)
 DuckStation (PS1)
 PPSSPP (PSP)
 NetherSX2 / AetherSX2 (PS2)
+ARMSX2 (PS2)
 Azahar / Citra (3DS)
 # Settings › Games › Move from another card: the card's own folder name, then which of the cards found (app_card_import.rs)
 re:.* \(\d / \d\)$

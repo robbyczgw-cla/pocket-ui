@@ -38,7 +38,8 @@ android/player/src/picture.rs	15	unit:file_source_rule_android_core_options_migr
 android/player/src/play_cards.rs	1	unit:file_source_rule_player_preferences_and_buttons
 android/player/src/player.rs	9	UNASSIGNED
 android/player/src/player_achievements.rs	1	UNASSIGNED
-android/player/src/player_lower.rs	3	UNASSIGNED
+android/player/src/player_lower.rs	1	UNASSIGNED
+android/player/src/player_lower_core.rs	2	UNASSIGNED
 android/player/src/ra_replay.rs	3	UNASSIGNED
 src/achievements/account.rs	4	ra-account
 src/achievements/lookup.rs	1	ra-console-progress
@@ -132,7 +133,7 @@ src/boot_fade.rs	1	UNASSIGNED
 src/boot_screen.rs	3	boot-rom-header,boot-gbc-bios
 src/brick_gl.rs	1	UNASSIGNED
 src/brick_gles.rs	2	UNASSIGNED
-src/brick_hw.rs	4	brick-fkeys,brick-lights,brick-slider
+src/brick_hw.rs	6	brick-fkeys,brick-lights,brick-slider
 src/brick_profile.rs	6	unit:file_source_rule_brick_profile
 src/bt_latency.rs	2	UNASSIGNED
 src/cabinet_tv.rs	2	UNASSIGNED
@@ -167,7 +168,7 @@ src/display.rs	1	display-config
 src/display_out.rs	5	UNASSIGNED
 src/doc_checks.rs	85	UNASSIGNED
 src/document_check.rs	2	document-zip
-src/document_library.rs	6	bios-psx,bios-saturn,bios-dreamcast
+src/document_library.rs	7	bios-psx,bios-saturn,bios-dreamcast
 src/dolphin_launch.rs	1	UNASSIGNED
 src/dpad_stick_rocknix.rs	3	dpad-remap,unit:file_source_rule_standalone_dpad_settings
 src/ds.rs	4	UNASSIGNED
@@ -218,8 +219,8 @@ src/latinise.rs	1	UNASSIGNED
 src/launch_picture.rs	1	kept-frame,state-preview
 src/layouts.rs	6	UNASSIGNED
 src/leds.rs	6	leds-config
-src/library.rs	20	systems,playlist
-src/library_cache.rs	4	library-cache
+src/library.rs	22	systems,playlist
+src/library_cache.rs	7	library-cache
 src/library_sync.rs	6	library-sync-own,library-sync-foreign,library-history-own,library-history-foreign
 src/library_systems.rs	2	systems
 src/libretro.rs	11	sram-file,sram-oversize,rtc-file,core-resume-raw,core-resume-compressed
@@ -251,6 +252,7 @@ src/pad_linux_decode.rs	1	UNASSIGNED
 src/perf_fan.rs	2	performance-prefs
 src/perf_hint.rs	1	UNASSIGNED
 src/phone_upload.rs	14	UNASSIGNED
+src/pico8_splore.rs	4	unit:file_source_rule_pico8_splore_favourites
 src/picture_loader.rs	2	UNASSIGNED
 src/pixel_path.rs	1	pixel-report
 src/pixel_standalone.rs	4	pixel-standalone,pixel-disc-plain,pixel-disc-rvz,pixel-disc-wia,pixel-disc-ciso,pixel-disc-wbfs,pixel-disc-gcz-stored,pixel-disc-gcz-deflate
@@ -272,7 +274,7 @@ src/port_perf.rs	14	port-perf-game,port-perf-console,port-perf-notes
 src/portal.rs	1	UNASSIGNED
 src/ports.rs	16	port-catalog,port-installed
 src/ports_card.rs	6	unit:file_source_rule_card_ports
-src/power.rs	24	power-restore
+src/power.rs	25	power-restore
 src/preview.rs	4	preview
 src/proc.rs	1	UNASSIGNED
 src/quick.rs	1	kids-normal-volume
@@ -313,7 +315,7 @@ src/sd_import.rs	4	UNASSIGNED
 src/search.rs	1	recent-searches
 src/second_screen.rs	6	UNASSIGNED
 src/secret.rs	5	secret
-src/settings.rs	12	settings
+src/settings.rs	13	settings
 src/settings_values.rs	1	UNASSIGNED
 src/settings_visibility_snapshot.rs	1	UNASSIGNED
 src/setup.rs	5	setup-resume
@@ -323,7 +325,7 @@ src/shelf_space.rs	1	unit:file_source_rule_shelf_space
 src/showcase.rs	6	unit:file_source_rule_showcase_frames
 src/shutdown_log.rs	2	UNASSIGNED
 src/signed_data.rs	2	UNASSIGNED
-src/sleep.rs	16	sleep-config,sleep-resume
+src/sleep.rs	20	sleep-config,sleep-resume
 src/slots.rs	19	moments
 src/sockets.rs	1	UNASSIGNED
 src/soft_screen.rs	2	UNASSIGNED
@@ -374,7 +376,8 @@ src/update/image_files.rs	6	UNASSIGNED
 src/update/observation.rs	8	update-pending,update-known-good
 src/update/payload.rs	6	update-payload
 src/update_hint.rs	2	update-hint
-src/vfs.rs	2	UNASSIGNED
+src/vfs.rs	3	UNASSIGNED
+src/video_program.rs	3	unit:file_source_rule_shader_program_cache
 src/volume_steps.rs	1	unit:night_volume_file_faults_and_roundtrip
 src/web/api.rs	3	UNASSIGNED
 src/web/auth.rs	1	web-sessions

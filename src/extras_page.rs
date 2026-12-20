@@ -190,9 +190,22 @@ pub fn paint(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, rows: &[Row], s
     let row_h = kit::row();
     // The explanation stays whole (Box art's two paragraphs ended in "no account i…" beside the pill on the Brick's
     // 1024x768 with four lines): as many lines as leave two rows above it, never fewer than four; the rows scroll.
+    // Reserve the tallest description across all rows on the page so scrolling never jumps the visible row count.
     let room = (kit::footer_baseline(c.h) - 12 - top - 2 * row_h) / type_scale::line(kit::SMALL, 10);
-    let bottom = kit::footer(c, text, hits, &hints, selected.map_or("", |r| r.desc.as_str()), (room.max(0) as usize).max(4),
+    let max_lines = (room.max(0) as usize).max(4);
+    let actual_bottom = kit::footer(c, text, hits, &hints, selected.map_or("", |r| r.desc.as_str()), max_lines,
         if footer.alert { pal().alert } else { pal().text });
+    let bottom = if footer.status.is_some() {
+        // When the status card is mounted above the list, reserve a fixed 3-line floor (never overlapping a
+        // taller selected description) so the five ScreenScraper rows fit together on small screens without
+        // jumping between 1-, 2- and 3-line descriptions.
+        actual_bottom.min(kit::footer_reserved_top(c.h, 3))
+    } else {
+        let worst_hints = [("B", "Back"), ("X", "Remove"), ("A", "Download")];
+        let pill_w = kit::pill_width(text, (c.w, c.h), &hints).max(kit::pill_width(text, (c.w, c.h), &worst_hints));
+        let pill_x = c.w - kit::PAD - pill_w;
+        actual_bottom.min(kit::footer_stable_top(text, c.w, c.h, pill_x, max_lines, rows.iter().map(|r| r.desc.as_str())))
+    };
     let visible = ((bottom - 12 - top) / row_h).max(1) as usize;
     let first = sel.saturating_add(1).saturating_sub(visible);
     let first = footer.keep_to.map_or(first, |to| first.max((to + 1).min(rows.len()).saturating_sub(visible)).min(sel));
@@ -282,5 +295,47 @@ mod tests {
         }
         crate::font_style::set(prev_font);
         crate::type_scale::set(prev_size);
+    }
+
+    #[test]
+    fn extras_page_visible_row_count_is_invariant_across_descriptions() {
+        let mut rows = sample_rows();
+        rows[0].desc = "Short.".into();
+        rows[3].desc = "A much longer multi-sentence description that wraps across four or more lines on small screens in Large text so any dynamic footer calculation would shrink the visible list.".into();
+        let was_size = type_scale::get();
+        let mut faults = Vec::new();
+        for panel in [(640u32, 480u32), (720, 720), (1024, 768), (1920, 1080)] {
+            let logical = crate::scaled_layout::logical_size_for(panel, false);
+            crate::scaled_layout::set_step(logical, panel);
+            let (w, h) = logical;
+            for style in [crate::font_style::FontStyle::Barlow, crate::font_style::FontStyle::Retro] {
+                let _s = crate::font_style::for_this_thread(style, crate::font_style::RetroLetters::Departure);
+                let mut text = Text::new();
+                for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                    type_scale::set(size);
+                    let mut counts = Vec::new();
+                    for sel in [0usize, 1, 3, 6] {
+                        let mut px = vec![0u32; (w * h) as usize];
+                        let mut hits = HitMap::default();
+                        paint(&mut Canvas::new(&mut px, w, h), &mut text, &mut hits, &rows, sel, None, Footer {
+                            action: Some("Switch"),
+                            alert: false,
+                            remove: false,
+                            north: None,
+                            keep_to: None,
+                            status: None,
+                        });
+                        let visible = hits.targets().iter().filter(|(_, t)| matches!(t, crate::touch::Target::Row(_))).count();
+                        counts.push((sel, visible));
+                    }
+                    if counts.iter().any(|&(_, v)| v != counts[0].1) {
+                        faults.push(format!("{panel:?} {style:?} {size:?}: visible row count jumped: {counts:?}"));
+                    }
+                }
+            }
+        }
+        crate::scaled_layout::set_step((1280, 720), (1280, 720));
+        type_scale::set(was_size);
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 }

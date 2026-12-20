@@ -29,7 +29,11 @@ Settings → Playing → **On start** chooses what greets you on power-on:
 To avoid crash loops, **Last game** only triggers on a clean boot after a normal exit; if a game errored out, pocket-ui
 restarted after a crash, power cut out unexpectedly or you just updated pocket-ui, you land safely on Home instead.
 
-Leaving a game via **Power off** in the power menu reopens that game next boot whatever this setting says
+Hold **B** while pocket-ui starts to go straight to the shelf. You also get the shelf once if pocket-ui
+detects a version change or an interrupted automatic launch. Your settings and saves stay in place.
+
+These safeguards also apply when you choose **Power off** in a game. Normally that game reopens on the next boot
+even if **On start** is set to **Home**
 ([Sleep and power](quick-settings.md#sleep-and-power)). Only [Cartridge mode](settings-system.md#cartridge-mode) (under
 Settings → System, on handhelds with a second card slot), when it is on, is checked before that and before **On
 start**; its section says when it starts the card's one game and how to reach your shelf instead.
@@ -75,8 +79,8 @@ PC Engine CD always use your real BIOS once present (Mega-CD and PC Engine CD re
 built-in HLE shortcut from skipping the logo. Nintendo DS isn't included because DS emulators either boot direct or stop
 at the DS touchscreen menu.
 
-On pocket-ui for Android, this switch works the same with the files in `ROMs/bios` (Dreamcast's may be in `ROMs/bios/dc`);
-Mega-CD games don't play in the app's own player there yet.
+On pocket-ui for Android, this switch works the same with the files in `ROMs/bios` (including Mega-CD / Sega CD with
+`bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin`; Dreamcast's may be in `ROMs/bios/dc`).
 
 Boot screens only play on a **fresh start**, never when resuming a saved state. Want to boot straight into your last
 game through its classic startup logo every time? Turn **Continue where I quit** **Off** and set [On start](#on-start)

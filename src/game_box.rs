@@ -2037,27 +2037,39 @@ mod tests {
         let mut text = Text::builtin();
         let mut card = Card::new(CardData { title: "Lunar".into(), ..Default::default() });
         card.show_details();
-        card.press(Button::Select);
+        assert_eq!(card.press(Button::Select), Out::Inspect);
+        assert!(card.inspect().is_some(), "SELECT opens the unified rotatable 3D Box");
         let medium = Medium::Gb;
         let front = Pic::new(340, 360, 0xffff00ff);
         let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
             front: Some(&front), game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
-        let mut paint = |card: &mut Card| {
+
+        // Manual BoxView rotation holds its angle and renders distinct frames.
+        let mut bv = BoxView::new();
+        let mut paint_bv = |bv: &mut BoxView| {
             let mut px = vec![pal().void; 1280 * 960];
-            card.paint_box(&mut Canvas::new(&mut px, 1280, 960), &mut text, &inp, None);
+            bv.paint(&mut Canvas::new(&mut px, 1280, 960), &mut text, &card.data, &card.pictures, &inp);
             px
         };
-        card.press(Button::L2);
-        let tilt = paint(&mut card);
-        assert!(paint(&mut card) == tilt);
-        card.press(Button::L2);
-        assert!(paint(&mut card) != tilt);
-        for _ in 0..10 { card.press(Button::L2); }
-        assert!(card.boxed.as_ref().unwrap().back);
-        let back = paint(&mut card);
-        card.boxed.as_mut().unwrap().rotate(-1.0);
-        assert!(paint(&mut card) != back);
-        card.press(Button::South);
+        bv.rotate(0.1);
+        let tilt = paint_bv(&mut bv);
+        assert!(paint_bv(&mut bv) == tilt);
+        bv.rotate(0.1);
+        assert!(paint_bv(&mut bv) != tilt);
+        for _ in 0..10 { bv.rotate(0.1); }
+        assert!(bv.back);
+        let back = paint_bv(&mut bv);
+        bv.rotate(-0.1);
+        assert!(paint_bv(&mut bv) != back);
+
+        // Y toggles fullscreen back reading view from the unified 3D Box, and B navigates back cleanly.
+        assert_eq!(card.press(Button::West), Out::None);
+        assert!(card.inspect().is_some_and(|i| i.reading() && i.zoom().is_some_and(|b| b.back)));
+        let mut px = vec![pal().void; 1280 * 960];
+        card.paint_box(&mut Canvas::new(&mut px, 1280, 960), &mut text, &inp, None);
+        assert_eq!(card.press(Button::West), Out::None);
+        assert!(card.inspect().is_some_and(|i| !i.reading()));
+        assert_eq!(card.press(Button::South), Out::Details { boxed: false });
         assert!(card.on_grid());
         assert_eq!(card.press(Button::South), Out::Back);
     }

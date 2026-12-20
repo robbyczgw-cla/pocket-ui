@@ -282,8 +282,8 @@ pub const SYSTEMS: &[HostSystem] = &[
     ),
     // ROCKNIX's default core for these is gearsystem. Checked with a self-made test ROM (scripts/testroms.py).
     system(&["mastersystem", "gamegear", "ggh", "sg-1000"], "gearsystem", NO_BIOS, false, true),
-    // Needs a Sega CD BIOS; checked only as far as the missing-BIOS message.
-    system(&["segacd", "megacd"], "genesis_plus_gx", SEGA_CD_BIOS, false, false),
+    // Needs a Sega CD BIOS (bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin); missing BIOS shows a clear message.
+    system(&["segacd", "megacd", "megacdjp"], "genesis_plus_gx", SEGA_CD_BIOS, false, true),
     system(&["sega32x"], "picodrive", NO_BIOS, false, false),
     // Real games: Reflectron and Santatlantean.
     system(&["pcengine", "tg16"], "beetle_pce_fast", NO_BIOS, false, true),
@@ -1188,7 +1188,10 @@ mod tests {
         // The GB/GBC hack folders (feat/more-systems) play on the same core.
         assert_eq!(cores.iter().find(|(c, _)| *c == "gambatte").unwrap().1, ["gb", "gbc", "gbh", "gbch"]);
         let gpgx = &cores.iter().find(|(c, _)| *c == "genesis_plus_gx").unwrap().1;
-        assert!(gpgx.contains(&"megadrive") && !gpgx.contains(&"segacd"), "Sega CD is not verified: {gpgx:?}");
+        assert!(
+            gpgx.contains(&"megadrive") && gpgx.contains(&"segacd") && gpgx.contains(&"megacd") && gpgx.contains(&"megacdjp"),
+            "Mega Drive and Sega CD route to genesis_plus_gx: {gpgx:?}"
+        );
         assert!(!cores.iter().any(|(c, _)| *c == "picodrive"), "32X is not verified");
         let mut names: Vec<&str> = cores.iter().map(|(c, _)| *c).collect();
         names.sort_unstable();
@@ -1294,7 +1297,10 @@ mod tests {
             }
         }
         assert_eq!(host_core("megadrive"), Some("genesis_plus_gx"));
-        assert_eq!(host_core("segacd"), None, "no BIOS to check with: stays on RetroArch");
+        assert_eq!(host_core("segacd"), Some("genesis_plus_gx"));
+        assert_eq!(host_core("megacd"), Some("genesis_plus_gx"));
+        assert_eq!(host_core("megacdjp"), Some("genesis_plus_gx"));
+        assert_eq!(host_core("sega32x"), None, "not verified on Linux host: stays on RetroArch");
         assert_eq!(host_core("nds"), Some("melondsds"));
         // The route a DS game takes without a choice: the core Runs on shows (`ds::default_for_model`).
         {
@@ -1354,7 +1360,10 @@ mod tests {
         assert_eq!(route("saturn", &dir), Some("yabasanshiro"));
         // Systems whose default emulator needs the BIOS as well are routed as before (pocket-core shows the message).
         assert_eq!(route("megadrive", &dir), Some("genesis_plus_gx"));
-        assert_eq!(route("segacd", &dir), None, "not verified");
+        assert_eq!(route("segacd", &dir), Some("genesis_plus_gx"));
+        assert_eq!(route("megacd", &dir), Some("genesis_plus_gx"));
+        assert_eq!(route("megacdjp", &dir), Some("genesis_plus_gx"));
+        assert_eq!(route("sega32x", &dir), None, "not verified");
     }
 
     #[test]

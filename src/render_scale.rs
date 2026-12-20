@@ -198,6 +198,7 @@ pub fn core_option(core: &str, factor: u8) -> Option<(&'static str, String)> {
         "ppsspp" => Some(("ppsspp_internal_resolution", format!("{}x{}", 480 * f, 272 * f))),
         // The Dreamcast's 640x480 times this.
         "flycast" => Some((FLYCAST_RESOLUTION, format!("{}x{}", 640 * f, 480 * f))),
+        "nodosumi" => Some((NODOSUMI_RESOLUTION, format!("{}x{}", 640 * f, 480 * f))),
         // The PlayStation: Enhanced Resolution draws 3D at twice the console's resolution; it has no other factor.
         "pcsx_rearmed" => Some(("pcsx_rearmed_neon_enhancement_enable", if f >= 2 { "enabled" } else { "disabled" }.to_string())),
         // SwanStation: hardware-rendered PlayStation 1 internal resolution scale (1x to 4x).
@@ -267,7 +268,7 @@ pub fn row_for_core(core: &str) -> bool {
     let system = match core {
         "mupen64plus_next" => "n64",
         "ppsspp" => "psp",
-        "flycast" => "dreamcast",
+        "flycast" | "nodosumi" => "dreamcast",
         "pcsx_rearmed" | "swanstation" => "psx",
         "dsperate" => "nds",
         "azahar" => "3ds",
@@ -279,7 +280,7 @@ pub fn row_for_core(core: &str) -> bool {
 
 /// The core option keys the row decides: the Emulator page leaves them out where the row is there (one place for it).
 pub const CORE_KEYS: &[&str] = &[
-    "mupen64plus-EnableNativeResFactor", "ppsspp_internal_resolution", FLYCAST_RESOLUTION, REICAST_RESOLUTION,
+    "mupen64plus-EnableNativeResFactor", "ppsspp_internal_resolution", FLYCAST_RESOLUTION, REICAST_RESOLUTION, NODOSUMI_RESOLUTION,
     "pcsx_rearmed_neon_enhancement_enable", SWANSTATION_RESOLUTION, DSPERATE_RESOLUTION, AZAHAR_RESOLUTION, DOLPHIN_RESOLUTION,
 ];
 
@@ -290,6 +291,7 @@ const DOLPHIN_RESOLUTION: &str = "dolphin_efb_scale";
 
 const FLYCAST_RESOLUTION: &str = "flycast_internal_resolution";
 const REICAST_RESOLUTION: &str = "reicast_internal_resolution";
+const NODOSUMI_RESOLUTION: &str = "nodosumi_internal_resolution";
 
 #[cfg(test)]
 mod tests {
@@ -396,6 +398,8 @@ mod tests {
         assert_eq!(core_option("ppsspp", 3), Some(("ppsspp_internal_resolution", "1440x816".into())));
         assert_eq!(core_option("flycast", 1), Some(("flycast_internal_resolution", "640x480".into())));
         assert_eq!(core_option("flycast", 2), Some(("flycast_internal_resolution", "1280x960".into())));
+        assert_eq!(core_option("nodosumi", 1), Some(("nodosumi_internal_resolution", "640x480".into())));
+        assert_eq!(core_option("nodosumi", 2), Some(("nodosumi_internal_resolution", "1280x960".into())));
         assert_eq!(core_option("parallel_n64", 2), None, "another N64 core: untouched");
         assert_eq!(core_option("pcsx_rearmed", 1), Some(("pcsx_rearmed_neon_enhancement_enable", "disabled".into())));
         assert_eq!(core_option("pcsx_rearmed", 2), Some(("pcsx_rearmed_neon_enhancement_enable", "enabled".into())));
@@ -411,7 +415,7 @@ mod tests {
             assert_eq!(core_option("azahar", f), Some(("citra_resolution_factor", f.to_string())));
             assert_eq!(core_option("dolphin", f), Some(("dolphin_efb_scale", f.to_string())));
         }
-        for (core, _) in [("mupen64plus_next", 0), ("ppsspp", 0), ("flycast", 0), ("pcsx_rearmed", 0), ("swanstation", 0), ("dsperate", 0), ("azahar", 0), ("dolphin", 0)] {
+        for (core, _) in [("mupen64plus_next", 0), ("ppsspp", 0), ("flycast", 0), ("nodosumi", 0), ("pcsx_rearmed", 0), ("swanstation", 0), ("dsperate", 0), ("azahar", 0), ("dolphin", 0)] {
             assert!(CORE_KEYS.contains(&core_option(core, 1).unwrap().0));
         }
         assert!(!row_for_core("melondsds"));

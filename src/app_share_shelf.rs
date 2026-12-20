@@ -75,7 +75,9 @@ impl App {
     fn share_shelf_deco(&mut self) -> (Vec<Prop>, Earned) {
         let earned = self.room_earned();
         let mut deco = pocket_ui::room_props::deco_for(&earned, None, true);
-        deco.push(Prop::Plant);
+        if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
+            deco.push(Prop::Plant);
+        }
         (deco, (*earned).clone())
     }
 

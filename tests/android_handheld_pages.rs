@@ -452,3 +452,86 @@ fn android_artwork_storage_says_where_the_artwork_is_and_what_a_move_does() {
         assert!(!sees(&rest, gone) && !sees(&de, gone), "{gone} on Artwork storage");
     }
 }
+
+#[test]
+fn easy_start_requires_both_start_settings() {
+    let card = Card::new();
+    for android in [true, false] {
+        let page = card.screen_default("setup:first-look", android);
+        assert!(sees(&page, "How your games stand") && sees(&page, "Next"), "{page}");
+        assert_eq!(sees(&page, "Easy + Quick"), !android, "{page}");
+    }
+}
+
+#[test]
+fn rotate_guard_game_options_keep_the_defaults_line_still() {
+    let card = Card::new();
+    let dir = card.dir.path();
+    let (png, nav, boxes) = (dir.join("options.png"), dir.join("positions"), dir.join("boxes"));
+    let phone = dir.join("phone.json");
+    std::fs::write(&phone, r#"{"apps":{},"cores":["mgba"],"offers":[],"channel_open":false}"#).unwrap();
+    for panel in [(720, 720), (640, 480), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)] {
+        let resolution = format!("{}x{}", panel.0, panel.1);
+        for font in ["departure", "pixelify", "barlow"] {
+            for size in ["large", "normal"] {
+                let mut previous = None;
+                for row in [0, 1, 2] {
+                    let label = format!("{resolution}-{font}-{size}-{row}");
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                    if dir.join("wl").exists() {
+                        cmd.env("WAYLAND_DISPLAY", dir.join("wl"));
+                    }
+                    if panel == (720, 720) {
+                        cmd.env("POCKETUI_DEVICE", "rgrotate");
+                    }
+                    let out = cmd.env("POCKETUI_PHONE", &phone).args(["--snapshot", &format!("this-game:gb:{row}")]).arg(&png)
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                        .env("POCKETUI_DATA", dir.join("data")).env("POCKETUI_ES_SYSTEMS", dir.join("es_systems.cfg"))
+                        .env("POCKETUI_ANDROID_PROFILE", "1").env("POCKETUI_LANG", "en")
+                        .env("POCKETUI_SNAPSHOT_SIZE", &resolution).env("POCKETUI_TEXT_SIZE", size)
+                        .env("POCKETUI_FONT", if font == "barlow" { "barlow" } else { "retro" })
+                        .env("POCKETUI_RETRO", if font == "barlow" { "off" } else { "cocoa" })
+                        .env("POCKETUI_RETRO_LETTERS", font)
+                        .env("POCKETUI_NAV_PROBE", &nav).env("POCKETUI_TEXT_BOXES", &boxes).output().unwrap();
+                    assert!(out.status.success(), "{label}: {}", String::from_utf8_lossy(&out.stderr));
+                    assert_eq!(std::fs::read_to_string(&boxes).unwrap(), "", "{label}");
+                    let placed = std::fs::read_to_string(&nav).unwrap();
+                    let words = placed.lines().filter_map(|l| l.split('\t').nth(4)).collect::<Vec<_>>().join(" ");
+                    if row == 0 {
+                        assert!(words.contains("another emulator app on this device."), "{label}: {words}");
+                    }
+                    assert!(words.contains("Using the defaults. Changing a row gives this game its own settings."), "{label}: {words}");
+                    let line = placed.lines().find(|l| l.contains("Using the defaults")).unwrap_or_else(|| panic!("{label}: {placed}"));
+                    let coords: Vec<u32> = line.split('\t').take(4).map(|s| s.parse().unwrap()).collect();
+                    let (y, bottom) = (coords[1], coords[3]);
+                    let logical = pocket_ui::scaled_layout::logical_size_for(panel, true);
+                    let mut reader = png::Decoder::new(std::fs::File::open(&png).unwrap()).read_info().unwrap();
+                    let mut buf = vec![0; reader.output_buffer_size()];
+                    let info = reader.next_frame(&mut buf).unwrap();
+                    assert_eq!((info.width, info.height), panel);
+                    let stride = info.line_size / panel.0 as usize;
+                    if row == 2 {
+                        // Controls is the last row. Find its solid highlight and the first ink below it.
+                        let lit: Vec<_> = buf[..info.buffer_size()].chunks_exact(info.line_size)
+                            .map(|line| line.chunks_exact(stride).filter(|p| p[0] > 100).count()).collect();
+                        let bottom = lit.iter().rposition(|&n| n > panel.0 as usize * 2 / 3).expect("selection bar");
+                        let gap = lit[bottom + 1..].iter().position(|&n| n != 0).expect("explanation");
+                        assert!(gap >= 3, "{label}: only {gap} clear pixels below the selection");
+                    }
+                    let start = (y * panel.1 / logical.1) as usize * info.line_size;
+                    let end = (bottom * panel.1 / logical.1) as usize * info.line_size;
+                    let ink = &buf[start..end];
+                    assert!(ink.chunks_exact(stride).any(|p| p[0] > 120), "{label}: blank line");
+                    if let Some((base, pixels)) = &previous {
+                        assert_eq!(y, *base, "{label}: the defaults line moved");
+                        assert!(ink == pixels, "{label}: the defaults line changed");
+                    }
+                    previous = Some((y, ink.to_vec()));
+                    if let Some(dest) = std::env::var_os("POCKETUI_TEST_SHOTS") {
+                        std::fs::copy(&png, std::path::Path::new(&dest).join(format!("{label}.png"))).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}

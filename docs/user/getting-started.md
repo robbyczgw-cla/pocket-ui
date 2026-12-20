@@ -128,7 +128,11 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
    beside the layout name (**By console** by default, or **By series** to give each series its own shelf; see
    [Shelves by series](playing.md#shelves-by-series)). Further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Theme** (eleven colour themes or the 80s, 90s, 2000s and Firefly rooms, shared across both styles) and
    **Appearance** (Dark, Light or Automatic), seeing every change live. Press **A** ("Next") from any row to keep
-   your pick and continue, or B to go back to your games. A short note below reminds you that layouts can change anytime in
+   your pick and continue, or B to go back to your games.
+   On Linux, press **X** for **Easy + Quick** to skip the next question. You get one large game at a time,
+   quick starts and [Last game](settings-playing.md#on-start) on power-up. **Continue where I quit** turns on too,
+   so games that support it resume where you left off. Hold **B** at startup to open the shelf instead.
+   A short note below reminds you that layouts can change anytime in
    Settings → Look and that optional downloads live in Settings → Games → Box art & downloads. See [Playing](playing.md#looks) for all four looks.
 5. **How cozy should it be?** Pick a preset instead of toggling effects one by one: **Plain** (quick starts, no case
    sounds or extras), **Cozy** (the default: opening cases, console start animations and sounds, time-of-day lighting,

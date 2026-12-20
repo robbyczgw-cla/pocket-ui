@@ -199,7 +199,84 @@ fn a_new_gles_scene_stays_visible_when_the_core_leaves_no_read_buffer() {
             }
         }
     }
-    assert_eq!(hw::read_buffer_overrides(), 4, "two overrides per path");
+    // Shared mode uses zero-copy ping-pong with dedicated per-slot read FBOs (0 overrides on `self.fbo`);
+    // CPU capture mode reads directly from `self.fbo` and overrides NONE + COLOR_ATTACHMENT1 (2 overrides).
+    assert_eq!(hw::read_buffer_overrides(), 2, "zero overrides in shared zero-copy mode, two in CPU capture mode");
+    drop(core);
+    hw::reset();
+}
+
+#[test]
+fn gles_ping_pong_alternates_textures_and_isolates_tentative_core_draws() {
+    use glow::HasContext;
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (gl, _headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(error) => { eprintln!("GLES ping-pong test skipped: {error}; POCKET_REQUIRE_GL=1 requires it"); return; }
+    };
+    hw::reset();
+    let mut r = Request {
+        kind: 4, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: true, bottom_left: false, major: 3, minor: 0,
+        cache: false, destroy: None, debug: false,
+    };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let fbo_cb = r.framebuffer.expect("framebuffer callback");
+    let core = hw::HwContext::create(16, 16).unwrap().unwrap();
+    assert!(core.shared(), "headless GLES 3 must enable shared zero-copy ping-pong");
+    let fbo_id = unsafe { fbo_cb() };
+    let fbo = std::num::NonZeroU32::new(fbo_id as u32).map(glow::NativeFramebuffer);
+
+    // Frame 1: red
+    core.core_current();
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(1.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+    }
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 16, 16));
+    let pic1 = core.picture().expect("frame 1");
+    core.frontend_current();
+    core.after_sampling();
+
+    // Frame 2: green into the swapped attachment (same FBO handle, different texture)
+    core.core_current();
+    assert_eq!(unsafe { fbo_cb() }, fbo_id, "FBO handle stays constant across ping-pong swaps");
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(0.0, 1.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+    }
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 16, 16));
+    let pic2 = core.picture().expect("frame 2");
+    assert_ne!(pic1.texture, pic2.texture, "consecutive frames must publish distinct ping-pong textures");
+    core.frontend_current();
+    core.after_sampling();
+
+    // Core draws tentatively (blue) into the next slot and submits a duplicate (NULL) instead of a new frame:
+    // pic2 must remain completely intact (green) with zero corruption.
+    core.core_current();
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(0.0, 0.0, 1.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+    assert!(!hw::video_refresh(std::ptr::null(), 16, 16));
+    let captured = core.capture(pic2);
+    let rgb = captured.to_rgb();
+    assert!(
+        rgb.chunks_exact(3).all(|p| p[0] <= 1 && p[1] >= 254 && p[2] <= 1),
+        "published ping-pong texture must stay intact when core renders tentatively into the spare slot"
+    );
+
+    // Frame 3: publishing blue returns slot 0's texture again.
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 16, 16));
+    let pic3 = core.picture().expect("frame 3");
+    assert_eq!(pic3.texture, pic1.texture, "ping-pong cycles back to the first slot texture");
+    let captured3 = core.capture(pic3);
+    let rgb3 = captured3.to_rgb();
+    assert!(rgb3.chunks_exact(3).all(|p| p[0] <= 1 && p[1] <= 1 && p[2] >= 254));
     drop(core);
     hw::reset();
 }
@@ -1022,12 +1099,308 @@ fn painted_sega_buttons_reach_every_console_button_shown_on_the_controls_card() 
 
 #[test]
 fn sega32x_and_fds_touch_pads_expose_six_buttons_and_disk_side_controls() {
-    for (bit, label) in [(1u8, "A"), (0, "B"), (8, "C"), (10, "X"), (9, "Y"), (11, "Z")] {
-        assert!(cards::touch_bits("sega32x").contains(&bit), "sega32x missing touch {label}");
-        assert_eq!(cards::touch_label("sega32x", bit as usize), label);
+    for system in ["sega32x", "segacd"] {
+        for (bit, label) in [(1u8, "A"), (0, "B"), (8, "C"), (10, "X"), (9, "Y"), (11, "Z")] {
+            assert!(cards::touch_bits(system).contains(&bit), "{system} missing touch {label}");
+            assert_eq!(cards::touch_label(system, bit as usize), label);
+        }
     }
     assert!(cards::touch_bits("fds").contains(&10), "fds touch pad must include L1 (Side flip)");
     assert!(cards::touch_bits("fds").contains(&11), "fds touch pad must include R1 (Disk switch)");
     assert_eq!(cards::touch_label("fds", 10), "Side");
     assert_eq!(cards::touch_label("fds", 11), "Disk");
+}
+
+use crate as ui;
+#[path = "../android/player/src/player_lower_core.rs"]
+mod player_lower_core;
+
+mod player_lower_core_tests {
+    use super::player_lower_core::{CompanionInputs, CompanionState, LowerPresentKey, LowerPresentTracker, PictureSlot};
+    use std::sync::{atomic::AtomicU64, Arc, Mutex};
+
+    use crate::companion_deck::{self as deck, Action, Decision, Hit};
+    use std::path::Path;
+
+    fn inputs(base: &Path) -> CompanionInputs<'_> {
+        CompanionInputs {
+            fast_forward: false, muted: false, base, title: "Test", no_states: None,
+            trophies_file: Some((base.with_extension("json"), base.to_owned())),
+        }
+    }
+
+    // Exercise the same tap and last fingerprint check as the player, with a file-backed test core.
+    fn tap_slot(comp: &mut CompanionState, base: &Path, hit: Hit, generation: u64) -> Option<Decision> {
+        let (x, y, w, h) = comp.layout.rect(hit).unwrap();
+        let point = ((x + w / 2) as f32, (y + h / 2) as f32);
+        let now = comp.now_ms();
+        let (_, decision) = deck::tap(&mut comp.model, &comp.layout, comp.painted, generation, point, base, now)?;
+        match decision {
+            Decision::Arm(a) => comp.model.armed = Some(a),
+            Decision::Act(Action::Save(i, print)) => {
+                assert_eq!(print, crate::lower_deck::slot_fingerprint(base));
+                crate::state_file::write(&crate::slots::state_path(base, i), b"replacement").unwrap();
+            }
+            _ => {}
+        }
+        Some(decision)
+    }
+
+    #[test]
+    fn companion_two_paints_before_poll_keep_occupied_cards_and_trophies() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Game");
+        let slot = crate::slots::state_path(&base, 0);
+        std::fs::write(&slot, b"original").unwrap();
+        let pictures = Arc::new(Mutex::new(PictureSlot::default()));
+        let mut comp = CompanionState::new((960, 720), None, 160.0, pictures.clone(), Arc::default());
+        comp.schedule_now(inputs(&base), true);
+        comp.wait_worker_idle();
+        comp.schedule_now(CompanionInputs { fast_forward: true, ..inputs(&base) }, false);
+        comp.wait_worker_idle();
+        assert_eq!(comp.worker_paint_count(), 2);
+        let frame = pictures.lock().unwrap().take_pending().unwrap();
+        comp.poll_completed();
+        assert_eq!(frame.generation, comp.painted);
+        let save = tap_slot(&mut comp, &base, Hit::Save(0), frame.generation);
+        assert_eq!(std::fs::read(&slot).unwrap(), b"original");
+        assert!(matches!(save, Some(Decision::Arm(_))));
+        assert!(comp.model.slots[0].filled && comp.model.trophies.is_some());
+    }
+
+    #[test]
+    fn companion_only_confirms_on_the_painted_question() {
+        for hit in [Hit::Save(0), Hit::Load(0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("Game");
+            let slot = crate::slots::state_path(&base, 0);
+            std::fs::write(&slot, b"original").unwrap();
+            let pictures = Arc::new(Mutex::new(PictureSlot::default()));
+            let mut comp = CompanionState::new((960, 720), None, 160.0, pictures.clone(), Arc::default());
+            comp.schedule_now(inputs(&base), true);
+            comp.wait_worker_idle();
+            comp.poll_completed();
+            let first = pictures.lock().unwrap().take_pending().unwrap();
+            assert!(matches!(tap_slot(&mut comp, &base, hit, first.generation), Some(Decision::Arm(_))));
+            // Hold the next render until both taps have landed on the same picture.
+            let early = tap_slot(&mut comp, &base, hit, first.generation);
+            assert_eq!(std::fs::read(&slot).unwrap(), b"original");
+            assert_eq!(early, None);
+            comp.schedule_now(inputs(&base), true);
+            comp.wait_worker_idle();
+            comp.poll_completed();
+            let question = pictures.lock().unwrap().take_pending().unwrap();
+            assert!(first.pixels != question.pixels);
+            assert_eq!(tap_slot(&mut comp, &base, hit, first.generation), None);
+            let decision = tap_slot(&mut comp, &base, hit, question.generation);
+            if hit == Hit::Save(0) {
+                assert!(matches!(decision, Some(Decision::Act(Action::Save(0, _)))));
+                assert_eq!(std::fs::read(&slot).unwrap(), b"replacement");
+            } else {
+                assert!(matches!(decision, Some(Decision::Act(Action::Load(0, _)))));
+                assert_eq!(crate::state_file::read(&slot).unwrap(), b"original");
+            }
+        }
+    }
+
+    #[test]
+    fn companion_discards_pending_questions_across_pause_and_resize() {
+        for hit in [Hit::Save(0), Hit::Load(0)] {
+            for pause in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let base = dir.path().join("Game");
+                let slot = crate::slots::state_path(&base, 0);
+                std::fs::write(&slot, b"original").unwrap();
+                let pictures = Arc::new(Mutex::new(PictureSlot::default()));
+                let mut comp = CompanionState::new((960, 720), None, 160.0, pictures.clone(), Arc::default());
+                comp.schedule_now(inputs(&base), true);
+                comp.wait_worker_idle();
+                comp.poll_completed();
+                let initial = pictures.lock().unwrap().take_pending().unwrap().generation;
+                assert!(matches!(tap_slot(&mut comp, &base, hit, initial), Some(Decision::Arm(_))));
+                comp.schedule_now(inputs(&base), true);
+                comp.wait_worker_idle();
+                let stale = pictures.lock().unwrap().take_pending().unwrap().generation;
+                if pause {
+                    comp.tick(true, None);
+                } else {
+                    comp.reconfigure((720, 720), None, 160.0, None);
+                }
+                comp.poll_completed();
+                assert_eq!(tap_slot(&mut comp, &base, hit, stale), None);
+                comp.tick(false, Some(inputs(&base)));
+                comp.wait_worker_idle();
+                comp.poll_completed();
+                let fresh = pictures.lock().unwrap().take_pending().unwrap();
+                assert_eq!(fresh.width, if pause { 960 } else { 720 });
+                assert!(matches!(tap_slot(&mut comp, &base, hit, fresh.generation), Some(Decision::Arm(_))));
+                assert_eq!(std::fs::read(&slot).unwrap(), b"original");
+            }
+        }
+    }
+
+    #[test]
+    fn companion_worker_offloads_paint_reuses_buffer_and_skips_clean_polls() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Sonic");
+        let pictures = Arc::new(Mutex::new(PictureSlot::default()));
+        let generation = Arc::new(AtomicU64::new(0));
+        let mut comp = CompanionState::new((640, 480), Some(320.0), 320.0, Arc::clone(&pictures), Arc::clone(&generation));
+
+        let make_inputs = |ff: bool| CompanionInputs {
+            fast_forward: ff,
+            muted: false,
+            base: &base,
+            title: "Sonic CD",
+            no_states: None,
+            trophies_file: None,
+        };
+
+        // 1. Initial open: worker paints on a dedicated background thread (never on the caller/GL thread).
+        let caller_thread = std::thread::current().id();
+        let _ = comp.tick(false, Some(make_inputs(false)));
+        comp.wait_worker_idle();
+        assert_eq!(comp.worker_paint_count(), 1, "initial open must paint once on the worker");
+        assert!(comp.tick(false, Some(make_inputs(false))), "first completed frame must report fresh=true");
+        assert_ne!(
+            comp.last_worker_thread(),
+            Some(caller_thread),
+            "companion software rendering must run off the game GL thread"
+        );
+        assert_eq!(comp.painted, 1);
+
+        let frame1 = pictures.lock().unwrap().take_pending().expect("first painted frame");
+        assert_eq!((frame1.width, frame1.height, frame1.generation), (640, 480, 1));
+        assert_eq!(frame1.pixels.len(), 640 * 480);
+        assert!(frame1.pixels.iter().all(|&p| (p & 0xff00_0000) == 0xff00_0000));
+        let ptr0 = frame1.pixels.as_ptr();
+        let cap0 = frame1.pixels.capacity();
+        pictures.lock().unwrap().recycle(frame1.pixels);
+        assert_eq!(pictures.lock().unwrap().spare_capacity(), cap0);
+
+        // 2. Five clean 500 ms disk polls with unchanged files and unchanged UI state: zero repaints!
+        for _ in 0..5 {
+            comp.force_look_due();
+            let fresh = comp.tick(false, Some(make_inputs(false)));
+            comp.wait_worker_idle();
+            assert!(!fresh, "clean disk poll must not mark fresh");
+        }
+        assert_eq!(comp.worker_paint_count(), 1, "unchanged 500 ms disk polls must skip painting completely");
+        assert!(pictures.lock().unwrap().take_pending().is_none());
+
+        // 3. UI state toggle (fast-forward on): paints once and reuses the exact same pixel buffer allocation!
+        let _ = comp.tick(false, Some(make_inputs(true)));
+        comp.wait_worker_idle();
+        assert_eq!(comp.worker_paint_count(), 2);
+        assert!(comp.tick(false, Some(make_inputs(true))));
+        let frame2 = pictures.lock().unwrap().take_pending().expect("second painted frame");
+        assert_eq!(frame2.generation, 2);
+        assert_eq!(frame2.pixels.as_ptr(), ptr0, "steady-state companion paint must reuse the pooled Vec<u32>");
+        assert_eq!(frame2.pixels.capacity(), cap0);
+        pictures.lock().unwrap().recycle(frame2.pixels);
+
+        // 4. Real save slot written to disk: next disk poll detects fingerprint change, repaints once, reuses buffer.
+        let slot0 = crate::slots::state_path(&base, 0);
+        std::fs::write(&slot0, b"state-bytes").unwrap();
+        comp.force_look_due();
+        let _ = comp.tick(false, Some(make_inputs(true)));
+        comp.wait_worker_idle();
+        assert_eq!(comp.worker_paint_count(), 3, "slot file creation must trigger one dirty repaint");
+        assert!(comp.tick(false, Some(make_inputs(true))));
+        assert!(comp.model.slots[0].filled, "worker must sync newly detected filled slot back to GL state");
+        let frame3 = pictures.lock().unwrap().take_pending().expect("third painted frame");
+        assert_eq!(frame3.pixels.as_ptr(), ptr0, "disk-triggered repaint must still reuse the pooled Vec<u32>");
+        pictures.lock().unwrap().recycle(frame3.pixels);
+
+        // 5. Closing releases the pooled buffer cleanly.
+        drop(comp);
+        pictures.lock().unwrap().clear();
+        assert_eq!(pictures.lock().unwrap().spare_capacity(), 0);
+    }
+
+    #[test]
+    fn lower_present_tracker_skips_idle_120hz_and_duplicate_redraws_and_redraws_on_state_change() {
+        use crate::{
+            ds_dual::Half,
+            video_program::{Effect, Sharpness},
+        };
+        let mut tracker = LowerPresentTracker::default();
+        let base_key = LowerPresentKey {
+            picture_gen: 1,
+            half: Some(Half::Bottom),
+            variant: (Sharpness::Sharp, Effect::None, false),
+            upscaled_3d: false,
+            has_last: true,
+            surface: Some((1, (1920, 1080))),
+        };
+
+        // Initial draw on newly attached surface.
+        assert!(tracker.should_draw(1, base_key, true));
+        tracker.record_result(base_key, true);
+        assert_eq!(tracker.draws(), 1);
+
+        // 60 idle 120 Hz rest refreshes (`ticks == 0`) with unchanged state: ZERO redraws.
+        for _ in 0..60 {
+            assert!(
+                !tracker.should_draw(0, base_key, false),
+                "ticks == 0 with unchanged lower state must skip redundant EGL redraw"
+            );
+            tracker.record_skipped();
+        }
+        assert_eq!(tracker.draws(), 1);
+        assert_eq!(tracker.skipped_idle(), 60);
+
+        // Core tick ran (`ticks == 1`) but submitted a duplicate frame (`picture_gen` unchanged): ZERO redraws.
+        assert!(!tracker.should_draw(1, base_key, false));
+
+        // New picture delivered (`picture_gen` bumped): redraws immediately.
+        let key2 = LowerPresentKey { picture_gen: 2, ..base_key };
+        assert!(tracker.should_draw(1, key2, false));
+        tracker.record_result(key2, true);
+        assert_eq!(tracker.draws(), 2);
+
+        // While paused (`ticks == 0`), swapping screens (`Bottom -> Top`) redraws immediately.
+        let key_swapped = LowerPresentKey { half: Some(Half::Top), ..key2 };
+        assert!(tracker.should_draw(0, key_swapped, false));
+        tracker.record_result(key_swapped, true);
+
+        // While paused (`ticks == 0`), changing shader variant redraws immediately.
+        let key_shader = LowerPresentKey { variant: (Sharpness::Sharp, Effect::Crt, false), ..key_swapped };
+        assert!(tracker.should_draw(0, key_shader, false));
+        tracker.record_result(key_shader, true);
+
+        // While paused (`ticks == 0`), resizing the lower surface redraws immediately.
+        let key_resized = LowerPresentKey { surface: Some((1, (1080, 1920))), ..key_shader };
+        assert!(tracker.should_draw(0, key_resized, false));
+        tracker.record_result(key_resized, true);
+
+        // No surface attached and no wake needed: skipped cleanly.
+        let key_none = LowerPresentKey { surface: None, ..key_resized };
+        assert!(!tracker.should_draw(0, key_none, false));
+
+        // Surface disappeared while main screen showed a split (`surface_needs_draw == true`): must run so wake() fires,
+        // and recording `drawn = false` invalidates `last_drawn` so the next attached surface redraws.
+        assert!(tracker.should_draw(0, key_none, true));
+        tracker.record_result(key_none, false);
+        assert!(tracker.should_draw(0, key_resized, false));
+    }
+
+    #[test]
+    fn scaled_layout_and_type_scale_thread_overrides_do_not_leak_across_threads() {
+        crate::scaled_layout::set_step((1280, 960), (640, 480));
+        assert_eq!(crate::scaled_layout::step(), 2);
+        let worker_result = std::thread::spawn(|| {
+            crate::scaled_layout::with_step((1920, 1080), (1920, 1080), || {
+                crate::type_scale::with_ppi(Some(400.0), (1920, 1080), (1920, 1080), || {
+                    (crate::scaled_layout::step(), crate::scaled_layout::grid(), crate::type_scale::density())
+                })
+            })
+        })
+        .join()
+        .unwrap();
+        assert_eq!(worker_result.0, 1);
+        assert_eq!(worker_result.1, 1);
+        assert!(worker_result.2.is_some());
+        assert_eq!(crate::scaled_layout::step(), 2, "worker thread override must not touch main thread step");
+    }
 }

@@ -91,3 +91,32 @@ Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS の EASYROMS フォルダ（機種ごとに 1 つ）にゲームをコピーして、pocket-ui を再起動してください。
 Sleep failed. Still on.	スリープに失敗しました。電源は入ったままです。
 The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	時計がずれているようなので、プレイ履歴とセーブの日付がずれます。dArkOS で合わせてください。
+LEDs: On	LED: オン
+LEDs: Off	LED: オフ
+Night light: On	ナイトライト: オン
+Night light: Off	ナイトライト: オフ
+Switch Look	見た目を切替
+LEDs on/off	LED オン/オフ
+In games: save to the active slot.	ゲーム中: 選択中のスロットにセーブします。
+In games: load the active slot.	ゲーム中: 選択中のスロットをロードします。
+In games: toggle fast-forward.	ゲーム中: 早送りを切り替えます。
+In games: hold to rewind.	ゲーム中: 押し続けると巻き戻します。
+In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.	ゲーム中: クリア、LCDグリッド、ピクセル透過、ブラウン管を切り替えます。
+In games: take a screenshot.	ゲーム中: スクリーンショットを撮ります。
+Anywhere: toggle the Brick lights on or off.	どこでも: Brickのライトをオン/オフします。
+Anywhere: toggle Night light on or off.	どこでも: ナイトライトをオン/オフします。
+Anywhere: open Recent games.	どこでも: 最近のゲームを開きます。
+In games: open the pause menu.	ゲーム中: ポーズメニューを開きます。
+On the shelf: jump to Favourites.	棚で: お気に入りへ移動します。
+On the shelf: open Search.	棚で: 検索を開きます。
+Anywhere: open Quick settings.	どこでも: クイック設定を開きます。
+Does nothing.	何もしません。
+FN switch	FN スイッチ
+The Brick's lights, the F1 and F2 keys and the FN switch.	Brick のライト、F1・F2 キー、FN スイッチを設定します。
+LEDs off	LED オフ
+Temporary override while the side FN switch is down; flipping back restores your setting.	側面の FN スイッチを下げている間だけ一時的に上書きします。戻すと元の設定に戻ります。
+Mutes audio while down; restores your saved volume when up.	下げている間は消音し、戻すと保存された音量に戻ります。
+Fast-forwards games while down; keeps your shortcut setting intact.	下げている間はゲームを早送りします。ショートカット設定は変わりません。
+Turns Night light on while down; restores your mode and schedule when up.	下げている間はナイトライトをオンにし、戻すと元のモードとスケジュールに戻ります。
+Turns all Brick lights off while down; restores your colours and effects when up.	下げている間は Brick のライトをすべて消灯し、戻すと元の色とエフェクトに戻ります。
+Leaves the switch inactive.	スイッチを無効にします。

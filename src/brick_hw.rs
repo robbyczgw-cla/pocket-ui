@@ -314,12 +314,32 @@ pub fn apply_look(root: &Path, look: Look) -> bool {
     apply_look_on(root, layout(), look)
 }
 
+/// Temporary RAM-only LED blackout (TrimUI Brick FN switch in LEDs off mode). Never persisted:
+/// forces `Look::OFF` on every `apply_look_on` and halts rainbow ticks until released.
+static LED_OVERRIDE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_led_override_off(off: bool) {
+    LED_OVERRIDE_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+    if off {
+        RAINBOW_ON.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn led_override_off() -> bool {
+    LED_OVERRIDE_OFF.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// `apply_look` for a board's layout.
 pub fn apply_look_on(root: &Path, layout: Layout, look: Look) -> bool {
+    apply_look_on_with_override(root, layout, look, led_override_off())
+}
+
+fn apply_look_on_with_override(root: &Path, layout: Layout, look: Look, override_off: bool) -> bool {
     if !leds_present_on(root, layout) {
         return false;
     }
-    for (rel, value) in led_writes_on(layout, look, if look.custom { lights() } else { None }) {
+    let effective = if override_off { Look::OFF } else { look };
+    for (rel, value) in led_writes_on(layout, effective, if effective.custom { lights() } else { None }) {
         if has(root, &rel) {
             put(root, &rel, &value);
         }
@@ -366,31 +386,81 @@ pub fn calm(rgb: (u8, u8, u8)) -> (u8, u8, u8) {
 /// Shown in game Controls and when Controller setup receives a reserved F-key press.
 pub const FKEYS_REMAP_NOTE: &str = "F1/F2 are shortcuts, not game buttons.\nSet them in Settings › Controls › Lights & buttons.";
 
-/// What F1 and F2 do (Settings > Buttons; the choice is `<data>/brick-keys.json`).
+/// What F1 and F2 do (Settings > Lights & buttons; the choice is `<data>/brick-keys.json`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum FKey {
     Nothing,
     #[default]
     Save,
     Load,
+    FastForward,
+    Rewind,
+    SwitchLook,
     Screenshot,
+    Leds,
+    NightLight,
     Recent,
     /// The pause menu of the running game (nothing on the shelf).
     Pause,
+    Favorites,
+    Search,
+    QuickSettings,
 }
 
 impl FKey {
-    pub const ALL: [FKey; 6] = [FKey::Save, FKey::Load, FKey::Screenshot, FKey::Recent, FKey::Pause, FKey::Nothing];
+    pub const ALL: [FKey; 14] = [
+        FKey::Save,
+        FKey::Load,
+        FKey::FastForward,
+        FKey::Rewind,
+        FKey::SwitchLook,
+        FKey::Screenshot,
+        FKey::Leds,
+        FKey::NightLight,
+        FKey::Recent,
+        FKey::Pause,
+        FKey::Favorites,
+        FKey::Search,
+        FKey::QuickSettings,
+        FKey::Nothing,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             FKey::Nothing => "Nothing",
             FKey::Save => "Quick save",
             FKey::Load => "Quick load",
+            FKey::FastForward => "Fast-forward",
+            FKey::Rewind => "Rewind",
+            FKey::SwitchLook => "Switch Look",
             FKey::Screenshot => "Screenshot",
+            FKey::Leds => "LEDs on/off",
+            FKey::NightLight => "Night light",
             FKey::Recent => "Recent games",
             FKey::Pause => "Pause menu",
+            FKey::Favorites => "Favourites",
+            FKey::Search => "Search",
+            FKey::QuickSettings => "Quick settings",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            FKey::Save => "In games: save to the active slot.",
+            FKey::Load => "In games: load the active slot.",
+            FKey::FastForward => "In games: toggle fast-forward.",
+            FKey::Rewind => "In games: hold to rewind.",
+            FKey::SwitchLook => "In games: cycle Clean, LCD grid, Pixel Transparency and Old TV.",
+            FKey::Screenshot => "In games: take a screenshot.",
+            FKey::Leds => "Anywhere: toggle the Brick lights on or off.",
+            FKey::NightLight => "Anywhere: toggle Night light on or off.",
+            FKey::Recent => "Anywhere: open Recent games.",
+            FKey::Pause => "In games: open the pause menu.",
+            FKey::Favorites => "On the shelf: jump to Favourites.",
+            FKey::Search => "On the shelf: open Search.",
+            FKey::QuickSettings => "Anywhere: open Quick settings.",
+            FKey::Nothing => "Does nothing.",
         }
     }
 
@@ -447,47 +517,198 @@ impl FKeys {
     }
 }
 
-// ---- the mute slider ----------------------------------------------------------------------------------
+// ---- the side FN switch (slider) ----------------------------------------------------------------------
 
-/// What the slider on the side does (Settings > Lights & buttons > Mute slider; `<data>/brick-slider`, read by `brick-hw slider-watch`).
+/// What the side 2-position FN switch does while active (Settings > Lights & buttons > FN switch;
+/// `<data>/brick-slider`, read by `volume restore`, `brick-hw slider-watch`, and `pocket-ui`).
+/// Every active mode is a temporary RAM/hardware overlay: flipping the switch back restores the
+/// player's unchanged saved setting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Slider {
     #[default]
     Mute,
+    FastForward,
+    NightLight,
+    LedsOff,
     Nothing,
 }
 
 const SLIDER_FILE: &str = "brick-slider";
+/// Environment variable naming the tmpfs state file written atomically by `brick-hw slider-watch`.
+pub const SLIDER_STATE_ENV: &str = "BRICK_SLIDER_STATE";
 
 impl Slider {
+    pub const ALL: [Slider; 5] = [
+        Slider::Mute,
+        Slider::FastForward,
+        Slider::NightLight,
+        Slider::LedsOff,
+        Slider::Nothing,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
-            Slider::Mute => "Mutes",
-            Slider::Nothing => "Does nothing",
+            Slider::Mute => "Mute",
+            Slider::FastForward => "Fast-forward",
+            Slider::NightLight => "Night light",
+            Slider::LedsOff => "LEDs off",
+            Slider::Nothing => "Nothing",
         }
     }
 
-    pub fn other(self) -> Slider {
+    pub fn desc(self) -> &'static str {
         match self {
-            Slider::Mute => Slider::Nothing,
-            Slider::Nothing => Slider::Mute,
+            Slider::Mute => "Mutes audio while down; restores your saved volume when up.",
+            Slider::FastForward => "Fast-forwards games while down; keeps your shortcut setting intact.",
+            Slider::NightLight => "Turns Night light on while down; restores your mode and schedule when up.",
+            Slider::LedsOff => "Turns all Brick lights off while down; restores your colours and effects when up.",
+            Slider::Nothing => "Leaves the switch inactive.",
         }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Slider::Mute => "mute",
+            Slider::FastForward => "fast_forward",
+            Slider::NightLight => "night_light",
+            Slider::LedsOff => "leds_off",
+            Slider::Nothing => "nothing",
+        }
+    }
+
+    /// Choices offered on a board (`LedsOff` is omitted on boards without mapped LEDs).
+    pub fn available(has_leds: bool) -> &'static [Slider] {
+        const NO_LEDS: [Slider; 4] = [Slider::Mute, Slider::FastForward, Slider::NightLight, Slider::Nothing];
+        if has_leds { &Self::ALL } else { &NO_LEDS }
+    }
+
+    pub fn next_for(self, has_leds: bool, delta: i32) -> Slider {
+        let choices = Self::available(has_leds);
+        let at = choices.iter().position(|s| *s == self).unwrap_or(0) as i32;
+        choices[(at + delta.signum()).rem_euclid(choices.len() as i32) as usize]
+    }
+
+    pub fn next(self, delta: i32) -> Slider {
+        self.next_for(true, delta)
     }
 
     pub fn load(data_dir: &Path) -> Slider {
         match std::fs::read_to_string(data_dir.join(SLIDER_FILE)) {
-            Ok(t) if t.trim() == "nothing" => Slider::Nothing,
-            _ => Slider::Mute,
+            Ok(t) => match t.trim() {
+                "nothing" => Slider::Nothing,
+                "fast_forward" => Slider::FastForward,
+                "night_light" => Slider::NightLight,
+                "leds_off" => Slider::LedsOff,
+                _ => Slider::Mute,
+            },
+            Err(_) => Slider::Mute,
         }
     }
 
     pub fn save(self, data_dir: &Path) {
-        let text = if self == Slider::Nothing { "nothing\n" } else { "mute\n" };
+        let text = format!("{}\n", self.config_value());
         if let Err(e) = std::fs::write(data_dir.join(SLIDER_FILE), text) {
             eprintln!("brick-hw: can't save {SLIDER_FILE}: {e}");
         }
     }
 }
+
+/// Active temporary RAM-only overlays derived from `(mode, physical_active, has_leds, kids)`.
+/// Switching modes or releasing the switch cleanly drops the previous overlay without touching config.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SliderOverlay {
+    pub mute: bool,
+    pub fast_forward: bool,
+    pub night_light: bool,
+    pub leds_off: bool,
+}
+
+impl SliderOverlay {
+    pub fn resolve(mode: Slider, active: bool, has_leds: bool, kids: bool) -> Self {
+        if !active {
+            return Self::default();
+        }
+        match mode {
+            Slider::Mute => Self { mute: true, ..Self::default() },
+            Slider::FastForward => Self { fast_forward: !kids, ..Self::default() },
+            Slider::NightLight => Self { night_light: true, ..Self::default() },
+            Slider::LedsOff => Self { leds_off: has_leds, ..Self::default() },
+            Slider::Nothing => Self::default(),
+        }
+    }
+}
+
+/// Path to the tmpfs state file written by `brick-hw slider-watch`, when exported by `start.sh`.
+pub fn slider_state_path() -> Option<PathBuf> {
+    std::env::var_os(SLIDER_STATE_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Parses `"<0|1> <seq>\n"` written by `brick-hw slider-watch`.
+pub fn parse_slider_state(text: &str) -> Option<bool> {
+    match text.split_whitespace().next()? {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Reads the live physical FN switch position from `brick-hw slider-watch`'s tmpfs state file.
+pub fn read_slider_state(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_slider_state(&text)
+}
+
+/// Follows `brick-hw slider-watch`'s tmpfs state file on a background thread (inotify with 250 ms
+/// fallback poll) and emits every change in the debounced physical switch position.
+#[cfg(target_os = "linux")]
+pub fn watch_slider_state(path: PathBuf, initial: Option<bool>, emit: impl Fn(bool) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("brick-slider".into()).spawn(move || {
+        let mut last = initial;
+        let mut ino: i32 = -1;
+        let dir = path.parent().map(Path::to_path_buf);
+        let dir_c = dir.as_ref().and_then(|d| std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).ok());
+        // SAFETY: `inotify_init1` / `inotify_add_watch` / `poll` / `read` operate on our own fd and valid CString.
+        unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            if fd >= 0 {
+                if let Some(ref cpath) = dir_c {
+                    if libc::inotify_add_watch(fd, cpath.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) >= 0 {
+                        ino = fd;
+                    } else {
+                        libc::close(fd);
+                    }
+                } else {
+                    libc::close(fd);
+                }
+            }
+        }
+        loop {
+            if let Some(active) = read_slider_state(&path) {
+                if last != Some(active) {
+                    last = Some(active);
+                    emit(active);
+                }
+            }
+            if ino >= 0 {
+                let mut pf = libc::pollfd { fd: ino, events: libc::POLLIN, revents: 0 };
+                // SAFETY: valid pollfd and stack buffer on our own inotify fd.
+                unsafe {
+                    if libc::poll(&mut pf, 1, 250) > 0 {
+                        let mut buf = [0u8; 1024];
+                        while libc::read(ino, buf.as_mut_ptr().cast(), buf.len()) > 0 {}
+                    }
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn watch_slider_state(_path: PathBuf, _initial: Option<bool>, _emit: impl Fn(bool) + Send + 'static) {}
 
 // ---- each light ---------------------------------------------------------------------------------------
 
@@ -770,20 +991,21 @@ static RAINBOW_THREAD: std::sync::Once = std::sync::Once::new();
 /// Turns the colour cycle on or off (the App: a light on Colour cycle, the colour look on, the screen awake). While on, a thread writes
 /// the cycling lights' colours ten times a second (a few bytes into sysfs each); off, it sleeps and writes nothing.
 pub fn set_rainbow(on: bool, root: &Path) {
-    RAINBOW_ON.store(on, std::sync::atomic::Ordering::SeqCst);
-    if !on {
+    let active = on && !led_override_off();
+    RAINBOW_ON.store(active, std::sync::atomic::Ordering::SeqCst);
+    if !active {
         return;
     }
     let root = root.to_path_buf();
     RAINBOW_THREAD.call_once(move || {
         let _ = std::thread::Builder::new().name("brick-rainbow".into()).spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if !RAINBOW_ON.load(std::sync::atomic::Ordering::SeqCst) {
+            if !RAINBOW_ON.load(std::sync::atomic::Ordering::SeqCst) || led_override_off() {
                 continue;
             }
             for (rel, value) in rainbow_writes(lights().unwrap_or_default()) {
-                // Asked again before each write: a dark screen's Off must not get a colour written after it.
-                if RAINBOW_ON.load(std::sync::atomic::Ordering::SeqCst) && has(&root, &rel) {
+                // Asked again before each write: a dark screen's Off or FN switch blackout must not be overwritten.
+                if RAINBOW_ON.load(std::sync::atomic::Ordering::SeqCst) && !led_override_off() && has(&root, &rel) {
                     put(&root, &rel, &value);
                 }
             }
@@ -1232,10 +1454,105 @@ mod tests {
         let d = TestDir::new("brick-slider");
         std::fs::create_dir_all(&*d).unwrap();
         assert_eq!(Slider::load(&d), Slider::Mute, "no choice yet: it mutes");
-        Slider::Nothing.save(&d);
-        assert_eq!(Slider::load(&d), Slider::Nothing);
-        assert_eq!(std::fs::read_to_string(d.join(SLIDER_FILE)).unwrap().trim(), "nothing");
-        Slider::Mute.save(&d);
+        for mode in Slider::ALL {
+            assert!(!mode.label().is_empty() && !mode.desc().is_empty(), "{mode:?}");
+            mode.save(&d);
+            assert_eq!(Slider::load(&d), mode, "round-trip {mode:?}");
+            assert_eq!(std::fs::read_to_string(d.join(SLIDER_FILE)).unwrap().trim(), mode.config_value());
+        }
+        // Unknown future values fall back safely to Mute (default).
+        std::fs::write(d.join(SLIDER_FILE), "future_unknown\n").unwrap();
         assert_eq!(Slider::load(&d), Slider::Mute);
+        // Boards without LEDs hide LedsOff when stepping.
+        let mut cur = Slider::Mute;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(cur);
+            cur = cur.next_for(false, 1);
+        }
+        assert_eq!(seen, [Slider::Mute, Slider::FastForward, Slider::NightLight, Slider::Nothing]);
+        assert_eq!(cur, Slider::Mute);
+    }
+
+    #[test]
+    fn slider_overlay_resolves_temporarily_and_respects_kids_and_board_capabilities() {
+        // Inactive switch always clears every overlay regardless of mode.
+        for mode in Slider::ALL {
+            assert_eq!(SliderOverlay::resolve(mode, false, true, false), SliderOverlay::default());
+        }
+        assert_eq!(SliderOverlay::resolve(Slider::Mute, true, true, false), SliderOverlay { mute: true, ..Default::default() });
+        assert_eq!(SliderOverlay::resolve(Slider::FastForward, true, true, false), SliderOverlay { fast_forward: true, ..Default::default() });
+        assert_eq!(SliderOverlay::resolve(Slider::NightLight, true, true, false), SliderOverlay { night_light: true, ..Default::default() });
+        assert_eq!(SliderOverlay::resolve(Slider::LedsOff, true, true, false), SliderOverlay { leds_off: true, ..Default::default() });
+        assert_eq!(SliderOverlay::resolve(Slider::Nothing, true, true, false), SliderOverlay::default());
+
+        // Kids Mode suppresses FastForward while keeping Mute, NightLight, and LedsOff active.
+        assert_eq!(SliderOverlay::resolve(Slider::FastForward, true, true, true), SliderOverlay::default());
+        assert!(SliderOverlay::resolve(Slider::Mute, true, true, true).mute);
+        assert!(SliderOverlay::resolve(Slider::NightLight, true, true, true).night_light);
+        assert!(SliderOverlay::resolve(Slider::LedsOff, true, true, true).leds_off);
+
+        // Board without LEDs suppresses LedsOff overlay.
+        assert!(!SliderOverlay::resolve(Slider::LedsOff, true, false, false).leds_off);
+
+        // State file parsing covers valid, missing, empty, and malformed inputs.
+        assert_eq!(parse_slider_state("1 42\n"), Some(true));
+        assert_eq!(parse_slider_state("0 43\n"), Some(false));
+        assert_eq!(parse_slider_state(""), None);
+        assert_eq!(parse_slider_state("bogus"), None);
+    }
+
+    #[test]
+    fn led_override_off_forces_all_led_writes_dark_and_restores_cleanly() {
+        let d = TestDir::new("brick-led-override-off");
+        let anim = d.join("sys/class/led_anim");
+        std::fs::create_dir_all(&anim).unwrap();
+        for f in [
+            "effect_enable", "max_scale", "anim_frames_enable", "frame_hex",
+            "effect_lr", "effect_rgb_hex_lr", "effect_duration_lr", "effect_cycles_lr",
+            "effect_m", "effect_rgb_hex_m", "effect_duration_m", "effect_cycles_m",
+            "effect_f1", "effect_rgb_hex_f1", "effect_duration_f1", "effect_cycles_f1",
+            "effect_f2", "effect_rgb_hex_f2", "effect_duration_f2", "effect_cycles_f2",
+        ] {
+            std::fs::write(anim.join(f), "1\n").unwrap();
+        }
+        let colour = Look::of(Effect::Static((255, 128, 64)), 75);
+        assert!(apply_look_on_with_override(&d, BRICK_LAYOUT, colour, true));
+        assert_eq!(std::fs::read_to_string(anim.join("effect_enable")).unwrap().trim(), "0");
+        assert_eq!(std::fs::read_to_string(anim.join("max_scale")).unwrap().trim(), "0");
+        assert_eq!(std::fs::read_to_string(anim.join("effect_lr")).unwrap().trim(), "0");
+        assert_eq!(std::fs::read_to_string(anim.join("frame_hex")).unwrap().trim(), black_frame().trim());
+
+        // Releasing override allows the exact saved colour look to restore cleanly.
+        assert!(apply_look_on_with_override(&d, BRICK_LAYOUT, colour, false));
+        assert_eq!(std::fs::read_to_string(anim.join("effect_enable")).unwrap().trim(), "1");
+        assert_eq!(std::fs::read_to_string(anim.join("effect_lr")).unwrap().trim(), "4");
+        assert_ne!(std::fs::read_to_string(anim.join("max_scale")).unwrap().trim(), "0");
+    }
+
+    #[test]
+    fn fkeys_keep_defaults_round_trip_every_action_and_preserve_legacy_json() {
+        let d = TestDir::new("brick-fkeys-all");
+        std::fs::create_dir_all(&*d).unwrap();
+        assert_eq!(FKeys::load(&d), FKeys { f1: FKey::Save, f2: FKey::Load });
+        // Walking next(+1) across ALL visits every choice and returns to the start.
+        let mut cur = FKey::ALL[0];
+        for expected in FKey::ALL.iter().skip(1).chain(std::iter::once(&FKey::ALL[0])) {
+            cur = cur.next(1);
+            assert_eq!(cur, *expected);
+        }
+        // Every action serializes and reloads cleanly, and has a non-empty label & description.
+        for &action in &FKey::ALL {
+            assert!(!action.label().is_empty() && !action.desc().is_empty(), "{action:?}");
+            let saved = FKeys { f1: action, f2: action.next(1) };
+            saved.save(&d);
+            assert_eq!(FKeys::load(&d), saved, "round-trip failed for {action:?}");
+        }
+        // Legacy lowercase JSON from earlier releases still loads identically.
+        std::fs::write(d.join(FKEYS_FILE), r#"{"f1":"screenshot","f2":"pause"}"#).unwrap();
+        assert_eq!(FKeys::load(&d), FKeys { f1: FKey::Screenshot, f2: FKey::Pause });
+        // Unknown future values fall back safely to Save / Load defaults.
+        std::fs::write(d.join(FKEYS_FILE), r#"{"f1":"future_mode","f2":"unknown"}"#).unwrap();
+        assert_eq!(FKeys::load(&d), FKeys { f1: FKey::Save, f2: FKey::Load });
     }
 }

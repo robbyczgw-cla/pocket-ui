@@ -81,6 +81,8 @@ const SATURN: &[(&str, u64)] = &[("saturn_bios.bin", 512 << 10), ("sega_101.bin"
 const SYSCARD: &[(&str, u64)] = &[("syscard3.pce", 256 << 10)];
 /// Flycast's Dreamcast BIOS, in its `dc` folder.
 const DC_BOOT: &[(&str, u64)] = &[("dc/dc_boot.bin", 2 << 20)];
+/// Nodosumi's Dreamcast BIOS (`dc/boot.bin`, or Flycast's `dc/dc_boot.bin` mirrored by `vfs::prepare_nodosumi_dc_dir`).
+const DC_BOOT_NODOSUMI: &[(&str, u64)] = &[("dc/boot.bin", 2 << 20), ("dc/dc_boot.bin", 2 << 20)];
 
 /// The Mega-CD BIOS a disc boots through: the one of its region, read from the file's name ("(Europe)", "(Japan)", "(USA)" and
 /// the short tags), as the cores pick it by the disc's region; any of the three when the name says none. (files, the one a note names)
@@ -135,11 +137,12 @@ pub fn plan(core: &str, system: &str, rom: &Path, bios_dir: &Path) -> Boot {
             if crate::document_library::has_ps1_bios(bios_dir) { Boot::Screen(PSX) } else { Boot::Missing("scph5501.bin") }
         }
         ("flycast", _) => found(FLYCAST, DC_BOOT, "dc/dc_boot.bin"),
+        ("nodosumi", _) => found(NONE, DC_BOOT_NODOSUMI, "dc/boot.bin"),
         ("yabause", _) => found(YABAUSE, SATURN, "saturn_bios.bin"),
         ("yabasanshiro", _) => found(YABASANSHIRO, SATURN, "saturn_bios.bin"),
         // Beetle Saturn always boots through the real BIOS and reads only the two console names.
         ("beetle_saturn" | "mednafen_saturn", _) => found(NONE, &SATURN[1..], "sega_101.bin"),
-        ("genesis_plus_gx" | "genesis_plus_gx_wide" | "picodrive", "segacd" | "megacd") => {
+        ("genesis_plus_gx" | "genesis_plus_gx_wide" | "picodrive", "segacd" | "megacd" | "megacdjp") => {
             let (files, named) = mega_cd(rom);
             found(if core == "picodrive" { NONE } else { GPGX }, files, named)
         }
@@ -213,6 +216,80 @@ pub fn lit(rgba: &[u8]) -> bool {
     bright * 400 >= pixels
 }
 
+/// Checks whether the centre quadrant of a CPU libretro [`crate::libretro::Frame`] has visible light,
+/// matching [`lit`] without a synchronous `glReadPixels` GPU pipeline flush on 2D software cores.
+pub fn lit_frame(frame: &crate::libretro::Frame) -> bool {
+    use crate::libretro::{PIXEL_0RGB1555, PIXEL_RGB565, PIXEL_XRGB8888};
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w == 0 || h == 0 || frame.pitch == 0 {
+        return false;
+    }
+    let (x0, x1) = (w / 4, (w * 3 / 4).max(w / 4 + 1).min(w));
+    let (y0, y1) = (h / 4, (h * 3 / 4).max(h / 4 + 1).min(h));
+    let total = (x1 - x0) * (y1 - y0);
+    if total == 0 {
+        return false;
+    }
+    let need = total.div_ceil(400);
+    let mut bright = 0usize;
+    let expand5 = |v: u32| (v << 3) | (v >> 2);
+    let expand6 = |v: u32| (v << 2) | (v >> 4);
+    for y in y0..y1 {
+        let row_start = y * frame.pitch;
+        match frame.format {
+            PIXEL_XRGB8888 => {
+                let end = row_start + x1 * 4;
+                if end > frame.data.len() {
+                    continue;
+                }
+                for p in frame.data[row_start + x0 * 4..end].chunks_exact(4) {
+                    // XRGB8888 in memory is B, G, R, X.
+                    if (p[2] as u32 * 3 + p[1] as u32 * 6 + p[0] as u32) / 10 > 24 {
+                        bright += 1;
+                        if bright >= need {
+                            return true;
+                        }
+                    }
+                }
+            }
+            PIXEL_RGB565 => {
+                let end = row_start + x1 * 2;
+                if end > frame.data.len() {
+                    continue;
+                }
+                for p in frame.data[row_start + x0 * 2..end].chunks_exact(2) {
+                    let v = u32::from(u16::from_le_bytes([p[0], p[1]]));
+                    let (r, g, b) = (expand5(v >> 11), expand6((v >> 5) & 0x3f), expand5(v & 0x1f));
+                    if (r * 3 + g * 6 + b) / 10 > 24 {
+                        bright += 1;
+                        if bright >= need {
+                            return true;
+                        }
+                    }
+                }
+            }
+            PIXEL_0RGB1555 => {
+                let end = row_start + x1 * 2;
+                if end > frame.data.len() {
+                    continue;
+                }
+                for p in frame.data[row_start + x0 * 2..end].chunks_exact(2) {
+                    let v = u32::from(u16::from_le_bytes([p[0], p[1]]));
+                    let (r, g, b) = (expand5((v >> 10) & 0x1f), expand5((v >> 5) & 0x1f), expand5(v & 0x1f));
+                    if (r * 3 + g * 6 + b) / 10 > 24 {
+                        bright += 1;
+                        if bright >= need {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +341,51 @@ mod tests {
         assert_eq!(screen(plan("gpsp", "gba", &rom, &d.0)), &[("gpsp_bios", "official"), ("gpsp_boot_mode", "bios")]);
         let disc = d.file("Crash.cue", 10);
         assert_eq!(screen(plan("pcsx_rearmed", "psx", &disc, &d.0)), &[("pcsx_rearmed_show_bios_bootlogo", "enabled")]);
+    }
+
+    #[test]
+    fn lit_frame_detects_centre_light_across_pixel_formats_without_gl_readback() {
+        use crate::libretro::{Frame, PIXEL_0RGB1555, PIXEL_RGB565, PIXEL_XRGB8888};
+        // All black 160x144 RGB565 frame is dark.
+        let mut rgb565 = Frame { width: 160, height: 144, pitch: 320, format: PIXEL_RGB565, data: vec![0u8; 320 * 144] };
+        assert!(!lit_frame(&rgb565));
+        // Lighting pixels outside the centre quadrant (top-left corner) does not count.
+        for y in 0..10 {
+            for x in 0..20 {
+                let o = y * 320 + x * 2;
+                rgb565.data[o..o + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+            }
+        }
+        assert!(!lit_frame(&rgb565));
+        // Lighting a small logo patch in the centre quadrant counts as lit.
+        for y in 68..76 {
+            for x in 76..84 {
+                let o = y * 320 + x * 2;
+                rgb565.data[o..o + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+            }
+        }
+        assert!(lit_frame(&rgb565));
+
+        // Same for XRGB8888 and 0RGB1555.
+        let mut xrgb = Frame { width: 80, height: 80, pitch: 320, format: PIXEL_XRGB8888, data: vec![0u8; 320 * 80] };
+        assert!(!lit_frame(&xrgb));
+        for y in 36..44 {
+            for x in 36..44 {
+                let o = y * 320 + x * 4;
+                xrgb.data[o..o + 4].copy_from_slice(&[0x20, 0x80, 0x90, 0xff]);
+            }
+        }
+        assert!(lit_frame(&xrgb));
+
+        let mut x1555 = Frame { width: 80, height: 80, pitch: 160, format: PIXEL_0RGB1555, data: vec![0u8; 160 * 80] };
+        assert!(!lit_frame(&x1555));
+        for y in 36..44 {
+            for x in 36..44 {
+                let o = y * 160 + x * 2;
+                x1555.data[o..o + 2].copy_from_slice(&0x7fffu16.to_le_bytes());
+            }
+        }
+        assert!(lit_frame(&x1555));
     }
 
     /// The consoles with no boot screen to run here, and cores this doesn't know, are left alone.
@@ -379,6 +501,8 @@ mod tests {
         // (core, system, file, size, the options it gets, the file a missing note names)
         let cases: &[(&str, &str, &str, usize, &[Opt], &str)] = &[
             ("flycast", "dreamcast", "dc/dc_boot.bin", 2 << 20, &[("flycast_use_real_bios", "enabled"), ("flycast_hle_bios", "disabled"), ("reicast_hle_bios", "disabled"), ("flycast_boot_to_bios", "disabled")], "dc/dc_boot.bin"),
+            ("nodosumi", "dreamcast", "dc/boot.bin", 2 << 20, &[], "dc/boot.bin"),
+            ("nodosumi", "dreamcast", "dc/dc_boot.bin", 2 << 20, &[], "dc/boot.bin"),
             ("yabasanshiro", "saturn", "saturn_bios.bin", 512 << 10, &[("yabasanshiro_force_hle_bios", "disabled")], "saturn_bios.bin"),
             ("yabause", "saturn", "mpr-17933.bin", 512 << 10, &[("yabause_force_hle_bios", "disabled")], "saturn_bios.bin"),
             ("beetle_saturn", "saturn", "sega_101.bin", 512 << 10, &[], "sega_101.bin"),

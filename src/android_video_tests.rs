@@ -1249,7 +1249,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
             "docs/PLATFORMS.md must document hidden Android key `{key}`"
         );
     }
-    for sys in ["sega32x", "pcenginecd", "fds"] {
+    for sys in ["sega32x", "segacd", "pcenginecd", "fds"] {
         assert!(
             platforms_doc.contains(&format!("`{sys}`")),
             "docs/PLATFORMS.md must document Android built-in system `{sys}`"

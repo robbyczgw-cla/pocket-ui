@@ -176,6 +176,8 @@ pub mod update_hint;
 pub mod os_compat;
 pub mod untar;
 pub mod video;
+/// GLES/OpenGL framebuffer invalidation helpers for TBDR GPUs (`gl_util`).
+pub mod gl_util;
 /// The picture's shader, shared with Android's player (`video_program`).
 pub mod video_program;
 /// Picture settings as values, shared with Android's player (`video_settings`).
@@ -483,6 +485,8 @@ pub mod play_history;
 pub mod history_page;
 /// "Your year on pocket-ui": the Year (and Month) in review as cards on a shelf, and its posters (docs/HISTORY.md).
 pub mod year_shelf;
+/// PICO-8 Splore favourites (`favourites.txt` + cached `bbs/carts/*.p8.png`), read-only (`pico8_splore`).
+pub mod pico8_splore;
 /// Desk stand and nightstand charging clock when idle on USB-C (`desk_dock`).
 pub mod desk_dock;
 // The day each game first appeared on the shelf, for a later year's review (docs/HISTORY.md "First seen").

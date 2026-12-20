@@ -28,9 +28,10 @@ fn outcome(root: &Path, keys: &str, size: &str) -> std::collections::HashMap<Str
 fn outcome_on(root: &Path, keys: &str, device: &str, size: Option<&str>, open: bool) -> std::collections::HashMap<String, String> {
     let size = size.unwrap_or(device);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
-    cmd.args(["--snapshot", &format!("cabinet:{keys}")]).arg(root.join("shot.png"))
+    cmd.args(["--snapshot", &format!("cabinet:{keys}")]).arg(root.join(format!("shot-{device}-{size}-{}-{}.png", keys.len(), open as u8)))
         .env("WAYLAND_DISPLAY", root.join("wayland"))
         .env("POCKETUI_MOCK", "1").env("POCKETUI_LANG", "en")
+        .env("POCKETUI_SNAPSHOT_PNG", "0")
         .env("POCKETUI_DEVICE", device).env("POCKETUI_TEXT_SIZE", "normal")
         .env("POCKETUI_DATA", root.join(if open { "data-open" } else { "data" }))
         .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"));
@@ -73,11 +74,25 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
     fs::write(root.join("es_systems.cfg"), xml + "</systemList>").unwrap();
     let _compositor = compositor(&root);
     // The looks' sizes: the H700's 640 x 480 (laid out at twice its size), the Brick, the Mini V2, the Smart Pro, a TV.
-    for size in ["640x480", "1024x768", "1240x1080", "1280x720", "1920x1080"] {
+    let sizes = ["640x480", "1024x768", "1240x1080", "1280x720", "1920x1080"];
+    let jobs: Vec<(&str, usize)> = sizes.iter().flat_map(|&size| (0..systems.len()).map(move |k| (size, k))).collect();
+    let mut results: Vec<std::collections::HashMap<String, String>> = Vec::with_capacity(jobs.len());
+    for chunk in jobs.chunks(4) {
+        let root_ref = &root;
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk.iter().map(|&(size, k)| s.spawn(move || outcome(root_ref, &"d".repeat(k), size))).collect();
+            for h in handles {
+                results.push(h.join().unwrap());
+            }
+        });
+    }
+    let mut by_size = results.into_iter();
+    let mut handhelds = Vec::new();
+    for size in sizes {
         let mut first: Option<(String, String)> = None;
         // The systems stand in the library's order (by name); each shelf's own system says which preview it gets.
         for k in 0..systems.len() {
-            let f = outcome(&root, &"d".repeat(k), size);
+            let f = by_size.next().unwrap();
             let frame = (f["board"].clone(), f["place"].clone());
             assert_ne!(frame.1, "none", "{size}, shelf {k}: the TV (or handheld) is there");
             // Dense 1080-line screens: the TV half a template pixel over the next whole one (chosen 01.12.2026: 4.5 on the
@@ -96,14 +111,10 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
                 None => first = Some(frame),
                 Some(first) => assert_eq!(&frame, first, "{size}, shelf {k}: the top board or the TV's place moved"),
             }
-        }
-    }
-    // Which preview: a handheld for the handheld systems, the TV for the others (the Mini V2's size).
-    let mut handhelds = Vec::new();
-    for k in 0..systems.len() {
-        let f = outcome(&root, &"d".repeat(k), "1240x1080");
-        if f["handheld"] == "true" {
-            handhelds.push(k);
+            // Which preview: a handheld for the handheld systems, the TV for the others (the Mini V2's size).
+            if size == "1240x1080" && f["handheld"] == "true" {
+                handhelds.push(k);
+            }
         }
     }
     let want = systems.iter().filter(|s| s.3).count();
@@ -159,46 +170,68 @@ fn on_the_720_square_the_tv_is_bigger_and_the_rightmost_case_keeps_clear_of_it()
         let root = tmp.path().to_owned();
         library(&root, lib, GAMES);
         let _compositor = compositor(&root);
+        let last = |d: usize| "d".repeat(d) + &"r".repeat(GAMES - 1);
+        let mut jobs: Vec<(&str, usize, String, bool)> = Vec::new();
         for device in ["rgrotate", "rgcubexx"] {
+            for k in 0..lib.len() {
+                for (keys, open) in [("d".repeat(k), false), (last(k), false), (last(k + 1), true)] {
+                    jobs.push((device, k, keys, open));
+                }
+            }
+        }
+        let mut outcomes: Vec<std::collections::HashMap<String, String>> = Vec::with_capacity(jobs.len());
+        for chunk in jobs.chunks(4) {
+            let root_ref = &root;
+            std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(device, _, keys, open)| {
+                        let (device, keys, open) = (*device, keys.as_str(), *open);
+                        s.spawn(move || outcome_on(root_ref, keys, device, None, open))
+                    })
+                    .collect();
+                for h in handles {
+                    outcomes.push(h.join().unwrap());
+                }
+            });
+        }
+        let mut by_job = jobs.into_iter().zip(outcomes);
+        for _device in ["rgrotate", "rgcubexx"] {
             // Per data folder: the open one's Continue shelf makes the cabinet taller.
             let mut first: [Option<Vec<i32>>; 2] = [None, None];
-            for k in 0..lib.len() {
-                // Open: past the Continue shelf to the system's own, its last game standing open.
-                let last = |d: usize| "d".repeat(d) + &"r".repeat(GAMES - 1);
-                for (keys, open) in [("d".repeat(k), false), (last(k), false), (last(k + 1), true)] {
-                    let f = outcome_on(&root, &keys, device, None, open);
-                    let what = format!("{device}, {}, keys {keys}, open {open}", lib[k].0);
-                    let place = rect(&f["place"]).unwrap_or_else(|| panic!("{what}: no TV"));
-                    assert!(place[3] >= least, "{what}: the TV {place:?} under {least} lines");
-                    match &first[open as usize] {
-                        None => first[open as usize] = Some(place.clone()),
-                        Some(p) => assert_eq!(&place, p, "{what}: the TV's place moved"),
-                    }
-                    let cn = rect(&f["console_place"]);
-                    if let Some(console) = console {
-                        assert_eq!(cn.is_some(), console, "{what}: the console's place {cn:?}");
-                    }
-                    // Under the title block and the shelf's position (the scene's top, 214 of 1440 lines).
-                    assert!(place[1] >= 214, "{what}: the TV {place:?} up in the title block");
-                    // The GBA's handheld in the TV's place, painted within it; the others' TV.
-                    assert_eq!(f["handheld"] == "true", lib[k].0 == "gba", "{what}: handheld={}", f["handheld"]);
-                    let drawn = rect(&f["drawn"]).unwrap_or_else(|| panic!("{what}: nothing painted in the TV's place"));
-                    assert!(drawn[0] >= place[0] && drawn[0] + drawn[2] <= place[0] + place[2], "{what}: painted {drawn:?} out of the place {place:?}");
-                    if f["handheld"] == "true" && least == 497 {
-                        // A template pixel smaller than the TV: the GBA, wider than tall, fills the box's width.
-                        assert!(drawn[2] <= 486 && drawn[3] <= 426 && drawn[2] >= 440, "{what}: the handheld {drawn:?} not in the 486x426 box");
-                    }
-                    let case = rect(&f["case"]).unwrap();
-                    assert_eq!(f["ajar"] != "none", open, "{what}: the case open? ajar={}", f["ajar"]);
-                    let right = rect(&f["ajar"]).map_or(case[0] + case[2], |a| (a[0] + a[2]).max(case[0] + case[2]));
-                    // An open case's game keeps clear by its estimated reach (`ajar_reach`), drawn a few pixels further.
-                    let clear = if open { 60 } else { 64 };
-                    assert!(place[0] - right >= clear, "{what}: the case {case:?} (ajar {}) {} px from the TV {place:?}", f["ajar"], place[0] - right);
-                    if let Some(cn) = cn {
-                        assert!(cn[0] - right >= clear - 36, "{what}: the case {case:?} {} px from the console {cn:?}", cn[0] - right);
-                    }
-                    assert!(place[1] > 0 && place[1] + place[3] <= f["board"].parse::<i32>().unwrap(), "{what}: the TV {place:?} over the board");
+            for _ in 0..lib.len() * 3 {
+                let ((device, k, keys, open), f) = by_job.next().unwrap();
+                let what = format!("{device}, {}, keys {keys}, open {open}", lib[k].0);
+                let place = rect(&f["place"]).unwrap_or_else(|| panic!("{what}: no TV"));
+                assert!(place[3] >= least, "{what}: the TV {place:?} under {least} lines");
+                match &first[open as usize] {
+                    None => first[open as usize] = Some(place.clone()),
+                    Some(p) => assert_eq!(&place, p, "{what}: the TV's place moved"),
                 }
+                let cn = rect(&f["console_place"]);
+                if let Some(console) = console {
+                    assert_eq!(cn.is_some(), console, "{what}: the console's place {cn:?}");
+                }
+                // Under the title block and the shelf's position (the scene's top, 214 of 1440 lines).
+                assert!(place[1] >= 214, "{what}: the TV {place:?} up in the title block");
+                // The GBA's handheld in the TV's place, painted within it; the others' TV.
+                assert_eq!(f["handheld"] == "true", lib[k].0 == "gba", "{what}: handheld={}", f["handheld"]);
+                let drawn = rect(&f["drawn"]).unwrap_or_else(|| panic!("{what}: nothing painted in the TV's place"));
+                assert!(drawn[0] >= place[0] && drawn[0] + drawn[2] <= place[0] + place[2], "{what}: painted {drawn:?} out of the place {place:?}");
+                if f["handheld"] == "true" && least == 497 {
+                    // A template pixel smaller than the TV: the GBA, wider than tall, fills the box's width.
+                    assert!(drawn[2] <= 486 && drawn[3] <= 426 && drawn[2] >= 440, "{what}: the handheld {drawn:?} not in the 486x426 box");
+                }
+                let case = rect(&f["case"]).unwrap();
+                assert_eq!(f["ajar"] != "none", open, "{what}: the case open? ajar={}", f["ajar"]);
+                let right = rect(&f["ajar"]).map_or(case[0] + case[2], |a| (a[0] + a[2]).max(case[0] + case[2]));
+                // An open case's game keeps clear by its estimated reach (`ajar_reach`), drawn a few pixels further.
+                let clear = if open { 60 } else { 64 };
+                assert!(place[0] - right >= clear, "{what}: the case {case:?} (ajar {}) {} px from the TV {place:?}", f["ajar"], place[0] - right);
+                if let Some(cn) = cn {
+                    assert!(cn[0] - right >= clear - 36, "{what}: the case {case:?} {} px from the console {cn:?}", cn[0] - right);
+                }
+                assert!(place[1] > 0 && place[1] + place[3] <= f["board"].parse::<i32>().unwrap(), "{what}: the TV {place:?} over the board");
             }
         }
     }

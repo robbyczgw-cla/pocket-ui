@@ -338,8 +338,13 @@ impl App {
         let mut buf = vec![0u32; (w * h) as usize];
         WALK_SEEN.with(|s| *s.borrow_mut() = Some("none".into()));
         let mut n = 0u32;
+        // Advance the animation clock synthetically in 60 Hz steps (no wall-clock sleep)
+        // so every frame of case pull, shelf glide and scroll paints identically at full speed.
+        let mut clock = pocket_ui::frame_clock::hold();
+        let step = Duration::from_micros(16_667);
         // First Home settled, then each key and the frames after it.
         for key in std::iter::once('-').chain(keys.chars()) {
+            pocket_ui::frame_clock::freeze(clock);
             let b = match key {
                 'r' => Some(Button::Right),
                 'l' => Some(Button::Left),
@@ -355,9 +360,13 @@ impl App {
                 self.press(b);
                 self.held = None;
             }
-            let at = Instant::now();
+            let at = clock;
+            let mut k = 0u32;
             loop {
-                let ms = at.elapsed().as_millis();
+                let elapsed = step * k;
+                clock = at + elapsed;
+                pocket_ui::frame_clock::freeze(clock);
+                let ms = elapsed.as_millis();
                 WALK_SEEN.with(|s| *s.borrow_mut() = Some("none".into()));
                 WALK_WREATH.with(|r| *r.borrow_mut() = (None, 0));
                 self.paint(&mut super::snap_canvas(&mut buf, w, h));
@@ -373,14 +382,14 @@ impl App {
                     super::write_png(&buf, w, h, &format!("{d}/{n:04}.png"));
                 }
                 n += 1;
-                if at.elapsed() >= span {
+                if elapsed >= span {
+                    clock += step;
                     break;
                 }
-                // about a 60 Hz frame apart, as the device paints
-                let next = at + Duration::from_micros(16_667 * ((at.elapsed().as_micros() / 16_667) as u64 + 1));
-                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                k += 1;
             }
         }
+        pocket_ui::frame_clock::thaw();
         WALK_SEEN.with(|s| *s.borrow_mut() = None);
     }
 }

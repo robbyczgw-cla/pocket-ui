@@ -83,6 +83,11 @@ pub fn for_core_path_check(base: &Path, core: &str) -> PathBuf {
 }
 
 fn for_core(base: PathBuf, system: &str, core: &str) -> PathBuf {
+    // Flycast owns the original Dreamcast paths, including on cards with both cores.
+    if system == "dreamcast" && core == "nodosumi" {
+        return base.parent().unwrap_or(Path::new("")).join(".cores/nodosumi")
+            .join(base.file_name().unwrap_or_default());
+    }
     if system=="nds" { return crate::ds::state_base(&base,core); }
     if system=="psx" { return crate::frozen_phone::swanstation_state_base(&base, core); }
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
@@ -614,6 +619,34 @@ mod tests {
         assert_eq!(load_refusal(&filled, 0), None, "a filled slot loads");
         assert_eq!(load_refusal(&filled, SLOTS), None, "a kept moment (after the slots) loads");
         assert_eq!(load_refusal(&filled, 1), Some(crate::states::note(crate::states::Target::Slot(2), None, false)), "Linux's words");
+    }
+
+    #[test]
+    fn dreamcast_core_change_preserves_every_moment_and_its_preview() {
+        use crate::timeline::{Kind, Name};
+        let dir = TestDir::new("dreamcast-moments");
+        let legacy = dir.join("roms/savestates/dreamcast/Game");
+        let select = |core| for_core(legacy.clone(), "dreamcast", core);
+        let files = |base: &Path| {
+            let mut files: Vec<_> = (0..SLOTS).map(|i| state_path(base, i)).collect();
+            files.extend([auto_path(base), prev_path(&auto_path(base)), undo_path(base),
+                crate::timeline::path(base, Name { kind: Kind::Every, n: 1 })]);
+            files
+        };
+        for (base, progress) in [(&legacy, "Flycast"), (&select("nodosumi"), "Nodosumi")] {
+            for (i, path) in files(base).iter().enumerate() {
+                crate::state_file::write(path, format!("{progress} {i}").as_bytes()).unwrap();
+                std::fs::write(preview_path(path), progress).unwrap();
+            }
+        }
+        for (core, progress) in [("flycast", "Flycast"), ("nodosumi", "Nodosumi")] {
+            for (i, path) in files(&select(core)).iter().enumerate() {
+                let expected = format!("{progress} {i}");
+                if i == 0 { assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes()); }
+                assert_eq!(crate::state_file::read(path).unwrap(), expected.as_bytes());
+                assert_eq!(std::fs::read(preview_path(path)).unwrap(), progress.as_bytes());
+            }
+        }
     }
 
     #[test]

@@ -509,6 +509,9 @@ enum UserEvent {
     #[cfg(feature = "brick")]
     /// The Brick's system.cfg write and the number of the Runs on page that saved (`EmuChoiceUi::opened`).
     EmuChoiceWritten(Result<(), String>, u64),
+    /// The TrimUI Brick side FN switch moved (`brick_hw::watch_slider_state`, true = active/down).
+    #[cfg(feature = "brick")]
+    BrickSlider(bool),
     Pad(PadEvent),
     /// The finger on the touch screen (`pocket_ui::touch`); pocket-core reads it itself while a game runs.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -2683,7 +2686,7 @@ impl App {
             self.box_key.disarm();
             self.prev_sel = self.sel;
             self.sel = to;
-            self.moved_at = Instant::now();
+            self.moved_at = pocket_ui::frame_clock::now();
             self.marquee.restart();
             self.tell_new_names();
         }
@@ -3158,14 +3161,15 @@ impl App {
         let recent = self.recents.list.iter().find(|r| self.recent_visible(r)).cloned();
         let facts = Facts {
             setting: self.on_start,
-            resume_note: note.is_some(),
+            resume_note: note.as_ref().map(|r| r.path.as_path()),
             onboarded: self.onboarded,
             first_start_this_boot: first,
             crash_notice: self.notice.is_some(),
             last_game: last.as_ref(),
             recent: recent.as_ref().map(|r| r.path.as_path()),
         };
-        match (on_start::decide(&facts), note, recent) {
+        let decision = on_start::guarded_start(&self.data_dir, &facts, on_start::back_held);
+        match (decision, note, recent) {
             (Decision::Resume, Some(r), _) => {
                 println!("resuming {} after power off or sleep", r.path.display());
                 self.cartridge_resumed(&r.path);
@@ -3251,6 +3255,10 @@ impl App {
             if system == "3ds" {
                 env.push((standalone::KIDS_GPTOKEYB_ENV.0, standalone::KIDS_GPTOKEYB_ENV.1.into()));
             }
+        }
+        #[cfg(feature = "brick")]
+        if hosted && self.brick_ff_switch_active() {
+            env.push((pocket_ui::extras::FF_SWITCH_ENV, "1".into()));
         }
         // "Where was I?" after a long break: decided from what is in memory (`app_where_was_i`). On pocket-core the game
         // then stands at its moment while the card is read, until a button (`startup::HOLD_STILL`).
@@ -3502,11 +3510,22 @@ impl App {
         // session, and when no one else explains it (pocket-core's own reason, the fallback's notice) pocket-ui does.
         // A port's script exits 0 whatever happened, so for ports the exit code doesn't count (`port_never_started`).
         let port = run.system == "ports";
-        // Android: a game of a picked folder that Android didn't hand to the player says why (no retry: the file is the trouble).
-        if let Some(line) = run.hosted().then(document_start_error).flatten() {
+        // Android provides a localized reason for rejected launches, including BIOS requirements.
+        if let Some(line) = run.hosted().then(player_launch_error).flatten() {
             self.notice = Some(Notice::new(line));
         }
-        let never_started = if run.hosted() { !ok && start == pocket_ui::fallback::StartOutcome::NoFrame && !quit_requested } else if port { pocket_ui::fallback::port_never_started(secs, quit_requested) || pocket_ui::ports::trimui_standalone() && !ok && !quit_requested } else { pocket_ui::fallback::never_started(ok, secs, quit_requested) };
+        use pocket_ui::fallback::StartOutcome;
+        // A refusal is final even after a slow file copy. Without frame evidence a failed
+        // process cannot establish play, but only a confirmed NoFrame allows a retry.
+        let never_started = match start {
+            StartOutcome::Rejected => true,
+            StartOutcome::Shown => false,
+            StartOutcome::NoFrame => true,
+            StartOutcome::Unknown if run.hosted() => !ok && !quit_requested,
+            StartOutcome::Unknown if port => pocket_ui::fallback::port_never_started(secs, quit_requested)
+                || pocket_ui::ports::trimui_standalone() && !ok && !quit_requested,
+            StartOutcome::Unknown => pocket_ui::fallback::never_started(ok, secs, quit_requested),
+        };
         if never_started && port {
             self.notice = Some(Notice::new(pocket_ui::fallback::port_not_started_notice(&run.name)));
         } else if never_started && run.system == pocket_ui::android_games::SYSTEM_ID {
@@ -3569,6 +3588,9 @@ impl App {
         if let Some(core) = core_gone {
             println!("pocket-core couldn't start {}: the {core} core is missing", run.path.display());
             self.notice = Some(Notice::new({ pocket_ui::fallback::core_missing_here(&run.name, &core) }));
+        }
+        if never_started && run.hosted() && self.notice.is_none() && !quit_requested && !kids_stopped {
+            self.notice = Some(Notice::new(pocket_ui::save_trouble::START_FAILED));
         }
         // Every start that failed leads on (docs/DESIGN.md "Messages"): A to Game check on this game or to Updates,
         // SELECT to the manual (`start_failed::lead_on`). pocket-core's own reason, or the shelf's "… didn't start".
@@ -3700,7 +3722,9 @@ impl App {
         }
         self.after_game_for_switcher(retry || relaunched);
         // On the card writer: each list is four fsyncs, which held the shelf's first frame (`fsutil::write_json_soon`).
-        self.recents.save_soon();
+        if !never_started {
+            self.recents.save_soon();
+        }
         if session {
             self.library.save_sessions_soon();
         }
@@ -7103,9 +7127,10 @@ impl App {
         let started = Instant::now();
         // Whether this frame shows something on its way: then the loop asks for one more after it (`about_to_wait`).
         let moving = self.animating();
-        // The Cabinet's TV playing a game (prototype, `app_cabinet_tv`): the whole frame is kept, and a frame only the
-        // TV asked for paints the TV alone over it. POCKETUI_SHOWCASE_FULL=1 paints whole frames (to compare).
-        surface.set_retain(self.cabinet.tv.is_live());
+        // The Cabinet's TV playing a game (prototype, `app_cabinet_tv`) or Spin the box (`app_box_spin`): the whole
+        // frame is kept, and subsequent frames paint only the changed region over it.
+        let inspect_open = self.card.as_ref().is_some_and(|o| o.card.inspect().is_some());
+        surface.set_retain(self.cabinet.tv.is_live() || inspect_open);
         // On the Brick's GPU only the rows a frame changed go into pocket-fb's texture (`damage`).
         #[cfg(feature = "brick")]
         surface.track_damage(pocket_ui::brick_gpu::upload_rows());
@@ -7119,6 +7144,27 @@ impl App {
                     if pocket_ui::trace::on() {
                         pocket_ui::mark!("tv-partial", "{:.2}", (self.frame_at - started).as_secs_f64() * 1000.0);
                         self.trace_frame(self.frame_at - started, w.get(), h.get());
+                    }
+                }
+                return;
+            }
+        }
+        if self.inspect_partial_frame() && std::env::var_os("POCKETUI_SPIN_FULL").is_none() {
+            if let Some(drawn) = surface.draw_scaled_partial_rows(w, h, &mut |pixels, lw, lh| {
+                self.paint_inspect_partial(&mut Canvas::new(pixels, lw, lh))
+            }) {
+                self.surface = surface;
+                if drawn {
+                    self.frame_at = Instant::now();
+                    self.settle.painted(moving);
+                    self.frame_due = pocket_ui::frame_pace::after_paint(started, self.frame_at, FRAME);
+                    if pocket_ui::trace::on() {
+                        pocket_ui::mark!("spin-partial", "{:.2}", (self.frame_at - started).as_secs_f64() * 1000.0);
+                        self.trace_frame(self.frame_at - started, w.get(), h.get());
+                        let (s, parts) = (self.surface.stages(), pocket_ui::frame::take_sections());
+                        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                        let parts: Vec<String> = pocket_ui::frame::SECTIONS.iter().zip(parts).map(|(n, d)| format!("{n}={:.2}", ms(d))).collect();
+                        pocket_ui::mark!("stages", "paint {:.2} wait {:.2} {} damage={:.2} rows={}", ms(s.paint), ms(s.total.saturating_sub(s.paint + s.damage)), parts.join(" "), ms(s.damage), s.damaged_rows);
                     }
                 }
                 return;
@@ -7175,6 +7221,8 @@ impl App {
     /// Live frames and headless journeys share the full overlay order. The download owns
     /// B even over a page that returns early, so its progress and hint are the final layer.
     fn paint_main_frame(&mut self, c: &mut Canvas, live: bool) {
+        // Only a clean, overlay-free `paint_inspect` leaves the retained buffer eligible for partial spin frames.
+        self.box_inspect.retained_clean = false;
         // Between dark and light (`app_appearance`) the frame is painted in both and the two pictures are
         // mixed, so text never passes through the grey where it would match its background.
         self.paint_in_appearance(c, &mut |app, c| {
@@ -7201,10 +7249,25 @@ impl App {
             app.paint_tv_sheet(c);
         });
         // After a boot: the first frames come up from black (`boot_fade`).
-        if let Some(dark) = self.boot_fade.darkness(Instant::now()).filter(|_| live) {
+        let now = Instant::now();
+        if let Some(dark) = self.boot_fade.darkness(now).filter(|_| live) {
             c.fade(dark);
+            self.box_inspect.retained_clean = false;
         }
         self.paint_loading(c);
+        if self.launch_at.is_some()
+            || self.android_files_ask
+            || self.notice_painted
+            || self.toast_painted
+            || self.toast.is_some()
+            || self.sys.is_open()
+            || self.leave.is_some()
+            || self.tv_sheet.is_some()
+            || self.fader.animating(now)
+            || (live && self.motion_animating(now))
+        {
+            self.box_inspect.retained_clean = false;
+        }
     }
 
     fn paint(&mut self, c: &mut Canvas) {
@@ -8941,6 +9004,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         app.frozen_snapshot();
         let mut buf = vec![0u32; (w * h) as usize];
         app.paint(&mut snap_canvas(&mut buf, w, h));
+        write_snapshot_hits(app);
         write_png(&buf, w, h, out);
         return;
     }
@@ -9019,7 +9083,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         if let Some(keys) = keys.filter(|_| pocket_ui::proc::mock()) {
             for key in keys.chars() {
                 let button = match key {
-                    'x' => Button::North, 'y' => Button::West, 'b' => Button::South, 's' => Button::Start, 'r' => Button::R3,
+                    'x' => Button::North, 'y' => Button::West, 'b' => Button::South, 's' => Button::Start, 'r' => Button::R3, 'e' => Button::Select,
                     _ => panic!("unknown tip key {key}"),
                 };
                 if app.card.is_some() { app.card_input(button); } else { app.press_tap(button); }
@@ -9172,7 +9236,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         if let Some(open) = app.card.as_mut() {
             // Enter each existing snapshot surface through its own controls.
             if boxed.is_some() || (info.is_some() && app.theme != Theme::Split) {
-                open.card.press(Button::Select);
+                open.card.open_legacy_box();
             } else if info.is_some() || (details.is_none() && rest.starts_with("card:")) {
                 open.card.press(Button::Down);
                 open.card.press(Button::East);
@@ -9222,7 +9286,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             }
             sticker_clock = app.sticker_snapshot_clock();
             let page = app.curator.page.as_ref().map_or("none", app_where::curator_name);
-            println!("walk box={} page={page}", app.card.as_ref().is_some_and(|o| o.card.boxed.is_some()));
+            println!("walk box={} page={page}", app.card.as_ref().is_some_and(|o| o.card.boxed.is_some() || o.card.inspect().is_some()));
         }
         // One moment for the turn, the slide and the disc: the clock stands while the frame is set up and painted
         // (a sticker's press holds it at its own moment: `sticker_snapshot_clock`).
@@ -10107,6 +10171,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             panel.0, panel.1, paint_us[50], frame_us[50], frame_us[95]);
         print_design_sites();
     }
+    write_snapshot_hits(app);
     write_png(&buf, w, h, out);
 }
 
@@ -10317,6 +10382,17 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         let mut c = pocket_ui::hakux::command(path);
         c.current_dir("/tmp");
         c
+    } else if system == "pico-8"
+        && std::env::var_os("POCKETUI_RUNEMU").is_none()
+        && !std::path::Path::new("/usr/bin/runemu.sh").is_file()
+        && !pocket_ui::hostsys::is_splore(path)
+    {
+        // Direct official PICO-8 launch (`pico8 -run <cart.p8.png>`) on systems without ROCKNIX's runemu.sh wrapper.
+        let roms = pocket_ui::hostsys::bios_dir().parent().map(std::path::Path::to_path_buf);
+        match pocket_ui::pico8_splore::launch_command(path, roms.as_deref()) {
+            Some(c) => c,
+            None => return None,
+        }
     } else {
         let mut c = std::process::Command::new(std::env::var("POCKETUI_RUNEMU").unwrap_or_else(|_| "/usr/bin/runemu.sh".into()));
         c.arg(path).arg(format!("-P{system}")).arg(format!("--core={core}")).arg(format!("--emulator={}", run.player.name())).arg("--controllers=");
@@ -10341,7 +10417,12 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
     if pocket_ui::pad::bridge::bridged(run.player.name()) && test_driver_dir().is_none() {
         match pocket_ui::pad::bridge::wrap(&cmd) {
             Ok(bridged) => cmd = bridged,
-            Err(e) => { eprintln!("controller bridge: {e}"); return None; }
+            Err(e) => {
+                eprintln!("controller bridge: {e}");
+                let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None,
+                    start: pocket_ui::fallback::StartOutcome::Rejected, moments: false });
+                return None;
+            }
         }
     } else {
         // PS2 without the bridge: runemu.sh itself gets the copy of ROCKNIX's script (`armsx2_launch`); the bridge does
@@ -10379,7 +10460,11 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         let ok = child.ok().and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success());
         // Drain the launch evidence on the waiter thread, before publishing GameExited. A delayed/broken pipe
         // is Unknown and cannot trigger fallback. A FRAME already in the pipe survives even SIGKILL.
-        let start = observation.and_then(|rx| rx.recv_timeout(Duration::from_millis(200)).ok()).unwrap_or_default();
+        let start = if pgid.is_none() {
+            pocket_ui::fallback::StartOutcome::Rejected
+        } else {
+            observation.and_then(|rx| rx.recv_timeout(Duration::from_millis(200)).ok()).unwrap_or_default()
+        };
         let moments = hosted && !ok && pocket_ui::fallback::has_moments(&moment_base);
         pocket_ui::fast_switch::mark("game process ended");
         if let Some(g) = pgid {
@@ -10867,6 +10952,12 @@ impl App {
             self.save_settings();
             self.rebuild();
         }
+        if let Some((on_start, remember_quit)) = self.setup.as_mut().and_then(|s| s.take_start_options()) {
+            let mut switches = self.switches();
+            switches.on_start = on_start;
+            switches.remember_quit = remember_quit;
+            self.adopt_switches(&switches);
+        }
         // A profile or a feature card (`features`): each switch is used at once and saved.
         if let Some((mut switches, later)) = self.setup.as_mut().and_then(|s| s.take_tour()) {
             self.tour.later = later;
@@ -11183,6 +11274,8 @@ impl App {
             UserEvent::WarmSample(temp) => self.warm_sample(temp),
             UserEvent::Night(level) => self.night_light_event(level),
             UserEvent::NightSaveFailed => self.night_light_save_failed(),
+            #[cfg(feature = "brick")]
+            UserEvent::BrickSlider(active) => self.brick_slider_event(active),
             UserEvent::Tools(e) => self.tools_event(e),
             UserEvent::MultiDisc(gen, e) => self.multidisc_event(gen, e),
             UserEvent::Moonlight(e) => self.pc_streaming_event(e),
@@ -12772,6 +12865,7 @@ fn main() {
     if std::env::args().any(|a| a == "--snapshot-batch") {
         pocket_ui::text::boxes::enable_batch();
     }
+    let suspend_session;
     // Safe mode (run-pocket-ui.sh after a crash loop, or POCKETUI_SAFE=1): its own small app, before anything else is
     // read or started (`app_rescue`).
     {
@@ -12783,6 +12877,7 @@ fn main() {
         }
         // Settle the device and its Wi-Fi adapter before starting any workers.
         let device = pocket_ui::device::current();
+        suspend_session = if snapshot_requested() { None } else { pocket_ui::sleep::SuspendSession::start() };
         // Type in the Brick's millimetres from the first layout on (`type_scale::density_for`), not only from the first
         // frame's `scaled_layout::set_step`: what is laid out before it (the manual's pages) keeps its sizes.
         // Android's handheld view sizes it in the display's own millimetres (`type_scale::set_android_display`), at the
@@ -12808,7 +12903,7 @@ fn main() {
             if let Some(i) = args.iter().position(|a| a == "--snapshot") {
                 return app_rescue::snapshot(data_dir, &args[i + 1..]);
             }
-            app_rescue::run(data_dir);
+            app_rescue::run(data_dir, suspend_session);
         }
         // The charge screen (`charge_screen`, docs/CHARGE-SCREEN.md): the bootloader started the device only for the
         // charger. Its own small app, as safe mode, before anything else is read or started.
@@ -12819,7 +12914,7 @@ fn main() {
             pocket_ui::i18n::set(pocket_ui::settings::language(&data_dir));
             match snap {
                 Some(s) if charge_snap => return app_charge::snapshot(s),
-                _ => app_charge::run(data_dir),
+                _ => app_charge::run(data_dir, suspend_session),
             }
         }
     }
@@ -13170,7 +13265,11 @@ fn main() {
         if snapshot_requested() {
             pocket_ui::sleep::Sleep::offline(data_dir.clone(), notify)
         } else {
-            pocket_ui::sleep::Sleep::new(data_dir.clone(), notify)
+            let mut sleep = pocket_ui::sleep::Sleep::new(data_dir.clone(), notify);
+            if let Some(session) = &suspend_session {
+                session.attach(&mut sleep);
+            }
+            sleep
         }
     };
     pocket_ui::startup::mark("sleep");
@@ -13608,6 +13707,9 @@ fn main() {
     }
     // Wi-Fi and the battery for the status corner, read on a thread while the corner is on screen.
     app.status_corner_start();
+    // TrimUI Brick side FN switch watcher (must read any already-active state before Night light & game start).
+    #[cfg(feature = "brick")]
+    app.brick_slider_start();
     // The night light's thread: asleep until the next switch time (`app_night_light`, `night_light.rs`).
     app.night_light_start();
     // On fanless Linux handhelds, a quiet background thread watches the hottest thermal zone (`app_warm`, `warm_notice.rs`).
@@ -13744,6 +13846,7 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     drop(h700_volume);
+    drop(suspend_session);
     std::process::exit(app.exit_code);
 }
 
@@ -14724,13 +14827,13 @@ fn app_start_error(name: &str) -> Option<String> {
 fn app_start_error(_name: &str) -> Option<String> {
     None
 }
-/// Android's handheld view: why a game of a picked folder didn't reach the player (`app_android::watch_document_start`), once.
+/// The Android player or Activity can explain a failed start.
 #[cfg(all(target_os = "android", feature = "handheld"))]
-fn document_start_error() -> Option<String> {
-    app_android::take_document_start_error()
+fn player_launch_error() -> Option<String> {
+    app_android::take_launch_error()
 }
 #[cfg(not(all(target_os = "android", feature = "handheld")))]
-fn document_start_error() -> Option<String> {
+fn player_launch_error() -> Option<String> {
     None
 }
 #[cfg(all(target_os = "android", feature = "handheld"))]

@@ -119,7 +119,7 @@ pub const PRESENTING: &str = "presenting";
 pub const OVERLAP_CORES: &[&str] = &["gambatte", "mgba", "nestopia", "snes9x", "genesis_plus_gx"];
 /// Systems whose games write files of their own at unload even on a listed core: Genesis Plus GX keeps the Mega CD's
 /// backup RAM (`scd_*.brm`, shared by every CD game) and writes it when the game is unloaded.
-const UNLOAD_WRITES: &[&str] = &["segacd", "megacd"];
+const UNLOAD_WRITES: &[&str] = &["segacd", "megacd", "megacdjp"];
 
 /// Whether a game of `system` on `core` may hand over (see the module docs). pocket-ui asks before it sends
 /// [`QUIT_FOR_SWITCH`], pocket-core again before it writes the line.

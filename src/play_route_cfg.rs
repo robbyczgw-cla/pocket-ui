@@ -844,6 +844,12 @@ mod tests {
                 ("32x", &["Star Wars Arcade.zip", "Tempo.7z"]),
                 ("Sega 32X", &["After Burner.32x"]),
             ]),
+            ("segacd", &[
+                ("segacd", &["Sonic CD.chd"]),
+                ("megacd", &["Lunar.cue", "Lunar.bin"]),
+                ("megacdjp", &["Silpheed.iso"]),
+                ("Mega CD", &["Night Trap.m3u", "Night Trap (Disc 1).chd", "Night Trap (Disc 2).chd"]),
+            ]),
             ("pcenginecd", &[
                 ("pcenginecd", &["Rondo of Blood.chd"]),
                 ("pcecd", &["Ys Book I & II.cue", "Ys Book I & II.bin"]),
@@ -862,9 +868,17 @@ mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 for f in *files {
                     let body: &[u8] = if f.ends_with(".cue") {
-                        b"FILE \"Ys Book I & II.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+                        if *f == "Lunar.cue" {
+                            b"FILE \"Lunar.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+                        } else {
+                            b"FILE \"Ys Book I & II.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+                        }
                     } else if f.ends_with(".m3u") {
-                        b"Gate of Thunder (Disc 1).chd\nGate of Thunder (Disc 2).chd\n"
+                        if *f == "Night Trap.m3u" {
+                            b"Night Trap (Disc 1).chd\nNight Trap (Disc 2).chd\n"
+                        } else {
+                            b"Gate of Thunder (Disc 1).chd\nGate of Thunder (Disc 2).chd\n"
+                        }
                     } else {
                         b"rom"
                     };
@@ -877,9 +891,9 @@ mod tests {
                 let shelf = crate::library::load(&cfg).unwrap();
                 let entry = shelf.iter().find(|s| s.name == *system).unwrap_or_else(|| panic!("{system} with folder '{folder}' missing from Android shelf"));
                 assert!(!entry.games.is_empty(), "{system} with folder '{folder}' has no games");
-                if *folder == "tg-cd" {
+                if *folder == "tg-cd" || *folder == "Mega CD" {
                     assert_eq!(entry.games.len(), 1, "multi-disc .m3u collapses its discs into one shelf entry: {:?}", entry.games);
-                } else if *folder == "pcecd" {
+                } else if *folder == "pcecd" || *folder == "megacd" {
                     assert_eq!(entry.games.len(), 1, ".cue hides its .bin track: {:?}", entry.games);
                 } else {
                     assert_eq!(entry.games.len(), files.len(), "{system}/{folder}: expected all files on shelf: {:?}", entry.games);

@@ -890,7 +890,9 @@ impl App {
         // In Large up to three lines beside the hints: a French line needed a third on the Brick and was cut. Normal keeps
         // its two.
         let large = pocket_ui::type_scale::get() == pocket_ui::type_scale::TextSize::Large;
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, p.describe(p.row()), if large { 3 } else { 2 }, pal().text);
+        let lines = if large { 3 } else { 2 };
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, p.describe(p.row()), lines, pal().text);
+        let foot = pocket_ui::kit::footer_reserved_top(c.h, lines);
         let color = if p.problem.is_some() { pal().alert } else { pal().quiet };
         // The note a size smaller before it is cut ("Pas …"): over a footer of three lines the Brick's 768 lines in Large
         // German and French left it one line short.

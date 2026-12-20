@@ -110,5 +110,44 @@ fn the_look_rows_stand_apart_on_the_brick_in_every_text_size() {
             }
         }
     }
+    // The title shares its line with the progress dots. Keep both it and the
+    // shortcut explanation intact, including accents above the second line.
+    let mut batch = String::new();
+    let mut outputs = Vec::new();
+    for lang in ["en", "de", "es", "fr", "it", "pt", "ja", "ko", "vi", "zh"] {
+        for (size, font, retro, letters) in [
+            ("1024x768", "retro", "on", "departure"),
+            ("1024x768", "retro", "on", "pixelify"),
+            ("1280x720", "barlow", "off", ""),
+        ] {
+            let name = format!("{lang}-{size}-{font}-{letters}");
+            let stem = tmp.join(&name);
+            let path = stem.display();
+            batch.push_str(&format!("setup:first-look\t{size}\t{lang}\t{font}\t{retro}\t{letters}\tlarge\t{path}.png\t{path}.seen\t{path}.boxes\n"));
+            outputs.push((name, stem));
+        }
+    }
+    let spec = tmp.join("first-look.tsv");
+    std::fs::write(&spec, batch).unwrap();
+    let mut cmd = Command::new(&bin);
+    if socket.exists() {
+        cmd.env("WAYLAND_DISPLAY", &socket).env_remove("SWAYSOCK");
+    }
+    let out = cmd.arg("--snapshot-batch").arg(spec)
+        .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg")).env("POCKETUI_DATA", tmp.join("data"))
+        .env("POCKETUI_FONTS_DIR", format!("{ROOT}/assets/fonts")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for (name, stem) in outputs {
+        let words = std::fs::read_to_string(stem.with_extension("seen")).unwrap();
+        let top: Vec<_> = words.lines().take(2).collect();
+        if top.len() != 2 || !top[1].contains('X') || top.iter().any(|line| line.contains('…')) || !words.lines().any(|l| l == "X") {
+            failed.push(format!("{name}: incomplete start choice: {words}"));
+        }
+        let boxes = std::fs::read_to_string(stem.with_extension("boxes")).unwrap();
+        for issue in boxes.lines().filter(|l| l.starts_with(['E', 'O', 'V', 'W', 'T'])) {
+            failed.push(format!("{name}: {issue}"));
+        }
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

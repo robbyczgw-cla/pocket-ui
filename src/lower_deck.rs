@@ -56,6 +56,17 @@ impl Mode {
     pub fn has_deck(self) -> bool {
         self != Mode::Dark
     }
+
+    /// Whether a launch actually renders a `PUILOW04` deck picture on the lower display: single-screen games with
+    /// `Mode::PauseDeck` always stay pure OLED black (`shows` returns `Shows::Black`), so painting and writing
+    /// a 17 MiB deck file can be skipped completely.
+    pub fn needs_picture(self, dual_screen_game: bool) -> bool {
+        match self {
+            Mode::Dark => false,
+            Mode::PauseDeck => dual_screen_game,
+            Mode::PlayDeck | Mode::PlayManual => true,
+        }
+    }
 }
 
 /// Settings › Screen & sound › While playing: what a built-in lower panel shows while a one-screen game of our player
@@ -1430,5 +1441,25 @@ mod tests {
         std::fs::write(&pic0, b"png-v2-different-size").unwrap();
         touch(&pic0, same_time);
         assert_eq!(same_tick.confirm(&base, normal), ConfirmAction::Stale, "size change at same mtime is still stale");
+    }
+
+    #[test]
+    fn needs_picture_skips_single_screen_pause_deck_matching_shows() {
+        for mode in Mode::ALL {
+            for dual in [false, true] {
+                let any_uses_picture = [false, true].into_iter().any(|paused| {
+                    [false, true].into_iter().any(|main_page| {
+                        shows(mode, true, paused, main_page, dual) != shows(mode, false, paused, main_page, dual)
+                            || (mode == Mode::PlayManual && !dual)
+                    })
+                });
+                assert_eq!(mode.needs_picture(dual), any_uses_picture, "mode={mode:?} dual={dual}");
+            }
+        }
+        assert!(!Mode::PauseDeck.needs_picture(false), "single-screen PauseDeck stays OLED black and needs no PUILOW04");
+        assert!(Mode::PauseDeck.needs_picture(true), "split DS PauseDeck needs PUILOW04 for pause controls");
+        assert!(Mode::PlayDeck.needs_picture(false));
+        assert!(Mode::PlayManual.needs_picture(false));
+        assert!(!Mode::Dark.needs_picture(true));
     }
 }

@@ -1335,3 +1335,192 @@ fn generate_pixel_transparency_comparison_sheets() {
         eprintln!("HOST_BENCH {:30} {:.2} ms/frame", name, ms);
     }
 }
+
+#[test]
+fn gba_3d_lut_gpu_output_matches_exact_cpu_formula_across_all_three_lcd_effects() {
+    let Some((mut r, _h)) = renderer() else { return };
+    // Patchwork of representative RGB555 colours (black, primaries, skin, sky, mid-greys, white) on 240x160 GBA at 5x Integer (1200x800 at (20, 140)).
+    let swatches: [[u8; 3]; 12] = [
+        [0, 0, 0],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 255],
+        [123, 123, 123],
+        [247, 198, 148],
+        [99, 181, 247],
+        [41, 140, 57],
+        [214, 90, 41],
+        [165, 57, 198],
+        [24, 33, 49],
+    ];
+    let f = frame(240, 160, |x, _| {
+        let [cr, cg, cb] = swatches[(x as usize / 20).min(swatches.len() - 1)];
+        (u32::from(cr) << 16) | (u32::from(cg) << 8) | u32::from(cb)
+    });
+    let (x0, y0) = (20u32, 140u32);
+    let shot_grid = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "sharp"), ("effect", "grid"), ("lcd_colour", "on")]));
+    let shot_st = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex"), ("lcd_colour", "on")]));
+    let shot_pt = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("lcd_colour", "on")]));
+
+    for (idx, &[cr, cg, cb]) in swatches.iter().enumerate() {
+        let tx = idx as u32 * 20 + 10;
+        let ty = 80u32;
+        // Centre of texel (dx=2, dy=2 inside 5x5 cell): outside gap, flat neighbourhood.
+        let (px, py) = (tx * 5 + 2, ty * 5 + 2);
+        let src = [cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0];
+        let gba_lin = fx::gba_colour(src);
+        let cx = fx::lcd_gap_cover((px as f32 + 0.5) / 5.0, 5.0, fx::LCD_GAP);
+        let cy = fx::lcd_gap_cover((py as f32 + 0.5) / 5.0, 5.0, fx::LCD_GAP);
+        let grid_t = fx::lcd_transmission(cx, cy, 5.0);
+        let want_grid = gba_lin.map(|c| fx::enc(c * grid_t).min(1.0));
+        let got_grid = shot_grid.at(x0 + px, y0 + py);
+        // 3/255 allows for software rasterisers whose 3D trilinear filter truncates intermediate 8-bit stages
+        // on XRGB8888 values just shy of a 1/31 lattice point (e.g. 123/255 = 14.953/31); exact RGB555 lattice
+        // accuracy (<= 0.55/255 across all 32,768 colours) is verified in picture_fx::tests.
+        for ch in 0..3 {
+            assert!((got_grid[ch] - want_grid[ch]).abs() <= 3.0 / 255.0, "Grid LUT swatch {idx} ch {ch}: gpu={} ref={}", got_grid[ch], want_grid[ch]);
+        }
+        let scx = fx::lcd_gap_cover((px as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+        let scy = fx::lcd_gap_cover((py as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+        let want_st = fx::simpletex_apply(gba_lin, scx, scy, 5.0, [px as f32 + 0.5, py as f32 + 0.5]).map(|c| fx::enc(c).min(1.0));
+        let got_st = shot_st.at(x0 + px, y0 + py);
+        for ch in 0..3 {
+            assert!((got_st[ch] - want_st[ch]).abs() <= 3.0 / 255.0, "SimpleTex LUT swatch {idx} ch {ch}: gpu={} ref={}", got_st[ch], want_st[ch]);
+        }
+        let pcx = fx::lcd_gap_cover((px as f32 + 0.5) / 5.0, 5.0, fx::PT_GAP);
+        let pcy = fx::lcd_gap_cover((py as f32 + 0.5) / 5.0, 5.0, fx::PT_GAP);
+        let uv = [(px as f32 + 0.5) / 1200.0, (py as f32 + 0.5) / 800.0];
+        let want_pt = fx::pixel_transparency_apply(src, src, pcx, pcy, 5.0, [px as f32 + 0.5, py as f32 + 0.5], uv, fx::PtProfile::Gba, true);
+        let got_pt = shot_pt.at(x0 + px, y0 + py);
+        for ch in 0..3 {
+            assert!((got_pt[ch] - want_pt[ch]).abs() <= 3.0 / 255.0, "PixelTrans LUT swatch {idx} ch {ch}: gpu={} ref={}", got_pt[ch], want_pt[ch]);
+        }
+    }
+}
+
+#[test]
+fn crisp_at_integer_scale_matches_sharp_identically() {
+    let Some((mut r, _h)) = renderer() else { return };
+    let f = frame(240, 160, |x, y| {
+        if ((x / 3) + (y / 3)) % 2 == 0 { 0xe84828 } else { 0x1860d0 }
+    });
+    for effect in ["none", "grid", "simpletex"] {
+        let sharp = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "sharp"), ("effect", effect)]));
+        let crisp = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "crisp"), ("effect", effect)]));
+        assert_eq!(sharp.0, crisp.0, "integer-scale Crisp must equal Sharp bit-for-bit for effect={effect}");
+    }
+    // PixelTransparency keeps GL_LINEAR under Crisp even at integer scales so its fractional drop-shadow tap stays feathered.
+    let edge = frame(160, 144, |x, y| if (40..60).contains(&x) && (40..60).contains(&y) { 0x000000 } else { 0xffffff });
+    let pt_sharp = draw(&mut r, "gb", &edge, 160.0 / 144.0, &settings(&[("sharpness", "sharp"), ("effect", "pixeltrans")]));
+    let pt_crisp = draw(&mut r, "gb", &edge, 160.0 / 144.0, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans")]));
+    assert_ne!(pt_sharp.0, pt_crisp.0, "integer-scale Crisp PixelTransparency must keep GL_LINEAR feathered drop shadows");
+}
+
+#[test]
+fn u_tint_in_video_and_bezel_matches_legacy_overlay_draw_tint_pixel_for_pixel() {
+    let Some((mut r, _h)) = renderer() else { return };
+    let mut overlay = pocket_ui::overlay::Overlay::new(r.gl()).expect("overlay compiles");
+    let f = frame(240, 160, |x, y| {
+        let rr = (x * 255 / 239) as u32;
+        let gg = (y * 255 / 159) as u32;
+        let bb = (((x + y) * 255) / 398) as u32;
+        (rr << 16) | (gg << 8) | bb
+    });
+    r.set_frame_source("gba", &[]);
+    r.upload(&f);
+
+    let tints: [(&str, [f32; 3]); 4] = [
+        ("neutral", [1.0, 1.0, 1.0]),
+        ("night-light", [1.0, 0.82, 0.60]),
+        ("extra-dim", [0.55, 0.55, 0.55]),
+        ("night-and-dim", [0.65, 0.48, 0.32]),
+    ];
+    let modes: [(&str, VideoSettings); 4] = [
+        ("plain", settings(&[("sharpness", "sharp"), ("effect", "none"), ("frame", "none")])),
+        ("grid-shell", settings(&[("sharpness", "sharp"), ("effect", "grid"), ("frame", "shell")])),
+        ("crt", settings(&[("sharpness", "crisp"), ("effect", "crt"), ("frame", "none")])),
+        ("pixeltrans", settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("frame", "none")])),
+    ];
+
+    for (mode_name, s) in &modes {
+        r.set_tint([1.0; 3]);
+        let neutral = r.render_offscreen(W, H, 1.5, s);
+        for (tint_name, tint) in &tints {
+            // Single-pass shader u_tint path (no fullscreen multiply pass).
+            r.set_tint(*tint);
+            let single = r.render_offscreen(W, H, 1.5, s);
+            // Legacy two-pass path: untinted shaders followed by overlay::draw_tint fullscreen multiply.
+            r.set_tint([1.0; 3]);
+            let legacy = if *tint == [1.0; 3] {
+                r.render_offscreen(W, H, 1.5, s)
+            } else {
+                r.render_offscreen_over(W, H, 1.5, s, &mut |gl| overlay.draw_tint(gl, *tint))
+            };
+            assert_eq!(single.len(), legacy.len());
+            let mut max_diff = 0u8;
+            let mut changed_vs_neutral = 0usize;
+            for ((a, b), n) in single.chunks_exact(4).zip(legacy.chunks_exact(4)).zip(neutral.chunks_exact(4)) {
+                for ch in 0..3 {
+                    max_diff = max_diff.max(a[ch].abs_diff(b[ch]));
+                    if a[ch] != n[ch] {
+                        changed_vs_neutral += 1;
+                    }
+                }
+            }
+            let tol = if *tint == [1.0; 3] { 0 } else { 1 };
+            assert!(
+                max_diff <= tol,
+                "{mode_name}/{tint_name}: u_tint diverged from overlay::draw_tint by {max_diff} (max allowed {tol})"
+            );
+            if *tint != [1.0; 3] {
+                assert!(changed_vs_neutral > 10_000, "{mode_name}/{tint_name}: u_tint did not alter picture pixels");
+            }
+        }
+    }
+
+    // Verify draw_without_tint skips the multiply pass even when hud.tint != [1.0; 3] (so tint is never applied twice).
+    let s = settings(&[("sharpness", "sharp"), ("effect", "none"), ("frame", "none")]);
+    let warm = [0.90, 0.72, 0.50];
+    let mut hud = pocket_ui::overlay::Hud::default();
+    hud.tint = warm;
+    r.set_tint(warm);
+    let direct = r.render_offscreen(W, H, 1.5, &s);
+    let with_hud = r.render_offscreen_over(W, H, 1.5, &s, &mut |gl| overlay.draw_without_tint(gl, &mut hud, W, H));
+    assert_eq!(direct, with_hud, "draw_without_tint must not double-tint when u_tint already tinted the picture");
+}
+
+#[test]
+fn program_cache_roundtrip_and_corrupt_recovery_on_real_gl() {
+    let Some((gl, _h)) = pocket_ui::headless_gl::context().ok() else {
+        if std::env::var_os("POCKET_REQUIRE_GL").is_some() {
+            panic!("no headless GLES 3");
+        }
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = pocket_ui::video_program::ProgramCache::with_dir(&gl, Some(dir.path().to_path_buf()));
+    let mut programs = pocket_ui::video_program::Programs::new_with_cache(&gl, cache.clone()).expect("plain compiles");
+    programs.warm(&gl, (pocket_ui::video_program::Sharpness::Sharp, pocket_ui::video_program::Effect::Grid, false));
+    programs.delete(&gl);
+
+    if cache.is_supported() {
+        let bins: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("bin"))
+            .collect();
+        assert!(!bins.is_empty(), "driver supports program binaries, expected cached .bin files");
+        // Second Programs instance loads from cached binaries cleanly.
+        let mut programs2 = pocket_ui::video_program::Programs::new_with_cache(&gl, cache.clone()).expect("cached plain loads");
+        programs2.warm(&gl, (pocket_ui::video_program::Sharpness::Sharp, pocket_ui::video_program::Effect::Grid, false));
+        programs2.delete(&gl);
+        // Corrupt every cached binary and confirm transparent recompile recovery.
+        for path in &bins {
+            std::fs::write(path, b"PUISHB01corrupted-bytes").unwrap();
+        }
+        let mut programs3 = pocket_ui::video_program::Programs::new_with_cache(&gl, cache).expect("corrupt cache falls back to compile");
+        programs3.delete(&gl);
+    }
+}

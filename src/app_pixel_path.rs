@@ -42,6 +42,7 @@ fn emulator_name(id: &str) -> String {
         "azahar" => "Azahar".into(),
         "ppsspp" | "ppsspp-sa" => "PPSSPP".into(),
         "flycast" | "flycast-sa" => "Flycast".into(),
+        "nodosumi" => "Nodosumi".into(),
         "duckstation" | "duckstation-sa" => "DuckStation".into(),
         "melonds" | "melonds-sa" => "melonDS".into(),
         "mupen64plus" | "mupen64plus-sa" => "Mupen64Plus".into(),

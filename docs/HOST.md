@@ -42,7 +42,7 @@ quirks.
 | WonderSwan (+Color) (wonderswan, wonderswancolor) | beetle_wswan | **on pocket-core** | test ROM (monochrome) |
 | Atari 2600 (atari2600) | stella | **on pocket-core** | test ROM |
 | PlayStation (psx) | pcsx_rearmed | **on pocket-core** | Crash Bandicoot 2 (real, PAL, 50 Hz) |
-| Sega CD (segacd, megacd) | genesis_plus_gx | RetroArch | no BIOS and no disc here; only the missing-BIOS message was checked |
+| Sega CD (segacd, megacd, megacdjp) | genesis_plus_gx | **on pocket-core** | Requires a matching regional BIOS. TrimUI Brick/Smart Pro and Android use PicoDrive. dArkOS uses the first available core from Genesis Plus GX and PicoDrive. |
 | PC Engine CD (pcenginecd, tg16cd) | beetle_pce_fast | RetroArch | no `syscard3.pce`, no disc; same |
 | 32X (sega32x) | picodrive | RetroArch | nothing to run |
 | Neo Geo Pocket (+Color) (ngp, ngpc) | beetle_ngp | RetroArch | nothing to run |
@@ -1322,6 +1322,9 @@ within 2 ms of it at p99. Screenshots: `screenshots/play-pc-*` / `play-ra-*` / `
   pocket-core now uses per-game cards too (`flycast_per_content_vmus` = VMU A1, curated) and links the core's
   name for it (`roms/dreamcast/<game id>.A1.bin`) to the standalone file when the core first opens it
   (`vfs::share_flycast_vmus`). Checked: a file saved in standalone Flycast shows up in pocket-core's file select.
+  On TrimUI Brick/Smart Pro, Flycast stays the default. Selecting Nodosumi uses separate VMUs in
+  `bios/dc/vmu/<game>/` and states in `savestates/dreamcast/.cores/nodosumi/`. See
+  [platform details](PLATFORMS.md) for BIOS files and fallback when the core is missing.
 - **NDS saves**: melonDS keeps `roms/nds/<game>.sav`; pocket-core now reads and writes that file for NDS
   (`HostSystem::save_ext`) instead of `.srm` (same raw 8 KB for NSMB). A `.srm` from RetroArch carries over
   on first write.

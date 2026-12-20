@@ -55,22 +55,37 @@ pub fn mode(applies: bool, chosen: Option<&str>) -> &'static str {
 }
 
 /// The core options of a start for the mode, by core (`core_options::core_id`): Flycast's two switches under both of its
-/// names, one of them on at most. Every other core: nothing.
+/// names, or Nodosumi's widescreen expansion switch, one of them on at most. Every other core: nothing.
 pub fn core_options(core: &str, mode: &str) -> Vec<(&'static str, String)> {
-    if core != "flycast" {
-        return Vec::new();
+    match core {
+        "flycast" => {
+            let on = |m: &str| if mode == m { "enabled" } else { "disabled" }.to_string();
+            vec![
+                ("flycast_widescreen_cheats", on("patch")),
+                ("flycast_widescreen_hack", on("hack")),
+                ("reicast_widescreen_cheats", on("patch")),
+                ("reicast_widescreen_hack", on("hack")),
+            ]
+        }
+        "nodosumi" => {
+            let hack = mode == "hack";
+            vec![
+                ("nodosumi_widescreen", if hack { "enabled" } else { "disabled" }.to_string()),
+                ("nodosumi_aspect", if hack { "16:9" } else { "4:3" }.to_string()),
+            ]
+        }
+        _ => Vec::new(),
     }
-    let on = |m: &str| if mode == m { "enabled" } else { "disabled" }.to_string();
-    vec![
-        ("flycast_widescreen_cheats", on("patch")),
-        ("flycast_widescreen_hack", on("hack")),
-        ("reicast_widescreen_cheats", on("patch")),
-        ("reicast_widescreen_hack", on("hack")),
-    ]
 }
 
 /// The core option keys the row decides (the Emulator page leaves them out, one place for them).
-pub const CORE_KEYS: &[&str] = &["flycast_widescreen_cheats", "flycast_widescreen_hack", "reicast_widescreen_cheats", "reicast_widescreen_hack"];
+pub const CORE_KEYS: &[&str] = &[
+    "flycast_widescreen_cheats",
+    "flycast_widescreen_hack",
+    "reicast_widescreen_cheats",
+    "reicast_widescreen_hack",
+    "nodosumi_widescreen",
+];
 
 thread_local! {
     /// This thread's next core start carries the row's options ([`place`] with a Dreamcast game's), read once by
@@ -82,7 +97,7 @@ thread_local! {
 /// page leaves them out (`OptionSet::row_decides`). A NAOMI or Atomiswave game on the same Flycast keeps them, whatever
 /// keys its saved or RetroArch options hold. Clears the mark.
 pub fn take_row_set(core: &str) -> bool {
-    ROW_SET.with(|r| r.replace(false)) && core == "flycast"
+    ROW_SET.with(|r| r.replace(false)) && matches!(core, "flycast" | "nodosumi")
 }
 
 /// Puts the mode's options first in a start's core options: the row's choice beats a saved Emulator-page value of the
@@ -144,8 +159,15 @@ mod tests {
                 assert_eq!(o[format!("{ns}_widescreen_cheats").as_str()], patch, "{mode} {ns}");
                 assert_eq!(o[format!("{ns}_widescreen_hack").as_str()], hack, "{mode} {ns}");
             }
-            assert_eq!(o.keys().copied().collect::<Vec<_>>(), { let mut k = CORE_KEYS.to_vec(); k.sort(); k });
+            assert!(o.keys().all(|k| CORE_KEYS.contains(k)), "every Flycast key belongs to CORE_KEYS");
         }
+        let n_hack: BTreeMap<_, _> = core_options("nodosumi", "hack").into_iter().collect();
+        assert_eq!(n_hack["nodosumi_widescreen"], "enabled");
+        assert_eq!(n_hack["nodosumi_aspect"], "16:9");
+        let n_off: BTreeMap<_, _> = core_options("nodosumi", "off").into_iter().collect();
+        assert_eq!(n_off["nodosumi_widescreen"], "disabled");
+        assert_eq!(n_off["nodosumi_aspect"], "4:3");
+        assert!(CORE_KEYS.contains(&"nodosumi_widescreen"));
         assert!(core_options("mupen64plus_next", "hack").is_empty());
         assert_eq!(for_start("naomi", "flycast", Some("hack")), ("off", Vec::new()), "not the arcade boards: their Emulator page keeps it");
     }

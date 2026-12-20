@@ -96,7 +96,7 @@ impl App {
 
     /// Saves `self.night` through the shared ordered `fsutil` card writer (so Quick settings and the full Night light
     /// page never race, normal shutdown settles the write, and failures surface immediately on the UI thread).
-    fn save_night_prefs(&mut self) {
+    pub(crate) fn save_night_prefs(&mut self) {
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         if let Err(e) = self.night.save_soon(&self.data_dir, move |res| {
             if let Err(e) = res {
@@ -109,6 +109,23 @@ impl App {
         }
         self.sys.set_night_prefs(self.night);
         night_light::set_prefs(self.night);
+    }
+
+    /// Toggles Night light off/on for hardware shortcuts (e.g. TrimUI Brick F1/F2), remembering the previous active mode.
+    #[cfg(feature = "brick")]
+    pub(crate) fn toggle_night_light_shortcut(&mut self, restore: &mut Option<night_light::Mode>) -> bool {
+        self.sync_quick_night_light();
+        let now_on = if self.night.mode == night_light::Mode::Off {
+            let prev = restore.filter(|m| *m != night_light::Mode::Off).unwrap_or(night_light::Mode::On);
+            self.night.mode = prev;
+            true
+        } else {
+            *restore = Some(self.night.mode);
+            self.night.mode = night_light::Mode::Off;
+            false
+        };
+        self.save_night_prefs();
+        now_on
     }
 
     /// Reports a failed `night-light.json` write immediately on the UI thread (sound + localized toast).

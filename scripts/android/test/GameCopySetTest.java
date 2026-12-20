@@ -37,6 +37,13 @@ public final class GameCopySetTest {
         try{new GameCopy(c).prepareSet(uri(sheet),"Game.cue",Arrays.asList(new GameCopy.Part(uri(track),"../01.bin")),"fedcba9876543210",1,"pcsx_rearmed",words,progress);}
         catch(IOException e){refused="outside".equals(e.getMessage());}
         require(refused,"a name leaving the copy's folder was followed");
+        // Sega CD cue+bin multi-file staging via PicoDrive keeps both sheet and sibling tracks together.
+        File scdCue=new File(work,"src/SegaCD/Sonic.cue"),scdBin=new File(work,"src/SegaCD/Sonic (Track 01).bin");
+        put(scdCue,"FILE \"Sonic (Track 01).bin\" BINARY\n");put(scdBin,"segacd track");
+        List<GameCopy.Part> scdParts=Arrays.asList(new GameCopy.Part(uri(scdBin),"Sonic (Track 01).bin"));
+        File scdRom=new GameCopy(c).prepareSet(uri(scdCue),"Sonic.cue",scdParts,"1122334455667788",1,"picodrive",words,progress);
+        require(scdRom.equals(new File(c.getFilesDir(),"content/1122334455667788/Sonic.cue")),"Sega CD cue staged cleanly: "+scdRom);
+        require(new File(scdRom.getParentFile(),"Sonic (Track 01).bin").isFile(),"Sega CD sibling track staged beside cue");
         remove(work);
         System.out.println("PASS: a sheet naming a folder beside its own is copied under the folder that holds both and starts from there");
     }

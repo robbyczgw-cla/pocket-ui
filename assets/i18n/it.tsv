@@ -2256,7 +2256,7 @@ Every console	Ogni console
 Split	Diviso
 Cards	Schede
 Cabinet	Vetrina
-Games lined up on a shelf, showing the selected game's box art.	I tuoi giochi in piedi su uno scaffale. Quello che scegli mostra la sua copertina.
+Games lined up on a shelf, showing the selected game's box art.	Giochi sullo scaffale. Vedi la copertina del gioco selezionato.
 List on the left, details on the right.	Elenco a sinistra, dettagli a destra.
 Cases lined up on a wooden shelf. Pull any case out to see its box art.	I tuoi giochi nelle loro custodie su uno scaffale di legno. Estrai un gioco per vederne la copertina.
 Dark	Scuro
@@ -4923,7 +4923,7 @@ Add more…	Aggiungine altri…
 Add games…	Aggiungi giochi…
 I'll add games later	Aggiungo giochi più tardi
 Style	Stile
-How your games stand	Come sono disposti i giochi
+How your games stand	Vista dei giochi
 Dark or light, the colours and the type of every page. The look stays as you picked it.	Scuro o chiaro, i colori e il carattere di ogni pagina. L'aspetto resta come l'hai scelto.
 Pick how your shelf looks. Shown with sample games until yours arrive.	Scegli come si dispongono i giochi. Mostrato con giochi di esempio finché non arrivano i tuoi.
 Pick how your shelf looks with your own games. Try each one.	Scegli come si dispongono i giochi. Questi sono i tuoi giochi: prova ogni aspetto.
@@ -7089,6 +7089,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD richiede un BIOS. Metti syscard3.pce in una cartella selezionata, poi esegui Controllo giochi.
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD richiede un BIOS: metti syscard3.pce in ROMs/bios.
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD richiede un BIOS: metti syscard3.pce in una cartella chiamata bios accanto ai tuoi giochi.
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD richiede un BIOS. Metti bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin in una cartella selezionata, poi esegui Controllo giochi.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD richiede un BIOS: metti bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin in ROMs/bios.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD richiede un BIOS: metti bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin in una cartella chiamata bios accanto ai tuoi giochi.
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System richiede un BIOS. Metti disksys.rom in una cartella selezionata, poi esegui Controllo giochi.
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System richiede un BIOS: metti disksys.rom in ROMs/bios.
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System richiede un BIOS: metti disksys.rom in una cartella chiamata bios accanto ai tuoi giochi.
@@ -7449,6 +7452,11 @@ Toggle switches fast-forward on and off.	Alterna attiva e disattiva l'avanti vel
 Hold fast-forwards only while the button is held.	Tieni premuto accelera solo finché tieni il tasto.
 Button or chord held to rewind.	Tasto o combinazione tenuta per riavvolgere.
 A single button is reserved for rewind and not sent to the game.	Un tasto singolo è riservato a riavvolgi e non va al gioco.
+{s} turns fast-forward on and off.	{s} attiva e disattiva l'avanti veloce.
+Hold {s} to fast-forward.	Tieni premuto {s} per l'avanti veloce.
+Fast-forward button is off.	Il tasto avanti veloce è disattivato.
+Hold {s}. Uses extra battery.	Tieni premuto {s}. Consuma un po' di energia in più.
+Rewind button is off. Uses extra battery.	Il tasto riavvolgi è disattivato. Consuma un po' di energia in più.
 Toggle	Alterna
 Menu + R2	Menu + R2
 Menu + L2	Menu + L2
@@ -7616,3 +7624,8 @@ Pixel Transparency, GBA colours	Trasparenza pixel, colori GBA
 Reflective LCD backing with soft pixel shadows and a fine grid.	Sfondo LCD riflettente con morbide ombre dei pixel e griglia fine.
 Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Sfondo LCD riflettente, ombre e griglia, nei colori del GBA.
 A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Sfondo LCD riflettente con grana carta, sottili ombre dei pixel e griglia fine, tarato per ogni portatile. Aggiunge all'immagine invece di togliere.
+Full back	Retro
+Look: {s}	Aspetto: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	Giochi di esempio. Con X riprendi la partita all’accensione.
+Pick how your shelf looks with your own games. X enables auto-resume.	Anteprima con i tuoi giochi. Con X riprendi all’accensione.
+Easy + Quick	Facile + Veloce

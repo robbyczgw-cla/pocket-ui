@@ -21,7 +21,9 @@ The handheld view writes it, the Java side only reads it.
 
 - `App::continue_feed_write` (`android/handheld/app_android.rs`) runs in `android_suspended`, as the view goes behind
   Home or a game: that is when the home screen comes next, and the window is gone, so painting the cases costs no frame.
-  The games are `continue_feed::games`: the game out now (`PLAYING`, first, before the list has it), then the recent games
+  The player writes `android-playing.json` after the core loads. For an external app, the view writes it after Android
+  accepts the handoff. A pending launch cannot become Continue on a cold start.
+  The games are `continue_feed::games`: the confirmed running game first, then the recent games
   the shelf shows (`recent_visible`: hidden systems and games, missing files out), with Kids Mode on only `kids.cfg.games` (see Kids Mode below), at
   most four.
 - Each game's case is the shelf's (`media::front` through `continue_feed::case_pic`): its box art (the switcher's, own

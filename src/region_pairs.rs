@@ -1,7 +1,7 @@
 //! Consoles that are one machine sold under regional names: Mega Drive and Genesis, SNES and Super Famicom, NES and
 //! Famicom, PC Engine and TurboGrafx-16, their CD add-ons, Mega-CD and Sega CD. ROCKNIX and dArkOS give each name a
 //! folder of its own (`megadrive`, `genesis`, `megadrive-japan`; `snes`, `sfc`; `nes`, `famicom`; `pcengine`, `tg16`,
-//! dArkOS's `turbografx`; `pcenginecd`, `tg16cd`, `turbografxcd`; `segacd`, `megacd`), and pocket-ui showed two
+//! dArkOS's `turbografx`; `pcenginecd`, `tg16cd`, `turbografxcd`; `segacd`, `megacd`, `megacdjp`), and pocket-ui showed two
 //! shelves for one console. Since 0.8 they are one shelf (`library::load_with`), named as the player chooses under
 //! Settings → Look → Cozy extras, like the GBA console.
 //!
@@ -118,8 +118,8 @@ pub const PAIRS: &[Pair] = &[
     },
     Pair {
         key: "segacd",
-        ids: &["segacd", "megacd"],
-        folders: &[("segacd", "segacd"), ("megacd", "megacd")],
+        ids: &["segacd", "megacd", "megacdjp"],
+        folders: &[("segacd", "segacd"), ("megacd", "megacd"), ("megacdjp", "megacdjp")],
         names: &[name("megacd", "Mega-CD", "Mega-CD", "Mega-CD"), name("segacd", "Sega CD", "Sega CD", "Sega CD")],
         american: 1,
         follows: Some("megadrive"),
@@ -307,7 +307,7 @@ mod tests {
     fn every_regional_folder_of_rocknix_and_darkos_is_one_shelf_with_its_console() {
         for (a, b) in [
             ("genesis", "megadrive"), ("megadrive-japan", "megadrive"), ("sfc", "snes"), ("famicom", "nes"), ("fc", "nes"),
-            ("tg16", "pcengine"), ("turbografx16", "pcengine"), ("tg16cd", "pcenginecd"), ("turbografxcd", "pcenginecd"), ("megacd", "segacd"),
+            ("tg16", "pcengine"), ("turbografx16", "pcengine"), ("tg16cd", "pcenginecd"), ("turbografxcd", "pcenginecd"), ("megacd", "segacd"), ("megacdjp", "segacd"),
         ] {
             assert_eq!(shelf_id(a), b, "{a}");
             assert!(same_shelf(a, b) && same_shelf(b, a), "{a} {b}");
@@ -368,6 +368,11 @@ mod tests {
         // Paths only: nothing is read.
         let top = PathBuf::from("/region-pairs-test");
         let roms = top.join("roms");
+        for id in ["segacd", "megacd", "megacdjp"] {
+            learn(id, &[roms.join(id)]);
+            assert_eq!(folder_system(id), Some(id));
+            assert_eq!(own_system("segacd", &roms.join(id).join("Game.chd")), id);
+        }
         learn("genesis", &[roms.join("genesis")]);
         learn("megadrive-japan", &[roms.join("megadrive-japan")]);
         assert_eq!(own_system("megadrive", &roms.join("genesis/Sonic.md")), "genesis");

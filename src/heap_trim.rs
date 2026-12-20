@@ -65,8 +65,22 @@ fn run_loop(every: Duration, frames: &AtomicU64, parked: &AtomicBool, stop: &Ato
     }
 }
 
+/// Tunes glibc's allocator for 1 GB handhelds: keeps multi-thread arena count bounded and routes
+/// >= 64 KiB allocations through `mmap` so freed image buffers return to the kernel immediately.
+pub fn tune_small_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if crate::device::small_memory() {
+        // SAFETY: `mallopt` only configures glibc allocator thresholds and is safe at any point.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+}
+
 /// A thread that trims every `EVERY` while frames are being painted, and parks with zero wakeups while idle.
 pub fn spawn() {
+    tune_small_memory();
     static NEVER_STOP: AtomicBool = AtomicBool::new(false);
     let _ = std::thread::Builder::new().name("heap-trim".into()).spawn(|| {
         let _ = WORKER.set(std::thread::current());

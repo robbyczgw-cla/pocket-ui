@@ -44,10 +44,19 @@ pub enum Command<'a> {
     /// `audio route`: Bluetooth headphones were connected or disconnected from the pause menu; the game looks at its
     /// output again at once (`audio_route::Keeper::wake`) instead of at its next check.
     AudioRoute,
+    /// `ff-switch on|off`: hardware FN switch fast-forward overlay (orthogonal to pad hotkeys).
+    FastForwardSwitch(bool),
 }
 
 /// The FIFO line for `Command::AudioRoute`.
 pub const AUDIO_ROUTE: &str = "audio route";
+/// The FIFO lines for `Command::FastForwardSwitch`.
+pub const FF_SWITCH_ON: &str = "ff-switch on";
+pub const FF_SWITCH_OFF: &str = "ff-switch off";
+
+pub fn ff_switch_command(on: bool) -> &'static str {
+    if on { FF_SWITCH_ON } else { FF_SWITCH_OFF }
+}
 
 impl<'a> Command<'a> {
     pub fn parse(line: &'a str, test: bool) -> Self {
@@ -60,6 +69,8 @@ impl<'a> Command<'a> {
         match words.as_slice() {
             ["audio", "stats"] => Self::AudioStats,
             ["audio", "route"] => Self::AudioRoute,
+            ["ff-switch", "on"] => Self::FastForwardSwitch(true),
+            ["ff-switch", "off"] => Self::FastForwardSwitch(false),
             ["pause"] => Self::Pause, ["resume"] => Self::Resume, ["sleep"] => Self::Sleep,
             ["screen", "off"] => Self::ScreenOff, ["wake"] => Self::Wake, ["autosave"] => Self::Autosave(None),
             ["autosave", token] => token.parse().map(|t| Self::Autosave(Some(t))).unwrap_or(Self::Unknown),
@@ -169,5 +180,11 @@ mod tests {
         assert_eq!(Command::parse("night-volume 3", false), Command::NightVolume(3));
         assert_eq!(Command::parse("night-volume 4", false), Command::Unknown);
         assert_eq!(Command::parse("night-volume nope", false), Command::Unknown);
+        assert_eq!(Command::parse(FF_SWITCH_ON, false), Command::FastForwardSwitch(true));
+        assert_eq!(Command::parse(FF_SWITCH_OFF, false), Command::FastForwardSwitch(false));
+        assert_eq!(Command::parse(ff_switch_command(true), false), Command::FastForwardSwitch(true));
+        assert_eq!(Command::parse(ff_switch_command(false), false), Command::FastForwardSwitch(false));
+        assert_eq!(Command::parse("ff-switch maybe", false), Command::Unknown);
+        assert_eq!(Command::parse("ff-switch on extra", false), Command::Unknown);
     }
 }

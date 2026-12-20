@@ -811,7 +811,7 @@ fn wants_light(data_dir: &Path) -> bool {
 }
 
 /// `pocket-ui --safe`: the rescue page until a choice ends it; the exit code tells the launcher what next.
-pub(crate) fn run(data_dir: PathBuf) -> ! {
+pub(crate) fn run(data_dir: PathBuf, suspend_session: Option<pocket_ui::sleep::SuspendSession>) -> ! {
     println!("rescue: safe mode ({})", std::env::var(rescue::REASON_ENV).unwrap_or_else(|_| "started by hand".into()));
     pocket_ui::crash::install("pocket-ui", data_dir.clone(), None);
     let page = page_for(&data_dir, std::env::var(rescue::REASON_ENV).ok());
@@ -845,6 +845,7 @@ pub(crate) fn run(data_dir: PathBuf) -> ! {
     if app.exit_code == rescue::OPEN_ES_CODE {
         rescue::before_es();
     }
+    drop(suspend_session);
     std::process::exit(app.exit_code);
 }
 

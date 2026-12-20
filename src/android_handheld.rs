@@ -708,7 +708,9 @@ pub fn bios_files(system: &str, roots: &[PathBuf]) -> Vec<(PathBuf, String)> {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             for e in entries.flatten() {
                 let Some((s, name, size)) = crate::document_library::bios_file(&e.file_name().to_string_lossy()) else { continue };
-                let matches = s == system || (system == "pcengine" && s == "pcenginecd");
+                let matches = s == system
+                    || (system == "pcengine" && s == "pcenginecd")
+                    || (matches!(system, "megacd" | "megacdjp") && s == "segacd");
                 if matches && e.metadata().is_ok_and(|m| m.is_file() && m.len() == size as u64) && !out.iter().any(|(_, n)| *n == name) {
                     out.push((e.path(), name));
                 }

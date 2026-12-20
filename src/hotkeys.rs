@@ -22,6 +22,8 @@ pub enum Action {
     NextOverGame,
     /// HOME + A: a screenshot of the game's picture (`screenshot`).
     Screenshot,
+    /// Brick F1/F2: cycle picture Looks (Clean, LCD grid, Pixel Transparency, Old TV).
+    SwitchLook,
 }
 
 /// Which shortcuts are switched on (Options > Shortcuts).
@@ -71,6 +73,8 @@ pub struct Hotkeys {
     f_down: [bool; 2],
     #[cfg(feature = "brick")]
     f_action: [Option<Action>; 2],
+    #[cfg(feature = "brick")]
+    f_rewind: [bool; 2],
     pending: Vec<Action>,
     suppressed: bool,
 }
@@ -100,6 +104,14 @@ impl Hotkeys {
     #[cfg(feature = "brick")]
     pub fn set_f_keys(&mut self, actions: [Option<Action>; 2]) {
         self.f_action = actions;
+        self.f_rewind = [false; 2];
+    }
+
+    /// Configures F1 and F2 directly from the saved [`crate::brick_hw::FKeys`], including hold-to-rewind.
+    #[cfg(feature = "brick")]
+    pub fn set_f_keys_from(&mut self, keys: crate::brick_hw::FKeys) {
+        self.f_action = [action_of(keys.f1), action_of(keys.f2)];
+        self.f_rewind = [keys.f1 == crate::brick_hw::FKey::Rewind, keys.f2 == crate::brick_hw::FKey::Rewind];
     }
 
     #[cfg(feature = "brick")]
@@ -112,7 +124,9 @@ impl Hotkeys {
         match self.f_action[i] {
             Some(a @ Action::Save) if e.save => self.pending.push(a),
             Some(a @ Action::Load) if e.load => self.pending.push(a),
+            Some(a @ Action::ToggleFastForward) if e.fast_forward => self.pending.push(a),
             Some(a @ Action::Screenshot) if e.screenshot => self.pending.push(a),
+            Some(a @ Action::SwitchLook) if e != Enabled::none() => self.pending.push(a),
             _ => {}
         }
     }
@@ -161,9 +175,16 @@ impl Hotkeys {
         self.home
     }
 
-    /// HOME + L2 is held and the shortcut is on.
+    /// HOME + L2 (or a Brick F-key bound to Rewind) is held and the shortcut is on.
     pub fn rewind_held(&self) -> bool {
-        !self.suppressed && self.home && self.l2 && self.enabled.rewind
+        if self.suppressed || !self.enabled.rewind {
+            return false;
+        }
+        #[cfg(feature = "brick")]
+        if (self.f_rewind[0] && self.f_down[0]) || (self.f_rewind[1] && self.f_down[1]) {
+            return true;
+        }
+        self.home && self.l2
     }
 
     /// The shortcuts completed since the last call.
@@ -185,15 +206,25 @@ pub fn home_tap_step(tap: bool, button: Button, pressed: bool) -> (bool, bool) {
     }
 }
 
-/// The action of pocket-core a Brick F key choice stands for; `Recent games` is pocket-ui's, `Nothing` is nothing.
+/// The action of pocket-core a Brick F key choice stands for; shelf/UI actions and `Rewind` (hold) return `None`.
 #[cfg(feature = "brick")]
 pub fn action_of(k: crate::brick_hw::FKey) -> Option<Action> {
     use crate::brick_hw::FKey;
     match k {
         FKey::Save => Some(Action::Save),
         FKey::Load => Some(Action::Load),
+        FKey::FastForward => Some(Action::ToggleFastForward),
+        FKey::SwitchLook => Some(Action::SwitchLook),
         FKey::Screenshot => Some(Action::Screenshot),
-        FKey::Recent | FKey::Pause | FKey::Nothing => None,
+        FKey::Rewind
+        | FKey::Leds
+        | FKey::NightLight
+        | FKey::Recent
+        | FKey::Pause
+        | FKey::Favorites
+        | FKey::Search
+        | FKey::QuickSettings
+        | FKey::Nothing => None,
     }
 }
 
@@ -426,5 +457,35 @@ mod tests {
         press(&mut both, Button::R1, true);
         press(&mut both, Button::F1, true);
         assert_eq!(both.take(), [Action::Save, Action::Screenshot]);
+    }
+
+    #[test]
+    #[cfg(feature = "brick")]
+    fn brick_fkeys_support_fast_forward_rewind_hold_and_switch_look() {
+        use crate::brick_hw::{FKey, FKeys};
+        let mut h = Hotkeys::new(Enabled::default());
+        h.set_f_keys_from(FKeys { f1: FKey::FastForward, f2: FKey::Rewind });
+        tap(&mut h, Button::F1);
+        assert_eq!(h.take(), [Action::ToggleFastForward]);
+        assert!(!h.rewind_held());
+        press(&mut h, Button::F2, true);
+        assert!(h.rewind_held(), "holding F2 bound to Rewind activates rewind without HOME");
+        h.suppress(true);
+        assert!(!h.rewind_held(), "suppressed pause/sleep/dark disables F-key rewind");
+        h.suppress(false);
+        assert!(h.rewind_held());
+        press(&mut h, Button::F2, false);
+        assert!(!h.rewind_held());
+
+        h.set_f_keys_from(FKeys { f1: FKey::SwitchLook, f2: FKey::Nothing });
+        tap(&mut h, Button::F1);
+        assert_eq!(h.take(), [Action::SwitchLook]);
+
+        // Kids Mode disables all F-key in-game actions including SwitchLook and Rewind.
+        let mut kids = Hotkeys::new(Enabled::none());
+        kids.set_f_keys_from(FKeys { f1: FKey::SwitchLook, f2: FKey::Rewind });
+        tap(&mut kids, Button::F1);
+        press(&mut kids, Button::F2, true);
+        assert!(kids.take().is_empty() && !kids.rewind_held());
     }
 }

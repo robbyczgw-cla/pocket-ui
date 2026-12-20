@@ -104,40 +104,18 @@ impl Graphics {
     }
     // Takes ownership of the frontend's current context.
     fn init(gl: glow::Context, shared: bool) -> Result<Self, String> {
+        let program_cache = pocket_ui::video_program::ProgramCache::for_context(&gl);
+        let program = program_cache.compile_or_load(
+            &gl,
+            "#version 300 es\nout vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=vec2(p.x,1.0-p.y);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
+            "#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D image;uniform bool overlay;out vec4 color;void main(){vec4 t=texture(image,uv);vec3 c=t.bgr;float a=overlay?(t.a>0.0?t.a:float(any(notEqual(c,vec3(0.0))))):1.0;color=vec4(c,a);}",
+        )?;
+        let solid_program = program_cache.compile_or_load(
+            &gl,
+            "#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
+            "#version 300 es\nprecision mediump float;uniform vec4 tint;out vec4 color;void main(){color=tint;}",
+        )?;
         unsafe {
-            let program = gl.create_program()?;
-            for(kind,source)in[(glow::VERTEX_SHADER,"#version 300 es\nout vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=vec2(p.x,1.0-p.y);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}"),(glow::FRAGMENT_SHADER,"#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D image;uniform bool overlay;out vec4 color;void main(){vec4 t=texture(image,uv);vec3 c=t.bgr;float a=overlay?(t.a>0.0?t.a:float(any(notEqual(c,vec3(0.0))))):1.0;color=vec4(c,a);}")] {
-            let shader=gl.create_shader(kind)?;gl.shader_source(shader,source);gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader){return Err(gl.get_shader_info_log(shader));}
-            gl.attach_shader(program,shader);gl.link_program(program);gl.delete_shader(shader);
-        }
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
-            let solid_program = gl.create_program()?;
-            for (kind, source) in [
-                (
-                    glow::VERTEX_SHADER,
-                    "#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
-                ),
-                (
-                    glow::FRAGMENT_SHADER,
-                    "#version 300 es\nprecision mediump float;uniform vec4 tint;out vec4 color;void main(){color=tint;}",
-                ),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(gl.get_shader_info_log(shader));
-                }
-                gl.attach_shader(solid_program, shader);
-                gl.link_program(solid_program);
-                gl.delete_shader(shader);
-            }
-            if !gl.get_program_link_status(solid_program) {
-                return Err(gl.get_program_info_log(solid_program));
-            }
             let overlay_loc = gl.get_uniform_location(program, "overlay");
             let tint_loc = gl.get_uniform_location(solid_program, "tint");
             let texture = gl.create_texture()?;
@@ -162,7 +140,7 @@ impl Graphics {
                 gl.sampler_parameter_i32(sampler, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
                 gl.sampler_parameter_i32(sampler, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
             }
-            let picture_programs = pocket_ui::video_program::Programs::new(&gl)?;
+            let picture_programs = pocket_ui::video_program::Programs::new_with_cache(&gl, program_cache)?;
             let vao = gl.create_vertex_array()?;
             #[cfg(target_os = "android")]
             log::info!(
@@ -456,7 +434,25 @@ impl Graphics {
             if let Some((image, rect)) = game {
                 // Opaque game picture: disabling blend avoids tile-buffer readback on Mali GPUs.
                 gl.disable(glow::BLEND);
-                let mut variant = self.variant;
+                // Compute destination viewport and scale before texture preparation so integer-scale Crisp bypasses to Sharp.
+                let (x, y, w, h) = (
+                    pic_view.0 + rect.x * pic_view.2 / pic_size.0,
+                    pic_view.1 + pic_view.3 - (rect.y + rect.h) * pic_view.3 / pic_size.1,
+                    rect.w * pic_view.2 / pic_size.0,
+                    rect.h * pic_view.3 / pic_size.1,
+                );
+                let (iw_u, ih_u) = image.size();
+                let crop = self.crop.and_then(|half| pocket_ui::ds_dual::profile_for(&self.core, (iw_u, ih_u)).map(|profile| (profile, half)));
+                let (vx, vy, vw, vh) = match crop {
+                    Some((profile, half)) => {
+                        let v = pocket_ui::ds_dual::stacked_viewport_for(profile, pocket_ui::ds_dual::Rect::new(x, y, w, h), half);
+                        (v.x, v.y, v.w, v.h)
+                    }
+                    None => (x, y, w, h),
+                };
+                let (iw, ih) = (iw_u.max(1) as f32, ih_u.max(1) as f32);
+                let (sx, sy) = (vw as f32 / iw, vh as f32 / ih);
+                let mut variant = (pocket_ui::video_program::effective_sharpness(self.variant.0, self.variant.1, sx, sy), self.variant.1, self.variant.2);
                 let (bgr, flip_y, active_uv) = match image {
                     GamePicture::Raw { frame, seq } => {
                         if seq != self.game_seq || self.game_sizes[self.game_slot].0 == 0 {
@@ -470,7 +466,7 @@ impl Graphics {
                             gl.bind_texture(glow::TEXTURE_2D, Some(self.game_textures[self.game_slot]));
                         }
                         let slot = self.game_slot;
-                        pocket_ui::video_program::prepare_texture(gl, self.variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
+                        pocket_ui::video_program::prepare_texture(gl, variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
                         (self.game_bgr, false, (1.0, 1.0))
                     }
                     GamePicture::Software(image) => {
@@ -487,7 +483,7 @@ impl Graphics {
                         self.game_seq = 0;
                         self.game_bgr = true;
                         self.game_mips_dirty[slot] = true;
-                        pocket_ui::video_program::prepare_texture(gl, self.variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
+                        pocket_ui::video_program::prepare_texture(gl, variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
                         (true, false, (1.0, 1.0))
                     }
                     GamePicture::Shared { texture, size, texture_size, bottom_left } => {
@@ -515,32 +511,14 @@ impl Graphics {
                         ))
                     }
                 };
-                // The same arithmetic as `picture::Space::on_window`.
-                let (x, y, w, h) = (
-                    pic_view.0 + rect.x * pic_view.2 / pic_size.0,
-                    pic_view.1 + pic_view.3 - (rect.y + rect.h) * pic_view.3 / pic_size.1,
-                    rect.w * pic_view.2 / pic_size.0,
-                    rect.h * pic_view.3 / pic_size.1,
-                );
-                let (iw, ih) = image.size();
-                // A dual-screen game (DS, 3DS or GBA DS) split over two displays: draw the stacked frame stretched so the
-                // shown screen lands exactly in `rect` and its other half (plus 3DS bottom pillarboxes) is clipped by the
-                // scissor, so every Look stays locked to the game's own pixels.
-                let crop = self.crop.and_then(|half| pocket_ui::ds_dual::profile_for(&self.core, (iw, ih)).map(|profile| (profile, half)));
-                let (x, y, w, h) = match crop {
-                    Some((profile, half)) => {
-                        gl.enable(glow::SCISSOR_TEST);
-                        gl.scissor(x, y, w, h);
-                        let v = pocket_ui::ds_dual::stacked_viewport_for(profile, pocket_ui::ds_dual::Rect::new(x, y, w, h), half);
-                        (v.x, v.y, v.w, v.h)
-                    }
-                    None => (x, y, w, h),
-                };
-                gl.viewport(x, y, w, h);
-                let (iw, ih) = (iw.max(1) as f32, ih.max(1) as f32);
+                if crop.is_some() {
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(x, y, w, h);
+                }
+                gl.viewport(vx, vy, vw, vh);
                 let lines = pocket_ui::picture_fx::crt_lines(ih as u32, self.upscaled_3d, pocket_ui::picture_fx::native_lines(&self.system));
                 let pt = pocket_ui::picture_fx::pt_profile(&self.system);
-                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (w as f32 / iw, h as f32 / ih), turns: 0, bgr, lines, pt };
+                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (sx, sy), turns: 0, bgr, lines, pt, tint: [1.0; 3] };
                 self.picture_programs.get(gl, variant).draw_region(gl, &pass, flip_y, active_uv);
                 if crop.is_some() {
                     gl.disable(glow::SCISSOR_TEST);
@@ -584,6 +562,10 @@ impl Graphics {
         }
         frame_drawn
     }
+    pub(super) fn has_last(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// The second display of a DS game split over two (`pocket_ui::ds_dual`), with its surface current: black, and `half`
     /// of the game's picture as last drawn, as large as it fits and centred. None, or a picture that isn't the two screens
     /// stacked (yet): black only.
@@ -613,7 +595,7 @@ impl Graphics {
                 gl.bind_sampler(0, sampler);
             }
             let (iw, ih) = last.size;
-            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines, pt: last.pt };
+            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines, pt: last.pt, tint: [1.0; 3] };
             self.picture_programs.get(gl, last.variant).draw_region(gl, &pass, last.flip_y, last.active_uv);
             if sampler.is_some() {
                 gl.bind_sampler(0, None);

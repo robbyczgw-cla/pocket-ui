@@ -526,7 +526,7 @@ impl App {
     /// Quiet background mirror after a game returns on Android (never blocks the UI thread).
     #[cfg(all(target_os = "android", feature = "handheld"))]
     pub(crate) fn android_save_mirror_background(&self) {
-        if !pocket_ui::device::android_profile() || super::snapshot_run() || !has_files_access() || self.save_backup.importing() {
+        if !pocket_ui::device::android_profile() || super::snapshot_run() || !has_files_access() || self.save_backup.importing() || pocket_ui::background_io::paused() {
             return;
         }
         let prefs = mirror::Prefs::load(&self.data_dir);
@@ -610,13 +610,14 @@ impl App {
             }
             MirrorEvent::AutoMirror(report) => {
                 println!(
-                    "save mirror (bg): copied={} unchanged={} standalone={} preserved_newer={} conflicts={} failed={}",
+                    "save mirror (bg): copied={} unchanged={} standalone={} preserved_newer={} conflicts={} failed={} paused={}",
                     report.copied_files,
                     report.unchanged_files,
                     report.standalone_files,
                     report.preserved_newer,
                     report.conflicts.len(),
-                    report.failed
+                    report.failed,
+                    report.paused
                 );
                 if self.save_backup.open && matches!(self.save_backup.step, Step::Rest) {
                     self.save_backup.mirror_found = has_files_access() && !mirror::detect_mirrors(&storage_root()).is_empty();

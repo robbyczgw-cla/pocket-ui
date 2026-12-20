@@ -31,7 +31,8 @@ pcsx_rearmed|or-later|da2cb8e|frontend/main.h: "either version 2 of the License,
 fbneo|non-commercial|f3b7749|src/license.txt: "You may not sell, lease, rent or otherwise seek to gain monetary profit"
 mupen64plus_next|mixed-v2|f275caf|GLideN64/LICENSE: "GLideN64 is licensed under the GNU General Public License version 2"
 flycast|or-later|c3763d8|core/cheats.cpp: "either version 2 of the License, or (at your option) any later version"
-ppsspp|mixed-v2|fa50bb1|Common/CPUDetect.cpp: "the Free Software Foundation, version 2.0." (no later)
+ppsspp|mixed-v2|fa50bb1|Common/CPUDetect.cpp and Common/Arm64Emitter.cpp: GPL-2.0-only. Brick: scripts/ppsspp/powervr-copy-image.patch (33a9c97ff1), gles3-init-fallback.patch (2b9d556772), no-xbrz-linux-aarch64.patch (no xBRZ or cpu_features, Linux HWCAP detection).
+nodosumi|v3|70c5be7|LICENSE.txt and COPYRIGHT.md: GPL-3.0-or-later (v1.4.0 with PRs 3 to 7).
 melondsds|v3|bc4e4b6|src/libretro/exceptions.cpp: "either version 3 of the License, or (at your option) any later version"
 yabasanshiro|or-later|39535a6|yabause/src/yabause.c: "either version 2 of the License, or (at your option) any later version"
 dosbox_pure|or-later|7f6e8fb|dosbox_pure_libretro.cpp: "either version 2 of the License, or (at your option) any later version"

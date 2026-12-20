@@ -54,6 +54,9 @@ def tar_bytes(members):
     return buf.getvalue()
 
 
+with open(os.path.join(HERE, "release-routes.json")) as f:
+    table = json.load(f)
+
 with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     b = R.Bundle(os.path.join(tmp, "bundle"))
     hakux = {"hakux_libretro.so": ELF, "hakux_libretro.info": b'display_version = "1.0"\n'}
@@ -141,6 +144,48 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     check("brick update: listed and carried asset", "/mnt/SDCARD/pocket-ui/app/cores/gpsp_libretro.so" in paths)
     check("brick update: listed asset kept from the card, as the port's aarch64 build",
           paths.get("/mnt/SDCARD/pocket-ui/app/cores/snes9x_libretro.so", [0, 0, 0, 0, ""])[4] == "magic:" + R.AARCH64_HEAD.hex())
+
+    # Use the shipped table and bind paths, including the saved choice probe on both packages.
+    brick_fam = table["families"]["TrimUI Brick"]
+    default = R.routes_for(brick_fam, "TrimUI Brick")[0]["dreamcast"]
+    variant = brick_fam.get("variants", {}).get("dreamcast-nodosumi", {})
+    selected = variant.get("routes", {}).get("dreamcast")
+    cfg = variant.get("files", {}).get("/storage/.config/system/configs/system.cfg", "")
+    check("brick: both packages exercise the saved Nodosumi choice",
+          set(brick_fam["payloads"]) == {"brick-card", "brick-update"}
+          and cfg.splitlines() == ["dreamcast.emulator=pocket-core", "dreamcast.core=nodosumi"])
+    brick_root = os.path.join(tmp, "brick-dc")
+    os.makedirs(brick_root)
+    bt = R.Tree(brick_root)
+    brick_exe = brick_fam["exe"]
+    bt.write(brick_exe, PROBE)
+    bt.write(brick_fam["env"]["POCKETUI_HOST_BIN"], ELF)
+    cores = "/mnt/SDCARD/pocket-ui/app/cores"
+    bt.link(brick_fam["binds"][cores], cores)
+    payload = set()
+
+    def stage_core(core):
+        path = f"{cores}/{core}_libretro.so"
+        bt.write(path, ELF)
+        payload.add(bt.resolve(path))
+
+    def rejected(expected, core):
+        found = R.find_core(bt, brick_fam, brick_exe, "pocket-core", core, "dreamcast")
+        src = R.source_of(bt, found, payload) if found else None
+        return bool(R.judge(expected, ["pocket-core", core, "ready"], True, found, src))
+
+    stage_core("flycast")
+    check("brick: an older card can fall back to Flycast", not rejected(default, "flycast"))
+    check("brick: missing Nodosumi fails the new package even if the player falls back",
+          rejected(selected, "nodosumi") and rejected(selected, "flycast"))
+    stage_core("nodosumi")
+    check("brick: installing Nodosumi preserves Flycast as the only default",
+          not rejected(default, "flycast") and rejected(default, "nodosumi"))
+    check("brick: the saved choice requires Nodosumi from the payload",
+          not rejected(selected, "nodosumi") and rejected(selected, "flycast"))
+    payload.clear()
+    check("brick: a base core cannot stand in for either bundled core",
+          rejected(default, "flycast") and rejected(selected, "nodosumi"))
 
     # a program without the probe (0.7.1) is refused before anything runs: it would start its whole UI instead
     old = os.path.join(tmp, "old.zip")
@@ -323,8 +368,6 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     check("es_systems: folder and first extension", es == {"gba": ("/storage/roms/gba", ".gba")}, es)
 
 # the expected table
-with open(os.path.join(HERE, "release-routes.json")) as f:
-    table = json.load(f)
 # Every device pocket-ui has a profile for, from its one source (scripts/devices-gen.py writes the tables from it).
 with open(os.path.join(HERE, "..", "assets", "data", "devices.toml"), "rb") as f:
     keys = {d["key"] for d in tomllib.load(f)["device"]}

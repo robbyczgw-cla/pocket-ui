@@ -91,10 +91,6 @@ also close with L1 held and SELECT + START.
 Older versions put Store tools into ROCKNIX's tools folder, which ROCKNIX empties at every start. They now go to
 pocket-ui's own folder.
 
-**I changed a setting and want the old ones back.**
-Settings → System → Backup & reset lists the backups, including the one made before every reset and restore. Restore one (A,
-then A again).
-
 **I want my saves back, or I have to flash the card again.**
 Settings → System → Backup & reset → Back up saves, then copy the folder `backup/pocket-ui-saves` to a computer: flashing erases it
 with the rest of the card. Afterwards copy it back to the same place and restore it on the same page. What is newer on the card stays.
@@ -282,6 +278,31 @@ then Look up artwork again, usually helps.
 That is the automatic way back working as intended: a new version that does not start, or keeps stopping, is replaced
 by the last version that worked. Your games and settings are not affected.
 
+## Settings reset to defaults
+
+pocket-ui couldn't read your settings file or its backup, so it loaded the defaults. Your games and saves are safe.
+
+**I changed a setting and want the old ones back.**
+Settings → System → Backup & reset lists the backups, including the one made before every reset and restore. Restore one (A,
+then A again).
+
+## Unexpected shutdowns and crashes
+
+A freeze or power loss can shut the device down. A crash can close a game or restart pocket-ui.
+Your games and saves are safe. You may lose unsaved progress.
+
+Use **Report a problem** in Settings → Help & tools. Tell us what you were doing just before it happened.
+The report includes the **Last restart** code. You can also share just that code from the same menu.
+
+**"The device shut down unexpectedly last time."**
+pocket-ui found no record of a normal shutdown. This can happen if the battery ran out or you held Power to switch off.
+The last entry in `crash.log` includes the time the device last
+responded and the last system messages. Power off, Restart and switching off after sleep all count as normal shutdowns.
+On dArkOS, shutting down from its own menu after leaving pocket-ui also counts as a normal shutdown.
+
+**"The game stopped unexpectedly."**
+Open the game again. If it always stops at the same point, include the game and that step in your report.
+
 **pocket-ui restarted by itself.**
 If pocket-ui crashes, it starts again, up to three times in a row. If it keeps stopping, the last version that worked
 comes back, and after that pocket-ui opens in **safe mode**, a page to restart, go back a version, reset its settings
@@ -300,14 +321,6 @@ logs.
 **The Pocket says "This ROCKNIX version isn't supported yet".**
 ROCKNIX was updated to a release pocket-ui doesn't support yet. Press A to keep playing in ROCKNIX's own menu; your games
 and saves are safe. See [Safe mode](safe-mode.md#a-rocknix-version-pocket-ui-doesnt-support-yet) for what to do.
-
-**The screen says "The device shut down unexpectedly last time."**
-The last time the Pocket ran, it did not shut down the normal way: it froze and restarted by itself, the battery ran
-out, the power was cut, or the power button was held until it switched off. pocket-ui notices because the logs of that
-run have no mark that it ended properly. `crash.log` then has a line with the time of the last sign of life and the
-last messages of the system; the logs have the rest (see below). Nothing in your games or settings is lost by this
-message. Power off, Restart and switching off after sleeping are the normal way and never bring it up, and on dArkOS
-neither does switching off from dArkOS's own menu after Back to EmulationStation.
 
 ## Will my games start?
 
@@ -446,38 +459,7 @@ On the shelf, hold SELECT + START for one second and choose **Open EmulationStat
 ([Safe mode](safe-mode.md#opening-rocknixs-own-menu)).
 
 **Where does pocket-ui keep its data?**
-In `/storage/.config/pocket-ui/` on the SD card:
-
-| File or folder | Contents |
-|---|---|
-| `settings.json` | Your look, appearance, motion, On start, the systems on the shelf, and whether the first start is done. If it can't be read (and its backup can't either), pocket-ui says so at the start and uses the standard settings |
-| `recents.json` | Recent games and play times |
-| `game-settings/` | The pause menu's Options (picture, emulator, controls, shortcuts, extras) per console and per game |
-| `slots/` | The save slot each game used last |
-| `fallback.json` | Legacy automatic emulator choices, cleared on update; new retries apply once only |
-| `covers/`, `snaps/`, `titles/` | Cover art, and the screenshots and title screens beside it ([Pictures](extras.md#pictures)) |
-| `favorites.json` | Starred games (if you use Favourites) |
-| `library.json` | Play status, notes, sessions and legacy labels ([Your library](library.md#where-it-is-kept)) |
-| `curator.json` | Curator's switches and your smart shelves |
-| `wikipedia/` | Game descriptions loaded from Wikipedia |
-| `retroachievements.json`, `achievements/` | The RetroAchievements sign-in key and what the Pocket keeps for offline play ([Achievements](achievements.md#good-to-know)) |
-| `battery-history.bin` | The last 48 hours of battery readings ([Battery](settings-system.md#battery)) |
-| `battery-games.json` | What each game used of the battery while you played it ([Battery in this game](pause-menu.md#battery-in-this-game)) |
-| `port-cpu.json` | Which PortMaster ports keep a processor core busy ([PortMaster ports](performance.md#portmaster-ports)) |
-| `play-log.bin` | Your play history: when each game started and ended ([Play history](curator.md#play-history)). Not part of a backup |
-| `search.json` | Your last five searches (Search on Home) |
-| `crash.log` | A short report of every crash of pocket-ui or pocket-core, and of every start after an unexpected shutdown |
-| `logs/` | pocket-ui's log, the system's messages and a sensor sample every 5 s, for the last three starts of the system ([What to send](#what-to-send-when-something-crashes)) |
-| `share/`, `remote/` | The passwords for file sharing and remote access |
-| `tailscale.json` | The name you gave the Pocket on your Tailscale network (the sign-in is ROCKNIX's, in `/storage/.cache/tailscale`) |
-| `web.json`, `web/` | The web companion's switches, and the browsers paired with it (only a fingerprint of each, readable by the system alone) ([Web companion](web-companion.md)) |
-| `performance.json` | Settings → System → Advanced → Performance & fan: what games start with, the fan outside games, and Smooth fan |
-| `store/`, `fonts/`, `frames/` | What the Store installed |
-
-Saves are kept with the games: in-game (battery) saves next to the game file in
-`roms/<system>/`, save states in `roms/savestates/<system>/`. On pocket-ui's own host the eight
-slots are `<game>.pstate` and `<game>.pstate1` to `<game>.pstate7`, the moment you quit is
-`<game>.pstate.auto.z`, and each has a `.png` preview next to it.
+See [Storage](storage.md#where-pocket-ui-keeps-its-data) for the files in `/storage/.config/pocket-ui/` and where to find saves.
 
 **How do I run the first-start setup again?**
 Open Settings → Help & tools → **First-start setup**. It walks through language, Wi-Fi, games and layout again and

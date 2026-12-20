@@ -7147,6 +7147,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD braucht ein BIOS. Lege syscard3.pce in einen gewählten Ordner und starte Spiele prüfen.
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD braucht ein BIOS: Lege syscard3.pce in ROMs/bios.
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD braucht ein BIOS: Lege syscard3.pce in einen Ordner namens bios bei deinen Spielen.
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD braucht ein BIOS. Lege bios_CD_U.bin, bios_CD_E.bin oder bios_CD_J.bin in einen gewählten Ordner und starte Spiele prüfen.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD braucht ein BIOS: Lege bios_CD_U.bin, bios_CD_E.bin oder bios_CD_J.bin in ROMs/bios.
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD braucht ein BIOS: Lege bios_CD_U.bin, bios_CD_E.bin oder bios_CD_J.bin in einen Ordner namens bios bei deinen Spielen.
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System braucht ein BIOS. Lege disksys.rom in einen gewählten Ordner und starte Spiele prüfen.
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System braucht ein BIOS: Lege disksys.rom in ROMs/bios.
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System braucht ein BIOS: Lege disksys.rom in einen Ordner namens bios bei deinen Spielen.
@@ -7507,6 +7510,11 @@ Toggle switches fast-forward on and off.	Umschalten schaltet Vorspulen an und au
 Hold fast-forwards only while the button is held.	Gedrückt halten spult nur vor, solange die Taste gedrückt bleibt.
 Button or chord held to rewind.	Taste oder Kombination zum Zurückspulen.
 A single button is reserved for rewind and not sent to the game.	Eine Einzeltaste ist fürs Zurückspulen reserviert und geht nicht ans Spiel.
+{s} turns fast-forward on and off.	{s} schaltet Vorspulen an und aus.
+Hold {s} to fast-forward.	{s} halten spult vor.
+Fast-forward button is off.	Vorspul-Taste ist aus.
+Hold {s}. Uses extra battery.	{s} halten. Braucht etwas mehr Strom.
+Rewind button is off. Uses extra battery.	Zurückspul-Taste ist aus. Braucht etwas mehr Strom.
 Toggle	Umschalten
 Menu + R2	Menü + R2
 Menu + L2	Menü + L2
@@ -7674,3 +7682,8 @@ Pixel Transparency, GBA colours	Pixel-Transparenz, GBA-Farben
 Reflective LCD backing with soft pixel shadows and a fine grid.	Reflektierender LCD-Hintergrund mit sanften Pixelschatten und feinem Raster.
 Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Reflektierender LCD-Hintergrund, Pixelschatten und Raster, in GBA-Farben.
 A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Reflektierender LCD-Hintergrund mit Papierstruktur, feinen Pixelschatten und Raster, je Handheld abgestimmt. Ergänzt das Bild, statt etwas wegzunehmen.
+Full back	Rückseite
+Look: {s}	Stil: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	Vorschau mit Beispielspielen. X aktiviert den automatischen Spielstart.
+Pick how your shelf looks with your own games. X enables auto-resume.	Vorschau mit deinen Spielen. X aktiviert den automatischen Spielstart.
+Easy + Quick	Einfach + Schnell

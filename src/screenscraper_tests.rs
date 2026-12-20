@@ -2115,3 +2115,64 @@ fn box_art_from_romm_first_leaves_screenscraper_only_what_romm_cant_give() {
     assert_eq!(server.media(), ["box-2D(eu)"], "ScreenScraper's box art");
     assert_eq!(romm.asked(), before, "off: RomM is not asked");
 }
+
+#[test]
+fn index_flushes_are_batched_instead_of_fsyncing_every_game() {
+    use std::os::unix::fs::MetadataExt;
+    let _lock = crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let c = card("index-batch");
+    let games: Vec<(String, PathBuf)> = (0..40)
+        .map(|i| c.game("gba", &format!("Game {i:02} (USA).gba"), &[i as u8; 32]))
+        .collect();
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, FOUND.into()),
+        // Return NOMEDIA so each game touches index.set twice (once on jeuInfos, once when trimming missing media).
+        _ => Say::Text("NOMEDIA"),
+    });
+    let clock = FakeClock::default();
+    let tsv_path = index_file(&c.data, "gba");
+    let writes = std::cell::Cell::new(0usize);
+    let last_stamp = std::cell::Cell::new(None::<(u64, u64)>);
+    let observe = || {
+        if let Ok(m) = std::fs::metadata(&tsv_path) {
+            let stamp = (m.ino(), m.len());
+            if last_stamp.get() != Some(stamp) {
+                last_stamp.set(Some(stamp));
+                writes.set(writes.get() + 1);
+            }
+        }
+    };
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), Some(player())).unwrap();
+    let res = run_until(&mut client, &c.data, &games, &[Face::Cover], &|_| observe(), &never);
+    observe();
+    assert_eq!(res.ended, Ended::Done);
+    assert_eq!(res.found, 40);
+    // 40 games with batch size 16 -> 2 periodic flushes + 1 final flush = 3 writes (vs 40-80 unbatched -> >92% reduction).
+    assert!(
+        writes.get() <= 4,
+        "expected batched index flushes (<= 4 writes for 40 games), observed {}",
+        writes.get()
+    );
+    let saved = Index::load(&c.data, "gba");
+    assert_eq!(saved.files.len(), 40, "all 40 games must be persisted on disk");
+
+    // Early stop mid-batch must still flush dirty index entries via Drop.
+    let c2 = card("index-batch-stop");
+    let partial_games: Vec<(String, PathBuf)> = (0..10)
+        .map(|i| c2.game("gba", &format!("Early {i:02} (USA).gba"), &[100 + i as u8; 32]))
+        .collect();
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let mut client2 = Client::new(&server, &clock, BASE, test_dev(), Some(player())).unwrap();
+    let res2 = run_until(
+        &mut client2,
+        &c2.data,
+        &partial_games,
+        &[Face::Cover],
+        &|p| seen.store(p.done, std::sync::atomic::Ordering::SeqCst),
+        &|| seen.load(std::sync::atomic::Ordering::SeqCst) >= 5,
+    );
+    assert_eq!(res2.ended, Ended::Stopped);
+    let saved_partial = Index::load(&c2.data, "gba");
+    assert_eq!(saved_partial.files.len(), 5, "early stop must flush dirty index entries on drop");
+}

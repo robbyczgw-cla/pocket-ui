@@ -48,6 +48,69 @@ if [ ! -f "$ROOT/scripts/brick-publish.sh" ]; then echo "skip: publish source si
 elif python3 -I "$ROOT/scripts/test-brick-publish-sources.py"; then ok "source sidecars are separate and accessible with the matching release"; else bad "publish source sidecar regressions"; fi
 }
 
+# BRICK_CORE_TESTS_ONLY=1 runs just the offline core recipes.
+core_recipe_tests() {
+  local bin="$WORK/tools" out="$WORK/out" id
+  mkdir -p "$bin" "$WORK/sysroot" || exit 1
+  cat >"$bin/git" <<'EOF'
+#!/bin/bash
+set -eu
+if [ "$1" = init ]; then mkdir -p "${!#}/.git"; exit; fi
+[ "$1" = -C ]
+case $3 in
+  fetch) echo "${!#}" >"$2/.git/pin";;
+  rev-parse) cat "$2/.git/pin";;
+  checkout|submodule|clean|reset|apply|add|ls-files) ;;
+  *) exit 1;;
+esac
+EOF
+  cat >"$bin/cmake" <<'EOF'
+#!/bin/bash
+set -eu
+printf 'cmake'; printf ' %q' "$@"; echo
+id=${PWD##*/}
+if [ "$1" != --build ]; then
+  x11=
+  for arg; do
+    case $arg in
+      -DVIDEO_X11=*) x11=${arg#*=};;
+      -DCMAKE_C_COMPILER=*) cc=${arg#*=};;
+    esac
+  done
+  case $id in
+    nodosumi) [ "$x11" = OFF ] || { echo "Missing Xext.h"; exit 1; };;
+    tic80) [ -z "$x11" ] || { echo "Unexpected X11 override"; exit 1; };;
+  esac
+  mkdir -p build
+  echo "$cc" >build/compiler
+  exit
+fi
+# Nodosumi sets OUTPUT_NAME separately from its CMake target.
+case $id in
+  nodosumi) target=nodosumi;;
+  tic80) target=tic80_libretro;;
+esac
+while [ "$#" -gt 0 ] && [ "$1" != --target ]; do shift; done
+[ "${2:-}" = "$target" ] || { echo "Expected --target $target"; exit 1; }
+"$(cat build/compiler)" -o "build/${id}_libretro.so"
+EOF
+  cat >"$bin/zig" <<'EOF'
+#!/bin/bash
+set -eu
+while [ "$1" != -o ]; do shift; done
+echo "${PWD##*/}" >"$2"
+EOF
+  chmod +x "$bin/git" "$bin/cmake" "$bin/zig" || exit 1
+  if ! PATH="$bin:$PATH" JOBS=1 BRICK_SYSROOT="$WORK/sysroot" BRICK_CORES="nodosumi tic80" \
+      bash "$ROOT/scripts/brick-build-cores.sh" "$out" "$WORK/src"; then
+    bad "Brick core recipes"
+    return
+  fi
+  for id in nodosumi tic80; do
+    check "$id installs the built core" '[[ $(cat "$out/cores/${id}_libretro.so") == "$id" ]]'
+  done
+}
+
 # Exercise power loss with tiny program folders: no daemons, hardware or sleeps.
 # BRICK_BOOT_TESTS_ONLY=1 runs just this recovery suite while iterating.
 asset_recovery_tests() {
@@ -704,8 +767,16 @@ case $2 in
   make_card "$C"; fake_pocket_ui "$C" 'sleep 3'
   rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "gpu: probed, and the bridge is started with --gl by default" "grep -q '^brick-egl --probe' $WORK/log && grep -q '^pocket-fb --wayland .* --gl --gl-window null' $WORK/log && grep -q 'GL: the probe works' $C/pocket-ui/logs/boot.log"
+  rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
+  check "gpu: second boot reuses cached probe without running brick-egl again" "! grep -q '^brick-egl' $WORK/log && grep -q '^pocket-fb --wayland .* --gl --gl-window null' $WORK/log && grep -q 'GL: probe cached' $C/pocket-ui/logs/boot.log"
+  # Runtime fallback with cached GL clears gl-probe-ok and drops back to CPU copy.
+  fake_pocket_ui "$C" 'n=$(($(cat "$BRICK_CARD/gl-runs" 2>/dev/null || echo 0) + 1)); echo $n >"$BRICK_CARD/gl-runs"; [ "$n" = 1 ] && exit 139; sleep 3'
+  rc=$(BRICK_FAST_END=20 run_updater "$SHBIN" "$C" 6)
+  check "gpu: runtime failure with cached GL clears probe cache and retries on CPU copy" "! grep -q '^brick-egl' $WORK/log && [ \"\$(grep -c '^pocket-fb --wayland .* --gl' $WORK/log)\" = 1 ] && [ ! -e $C/pocket-ui/storage/.config/pocket-ui/gl-probe-ok ] && grep -q 'GL: pocket-ui ended at once with the GPU on' $C/pocket-ui/logs/boot.log"
+  fake_pocket_ui "$C" 'sleep 3'
+  echo 2 >"$C/pocket-ui/app/RELEASE"
   rc=$(BRICK_TEST_EGL_RC=7 BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
-  check "gpu: a failed probe means the CPU copy, and the log says why" "! grep -q -- '--gl' $WORK/log && grep -q 'GL: the probe failed (exit 7)' $C/pocket-ui/logs/boot.log"
+  check "gpu: new release invalidates probe cache and a failed probe falls back to CPU copy" "grep -q '^brick-egl --probe' $WORK/log && ! grep -q -- '--gl' $WORK/log && grep -q 'GL: the probe failed (exit 7)' $C/pocket-ui/logs/boot.log && [ ! -e $C/pocket-ui/storage/.config/pocket-ui/gl-probe-ok ]"
   : >"$C/pocket-ui/gl-off"; rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "gpu: the gl-off file keeps it off without a probe" "! grep -q '^brick-egl' $WORK/log && ! grep -q -- '--gl' $WORK/log"
   rm "$C/pocket-ui/gl-off"; rm -f "$C/pocket-ui/app/bin/brick-egl"; rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
@@ -772,9 +843,18 @@ mkdir -p "$CZ/cores/assets/bios/scummvm/extra" "$CZ/cores/assets/bios/scummvm/th
 echo x >"$CZ/cores/assets/bios/scummvm/extra/sky.cpt"
 echo x >"$CZ/cores/assets/bios/scummvm/theme/scummmodern.zip"
 : >"$CZ/cores/CORES.txt"
-for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do
-  echo x >"$CZ/cores/cores/${c}_libretro.so"; echo "$c abc123 ${c}_libretro.so 00" >>"$CZ/cores/CORES.txt"; tar czf "$CZ/cores/sources/$c-abc123.tar.gz" -C "$CZ" libs
+for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast nodosumi gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do
+  so=${c}_libretro.so
+  if [ "$c" = ppsspp ]; then
+    python3 -I "$ROOT/scripts/brick-elf-exports.py" --stand-in "$CZ/cores/cores/$so" retro_init
+  else
+    echo "$c" >"$CZ/cores/cores/$so"
+  fi
+  echo "$c abc123 $so $(sha256sum "$CZ/cores/cores/$so" | cut -d' ' -f1)" >>"$CZ/cores/CORES.txt"
+  tar czf "$CZ/cores/sources/$c-abc123.tar.gz" -C "$CZ" libs
 done
+mkdir -p "$CZ/cores/licences/nodosumi"
+for f in LICENSE.txt COPYRIGHT.md; do echo GPL >"$CZ/cores/licences/nodosumi/$f"; done
 # PPSSPP's source archive with its assets/ (the cores folder has no assets/bios/PPSSPP: the card makes it from the archive).
 mkdir -p "$CZ/pspsrc/assets/flash0/font" "$CZ/pspsrc/assets/lang" "$CZ/pspsrc/assets/vfpu" "$CZ/pspsrc/assets/debugger"
 for f in ppge_atlas.zim compat.ini flash0/font/ltn0.pgf lang/en_US.ini vfpu/vfpu_asin_lut65536.dat debugger/index.html; do echo "$f" >"$CZ/pspsrc/assets/$f"; done
@@ -819,6 +899,8 @@ z.extractall(sys.argv[2])
 PY
   U=$CZ/unpacked
   check "PortMaster launch helpers and identity ship, optional Python and sources do not" "[ -s $U/pocket-ui/app/bin/bash ] && [ -s $U/pocket-ui/app/bin/portmaster-exec ] && [ -s $U/pocket-ui/app/bin/portmaster-run ] && [ -s $U/pocket-ui/app/portmaster/device-env.sh ] && [ -s $U/pocket-ui/app/portmaster/asound.conf ] && [ ! -d $U/pocket-ui/portmaster ] && [ ! -d $U/pocket-ui/sources/portmaster ] && [ -s $CZ/out/pocket-ui-trimui-sources-test.zip ]"
+  check "Dreamcast has both cores and both Nodosumi notices" "[ -s $U/pocket-ui/app/cores/flycast_libretro.so ] && [ -s $U/pocket-ui/app/cores/nodosumi_libretro.so ] && [ -s $U/pocket-ui/app/licences/cores/nodosumi/LICENSE.txt ] && [ -s $U/pocket-ui/app/licences/cores/nodosumi/COPYRIGHT.md ]"
+  check "the card lists the Linux PPSSPP patches" "grep -Fq 'no-xbrz-linux-aarch64.patch' $U/pocket-ui/app/licences/CORES-LICENCES.txt"
   check "ScummVM engine data and themes are in the BIOS folder" "[ -s $U/Roms/bios/scummvm/extra/sky.cpt ] && [ -s $U/Roms/bios/scummvm/theme/scummmodern.zip ]"
   # Without them PPSSPP draws no system dialogs (20.11.2026); app/bios-data brings them with every update, Roms/bios is the system dir.
   check "PPSSPP's system files are in Roms/bios/PPSSPP and app/bios-data, without the web debugger" "( for d in $U/Roms/bios/PPSSPP $U/pocket-ui/app/bios-data/PPSSPP; do [ -s \$d/ppge_atlas.zim ] && [ -s \$d/flash0/font/ltn0.pgf ] && [ -s \$d/lang/en_US.ini ] && [ ! -e \$d/debugger ] || exit 1; done )"
@@ -870,6 +952,28 @@ fi
    ;;
    nopsp-nolic)
   python3 -I "$ROOT/scripts/brick-elf-exports.py" --stand-in "$CZ/bins/pocket-core" eglGetProcAddress
+  reject_core_kit() {
+    if ! BRICK_PARTS="$CZ/parts" BRICK_LICENCE_FILES="$CZ/lic.sh" "$ROOT/scripts/brick-make-card.sh" "$CZ/rejected" "$CZ/bins" "$CZ/libs" "$CZ/cores" 0.2.1 >"$CZ/rejected.log" 2>&1 && grep -Fq "$1" "$CZ/rejected.log"; then
+      ok "card refuses $1"
+    else
+      bad "card did not refuse $1"
+    fi
+  }
+  mv "$CZ/cores/cores/nodosumi_libretro.so" "$CZ/nodosumi.so"
+  reject_core_kit "core nodosumi is missing"
+  echo stale >"$CZ/cores/cores/nodosumi_libretro.so"
+  reject_core_kit "nodosumi_libretro.so does not match"
+  mv "$CZ/nodosumi.so" "$CZ/cores/cores/nodosumi_libretro.so"
+  cp "$CZ/cores/CORES.txt" "$CZ/manifest"
+  mv "$CZ/cores/cores/ppsspp_libretro.so" "$CZ/psp.so"
+  for symbol in _ZN4xbrz5scale GetAarch64Info; do
+    python3 -I "$ROOT/scripts/brick-elf-exports.py" --stand-in "$CZ/cores/cores/ppsspp_libretro.so" retro_init "$symbol"
+    digest=$(sha256sum "$CZ/cores/cores/ppsspp_libretro.so" | cut -d' ' -f1)
+    awk -v sha="$digest" '$1=="ppsspp" {$4=sha} {print}' "$CZ/manifest" >"$CZ/cores/CORES.txt"
+    reject_core_kit "rebuild PPSSPP without"
+  done
+  mv "$CZ/manifest" "$CZ/cores/CORES.txt"
+  mv "$CZ/psp.so" "$CZ/cores/cores/ppsspp_libretro.so"
   mv "$CZ/cores/sources/ppsspp-abc123.tar.gz" "$CZ/ppsspp-src.tar.gz"
   check "a card without PPSSPP's system files is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nopsp $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nopsp.log 2>&1 && grep -q 'PPSSPP system files are missing' $CZ/nopsp.log"
   mv "$CZ/ppsspp-src.tar.gz" "$CZ/cores/sources/ppsspp-abc123.tar.gz"
@@ -1522,6 +1626,10 @@ fi
 UPDATER_GROUPS='missing:7 crashloop:4 healthy:9 smartpro:25 firmware:3 zones:18 engine:11 engine-retry:6 pictures:12 stale:11 stock:7 wifi:10 gpu:24'
 UPDATES_GROUPS='install:8 crashing:12 missing-part:10 broken-start:10 power-cut:12 stale-pending:4 crash-after-picture:20 proven:20 restarts:10'
 plan() {
+  if [ "$mode" = full ]; then
+    echo '1||core_recipe_tests'
+    [ "${BRICK_CORE_TESTS_ONLY:-0}" != 1 ] || return 0
+  fi
   echo '1||brickpro_suite'
   echo '25||ssh_suite'
   echo '15||portmaster_suite|runtime'; echo '1||portmaster_suite|launch'; echo '4||portmaster_suite|exec'

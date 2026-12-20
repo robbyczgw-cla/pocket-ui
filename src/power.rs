@@ -209,6 +209,8 @@ pub struct Power {
     saved: Saved,
     /// [`Power::set_gpu_floor`].
     gpu_floor: bool,
+    /// Active system id (e.g. `"gb"`, `"gba"`, `"n64"`), used by TrimUI Brick `Auto` clock tiers.
+    system: Option<String>,
 }
 
 fn read(p: &Path) -> Option<String> {
@@ -230,11 +232,16 @@ pub enum Sampling {
     NotOndemand,
 }
 
+/// `ondemand` load threshold for menus: kernels default to 80-95%, keeping light UI animations on the idle floor until
+/// a thread saturates a core. Lowering it to 55% lifts the clock promptly while keeping idle power unchanged.
+const MENU_UP_THRESHOLD: u64 = 55;
+
 /// The TrimUI Brick's kernel lets `ondemand` look at the load only every 2 s: its default, set again each time the
 /// governor starts, so after every game too. The menus idle at 408 MHz of 2000, so an animation after a pause ran at a
 /// fraction of the CPU until the next look: the box turned over in hitches (15.11.2026). The kernel's quickest rate
-/// (`min_sampling_rate`, 40 ms there) lifts the clock within a few frames and lets it drop as quickly when nothing
-/// moves. Written only where it differs, and only to the tunables of `ondemand` (global, or per cluster).
+/// (`min_sampling_rate`, 40 ms there), together with a lower `up_threshold` and `io_is_busy`, lifts the clock within a
+/// couple of frames and lets it drop as quickly when nothing moves. Written only where it differs, and only to the
+/// tunables of `ondemand` (global, or per cluster).
 pub fn quick_ondemand(root: &Path) -> Sampling {
     let cpufreq = root.join("sys/devices/system/cpu/cpufreq");
     let ondemand: Vec<PathBuf> = std::fs::read_dir(&cpufreq)
@@ -254,6 +261,14 @@ pub fn quick_ondemand(root: &Path) -> Sampling {
             if now != min && write(&dir.join("sampling_rate"), &min.to_string()) {
                 set = true;
             }
+        }
+        if let Some(up) = num("up_threshold") {
+            if up > MENU_UP_THRESHOLD && write(&dir.join("up_threshold"), &MENU_UP_THRESHOLD.to_string()) {
+                set = true;
+            }
+        }
+        if num("io_is_busy") == Some(0) && write(&dir.join("io_is_busy"), "1") {
+            set = true;
         }
     }
     if set { Sampling::Set } else { Sampling::Quick }
@@ -292,7 +307,14 @@ impl Power {
 
     /// Paths below `root` (a fake sysfs in tests); originals are noted in `restore_file`.
     pub fn with_root(root: impl Into<PathBuf>, restore_file: impl Into<PathBuf>) -> Self {
-        Power { root: root.into(), restore_file: restore_file.into(), saved: Saved::default(), gpu_floor: false }
+        Power { root: root.into(), restore_file: restore_file.into(), saved: Saved::default(), gpu_floor: false, system: None }
+    }
+
+    /// Associates a game system id with this `Power` handle so TrimUI Brick `Auto` can choose a
+    /// per-system CPU clock tier instead of pinning light 2D systems to the 2.0 GHz peak.
+    pub fn with_system(mut self, system: impl Into<String>) -> Self {
+        self.system = Some(system.into());
+        self
     }
 
     /// Where the GPU's devfreq has no `performance` governor (the RG556's kernel: `simple_ondemand` only, which dropped
@@ -457,29 +479,50 @@ impl Power {
 
     #[cfg(feature = "brick")]
     pub fn set_performance(&mut self, mode: Performance) -> bool {
-        if mode == Performance::Auto && self.saved.cpu.is_empty() {
+        self.set_performance_brick(mode, crate::device::brick())
+    }
+
+    /// TrimUI Brick CPU profile application (separated so host tests can verify sysfs writes with a mock root).
+    #[cfg(any(feature = "brick", test))]
+    fn set_performance_brick(&mut self, mode: Performance, is_brick: bool) -> bool {
+        if !is_brick && mode == Performance::Auto && self.saved.cpu.is_empty() {
             return true; // never touched: nothing to undo
         }
         let before = self.saved.clone();
         self.note_cpu();
-        // Auto writes the originals back: that needs no note. Anything else does, before the first write.
-        if mode != Performance::Auto && !self.journal_or_rollback(before, &format!("performance {}", mode.value())) {
+        // On Brick even Auto writes `performance` + a per-system frequency cap, so journal before the first write.
+        let needs_journal = is_brick || mode != Performance::Auto;
+        if needs_journal && !self.journal_or_rollback(before, &format!("performance {}", mode.value())) {
             return false;
         }
         let mut ok = false;
         for p in self.policies() {
             let key = p.file_name().unwrap().to_string_lossy().into_owned();
             let Some((gov, max)) = self.saved.cpu.get(&key).cloned() else { continue };
-            let (want_gov, want_max) = match mode {
-                Performance::Auto => (gov, max),
-                Performance::Performance => ("performance".to_string(), max),
-                Performance::Battery => match brick_battery_freq() {
-                    // The Brick: one steady speed, not ondemand under a cap (ondemand stayed too low there and the sound crackled).
-                    Some(f) => ("performance".to_string(), f.to_string()),
-                    None => (gov, battery_cap(&p, &max)),
-                },
+            let (want_gov, want_max) = if is_brick {
+                match mode {
+                    Performance::Performance => ("performance".to_string(), max),
+                    Performance::Auto => match self.system.as_deref().and_then(brick_auto_target_khz) {
+                        Some(target) => ("performance".to_string(), freq_at_least(&p, &max, target)),
+                        None => ("performance".to_string(), max),
+                    },
+                    Performance::Battery => {
+                        let target = self
+                            .system
+                            .as_deref()
+                            .and_then(brick_auto_target_khz)
+                            .map_or(BRICK_BATTERY_KHZ, |auto| auto.min(BRICK_BATTERY_KHZ));
+                        ("performance".to_string(), freq_at_least(&p, &max, target))
+                    }
+                }
+            } else {
+                match mode {
+                    Performance::Auto => (gov, max),
+                    Performance::Performance => ("performance".to_string(), max),
+                    Performance::Battery => (gov, battery_cap(&p, &max)),
+                }
             };
-            // Raising the limit first lets a governor change to `performance` take its full effect.
+            // Setting the limit first lets a governor change to `performance` take full effect immediately.
             ok |= write(&p.join("scaling_max_freq"), &want_max) & write(&p.join("scaling_governor"), &want_gov);
         }
         ok
@@ -719,15 +762,49 @@ pub fn fan_trips(root: &Path) -> Vec<i64> {
     fan_zone(root).map(|z| Power::active_trips(&z).into_iter().filter_map(|(_, t)| t.parse().ok()).collect()).unwrap_or_default()
 }
 
-/// Battery on the TrimUI Brick (A133P, one cluster, 408 MHz to 2.0 GHz): a fixed speed, `performance` under this limit, so the game gets
-/// it steadily. 1.416 GHz is a first value, to be confirmed on the device with GBA and SNES at 60 fps and no audio underruns. None elsewhere.
-#[cfg(feature = "brick")]
-fn brick_battery_freq() -> Option<u64> {
-    #[cfg(feature = "brick")]
-    if crate::device::brick() {
-        return Some(1_416_000);
+/// Battery cap on the TrimUI Brick (A133P, one cluster, 408 MHz to 2.0 GHz): steady `performance`
+/// under 1.416 GHz (or the system's Auto tier when already lower), avoiding `ondemand` audio crackles.
+#[cfg(any(feature = "brick", test))]
+const BRICK_BATTERY_KHZ: u64 = 1_416_000;
+
+/// Target CPU clock (kHz) for `Performance::Auto` on the TrimUI Brick (Allwinner A133P).
+/// Keeps the steady `performance` governor while avoiding pinning light and mid-weight 2D systems
+/// to the 2.0 GHz peak. Returns `None` for 3D, heavy, or unknown systems so they use full speed.
+pub fn brick_auto_target_khz(system: &str) -> Option<u64> {
+    match system.to_ascii_lowercase().as_str() {
+        "gb" | "gbc" | "sgb" | "nes" | "famicom" | "fds" | "sms" | "mastersystem"
+        | "gamegear" | "gg" | "sg-1000" | "sg1000" | "pce" | "pcengine" | "pcenginecd"
+        | "turbografx16" | "tg16" | "tg-cd" | "supergrafx" | "ngp" | "ngpc"
+        | "wonderswan" | "wonderswancolor" | "atarilynx" | "lynx" | "atari2600"
+        | "atari7800" | "colecovision" | "intellivision" | "msx" | "msx2" | "pokemini"
+        | "virtualboy" | "pico-8" | "pico8" | "tic-80" | "tic80" => Some(1_200_000),
+        "gba" | "snes" | "sfc" | "superfamicom" | "megadrive" | "megadrivejp" | "genesis"
+        | "segacd" | "megacd" | "megacdjp" | "sega32x" | "psx" | "ps1" | "fbn" | "fbneo" | "mame"
+        | "arcade" | "neogeo" | "cps1" | "cps2" | "cps3" | "dos" | "pc" | "scummvm"
+        | "amiga" | "amiga1200" => Some(1_608_000),
+        _ => None,
     }
-    None
+}
+
+/// Lowest available frequency `>= target_khz` (bounded by `current_max`), falling back to `target_khz`
+/// clamped to `current_max` when `scaling_available_frequencies` is absent.
+#[cfg(any(feature = "brick", test))]
+fn freq_at_least(policy: &Path, current_max: &str, target_khz: u64) -> String {
+    let max_khz = current_max.parse::<u64>().ok();
+    let freqs: Vec<u64> = read(&policy.join("scaling_available_frequencies"))
+        .map(|s| s.split_whitespace().filter_map(|f| f.parse().ok()).collect())
+        .unwrap_or_default();
+    if let Some(chosen) = freqs
+        .into_iter()
+        .filter(|&f| f >= target_khz && max_khz.is_none_or(|m| f <= m))
+        .min()
+    {
+        return chosen.to_string();
+    }
+    match max_khz {
+        Some(m) => target_khz.min(m).to_string(),
+        None => current_max.to_string(),
+    }
 }
 
 /// `scaling_max_freq` for Battery: the lowest available frequency that is at least `BATTERY_SHARE` of the top one.
@@ -836,6 +913,23 @@ mod tests {
         std::fs::rename(d.join("sys/devices/system/cpu/cpufreq/ondemand"), &own).unwrap();
         assert_eq!(quick_ondemand(&d), Sampling::Set);
         assert_eq!(std::fs::read_to_string(own.join("sampling_rate")).unwrap(), "40000");
+    }
+
+    #[test]
+    fn ondemand_lowers_up_threshold_and_enables_io_is_busy_for_menus() {
+        let d = TestDir::new("quick-ondemand-threshold");
+        brick_cpufreq(&d, "ondemand", 40_000);
+        let tunables = d.join("sys/devices/system/cpu/cpufreq/ondemand");
+        std::fs::write(tunables.join("up_threshold"), "80\n").unwrap();
+        std::fs::write(tunables.join("io_is_busy"), "0\n").unwrap();
+        assert_eq!(quick_ondemand(&d), Sampling::Set);
+        assert_eq!(std::fs::read_to_string(tunables.join("up_threshold")).unwrap(), "55");
+        assert_eq!(std::fs::read_to_string(tunables.join("io_is_busy")).unwrap(), "1");
+        assert_eq!(quick_ondemand(&d), Sampling::Quick, "idempotent once tuned");
+        // Lower device-chosen threshold is preserved.
+        std::fs::write(tunables.join("up_threshold"), "40\n").unwrap();
+        assert_eq!(quick_ondemand(&d), Sampling::Quick);
+        assert_eq!(std::fs::read_to_string(tunables.join("up_threshold")).unwrap(), "40\n");
     }
 
     #[test]
@@ -1397,5 +1491,65 @@ mod tests {
         assert_eq!(Performance::parse("whatever"), Performance::Auto);
         assert_eq!(Performance::from_value("whatever"), None);
         assert_eq!((Fan::parse("quiet"), Fan::parse("cool"), Fan::parse("auto"), Fan::parse("")), (Fan::Quiet, Fan::Cool, Fan::Auto, Fan::Auto));
+    }
+
+    #[test]
+    fn brick_auto_uses_per_system_frequency_tiers_and_restores_on_exit() {
+        let make_brick_sysfs = |label: &str| {
+            let root = TestDir::new(&format!("power-brick-{label}"));
+            let pol = root.join("sys/devices/system/cpu/cpufreq/policy0");
+            std::fs::create_dir_all(&pol).unwrap();
+            std::fs::write(pol.join("scaling_governor"), "ondemand\n").unwrap();
+            std::fs::write(pol.join("scaling_max_freq"), "2000000\n").unwrap();
+            std::fs::write(pol.join("cpuinfo_max_freq"), "2000000\n").unwrap();
+            std::fs::write(
+                pol.join("scaling_available_frequencies"),
+                "408000 600000 816000 1008000 1200000 1416000 1608000 1800000 2000000 \n",
+            )
+            .unwrap();
+            root
+        };
+        let gov = |root: &Path| read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap();
+        let max = |root: &Path| read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")).unwrap();
+
+        // Light 2D systems: capped at 1200 MHz under Auto (not 2000 MHz), Performance still unlocks 2000 MHz.
+        for sys in ["gb", "gbc", "nes", "pce", "pcengine", "sms", "gamegear"] {
+            let root = make_brick_sysfs(sys);
+            let mut p = Power::with_root(&root, root.join("restore.json")).with_system(sys);
+            assert!(p.set_performance_brick(Performance::Auto, true));
+            assert_eq!(gov(&root), "performance", "{sys}: steady performance governor");
+            assert_eq!(max(&root), "1200000", "{sys}: light 2D must not be pinned to 2000 MHz");
+            assert!(root.join("restore.json").exists(), "{sys}: journal written before sysfs change");
+            assert!(p.set_performance_brick(Performance::Battery, true));
+            assert_eq!(max(&root), "1200000", "{sys}: Battery never exceeds Auto tier");
+            assert!(p.set_performance_brick(Performance::Performance, true));
+            assert_eq!(max(&root), "2000000", "{sys}: explicit Max reaches full 2000 MHz");
+            assert!(p.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "2000000"));
+            assert!(!root.join("restore.json").exists());
+        }
+
+        // Mid-weight 2D / 16-bit / PS1 systems: 1608 MHz under Auto, 1416 MHz under Battery.
+        for sys in ["gba", "snes", "megadrive", "genesis", "psx"] {
+            let root = make_brick_sysfs(sys);
+            let mut p = Power::with_root(&root, root.join("restore.json")).with_system(sys);
+            assert!(p.set_performance_brick(Performance::Auto, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1608000"), "{sys}");
+            assert!(p.set_performance_brick(Performance::Battery, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1416000"), "{sys}");
+            assert!(p.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "2000000"));
+        }
+
+        // 3D systems: full 2000 MHz under Auto; crash recovery restores ondemand + 2000 MHz.
+        for sys in ["n64", "psp", "dreamcast", "nds"] {
+            let root = make_brick_sysfs(sys);
+            let mut p = Power::with_root(&root, root.join("restore.json")).with_system(sys);
+            assert!(p.set_performance_brick(Performance::Auto, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "2000000"), "{sys}");
+            drop(p);
+            assert!(Power::with_root(&root, root.join("restore.json")).recover());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "2000000"));
+        }
     }
 }

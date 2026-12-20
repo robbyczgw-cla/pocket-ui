@@ -81,7 +81,7 @@ impl App {
         let Some(look) = self.updates.card_pending.take() else { return };
         let (id, notice) = match look {
             Look::Offer(found) => (found.id.clone(), Notice::card_update(found.version())),
-            Look::Refused { id, why } => (id, Notice::new(why)),
+            Look::Refused { id, why } => (id, Notice::new(why).more(pocket_ui::notice::more::CARD_UPDATE)),
             Look::Nothing | Look::NotNewer { .. } => return,
         };
         let _ = pocket_ui::fsutil::write_atomic(&self.data_dir.join(SEEN_FILE), id.as_bytes());

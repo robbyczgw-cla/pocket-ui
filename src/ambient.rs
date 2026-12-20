@@ -173,9 +173,26 @@ pub struct Layer {
     glow: Option<Target>,
     cadence: Option<Cadence>,
     game: Option<(Rect, u32, u32)>,
+    /// RGB multiplier applied in `ambient_blit.frag` (`u_tint`), `[1.0; 3]` neutral.
+    tint: Option<[f32; 3]>,
+    blit_init: bool,
+    tint_set: Option<[u32; 3]>,
+    invalidator: crate::gl_util::FramebufferInvalidator,
+    invalidator_probed: bool,
 }
 
 impl Layer {
+    /// Injects an explicit framebuffer invalidator (shared from `Renderer` or tests).
+    pub fn set_invalidator(&mut self, invalidator: crate::gl_util::FramebufferInvalidator) {
+        self.invalidator = invalidator;
+        self.invalidator_probed = true;
+    }
+
+    /// Sets the Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied in `ambient_blit.frag`.
+    pub fn set_tint(&mut self, tint: [f32; 3]) {
+        self.tint = Some(tint);
+    }
+
     /// The next frame takes a full sample (for previews: no blending with an older picture).
     pub fn reset(&mut self) {
         self.cadence.get_or_insert(CADENCE).reset();
@@ -188,13 +205,15 @@ impl Layer {
                     sample: Program::new(gl, SAMPLE_FS, &["rect", "rot", "tex", "swizzle", "fp"])?,
                     blur: Program::new(gl, BLUR_FS, &["rect", "tex", "dir", "tsize"])?,
                     show: Program::new(gl, SHOW_FS, &["rect", "tex", "tsize", "view", "game", "cover"])?,
-                    blit: Program::new(gl, BLIT_FS, &["rect", "tex"])?,
+                    blit: Program::new(gl, BLIT_FS, &["rect", "tex", "u_tint"])?,
                 })
             })();
             if let Err(log) = &p {
                 eprintln!("ambient: shader failed: {log}");
             }
             self.programs = Some(p.ok());
+            self.blit_init = false;
+            self.tint_set = None;
         }
         matches!(self.programs, Some(Some(_)))
     }
@@ -206,6 +225,10 @@ impl Layer {
     pub fn update(&mut self, gl: &glow::Context, target: Option<glow::Framebuffer>, view_w: u32, view_h: u32, game: Rect, src: glow::Texture, swizzle: i32, rot: u32) {
         if !self.ready(gl) {
             return;
+        }
+        if !self.invalidator_probed {
+            self.invalidator = crate::gl_util::FramebufferInvalidator::for_context(gl);
+            self.invalidator_probed = true;
         }
         let cadence = self.cadence.get_or_insert(CADENCE);
         if self.game != Some((game, view_w, view_h)) {
@@ -229,6 +252,10 @@ impl Layer {
             gl.active_texture(glow::TEXTURE0);
             // The picture, boxed down and blended into the running average.
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(avg.fbo));
+            if alpha >= 1.0 {
+                // Full replacement (first frame or geometry reset): discard stale tile contents before writing.
+                self.invalidator.invalidate_color(glow::FRAMEBUFFER);
+            }
             gl.use_program(Some(p.sample.program));
             gl.bind_texture(glow::TEXTURE_2D, Some(src));
             gl.uniform_4_f32(p.sample.at("rect"), -1.0, -1.0, 1.0, 1.0);
@@ -249,6 +276,7 @@ impl Layer {
             gl.uniform_2_f32(p.blur.at("tsize"), tw, th);
             for (from, to, dir) in [(avg, half, (1.6 / tw, 0.0)), (half, blurred, (0.0, 1.6 / th))] {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to.fbo));
+                self.invalidator.invalidate_color(glow::FRAMEBUFFER);
                 gl.bind_texture(glow::TEXTURE_2D, Some(from.tex));
                 gl.uniform_2_f32(p.blur.at("dir"), dir.0, dir.1);
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -256,6 +284,7 @@ impl Layer {
             // The glow for the whole screen, graded, at a third of its size.
             gl.viewport(0, 0, glow.size.0 as i32, glow.size.1 as i32);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(glow.fbo));
+            self.invalidator.invalidate_color(glow::FRAMEBUFFER);
             gl.use_program(Some(p.show.program));
             gl.bind_texture(glow::TEXTURE_2D, Some(blurred.tex));
             let (cx, cy, cw, ch) = cover(view_w, view_h, game);
@@ -273,12 +302,21 @@ impl Layer {
     /// Draws the composed glow on the bands around the picture (after the screen is cleared).
     pub fn show(&mut self, gl: &glow::Context, view_w: u32, view_h: u32, game: Rect) {
         let (Some(Some(p)), Some(glow)) = (&self.programs, &self.glow) else { return };
+        let tint = self.tint.unwrap_or([1.0; 3]);
+        let t_bits = tint.map(f32::to_bits);
         unsafe {
             gl.use_program(Some(p.blit.program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(glow.tex));
-            gl.uniform_4_f32(p.blit.at("rect"), -1.0, -1.0, 1.0, 1.0);
-            gl.uniform_1_i32(p.blit.at("tex"), 0);
+            if !self.blit_init {
+                gl.uniform_4_f32(p.blit.at("rect"), -1.0, -1.0, 1.0, 1.0);
+                gl.uniform_1_i32(p.blit.at("tex"), 0);
+                self.blit_init = true;
+            }
+            if self.tint_set != Some(t_bits) {
+                gl.uniform_3_f32(p.blit.at("u_tint"), tint[0], tint[1], tint[2]);
+                self.tint_set = Some(t_bits);
+            }
         }
         crate::bezel::draw_around(gl, view_w, view_h, game);
     }
@@ -347,5 +385,121 @@ mod tests {
         }
         // GBA 5x: the height limits (1080 / 800 = 1.35).
         assert_eq!(cover(1240, 1080, GBA_5X), (-190.0, 0.0, 1620.0, 1080.0));
+    }
+
+    #[test]
+    fn ambient_update_invalidates_overwritten_fbos_but_preserves_blended_avg() {
+        use std::ffi::{c_char, c_void, CStr};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Mutex;
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        static BOUND_FBO: AtomicU32 = AtomicU32::new(0);
+        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+        static INVALIDATED_FBOS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn mock_gen(_n: i32, ids: *mut u32) {
+            if !ids.is_null() { *ids = NEXT_ID.fetch_add(1, Ordering::Relaxed); }
+        }
+        unsafe extern "C" fn mock_create(_k: u32) -> u32 { NEXT_ID.fetch_add(1, Ordering::Relaxed) }
+        unsafe extern "C" fn mock_create_program() -> u32 { NEXT_ID.fetch_add(1, Ordering::Relaxed) }
+        unsafe extern "C" fn mock_get_iv(_obj: u32, pname: u32, out: *mut i32) {
+            if !out.is_null() { *out = matches!(pname, glow::COMPILE_STATUS | glow::LINK_STATUS) as i32; }
+        }
+        unsafe extern "C" fn mock_get_integerv(_pname: u32, out: *mut i32) {
+            if !out.is_null() { *out = 0; }
+        }
+        unsafe extern "C" fn mock_get_string(name: u32) -> *const u8 {
+            match name {
+                glow::VERSION => c"OpenGL ES 3.0 Mali-G31".as_ptr().cast(),
+                glow::RENDERER => c"MockMali".as_ptr().cast(),
+                glow::VENDOR => c"Mock".as_ptr().cast(),
+                _ => c"".as_ptr().cast(),
+            }
+        }
+        unsafe extern "C" fn mock_bind_fb(_target: u32, fbo: u32) {
+            BOUND_FBO.store(fbo, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn mock_invalidate(_target: u32, count: i32, att: *const u32) {
+            let atts = if count > 0 && !att.is_null() { std::slice::from_raw_parts(att, count as usize) } else { &[] };
+            if atts == [glow::COLOR_ATTACHMENT0] {
+                INVALIDATED_FBOS.lock().unwrap_or_else(|e| e.into_inner()).push(BOUND_FBO.load(Ordering::Relaxed));
+            }
+        }
+        unsafe extern "C" fn mock_get_uniform_loc(_p: u32, _n: *const c_char) -> i32 { 1 }
+        unsafe extern "C" fn mock_delete(_n: i32, _ids: *const u32) {}
+        unsafe extern "C" fn mock_noop_1(_a: u32) {}
+        unsafe extern "C" fn mock_noop_2(_a: u32, _b: u32) {}
+        unsafe extern "C" fn mock_noop_3(_a: u32, _b: u32, _c: u32) {}
+        unsafe extern "C" fn mock_noop_4(_a: i32, _b: i32, _c: i32, _d: i32) {}
+        unsafe extern "C" fn mock_noop_5(_a: u32, _b: u32, _c: u32, _d: u32, _e: i32) {}
+        unsafe extern "C" fn mock_shader_src(_s: u32, _c: i32, _p: *const *const c_char, _l: *const i32) {}
+        unsafe extern "C" fn mock_tex_image(_t: u32, _l: i32, _i: i32, _w: i32, _h: i32, _b: i32, _f: u32, _k: u32, _p: *const c_void) {}
+        unsafe extern "C" fn mock_u1i(_l: i32, _v: i32) {}
+        unsafe extern "C" fn mock_u1f(_l: i32, _a: f32) {}
+        unsafe extern "C" fn mock_u2f(_l: i32, _a: f32, _b: f32) {}
+        unsafe extern "C" fn mock_u3f(_l: i32, _a: f32, _b: f32, _c: f32) {}
+        unsafe extern "C" fn mock_u4f(_l: i32, _a: f32, _b: f32, _c: f32, _d: f32) {}
+        unsafe extern "C" fn mock_blend_color(_r: f32, _g: f32, _b: f32, _a: f32) {}
+
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        INVALIDATED_FBOS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| match name {
+                "glGetString" => mock_get_string as *const c_void,
+                "glGetIntegerv" => mock_get_integerv as *const c_void,
+                "glGenTextures" | "glGenFramebuffers" | "glGenVertexArrays" => mock_gen as *const c_void,
+                "glDeleteTextures" | "glDeleteFramebuffers" | "glDeleteVertexArrays" => mock_delete as *const c_void,
+                "glBindFramebuffer" => mock_bind_fb as *const c_void,
+                "glBindTexture" | "glAttachShader" | "glDetachShader" | "glBlendFunc" => mock_noop_2 as *const c_void,
+                "glTexParameteri" | "glDrawArrays" => mock_noop_3 as *const c_void,
+                "glTexImage2D" => mock_tex_image as *const c_void,
+                "glFramebufferTexture2D" => mock_noop_5 as *const c_void,
+                "glCreateShader" => mock_create as *const c_void,
+                "glCreateProgram" => mock_create_program as *const c_void,
+                "glShaderSource" => mock_shader_src as *const c_void,
+                "glCompileShader" | "glLinkProgram" | "glDeleteShader" | "glDeleteProgram" | "glUseProgram" | "glActiveTexture" | "glEnable" | "glDisable" | "glBindVertexArray" => mock_noop_1 as *const c_void,
+                "glGetShaderiv" | "glGetProgramiv" => mock_get_iv as *const c_void,
+                "glGetUniformLocation" => mock_get_uniform_loc as *const c_void,
+                "glViewport" => mock_noop_4 as *const c_void,
+                "glBlendColor" => mock_blend_color as *const c_void,
+                "glUniform1i" => mock_u1i as *const c_void,
+                "glUniform1f" => mock_u1f as *const c_void,
+                "glUniform2f" => mock_u2f as *const c_void,
+                "glUniform3f" => mock_u3f as *const c_void,
+                "glUniform4f" => mock_u4f as *const c_void,
+                _ => std::ptr::null(),
+            })
+        };
+        let inv = crate::gl_util::FramebufferInvalidator::probe(&gl, |n: &CStr| match n.to_bytes() {
+            b"glInvalidateFramebuffer" => mock_invalidate as *const c_void,
+            _ => std::ptr::null(),
+        });
+        let mut layer = Layer::default();
+        layer.set_invalidator(inv);
+        let src = glow::NativeTexture(std::num::NonZeroU32::new(77).unwrap());
+
+        // First frame (alpha == 1.0): avg, half, blurred, glow are all fully overwritten -> all 4 invalidated.
+        layer.update(&gl, None, 640, 480, Rect { x: 80, y: 40, w: 480, h: 400 }, src, 0, 0);
+        let avg_id = layer.avg.as_ref().unwrap().fbo.0.get();
+        let half_id = layer.half.as_ref().unwrap().fbo.0.get();
+        let blurred_id = layer.blurred.as_ref().unwrap().fbo.0.get();
+        let glow_id = layer.glow.as_ref().unwrap().fbo.0.get();
+        assert_eq!(
+            std::mem::take(&mut *INVALIDATED_FBOS.lock().unwrap_or_else(|e| e.into_inner())),
+            vec![avg_id, half_id, blurred_id, glow_id],
+            "first frame (alpha == 1.0) invalidates all four FBOs"
+        );
+
+        // Next 2 frames skipped by cadence; 3rd frame blends into avg (alpha == 0.33).
+        layer.update(&gl, None, 640, 480, Rect { x: 80, y: 40, w: 480, h: 400 }, src, 0, 0);
+        layer.update(&gl, None, 640, 480, Rect { x: 80, y: 40, w: 480, h: 400 }, src, 0, 0);
+        assert!(INVALIDATED_FBOS.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        layer.update(&gl, None, 640, 480, Rect { x: 80, y: 40, w: 480, h: 400 }, src, 0, 0);
+        assert_eq!(
+            std::mem::take(&mut *INVALIDATED_FBOS.lock().unwrap_or_else(|e| e.into_inner())),
+            vec![half_id, blurred_id, glow_id],
+            "blended frame must NOT invalidate avg.fbo, only overwritten half/blurred/glow"
+        );
     }
 }

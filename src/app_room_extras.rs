@@ -74,20 +74,22 @@ impl Room {
         self.earned.as_ref().is_some_and(|(_, gen, e)| gen >> 63 == 1 && e.cups.is_empty())
     }
 
-    /// Light, milestones, the seasons (with the lamp's light, `app_seasons::key`) and the player's shelf props (switched
-    /// on, and which set was read) together, for the caches.
+    /// Light, milestones, decorations switch, seasons (with the lamp's light, `app_seasons::key`) and the player's
+    /// shelf props (switched on, and which set was read) together, for the caches.
     pub(crate) fn key(light: Light, earned: &Earned, seasons: u64) -> u64 {
         let props = if cozy_extras::on(Extra::ShelfProps) { pocket_ui::shelf_props::generation() + 1 } else { 0 };
+        let deco = u64::from(cozy_extras::on(Extra::Decorations));
         light.key().wrapping_mul(0x9e37_79b9_7f4a_7c15)
             ^ earned.key()
             ^ seasons.wrapping_mul(0xc4ce_b9fe_1a85_ec53)
             ^ props.wrapping_mul(0x2545_f491_4f6c_dd1d)
+            ^ deco.wrapping_mul(0x94d0_49bb_1331_11eb)
     }
 }
 
-/// With Decorations off: the shelves as they always were (the grown plant, nothing earned shown).
-fn classic() -> Earned {
-    Earned { plant: 2, ..Default::default() }
+/// With Decorations off: zero earned decorations (empty, no plant or milestone props).
+fn empty_earned() -> Earned {
+    Earned::default()
 }
 
 impl App {
@@ -151,15 +153,15 @@ impl App {
     pub(crate) fn room_earned(&mut self) -> Rc<Earned> {
         let (deco, cups) = (cozy_extras::on(Extra::Decorations), cozy_extras::on(Extra::Trophies));
         if !deco && !cups {
-            thread_local!(static CLASSIC: Rc<Earned> = Rc::new(classic()));
-            return CLASSIC.with(Rc::clone);
+            thread_local!(static EMPTY: Rc<Earned> = Rc::new(empty_earned()));
+            return EMPTY.with(Rc::clone);
         }
         let now = Instant::now();
         let gen = self.library.case_generation() ^ ((deco as u64) << 62) ^ ((cups as u64) << 63);
         match &self.cabinet.room.earned {
             Some((at, g, e)) if *g == gen && now.duration_since(*at) < LOOK_AGAIN => e.clone(),
             _ => {
-                let mut e = if deco { self.library.earned() } else { classic() };
+                let mut e = if deco { self.library.earned() } else { empty_earned() };
                 if cups {
                     e.cups = self.trophy_cups();
                 }

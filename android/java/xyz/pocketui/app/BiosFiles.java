@@ -10,6 +10,8 @@ final class BiosFiles {
             case "dc/dc_boot.bin": return 2<<20;
             case "dc/dc_flash.bin": return 128<<10;
             case "saturn_bios.bin": case "sega_101.bin": case "mpr-17933.bin": return 512<<10;
+            // Sega CD / Mega-CD BIOS files (PicoDrive looks up exact case-sensitive region filenames).
+            case "bios_CD_U.bin": case "bios_CD_E.bin": case "bios_CD_J.bin": return 128<<10;
             // PC Engine CD's System Cards (Beetle PCE Fast, its "CD BIOS" option; System Card 3 by default).
             case "syscard3.pce": case "syscard2.pce": case "syscard1.pce": return 256<<10;
             case "gexpress.pce": return 32<<10;
@@ -24,9 +26,15 @@ final class BiosFiles {
                 return 0;
         }
     }
+    private static boolean canonicalName(String name) {
+        return name.equals(name.toLowerCase(Locale.ROOT))
+            || name.equals("bios_CD_U.bin")
+            || name.equals("bios_CD_E.bin")
+            || name.equals("bios_CD_J.bin");
+    }
     static void install(File folder,String name,InputStream in) throws IOException {
         int expected=size(name);
-        if(expected==0||!name.equals(name.toLowerCase(Locale.ROOT)))throw new IOException("Unknown BIOS name");
+        if(expected==0||!canonicalName(name))throw new IOException("Unknown BIOS name");
         File done=new File(folder,name), parent=done.getParentFile(), part=new File(parent,done.getName()+".part");
         if(!parent.mkdirs()&&!parent.isDirectory())throw new IOException("Cannot prepare BIOS folder");
         try(FileOutputStream out=new FileOutputStream(part)) {
@@ -55,5 +63,11 @@ final class BiosFiles {
     }
     static boolean hasFds(File folder) {
         File p=new File(folder,"disksys.rom");return p.isFile()&&p.length()==size("disksys.rom");
+    }
+    static boolean hasSegaCd(File folder) {
+        for(String name:new String[]{"bios_CD_U.bin","bios_CD_E.bin","bios_CD_J.bin"}) {
+            File p=new File(folder,name);if(p.isFile()&&p.length()==size(name))return true;
+        }
+        return false;
     }
 }

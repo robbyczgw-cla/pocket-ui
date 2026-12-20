@@ -227,9 +227,33 @@ impl<T: Target> Presenter<T> {
         Some(drawn)
     }
 
+    /// Like [`draw_scaled_partial`](Self::draw_scaled_partial), but `paint` returns the dirty rows it modified so
+    /// [`RowHashes::update_rows`] hashes only that band instead of scanning the entire frame.
+    pub fn draw_scaled_partial_rows(
+        &mut self,
+        w: NonZeroU32,
+        h: NonZeroU32,
+        paint: &mut dyn FnMut(&mut [u32], u32, u32) -> Rows,
+    ) -> Option<bool> {
+        if !self.scaled.can_partial((w.get(), h.get())) {
+            return None;
+        }
+        let mut scaled = std::mem::take(&mut self.scaled);
+        let drawn = self.draw_with_dirty(w, h, &mut |output| scaled.render_partial_rows(output, (w.get(), h.get()), paint));
+        self.scaled = scaled;
+        Some(drawn)
+    }
+
     /// Draws one frame. False when it was skipped: the target is made anew for the next try, and
     /// `retry_at` says when to ask for that frame.
     pub fn draw(&mut self, w: NonZeroU32, h: NonZeroU32, paint: &mut dyn FnMut(&mut [u32])) -> bool {
+        self.draw_with_dirty(w, h, &mut |pixels| {
+            paint(pixels);
+            None
+        })
+    }
+
+    fn draw_with_dirty(&mut self, w: NonZeroU32, h: NonZeroU32, paint: &mut dyn FnMut(&mut [u32]) -> Option<Rows>) -> bool {
         let Some(make) = self.make.as_mut() else { return false };
         let (began, cpu_began, counters_began) = (Instant::now(), thread_cpu(), thread_counters());
         let mut painted = Duration::ZERO;
@@ -250,11 +274,14 @@ impl<T: Target> Presenter<T> {
             target.resize(w, h).map_err(|e| format!("resize: {e}"))?;
             let r = target.paint_present(w.get(), &mut |pixels| {
                 let at = Instant::now();
-                paint(pixels);
+                let dirty = paint(pixels);
                 painted = at.elapsed();
                 let Some(r) = hashes.as_mut() else { return Rows::All };
                 let at = Instant::now();
-                let rows = r.changed(pixels, w.get(), h.get());
+                let rows = match dirty {
+                    Some(hint) => r.update_rows(pixels, w.get(), h.get(), &hint),
+                    None => r.changed(pixels, w.get(), h.get()),
+                };
                 (hashed, damaged) = (at.elapsed(), rows.count(h.get()));
                 rows
             });

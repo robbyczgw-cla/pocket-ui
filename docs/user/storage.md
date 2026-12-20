@@ -85,3 +85,37 @@ open Storage. It never modifies or repairs the card.
 - **Can't tell:** the OS couldn't read those counters (common on a PC or virtual device). This means "unknown", not
   "healthy".
 - Shows "…" briefly while checking.
+
+## Where pocket-ui keeps its data
+
+On pocket-ui OS, the SD card holds these files in `/storage/.config/pocket-ui/`.
+
+| File or folder | Contents |
+|---|---|
+| `settings.json` | Your look, appearance, motion, On start, the systems on the shelf, and whether the first start is done. If it can't be read (and its backup can't either), pocket-ui says so at the start and uses the standard settings |
+| `recents.json` | Recent games and play times |
+| `game-settings/` | The pause menu's Options (picture, emulator, controls, shortcuts, extras) per console and per game |
+| `slots/` | The save slot each game used last |
+| `fallback.json` | Legacy automatic emulator choices, cleared on update. New retries apply once only |
+| `covers/`, `snaps/`, `titles/` | Cover art, and the screenshots and title screens beside it ([Pictures](extras.md#pictures)) |
+| `favorites.json` | Starred games (if you use Favourites) |
+| `library.json` | Play status, notes, sessions and legacy labels ([Your library](library.md#where-it-is-kept)) |
+| `curator.json` | Curator's switches and your smart shelves |
+| `wikipedia/` | Game descriptions loaded from Wikipedia |
+| `retroachievements.json`, `achievements/` | The RetroAchievements sign-in key and what the Pocket keeps for offline play ([Achievements](achievements.md#good-to-know)) |
+| `battery-history.bin` | The last 48 hours of battery readings ([Battery](settings-system.md#battery)) |
+| `battery-games.json` | What each game used of the battery while you played it ([Battery in this game](pause-menu.md#battery-in-this-game)) |
+| `port-cpu.json` | Which PortMaster ports keep a processor core busy ([PortMaster ports](performance.md#portmaster-ports)) |
+| `play-log.bin` | The start and end times of each game ([Play history](curator.md#play-history)). Not part of a backup |
+| `search.json` | Your last five searches (Search on Home) |
+| `crash.log` | A short report of every crash of pocket-ui or pocket-core, and of every start after an unexpected shutdown |
+| `logs/` | pocket-ui's log, the system's messages and a sensor sample every 5 s, for the last three starts of the system ([What to send](troubleshooting.md#what-to-send-when-something-crashes)) |
+| `share/`, `remote/` | The passwords for file sharing and remote access |
+| `tailscale.json` | The name you gave the Pocket on your Tailscale network (the sign-in is ROCKNIX's, in `/storage/.cache/tailscale`) |
+| `web.json`, `web/` | The web companion's switches, and the browsers paired with it (only a fingerprint of each, readable by the system alone) ([Web companion](web-companion.md)) |
+| `performance.json` | Startup settings, fan control outside games and Smooth fan in Settings → System → Advanced → Performance & fan |
+| `store/`, `fonts/`, `frames/` | What the Store installed |
+
+In-game saves sit next to each game in `roms/<system>/`. Save states go in `roms/savestates/<system>/`.
+The built-in player uses `<game>.pstate` and `<game>.pstate1` through `<game>.pstate7` for the eight slots.
+It keeps the moment you quit in `<game>.pstate.auto.z`. Each state has a `.png` preview beside it.

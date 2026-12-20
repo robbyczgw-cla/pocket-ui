@@ -174,7 +174,7 @@ pub(crate) fn canonical(system: &str) -> &str {
         "sfc" => "snes",
         "tg16" | "supergrafx" => "pcengine",
         "tg16cd" => "pcenginecd",
-        "megacd" => "segacd",
+        "megacd" | "megacdjp" => "segacd",
         "sg1000" => "sg-1000",
         "n3ds" => "3ds",
         // ES-DE and some cards name the GameCube folder "gc" (Super Mario Sunshine had no year nor series there).

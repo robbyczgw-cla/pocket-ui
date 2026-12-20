@@ -2297,6 +2297,14 @@ pub mod linux {
                 if let EventSummary::Switch(_, SwitchCode::SW_LID, 0) = ev.destructure() {
                     crate::sleep::note_lid_open();
                 }
+                // Kernel evdev ring overflow (for example during a long pause menu session under SIGSTOP):
+                // resync all buttons, hats, and axes against live kernel state so no dropped release stays stuck.
+                if let EventSummary::Synchronization(_, evdev::SynchronizationCode::SYN_DROPPED, _) = ev.destructure() {
+                    for out in decoder.resync(source, dev) {
+                        if !send(out) { return PumpEnd::Closed; }
+                    }
+                    continue;
+                }
                 for out in decoder.event_read_at(source, ev, now) {
                     if !send(out) { return PumpEnd::Closed; }
                 }

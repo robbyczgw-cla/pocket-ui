@@ -113,7 +113,7 @@ impl HandheldCaps {
         matches!(
             system,
             "megadrive" | "megadrive-japan" | "genesis" | "genh" | "megadriveh"
-                | "segacd" | "megacd" | "sega32x"
+                | "segacd" | "megacd" | "megacdjp" | "sega32x"
         )
     }
 

@@ -43,12 +43,13 @@ impl App {
     /// Each frame the open card is painted: what the case still needs decoded is asked for once, on a thread.
     pub(crate) fn album_pictures(&mut self) {
         let Some(open) = self.card.as_mut() else { return };
-        let Some(bx) = open.card.boxed.as_mut() else { return };
-        if bx.album.is_none() {
+        if open.card.active_box().is_none_or(|bx| bx.album.is_none()) {
             return;
         }
         let Some(data) = open.card.data.album.as_ref() else { return };
-        let missing: Vec<PathBuf> = data.photos.iter().map(|p| p.file.clone()).filter(|f| !bx.album_pics.contains_key(f)).collect();
+        let photos: Vec<PathBuf> = data.photos.iter().map(|p| p.file.clone()).collect();
+        let Some(bx) = open.card.active_box_mut() else { return };
+        let missing: Vec<PathBuf> = photos.into_iter().filter(|f| !bx.album_pics.contains_key(f)).collect();
         if missing.is_empty() {
             return;
         }
@@ -60,7 +61,7 @@ impl App {
         if self.cabinet.inline {
             for f in missing {
                 let img = pocket_ui::image::load_jpeg(&f).map(std::rc::Rc::new);
-                if let Some(bx) = self.card.as_mut().and_then(|o| o.card.boxed.as_mut()) {
+                if let Some(bx) = self.card.as_mut().and_then(|o| o.card.active_box_mut()) {
                     bx.album_pics.insert(f, img);
                 }
             }
@@ -81,7 +82,7 @@ impl App {
 
     /// A photo's picture is decoded (None: it couldn't be read; the case shows its grey window then).
     pub(crate) fn album_picture(&mut self, file: PathBuf, img: Option<Image>) {
-        if let Some(bx) = self.card.as_mut().and_then(|o| o.card.boxed.as_mut()) {
+        if let Some(bx) = self.card.as_mut().and_then(|o| o.card.active_box_mut()) {
             if bx.album_pics.contains_key(&file) {
                 bx.album_pics.insert(file, img.map(std::rc::Rc::new));
             }
@@ -95,7 +96,7 @@ impl App {
         match album::delete(&data.dir, file) {
             Ok(()) => {
                 data.photos.retain(|p| p.file != file);
-                if let Some(bx) = open.card.boxed.as_mut() {
+                if let Some(bx) = open.card.active_box_mut() {
                     bx.album_pics.remove(file);
                 }
                 self.toast = Some(("Photo deleted".to_string(), std::time::Instant::now()));

@@ -286,7 +286,8 @@ impl App {
         self.sheet_header(c, "Tailscale");
         // The selected row's line and the hints first: what stands above them is fitted to where they start.
         let hints = [("B", "Back"), ("A", if page.row() == Row::Switch { "Change" } else { "Open" })];
-        let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, page.describe(page.row()), 2, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, page.describe(page.row()), 2, pal().text);
+        let foot_top = pocket_ui::kit::footer_reserved_top(c.h, 2);
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         // Rows give way a little before the status panel runs into the footer (Large text at 1024x768 with the three
         // facts of a connection): never below what a row of this type needs.

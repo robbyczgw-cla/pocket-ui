@@ -7153,6 +7153,9 @@ A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertic
 PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD には BIOS が必要です。syscard3.pce を指定フォルダに入れ、ゲームチェックを実行してください。
 PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD には BIOS が必要です：syscard3.pce を ROMs/bios に入れてください。
 PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD には BIOS が必要です：syscard3.pce をゲームと同じ場所の bios フォルダに入れてください。
+Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a selected folder, then run Game check.	Sega CD には BIOS が必要です。bios_CD_U.bin、bios_CD_E.bin、または bios_CD_J.bin を指定フォルダに入れ、ゲームチェックを実行してください。
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.	Sega CD には BIOS が必要です：bios_CD_U.bin、bios_CD_E.bin、または bios_CD_J.bin を ROMs/bios に入れてください。
+Sega CD needs a BIOS: put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in a folder named bios beside your games.	Sega CD には BIOS が必要です：bios_CD_U.bin、bios_CD_E.bin、または bios_CD_J.bin をゲームと同じ場所の bios フォルダに入れてください。
 Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System には BIOS が必要です。disksys.rom を指定フォルダに入れ、ゲームチェックを実行してください。
 Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System には BIOS が必要です：disksys.rom を ROMs/bios に入れてください。
 Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System には BIOS が必要です：disksys.rom をゲームと同じ場所の bios フォルダに入れてください。
@@ -7513,6 +7516,11 @@ Toggle switches fast-forward on and off.	切り替えは押すたびに早送り
 Hold fast-forwards only while the button is held.	長押しは押している間だけ早送りします。
 Button or chord held to rewind.	押し続けて巻き戻すボタンまたは同時押し。
 A single button is reserved for rewind and not sent to the game.	単一ボタンは巻き戻し専用になり、ゲームには送られません。
+{s} turns fast-forward on and off.	{s} で早送りのオン・オフを切り替えます。
+Hold {s} to fast-forward.	{s} 長押しで早送りします。
+Fast-forward button is off.	早送りボタンはオフです。
+Hold {s}. Uses extra battery.	{s} 長押しで使用します。バッテリー消費が増えます。
+Rewind button is off. Uses extra battery.	巻き戻しボタンはオフです。バッテリー消費が増えます。
 Toggle	切り替え
 Menu + R2	メニュー + R2
 Menu + L2	メニュー + L2
@@ -7680,3 +7688,8 @@ Save slots are off in Kids mode	キッズモードではセーブ枠がオフで
 Tap Load again to go back to slot {n}.	もう一度「ロード」をタップしてスロット {n} に戻ります。
 Tap Save again to replace slot {n}.	もう一度「セーブ」をタップしてスロット {n} を上書きします。
 {n} of {n2} points	{n} / {n2} ポイント
+Full back	裏面を拡大
+Look: {s}	見た目: {s}
+Pick how your shelf looks. Sample games shown. X enables auto-resume.	サンプルのゲームです。Xで電源を入れたときに前回の続きから遊べます。
+Pick how your shelf looks with your own games. X enables auto-resume.	あなたのゲームのプレビューです。Xで起動時に前回の続きから遊べます。
+Easy + Quick	かんたん＋クイック

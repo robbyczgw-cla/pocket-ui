@@ -47,8 +47,7 @@ B=android/build
 APK=$B/pocket-android-mvp.apk
 [ -f "$APK" ] || { echo "release-apk: the build produced no APK" >&2; exit 1; }
 cp "$APK" "$OUT/pocket-ui-android.apk"
-# Local output only; the catalog must be signed separately with the existing store key before use. Since 0.5.x every core
-# is in the APK and the catalog offers nothing: it is not copied, so nobody replaces the one older versions still read.
+# Copy optional downloads only when the catalog has entries. The catalog still needs a separate store signature.
 if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["packages"] else 1)' "$B/core-downloads/catalog.json"; then
   cp -R "$B/core-downloads" "$OUT/core-downloads"
 fi
@@ -58,7 +57,7 @@ from pathlib import Path
 Path("pocket-ui-android.apk.sha256").write_text(hashlib.sha256(Path("pocket-ui-android.apk").read_bytes()).hexdigest() + "  pocket-ui-android.apk\n")
 PY
 )
-# The corresponding sources of the cores, exactly the archives whose hashes the APK's cores.json records.
+# Include the corresponding sources of both bundled cores and optional downloads.
 # The written source offer: every core with licence, upstream commit, source archive hash and patches (also inside the APK).
 VERSION_NAME=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml | head -1)
 python3 -I scripts/android/core_licences.py check --cache "${ANDROID_CORE_CACHE:-$B/cores}" --downloads "$B/core-downloads" --sources "${ANDROID_CORE_CACHE:-$B/cores}/corresponding-source"
@@ -68,9 +67,11 @@ import json, sys, tarfile
 from pathlib import Path
 cores, out = Path(sys.argv[1]), Path(sys.argv[2])
 manifest = json.loads((cores / "manifest.json").read_text())
-with tarfile.open(out / "pocket-ui-android-core-sources.tar", "w") as tar:
+with tarfile.open(out / "pocket-ui-android-core-sources.tar", "w", dereference=True) as tar:
     tar.add(cores / "manifest.json", arcname="manifest.json")
-    for patch in sorted(Path("android/patches").glob("*.patch")):
+    # The licence check matches these paths and hashes to the lock, regardless of the patch directory.
+    patches = {Path(p["path"]) for core in manifest["cores"] for p in core.get("patches", [])}
+    for patch in sorted(patches):
         tar.add(patch, arcname="patches/" + patch.name)
     for core in manifest["cores"]:
         tar.add(cores / "corresponding-source" / core["corresponding_source"], arcname="corresponding-source/" + core["corresponding_source"])
@@ -79,8 +80,7 @@ for name in ["LICENSE", "NOTICE.md", "android/CORE-LICENCES.md"]:
     lines += ["== %s ==" % name, Path(name).read_text(), ""]
 (out / "pocket-ui-android-licences.txt").write_text("\n".join(lines))
 PY
-# Every core in the APK has its system files in assets/system, every core cores.json offers is in lib/, and every core
-# android/cores.lock.json pins (Runs on offers it) is in the APK (scripts/package-complete.py --lock; 0.8.2: armGBA).
+# Check the bundled libraries and their system files against the lock.
 python3 -I "$ROOT/scripts/package-complete.py" android "$OUT/pocket-ui-android.apk" --lock "$ROOT/android/cores.lock.json" || { echo "release-apk: the APK is incomplete" >&2; exit 1; }
 echo
 echo "release-apk: assets in $OUT:"; ls -l "$OUT"

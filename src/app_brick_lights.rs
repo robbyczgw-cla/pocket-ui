@@ -47,7 +47,7 @@ pub(crate) enum Row {
 
 impl Row {
     /// Whether a held Left/Right may step the row again and again: rows that walk a list of values (the mode, a colour,
-    /// a level, a key's action, which light). The mute slider's two states would flicker, and Custom LEDs opens a page.
+    /// a level, a key's action, the FN switch mode, which light). Custom LEDs opens a page.
     pub(crate) fn repeats_sideways(self) -> bool {
         match self {
             Row::Mode
@@ -55,6 +55,7 @@ impl Row {
             | Row::Brightness
             | Row::F1
             | Row::F2
+            | Row::Slider
             | Row::Light
             | Row::LColour
             | Row::LHue
@@ -62,7 +63,7 @@ impl Row {
             | Row::LGlow
             | Row::LSpeed
             | Row::LBrightness => true,
-            Row::Each | Row::Slider => false,
+            Row::Each => false,
         }
     }
 
@@ -74,7 +75,7 @@ impl Row {
             Row::Each => "Custom LEDs",
             Row::F1 => "F1 button",
             Row::F2 => "F2 button",
-            Row::Slider => "Mute slider",
+            Row::Slider => "FN switch",
             Row::Light => "Light",
             Row::LColour => "Colour",
             Row::LHue => "Hue",
@@ -165,8 +166,10 @@ impl App {
                 self.brick_key_step(if rows[sel] == Row::F1 { 1 } else { 2 }, step);
             }
             Row::Slider => {
-                self.brick.slider = self.brick.slider.other();
+                let has_leds = pocket_ui::brick_profile::board().is_none_or(|b| b.leds());
+                self.brick.slider = self.brick.slider.next_for(has_leds, step);
                 self.brick.slider.save(&self.data_dir);
+                self.brick_slider_sync();
             }
             Row::Light => self.brick.light = (n as i32 + step).rem_euclid(LIGHT_NAMES.len() as i32) as usize,
             Row::LColour => self.brick.lights.zones[n].step_colour(step),
@@ -214,21 +217,22 @@ impl App {
         }
     }
 
-    fn brick_lights_desc(&self, r: Row) -> &'static str {
+    fn brick_lights_desc(&self, r: Row) -> (&'static str, Option<&'static str>) {
         match r {
-            Row::Mode => self.leds.mode.blurb(),
-            Row::Colour => self.leds.hue.blurb(),
-            Row::Brightness => "How bright the lights glow.",
-            Row::Each => "Colour, effect and brightness of the grips, the middle and the two F keys one by one. A: open.",
-            Row::F1 | Row::F2 => "Shortcuts for all games; not game buttons. Choose their action here.",
-            Row::Slider => "The slider on the side mutes the sound, or does nothing.",
-            Row::Light => "Which light to set.",
-            Row::LColour => "Its own colour, or the one above. Own colour: pick the hue and the saturation below.",
-            Row::LHue => "Round the colour wheel: red, yellow, green, blue, violet and back.",
-            Row::LSat => "From pale to full colour.",
-            Row::LGlow => "Steady, breathing, fading, pulsing, a colour cycle, the battery and charger, or off; \"Like the rest\" follows the colour above.",
-            Row::LSpeed => "How fast it breathes, fades, pulses or cycles.",
-            Row::LBrightness => "Its own brightness, or the one above.",
+            Row::Mode => (self.leds.mode.blurb(), None),
+            Row::Colour => (self.leds.hue.blurb(), None),
+            Row::Brightness => ("How bright the lights glow.", None),
+            Row::Each => ("Colour, effect and brightness of the grips, the middle and the two F keys one by one. A: open.", None),
+            Row::F1 => ("Shortcuts for all games; not game buttons. Choose their action here.", Some(self.brick.keys.f1.desc())),
+            Row::F2 => ("Shortcuts for all games; not game buttons. Choose their action here.", Some(self.brick.keys.f2.desc())),
+            Row::Slider => ("Temporary override while the side FN switch is down; flipping back restores your setting.", Some(self.brick.slider.desc())),
+            Row::Light => ("Which light to set.", None),
+            Row::LColour => ("Its own colour, or the one above. Own colour: pick the hue and the saturation below.", None),
+            Row::LHue => ("Round the colour wheel: red, yellow, green, blue, violet and back.", None),
+            Row::LSat => ("From pale to full colour.", None),
+            Row::LGlow => ("Steady, breathing, fading, pulsing, a colour cycle, the battery and charger, or off; \"Like the rest\" follows the colour above.", None),
+            Row::LSpeed => ("How fast it breathes, fades, pulses or cycles.", None),
+            Row::LBrightness => ("Its own brightness, or the one above.", None),
         }
     }
 
@@ -240,8 +244,13 @@ impl App {
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         let rows = rows(self.leds.mode, detail, &self.brick.lights.zones[self.brick.light]);
         let sel = sel.min(rows.len() - 1);
-        for (i, r) in rows.iter().enumerate() {
-            let y = top + i as i32 * row;
+        const DESC_LINES: usize = 4;
+        let step = pocket_ui::type_scale::line(NU_SMALL, 10);
+        let foot = pocket_ui::kit::hint_bar_top(c.h) - 16 - (DESC_LINES as i32) * step;
+        let visible = (((foot - 12 - top) / row).max(1) as usize).min(rows.len());
+        let first = super::window_start(sel, visible, rows.len());
+        for (i, r) in rows.iter().enumerate().skip(first).take(visible) {
+            let y = top + (i - first) as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
             let name = r.label();
@@ -267,13 +276,24 @@ impl App {
                 c.round_rect(vx - vw - 20 - d, base - d + 4, d, d, d / 2, (cr as u32) << 16 | (cg as u32) << 8 | cb as u32);
             }
         }
+        pocket_ui::kit::scrollbar(c, top, visible as i32 * row, first, visible, rows.len());
         self.hits.list(sel, rows.len(), 0.0, row as f32);
 
-        let desc = self.brick_lights_desc(rows[sel]);
-        let (left, mut y) = (pad + NU_BTN_PAD, top + rows.len() as i32 * row + 44);
-        for line in self.text.wrap_prose(Face::Body, NU_SMALL, desc, c.w - 4 * pad) {
-            self.text.draw(c, Face::Body, NU_SMALL, left, y, pal().text, &line);
-            y += pocket_ui::type_scale::line(NU_SMALL, 12);
+        let (lead, detail_desc) = self.brick_lights_desc(rows[sel]);
+        let (left, desc_w) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
+        let mut lines = self.text.wrap_prose_at_most(Face::Body, NU_SMALL, lead, desc_w, DESC_LINES);
+        let lead_len = lines.len();
+        if let Some(extra) = detail_desc {
+            let room = DESC_LINES.saturating_sub(lines.len());
+            if room > 0 {
+                lines.extend(self.text.wrap_prose_at_most(Face::Body, NU_SMALL, extra, desc_w, room));
+            }
+        }
+        let mut y = foot + pocket_ui::type_scale::px(NU_SMALL) as i32;
+        for (idx, line) in lines.iter().enumerate() {
+            let color = if idx >= lead_len { pal().quiet } else { pal().text };
+            self.text.draw(c, Face::Body, NU_SMALL, left, y, color, line);
+            y += step;
         }
         let _ = Glow::Same;
         self.nu_hints(c, &[("B", "Back"), ("A", if rows[sel] == Row::Each { "Open" } else { "Next" }), ("< >", "Change")]);
@@ -315,7 +335,7 @@ mod tests {
             Row::Colour => distinct(cfg, |mut c, d| { c.step_hue(d); c }),
             Row::Brightness => distinct(cfg, |mut c, d| { c.step_level(d); c }),
             Row::F1 | Row::F2 => distinct(FKey::Save, FKey::next),
-            Row::Slider => distinct(Slider::Mute, |s, _| s.other()),
+            Row::Slider => distinct(Slider::Mute, Slider::next),
             Row::Light => distinct(0usize, |n, d| (n as i32 + d).rem_euclid(LIGHT_NAMES.len() as i32) as usize),
             Row::LColour => z(LightPref::step_colour),
             Row::LHue => z(LightPref::step_own_hue),
@@ -326,8 +346,8 @@ mod tests {
         })
     }
 
-    /// A held Left/Right on the Brick's Lights & buttons page repeats a row only when it walks three values or more: the
-    /// mute slider (two states) would flicker, Custom LEDs opens the page under it. Every row of every page variant.
+    /// A held Left/Right on the Brick's Lights & buttons page repeats every row that walks three values or more
+    /// (including the 5-mode FN switch); Custom LEDs opens the page under it and never repeats.
     #[test]
     fn held_sideways_repeats_only_rows_with_many_values_never_the_slider_switch() {
         let own = pocket_ui::brick_hw::LightPref { use_own: true, glow: Glow::Breathe, ..Default::default() };
@@ -335,14 +355,15 @@ mod tests {
         for (mode, detail) in [(Mode::Off, false), (Mode::Colour, false), (Mode::Battery, false), (Mode::Custom, false), (Mode::Custom, true)] {
             all.extend(rows(mode, detail, &own));
         }
-        assert!(all.contains(&Row::Slider) && all.contains(&Row::Each), "the page shows both rows that must not repeat");
+        assert!(all.contains(&Row::Slider) && all.contains(&Row::Each), "the page shows both FN switch and Custom LEDs");
         for r in all {
             match values_in_three_steps(r) {
                 None => assert!(!r.repeats_sideways(), "{r:?} opens a page: never repeats"),
                 Some(n) => assert_eq!(r.repeats_sideways(), n >= 3, "{r:?}: {n} values in three steps"),
             }
         }
-        assert!(!Row::Slider.repeats_sideways(), "the mute slider row never repeats");
+        assert!(Row::Slider.repeats_sideways(), "the 5-mode FN switch row repeats cleanly");
+        assert!(!Row::Each.repeats_sideways(), "Custom LEDs opens a page and never repeats");
     }
 
     #[test]

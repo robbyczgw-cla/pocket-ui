@@ -865,7 +865,9 @@ case " $* " in
         echo '     Summary [   0.100s] 12 tests run: 12 passed, 0 skipped'
         exit 0 ;;
     *"test "*" --features brick "*)
-        if [ "${FF_SLOW_BRICK:-0}" = 1 ]; then sleep 20; fi ;;
+        if [ "${FF_SLOW_BRICK:-0}" = 1 ]; then sleep 20; fi
+        case " $* " in *" --no-run "*) exit 0 ;; esac ;;
+    *" --no-run "*) exit 0 ;;
 esac
 echo 'test result: ok. 1 passed'
 FFCARGO
@@ -937,4 +939,55 @@ GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo2" FF_NEXTEST_LOG="$T/ff.nt
     || { echo 'FAIL fast2 did not skip docs-only cleanly'; cat "$T/ff.out2"; cat "$T/ff.nt2"; exit 1; }
 pass=$((pass + 1))
 echo 'ok GATE_SHARD fast1/fast2 split merge-gate nextest identically, refuse GATE_FULL=1 and skip docs-only'
+# 4. GATE_SHARD=fast-brick and GATE_SKIP_BRICK=1 guards (B-026).
+for bad_brick in \
+    "GATE_SHARD=fast-brick GATE_FULL=1" \
+    "GATE_SHARD=fast-brick GATE_NEXTEST_PART=1/2" \
+    "GATE_SKIP_BRICK=1 GATE_SHARD=all" \
+    "GATE_SKIP_BRICK=1 GATE_SHARD=main GATE_FULL=1" \
+    "GATE_SKIP_BRICK=1 GATE_SHARD=fast1 GATE_FULL=1" \
+    "GATE_SKIP_BRICK=2 GATE_SHARD=fast1"; do
+    rc=0; env GATE_FIXTURE_BIN="$T/ffbin" $bad_brick GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.bad" 2>&1 || rc=$?
+    [ "$rc" = 2 ] || { echo "FAIL $bad_brick not refused (exit $rc)"; cat "$T/ff.bad"; exit 1; }
+done
+# fast-brick skips docs-only and non-Brick changes cleanly with 0 passed.
+printf 'docs/DEVELOPING.md\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" \
+    GATE_SHARD=fast-brick GATE_PARALLEL=0 GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 \
+    || { echo 'FAIL fast-brick docs-only'; cat "$T/ff.out"; exit 1; }
+[ ! -s "$T/ff.cargo" ] && grep -q '^GATE: ok (0 passed)' "$T/ff.out" \
+    || { echo 'FAIL fast-brick did not skip docs-only cleanly'; cat "$T/ff.out"; cat "$T/ff.cargo"; exit 1; }
+printf 'src/sleep.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo"; : >"$T/ff.nextest"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" \
+    GATE_SHARD=fast-brick GATE_PARALLEL=0 GATE_RUNNER=nextest sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 \
+    || { echo 'FAIL fast-brick non-brick'; cat "$T/ff.out"; exit 1; }
+[ ! -s "$T/ff.cargo" ] && grep -q '^GATE: ok (0 passed)' "$T/ff.out" \
+    || { echo 'FAIL fast-brick did not skip non-brick cleanly'; cat "$T/ff.out"; cat "$T/ff.cargo"; exit 1; }
+# On a Brick change, fast1 with GATE_SKIP_BRICK=1 skips Brick while fast-brick runs the exact same Brick selection via --no-run + nextest.
+printf 'src/brick_hw.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo1"; : >"$T/ff.nt1"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo1" FF_NEXTEST_LOG="$T/ff.nt1" \
+    GATE_SHARD=fast1 GATE_NEXTEST_PART=1/2 GATE_SKIP_BRICK=1 GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out1" 2>&1 || { echo 'FAIL fast1 skip-brick'; cat "$T/ff.out1"; exit 1; }
+! grep -q 'test .*--features brick' "$T/ff.cargo1" && grep -q 'run in the fast-brick shard' "$T/ff.out1" \
+    || { echo 'FAIL fast1 GATE_SKIP_BRICK=1 still ran Brick tests'; cat "$T/ff.cargo1"; cat "$T/ff.out1"; exit 1; }
+: >"$T/ff.cargob"; : >"$T/ff.ntb"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.ntb" \
+    GATE_SHARD=fast-brick GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.outb" 2>&1 || { echo 'FAIL fast-brick brick change'; cat "$T/ff.outb"; exit 1; }
+grep -q -- '--no-run .*--features brick' "$T/ff.cargob" \
+    && grep -q -- '--features brick .*--lib .*--test brick_settings_walk --test text_size' "$T/ff.ntb" \
+    && grep -q '^GATE: ok (12 passed)' "$T/ff.outb" \
+    || { echo 'FAIL fast-brick did not run batched compile + nextest'; cat "$T/ff.cargob"; cat "$T/ff.ntb"; cat "$T/ff.outb"; exit 1; }
+# Revert-proof: a failing Brick test fails GATE_SHARD=fast-brick with exit 1 and GATE: Brick tests FAILED.
+rc=0
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.ntb" FF_NEXTEST_FAIL=1 \
+    GATE_SHARD=fast-brick GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.outb" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q '^GATE: Brick tests FAILED' "$T/ff.outb" \
+    || { echo "FAIL red fast-brick must exit 1 with GATE: Brick tests FAILED (rc=$rc)"; cat "$T/ff.outb"; exit 1; }
+pass=$((pass + 1))
+echo 'ok GATE_SHARD=fast-brick and GATE_SKIP_BRICK=1 guard rails, batched nextest and red verdict work'
 echo "$pass gate path-selection checks passed"

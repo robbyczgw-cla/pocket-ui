@@ -1,0 +1,27 @@
+From: hrydgard/ppsspp upstream commit 33a9c97ff1 (GPL-2.0-or-later)
+Subject: OpenGL: guard framebufferCopySupported on Linux GLES with OES_copy_image
+
+PowerVR GE8300 advertises GL_EXT_copy_image without GL_OES_copy_image,
+leaving glCopyImageSubDataOES NULL on non-Android GLES builds and crashing
+on framebuffer copies (e.g. God of War, Final Fantasy Tactics).
+
+diff --git a/Common/GPU/OpenGL/thin3d_gl.cpp b/Common/GPU/OpenGL/thin3d_gl.cpp
+--- a/Common/GPU/OpenGL/thin3d_gl.cpp
++++ b/Common/GPU/OpenGL/thin3d_gl.cpp
+@@ -584,7 +584,15 @@ OpenGLContext::OpenGLContext(bool canChangeSwapInterval) : renderManager_(frameT
+ 	caps_.setMaxFrameLatencySupported = true;
+ 	caps_.dualSourceBlend = gl_extensions.ARB_blend_func_extended || gl_extensions.EXT_blend_func_extended;
+ 	caps_.anisoSupported = gl_extensions.EXT_texture_filter_anisotropic;
+-	caps_.framebufferCopySupported = gl_extensions.OES_copy_image || gl_extensions.NV_copy_image || gl_extensions.EXT_copy_image || gl_extensions.ARB_copy_image;
++	// Must match the functions that GLQueueRunner::PerformCopy can call in each build.
++#if !defined(USING_GLES2)
++	caps_.framebufferCopySupported = gl_extensions.ARB_copy_image || gl_extensions.NV_copy_image;
++#elif defined(__ANDROID__)
++	// CheckGLExtensions points glCopyImageSubDataOES at the NV or EXT function if needed.
++	caps_.framebufferCopySupported = gl_extensions.OES_copy_image || gl_extensions.NV_copy_image || gl_extensions.EXT_copy_image;
++#else
++	caps_.framebufferCopySupported = gl_extensions.OES_copy_image;
++#endif
+ 	caps_.framebufferBlitSupported = gl_extensions.NV_framebuffer_blit || gl_extensions.ARB_framebuffer_object || gl_extensions.GLES3;
+ 	caps_.framebufferDepthBlitSupported = caps_.framebufferBlitSupported;
+ 	caps_.framebufferStencilBlitSupported = caps_.framebufferBlitSupported;

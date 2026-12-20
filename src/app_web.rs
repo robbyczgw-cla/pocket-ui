@@ -865,7 +865,8 @@ impl App {
             _ => &[("B", "Back"), ("A", "Change")],
         };
         // The foot first: the note stops above it, shortened with "…" (at Large text on 768 lines it ran into the hints, the Brick).
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, page.describe(page.row()), 2, pal().text);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, page.describe(page.row()), 2, pal().text);
+        let foot = pocket_ui::kit::footer_reserved_top(c.h, 2);
         self.text.paragraph(c, Face::Body, 24, (left, y), width, pocket_ui::type_scale::line(24, 8), foot - 8, pal().quiet, note);
     }
 

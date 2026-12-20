@@ -22,7 +22,7 @@ final class GameCopy {
     /** Size cap for the other systems: `document_check::MAX_IN_MEMORY`. Some of their loaders also open paths. */
     private static final long LARGEST_IN_MEMORY=512L<<20;
     /** The cores that open the game's file themselves: `document_library::plays_from_its_file` (disc, 3D and DOS images). */
-    private static final Set<String> PLAYED_FROM_FILE=new HashSet<>(Arrays.asList("ppsspp","pcsx_rearmed","swanstation","flycast","yabasanshiro","dosbox_pure","azahar","dolphin","mednafen_pce_fast"));
+    private static final Set<String> PLAYED_FROM_FILE=new HashSet<>(Arrays.asList("ppsspp","pcsx_rearmed","swanstation","flycast","yabasanshiro","dosbox_pure","azahar","dolphin","mednafen_pce_fast","picodrive"));
     /** What a big copy leaves free for saves and moments: `document_check::KEEP_FREE`. Change them together. */
     private static final long KEEP_FREE=256L<<20;
     /** The big copies kept: `frozen::MOST`, so that the games standing open start without a wait. */

@@ -341,6 +341,38 @@ impl Decoder {
         backlog.into_iter().flat_map(|(code, value)| self.event(source, InputEvent::new(evdev::EventType::ABSOLUTE.0, code, value))).collect()
     }
 
+    /// Reconciles decoder state with live kernel key and axis state after `SYN_DROPPED` (e.g. an evdev ring
+    /// overflow while the process was stopped by `SIGSTOP`). Releases any button whose release was dropped and
+    /// updates hats, triggers, and sticks to their current physical positions.
+    pub fn resync_state(&mut self, source: usize, pressed_keys: &[u16], abs_values: &[(u16, i32)]) -> Vec<PadEvent> {
+        self.backlog.clear();
+        let mut out = Vec::new();
+        let keys: Vec<(u16, Button)> = self.keys.iter().map(|(&c, &b)| (c, b)).collect();
+        for (code, b) in keys {
+            self.button(source, 1, code, b, pressed_keys.contains(&code), &mut out);
+        }
+        for &(code, value) in abs_values {
+            out.extend(self.event(source, InputEvent::new(evdev::EventType::ABSOLUTE.0, code, value)));
+        }
+        out
+    }
+
+    /// Queries the live evdev device after `SYN_DROPPED` and reconciles all buttons, hats, triggers, and sticks.
+    pub fn resync(&mut self, source: usize, dev: &Device) -> Vec<PadEvent> {
+        let pressed: Vec<u16> = dev.get_key_state().map(|ks| ks.iter().map(|k| k.code()).collect()).unwrap_or_default();
+        let abs_values: Vec<(u16, i32)> = match dev.get_abs_state() {
+            Ok(abs) => self
+                .axes
+                .keys()
+                .chain(self.hats.keys())
+                .chain(self.axis_buttons.keys())
+                .filter_map(|&code| abs.get(usize::from(code)).map(|info| (code, info.value)))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        self.resync_state(source, &pressed, &abs_values)
+    }
+
     /// The RK3566 Guide-echo filter on or off (`guide_echo`), for tests; live readers take it from the device.
     #[doc(hidden)]
     pub fn with_guide_echo(mut self, on: bool) -> Self {
