@@ -320,6 +320,7 @@ impl TableView {
             guide_line: self.guide_dirty.then_some(self.guide_line),
             active_guide: self.guide_dirty.then(|| self.guides.get(self.guide_index).map(|g| g.name.clone())),
             active_tab: self.tab_dirty.then_some(self.tab),
+            ..SessionUpdate::default()
         }
     }
 
@@ -336,12 +337,13 @@ impl TableView {
     /// Builds a snapshot of the current [`TableState`].
     pub fn to_state(&self) -> TableState {
         TableState {
-            version: 1,
+            version: crate::game_table::STATE_VERSION,
             note: self.note.clone(),
             manual_page: self.manual.as_ref().map_or(0, ManualView::page),
             guide_line: self.guide_line,
             active_guide: self.guides.get(self.guide_index).map(|g| g.name.clone()),
             active_tab: Some(self.tab),
+            ..TableState::default()
         }
     }
 
@@ -400,7 +402,7 @@ impl TableView {
             }
             Tab::Guide => self.press_guide(b, confirm, cancel),
             Tab::Notes => self.press_notes(b, confirm, cancel),
-            Tab::Phone => {
+            Tab::Map | Tab::Phone => {
                 if b == cancel {
                     Action::Close
                 } else {
@@ -691,7 +693,7 @@ impl TableView {
                 Tab::Guide => self.paint_guide(c, text, hits, header_b),
                 Tab::Notes => self.paint_notes(c, text, hits, header_b),
                 Tab::Phone => self.paint_phone(c, text, hits, header_b),
-                Tab::Manual => {}
+                Tab::Manual | Tab::Map => {}
             }
         });
     }
@@ -1022,6 +1024,7 @@ mod tests {
                 guide_line: 10,
                 active_guide: None,
                 active_tab: Some(Tab::Guide),
+                ..TableState::default()
             },
         )
         .unwrap();
@@ -1174,6 +1177,7 @@ mod tests {
                 guide_line: 0,
                 active_guide: None,
                 active_tab: Some(Tab::Guide),
+                ..TableState::default()
             },
         )
         .unwrap();

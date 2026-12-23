@@ -2,8 +2,19 @@
 # Real sleep on the Brick (Settings > Sleep & power > Power button: Sleep; `systemctl suspend`). pocket-ui has saved and
 # paused the game and pocket-core has closed its sound stream (`Audio::hold`) before this runs.
 # Wi-Fi and Bluetooth stop before the kernel's "mem" (their services, never an rfkill) and come back in the background
-# after it: the screen and the paused game do not wait for them. No retries here: a failed transition returns awake
-# with the radios as they were.
+# after it: the screen and the paused game do not wait for them. "mem" is tried up to 5 times (BRICK_SUSPEND_RETRY_DELAY
+# apart) while the write fails and the kernel's counter stays: right after a Power key release the kernel can refuse it as
+# busy. Never again after a transition that slept. When every try fails it returns awake with the radios as they were, and
+# a panel that was dark before stays dark.
+# The Smart Pro S (POCKETUI_DEVICE=smartpros: A523, Buildroot, AIC8800D80) differs:
+#   - before the backlight: the speaker amplifier off (BRICK_SPEAKER, 1 = off), so the codec's power-down makes no pop;
+#     after it: the fan (cooling_device0 cur_state) and the stick lights (led_anim max_scale, enable) off, values kept for the wake
+#   - Wi-Fi: wpa_cli disconnect, wpa_supplicant and udhcpc ended, wlan0 down, then the WLAN rfkill soft block (this chip takes it);
+#     the AIC8800 modules always stay loaded. After the wake: the block lifted, wlan0 waited for (5 s), wpa_supplicant started with
+#     the firmware's configuration (brick-buildroot-wifi, -O <sockets> -D nl80211), udhcpc started or renewed
+#   - the kernel's suspend counter is /sys/power/suspend_stats/success first, debugfs second; with neither, the write's status decides
+#   - after the wake: the fan and lights as they were; the speaker amplifier back on after BRICK_SPEAKER_DELAY, only when sound is
+#     not muted and no headphones are plugged in (the card's `volume jack`)
 set -u
 ROOT=${BRICK_SUSPEND_ROOT:-}
 POWER=${BRICK_POWER_STATE:-$ROOT/sys/power/state}
@@ -11,15 +22,82 @@ RTC=${BRICK_SUSPEND_RTC:-$ROOT/sys/class/rtc/rtc0}
 RUN=${BRICK_SUSPEND_RUN:-$ROOT/tmp}
 INPUTD_FLAG=${BRICK_INPUTD_SUSPEND:-$RUN/system_suspend}
 HW=${BRICK_HW:-/mnt/SDCARD/pocket-ui/app/bin/brick-hw}
-BT=${BRICK_BT:-$(dirname "$(readlink -f "$0")")/brick-bluetooth}
+BIN=$(dirname "$(readlink -f "$0")")
+BT=${BRICK_BT:-$BIN/brick-bluetooth}
+VOL=${BRICK_VOLUME:-$BIN/volume}
 UBUS=${BRICK_UBUS:-ubus}
+UBUS_TIMEOUT=${BRICK_SUSPEND_UBUS_TIMEOUT:-8}
 WPA=${BRICK_WPA_INIT:-/etc/init.d/wpa_supplicant}
+WPA_BIN=${BRICK_WPA_SUPPLICANT:-wpa_supplicant}
+WPA_CONF=${BRICK_WPA_CONF:-/etc/wifi/wpa_supplicant.conf}
+KILLALL=${BRICK_KILLALL:-killall}
 PIDOF=${BRICK_PIDOF:-pidof}
 IFCONFIG=${BRICK_IFCONFIG:-ifconfig}
+BL0=${BRICK_BACKLIGHT0:-}
+if [ -z "$BL0" ] && [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+ BL0=$ROOT/sys/class/backlight/backlight0
+fi
 STATS=${BRICK_SUSPEND_STATS:-$ROOT/sys/kernel/debug/suspend_stats}
 LOG=${BRICK_SUSPEND_LOG:-$RUN/pocket-ui/brick-suspend.log}
+# Keep the firmware paths on the older boards unchanged.
+brick_limit() { shift; "$@"; }
+SPS=; TRIES=5
+if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+ SPS=1
+ . "$(dirname "$(readlink -f "$0")")/brick-limit"
+ STATS_SYSFS=${BRICK_SUSPEND_STATS_SYSFS:-$ROOT/sys/power/suspend_stats/success}
+ SPEAKER=${BRICK_SPEAKER:-$ROOT/sys/class/speaker/mute}
+ COOLING=${BRICK_COOLING:-$ROOT/sys/class/thermal/cooling_device0}
+ LEDS=${BRICK_LED_ANIM:-$ROOT/sys/class/led_anim}
+ NET_WLAN=${BRICK_NET_WLAN:-$ROOT/sys/class/net/wlan0}
+ VSTATE=${BRICK_STATE:-/tmp}
+ HEADPHONES=${BRICK_HEADPHONES:-$VSTATE/brick-headphones}
+ VOLUME=${BRICK_VOLUME:-$(dirname "$(readlink -f "$0")")/volume}
+ WPA_CLI=${BRICK_WPA_CLI:-wpa_cli}
+ UDHCPC=${BRICK_UDHCPC:-udhcpc}
+ # The Buildroot Wi-Fi helpers: brick_wpa_conf and brick_wlan_soft.
+ WIFI_HELPER=$(dirname "$(readlink -f "$0")")/brick-buildroot-wifi
+ [ ! -r "$WIFI_HELPER" ] || . "$WIFI_HELPER"
+fi
+bl_read() {
+ if [ -n "$BL0" ] && [ -r "$BL0/brightness" ]; then
+  cat "$BL0/brightness"
+ else
+  brick_limit 3 "$HW" bl-get
+ fi
+}
+bl_write() {
+ if [ -n "$BL0" ] && [ -w "$BL0/brightness" ]; then
+  echo "$1" >"$BL0/brightness"
+ else
+  brick_limit 3 "$HW" bl-set "$1"
+ fi
+}
 say() { echo "brick-suspend: $*" >&2; }
 number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+# The kernel's count of successful suspends (empty when there is none to read).
+counter() {
+ if [ -n "$SPS" ]; then
+  c=$(cat "$STATS_SYSFS" 2>/dev/null)
+  if number "$c"; then echo "$c"; return 0; fi
+ fi
+ sed -n 's/^success: *//p' "$STATS" 2>/dev/null
+}
+# Smart Pro S: a sysfs value kept in the lock folder, then 0 written; put back after the wake.
+keep_and_zero() { # file name-in-lock
+ [ -w "$1" ] || return 0
+ cat "$1" >"$WORK/$2" 2>/dev/null || { rm -f "$WORK/$2"; return 0; }
+ echo 0 >"$1" 2>/dev/null || :
+}
+put_back() { # file name-in-lock
+ [ -s "$WORK/$2" ] && [ -w "$1" ] && cat "$WORK/$2" >"$1" 2>/dev/null
+ rm -f "$WORK/$2"
+}
+# Smart Pro S: the WLAN soft block, 1 on and 0 off (brick-buildroot-wifi; only WLAN entries, never Bluetooth's).
+wlan_block() {
+ if command -v brick_wlan_soft >/dev/null 2>&1; then brick_wlan_soft "$1" "$ROOT"; fi
+ return 0
+}
 # An armed RTC alarm (switch off after sleeping, or a test's safety alarm) must not be due during the transition:
 # the kernel would wake at once or, past due, never by the alarm.
 alarm_ok() {
@@ -37,24 +115,89 @@ n=0
 until mkdir "$WORK" 2>/dev/null; do
  owner=$(cat "$WORK/pid" 2>/dev/null)
  if number "$owner" && ! kill -0 "$owner" 2>/dev/null; then
-  rm -f "$WORK/pid" "$WORK/pid.next" "$WORK/handoff" "$WORK/brightness"; rmdir "$WORK" 2>/dev/null; continue
+  rm -f "$WORK/pid" "$WORK/pid.next" "$WORK/handoff" "$WORK/brightness" "$WORK/fan" "$WORK/led-scale" "$WORK/led-enable" "$WORK/amp-off"; rmdir "$WORK" 2>/dev/null; continue
  fi
  [ "$n" -lt 35 ] || { say 'another transition is active'; exit 1; }
  sleep 1; n=$((n+1))
 done
 echo $$ >"$WORK/pid"
-wifi=0; bt=0; input=0; result=1
+wifi=0; bt=0; input=0; audio=0; result=1; speaker=0
+active_child=; active_timer=
+# Bound firmware helper calls without relying on a timeout binary (absent on BusyBox firmware).
+run_bounded() {
+ lim=$1; shift
+ "$@" >/dev/null 2>&1 &
+ active_child=$!
+ (
+  n=0; max=$((lim * 10))
+  while [ "$n" -lt "$max" ]; do
+   kill -0 "$active_child" 2>/dev/null || exit 0
+   sleep 0.1
+   n=$((n + 1))
+  done
+  kill -KILL "$active_child" 2>/dev/null
+ ) </dev/null >/dev/null 2>&1 &
+ active_timer=$!
+ wait "$active_child"
+ rrc=$?
+ kill -KILL "$active_timer" 2>/dev/null; wait "$active_timer" 2>/dev/null
+ active_child=; active_timer=
+ return "$rrc"
+}
+# Smart Pro S: the amplifier back on a moment after the wake, only when sound is wanted and the headphones are out.
+speaker_back() {
+ [ "$speaker" = 1 ] || return 0
+ sleep "${BRICK_SPEAKER_DELAY:-0.25}"
+ rm -f "$WORK/amp-off"
+ if [ -x "$VOLUME" ]; then
+  BRICK_SPEAKER=$SPEAKER BRICK_HEADPHONES=$HEADPHONES BRICK_STATE=$VSTATE brick_limit 10 "$VOLUME" jack || echo 'leaving the amplifier muted'
+  return 0
+ fi
+ [ "$(cat "$VSTATE/brick-volume-curve3" 2>/dev/null)" != 0 ] || return 0
+ [ ! -e "$VSTATE/brick-muted" ] && [ "$(cat "$HEADPHONES" 2>/dev/null)" != 1 ] || return 0
+ [ ! -w "$SPEAKER" ] || echo 0 >"$SPEAKER" 2>/dev/null || echo 'the speaker amplifier did not come back'
+}
+wifi_back_sps() {
+ wlan_block 0
+ w=0; while [ ! -e "$NET_WLAN" ] && [ "$w" -lt 50 ]; do sleep 0.1; w=$((w+1)); done
+ brick_limit 4 "$IFCONFIG" wlan0 up || echo 'wlan0 did not come up'
+ if [ -x "$WPA" ]; then
+  brick_limit 8 "$WPA" start >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
+ elif command -v "$WPA_BIN" >/dev/null 2>&1; then
+  WPA_CONF=
+  if command -v brick_wpa_conf >/dev/null 2>&1; then brick_wpa_conf "$VSTATE"; fi
+  if [ -n "$WPA_CONF" ] && [ -r "$WPA_CONF" ]; then
+   brick_limit 8 "$WPA_BIN" -B -i wlan0 -c "$WPA_CONF" -O "$WPA_SOCKETS" -D nl80211 >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
+  else
+   echo 'no wpa_supplicant configuration'
+  fi
+ fi
+ if pids=$(brick_limit 2 "$PIDOF" udhcpc 2>/dev/null); then
+  for pid in $pids; do number "$pid" && kill -USR1 "$pid" 2>/dev/null; done
+ else
+  brick_limit 15 "$UDHCPC" -i wlan0 -b >/dev/null 2>&1 || echo 'udhcpc did not start'
+ fi
+}
 # After the wake, in the background (its own log), so the caller returns as soon as the kernel is back.
 radios_back() {
- if [ "$wifi" = 1 ]; then
-  "$IFCONFIG" wlan0 up || echo 'wlan0 did not come up'
-  "$WPA" start >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
-  for pid in $("$PIDOF" udhcpc 2>/dev/null); do
-   number "$pid" && kill -USR1 "$pid" 2>/dev/null
-  done
+ [ -z "$SPS" ] || speaker_back
+ if [ "$wifi" = 1 ] && [ ! -e "${BRICK_STATE:-$RUN/pocket-ui/no-state}/wifi-off" ]; then
+  if [ -n "$SPS" ]; then
+   wifi_back_sps
+  else
+   brick_limit 4 "$IFCONFIG" wlan0 up || echo 'wlan0 did not come up'
+   if [ -x "$WPA" ]; then
+    brick_limit 8 "$WPA" start >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
+   elif command -v "$WPA_BIN" >/dev/null 2>&1 && [ -r "$WPA_CONF" ]; then
+    brick_limit 8 "$WPA_BIN" -B -i wlan0 -c "$WPA_CONF" >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
+   fi
+   for pid in $(brick_limit 2 "$PIDOF" udhcpc 2>/dev/null); do
+    number "$pid" && kill -USR1 "$pid" 2>/dev/null
+   done
+  fi
  fi
  # Bluetooth on in Settings: our service again (it reconnects the headphones it had).
- [ "$bt" = 0 ] || "$BT" start >/dev/null 2>&1 || echo 'Bluetooth did not start'
+ [ "$bt" = 0 ] || brick_limit 55 "$BT" start >/dev/null 2>&1 || echo 'Bluetooth did not start'
  echo "radios back at $(cut -d' ' -f1 /proc/uptime 2>/dev/null) s uptime"
  # Wait for the parent's atomic PID handoff before removing the lock directory.
  h=0; while [ -e "$WORK/handoff" ] && [ "$h" -lt 40 ]; do sleep 0.05; h=$((h+1)); done
@@ -64,9 +207,21 @@ radios_back() {
 restore() {
  trap '' HUP INT TERM
  trap - EXIT
+ [ -z "${active_timer:-}" ] || kill -KILL "$active_timer" 2>/dev/null
+ [ -z "${active_child:-}" ] || kill -KILL "$active_child" 2>/dev/null
  [ "$input" = 0 ] || rm -f "$INPUTD_FLAG"
- [ ! -s "$WORK/brightness" ] || "$HW" bl-set "$(cat "$WORK/brightness")" >/dev/null 2>&1 || result=1
+ # Smart Pro S: a real wake never leaves the panel at 0. A failed one does: the caller decides who is there to see it.
+ if [ -n "$SPS" ] && [ "$result" = 0 ] && [ "$(cat "$WORK/brightness" 2>/dev/null)" = 0 ]; then echo 10 >"$WORK/brightness"; fi
+ [ ! -s "$WORK/brightness" ] || bl_write "$(cat "$WORK/brightness")" >/dev/null 2>&1 || result=1
  rm -f "$WORK/brightness"
+ if [ "$audio" = 1 ]; then
+  "$VOL" resume >/dev/null 2>&1 || say 'audio resume failed'
+ fi
+ if [ -n "$SPS" ]; then
+  put_back "$COOLING/cur_state" fan
+  put_back "$LEDS/max_scale" led-scale
+  put_back "$LEDS/enable" led-enable
+ fi
  mkdir -p "$(dirname "$LOG")" 2>/dev/null
  # Not the caller's pipes: pocket-ui reads them to the end and would wait for the radios.
  # (`exec` in the subshell: a redirected function call keeps copies of the old ones in dash.) The signals as they were:
@@ -80,48 +235,108 @@ restore() {
 }
 trap restore EXIT
 trap 'result=1; exit 1' HUP INT TERM
-"$HW" bl-get >"$WORK/brightness" || exit 1
-"$HW" bl-set 0 || exit 1
+if [ -n "$SPS" ] && [ -w "$SPEAKER" ]; then
+ : >"$WORK/amp-off" || exit 1
+ speaker=1
+ echo 1 >"$SPEAKER" 2>/dev/null || :
+fi
+bl_read >"$WORK/brightness" || exit 1
+bl_write 0 || exit 1
+if [ -n "$SPS" ]; then
+ keep_and_zero "$LEDS/max_scale" led-scale
+ keep_and_zero "$LEDS/enable" led-enable
+elif [ -x "$VOL" ] && { [ -n "${BRICK_VOLUME:-}" ] || [ -e "$ROOT/dev/snd/controlC0" ]; }; then
+ # Ramp the speaker and headphone amps down cleanly before kernel suspend to avoid power-rail pops.
+ audio=1
+ "$VOL" suspend >/dev/null 2>&1 || say 'audio suspend failed'
+fi
 # Pause polling before service shutdown as well as kernel entry (Brick Pro i2c-3 handshake).
 if [ ! -e "$INPUTD_FLAG" ]; then
  : >"$INPUTD_FLAG" || { say 'cannot pause trimui_inputd'; exit 1; }
  input=1
 fi
-# No rfkill here, ever: Bluetooth's cut the XR829 combo chip's Bluetooth firmware under its attach (it answered nothing
+# No rfkill here on the A133P boards, ever: Bluetooth's cut the XR829 combo chip's Bluetooth firmware under its attach (it answered nothing
 # after the wake, 08.11.), and a Wi-Fi rfkill cycle restarted the kernel (08.11. 03:16). The services stop instead,
 # as the Brick's stock suspend does.
 # Our Bluetooth service ends cleanly (the headphones hear a disconnect) and keeps Settings' "on" for the wake.
-if "$BT" status >/dev/null 2>&1; then
+if brick_limit 3 "$BT" status >/dev/null 2>&1; then
  bt=1
- "$BT" sleep >/dev/null 2>&1 || exit 1
+ brick_limit 30 "$BT" sleep >/dev/null 2>&1 || exit 1
 fi
-# procd owns the existing supplicant. Removing that named service avoids the stock init script's broad killall.
-if "$PIDOF" wpa_supplicant >/dev/null 2>&1; then
+# procd owns the existing supplicant on TinaLinux; Buildroot (Smart Pro S) has no ubus/procd.
+if [ -n "$SPS" ] && brick_limit 2 "$PIDOF" wpa_supplicant >/dev/null 2>&1; then
  wifi=1
- "$UBUS" call service delete '{"name":"wpa_supplicant"}' >/dev/null 2>&1 || exit 1
- "$IFCONFIG" wlan0 down || exit 1
+ brick_limit "${BRICK_DISCONNECT_SECONDS:-2}" "$WPA_CLI" -p "${BRICK_WPA_SOCKETS:-/etc/wifi/sockets}" -i wlan0 disconnect >/dev/null 2>&1 || :
+ if [ -x "$WPA" ]; then
+  brick_limit 6 "$WPA" stop >/dev/null 2>&1 || exit 1
+ else
+  brick_limit 3 "$KILLALL" wpa_supplicant >/dev/null 2>&1 || :
+ fi
+ brick_limit 3 "$KILLALL" udhcpc >/dev/null 2>&1 || :
+ brick_limit 4 "$IFCONFIG" wlan0 down || exit 1
+ wlan_block 1
+elif [ -z "$SPS" ] && brick_limit 2 "$PIDOF" wpa_supplicant >/dev/null 2>&1; then
+ wifi=1
+ if command -v "$UBUS" >/dev/null 2>&1; then
+  run_bounded "$UBUS_TIMEOUT" "$UBUS" call service delete '{"name":"wpa_supplicant"}' || { say 'ubus stop wpa_supplicant failed or timed out'; exit 1; }
+ elif [ -x "$WPA" ]; then
+  run_bounded "$UBUS_TIMEOUT" "$WPA" stop || { say 'wpa_supplicant stop failed or timed out'; exit 1; }
+ else
+  run_bounded "$UBUS_TIMEOUT" "$KILLALL" wpa_supplicant || :
+ fi
+ run_bounded "$UBUS_TIMEOUT" "$IFCONFIG" wlan0 down || { say 'wlan0 down failed or timed out'; exit 1; }
 fi
 # Stock trimui_inputd notices the marker in its polling loop.
 sleep "${BRICK_SUSPEND_SETTLE:-${BRICK_INPUTD_DRAIN:-1}}"
-${BRICK_SYNC:-sync}
-before=$(sed -n 's/^success: *//p' "$STATS" 2>/dev/null)
-number "$before" || { say 'kernel suspend counter is unavailable'; exit 1; }
+brick_limit 15 "${BRICK_SYNC:-sync}" || exit 1
+before=$(counter)
+if ! number "$before"; then
+ [ -n "$SPS" ] || { say 'kernel suspend counter is unavailable'; exit 1; }
+ before=
+ say 'no kernel suspend counter: the write status decides'
+fi
 # Recheck after radio shutdown: an alarm due by now must never strand the device.
 alarm_ok 2 || exit 1
-say 'entering mem'
-if [ -n "${BRICK_SUSPEND_ENTER:-}" ]; then
- # Host fixtures substitute the kernel transition, never its cleanup.
- "$BRICK_SUSPEND_ENTER"
-else
- echo mem >"$POWER"
+# Keep cooling through radio shutdown and sync.
+if [ -n "$SPS" ]; then
+ # Never clear a CPU or GPU thermal throttle if a firmware reorders devices.
+ fan_type=$(cat "$COOLING/type" 2>/dev/null | tr A-Z a-z)
+ case "$fan_type" in
+  *cpu*|*gpu*|*devfreq*|*ddr*|*npu*) ;;
+  *fan*) keep_and_zero "$COOLING/cur_state" fan ;;
+  '') [ "$(cat "$COOLING/max_state" 2>/dev/null)" != 31 ] || keep_and_zero "$COOLING/cur_state" fan ;;
+ esac
 fi
-rc=$?
-after=$(sed -n 's/^success: *//p' "$STATS" 2>/dev/null)
-if number "$after" && [ "$after" -gt "$before" ]; then
- # Some BSP versions report an error even after sleeping: the kernel's
- # successful-suspend counter is stronger evidence than the write's status.
- result=0
- say "resumed (kernel write status $rc)"
-else
+attempt=0
+while :; do
+ attempt=$((attempt+1))
+ say 'entering mem'
+ if [ -n "${BRICK_SUSPEND_ENTER:-}" ]; then
+  # Host fixtures substitute the kernel transition, never its cleanup.
+  "$BRICK_SUSPEND_ENTER"
+ else
+  echo mem >"$POWER"
+ fi
+ rc=$?
+ after=$(counter)
+ if [ -n "$before" ] && number "$after" && [ "$after" -gt "$before" ]; then
+  # Some BSP versions report an error even after sleeping: the kernel's
+  # successful-suspend counter is stronger evidence than the write's status.
+  result=0
+  say "resumed (kernel write status $rc)"
+  break
+ fi
+ if [ -z "$before" ] && [ "$rc" = 0 ]; then
+  result=0
+  say 'resumed (kernel write status 0)'
+  break
+ fi
+ # Only a refused write is tried again (busy right after the Power key's release), never a transition that slept.
+ if [ "$rc" != 0 ] && [ "$attempt" -lt "$TRIES" ] && alarm_ok 2; then
+  say "the kernel refused mem (write status $rc, try $attempt of $TRIES); trying again"
+  sleep "${BRICK_SUSPEND_RETRY_DELAY:-0.3}"
+  continue
+ fi
  say "suspend failed (kernel write status $rc); restoring services"
-fi
+ break
+done

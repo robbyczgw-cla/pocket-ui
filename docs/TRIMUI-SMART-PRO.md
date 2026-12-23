@@ -28,9 +28,35 @@ TrimUI's firmware notes); About says "experimental", and the project asks owners
 | What the display shows | fb0's page (`pocket-fb` reads it back) | the GPU's layer, not fb0, by other projects' findings: still pictures go through the GPU too (`pocket-fb --picture/--message --gl`) and the bridge trusts the GPU without the read-back (`--gl-trust`) |
 | About / first start | played on | "(experimental)", called untested |
 
-The Smart Pro S (TG5050: Allwinner A523, Mali-G57, kernel 5.15) is another system. start.sh knows it by `/etc/model`, the
-device tree or `/proc/cpuinfo` (`TG5050`, `sun55i`), says on screen that pocket-ui does not run on it yet and switches off after
-ten minutes; nothing is written to its hardware.
+The Smart Pro S (TG5050: Allwinner A523, Mali-G57, kernel 5.15, Buildroot) uses its own `smartpros` hardware profile on the same card: it avoids A133P GPIOs, rotates `card0-DSI-1` to landscape, caps the GPU at 600 MHz, maps `/sys/class/backlight/backlight0`, drives the active fan through `cooling_device0`, and uses the A523 mixer and AIC8800D80 radio paths.
+
+The launcher checks the 600 MHz limit before the first splash and stops if it cannot confirm the setting.
+The card bounds radio and mixer calls with `brick-hw limit`. A stuck Wi-Fi disconnect gets two seconds before shutdown continues.
+The speaker stays muted through sleep and for a quarter of a second after wake, even if headphones are unplugged.
+
+### The GPU on the Smart Pro S
+
+The Smart Pro S has no PowerVR: its Mali-G57 comes with one vendor library, `/usr/lib/libmali.so` (`libmali.so.0`), that exports
+EGL, GLES and GBM together. start.sh links `libEGL.so.1`, `libGLESv2.so.2` and `libgbm.so.1` to it in the card's run folder when the
+firmware lacks those names, and `src/brick_gbm.rs` opens `libdrm.so.2` and the GBM library at run time (nothing is linked at build time).
+
+- **The screen** (`pocket-fb --gl --gl-window gbm --gl-trust`, `brick-egl --probe --window gbm --size 1280x720`): DRM/KMS on
+  `/dev/dri/card0`. After start.sh writes `1` to `card0-DSI-1/rotate` and `force_rotate`, the panel's mode is 1280 x 720 landscape,
+  so no picture is turned. The connector, CRTC and mode are asked once when the display opens: this firmware's panel driver leaks a
+  kernel mode structure on every connector query, so the frame loop never asks again. EGL's display comes from
+  `eglGetPlatformDisplayEXT(EGL_PLATFORM_GBM_KHR)` (found through `eglGetProcAddress`, the library does not export the name), and
+  the config is the one whose native visual is the surface's format (`XR24`, else `AR24`). Each frame: `eglSwapBuffers`, lock the GBM
+  front buffer, its DRM framebuffer (made once per buffer and removed with it), the mode set on the first frame and a page flip with
+  its event after that, then the buffer shown before goes back. A flip the kernel refuses as busy or invalid sets the mode again
+  (after a resume). If the event is missing for 500 ms, both buffers stay locked until teardown and the bridge switches to fb0.
+  A portrait mode (the panel not turned) is refused, and so is a failed probe: the bridge then copies to fb0.
+- **Native ports** need the display's master role: `pocket_port begin` gives ours up, `pocket_port end` (or the port's end) takes it
+  back and the next frame sets the mode.
+- **3D cores** read back as on the Brick, on an EGL context of their own on a GBM device of the render node `/dev/dri/renderD128`
+  (`brick_gles::offscreen_window`; the card node without its master role when there is no render node), with a pbuffer or, where the
+  driver has none, no surface at all. The core draws into our framebuffer either way. They never compete with the bridge for the
+  display. The direct way stays off there until it is measured on a device. PowerVR's texture clearing for the N64 core is off on Mali.
+- **The A133P boards** keep PowerVR's Null WSI (`--gl-window null`) exactly as before.
 
 ## Firmware
 
@@ -50,7 +76,7 @@ last 60 lines of the card's `boot.log`: the board start.sh found, the GPU's answ
 - `brick_profile` unit tests: detection (fb0, then MainUI, else the Brick), the profile, the report's section; the Brick's answers
   unchanged.
 - `scripts/test-brick-card.sh` 5s, 5u, 5v: the card on a Smart Pro (device, no slider, stick rails), by MainUI's name, a Smart Pro
-  S (the note, no hardware), firmware too old.
+  S (profile and slider selection), firmware too old.
 - `tests/brick_settings_walk.rs` at 1280 × 720 as `smartpro`, painted natively: its name, its sticks and none of the Brick's
   keys, and text that fits: no cut line or overlap that neither the same page at 1280 × 960 nor the Brick's 1024 × 768 has too
   (what they share, a long Spanish explanation at Large, "Game Boy Adv…" in a tile or About's help at Large on a short screen,
@@ -58,6 +84,12 @@ last 60 lines of the card's `boot.log`: the board start.sh found, the GPU's answ
 - `tests/nav_explorer.rs` `*_on_the_smart_pro` (in the merge gate, `scripts/gate.sh`): every row reachable with the D-pad, B goes
   back, honest hints, in Settings, the overlays and the first start.
 - The Brick's renders are byte-identical to main's (every state of `tests/i18n-states.txt` in two variants, SMART-PRO.md).
+- `brick_gbm` unit tests (Smart Pro S): the route is the connected DSI connector, its preferred mode and a CRTC its encoder can
+  drive, one forced connector probe per open; a portrait mode is refused; the EGL config is the one whose native visual is the GBM format; the
+  mode is set on the first frame and flipped after, one DRM framebuffer per GBM buffer, the buffer before released after the next is
+  shown, a busy flip sets the mode instead, a port's display hand-over. `scripts/test-smartpros.py`: the card's scripts on a
+  synthetic Smart Pro S (mixer, speaker and headphones, suspend, Wi-Fi, Bluetooth, fan, lights, GPU start-up) and that no A133P GPIO
+  is ever written there.
 
 ## Open until a Smart Pro has booted the card
 

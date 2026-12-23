@@ -438,6 +438,12 @@ abstract class PocketBase extends NativeActivity {
     public String copyPutManifest(String root, String dir, String name, String text) { return copyStore(root).putManifest(dir, name, text); }
     public String copyRemove(String root, String dir, String rel) { return copyStore(root).remove(dir, rel); }
     public String copyGet(String root, String dir, String rel, String local) { return copyStore(root).get(dir, rel, local); }
+    /** Worker-only: strictly read-only copy of one SAF battery save into a fresh local staging file. */
+    public String readPickedSave(String root, String rel, String local, String maxBytes) {
+        long limit;
+        try { limit = Long.parseLong(maxBytes); } catch (NumberFormatException e) { limit = 64L << 20; }
+        return new SaveCopy(getContentResolver(), root).readPickedSave(rel, local, limit);
+    }
     /** Android's own dialogs for errors; the handheld view says them in its own pages instead (`takeLaunchError`). */
     protected boolean dialogs() { return true; }
     /** Why the last start in the background failed (`launchInternal`, `launchGame`), once; "" for none. */

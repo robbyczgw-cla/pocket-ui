@@ -24,11 +24,22 @@ before the thread is even started, so no save and no ROM is read (a spoiler-free
   never match No-Intro's sum, and one code covers every revision. A hack built on a release keeps its code: it shows a
   line only when its save is laid out as the release's and passes the same checks (Japanese releases, and hacks made
   from them, have another code).
-- **The save by the game's own checksum**, the way the game itself checks it before it loads the save, then by what
-  the game can hold (levels 1 to 100, minutes under 60, at most 96 exits, heart containers in eights …). A hack, a
-  translation, a revision not in the list, a save the game would call damaged, a value it can't have: **nothing is
-  shown**, never a wrong line. A Pokémon whose name isn't in plain letters (a Japanese trade) leaves out the name, not
-  the line.
+- **The save by the game's own checksum or strict structural guards.** Games whose native save format carries a
+  checksum, CRC or parity table (Tier A) verify that check first, the way the game itself checks it before loading,
+  then bound every field to what the game can hold (levels 1 to 100, minutes under 60, at most 96 exits, heart
+  containers in eights …). Four games have no native checksum in their original save format (Tier C: Link's Awakening
+  DX, Castlevania: Symphony of the Night, Resident Evil 2 and Castlevania: Aria of Sorrow): their readers require
+  strict header signatures, mirrored summary/status fields, mode-consistent bounds and valid character encodings, and
+  reject empty or inconsistent payloads. PlayStation 1 readers also filter memory card blocks by product codes
+  compatible with the concrete release region and edition before selecting a slot. Save reads open the regular file
+  non-blockingly (`O_NONBLOCK` + open-handle `fstat`), enforce a strict 1 MiB bounded read cap (`take(MAX_SAVE + 1)`),
+  and discard files that exceed 1 MiB or change mid-read. Individual format checks use minimum lengths so trailing
+  emulator footers (such as DeSmuME `.dsv` footers or 64 KiB Super FX `.srm` dumps holding a 32 KiB Yoshi's Island
+  save in the first half) and primary-only Sonic 3 & Knuckles dumps (`0x194` packed or `0x328` odd-mapped) stay
+  readable, while hacks, unverified revisions, damaged saves or out-of-range values show **nothing** rather than
+  guessing. Tier A readers validate the game's own checksum across the covered save range before reading fields, while
+  Tier C readers without a native checksum rely on strict structural and mirror guards to reject empty or inconsistent
+  data. A Pokémon whose name isn't in plain letters (a Japanese trade) leaves out the name, not the line.
 - **Several files in one save** (Super Mario World, A Link to the Past): the file whose bytes changed since the last
   read is the one being played (`case_knows::Memory`, kept in the cache). One file alone is that one. Several and nothing
   to go by: nothing. Super Metroid says itself which file was chosen last (`0x1FEC`).
@@ -44,9 +55,13 @@ them; the sources are in CASE-KNOWS-VERIFY.md of the review notes. One region's 
 code, so the check covers the region of the ROMs checked: the USA (and "USA, Europe") releases; the DS entries are the
 English cartridges' game codes. Not shown, their reading and tests kept:
 
-- Every release from another region or language (Europe-only, Germany, France, Spain, Italy, Japan, Australia,
-  Canada): no ROM and no documented save of theirs checked. One exception: Diddy Kong Racing's European cartridge (Rev 1), checked
-  against a save it wrote (the same EEPROM layout as the US one), so both European releases show a line.
+- Releases from another region or language not yet checked against real saves (other Europe-only, France, Italy,
+  Japan, Australia, Canada entries): kept in `RELEASES` with their tests, not shown until verified. Verified
+  non-USA releases checked directly against saves those releases wrote: Diddy Kong Racing (Europe), Final Fantasy VII
+  (Europe), Castlevania: Symphony of the Night (Europe), Final Fantasy VIII (Europe/Australia, Germany), Final Fantasy
+  IX (Europe, Germany), Crash Bandicoot 2 (Europe), Spyro the Dragon (Europe), Metal Gear Solid (Europe, Spain), Sonic
+  the Hedgehog 3 & Knuckles (Europe), Castlevania: Aria of Sorrow (Europe), Secret of Mana (Europe, Germany) and
+  Advance Wars (Europe).
 - Fire Emblem's mode: on no save menu screen, so the line names the chapter, the lord and the clock.
 - Paper Mario's file never played (its clock 0): the game's menu says "First Play" and nothing else; so does pocket-ui.
 
@@ -58,9 +73,12 @@ To bring one back: a save the game wrote, its line equal to the game's screen, t
 Nothing is read until the shelf, a box, the card or a start asks for one game (`App::case_line`), and then on the
 `case-knows` thread at the lowest CPU and I/O priority. The painter never waits: the line appears once the answer is
 there (`UserEvent::CaseKnows`, a frame only when it changed). While a game runs the thread reads only saves of ROMs it
-knows already (for "Where was I?"), never a ROM through. The cache, `<data>/identify/case-knows.tsv`, holds per ROM
-its size, time, the release's CRC (or `-`) and what a several-file save remembers; a save is read again only when its
-size or time changed (2 KiB to 512 KiB, under a millisecond to parse; files over 1 MiB are not read). A game's end makes its line stale, and so do saves Pocket Sync
+knows already (for "Where was I?"), never a ROM through. The cache, `<data>/identify/case-knows.tsv`, starts with a
+signature of the release table (so negative `-` entries automatically re-check after updates that add or enable games)
+and holds per ROM its stamp (for `.cue`/`.m3u` sheets, combined with the resolved track image's stamp), the release's
+CRC (or `-`) and what a several-file save remembers; a save is read again only when its size or time changed (2 KiB to
+512 KiB, under a millisecond to parse; files over 1 MiB or modified mid-read are discarded via bounded open-handle
+reads). A game's end makes its line stale, and so do saves Pocket Sync
 brings from another Pocket (`App::case_saves_came`); the old line stays on screen until the new one is in.
 
 ## The games
@@ -109,6 +127,22 @@ brings from another Pocket (`App::case_saves_came`); the old line stays on scree
 | Banjo-Kazooie | USA (Rev 0–1), Europe, each `.z64` and byte-swapped | Jiggies · notes · the game's clock, as the game select says them · a bar of 100 | the EEPROM: four files of 0x78 bytes (0x11, the game 1–3, Rare's sum at 0x74, banjo.decomp `savedata_init`); the Jiggies' bits from 2, the nine worlds' best notes as 7-bit fields at 0x22, the eleven places' seconds at 0x2A. Saving moves a game to the spare file; the first good file of each game counts, as in the game select. Checked against saves the game wrote (USA Rev 1) |
 | Metroid Fusion | USA | item share · clock, as Zero Mission · a bar | three files of 0x1200 bytes from 0x200, each followed by its copy, "MetroidEpisode4A", 32-bit word sum at 16 and its complement (as in Zero Mission); the file chosen last in the 0x7000 record ("SELECTSAVENUMBER", file at 22); `struct Equipment` at 0xC4, clock at 0xE4 (metroidret/mf). The share is the ending's: tanks only (energy over 99 by 100, missiles over 10 by 5, power bombs over 10 by 2). The file select shows energy and clock; both checked against saves the game wrote with its own save routine (17.11.). A file made at a new start and never saved says nothing |
 | GoldenEye 007 | USA, Europe, each `.z64` and byte-swapped | the furthest mission done at the hardest difficulty done, as the folder select names them ("Mission 2.i: Surface · Secret Agent"), or "007" alone once that is open | the EEPROM: five saves of 0x60 bytes from 0x20 with Rare's two sums (type A) over bytes 8 on; byte 8 the folder, the save's turn and "free"; best times as 10-bit fields from 0x12, (difficulty × 20 + mission) × 10 (n64decomp/007 `file2.c`, `front.c`). Which folder was played last isn't kept: the one that changed. Checked: the game loaded our folder and showed "Secret Agent / Mission 2.i", then copied it in its own folder select (17.11.) |
+| Final Fantasy VII | USA, Europe (PS1 disc serial) | active party leader and level · clock | 128 KiB PS1 memory card (`.mcr`/`.mcd`/`.srm`, trailing bytes tolerated up to 1 MiB), `"MC"` and directory XOR, release-matched `BASCUS-94163FF7-S..` / `BESCES-00867FF7-S..`, `"SC"` block header, inverted CRC-16 CCITT at `0x200` over the 4,340-byte payload |
+| Castlevania: Symphony of the Night | USA, Europe (PS1 disc serial) | Alucard or Richter · level · castle map percentage · clock | Tier C (no native checksum): 128 KiB PS1 memory card, release-matched `BASLUS-00067DRAX..` at `0x200` (`saveSize 0x11CC`) or `BESLES-00524DRAX..` at `0x100` (`saveSize 0x10CC`), full-width Shift-JIS title, 6-field `SaveInfo` / `PlayerStatus` mirror equality (12-byte name, level, gold, hours, minutes, seconds), 1,890-room (200.6%) progress bar cap and 2,100-room plausibility ceiling |
+| Final Fantasy VIII | USA, Europe/Australia, Germany (PS1 disc serial; FR/IT/ES in table) | disc · active leader and level · clock | 128 KiB PS1 memory card, release-matched `BASLUSP00892` / `BESLESP02080..02084`, `0x08FF` magic, FF8 CRC-16 (with `table[255] = 0`) over main data `0x1D0..0x1520` checked at both `0x180` and `0x1520`; preview header (`0x180..0x1CF`) cross-checked against main on Gil, play time, party, leader level and leader current HP (disc at `0x1C8`, Squall/Rinoa names at `0x198..0x1B0`, max HP at `0x188` and save count at `0x18A` sit outside the game's own CRC); 60 Hz NTSC and 50 Hz PAL clock, Guardian Forces count |
+| Final Fantasy IX | USA, Europe, Germany (PS1 disc serial; FR/IT/ES in table) | disc · active leader (or level when unnamed) · clock | 128 KiB PS1 memory card, release-matched `BASLUS-01251..01297` / `BESLES-02965..02969`, header `05 00 03 00`, reflected CRC-16 (`0x8408`, no final XOR) at `0x13FE`, 60 Hz NTSC and 50 Hz PAL clock, party, location, Gil and Tetra Master wins |
+| Final Fantasy Tactics | USA (PS1 disc serial) | Ramza's name and level · roster unit count · clock | 128 KiB PS1 memory card (`BASCUS-94221FFTA` to `FFTO`), `format_version == 4`, 57-bit block parity over 128-byte blocks 3 to 59 at `0x118`, elapsed seconds at `0x120`, 20-slot roster at `0x484` validated for unique party IDs (`< 20`), levels 1 to 99, Ramza level match and at least one plausibly named active unit, War Funds at `0x1934` |
+| Crash Bandicoot 2: Cortex Strikes Back | USA, Europe (PS1 disc serial) | crystals of 25 · gems of 42 · bosses of 5 | 128 KiB PS1 memory card, release-matched `BASCUS-94154` at `0x200` / `BESCES-00967` at `0x100`, 4 slots of `0x2A4` bytes, 32-bit additive checksum (`init 0x12345678`, word 9 skipped) at `+0x24` verified on every read and excluded from slot 1's change fingerprint, exact crystal, gem and boss bit tables |
+| Spyro the Dragon | USA, Europe (PS1 disc serial) | dragons of 80 · gems of 14,000 · eggs of 12 | 128 KiB PS1 memory card, release-matched `BASCUS-94228SPYRO` / `BESCES-01438SPYRO`, 3 slots of `0x600` bytes from `0x200`, per-slot 32-bit byte sum at `+0x58C`, empty default slots filtered by visited-level count |
+| Metal Gear Solid | USA, Europe, Spain (PS1 disc serial; FR/DE/IT in table) | difficulty · keycard level (or clear run) · saves · clock | 128 KiB PS1 memory card, release-matched `BASLUS-00594G` / `BESLES-01370G..01734G` (rejecting VR/Photo blocks), 3 identical 2,624-byte banks at `0x100`/`0xB40`/`0x1580` with CRC-32/ISO-HDLC and header constants |
+| Resident Evil 2 | USA Original and DualShock (PS1 disc serial; EU in table) | scenario · save area · saves · clock | Tier C (no native checksum): 128 KiB PS1 memory card, release-matched `BASLUS-00421` (Original) or `BASLUS-00421`/`BASLUS-00748` (DualShock), `_CARD` header (`0x11`/`0x13`), `"ＲＥ２　"` Shift-JIS title prefix, non-empty payload, and mode-coupled inventory/character/area/HP bounds across Story (8/10 slots, HP 1 to 200), 4th Survivor (8/10 slots, HP 1 to 400) and EX Battle (0/8/10 slots, HP 0 to 400) |
+| Sonic the Hedgehog 3 & Knuckles | USA, Europe (Mega Drive Lock-On; Japan/Korea in table) | hero · zone (or Cleared) · Chaos or Super Emeralds of 7 | odd-mapped or packed FRAM (`0x140` primary, `0x196` optional backup; minimum `0x194` packed or `0x328` odd-mapped), 8 slots of 10 bytes, `"BD"` magic `0x4244`, 16-bit shift-XOR checksum (`0x8810`), 12 zones for Knuckles and 14 for Sonic/Tails |
+| Castlevania: Aria of Sorrow | USA, Europe (GBA) | Soma or Julius · level · castle map percentage · souls of 112 · clock | Tier C (no native checksum): 32 KiB SRAM, `"CASTLEVANIA2-010"` signature, clean lock bit, custom name alphabet, 4 mirrored `SaveData_StoreHeaderSummary` fields (level, character, gold, `saveUnused`), valid clear/difficulty nibble flags (`0x00`, `0x01`, `0x10`, `0x11`) and slot-link bounds |
+| Super Mario World 2: Yoshi's Island | USA (SNES; Europe in table) | stages of 54 · 100-point perfect stages | 32 KiB Super FX SRAM (64 KiB emulator `.srm` dumps also tolerated), 3 primary slots (`0x7C00`) and 3 backups (`0x7D38`), checksum `0x7777 - sum_u16le` over 52 words, 6 worlds by 9 playable stages |
+| Secret of Mana | USA, Europe, Germany (SNES; France in table) | Mana Seeds of 8 · party leader and level | 8 KiB SRAM, 4 slots of `0x400` bytes mirrored at `0x1000`, sentinels `0xC5`/`0x3A` and 16-bit byte sum; unambiguous latest save counter (`0x2B7 == 0x2B8`) takes precedence over the diff heuristic, and checksum/global-counter bytes are excluded from per-slot fingerprints |
+| The Legend of Zelda | USA (NES, headerless and iNES CRCs; Europe in table) | Triforce pieces of 8 · heart containers · 2nd Quest | 8 KiB battery RAM, 3 slots with `0x5A`/`0xA5` markers, active byte at `0x512 + s`, big-endian 16-bit byte sum over 436 bytes at `0x524 + 2s` |
+| Super Mario Land 2: 6 Golden Coins | USA, Europe (GB, Rev 0 to 2) | golden coins of 6 · cleared stages of 32 | 8 KiB SRAM, 3 pipe slots of `0x50` bytes, magic `12 34 56 78` at `+0x46`, non-zero payload guard and 8-bit sum at `+0x45` (empty slots fail checksum), validated BCD stages, lives and LE-BCD coins (`<= 999`) |
+| Advance Wars | USA (Rev 0 to 1), Europe (GBA) | progression or missions · global rank · War Room or coins | 64 KiB flash, `"wars"` magic at `0xF000`, 16 rotating 4 KiB sectors (`0x0518` profile marker), `(sum + 0xFF)` checksum and complement, highest `save_count` wins |
 
 Not in it: Japanese releases (their saves are laid out differently), re-releases (Switch, Virtual Console), betas,
 demos, pirate carts, the GBA ports. The layouts were taken as facts from PKHeX, the pret disassemblies, the Super Metroid

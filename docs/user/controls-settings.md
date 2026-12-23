@@ -256,3 +256,10 @@ RetroArch, Azahar (3DS), PortMaster and other standalone players keep their own 
 Analogue triggers register at 55% pull and release below 40% to prevent chatter (unchanged analogue triggers keep full
 travel in standalone games; digital triggers behave as standard buttons). HOME, power and volume always remain active.
 
+### Auto-Dock controller order
+
+When **Settings → Screen & sound → TV dock mode** is active and you plug your handheld into a TV or external monitor, a
+connected wireless (Bluetooth) or USB controller is automatically promoted to **Player 1** so you can play from the couch
+without swapping slots by hand. Your handheld's built-in controls stay ready as a fallback, and unplugging restores your
+previous handheld controller order cleanly.
+

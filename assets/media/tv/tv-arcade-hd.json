@@ -1,0 +1,13 @@
+{
+ "screen": [
+  22,
+  40,
+  94,
+  65
+ ],
+ "size": [
+  138,
+  150
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (a clean rounded rectangle, the curved CRT glass). Classic upright wooden arcade cabinet with sunset-stripe marquee, navy control deck, red ball-top joystick, four arcade buttons, and brass coin slot; no logo. Twice the pixel density of tv.png: drawn at half its scale."
+}

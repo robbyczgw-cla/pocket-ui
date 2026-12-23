@@ -111,7 +111,7 @@ echo \$n >"$T/runs"
 echo "pocket-ui run \$n \$(readlink current 2>/dev/null) \$*" >>"$T/calls"
 # A test's own steps for this run (\$n), e.g. Smooth fan's note and heartbeat.
 [ -f "$T/hook" ] && . "$T/hook"
-env | grep -E '^(POCKETUI_TEST_|LD_PRELOAD|POCKETUI_SAFE_REASON|POCKETUI_UNSUPPORTED|SDL_AUDIODRIVER=|LANG=|LANGUAGE=|LOCPATH=|I18NPATH=|vk_wsi_wayland_prerotate=|egl_wayland_prerotate=)' | sort >"$T/env.\$n"
+env | grep -E '^(POCKETUI_TEST_|LD_PRELOAD|POCKETUI_SAFE_REASON|POCKETUI_UNSUPPORTED|SDL_AUDIODRIVER=|SDL_VIDEODRIVER=|MALI_DEFAULT_DISPLAY=|DBUS_SESSION_BUS_ADDRESS=|EVIL_KWIN_VAR=|LANG=|LANGUAGE=|LOCPATH=|I18NPATH=|vk_wsi_wayland_prerotate=|egl_wayland_prerotate=)' | sort >"$T/env.\$n"
 word=\$(sed -n "\${n}p" "$T/plan")
 code=\${word%%:*}
 flag=\${word#"\$code"}
@@ -312,6 +312,8 @@ launch() {
     POCKETUI_FAN_BEAT="$T/fan.beat" POCKETUI_FAN_CHECK_SECS="${FANCHECK:-2}" POCKETUI_FAN_STALE_CHECKS="${FANSTALE:-3}" \
     POCKETUI_SWAY_BIN="${SWAYBIN:-$T/bin/swaymsg}" POCKETUI_KWIN_BIN="${KWINBIN:-$T/no-kwin}" POCKETUI_PROC="${PROCDIR:-$T/no-proc}" \
     POCKETUI_KWIN_READY="$T/kwin-ready" \
+    POCKETUI_KWIN_CONF="${KWINCONF:-$T/rocknix/050-kwin.conf}" POCKETUI_UI_SERVICE_CONF="${UISVCCONF:-$T/rocknix/090-ui_service}" \
+    POCKETUI_KWIN_SOCK="${KWINSOCK:-$T/kwin-ipc.sock}" \
     $SETSID "$TEST_SH" "$LAUNCHER" &
   pid=$!
   wait_for '! kill -0 $pid 2>/dev/null'
@@ -1090,6 +1092,79 @@ setup "77"
 kwin_system
 ESSWAY=1 KWINBIN="$T/bin/kwin_wayland" launch
 check "a normal run, no notice" '[ "$(runs)" = 1 ] && ! run_line 1 | grep -q -- --safe && ! grep -q POCKETUI_UNSUPPORTED "$T/env.1" && ! grep -q KWin "$T/log"'
+
+echo "# KWin with working pocket-kwin bridge: normal run, env whitelist, DBUS, output_power cleanup, bridge stopped on hand-over"
+setup "77"
+kwin_system
+cat >"$T/rocknix/050-kwin.conf" <<'EOF'
+export SDL_VIDEODRIVER=wayland
+export XKB_CONFIG_ROOT=/usr/share/X11/xkb
+export EVIL_KWIN_VAR=blocked
+EOF
+cat >"$T/rocknix/090-ui_service" <<'EOF'
+export MALI_DEFAULT_DISPLAY=wayland
+export WSIALLOC_USE_GBM=1
+EOF
+cat >"$T/bin/output_power" <<EOF
+#!/bin/sh
+echo "output_power \$*" >>"$T/calls"
+EOF
+chmod +x "$T/bin/output_power"
+echo 80 >"$T/dark"
+cat >"$ROOT/pocket-kwin" <<EOF
+#!/bin/sh
+echo "pocket-kwin \$*" >>"$T/calls"
+sock=
+while [ \$# -gt 0 ]; do
+  case \$1 in --socket) sock=\$2; shift ;; esac
+  shift
+done
+exec python3 -I - "\$sock" "$T/bridge-stopped" <<'PY'
+import os, signal, socket, sys, time
+sock_path, stop_mark = sys.argv[1], sys.argv[2]
+stop = False
+def on_term(_s, _f):
+    global stop
+    stop = True
+signal.signal(signal.SIGTERM, on_term)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+srv.bind(sock_path)
+srv.listen(4)
+srv.settimeout(0.05)
+while not stop:
+    try:
+        c, _ = srv.accept()
+        c.close()
+    except socket.timeout:
+        pass
+srv.close()
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+open(stop_mark, "w").write("stopped\n")
+PY
+EOF
+chmod +x "$ROOT/pocket-kwin"
+DBUS_SESSION_BUS_ADDRESS="" ESSWAY=1 SWAYBIN="$T/no-sway" KWINBIN="$T/bin/kwin_wayland" launch
+check "KWin with bridge runs normal pocket-ui (not --safe)" '[ "$(runs)" = 1 ] && ! run_line 1 | grep -q -- --safe && ! grep -q POCKETUI_UNSUPPORTED "$T/env.1"'
+check "KWin bridge exports DBUS and whitelisted 050-kwin/090-ui_service vars only" 'grep -qx "DBUS_SESSION_BUS_ADDRESS=unix:path=/var/run/0-runtime-dir/bus" "$T/env.1" && grep -qx "SDL_VIDEODRIVER=wayland" "$T/env.1" && grep -qx "MALI_DEFAULT_DISPLAY=wayland" "$T/env.1" && ! grep -q "EVIL_KWIN_VAR" "$T/env.1"'
+check "KWin clean_up uses output_power on (not swaymsg) and stops bridge on hand-over" 'grep -q "output_power on" "$T/calls" && ! grep -q "swaymsg output" "$T/calls" && [ -f "$T/bridge-stopped" ] && es_execd'
+
+echo "# KWin with crashing pocket-kwin: falls back to kwin_notice (never a black screen)"
+setup "77"
+kwin_system
+cat >"$ROOT/pocket-kwin" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$ROOT/pocket-kwin"
+DBUS_SESSION_BUS_ADDRESS="" ESSWAY=1 SWAYBIN="$T/no-sway" KWINBIN="$T/bin/kwin_wayland" launch
+check "crashing bridge falls back cleanly to kwin_notice" '[ "$(runs)" = 1 ] && run_line 1 | grep -q -- "--safe$" && grep -qx "POCKETUI_UNSUPPORTED=kwin" "$T/env.1" && grep -q "falling back to KWin notice" "$T/log" && es_execd'
 
 end_groups
 echo

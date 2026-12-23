@@ -397,7 +397,7 @@ Uploads over the [web companion](web-companion.md) and [from your phone](phone-u
 
 ## All recognized systems
 
-Beyond the rated highlights above, pocket-ui recognizes over 70 systems with dedicated shelf artwork and folder mapping. Which ones are available depends on your handheld and platform (for example, pocket-ui OS shows every system with games in its `roms/` folder, TrimUI Brick includes 40 built-in systems, and Android combines the built-in player with installed standalone emulators).
+Beyond the rated highlights above, pocket-ui recognizes over 70 systems with dedicated shelf artwork and folder mapping. Which ones are available depends on your handheld and platform (for example, pocket-ui OS shows every system with games in its `roms/` folder, TrimUI Brick includes 42 built-in systems, and Android combines the built-in player with installed standalone emulators).
 
 | Family | Systems and folders |
 |---|---|

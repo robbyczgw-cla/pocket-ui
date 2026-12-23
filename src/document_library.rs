@@ -192,7 +192,7 @@ pub fn system_name(id: &str) -> String {
     system(id).map_or_else(|| id.to_string(), |s| s.1.to_string())
 }
 /// The canonical id of every system in the catalog (assets/data/systems.toml), in the file's order.
-pub const SYSTEM_IDS: [&str; 35] = crate::systems::CATALOG_IDS;
+pub const SYSTEM_IDS: [&str; 41] = crate::systems::CATALOG_IDS;
 /// The file types a system's players open, as far as the shelf lists them (`shelf_type`): its bundled core's or its
 /// emulator app's. Used by the Game check: another type in its folder won't start.
 pub fn takes(id: &str) -> &'static [&'static str] {
@@ -628,7 +628,7 @@ mod tests {
             ("dos/Commander.dosz", "pc", "Commander", "retroarch:dosbox_pure"),
             ("pc/Doom.zip", "pc", "Doom", "retroarch:dosbox_pure"),
             ("Downloads/Micro.p8.png", "pico-8", "Micro", "retroarch:fake08"),
-            ("neogeo/mslug.zip", "neogeo", "Mslug", "retroarch:mame"),
+            ("neogeo/mslug.zip", "neogeo", "Mslug", "retroarch:fbneo"),
             ("pico-8/Pico_Kart.p8.png", "pico-8", "Pico Kart", "retroarch:fake08"),
         ]);
         assert!(plays_from_its_file("pc"));
@@ -667,7 +667,10 @@ mod tests {
         let mut found: Vec<_> = games.iter().map(|g| (g.relative.as_str(), g.system_id)).collect();
         found.sort();
         assert_eq!(found, [("gba/Pocket Demo (World).7z", "gba"), ("snes/Pocket Demo.zip", "snes")], "a 7z outside a system folder says no system");
-        assert!(takes("gba").contains(&"7z") && !takes("neogeo").contains(&"7z"), "arcade sets stay zips");
+        assert!(takes("gba").contains(&"7z"));
+        for arcade in ["arcade", "fbneo", "mame", "neogeo", "cps1", "cps2", "cps3"] {
+            assert_eq!(takes(arcade), &["zip"], "{arcade}: arcade sets stay zips");
+        }
         assert_eq!(takes("nds"), &["nds", "zip"], "Nintendo DS takes .nds and .zip, never .7z (DSperate cannot open .7z)");
     }
     fn sized(id: &str, path: &str, sheet: &str, size: i64) -> Document {

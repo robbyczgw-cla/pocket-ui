@@ -160,6 +160,20 @@ struct Films {
 }
 
 const FILM_BYTES: usize = 16 * 1024 * 1024;
+static FILM_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(FILM_BYTES);
+
+/// Sets the byte budget for the thread-local glare mask cache (`FILMS`). Smaller handhelds use a tighter budget so
+/// browsing sealed shelves stays lean.
+pub fn set_film_budget(bytes: usize) {
+    FILM_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    FILMS.with(|f| {
+        let mut f = f.borrow_mut();
+        while f.bytes > bytes {
+            let Some(old) = f.entries.pop_front() else { break };
+            f.bytes -= old.4.len();
+        }
+    });
+}
 
 impl Films {
     fn get(&mut self, shape: &Pic, unit: f32, seed: u64, glare: Glare) -> std::rc::Rc<Vec<u8>> {
@@ -178,8 +192,9 @@ impl Films {
         let mut mask = vec![0; (outline.w * outline.h) as usize];
         each_alpha(&outline, unit, seed, glare, |i, a| mask[i] = a as u8);
         let mask = std::rc::Rc::new(mask);
-        if mask.len() <= FILM_BYTES {
-            while self.bytes + mask.len() > FILM_BYTES {
+        let budget = FILM_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+        if mask.len() <= budget {
+            while self.bytes + mask.len() > budget {
                 self.bytes -= self.entries.pop_front().unwrap().4.len();
             }
             self.bytes += mask.len();
@@ -190,6 +205,15 @@ impl Films {
 }
 
 thread_local! { static FILMS: std::cell::RefCell<Films> = std::cell::RefCell::new(Films::default()); }
+
+/// Lets go of the cached glare masks this thread keeps (`FILMS`): for a host about to start a game or free memory.
+pub fn forget_films() {
+    FILMS.with(|f| {
+        let mut f = f.borrow_mut();
+        f.entries.clear();
+        f.bytes = 0;
+    });
+}
 
 fn film(shape: &Pic, unit: f32, seed: u64, glare: Glare) -> std::rc::Rc<Vec<u8>> {
     FILMS.with(|f| f.borrow_mut().get(shape, unit, seed, glare))

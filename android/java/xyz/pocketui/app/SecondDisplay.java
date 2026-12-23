@@ -475,7 +475,7 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         int lower = playerDisplay;
         if (ours && DisplayGuard.canPresentOn(own, lower) && displays != null && displays.getDisplay(lower) != null) {
             topIntent.putExtra(PlayerSecond.DISPLAY, lower).putExtra(PlayerSecond.MODE, playerMode).putExtra(PlayerSecond.PICTURE, playerPicture);
-            String[] reading = playerReading;
+            String[] reading = LowerManualPager.clampReadingExtras(playerReading);
             for (int i = 0; i < PlayerSecond.READING.length; i++) topIntent.putExtra(PlayerSecond.READING[i], reading[i]);
             int[] colours = playerColours;
             for (int i = 0; i < PlayerSecond.COLOURS.length; i++) topIntent.putExtra(PlayerSecond.COLOURS[i], colours[i]);

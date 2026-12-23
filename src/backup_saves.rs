@@ -122,13 +122,8 @@ fn is_save_name(name: &str) -> bool {
     lower.contains(".pstate") || crate::sync::save_extensions().any(|e| lower.ends_with(&format!(".{e}")))
 }
 
-/// Whether a backup holds, and a restore writes, this path relative to `/storage`. A list edited over the file share can't
-/// reach anything else.
-pub fn wanted(rel: &str) -> bool {
-    let plain = !rel.is_empty() && !rel.contains('\\') && Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-    if !plain {
-        return false;
-    }
+/// Whether `rel` is a save an emulator keeps in a folder of its own, wherever its games are: PS2 cards, Dolphin, Azahar, ScummVM.
+fn in_emulator_folder(rel: &str) -> bool {
     use crate::sync::Share;
     for dir in [Share::Ps2Cards, Share::Dolphin, Share::Azahar].iter().flat_map(|s| s.dirs()) {
         let base = dir.path.trim_start_matches(STORAGE).trim_start_matches('/');
@@ -141,6 +136,56 @@ pub fn wanted(rel: &str) -> bool {
     if rel.strip_prefix(scummvm_saves()).is_some_and(|sub| sub.starts_with('/') && sub.len() > 1) {
         return true;
     }
+    false
+}
+
+/// A save that belongs to a game by its place: beside the game (`roms/<system>/`) or in the saves folder of a device that
+/// keeps them apart (`saves/<system>/`). `web::migration_bundle` puts it where the other device looks for it.
+#[derive(Debug, PartialEq)]
+pub struct GameSave<'a> {
+    /// In the saves folder, not beside the game.
+    pub own: bool,
+    pub system: &'a str,
+    /// The folders between the system's and the save (`RPG/Japan`), or none.
+    pub folders: &'a str,
+    /// A PSP save's slot folder (`ULUS10041`), which is one save with everything in it.
+    pub psp_slot: Option<&'a str>,
+    /// The file, in its slot folder for a PSP save.
+    pub file: &'a str,
+}
+
+/// Which game's save `rel` ([`wanted`], relative to `/storage`) is by its place. None: it has a fixed place on every device
+/// (an emulator's own folder, the Dreamcast cards in `bios/dc`, the states), or no system.
+pub fn game_save(rel: &str) -> Option<GameSave<'_>> {
+    let (base, rest) = rel.split_once('/')?;
+    if (base != "roms" && base != OWN_SAVES) || !wanted(rel) || in_emulator_folder(rel) {
+        return None;
+    }
+    let (system, below) = rest.split_once('/')?;
+    if system == "savestates" || system.eq_ignore_ascii_case("bios") {
+        return None;
+    }
+    let own = base == OWN_SAVES;
+    if let Some(n) = psp_slot_parts(rest) {
+        let parts: Vec<&str> = rest.splitn(n + 1, '/').collect();
+        // `psp / folders / PSP / SAVEDATA / slot / file`
+        let folders: usize = parts[1..n - 3].iter().map(|p| p.len() + 1).sum();
+        return Some(GameSave { own, system, folders: &below[..folders.saturating_sub(1)], psp_slot: Some(parts[n - 1]), file: parts[n] });
+    }
+    let (folders, file) = below.rsplit_once('/').unwrap_or(("", below));
+    Some(GameSave { own, system, folders, psp_slot: None, file })
+}
+
+/// Whether a backup holds, and a restore writes, this path relative to `/storage`. A list edited over the file share can't
+/// reach anything else.
+pub fn wanted(rel: &str) -> bool {
+    let plain = !rel.is_empty() && !rel.contains('\\') && Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return false;
+    }
+    if in_emulator_folder(rel) {
+        return true;
+    }
     // dArkOS's own saves folder (`POCKET_CORE_SAVE_DIR=/storage/saves`, deploy/darkos/start.sh): `<system>/<game>.srm`, and
     // its `psp` the PPSSPP memory stick. Its `backup` holds the older saves (`save_history`), never taken as active ones.
     if let Some(rest) = rel.strip_prefix(OWN_SAVES).and_then(|s| s.strip_prefix('/')) {
@@ -148,7 +193,7 @@ pub fn wanted(rel: &str) -> bool {
         if top.is_empty() || NEVER.iter().any(|n| n.eq_ignore_ascii_case(top)) || top.starts_with('.') {
             return false;
         }
-        return psp_savedata(rest) || is_save_name(Path::new(rest).file_name().and_then(|n| n.to_str()).unwrap_or(""));
+        return is_save_below(rest);
     }
     let Some(rest) = rel.strip_prefix("roms/") else { return false };
     let (top, below) = rest.split_once('/').unwrap_or(("", rest));
@@ -166,25 +211,67 @@ pub fn wanted(rel: &str) -> bool {
     {
         return false;
     }
-    psp_savedata(rest) || is_save_name(Path::new(below).file_name().and_then(|n| n.to_str()).unwrap_or(""))
+    is_save_below(rest)
 }
 
 /// dArkOS's saves folder relative to `/storage` (`POCKET_CORE_SAVE_DIR`). Nothing lives there on ROCKNIX.
 const OWN_SAVES: &str = "saves";
 
-/// A file of a PSP game's save on the memory stick: `psp/PSP/SAVEDATA/<game>/<file>`, or the same below any folder of
-/// games (dArkOS's `psp/ppsspp`, the saves beside games in folders of their own at any depth, `hostsys::psp_memory_stick`;
-/// an archived copy is taken too: losing a save is worse than copying one twice). All of a save's files belong to it
-/// (`DATA.BIN`, `PARAM.SFO`, its picture); nothing else of the stick (the games, PPSSPP's settings) counts, nor an archive
-/// or game image a player parked in a save's folder ([`NOT_PSP_SAVE`]: a game never writes one there, and an ISO would
-/// fill the backup).
-fn psp_savedata(rest: &str) -> bool {
-    let ext = Path::new(rest).extension().and_then(|e| e.to_str()).unwrap_or("");
-    psp_slot_parts(rest).is_some() && !NOT_PSP_SAVE.iter().any(|n| ext.eq_ignore_ascii_case(n))
+/// Whether the file `rest` (below `roms/` or dArkOS's `saves/`) is a save or state by its name. In a PSP save's folder
+/// (`psp/PSP/SAVEDATA/<game>/<file>`, or the same below any folder of games: dArkOS's `psp/ppsspp`, the saves beside games in
+/// folders of their own at any depth, `hostsys::psp_memory_stick`; an archived copy is taken too: losing a save is worse than
+/// copying one twice) only [`is_allowed_psp_save_filename`] decides; nothing else of the stick (the games, PPSSPP's
+/// settings) counts.
+fn is_save_below(rest: &str) -> bool {
+    let name = rest.rsplit('/').next().unwrap_or("");
+    if psp_slot_parts(rest).is_some() {
+        return is_allowed_psp_save_filename(name);
+    }
+    is_save_name(name)
 }
 
-/// Endings of archives and game images, which no PSP game writes into its save folder.
-const NOT_PSP_SAVE: &[&str] = &["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "zst", "iso", "cso", "zso", "chd", "pbp"];
+/// Endings no PSP game writes as save data. A list of what is refused, never of what is taken: a game names its files as it
+/// likes (`00000000.000` in Metal Gear Solid: Peace Walker, `GAMEDATA` without an ending in inviZimals), and a name missing
+/// from a list of known saves would leave the backup without a word.
+const NOT_PSP_SAVE: &[&str] = &[
+    // Archives and game images.
+    "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "zst", "iso", "cso", "zso", "chd", "pbp",
+    // Logs, temporary files and copies.
+    "log", "tmp", "temp", "bak", "part", "partial", "lock", "lck",
+    // Keys and certificates.
+    "p12", "pfx", "p8", "pem", "key", "crt", "cer", "csr", "jks", "keystore", "ppk", "kdbx", "ovpn",
+    // Texts and settings of other programs.
+    "json", "txt", "conf", "yaml", "yml", "toml",
+    // Scripts and programs.
+    "sh", "bash", "bat", "cmd", "ps1", "py", "exe", "so", "dll", "apk",
+];
+
+/// Whole names without a telling ending that are no save either.
+const NOT_PSP_SAVE_NAMES: &[&str] =
+    &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "known_hosts", "passwd", "shadow", "thumbs.db", "desktop.ini"];
+
+/// Whether `part`, one of the parts after a dot in a file name, marks a save state: `ppst`, `pstate1`, `state3`.
+fn is_state_part(part: &str) -> bool {
+    part.starts_with("pstate")
+        || matches!(part, "ppst" | "sstate" | "savestate")
+        || part.strip_prefix("state").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a file of this name in a PSP save's folder (`SAVEDATA/<game>/`) belongs to the save. All of them do but hidden
+/// files, save states and what [`NOT_PSP_SAVE`] and [`NOT_PSP_SAVE_NAMES`] name.
+pub fn is_allowed_psp_save_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.is_empty() || lower.starts_with('.') || lower.ends_with('~') || NOT_PSP_SAVE_NAMES.contains(&lower.as_str()) {
+        return false;
+    }
+    let mut parts = lower.split('.').skip(1).peekable();
+    while let Some(part) = parts.next() {
+        if is_state_part(part) || (parts.peek().is_none() && NOT_PSP_SAVE.contains(&part)) {
+            return false;
+        }
+    }
+    true
+}
 
 /// How many parts of `rest` name the PSP save's slot folder (`psp/PSP/SAVEDATA/<game>`: 4), if it is a file of one.
 fn psp_slot_parts(rest: &str) -> Option<usize> {
@@ -593,7 +680,8 @@ pub struct RestorePlan {
     /// Newer on the card, or just as old and different: stays. The backup keeps its copy.
     pub keep: Vec<String>,
     pub same: usize,
-    /// Listed, and missing from the folder, changed in size, or a place a backup never writes.
+    /// Listed, and missing from the folder, changed in size, or a place a backup never writes; and the other files of a PSP
+    /// save with such a file, which stay out with it.
     pub damaged: usize,
     pub free: Option<u64>,
     pub needed: u64,
@@ -643,11 +731,14 @@ pub fn compare(backup: &Path, storage: &Path, root: &Path) -> Result<RestorePlan
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(backup.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?)
         .map_err(|e| format!("The backup's list can't be read ({e}). Nothing was changed."))?;
     let mut plan = RestorePlan { dir: backup.to_path_buf(), new: Vec::new(), replace: Vec::new(), keep: Vec::new(), same: 0, damaged: 0, free: None, needed: 0 };
+    // PSP save slots of which the backup lacks a file: one that couldn't be read when it was made, or one refused below.
+    let mut broken: HashSet<String> = manifest.unreadable.iter().filter_map(|p| psp_slot(p)).map(str::to_string).collect();
     for item in manifest.items {
         let stored_ok = item.stored.starts_with("files/") && Path::new(&item.stored).components().all(|c| matches!(c, std::path::Component::Normal(_)));
         let held = backup.join(&item.stored);
         if !wanted(&item.path) || !stored_ok || !held.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == item.bytes) {
             plan.damaged += 1;
+            broken.extend(psp_slot(&item.path).map(str::to_string));
             continue;
         }
         let here = storage.join(&item.path);
@@ -666,6 +757,9 @@ pub fn compare(backup: &Path, storage: &Path, root: &Path) -> Result<RestorePlan
             plan.replace.push(item);
         }
     }
+    // A PSP save the backup doesn't hold whole stays out whole: PARAM.SFO and the pictures without their data, or beside
+    // another save's data, are a save the game never wrote.
+    plan.damaged += hold_slots(&mut plan.new, &mut plan.replace, &broken).len();
     // A PSP save with a file that stays (newer on the card) stays whole: no older DATA.BIN beside a newer PARAM.SFO.
     let held: HashSet<String> = plan.keep.iter().filter_map(|p| psp_slot(p)).map(str::to_string).collect();
     let more = hold_slots(&mut plan.new, &mut plan.replace, &held);
@@ -1010,14 +1104,138 @@ mod tests {
         assert!(!wanted("../x.srm") && !wanted("roms/../../x.srm") && !wanted("/roms/x.srm") && !wanted(""));
     }
 
+    /// What real games write into their slots, by any name: Metal Gear Solid: Peace Walker's `00000000.000`, inviZimals'
+    /// `GAMEDATA` without an ending. A list of known endings left them out of the backup without a word, and the save was
+    /// gone after flashing. Every test had used names from that list.
+    #[test]
+    fn a_psp_save_comes_back_whole_however_its_game_names_the_files() {
+        let d = TestDir::new("saves-psp-names");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        let slots: &[(&str, &[&str])] = &[
+            ("roms/psp/PSP/SAVEDATA/ULUS10509GAME", &["00000000.000", "PARAM.SFO", "ICON0.PNG"]),
+            ("roms/psp/PSP/SAVEDATA/UCES01241", &["GAMEDATA", "PARAM.SFO"]),
+            ("saves/psp/PSP/SAVEDATA/ULES01372", &["00000000.000", "PARAM.SFO"]),
+            ("roms/psp/RPG/PSP/SAVEDATA/ULUS10000", &["SAVE.S01", "monkey.key.dat", "PASSLOG", "SLOT1", "DATA00.BIN", "a.b.c", "SYSTEM.INI"]),
+        ];
+        let mut want = Vec::new();
+        for (slot, names) in slots {
+            for name in *names {
+                put(&storage, &format!("{slot}/{name}"), name, WHEN);
+                want.push(format!("{slot}/{name}"));
+            }
+            for name in ["client.p12", "payload.sh", "wifi.json", "game.ppst", "game.pstate"] {
+                put(&storage, &format!("{slot}/{name}"), "no save", WHEN);
+            }
+        }
+        want.sort();
+        let items = measure(&storage, &root, false).items;
+        assert_eq!(items.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), want);
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        let flashed = d.join("flashed");
+        let plan = compare(&b.dir, &flashed, &root).unwrap();
+        assert_eq!((plan.new.len(), plan.damaged), (want.len(), 0), "{plan:?}");
+        restore(&plan, &flashed, &root, WHEN, "1", &Progress::default()).unwrap();
+        for rel in &want {
+            assert_eq!(std::fs::read_to_string(flashed.join(rel)).unwrap(), Path::new(rel).file_name().unwrap().to_str().unwrap());
+        }
+    }
+
+    /// Secrets, scripts, logs and every kind of save state stay out of a PSP save's folder, in any case.
+    #[test]
+    fn secrets_scripts_and_states_in_a_psp_save_folder_are_no_save() {
+        for name in [
+            "client.p12", "CLIENT.P12", "cert.pem", "priv.key", "site.crt", "wifi.json", "notes.txt", "payload.sh", "x.exe", "x.so", "x.dll",
+            "a.zip", "a.tar", "a.tar.gz", "id_rsa", "id_ed25519", ".hidden", "wifi.json~", "Game.pstate", "Game.pstate1", "Game.pstate.auto.z",
+            "Game.pstate.png", "Game.ppst", "Game.state", "Game.state1", "Game.state.auto", "Game.state1.png", "Game.sstate", "Game.savestate", "",
+        ] {
+            for slot in ["roms/psp/PSP/SAVEDATA/ULUS10041", "roms/psp/RPG/PSP/SAVEDATA/ULUS10041", "saves/psp/PSP/SAVEDATA/ULUS10041"] {
+                assert!(!wanted(&format!("{slot}/{name}")), "{slot}/{name}");
+            }
+        }
+        assert!(wanted("roms/psp/Game.pstate"), "a state beside the game is one still");
+    }
+
+    /// An older, complete backup whose payload is damaged, refused, or couldn't be read when it was made: PARAM.SFO and the
+    /// pictures were put back without it, or beside another save's payload. The slot stays out whole, others come back.
+    #[test]
+    fn a_psp_slot_the_backup_does_not_hold_whole_stays_out_whole() {
+        let slot = "roms/psp/PSP/SAVEDATA/ULUS10509GAME";
+        let whole = "roms/psp/PSP/SAVEDATA/UCES01241";
+        type Spoil = fn(&Path, &mut Manifest);
+        let spoils: [(&str, Spoil); 4] = [
+            ("cut short", |dir, _| put(dir, "files/roms/psp/PSP/SAVEDATA/ULUS10509GAME/00000000.000", "cut", WHEN)),
+            ("missing", |dir, _| std::fs::remove_file(dir.join("files/roms/psp/PSP/SAVEDATA/ULUS10509GAME/00000000.000")).unwrap()),
+            ("refused", |_, m| m.items.iter_mut().filter(|i| i.path.ends_with(".000")).for_each(|i| i.path = i.path.replace(".000", ".exe"))),
+            ("unreadable", |_, m| {
+                let at = m.items.iter().position(|i| i.path.ends_with(".000")).unwrap();
+                let gone = m.items.remove(at);
+                m.unreadable.push(gone.path);
+            }),
+        ];
+        for (what, spoil) in spoils {
+            let d = TestDir::new("saves-psp-broken");
+            let (storage, root) = (d.join("s"), d.join("backups"));
+            let mut items = Vec::new();
+            for (s, name) in [(slot, "00000000.000"), (slot, "PARAM.SFO"), (slot, "ICON0.PNG"), (whole, "GAMEDATA"), (whole, "PARAM.SFO")] {
+                put(&storage, &format!("{s}/{name}"), "from the backup", WHEN);
+                items.push(Item { path: format!("{s}/{name}"), stored: String::new(), bytes: 15, modified: WHEN, sha256: None });
+            }
+            let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+            let mut manifest = b.manifest.clone();
+            spoil(&b.dir, &mut manifest);
+            std::fs::write(b.dir.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+            // Another, older save lies on the card; its ICON0.PNG is missing.
+            for name in ["00000000.000", "PARAM.SFO"] {
+                put(&storage, &format!("{slot}/{name}"), "on the card", WHEN - 3600);
+            }
+            std::fs::remove_file(storage.join(slot).join("ICON0.PNG")).unwrap();
+            std::fs::remove_dir_all(storage.join(whole)).unwrap();
+            let plan = compare(&b.dir, &storage, &root).unwrap();
+            assert!(plan.damaged >= 2, "{what}: said on the page: {plan:?}");
+            restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+            for name in ["00000000.000", "PARAM.SFO"] {
+                assert_eq!(std::fs::read_to_string(storage.join(slot).join(name)).unwrap(), "on the card", "{what}: {name}");
+            }
+            assert!(!storage.join(slot).join("ICON0.PNG").exists(), "{what}");
+            assert_eq!(std::fs::read_to_string(storage.join(whole).join("GAMEDATA")).unwrap(), "from the backup", "{what}");
+        }
+    }
+
     /// An archive or game image a player parked in a PSP save's folder stays out of the backup (and of Sync's and the web
     /// companion's saves), every file a game writes there goes in. Before, any file below `SAVEDATA/<game>/` counted.
     #[test]
     fn an_archive_parked_in_a_psp_save_folder_is_no_save() {
-        for rel in ["roms/psp/PSP/SAVEDATA/ULUS10041/DATA.BIN", "roms/psp/PSP/SAVEDATA/ULUS10041/PARAM.SFO", "roms/psp/PSP/SAVEDATA/ULUS10041/ICON0.PNG", "roms/psp/PSP/SAVEDATA/ULUS10041/PIC1.PNG", "roms/psp/PSP/SAVEDATA/ULUS10041/SND0.AT3", "roms/psp/PSP/SAVEDATA/ULUS10041/ICON1.PMF", "saves/psp/PSP/SAVEDATA/ULUS10041/SECURE.BIN"] {
+        for rel in [
+            "roms/psp/PSP/SAVEDATA/ULUS10041/DATA.BIN",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/PARAM.SFO",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/ICON0.PNG",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/PIC1.PNG",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/SND0.AT3",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/ICON1.PMF",
+            "saves/psp/PSP/SAVEDATA/ULUS10041/SECURE.BIN",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/SLOT0.DAT",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/GAME.SAV",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/SYSTEM.SYS",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/PROFILE.DATA",
+        ] {
             assert!(wanted(rel), "{rel}");
         }
-        for rel in ["roms/psp/PSP/SAVEDATA/ULUS10041/saves.zip", "roms/psp/PSP/SAVEDATA/ULUS10041/saves.7z", "roms/psp/PSP/SAVEDATA/ULUS10041/saves.RAR", "roms/psp/PSP/SAVEDATA/ULUS10041/Game.iso", "roms/psp/Sub/PSP/SAVEDATA/X/Game.cso", "saves/psp/PSP/SAVEDATA/X/Game.chd", "roms/psp/PSP/SAVEDATA/X/EBOOT.PBP"] {
+        for rel in [
+            "roms/psp/PSP/SAVEDATA/ULUS10041/saves.zip",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/saves.7z",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/saves.RAR",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/Game.iso",
+            "roms/psp/Sub/PSP/SAVEDATA/X/Game.cso",
+            "saves/psp/PSP/SAVEDATA/X/Game.chd",
+            "roms/psp/PSP/SAVEDATA/X/EBOOT.PBP",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/client.p12",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/cert.pem",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/priv.key",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/auth.json",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/notes.txt",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/run.sh",
+            "roms/psp/PSP/SAVEDATA/ULUS10041/debug.log",
+        ] {
             assert!(!wanted(rel), "{rel}");
         }
     }

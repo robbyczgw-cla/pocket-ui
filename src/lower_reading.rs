@@ -6,14 +6,43 @@
 use std::path::Path;
 
 /// The launch's extras (`SecondDisplay.prepareTopLaunch`, read by `PlayerSecond.from`).
-pub const EXTRAS: [&str; 8] = ["lowerManual", "lowerBoxBack", "lowerNote", "lowerTitle", "lowerInfo", "lowerControls", "lowerAchievements", "lowerMap"];
+/// All large assets (`lowerMaps`, `lowerGuideFiles`) are passed as newline-separated file paths, never raw text
+/// or bitmaps, so the Android Intent stays tiny and never hits the 1 MB Binder transaction limit.
+pub const EXTRAS: [&str; 12] = [
+    "lowerManual",
+    "lowerBoxBack",
+    "lowerNote",
+    "lowerTitle",
+    "lowerInfo",
+    "lowerControls",
+    "lowerAchievements",
+    "lowerMap",
+    "lowerMaps",
+    "lowerGuideFiles",
+    "lowerBookmark",
+    "lowerGameKey",
+];
 /// The theme's colours as ints (0xFFRRGGBB).
 pub const COLOUR_EXTRAS: [&str; 3] = ["lowerBg", "lowerFg", "lowerAccent"];
 
 /// The words `PlayerSecond.java` shows, by index (handed over translated, `labels`): the tiles of the desk's bar
 /// (Manual, Map, Box, Guide, Achievements, Screen off), Back, and the Guide page's headings (Notes, Controls, About
-/// the game).
-pub const LABELS: [&str; 10] = ["Manual", "Map", "Box", "Guide", "Achievements", "Screen off", "Back", "Notes", "Controls", "About the game"];
+/// the game, Walkthrough, Prev section, Next section).
+pub const LABELS: [&str; 13] = [
+    "Manual",
+    "Map",
+    "Box",
+    "Guide",
+    "Achievements",
+    "Screen off",
+    "Back",
+    "Notes",
+    "Controls",
+    "About the game",
+    "Walkthrough",
+    "Prev section",
+    "Next section",
+];
 
 /// `LABELS` in the interface's language.
 pub fn labels() -> Vec<String> {
@@ -24,6 +53,57 @@ pub fn labels() -> Vec<String> {
 const MAX_TEXT: usize = 4000;
 /// The longest achievements list handed over (a set rarely has more; each line is short).
 const MAX_ACHIEVEMENTS: usize = 400;
+/// Hard total UTF-16 byte ceiling for all `Reading` Intent extras combined (128 KiB: 8x under Android's 1 MiB Binder cap).
+pub const MAX_INTENT_EXTRAS_BYTES: usize = 128 * 1024;
+/// Per-list UTF-16 byte cap for `maps` and `guide_files` newline-separated path lists.
+pub const MAX_PATH_LIST_BYTES: usize = 32 * 1024;
+/// Hard UTF-16 byte cap for the `bookmark` JSON extra; larger JSON is omitted completely rather than sliced.
+pub const MAX_BOOKMARK_BYTES: usize = 8 * 1024;
+
+fn utf16_bytes(s: &str) -> usize {
+    s.encode_utf16().count() * 2
+}
+
+/// Joins newline-separated paths in priority order without exceeding `max_utf16_bytes`,
+/// never cutting a path mid-line.
+fn join_paths_within_budget<'a>(paths: impl IntoIterator<Item = &'a str>, max_utf16_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for line in paths {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let sep_bytes = if out.is_empty() { 0 } else { 2 }; // '\n' in UTF-16
+        let add_bytes = sep_bytes + utf16_bytes(trimmed);
+        if used.saturating_add(add_bytes) > max_utf16_bytes {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(trimmed);
+        used += add_bytes;
+    }
+    out
+}
+
+fn trim_utf16_bytes(s: &str, max_utf16_bytes: usize) -> String {
+    if utf16_bytes(s) <= max_utf16_bytes {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let cb = ch.len_utf16() * 2;
+        if used + cb > max_utf16_bytes {
+            break;
+        }
+        out.push(ch);
+        used += cb;
+    }
+    out
+}
 
 /// One game's reading for the lower display. Strings are empty where the game has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,9 +123,16 @@ pub struct Reading {
     pub controls: String,
     /// The game's achievements, one line each: `[x]` earned or `[ ]`, title, points, description.
     pub achievements: String,
-    /// The game's map on the card (`screenscraper::manual::map_on_card`: ScreenScraper's `maps`, or the player's own
-    /// picture in `<data>/maps/<system>/`).
+    /// The game's primary map on the card (`screenscraper::manual::map_on_card`, or first discovered map guide).
     pub map: String,
+    /// Newline-separated paths of all discovered maps and `_shared/` reference charts (zero Binder bloat).
+    pub maps: String,
+    /// Newline-separated paths of all discovered `.txt`/`.md` walkthrough files (read asynchronously by file path).
+    pub guide_files: String,
+    /// Initial Schema v2 bookmark JSON (`TableState`) restored when the lower companion opens.
+    pub bookmark: String,
+    /// Game identity (`"<system>\n<rom_path>"`) used for debounced JNI bookmark save-back.
+    pub game_key: String,
     /// The theme's page background, text and accent (0xRRGGBB, `palette::pal`).
     pub bg: u32,
     pub fg: u32,
@@ -53,11 +140,16 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// The game has a page of its own to read while playing (a manual, a box back, a note, a map): While playing › Manual &
-    /// notes starts on it; without, it starts on the console desk (the controls, the description and the achievements
-    /// stay a tap away).
+    /// The game has a page of its own to read while playing (a manual, a box back, a note, a map, or a walkthrough):
+    /// While playing › Manual & notes starts on it; without, it starts on the console desk (the controls, the
+    /// description and the achievements stay a tap away).
     pub fn has_own_pages(&self) -> bool {
-        !self.manual.is_empty() || !self.box_back.is_empty() || !self.note.trim().is_empty() || !self.map.is_empty()
+        !self.manual.is_empty()
+            || !self.box_back.is_empty()
+            || !self.note.trim().is_empty()
+            || !self.map.is_empty()
+            || !self.maps.is_empty()
+            || !self.guide_files.is_empty()
     }
 
     /// Anything at all to read.
@@ -66,14 +158,90 @@ impl Reading {
     }
 
     /// The extras as (name, value), in `EXTRAS` order.
-    pub fn strings(&self) -> [(&'static str, &str); 8] {
-        let v = [&self.manual, &self.box_back, &self.note, &self.title, &self.info, &self.controls, &self.achievements, &self.map];
+    pub fn strings(&self) -> [(&'static str, &str); 12] {
+        let v = [
+            &self.manual,
+            &self.box_back,
+            &self.note,
+            &self.title,
+            &self.info,
+            &self.controls,
+            &self.achievements,
+            &self.map,
+            &self.maps,
+            &self.guide_files,
+            &self.bookmark,
+            &self.game_key,
+        ];
         std::array::from_fn(|i| (EXTRAS[i], v[i].as_str()))
     }
 
     /// The colours as Android ints: opaque ARGB.
     pub fn colours(&self) -> [i32; 3] {
         [self.bg, self.fg, self.accent].map(|c| (0xff00_0000 | (c & 0x00ff_ffff)) as i32)
+    }
+
+    /// Total UTF-16 byte size of all string extras carried in the launch Intent.
+    pub fn intent_utf16_bytes(&self) -> usize {
+        self.strings().iter().map(|(_, v)| utf16_bytes(v)).sum()
+    }
+
+    /// Enforces [`MAX_INTENT_EXTRAS_BYTES`] across all extras so a game with huge map/guide/achievement
+    /// lists or oversized bookmark JSON can never exceed Android's 1 MiB Binder transaction limit.
+    /// Path lists are trimmed strictly on whole-line boundaries and oversized bookmark JSON is omitted
+    /// completely so no file path or JSON object is ever corrupted mid-string.
+    pub fn enforce_intent_budget(&mut self) {
+        self.maps = join_paths_within_budget(self.maps.lines(), MAX_PATH_LIST_BYTES);
+        self.guide_files = join_paths_within_budget(self.guide_files.lines(), MAX_PATH_LIST_BYTES);
+        if utf16_bytes(&self.bookmark) > MAX_BOOKMARK_BYTES {
+            self.bookmark.clear();
+        }
+
+        // Trim lowest-priority / largest fields cleanly if the combined payload still exceeds the hard ceiling.
+        let mut total = self.intent_utf16_bytes();
+        for list_field in [&mut self.guide_files, &mut self.maps] {
+            if total <= MAX_INTENT_EXTRAS_BYTES {
+                return;
+            }
+            let cur = utf16_bytes(list_field);
+            let excess = total - MAX_INTENT_EXTRAS_BYTES;
+            let keep = cur.saturating_sub(excess);
+            *list_field = join_paths_within_budget(list_field.lines(), keep);
+            let now_bytes = utf16_bytes(list_field);
+            total = total.saturating_sub(cur.saturating_sub(now_bytes));
+        }
+        for text_field in [&mut self.achievements, &mut self.info, &mut self.controls, &mut self.note] {
+            if total <= MAX_INTENT_EXTRAS_BYTES {
+                return;
+            }
+            let cur = utf16_bytes(text_field);
+            let excess = total - MAX_INTENT_EXTRAS_BYTES;
+            let keep = cur.saturating_sub(excess);
+            *text_field = trim_utf16_bytes(text_field, keep);
+            let now_bytes = utf16_bytes(text_field);
+            total = total.saturating_sub(cur.saturating_sub(now_bytes));
+        }
+        // Omit bookmark JSON completely if total still exceeds the ceiling (never truncate JSON mid-object).
+        if total > MAX_INTENT_EXTRAS_BYTES && !self.bookmark.is_empty() {
+            total = total.saturating_sub(utf16_bytes(&self.bookmark));
+            self.bookmark.clear();
+        }
+        // Final safety pass across remaining fields so the total ceiling is unconditionally guaranteed.
+        if total > MAX_INTENT_EXTRAS_BYTES && !self.title.is_empty() {
+            let cur = utf16_bytes(&self.title);
+            let keep = cur.saturating_sub(total - MAX_INTENT_EXTRAS_BYTES);
+            self.title = trim_utf16_bytes(&self.title, keep);
+            total = total.saturating_sub(cur.saturating_sub(utf16_bytes(&self.title)));
+        }
+        for path_field in [&mut self.box_back, &mut self.manual, &mut self.map, &mut self.game_key] {
+            if total <= MAX_INTENT_EXTRAS_BYTES {
+                return;
+            }
+            if !path_field.is_empty() {
+                total = total.saturating_sub(utf16_bytes(path_field));
+                path_field.clear();
+            }
+        }
     }
 }
 
@@ -89,14 +257,59 @@ pub fn read(data_dir: &Path, system: &str, rom: &Path, lang: &str, wiki: Option<
         })
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let note = crate::game_table::load_state(data_dir, system, rom).note.trim().to_string();
+    let state = crate::game_table::load_state(data_dir, system, rom);
+    let note = state.note.trim().to_string();
     let info = crate::screenscraper_facts::load(data_dir, system, rom)
         .and_then(|f| f.text_in(lang).map(str::to_string))
         .or_else(|| wiki.and_then(|t| crate::wiki_text::cached(data_dir, t)))
         .map(|t| cut(t.trim()))
         .unwrap_or_default();
-    let map = crate::screenscraper::manual::map_on_card(data_dir, system, rom).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    Reading { manual, box_back, note: cut(&note), info, map, ..Reading::default() }
+    let map_list: Vec<String> = crate::game_table::discover_maps(data_dir, system, rom)
+        .into_iter()
+        .filter(|g| !g.too_large)
+        .map(|g| g.path.to_string_lossy().into_owned())
+        .collect();
+    let map = crate::screenscraper::manual::map_on_card(data_dir, system, rom)
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| map_list.first().cloned())
+        .unwrap_or_default();
+    let maps = join_paths_within_budget(map_list.iter().map(String::as_str), MAX_PATH_LIST_BYTES);
+    let guide_list: Vec<String> = crate::game_table::discover_guides(data_dir, system, rom)
+        .into_iter()
+        .filter(|g| g.kind.is_text() && !g.too_large)
+        .map(|g| g.path.to_string_lossy().into_owned())
+        .collect();
+    let guide_files = join_paths_within_budget(guide_list.iter().map(String::as_str), MAX_PATH_LIST_BYTES);
+    let has_bookmark_content = !manual.is_empty()
+        || !box_back.is_empty()
+        || !note.is_empty()
+        || !map.is_empty()
+        || !maps.is_empty()
+        || !guide_files.is_empty();
+    let bookmark = if has_bookmark_content && state != crate::game_table::TableState::default() {
+        crate::guide_bookmark::encode_bookmark_json(&state)
+    } else {
+        String::new()
+    };
+    let game_key = if has_bookmark_content {
+        format!("{system}\n{}", rom.to_string_lossy())
+    } else {
+        String::new()
+    };
+    let mut reading = Reading {
+        manual,
+        box_back,
+        note: cut(&note),
+        info,
+        map,
+        maps,
+        guide_files,
+        bookmark,
+        game_key,
+        ..Reading::default()
+    };
+    reading.enforce_intent_budget();
+    reading
 }
 
 /// One game as the view starts it, for [`gather`].
@@ -139,6 +352,7 @@ pub fn gather(data_dir: &Path, game: &Game<'_>, lang: &str, pal: crate::palette:
     r.controls = controls_text(&card.lines());
     r.achievements = game.achievements.map(achievements_text).unwrap_or_default();
     (r.bg, r.fg, r.accent) = (pal.void, pal.chalk, pal.select);
+    r.enforce_intent_budget();
     r
 }
 
@@ -370,5 +584,119 @@ mod tests {
             }
             assert!(lines.len() >= 2 && lines.iter().skip(1).all(|l| l.contains(':') || l.ends_with('.')), "{system}: {controls}");
         }
+    }
+
+    /// Even with thousands of valid direct stem-matched map files, `discover_maps` and `Reading` enforce a hard
+    /// total UTF-16 budget well below Android's 1 MiB Binder transaction limit without ever splitting a path mid-line.
+    #[test]
+    fn reading_intent_extras_enforce_hard_binder_budget_with_thousands_of_maps() {
+        let d = tmp();
+        let data = d.path();
+        let rom = Path::new("/roms/snes/Quest.sfc");
+        let gdir = data.join("guides").join("snes");
+        std::fs::create_dir_all(&gdir).unwrap();
+        // Create 120 direct stem-matched map PNGs with long names (well above MAX_GAME_GUIDES).
+        for i in 0..120 {
+            let name = format!("Quest.{i:04}_{}.png", "map_region".repeat(12));
+            std::fs::write(gdir.join(name), b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let discovered = crate::game_table::discover_maps(data, "snes", rom);
+        assert!(
+            discovered.len() <= crate::game_table::MAX_GAME_GUIDES + crate::game_table::MAX_SHARED_GUIDES,
+            "direct stem-matched maps must be capped: got {}",
+            discovered.len()
+        );
+
+        let r = read(data, "snes", rom, "en", None);
+        assert!(r.intent_utf16_bytes() <= MAX_INTENT_EXTRAS_BYTES, "read() exceeded budget: {}", r.intent_utf16_bytes());
+        assert!(!r.map.is_empty(), "primary map preserved");
+        assert!(r.maps.lines().all(|l| l.ends_with(".png")), "no map path may be truncated mid-line");
+
+        // Synthetic 3,500-entry >1.4 MiB UTF-16 payload (mirrors the Binder transaction overflow scenario).
+        let huge_maps = (0..3500)
+            .map(|i| format!("/storage/emulated/0/ROMs/Guides/snes/Quest_long_region_path_{i:04}_{}.png", "x".repeat(140)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let huge_guides = (0..3500)
+            .map(|i| format!("/storage/emulated/0/ROMs/Guides/snes/Quest_long_walkthrough_{i:04}_{}.md", "y".repeat(140)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut synthetic = Reading {
+            map: "/storage/emulated/0/ROMs/Guides/snes/Quest.png".into(),
+            maps: huge_maps,
+            guide_files: huge_guides,
+            achievements: "A".repeat(40_000),
+            ..Reading::default()
+        };
+        assert!(synthetic.intent_utf16_bytes() > 1_048_576, "test fixture must exceed 1 MiB Binder limit before clamp");
+        synthetic.enforce_intent_budget();
+        assert!(
+            synthetic.intent_utf16_bytes() <= MAX_INTENT_EXTRAS_BYTES,
+            "enforced budget must stay <= {MAX_INTENT_EXTRAS_BYTES}, got {}",
+            synthetic.intent_utf16_bytes()
+        );
+        assert!(synthetic.maps.lines().all(|l| l.ends_with(".png")), "every kept map path must be intact");
+        assert!(synthetic.guide_files.lines().all(|l| l.ends_with(".md")), "every kept guide path must be intact");
+        assert!(synthetic.maps.lines().next().unwrap().contains("0000"), "highest-priority map kept first");
+    }
+
+    /// A saved bookmark with a 530,000-char `active_map` (over 1 MiB UTF-16 JSON) must be normalized on load
+    /// and any oversized bookmark JSON handed to `enforce_intent_budget` must be omitted completely rather than
+    /// exceeding `MAX_INTENT_EXTRAS_BYTES` or slicing JSON mid-object.
+    #[test]
+    fn oversized_bookmark_active_map_is_capped_and_never_blows_binder_budget() {
+        let d = tmp();
+        let data = d.path();
+        let rom = Path::new("/roms/snes/Quest.sfc");
+        let map_png = crate::screenscraper::path(data, crate::screenscraper::Face::Map, "snes", rom);
+        std::fs::create_dir_all(map_png.parent().unwrap()).unwrap();
+        std::fs::write(&map_png, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        // 1. Write a raw persisted state file containing a 530,000-char ASCII `active_map` (>1 MiB UTF-16).
+        let state_file = crate::guide_bookmark::state_path(data, "snes", rom);
+        std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+        let huge_name = "m".repeat(530_000);
+        let raw_json = format!(
+            "{{\"version\":2,\"active_map\":\"{huge_name}\",\"active_guide\":\"{huge_name}\",\"manual_page\":3}}"
+        );
+        std::fs::write(&state_file, &raw_json).unwrap();
+
+        let loaded = crate::guide_bookmark::load_state(data, "snes", rom);
+        assert!(
+            loaded.active_map.is_none(),
+            "oversized active_map must be dropped on load, got len {:?}",
+            loaded.active_map.as_ref().map(|s| s.len())
+        );
+        assert!(
+            loaded.active_guide.is_none(),
+            "oversized active_guide must be dropped on load, got len {:?}",
+            loaded.active_guide.as_ref().map(|s| s.len())
+        );
+        assert_eq!(loaded.manual_page, 3, "valid numeric bookmark fields remain intact");
+
+        let r = read(data, "snes", rom, "en", None);
+        assert!(
+            r.intent_utf16_bytes() <= MAX_INTENT_EXTRAS_BYTES,
+            "read() with oversized stored active_map must stay within budget, got {}",
+            r.intent_utf16_bytes()
+        );
+
+        // 2. Direct enforce_intent_budget() with a >1 MiB UTF-16 bookmark JSON omits it completely (never slices JSON).
+        let mut synthetic = Reading {
+            map: "/storage/emulated/0/ROMs/Guides/snes/Quest.png".into(),
+            bookmark: format!("{{\"version\":2,\"active_map\":\"{huge_name}\"}}"),
+            ..Reading::default()
+        };
+        assert!(synthetic.intent_utf16_bytes() > 1_048_576, "fixture must exceed 1 MiB UTF-16");
+        synthetic.enforce_intent_budget();
+        assert!(
+            synthetic.intent_utf16_bytes() <= MAX_INTENT_EXTRAS_BYTES,
+            "enforced budget must stay <= {MAX_INTENT_EXTRAS_BYTES}, got {}",
+            synthetic.intent_utf16_bytes()
+        );
+        assert!(
+            synthetic.bookmark.is_empty(),
+            "oversized bookmark JSON must be omitted completely, never truncated"
+        );
     }
 }

@@ -763,6 +763,9 @@ REWIND	TUA LẠI
 The graphics couldn't start: {s}	Không thể khởi động đồ họa: {s}
 The graphics couldn't start: no EGL configuration.	Không thể khởi động đồ họa: không có cấu hình EGL.
 Rewind is off. Switch it on under Speed, rumble, fan.	Tua lại đang tắt. Bật trong Tốc độ, rung, quạt.
+Rewind is too slow for this game on this handheld. It stays off for now.	Tua lại quá chậm với trò chơi này trên máy này. Tạm thời tính năng sẽ tắt.
+This game needs too much memory for rewind.	Trò chơi này cần quá nhiều bộ nhớ để tua lại.
+Rewind stopped working. It is back the next time you start the game.	Tua lại đã ngừng hoạt động. Tính năng sẽ trở lại khi bạn mở trò chơi lần sau.
 In-game save is newer: not resumed	Lưu trong game mới hơn: không tự tiếp tục
 Took over the DraStic save	Đã chuyển dữ liệu lưu từ DraStic
 Saved to slot {n}	Đã lưu vào ô {n}
@@ -1457,6 +1460,7 @@ Multiplayer	Nhiều người chơi
 No save states for ScummVM: START opens its own Save and Load	ScummVM không hỗ trợ lưu trạng thái: nhấn START để mở mục Lưu và Tải riêng
 No save states for PICO-8: carts keep their own saves	PICO-8 không hỗ trợ lưu trạng thái: băng game tự lưu dữ liệu riêng
 No save states for TIC-80: games keep their own saves	TIC-80 không hỗ trợ lưu trạng thái: game tự lưu dữ liệu riêng
+No save states for PC-98: games keep their own saves	PC-98 không hỗ trợ lưu trạng thái: game tự lưu dữ liệu riêng
 {s} needs a BIOS file in roms/bios: {s2} or {s3}	{s} cần tệp BIOS trong roms/bios: {s2} hoặc {s3}
 {s} needs a BIOS file in roms/bios: {s2}	{s} cần tệp BIOS trong roms/bios: {s2}
 
@@ -6796,6 +6800,8 @@ Game Boy Advance runs lighter	Game Boy Advance chạy nhẹ hơn
 Lighter than mGBA, with the same picture and in-game saves.	Nhẹ hơn mGBA, cùng hình ảnh và lưu trong game.
 Settings › Look › Text size	Cài đặt › Giao diện › Cỡ chữ
 Settings › Look › Layout › Cabinet	Cài đặt › Giao diện › Bố cục › Tủ game
+Settings › Look › Layout	Cài đặt › Giao diện › Bố cục
+Settings › Look › Cozy extras › Pocket TV	Cài đặt › Giao diện › Tiện ích ấm cúng › Pocket TV
 Settings › Playing › Emulators › Game Boy Advance	Cài đặt › Đang chơi › Trình giả lập › Game Boy Advance
 Old computer games start on disk	Game máy tính cũ mở bằng đĩa mềm
 Disks slide into the drive, ZX Spectrum tapes into the deck.	Đĩa mềm trượt vào ổ đĩa, băng ZX Spectrum vào hộc băng.
@@ -7497,6 +7503,7 @@ Protected standalone saves for 1 emulator app.	Đã bảo vệ dữ liệu lưu 
 Protected standalone saves for {n} emulator apps.	Đã bảo vệ dữ liệu lưu độc lập của {n} ứng dụng giả lập.
 Kept 1 newer or conflicting file in pocket-ui/ untouched.	Đã giữ nguyên 1 tệp mới hơn hoặc xung đột trong pocket-ui/.
 Kept {n} newer or conflicting files in pocket-ui/ untouched.	Đã giữ nguyên {n} tệp mới hơn hoặc xung đột trong pocket-ui/.
+Earlier versions are kept in pocket-ui/earlier-saves/.	Các phiên bản trước được giữ trong pocket-ui/earlier-saves/.
 Some files could not be mirrored. Check storage space and permissions.	Không thể sao chép một số tệp. Hãy kiểm tra dung lượng trống và quyền truy cập.
 Restored saves for 1 game from pocket-ui/.	Đã khôi phục dữ liệu lưu của 1 trò chơi từ pocket-ui/.
 Restored saves for {n} games from pocket-ui/.	Đã khôi phục dữ liệu lưu của {n} trò chơi từ pocket-ui/.
@@ -7692,3 +7699,374 @@ Look: {s}	Giao diện: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	Game mẫu. Chọn X để chơi tiếp khi bật máy.
 Pick how your shelf looks with your own games. X enables auto-resume.	Xem trước với game của bạn. Chọn X để chơi tiếp khi bật máy.
 Easy + Quick	Đơn giản + Nhanh
+{s} in {s2} is a link or a folder, not a game file	{s} trong {s2} là liên kết hoặc thư mục, không phải tệp trò chơi.
+Subtle	Nhẹ
+Authentic	Chuẩn
+Strong	Đậm
+Richer colours with lighter LCD shadows and a softer grid.	Màu sắc rực rỡ hơn với bóng LCD nhẹ và lưới dịu hơn.
+Balanced reflective LCD backing, drop shadows and pixel grid.	Nền LCD phản xạ, bóng đổ và lưới pixel cân bằng.
+Deeper LCD shadows, firmer grid and richer backing texture.	Bóng LCD sâu hơn, lưới rõ hơn và vân nền đậm hơn.
+Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.	Độ đậm của nền LCD phản xạ, bóng đổ và lưới pixel.\nNhẹ giữ màu sắc rực rỡ hơn với bóng LCD dịu nhẹ.\nChuẩn tái hiện đúng kiểu màn hình LCD phản xạ cổ điển.\nĐậm làm sâu bóng đổ, lưới pixel và vân nền hơn.
+CRT Phosphor	CRT phốt-pho
+Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.	Đường quét CRT nhẹ và mặt nạ phốt-pho, tối ưu cho 60 fps trên mọi máy cầm tay.
+Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.	Đường quét CRT nhẹ và mặt nạ phốt-pho giữ nguyên độ sáng chỉ trong một lần đọc texture, thiết kế cho đủ 60 fps trên mọi máy cầm tay. Trông như màn hình TV, không giống điểm ảnh gốc của máy.
+# Living Box Backs progress card labels
+Pokédex	Pokédex
+Money	Tiền
+File {n}	Tệp {n}
+Rupees	Rupee
+Sword	Kiếm
+Lv. {n}	Cấp {n}
+Armor	Giáp
+Heart pieces	Mảnh tim
+Skulltulas	Skulltula
+Masks	Mặt nạ
+Owl	Cú
+Exits	Lối ra
+Switches	Công tắc
+Caps	Mũ
+Courses	Màn chơi
+Secret	Bí mật
+Items	Vật phẩm
+Gear	Trang bị
+E-Tanks	Bình năng lượng
+Missiles	Tên lửa
+Supers	Siêu tên lửa
+P. Bombs	Bom năng lượng
+Cash	Tiền mặt
+Gil	Gil
+Espers	Esper
+Egg	Trứng
+Progress	Tiến độ
+Hard	Khó
+Cover & console	Ảnh bìa & máy
+Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.	Theo màu ảnh bìa của trò chơi đang chọn trên kệ và khi chơi, hoặc màu máy nếu không có ảnh bìa.
+Desk charge light	Đèn sạc để bàn
+Candlelight	Ánh nến
+Keep as is	Giữ nguyên
+Warm slow candlelight glow while Desk charge mode is on.	Ánh nến ấm áp chậm rãi khi chế độ sạc để bàn đang bật.
+Keeps your chosen stick light while Desk charge mode is on.	Giữ nguyên đèn cần analog đã chọn khi chế độ sạc để bàn đang bật.
+Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.	Tắt đèn cần analog khi chế độ sạc để bàn đang bật và khôi phục khi đánh thức kệ.
+Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.	Truy cập tệp trực tiếp giúp tải game nhanh hơn và mở khóa đủ ảnh bìa, gáy hộp và dữ liệu lưu. pocket-ui chỉ đọc game và hình ảnh ở đó.
+Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.	Nhấn A trước để cho phép truy cập mọi tệp (khuyên dùng). Chỉ muốn chọn một thư mục? Nhấn X để chọn.
+Allow all files access	Cho phép truy cập mọi tệp
+Recommended for direct files	Khuyên dùng cho tệp trực tiếp
+Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.	Truy cập tệp trực tiếp giúp tải game nhanh hơn và mở khóa đủ ảnh bìa, gáy hộp và dữ liệu lưu. Bạn vẫn có thể chọn một thư mục thay thế.
+Walkthrough	Hướng dẫn
+Prev section	Mục trước
+Next section	Mục sau
+< Sec	< Mục
+Sec >	Mục >
+No strategy guide found for this game.	Không tìm thấy hướng dẫn cho trò chơi này.
+Loading guide...	Đang tải hướng dẫn...
+Guide file is too large.	Tệp hướng dẫn quá lớn.
+Could not open this guide.	Không thể mở hướng dẫn này.
+No note saved for this game yet.	Chưa có ghi chú nào cho trò chơi này.
+Loading map...	Đang tải bản đồ...
+Loading page...	Đang tải trang...
+Map image is too large.	Ảnh bản đồ quá lớn.
+Page image is too large.	Ảnh trang quá lớn.
+This image format is not supported here.	Định dạng ảnh này không được hỗ trợ ở đây.
+Could not open this map.	Không thể mở bản đồ này.
+Could not open this page.	Không thể mở trang này.
+1 unplayed	1 chưa chơi
+{n} unplayed	{n} chưa chơi
+All played	Đã chơi hết
+Mystery Box	Hộp bí ẩn
+Try an unplayed game for 5 minutes	Chơi thử 5 phút một trò chưa từng mở
+From your unplayed shelf · 5-minute try	Từ kệ trò chưa chơi · Thử 5 phút
+Start 5-minute try	Bắt đầu thử 5 phút
+Play with a gentle reminder at 5 minutes. Never forces you out.	Chơi với lời nhắc nhẹ sau 5 phút. Không bao giờ ép thoát.
+Draw another	Rút trò khác
+Pick a different unplayed game from your shelf.	Chọn một trò chưa chơi khác trên kệ của bạn.
+Back to shelf	Về lại kệ
+Next Mystery Box	Hộp bí ẩn tiếp theo
+Add to Favourites and keep it on your shelf.	Thêm vào Yêu thích và giữ trên kệ của bạn.
+Jump right back in with no timer.	Vào chơi tiếp ngay không hẹn giờ.
+Draw another unplayed game for 5 minutes.	Rút thêm một trò chưa chơi khác trong 5 phút.
+5 minutes up. Quit anytime to favourite or try the next Mystery Box.	Đã đủ 5 phút. Thoát bất cứ lúc nào để yêu thích hoặc mở Hộp bí ẩn tiếp theo.
+You've tried every unplayed game on your shelf!	Bạn đã thử mọi trò chưa chơi trên kệ rồi!
+Under 1 min played	Đã chơi dưới 1 phút
+1 min played	Đã chơi 1 phút
+{n} min played	Đã chơi {n} phút
+Tuned for this game	Đã tinh chỉnh cho trò này
+Your settings win	Ưu tiên cài đặt của bạn
+Tuned for this game · Your settings win	Đã tinh chỉnh cho trò này · Ưu tiên cài đặt của bạn
+Reset to recommended	Đặt lại về mức khuyên dùng
+Clears your changes and restores the recommended settings for this game.	Xóa thay đổi của bạn và khôi phục cài đặt khuyên dùng cho trò này.
+Restored the recommended settings for this game.	Đã khôi phục cài đặt khuyên dùng cho trò này.
+Keeps snow effects smooth and frame pacing steady.	Giữ hiệu ứng tuyết mượt mà và nhịp khung hình ổn định.
+Enables accurate photo detection and camera framing.	Bật nhận diện ảnh chính xác và khung máy ảnh.
+A game is running. Try again after quitting.	Trò chơi đang chạy. Hãy thử lại sau khi thoát.
+Bezel PNG must be under 8 MB.	Tệp PNG khung viền phải nhỏ hơn 8 MB.
+File is not a valid PNG.	Tệp không phải là PNG hợp lệ.
+Bezel PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	Kích thước PNG khung viền ({s}x{s2}) vượt quá giới hạn ({s3}x{s4}).
+Could not decode bezel PNG.	Không thể giải mã tệp PNG khung viền.
+No transparent game window found in this PNG.	Không tìm thấy vùng cửa sổ trò chơi trong suốt trong PNG này.
+Could not encode bezel PNG.	Không thể mã hóa tệp PNG khung viền.
+Could not write bezel PNG data.	Không thể ghi dữ liệu PNG khung viền.
+Re-encoded bezel PNG exceeds 8 MB.	PNG khung viền sau khi mã hóa lại vượt quá 8 MB.
+Unknown base theme '{s}'.	Chủ đề gốc không xác định '{s}'.
+Invalid hex colour for '{s}': expected #RRGGBB.	Mã màu hex không hợp lệ cho '{s}': cần định dạng #RRGGBB.
+Theme name must use lowercase letters, numbers, hyphens or underscores (1 to 48 characters).	Tên chủ đề chỉ được dùng chữ thường, số, dấu gạch ngang hoặc gạch dưới (1 đến 48 ký tự).
+Theme JSON must be under 64 KB.	Tệp JSON chủ đề phải nhỏ hơn 64 KB.
+Invalid theme JSON: {s}	JSON chủ đề không hợp lệ: {s}
+Unsupported theme version {s}.	Phiên bản chủ đề không được hỗ trợ {s}.
+Theme JSON needs a non-empty name.	JSON chủ đề cần có tên không để trống.
+wallpaper.dim must be between 0.0 and 0.85.	wallpaper.dim phải nằm trong khoảng từ 0.0 đến 0.85.
+Invalid hex colour for 'cabinet.wood_dark': expected #RRGGBB.	Mã màu hex không hợp lệ cho 'cabinet.wood_dark': cần định dạng #RRGGBB.
+Invalid hex colour for 'cabinet.wood_light': expected #RRGGBB.	Mã màu hex không hợp lệ cho 'cabinet.wood_light': cần định dạng #RRGGBB.
+PNG file is too large.	Tệp PNG quá lớn.
+PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	Kích thước PNG ({s}x{s2}) vượt quá giới hạn ({s3}x{s4}).
+Could not decode PNG image.	Không thể giải mã hình ảnh PNG.
+Could not encode PNG.	Không thể mã hóa PNG.
+Could not write PNG data.	Không thể ghi dữ liệu PNG.
+Re-encoded wood PNG exceeds 1 MB.	PNG gỗ sau khi mã hóa lại vượt quá 1 MB.
+Re-encoded wallpaper PNG exceeds 4 MB.	PNG hình nền sau khi mã hóa lại vượt quá 4 MB.
+Wood texture PNG exceeds 1 MB.	PNG vân gỗ vượt quá 1 MB.
+Wallpaper PNG exceeds 4 MB.	PNG hình nền vượt quá 4 MB.
+Themes & bezels	Chủ đề và khung viền
+Custom JSON & PNG	JSON và PNG tùy chỉnh
+Upload failed.	Tải lên thất bại.
+Theme slug	Mã chủ đề
+Enter a theme slug first.	Hãy nhập mã chủ đề trước.
+Choose a theme JSON file.	Chọn tệp JSON chủ đề.
+Theme saved with automatic contrast fixes.	Đã lưu chủ đề kèm tự động chỉnh độ tương phản.
+Theme uploaded.	Đã tải chủ đề lên.
+Upload theme	Tải chủ đề lên
+Active	Đang dùng
+Custom wood	Gỗ tùy chỉnh
+Wallpaper	Hình nền
+Theme removed.	Đã xóa chủ đề.
+No custom themes uploaded yet.	Chưa tải lên chủ đề tùy chỉnh nào.
+Choose a bezel PNG file.	Chọn tệp PNG khung viền.
+Bezel uploaded.	Đã tải khung viền lên.
+Upload bezel	Tải khung viền lên
+Bezel removed.	Đã xóa khung viền.
+No custom bezels uploaded yet.	Chưa tải lên khung viền tùy chỉnh nào.
+Custom themes	Chủ đề tùy chỉnh
+Upload a JSON colour theme with optional wood texture and wallpaper PNGs. Low contrast text is adjusted automatically.	Tải lên chủ đề màu JSON kèm ảnh PNG vân gỗ và hình nền tùy chọn. Văn bản độ tương phản thấp sẽ tự động được chỉnh sửa.
+Optional wood PNG	PNG gỗ tùy chọn
+Optional wallpaper PNG	PNG hình nền tùy chọn
+Activate right away	Kích hoạt ngay
+Community bezels	Khung viền cộng đồng
+Upload a transparent PNG bezel for a console. The gameplay window is detected automatically.	Tải lên khung viền PNG trong suốt cho một hệ máy. Cửa sổ trò chơi sẽ được nhận diện tự động.
+Bezel PNG	PNG khung viền
+TV dock mode	Chế độ dock TV
+Switch to a TV profile when plugged into a TV or monitor, keeping your handheld settings untouched.	Chuyển sang hồ sơ TV khi kết nối TV hoặc màn hình mà không làm thay đổi cài đặt máy cầm tay.
+TV profile	Hồ sơ TV
+On TV	Trên TV
+Auto-dock on TV	Tự động dock trên TV
+External controller as Player 1	Tay cầm ngoài làm Người chơi 1
+Larger text on TV	Chữ lớn hơn trên TV
+TV layout	Bố cục TV
+TV screen frames	Khung màn hình TV
+TV safe area	Vùng an toàn TV
+TV audio	Âm thanh TV
+Automatically switches to your TV profile when plugged into a TV or monitor. Unplugging restores your handheld settings.	Tự động chuyển sang hồ sơ TV khi cắm vào TV hoặc màn hình. Rút cáp ra sẽ khôi phục cài đặt máy cầm tay.
+Makes a connected wireless or USB controller Player 1 on TV. Built-in controls take over if none is connected.	Đặt tay cầm không dây hoặc USB đã kết nối làm Người chơi 1 trên TV. Nút tích hợp sẽ điều khiển nếu không có tay cầm ngoài.
+Uses larger couch text when playing on a TV so menus stay easy to read from across the room.	Dùng cỡ chữ lớn hơn khi chơi trên TV để dễ đọc menu từ xa.
+Shelf layout used while docked on a TV. Your handheld layout stays unchanged.	Bố cục kệ dùng khi kết nối TV. Bố cục máy cầm tay giữ nguyên.
+Screen frames used while docked on a TV. Your handheld frame setting stays unchanged.	Khung màn hình dùng khi kết nối TV. Cài đặt máy cầm tay giữ nguyên.
+Adds an edge margin for TVs that trim the outer picture.	Thêm lề viền cho các mẫu TV bị cắt sát mép hình.
+Sends sound to the TV when supported. Headphones and wireless audio always keep priority.	Phát âm thanh ra TV khi được hỗ trợ. Tai nghe và âm thanh không dây luôn được ưu tiên.
+Same as handheld	Giống máy cầm tay
+Auto (TV)	Tự động (TV)
+Keep on handheld	Giữ trên máy cầm tay
+{s} is now Player 1 (TV mode)	{s} hiện là Người chơi 1 (chế độ TV)
+While charging	Khi đang sạc
+Always	Luôn bật
+Only unplayed	Chỉ game chưa chơi
+Pocket TV	Pocket TV
+Shows games from your shelf while idle, muted and capped on battery.	Hiển thị game trên kệ khi rảnh, tắt tiếng và giới hạn thời gian khi dùng pin.
+Start after	Bắt đầu sau
+Game pool	Nguồn game
+Battery limit	Giới hạn pin
+Live gameplay demos	Demo chơi trực tiếp
+All games played, showing full library	Tất cả game đã chơi, hiển thị toàn bộ thư viện
+Fav	Yêu thích
+Screen off is shorter than Pocket TV, so the screen turns off first.	Thời gian tắt màn hình ngắn hơn Pocket TV nên màn hình sẽ tắt trước.
+Start Pocket TV now	Bật Pocket TV ngay
+How long the shelf stays still before Pocket TV begins.	Thời gian kệ đứng yên trước khi Pocket TV bắt đầu.
+Choose all visible games or only games you have not played yet.	Chọn tất cả game đang hiển thị hoặc chỉ những game bạn chưa chơi.
+Stops Pocket TV on battery after this time so auto-sleep works as usual. Plugged in caps at 30 min.	Dừng Pocket TV khi dùng pin sau thời gian này để chế độ tự ngủ hoạt động bình thường. Khi cắm sạc giới hạn tối đa 30 phút.
+Runs supported classic games live without sound. Heavy consoles and low battery use the CRT slideshow.	Chạy trực tiếp không tiếng các game cổ điển được hỗ trợ. Hệ máy nặng và pin yếu dùng trình chiếu CRT.
+Preview Pocket TV right now on your shelf.	Xem trước Pocket TV ngay bây giờ trên kệ của bạn.
+Add a game to your shelf first to preview Pocket TV.	Hãy thêm một game vào kệ trước để xem trước Pocket TV.
+Pocket TV pauses below 20% battery. Plug in to preview.	Pocket TV tạm dừng khi pin dưới 20%. Hãy cắm sạc để xem trước.
+LIVE	TRỰC TIẾP
+Existing library found	Đã tìm thấy thư viện sẵn có
+Your original files stay untouched. Nothing is moved or replaced.	Tệp gốc của bạn vẫn nguyên vẹn. Không có gì bị di chuyển hay ghi đè.
+Save states only work in the exact emulator build that made them, so pocket-ui leaves them where they are. Your in-game saves come across safely.	Save state chỉ hoạt động đúng trên phiên bản trình giả lập đã tạo ra chúng nên pocket-ui giữ nguyên tại chỗ. Các file lưu trong game sẽ được chuyển sang an toàn.
+Import selected & continue	Nhập mục đã chọn và tiếp tục
+Skip for now	Bỏ qua lúc này
+Copy from second card	Sao chép từ thẻ thứ hai
+Import existing library	Nhập thư viện sẵn có
+Bring saves, favourites, ratings, play log and artwork from your existing folders. Originals stay untouched.	Nhập file lưu, mục yêu thích, đánh giá, lịch sử chơi và ảnh bìa từ thư mục sẵn có. Tệp gốc giữ nguyên.
+Existing game lists	Danh sách game sẵn có
+Favourites and ratings from your existing game lists.	Mục yêu thích và đánh giá từ danh sách game sẵn có của bạn.
+No game list found	Không tìm thấy danh sách game
+pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.	pocket-ui đọc gamelist.xml từ thư mục ROM của từng hệ máy, như roms/gba/gamelist.xml, và từ thư mục danh sách sẵn có. Hãy chép tệp vào đó rồi mở lại trang này.
+Your list favourites: {s}	Mục yêu thích trong danh sách: {s}
+No game on your shelf is marked as a favourite in your game lists.	Không có game nào trên kệ được đánh dấu yêu thích trong danh sách game của bạn.
+Your list ratings: {s}	Đánh giá trong danh sách: {s}
+No game on your shelf has a rating in your game lists.	Không có game nào trên kệ có đánh giá trong danh sách game của bạn.
+In-game saves	File lưu trong game
+In-game saves ({n})	File lưu trong game ({n})
+Favourites & ratings	Yêu thích và đánh giá
+Favourites ({n})	Yêu thích ({n})
+Ratings ({n})	Đánh giá ({n})
+Favourites ({n}) & ratings ({m})	Yêu thích ({n}) và đánh giá ({m})
+Play history ({n})	Lịch sử chơi ({n})
+Missing BIOS files	Tệp BIOS còn thiếu
+Missing BIOS files ({n})	Tệp BIOS còn thiếu ({n})
+Existing covers ({n})	Ảnh bìa sẵn có ({n})
+Existing pocket-ui settings	Cài đặt pocket-ui sẵn có
+Existing pocket-ui data	Dữ liệu pocket-ui sẵn có
+Scanning your folders…	Đang quét thư mục của bạn…
+Importing {n} of {m} items…	Đang nhập {n}/{m} mục…
+Importing {n} of {m} items{s}	Đang nhập {n}/{m} mục{s}
+{n} games across {m} systems, {k} covers ready in place.	{n} game thuộc {m} hệ máy, {k} ảnh bìa đã sẵn sàng tại chỗ.
+{n} games across {m} systems, 1 cover ready in place.	{n} game thuộc {m} hệ máy, 1 ảnh bìa đã sẵn sàng tại chỗ.
+{n} games across {m} systems ready in place.	{n} game thuộc {m} hệ máy đã sẵn sàng tại chỗ.
+Everything on this card is already ready in place.	Mọi thứ trên thẻ này đều đã sẵn sàng tại chỗ.
+{n} old save states found, left untouched.	Tìm thấy {n} save state cũ, vẫn giữ nguyên.
+{n} ready	{n} sẵn sàng
+{n} favs, {m} ratings	{n} yêu thích, {m} đánh giá
+{n} favourites	{n} yêu thích
+{n} ratings	{n} đánh giá
+1 favourite	1 mục yêu thích
+1 rating	1 đánh giá
+{n} play log entries	{n} mục lịch sử chơi
+details for {n} games	thông tin của {n} trò chơi
+details for 1 game	thông tin của 1 trò chơi
+Import	Nhập
+Imported 1 save safely. Originals stayed untouched.	Đã nhập an toàn 1 file lưu. Tệp gốc vẫn nguyên vẹn.
+Imported {n} saves safely. Originals stayed untouched.	Đã nhập an toàn {n} file lưu. Tệp gốc vẫn nguyên vẹn.
+Could not import saves. Check free space and storage access.	Không thể nhập file lưu. Hãy kiểm tra dung lượng trống và quyền truy cập bộ nhớ.
+Your existing pocket-ui saves stayed untouched.	Các file lưu pocket-ui sẵn có của bạn vẫn nguyên vẹn.
+All found saves are already in pocket-ui.	Tất cả file lưu tìm thấy đều đã có trong pocket-ui.
+No extra battery saves found.	Không tìm thấy thêm file lưu trong game nào.
+Could not finish importing. Your original files stayed untouched.	Không thể hoàn tất nhập dữ liệu. Tệp gốc của bạn vẫn nguyên vẹn.
+Nothing new to import. Your library is ready in place.	Không có gì mới để nhập. Thư viện của bạn đã sẵn sàng tại chỗ.
+Stopped after importing {s}. Originals stayed untouched.	Đã dừng sau khi nhập {s}. Tệp gốc vẫn nguyên vẹn.
+Imported {s}. Originals stayed untouched.	Đã nhập {s}. Tệp gốc vẫn nguyên vẹn.
+Migration bundle	Gói chuyển dữ liệu
+Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.	Chuyển file lưu game, mục yêu thích, lịch sử chơi và cài đặt sang thẻ SD mới trong một tệp duy nhất. Không bao giờ kèm khóa bí mật hay đăng nhập.
+Download migration bundle	Tải gói chuyển dữ liệu
+Restore migration bundle	Khôi phục gói chuyển dữ liệu
+Existing saves are backed up automatically before anything is replaced.	Các file lưu hiện có sẽ được sao lưu tự động trước khi thay thế.
+Restoring migration bundle…	Đang khôi phục gói chuyển dữ liệu…
+Could not restore the migration bundle.	Không thể khôi phục gói chuyển dữ liệu.
+Restored {n} saves and {m} data files.	Đã khôi phục {n} file lưu và {m} tệp dữ liệu.
+Not restored, as their folder is read-only on this device: {n}.	Không khôi phục vì thư mục của chúng chỉ đọc trên thiết bị này: {n}.
+Existing saves were backed up first.	Các file lưu hiện có đã được sao lưu trước.
+Connection lost while restoring. Reload the page and check your saves before trying again.	Mất kết nối trong khi khôi phục. Tải lại trang và kiểm tra các file lưu trước khi thử lại.
+How your games stand: Cabinet, Shelf, Easy or Split, with a live preview.	Cách trưng bày game: Tủ game, Kệ game, Đơn giản hoặc Chia đôi, có xem trước trực tiếp.
+Real box art for your games, fetched free online. No account, only game titles sent.	Ảnh bìa hộp game thật cho game của bạn, tải miễn phí trên mạng. Không cần tài khoản, chỉ gửi tên game.
+# Living Box Backs classic save readers
+Disc {n}	Đĩa {n}
+Castle cleared	Đã vượt lâu đài
+{n} of {m} souls	{n}/{m} linh hồn
+{n}% map	{n}% bản đồ
+{n} of {m} bosses	{n}/{m} trùm
+{n} of {m} gems	{n}/{m} ngọc
+{n} of {m} eggs	{n}/{m} trứng
+{n} of {m} dragons	{n}/{m} rồng
+Clear run	Lượt đã hoàn thành
+Card Lv. {n}	Thẻ Lv. {n}
+Cleared	Đã hoàn thành
+{n} of {m} super emeralds	{n}/{m} Siêu Ngọc Lục Bảo
+{n} of {m} emeralds	{n}/{m} Ngọc Lục Bảo
+Zone {n}	Khu {n}
+{n} of {m} stages	{n}/{m} màn
+1 perfect stage	1 màn hoàn hảo
+{n} perfect stages	{n} màn hoàn hảo
+{n} of {m} mana seeds	{n}/{m} hạt Mana
+1st Quest	Hành trình 1
+2nd Quest	Hành trình 2
+{n} of {m} Triforce	{n}/{m} mảnh Triforce
+{n} of {m} golden coins	{n}/{m} đồng vàng
+Advance Clear	Đã xong Chiến dịch nâng cao
+Campaign Clear	Đã xong Chiến dịch
+Field Training Clear	Đã xong Huấn luyện
+{n} of {m} War Room	{n}/{m} War Room
+{n} of {m} COs	{n}/{m} chỉ huy
+1 mission	1 nhiệm vụ
+{n} missions	{n} nhiệm vụ
+{n} of {m} training	{n}/{m} bài huấn luyện
+Rank #{n} {s}	Hạng #{n} {s}
+1 coin	1 xu
+{n} coins	{n} xu
+1 unit	1 đơn vị
+{n} units	{n} đơn vị
+Lives	Mạng
+Continues	Lượt tiếp
+Emeralds	Ngọc Lục Bảo
+Zones	Khu vực
+Castle	Lâu đài
+Souls	Linh hồn
+Stages	Màn chơi
+100-Point Stages	Màn 100 điểm
+Worlds	Thế giới
+Mana Seeds	Hạt Mana
+Quest	Hành trình
+Wooden	Gỗ
+Magical	Phép thuật
+Deaths	Lần gục
+Coins	Xu
+Golden Coins	Đồng vàng
+Field Training	Huấn luyện
+{n} cleared	Đã xong {n}
+Rank	Hạng
+Campaign	Chiến dịch
+Crystals	Pha lê
+Gems	Ngọc
+Dragons	Rồng
+Eggs	Trứng
+Homeworlds	Thế giới
+Extreme	Cực khó
+Keycard	Thẻ khóa
+Rations	Khẩu phần
+Stealth + Bandana	Tàng hình + Bandana
+Stealth	Tàng hình
+Bandana	Bandana
+Scenario	Kịch bản
+Healthy	Khỏe
+Caution	Cẩn thận
+Danger	Nguy hiểm
+Health	Sức khỏe
+Guardian Forces	Guardian Forces
+Units	Đơn vị
+Bosses	Trùm
+Overview	Tổng quan
+Full details	Chi tiết đầy đủ
+Story, facts and game connections.	Cốt truyện, thông tin và liên kết game.
+Developer, publisher, play time and more.	Nhà phát triển, nhà phát hành, thời gian chơi và hơn nữa.
+
+# The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
+how your games are shown	cách hiển thị game của bạn
+Pick how your games stand on Home. Your current look stays until you change it.	Chọn cách game của bạn xuất hiện trên Home. Giao diện hiện tại giữ nguyên cho đến khi bạn đổi.
+a little retro TV while your handheld rests	một chiếc TV retro nhỏ khi máy cầm tay nghỉ
+Turn your idle handheld into a cozy little TV. It is off until you choose it.	Biến máy cầm tay đang nghỉ thành chiếc TV nhỏ ấm cúng. Tính năng tắt cho đến khi bạn chọn.
+Living Box Backs	Mặt sau hộp sống động
+Turn a box to see your progress in over 70 games.	Xoay hộp để xem tiến trình của bạn trong hơn 70 game.
+Game details › SELECT	Chi tiết trò chơi › SELECT
+Arcade cabinet & clear cases	Máy arcade & hộp trong suốt
+In Cabinet, arcade games get their own machine and PlayStation games clear cases.	Trong Tủ game, game arcade có máy riêng và game PlayStation có hộp trong suốt.
+Your own themes	Chủ đề của riêng bạn
+Upload colour themes and screen frames in the Web companion.	Tải chủ đề màu và khung màn hình lên trong Web đồng hành.
+Press Y on Just Play and try an unplayed game for five minutes.	Nhấn Y ở Chơi ngay và thử một game chưa chơi trong năm phút.
+Pixel Transparency strength	Độ mạnh trong suốt pixel
+Choose Subtle, Authentic or Strong for your handheld games.	Chọn Nhẹ, Chuẩn hoặc Đậm cho các game máy cầm tay.
+Bring over saves and favourites. Your original files stay as they are.	Mang theo dữ liệu lưu và mục yêu thích. Tệp gốc của bạn giữ nguyên.
+Lights that match your game	Đèn hợp với game của bạn
+Choose Cover & console and the lights follow your game.	Chọn Ảnh bìa & máy và đèn sẽ đổi theo game.
+Connect a TV for bigger text and a wireless controller as Player 1.	Kết nối TV để có chữ lớn hơn và tay cầm không dây làm người chơi 1.
+Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.	Thẻ ROCKNIX của bạn đang ở khe 2. Hãy sao chép game, tệp BIOS, ảnh bìa và dữ liệu lưu từ đó. Thẻ cũ giữ nguyên.
+Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.	Sao chép từ thẻ ROCKNIX của bạn sang khe 1. Khi game đã có ở đây, bạn có thể mang theo cả mục yêu thích và thời gian chơi.
+Your handheld sleeps as usual.	Máy cầm tay ngủ như bình thường.
+Starts when idle on the charger.	Bắt đầu khi máy nghỉ và đang sạc.
+Starts when idle, on battery for a short while too.	Bắt đầu khi máy nghỉ, dùng pin thì chỉ một lúc ngắn.
+Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST cần ROM TOS trong Roms/bios: tos.img
+Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 cần các tệp Kickstart trong Roms/bios: kick40060.CD32 và kick40060.CD32.ext

@@ -40,8 +40,9 @@ pub unsafe extern "C" fn get_proc_address(name: *const c_char) -> *const c_void 
         return std::ptr::null();
     }
     let (gles, egl) = LIBS.get_or_init(|| {
-        let gles = Library::new("libGLESv2.so.2").ok();
-        let egl = Library::new(std::env::var("BRICK_EGL_LIB").unwrap_or_else(|_| "libEGL.so.1".into())).ok().and_then(|l| {
+        // The Smart Pro S has neither name: its Mali blob exports GLES and EGL itself (`brick_gl::egl_libraries`).
+        let gles = crate::brick_gbm::open_first(&crate::brick_gl::gles_libraries()).ok().map(|(l, _)| l);
+        let egl = crate::brick_gbm::open_first(&crate::brick_gl::egl_libraries()).ok().and_then(|(l, _)| {
             let f = *l.get::<GetProcAddress>(b"eglGetProcAddress").ok()?;
             Some((l, f))
         });
@@ -57,10 +58,23 @@ pub unsafe extern "C" fn get_proc_address(name: *const c_char) -> *const c_void 
 /// Whether new colour textures the core makes get their memory cleared (`tex_storage_2d`): the N64 core's GLideN64 (`core_loading`).
 static CLEAR_NEW_TEXTURES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The core about to load (its id, `core_options::core_id`). For Mupen64Plus-Next the textures GLideN64 makes for the N64's pictures
-/// are cleared when they are made (`tex_storage_2d`); `POCKET_CORE_BRICK_TEXZERO=0` leaves them as the driver gives them.
+/// Whether `tex_storage_2d` clears new textures for `id`: enabled by default for N64 GLideN64/ParaLLEl cores on
+/// PowerVR GE8300 boards (`Board::is_powervr`) and BaseOS devices (`board == None`) unless `POCKET_CORE_BRICK_TEXZERO=0`.
+/// On Mali-G57 (`Board::SmartProS`) it is off by default unless explicitly requested via `POCKET_CORE_BRICK_TEXZERO=1`.
+pub fn texzero_wanted(id: &str, var: Option<&std::ffi::OsStr>, board: Option<crate::brick_profile::Board>) -> bool {
+    if !matches!(id, "mupen64plus_next" | "parallel_n64") {
+        return false;
+    }
+    match var {
+        Some(v) => v != "0",
+        None => board.is_none_or(crate::brick_profile::Board::is_powervr),
+    }
+}
+
+/// The core about to load (its id, `core_options::core_id`). For N64 GLideN64/ParaLLEl cores on PowerVR and BaseOS
+/// boards, newly allocated picture textures are zero-cleared (`tex_storage_2d`).
 pub fn core_loading(id: &str) {
-    let on = id == "mupen64plus_next" && std::env::var_os("POCKET_CORE_BRICK_TEXZERO").map_or(true, |v| v != "0");
+    let on = texzero_wanted(id, std::env::var_os("POCKET_CORE_BRICK_TEXZERO").as_deref(), crate::brick_profile::board());
     CLEAR_NEW_TEXTURES.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -196,12 +210,41 @@ pub const CLAIM_WAIT_MAX: u32 = 120;
 pub const KEPT: usize = 5;
 
 /// Whether a 3D core puts its frames on the screen itself (`Direct`): `POCKET_CORE_BRICK_DIRECT=0` never, any other value wherever the
-/// screen's surface is; unset on the TrimUI Brick, where it was measured (2026-11-25). The Smart Pro and the Brick Pro wait for a
-/// device: the read-back as before.
+/// screen's surface is; unset on the TrimUI Brick and Brick Pro (shared A133P / PowerVR GE8300 / 1024x768 Null-WSI pipeline,
+/// guarded by `direct_screen_ok`, `shaders_available` and `SWAP_ERROR_LIMIT`). Smart Pro keeps read-back by default.
 pub fn direct_wanted(var: Option<&std::ffi::OsStr>, board: Option<crate::brick_profile::Board>) -> bool {
     match var {
         Some(v) => v != "0",
-        None => board == Some(crate::brick_profile::Board::Brick),
+        None => matches!(board, Some(crate::brick_profile::Board::Brick | crate::brick_profile::Board::BrickPro)),
+    }
+}
+
+/// Whether a Null-WSI window viewport matches what direct scanout expects on `board`.
+/// When the board is known, require its exact framebuffer dimensions so an unexpected panel
+/// or driver surface falls back cleanly to read-back instead of drawing mis-sized frames.
+pub fn direct_screen_ok(board: Option<crate::brick_profile::Board>, screen: (i32, i32)) -> bool {
+    if screen.0 <= 0 || screen.1 <= 0 {
+        return false;
+    }
+    match board {
+        Some(b) => {
+            let (w, h) = b.screen();
+            screen.0 as u32 == w && screen.1 as u32 == h
+        }
+        None => true,
+    }
+}
+
+/// The EGL window kind of a read-back context (`Egl::open`): on the Smart Pro S a GBM device on the DRM render node (`gbm-pbuffer`),
+/// which never competes with the bridge for the display's master role; the vendor's display of `eglGetDisplay(NULL)` elsewhere.
+/// The core draws into our framebuffer either way (`get_current_framebuffer`), so a context without a pbuffer works the same.
+/// `POCKET_CORE_BRICK_WINDOW` (`var`) names either kind for a test on another board.
+pub fn offscreen_window(var: Option<&std::ffi::OsStr>, board: Option<crate::brick_profile::Board>) -> &'static str {
+    match var.and_then(|v| v.to_str()) {
+        Some("pbuffer") => "pbuffer",
+        Some("gbm-pbuffer") => "gbm-pbuffer",
+        _ if board == Some(crate::brick_profile::Board::SmartProS) => "gbm-pbuffer",
+        _ => "pbuffer",
     }
 }
 
@@ -427,6 +470,8 @@ pub(crate) trait StateGl {
     unsafe fn clear_color_bit(&self);
     unsafe fn attach_color_tex(&self, fbo: u32, tex: u32);
     unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]);
+    /// `glReadBuffer` on the bound read framebuffer (ES 3).
+    unsafe fn set_read_buffer(&self, src: u32);
 }
 
 impl StateGl for glow::Context {
@@ -485,6 +530,7 @@ impl StateGl for glow::Context {
             0,
         );
     }
+    unsafe fn set_read_buffer(&self, src: u32) { self.read_buffer(src); }
     unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
         self.invalidate_framebuffer(target, attachments);
     }
@@ -747,6 +793,59 @@ unsafe fn rotate_ping_pong_fbo<G: StateGl>(
     presented
 }
 
+/// Runs `read` with the read framebuffer bound to `fbo`, `PIXEL_PACK_BUFFER` unbound, and pixel pack
+/// parameters reset (`PACK_ALIGNMENT=4`, `PACK_ROW_LENGTH=0`, `PACK_SKIP_ROWS=0`, `PACK_SKIP_PIXELS=0`),
+/// then restores every modified GL binding so cores that cache GL state or use PBO/row-length readbacks
+/// (such as GLideN64 in *Mario Kart 64*) never overflow `glReadPixels` or see clobbered state.
+unsafe fn with_pack_read_state<G: StateGl>(gl: &G, fbo: u32, es3: bool, read: impl FnOnce()) {
+    if es3 {
+        let prev_read_fb = gl.get_i32(glow::READ_FRAMEBUFFER_BINDING);
+        let prev_pack_buf = gl.get_i32(glow::PIXEL_PACK_BUFFER_BINDING);
+        let prev_pack = PACK_PIXEL.map(|p| gl.get_i32(p));
+        if prev_pack_buf != 0 {
+            gl.bind_buf(glow::PIXEL_PACK_BUFFER, None);
+        }
+        for (param, (&prev, &want)) in PACK_PIXEL.iter().zip(prev_pack.iter().zip(PACK_DEFAULTS.iter())) {
+            if prev != want {
+                gl.set_pixel_store(*param, want);
+            }
+        }
+        gl.bind_fb(glow::READ_FRAMEBUFFER, Some(fbo));
+        // The read buffer is our FBO's own state, and the core renders into that FBO: one that called
+        // glReadBuffer(GL_NONE) there would make glReadPixels fail (GL_INVALID_OPERATION). Set, then put back while
+        // our FBO is still bound.
+        let prev_read_buf = gl.get_i32(glow::READ_BUFFER);
+        if prev_read_buf != glow::COLOR_ATTACHMENT0 as i32 {
+            gl.set_read_buffer(glow::COLOR_ATTACHMENT0);
+        }
+        read();
+        if prev_read_buf != glow::COLOR_ATTACHMENT0 as i32 {
+            gl.set_read_buffer(prev_read_buf as u32);
+        }
+        gl.bind_fb(glow::READ_FRAMEBUFFER, (prev_read_fb > 0).then_some(prev_read_fb as u32));
+        for (param, (&prev, &want)) in PACK_PIXEL.iter().zip(prev_pack.iter().zip(PACK_DEFAULTS.iter())) {
+            if prev != want {
+                gl.set_pixel_store(*param, prev);
+            }
+        }
+        if prev_pack_buf != 0 {
+            gl.bind_buf(glow::PIXEL_PACK_BUFFER, Some(prev_pack_buf as u32));
+        }
+    } else {
+        let prev_fb = gl.get_i32(glow::FRAMEBUFFER_BINDING);
+        let prev_align = gl.get_i32(glow::PACK_ALIGNMENT);
+        if prev_align != 4 {
+            gl.set_pixel_store(glow::PACK_ALIGNMENT, 4);
+        }
+        gl.bind_fb(glow::FRAMEBUFFER, Some(fbo));
+        read();
+        gl.bind_fb(glow::FRAMEBUFFER, (prev_fb > 0).then_some(prev_fb as u32));
+        if prev_align != 4 {
+            gl.set_pixel_store(glow::PACK_ALIGNMENT, prev_align);
+        }
+    }
+}
+
 /// Minimal-state colour clear of the core FBO before `retro_run` (4 saved states instead of 41) so
 /// PowerVR TBDR fuses it as `LoadOp = CLEAR` into the core's next render pass at zero extra pass cost.
 unsafe fn clear_fbo_minimal<G: StateGl>(gl: &G, fbo: u32) {
@@ -804,13 +903,14 @@ impl BrickGles {
             return Err(format!("the core wants desktop OpenGL {major}.{minor}; this GPU has only GLES"));
         }
         let say: &mut dyn FnMut(String) = &mut |line| eprintln!("[hw] {line}");
-        let (egl, direct) = match direct_wanted(std::env::var_os("POCKET_CORE_BRICK_DIRECT").as_deref(), crate::brick_profile::board()) {
-            true => Self::open_direct(&mut *say),
+        let board = crate::brick_profile::board();
+        let (egl, direct) = match direct_wanted(std::env::var_os("POCKET_CORE_BRICK_DIRECT").as_deref(), board) {
+            true => Self::open_direct(board, &mut *say),
             false => (None, None),
         };
         let egl = match egl {
             Some(egl) => egl,
-            None => Egl::open("pbuffer", (16, 16), &mut *say).map_err(|f| format!("[hw] GL context: {f}"))?,
+            None => Egl::open(offscreen_window(std::env::var_os("POCKET_CORE_BRICK_WINDOW").as_deref(), crate::brick_profile::board()), (16, 16), &mut *say).map_err(|f| format!("[hw] GL context: {f}"))?,
         };
         if !egl.es3 && matches!(request.api, Api::Gles(3, _)) {
             return Err("the core wants GLES 3; only GLES 2 here".into());
@@ -839,7 +939,7 @@ impl BrickGles {
     /// The core's context on the screen's surface with the second context's renderer and overlay (`Direct`); None for the direct way
     /// (and the reason in the log) where any of it is missing: the bridge without its GPU path, no Null WSI (a computer), a shared
     /// context or a shader refused. The context is the screen's then all the same only when everything is there.
-    fn open_direct(say: &mut dyn FnMut(String)) -> (Option<Egl>, Option<Direct>) {
+    fn open_direct(board: Option<crate::brick_profile::Board>, say: &mut dyn FnMut(String)) -> (Option<Egl>, Option<Direct>) {
         // Three pages on the Null WSI: with two the swap waits for the flip (3.7 ms a frame for Super Mario 64, 52.9 fps), with three it
         // doesn't (1.5 ms, 54.9 fps; Brick, 2026-11-21). The variable is the WSI's own, read when the display is opened.
         if std::env::var_os("NULLWS_BUFFERS_COUNT").is_none() {
@@ -883,7 +983,7 @@ impl BrickGles {
             layer.map(|l| (l, overlay))
         };
         match made {
-            Ok((layer, overlay)) if egl.es3 && screen.0 > 0 && screen.1 > 0 => {
+            Ok((layer, overlay)) if egl.es3 && direct_screen_ok(board, screen) => {
                 let direct = Direct { screen, owner: Owner::default(), held: false, vao, layer, overlay, last: None, kept: Vec::new(), kept_next: 0, copy_fbos: None, fresh: false, shown: 0, draw: Duration::ZERO, swap: Duration::ZERO, worst: Duration::ZERO };
                 (Some(egl), Some(direct))
             }
@@ -902,8 +1002,9 @@ impl BrickGles {
             return Ok(());
         }
         let gl = &self.egl.gl;
+        let mid_game = self.size != (0, 0);
         // Preserve any directly bound frame before reallocating the ping-pong colour textures on a mid-game size change.
-        if self.size != (0, 0) {
+        if mid_game {
             if let Some(d) = self.direct.as_mut() {
                 // SAFETY: the core's context is current; its state is kept around the copy.
                 unsafe {
@@ -914,48 +1015,62 @@ impl BrickGles {
                 }
             }
         }
-        // SAFETY: the core's context is current.
-        unsafe {
-            for tex in self.colors {
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
-                for (p, v) in [
-                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-                ] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+        // SAFETY: the core's context is current. Mid-game resizes preserve and restore the core's GL state.
+        let res: Result<(), String> = unsafe {
+            let kept = mid_game.then(|| {
+                let k = Kept::take(gl);
+                Kept::neutral(gl, None);
+                k
+            });
+            let mut inner = || -> Result<(), String> {
+                for tex in self.colors {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
+                    for (p, v) in [
+                        (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                        (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    ] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+                    }
                 }
-            }
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-            if self.request.depth || self.request.stencil {
-                let rb = match self.depth {
-                    Some(rb) => rb,
-                    None => gl.create_renderbuffer()?,
-                };
-                self.depth = Some(rb);
-                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
-                let format = if self.request.stencil { glow::DEPTH24_STENCIL8 } else { glow::DEPTH_COMPONENT24 };
-                gl.renderbuffer_storage(glow::RENDERBUFFER, format, w as i32, h as i32);
-                gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
-                if self.request.stencil {
-                    gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+                if self.request.depth || self.request.stencil {
+                    let rb = match self.depth {
+                        Some(rb) => rb,
+                        None => gl.create_renderbuffer()?,
+                    };
+                    self.depth = Some(rb);
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+                    let format = if self.request.stencil { glow::DEPTH24_STENCIL8 } else { glow::DEPTH_COMPONENT24 };
+                    gl.renderbuffer_storage(glow::RENDERBUFFER, format, w as i32, h as i32);
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+                    gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
+                    if self.request.stencil {
+                        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
+                    }
                 }
-            }
-            // Clear both ping-pong textures once so PowerVR never exposes stale VRAM on first use.
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            for slot in [self.write_idx ^ 1, self.write_idx] {
-                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.colors[slot]), 0);
-                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-                if status != glow::FRAMEBUFFER_COMPLETE {
-                    return Err(format!("core framebuffer incomplete: {status:#x}"));
+                // Clear both ping-pong textures once so PowerVR/Mali never expose stale VRAM on first use.
+                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                for slot in [self.write_idx ^ 1, self.write_idx] {
+                    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.colors[slot]), 0);
+                    let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                    if status != glow::FRAMEBUFFER_COMPLETE {
+                        return Err(format!("core framebuffer incomplete: {status:#x}"));
+                    }
+                    gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
                 }
-                gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+                Ok(())
+            };
+            let outcome = inner();
+            if let Some(k) = kept {
+                k.put_back(gl);
             }
-        }
+            outcome
+        };
+        res?;
         self.pending_fbo_clear = false;
         hw_render::set_framebuffer(self.fbo.0.get());
         self.size = (w, h);
@@ -1016,14 +1131,15 @@ impl BrickGles {
         let format = if self.bgra { glow::BGRA } else { glow::RGBA };
         let t = Instant::now();
         self.rgba.resize(w as usize * h as usize * 4, 0);
-        // SAFETY: the core's context is current; the buffer holds w×h RGBA. The core may have left a pack buffer or an alignment
-        // bound: both are set for the read and the framebuffer bound again for the core after it.
+        // SAFETY: the core's context is current; the buffer holds w×h RGBA. Save/neutralise/restore all pixel-pack
+        // parameters and read-framebuffer bindings around `glReadPixels` so cores using PBOs or non-zero pack
+        // row-length/skip values (e.g. GLideN64 on Mario Kart 64) never overflow `self.rgba` or see clobbered state.
         unsafe {
             let gl = &self.egl.gl;
-            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-            gl.read_pixels(0, 0, w as i32, h as i32, format, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut self.rgba));
+            let rgba = &mut self.rgba;
+            with_pack_read_state(gl, self.fbo.0.get(), self.egl.es3, || {
+                gl.read_pixels(0, 0, w as i32, h as i32, format, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(rgba));
+            });
         }
         let read = t.elapsed();
         let data = upright_xrgb(&self.rgba, w as usize, h as usize, self.bgra, self.request.bottom_left_origin);
@@ -1487,7 +1603,7 @@ impl BrickGles {
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_wanted, upright_xrgb, Claimed, Owner, Step, CLAIM_AFTER, CLAIM_WAIT_MAX};
+    use super::{direct_screen_ok, direct_wanted, offscreen_window, upright_xrgb, Claimed, Owner, Step, CLAIM_AFTER, CLAIM_WAIT_MAX};
     use crate::brick_profile::Board;
     use std::ffi::OsStr;
 
@@ -1504,11 +1620,47 @@ mod tests {
 
     #[test]
     fn the_direct_way_is_the_bricks_by_default_and_the_switch_wins() {
-        assert!(direct_wanted(None, Some(Board::Brick)), "measured there: on by default");
-        assert!(!direct_wanted(None, Some(Board::SmartPro)) && !direct_wanted(None, Some(Board::BrickPro)), "no device to measure on: the read-back");
-        assert!(!direct_wanted(None, None), "dArkOS and computers run the same pocket-core: never on their own");
-        assert!(!direct_wanted(Some(OsStr::new("0")), Some(Board::Brick)), "0 switches it off");
-        assert!(direct_wanted(Some(OsStr::new("1")), None), "any other value asks for it anywhere (it falls back without a screen surface)");
+        assert!(direct_wanted(None, Some(Board::Brick)), "Brick: direct scanout on by default");
+        assert!(direct_wanted(None, Some(Board::BrickPro)), "Brick Pro shares the Brick GE8300 1024x768 pipeline");
+        assert!(!direct_wanted(None, Some(Board::SmartPro)), "Smart Pro keeps read-back by default");
+        assert!(!direct_wanted(None, Some(Board::SmartProS)), "Smart Pro S keeps read-back by default");
+        assert!(!direct_wanted(None, None), "host and non-Brick targets never enable direct scanout on their own");
+        assert!(!direct_wanted(Some(OsStr::new("0")), Some(Board::Brick)), "0 switches it off on Brick");
+        assert!(!direct_wanted(Some(OsStr::new("0")), Some(Board::BrickPro)), "0 switches it off on Brick Pro");
+        assert!(direct_wanted(Some(OsStr::new("1")), Some(Board::SmartPro)), "override still forces direct on Smart Pro");
+        assert!(direct_wanted(Some(OsStr::new("1")), None), "any non-zero value asks for it anywhere");
+        assert!(direct_screen_ok(Some(Board::Brick), (1024, 768)));
+        assert!(direct_screen_ok(Some(Board::BrickPro), (1024, 768)));
+        assert!(!direct_screen_ok(Some(Board::BrickPro), (768, 1024)), "rotated or mismatched viewport must fall back to read-back");
+        assert!(!direct_screen_ok(Some(Board::BrickPro), (0, 0)));
+        assert!(direct_screen_ok(Some(Board::SmartPro), (1280, 720)));
+        assert!(!direct_screen_ok(Some(Board::SmartPro), (1024, 768)));
+        assert!(direct_screen_ok(Some(Board::SmartProS), (1280, 720)));
+        assert!(!direct_screen_ok(Some(Board::SmartProS), (1024, 768)));
+        assert!(direct_screen_ok(None, (640, 480)) && !direct_screen_ok(None, (0, 480)));
+    }
+
+    #[test]
+    fn a_3d_core_on_the_smart_pro_s_reads_back_from_a_render_node_context_and_every_other_board_keeps_its_pbuffer() {
+        assert_eq!(offscreen_window(None, Some(Board::SmartProS)), "gbm-pbuffer", "Mali: a GBM render device, never the display's master");
+        for board in [Some(Board::Brick), Some(Board::BrickPro), Some(Board::SmartPro), None] {
+            assert_eq!(offscreen_window(None, board), "pbuffer", "{board:?}: PowerVR's own display, as before");
+        }
+        assert_eq!(offscreen_window(Some(OsStr::new("pbuffer")), Some(Board::SmartProS)), "pbuffer");
+        assert_eq!(offscreen_window(Some(OsStr::new("gbm-pbuffer")), Some(Board::Brick)), "gbm-pbuffer");
+        assert_eq!(offscreen_window(Some(OsStr::new("null")), Some(Board::Brick)), "pbuffer", "never the screen's window by a typo");
+    }
+
+    #[test]
+    fn texzero_applies_to_powervr_boards_and_skips_mali_smart_pro_s_by_default() {
+        use super::texzero_wanted;
+        assert!(texzero_wanted("mupen64plus_next", None, Some(Board::Brick)));
+        assert!(texzero_wanted("mupen64plus_next", None, Some(Board::SmartPro)));
+        assert!(texzero_wanted("mupen64plus_next", None, Some(Board::BrickPro)));
+        assert!(!texzero_wanted("mupen64plus_next", None, Some(Board::SmartProS)), "Mali-G57 does not need PowerVR texture zeroing");
+        assert!(texzero_wanted("mupen64plus_next", Some(OsStr::new("1")), Some(Board::SmartProS)), "explicit override wins");
+        assert!(!texzero_wanted("mupen64plus_next", Some(OsStr::new("0")), Some(Board::Brick)));
+        assert!(!texzero_wanted("ppsspp", None, Some(Board::Brick)));
     }
 
     #[test]
@@ -1653,7 +1805,7 @@ mod tests {
     }
 
     mod mock_gl_tests {
-        use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, Kept, KeptScope, StateGl, CLAIM_AFTER};
+        use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, with_pack_read_state, Kept, KeptScope, StateGl, CLAIM_AFTER};
         use std::cell::{Cell, RefCell};
         use std::collections::BTreeMap;
 
@@ -1706,6 +1858,7 @@ mod tests {
                 ints.insert(glow::PACK_ROW_LENGTH, 640);
                 ints.insert(glow::PACK_SKIP_ROWS, 1);
                 ints.insert(glow::PACK_SKIP_PIXELS, 3);
+                ints.insert(glow::READ_BUFFER, glow::COLOR_ATTACHMENT0 as i32);
 
                 let mut i4 = BTreeMap::new();
                 i4.insert(glow::VIEWPORT, [10, 20, 640, 480]);
@@ -1837,6 +1990,9 @@ mod tests {
             unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
                 self.events.borrow_mut().push(Event::InvalidateFb(target, attachments.to_vec()));
             }
+            unsafe fn set_read_buffer(&self, src: u32) {
+                self.ints.borrow_mut().insert(glow::READ_BUFFER, src as i32);
+            }
         }
 
         #[test]
@@ -1946,6 +2102,48 @@ mod tests {
         fn claim_after_is_reduced_well_below_half_second() {
             assert_eq!(CLAIM_AFTER, 8);
             assert!(CLAIM_AFTER < 15);
+        }
+
+        #[test]
+        fn read_back_neutralizes_pack_row_length_pbo_and_restores_core_state() {
+            let gl = MockStateGl::core_state();
+            let before_ints = gl.ints.borrow().clone();
+            let mut saw_read = false;
+
+            unsafe {
+                with_pack_read_state(&gl, 42, true, || {
+                    saw_read = true;
+                    let ints = gl.ints.borrow();
+                    assert_eq!(ints.get(&glow::READ_FRAMEBUFFER_BINDING), Some(&42), "reads from our FBO");
+                    assert_eq!(ints.get(&glow::DRAW_FRAMEBUFFER_BINDING), Some(&7), "leaves core DRAW_FRAMEBUFFER untouched");
+                    assert_eq!(ints.get(&glow::PIXEL_PACK_BUFFER_BINDING), Some(&0), "unbinds core PIXEL_PACK_BUFFER");
+                    assert_eq!(ints.get(&glow::PACK_ALIGNMENT), Some(&4), "sets tight 4-byte alignment");
+                    assert_eq!(ints.get(&glow::PACK_ROW_LENGTH), Some(&0), "resets PACK_ROW_LENGTH to prevent heap overwrite");
+                    assert_eq!(ints.get(&glow::PACK_SKIP_ROWS), Some(&0), "resets PACK_SKIP_ROWS to prevent heap overwrite");
+                    assert_eq!(ints.get(&glow::PACK_SKIP_PIXELS), Some(&0), "resets PACK_SKIP_PIXELS to prevent heap overwrite");
+                });
+            }
+
+            assert!(saw_read);
+            assert_eq!(*gl.ints.borrow(), before_ints, "all core pack and framebuffer bindings must be restored after read_back");
+        }
+
+        /// A core that called glReadBuffer(GL_NONE) on the FBO it renders into (ours): the read-back still reads
+        /// COLOR_ATTACHMENT0 and leaves the core's choice as it was. Red before: the read buffer was never looked at and
+        /// glReadPixels failed with GL_INVALID_OPERATION.
+        #[test]
+        fn read_back_reads_colour_attachment_zero_whatever_the_core_set_and_puts_it_back() {
+            let gl = MockStateGl::core_state();
+            gl.ints.borrow_mut().insert(glow::READ_BUFFER, glow::NONE as i32);
+            let before_ints = gl.ints.borrow().clone();
+            let mut saw = None;
+            unsafe {
+                with_pack_read_state(&gl, 42, true, || {
+                    saw = gl.ints.borrow().get(&glow::READ_BUFFER).copied();
+                });
+            }
+            assert_eq!(saw, Some(glow::COLOR_ATTACHMENT0 as i32), "the read-back reads the colour attachment");
+            assert_eq!(*gl.ints.borrow(), before_ints, "the core's read buffer is put back");
         }
     }
 }

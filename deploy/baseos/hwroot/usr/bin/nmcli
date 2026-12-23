@@ -1,0 +1,281 @@
+#!/bin/sh
+# Minimal nmcli shim over BaseOS's wpa_supplicant + wpa_cli for pocket-ui's Wi-Fi page.
+WPA_CLI=${BRICK_WPA_CLI:-wpa_cli}
+SOCKETS=${BRICK_WPA_SOCKETS:-/run/wpa_supplicant}
+IFACE=${BRICK_WIFI_IFACE:-wlan0}
+RFKILL=${BRICK_RFKILL:-/sys/class/rfkill}
+NET_CLASS=${BASEOS_NET_CLASS:-/sys/class/net}
+STATE=${BASEOS_STATE:-/tmp}
+WIFICTL=${BASEOS_WIFICTL:-$(dirname "$0")/wifictl}
+UDHCPC=${BASEOS_UDHCPC:-udhcpc}
+PIDOF=${BASEOS_PIDOF:-pidof}
+CONNECT_POLL=${BRICK_CONNECT_POLL:-0.25}
+IP=${BASEOS_IP:-ip}
+wpa() { "$WPA_CLI" -p "$SOCKETS" -i "$IFACE" "$@" 2>/dev/null; }
+# A wpa_cli command that has to answer OK (a refused value answers FAIL).
+ok() { [ "$(wpa "$@")" = OK ]; }
+# Bytes as hex: an SSID set this way reaches wpa_supplicant as it is, quotes and backslashes included.
+hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
+esc() { sed -e 's/\\/\\\\/g' -e 's/:/\\:/g'; }
+
+terse=0; fields=; gfields=; wait_s=30
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t) terse=1; shift ;;
+    -s|-p|-m) shift ;;
+    -e|-c) shift 2 ;;
+    -f) fields=$2; shift 2 ;;
+    -g) gfields=$2; terse=1; shift 2 ;;
+    -w) wait_s=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+obj=${1:-}; shift
+
+fail() { echo "Error: $2" >&2; exit "$1"; }
+
+cur_ssid() { wpa status | sed -n 's/^ssid=//p' | head -1; }
+cur_id() { wpa status | sed -n 's/^id=//p' | head -1; }
+state() { wpa status | sed -n 's/^wpa_state=//p' | head -1; }
+networks() { wpa list_networks | awk -F'\t' 'NR>1 && $1 ~ /^[0-9]+$/ { print $1 "\t" $2 "\t" $4 }'; }
+id_of_ssid() { networks | awk -F'\t' -v s="$1" '$2 == s { print $1; exit }'; }
+id_of_uuid() { echo "${1#baseos-net-}"; }
+dbm_to_pct() { awk -v d="$1" 'BEGIN { p = 2 * (d + 100); if (p < 0) p = 0; if (p > 100) p = 100; printf "%d", p }'; }
+security_of() { case "$1" in *WPA2*|*RSN*) echo WPA2 ;; *WPA*) echo WPA1 ;; *WEP*) echo WEP ;; *) echo "" ;; esac; }
+radio_on() {
+  for r in "$RFKILL"/rfkill*; do
+    [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && { [ "$(cat "$r/soft" 2>/dev/null)" = 1 ] || [ "$(cat "$r/hard" 2>/dev/null)" = 1 ] && return 1; return 0; }
+  done
+  return 1
+}
+
+# If wpa_cli status fails while the wireless interface is present (for example after rcS resets 8821cs with
+# rmmod/insmod, leaving an old wpa_supplicant wedged on the dead netdev), restart wpa_supplicant cleanly.
+ensure_wpa() {
+  wpa status >/dev/null && return 0
+  [ -d "$NET_CLASS/$IFACE" ] || return 1
+  [ -e "$STATE/wifi-off" ] && return 1
+  radio_on || return 1
+  [ -x "$WIFICTL" ] || return 1
+  "$WIFICTL" recover >/dev/null 2>&1 && wpa status >/dev/null
+}
+
+# Trigger an immediate DHCP renew/lease once association completes so the IP and Avahi .local arrive immediately
+# instead of waiting 20-60 s for udhcpc's backoff timer.
+kick_dhcp() {
+  _pids=$("$PIDOF" udhcpc 2>/dev/null || true)
+  if [ -n "$_pids" ]; then
+    # shellcheck disable=SC2086
+    kill -USR1 $_pids 2>/dev/null || :
+  else
+    "$UDHCPC" -i "$IFACE" -b >/dev/null 2>&1 || :
+  fi
+}
+
+# Connected to the network asked for (its id): a COMPLETED that still belongs to the network before does not count.
+wait_connected() { # seconds id
+  ticks=$(( $1 * 4 ))
+  n=0
+  while [ "$n" -lt "$ticks" ]; do
+    _status=$(wpa status)
+    st=$(printf '%s\n' "$_status" | sed -n 's/^wpa_state=//p' | head -1)
+    _id=$(printf '%s\n' "$_status" | sed -n 's/^id=//p' | head -1)
+    [ "$st" = COMPLETED ] && [ "$_id" = "$2" ] && return 0
+    case "$st" in 4WAY_HANDSHAKE|GROUP_HANDSHAKE) saw_handshake=1 ;; esac
+    sleep "$CONNECT_POLL"
+    n=$((n + 1))
+  done
+  return 1
+}
+has_ip() { "$IP" -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q ' inet '; }
+# An address from DHCP: success is only said once the interface has one (after a switch from another network the old
+# address is dropped first, so it cannot stand in for the new lease).
+wait_lease() { # seconds
+  ticks=$(( $1 * 4 ))
+  n=0
+  while [ "$n" -lt "$ticks" ]; do
+    has_ip && return 0
+    sleep "$CONNECT_POLL"
+    n=$((n + 1))
+  done
+  has_ip
+}
+# Joins network $1 (its id) and waits for the lease. select_network turns every other saved network off in wpa_supplicant;
+# they are all turned on again afterwards (also on failure, so the one before can come back), and only then saved, so no
+# other saved network is ever written as disabled.
+join() { # id seconds
+  prev=$(cur_id)
+  ok select_network "$1" || { wpa enable_network all >/dev/null; return 2; }
+  saw_handshake=
+  if ! wait_connected "$2" "$1"; then
+    wpa enable_network all >/dev/null
+    return 1
+  fi
+  wpa enable_network all >/dev/null
+  [ -n "$prev" ] && [ "$prev" != "$1" ] && "$IP" -4 addr flush dev "$IFACE" >/dev/null 2>&1
+  kick_dhcp
+  wait_lease "$2" || return 3
+  return 0
+}
+
+wifi_list() {
+  rescan=no; while [ $# -gt 0 ]; do case "$1" in --rescan) rescan=$2; shift ;; esac; shift; done
+  ensure_wpa || :
+  [ "$rescan" = yes ] && { wpa scan >/dev/null; sleep "${BRICK_SCAN_WAIT:-3}"; }
+  active=$(cur_ssid)
+  [ -n "$fields" ] || fields=IN-USE,SSID,SIGNAL,SECURITY
+  wpa scan_results | awk -F'\t' 'NR>1 && $5 != "" { print $3 "\t" $4 "\t" $5 }' | while IFS='	' read -r dbm flags ssid; do
+    pct=$(dbm_to_pct "$dbm"); sec=$(security_of "$flags")
+    line= first=1
+    for f in $(echo "$fields" | tr ',' ' '); do
+      case "$f" in
+        ACTIVE) [ "$ssid" = "$active" ] && v=yes || v=no ;;
+        IN-USE) [ "$ssid" = "$active" ] && v='*' || v= ;;
+        SSID) v=$ssid ;;
+        SIGNAL) v=$pct ;;
+        SECURITY) v=$sec ;;
+        *) v= ;;
+      esac
+      [ "$terse" = 1 ] && v=$(printf '%s' "$v" | esc)
+      # The separator goes in front of every field but the first, also after an empty first field (IN-USE of a network
+      # that is not the connected one): the columns stay where pocket-ui reads them.
+      if [ "$first" = 1 ]; then line=$v; first=0; else line=$line:$v; fi
+    done
+    echo "$line"
+  done
+}
+
+wifi_connect() {
+  ssid=$1; shift; psk=; hidden=
+  while [ $# -gt 0 ]; do case "$1" in password) psk=$2; shift ;; hidden) hidden=$2; shift ;; ifname) shift ;; esac; shift; done
+  radio_on || fail 1 "Wi-Fi is disabled."
+  ensure_wpa || :
+  id=$(id_of_ssid "$ssid"); made=
+  # A network this call added goes again when it does not work out; the others are turned on again.
+  undo() { [ -n "$made" ] && wpa remove_network "$id" >/dev/null; wpa enable_network all >/dev/null; wpa reconnect >/dev/null; }
+  if [ -z "$id" ] || [ -n "$psk" ]; then
+    if [ -z "$id" ]; then
+      wpa scan_results | awk -F'\t' -v s="$ssid" '$5 == s { f = 1 } END { exit !f }' || [ "$hidden" = yes ] || fail 10 "No network with SSID '$ssid' found."
+      id=$(wpa add_network)
+      case "$id" in ''|*[!0-9]*) fail 3 "Connection activation failed: the network could not be added." ;; esac
+      made=1
+      ok set_network "$id" ssid "$(hex "$ssid")" || { undo; fail 3 "Connection activation failed: the network name was refused."; }
+    fi
+    if [ -n "$psk" ]; then
+      # wpa_supplicant refuses a passphrase it cannot use (shorter than 8 or longer than 63 characters).
+      ok set_network "$id" psk "\"$psk\"" || { undo; fail 4 "Connection activation failed: Secrets were required, but not provided."; }
+    else
+      ok set_network "$id" key_mgmt NONE || { undo; fail 3 "Connection activation failed: the network was refused."; }
+    fi
+    if [ "$hidden" = yes ]; then ok set_network "$id" scan_ssid 1 || { undo; fail 3 "Connection activation failed: the network was refused."; }; fi
+  fi
+  join "$id" "$wait_s"; r=$?
+  if [ "$r" = 0 ]; then
+    wpa save_config >/dev/null
+    echo "Device '$IFACE' successfully activated with 'baseos-net-$id'."
+    exit 0
+  fi
+  if [ "$r" = 3 ]; then
+    # Joined, but no address: the network stays saved (its password was right), the failure is said.
+    wpa save_config >/dev/null
+    fail 3 "Connection activation failed: IP configuration could not be reserved (no DHCP lease in $wait_s seconds)."
+  fi
+  undo
+  [ "$r" = 2 ] && fail 3 "Connection activation failed: the network could not be selected."
+  if [ -n "$saw_handshake" ] && [ -n "$psk" ]; then fail 4 "Connection activation failed: Secrets were required, but not provided."; fi
+  fail 3 "Timeout expired ($wait_s seconds)"
+}
+
+connection_field() {
+  id=$(id_of_uuid "$1")
+  case "$2" in
+    802-11-wireless.ssid) networks | awk -F'\t' -v i="$id" '$1 == i { print $2 }' ;;
+    802-11-wireless.hidden) [ "$(wpa get_network "$id" scan_ssid)" = 1 ] && echo yes || echo no ;;
+    802-11-wireless-security.key-mgmt) case "$(wpa get_network "$id" key_mgmt)" in NONE) echo none ;; *) echo wpa-psk ;; esac ;;
+    802-11-wireless-security.psk) echo ;;
+    *) echo ;;
+  esac
+}
+
+case "$obj" in
+  radio)
+    case "${1:-}" in
+      wifi)
+        case "${2:-}" in
+          on|off) [ "$2" = on ] && v=0 || v=1; for r in "$RFKILL"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo "$v" >"$r/soft"; done ;;
+          *) if radio_on; then echo enabled; else echo disabled; fi ;;
+        esac ;;
+      *) fail 2 "unsupported" ;;
+    esac ;;
+  device|dev|d)
+    case "${1:-}" in
+      wifi|w)
+        case "${2:-list}" in
+          list|"") shift; [ "${1:-}" = list ] && shift; wifi_list "$@" ;;
+          rescan) ensure_wpa || :; wpa scan >/dev/null ;;
+          connect) shift 2; wifi_connect "$@" ;;
+          *) fail 2 "unsupported" ;;
+        esac ;;
+      show|status)
+        st=$(state); id=$(cur_id)
+        case "$st" in
+          COMPLETED) code="100 (connected)" ;;
+          ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE) code="50 (connecting (configuring))" ;;
+          *) code="30 (disconnected)" ;;
+        esac
+        [ "$st" = COMPLETED ] && [ -n "$id" ] && uuid="baseos-net-$id" || uuid=--
+        for f in $(echo "${gfields:-GENERAL.STATE,GENERAL.CON-UUID,GENERAL.REASON}" | tr ',' ' '); do
+          case "$f" in
+            GENERAL.STATE) echo "$code" ;;
+            GENERAL.CON-UUID) echo "$uuid" ;;
+            GENERAL.REASON) echo "0 (No reason given)" ;;
+            *) echo ;;
+          esac
+        done ;;
+      disconnect) wpa disconnect >/dev/null ;;
+      *) fail 2 "unsupported" ;;
+    esac ;;
+  connection|con|c)
+    verb=${1:-show}; [ $# -gt 0 ] && shift
+    case "$verb" in
+      show)
+        if [ "${1:-}" = uuid ] || [ "${1:-}" = id ]; then
+          key=$1; val=$2
+          [ "$key" = id ] && val="baseos-net-$(id_of_ssid "$val")"
+          for f in $(echo "$gfields" | tr ',' ' '); do connection_field "$val" "$f"; done
+        else
+          cur=$(cur_id); st=$(state)
+          networks | while IFS='	' read -r id ssid flags; do
+            on=no; stt=; [ "$id" = "$cur" ] && { on=yes; [ "$st" = COMPLETED ] && stt=activated || stt=activating; }
+            [ -n "$fields" ] || fields=NAME,UUID,TYPE,ACTIVE,STATE
+            line= first=1
+            for f in $(echo "$fields" | tr ',' ' '); do
+              case "$f" in NAME) v=$ssid ;; UUID) v=baseos-net-$id ;; TYPE) v=802-11-wireless ;; ACTIVE) v=$on ;; STATE) v=$stt ;; *) v= ;; esac
+              v=$(printf '%s' "$v" | esc)
+              if [ "$first" = 1 ]; then line=$v; first=0; else line=$line:$v; fi
+            done
+            echo "$line"
+          done
+        fi ;;
+      up)
+        ensure_wpa || :
+        [ "${1:-}" = uuid ] && id=$(id_of_uuid "$2") || id=$(id_of_ssid "$2")
+        [ -n "$id" ] || fail 10 "unknown connection"
+        join "$id" "$wait_s"; r=$?
+        if [ "$r" = 0 ]; then
+          echo "Connection successfully activated"
+          exit 0
+        fi
+        [ "$r" = 3 ] && fail 3 "Connection activation failed: IP configuration could not be reserved (no DHCP lease in $wait_s seconds)."
+        wpa reconnect >/dev/null
+        fail 3 "Timeout expired ($wait_s seconds)" ;;
+      delete)
+        if [ "${1:-}" = uuid ]; then id=$(id_of_uuid "$2"); else id=$(id_of_ssid "$2"); fi
+        [ -n "$id" ] || fail 10 "cannot delete unknown connection(s): '$2'."
+        wpa remove_network "$id" >/dev/null; wpa save_config >/dev/null
+        echo "Connection deleted." ;;
+      modify) exit 0 ;;
+      *) fail 2 "unsupported" ;;
+    esac ;;
+  *) fail 2 "unsupported" ;;
+esac

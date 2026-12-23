@@ -557,7 +557,7 @@ impl Bluetoothctl {
     /// `None` where there is no `bluetoothctl` (a desktop, the virtual device).
     pub fn system() -> Option<Bluetoothctl> {
         #[cfg(feature = "brick")]
-        if crate::device::brick() && crate::brick_profile::standalone() {
+        if crate::brick_profile::card_bluetooth() {
             let program = std::env::var_os("POCKETUI_BRICK_BLUETOOTHCTL").map(PathBuf::from)?;
             return program.exists().then(|| Bluetoothctl::with(program, None));
         }

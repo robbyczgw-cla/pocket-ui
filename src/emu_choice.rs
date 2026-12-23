@@ -561,6 +561,13 @@ pub fn installed(r: &Runner, system: &str, exists: impl Fn(&Path) -> bool) -> bo
         Kind::Standalone if r.emulator == "hakux" => exists(&crate::hakux::core_path())
             && exists(&Path::new(crate::hakux::DIR).join(crate::hakux::INFO_FILE))
             && exists(Path::new(crate::hakux::RETROARCH)),
+        // BaseOS H700 runs official PICO-8 through our bundled pico8-run wrapper when pico8_64 + pico8.dat are present.
+        Kind::Standalone if r.emulator == "pico-8" && crate::device::baseos_host() => {
+            exists(&crate::pico8_splore::baseos_launcher_path())
+                && crate::hostsys::bios_dir()
+                    .parent()
+                    .is_some_and(|roms| crate::pico8_splore::find_baseos_install(roms).is_some())
+        }
         Kind::Standalone => {
             let script = match (r.emulator.as_str(), system) {
                 ("mednafen", _) => "start_mednafen.sh".to_string(),
@@ -671,11 +678,13 @@ pub fn core_label(core: &str) -> String {
         "ppsspp" => "PPSSPP",
         "flycast" => "Flycast",
         "flycast2021" => "Flycast 2021",
+        "nodosumi" => "Nodosumi",
         "dsperate" => "DSperate",
         "melondsds" => "melonDS DS",
         "melonds" => "melonDS",
         "desmume" => "DeSmuME",
         "yabasanshiro" => "YabaSanshiro",
+        "yabause" => "Yabause",
         "beetle_saturn" => "Beetle Saturn",
         "kronos" => "Kronos",
         "dosbox_pure" => "DOSBox Pure",
@@ -688,6 +697,10 @@ pub fn core_label(core: &str) -> String {
         "puae" => "PUAE",
         "puae2021" => "PUAE 2021",
         "uae4arm" => "UAE4ARM",
+        "np2kai" => "Neko Project II Kai",
+        "vice_x64" => "VICE x64",
+        "fuse" => "Fuse",
+        "cap32" => "Caprice32",
         "neocd" => "NeoCD",
         "geolith" => "Geolith",
         "opera" => "Opera",
@@ -1312,6 +1325,24 @@ fn edited_cfg(text: &str, edits: &[(String, Option<String>)]) -> String {
 pub fn reload_cache() {
     let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+}
+
+/// Whether this host writes system.cfg itself (`write_system_cfg_brick`) rather than through ROCKNIX's shell functions:
+/// the Brick and BaseOS cards have no `/etc/profile.d/001-functions`, so the shell writer ends with status 2 there and a
+/// choice would live only in the cache until the next start.
+#[cfg(feature = "brick")]
+pub fn native_writer_here() -> bool {
+    crate::device::brick() || crate::baseos::host()
+}
+
+/// Writes `edits` into `file` with the writer this host takes (`native_writer_here`). Blocking: call it on a thread.
+#[cfg(feature = "brick")]
+pub fn write_here(edits: &[(String, Option<String>)], file: &Path) -> Result<(), String> {
+    if native_writer_here() {
+        write_system_cfg_brick(edits, file)
+    } else {
+        write_system_cfg(edits, None, Some(file), None)
+    }
 }
 
 /// `write_system_cfg` on a thread of its own, for the UI.
@@ -1959,6 +1990,45 @@ wait_lock() {
         assert!(write_system_cfg_brick(&[("x".to_string(), Some("a\nb".to_string()))], &file).is_err());
     }
 
+    /// BaseOS has no ROCKNIX shell functions: a Runs on choice goes through the native writer and is there for the next
+    /// process (a restart), not only in this run's cache. Red before: BaseOS took the shell writer, which ended with status 2.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_baseos_core_choice_is_written_natively_and_survives_a_restart() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_EMU_WRITE";
+        if let Ok(file) = std::env::var(CHILD) {
+            let file = Path::new(&file);
+            assert!(native_writer_here(), "BaseOS writes system.cfg itself");
+            let edits = vec![
+                ("n64.core".to_string(), Some("parallel_n64".to_string())),
+                ("psx[\"Game (USA).chd\"].core".to_string(), Some("swanstation".to_string())),
+                ("psx[\"Game (USA).chd\"].emulator".to_string(), Some("pocket-core".to_string())),
+                ("gba.core".to_string(), None),
+            ];
+            write_here(&edits, file).expect("saved on BaseOS");
+            return;
+        }
+        let dir = TestDir::new("baseos-emu-write");
+        let file = dir.join("system.cfg");
+        std::fs::write(&file, "audio.volume=60\ngba.core=gpsp\nn64.core=mupen64plus_next\n").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["emu_choice::tests::a_baseos_core_choice_is_written_natively_and_survives_a_restart", "--exact", "--nocapture"])
+            .env(CHILD, &file)
+            .env("POCKETUI_HOST", "baseos")
+            .env_remove("POCKETUI_DEVICE")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        // What the next start reads (`preload`): the new choices, the removed key gone, the rest kept.
+        let text = std::fs::read_to_string(&file).unwrap();
+        let cfg = Cfg::choices_only(&text);
+        assert_eq!(cfg.map.get("n64.core").map(String::as_str), Some("parallel_n64"), "{text}");
+        assert_eq!(cfg.map.get("psx[\"Game (USA).chd\"].core").map(String::as_str), Some("swanstation"), "{text}");
+        assert!(!cfg.map.contains_key("gba.core"), "{text}");
+        assert!(text.starts_with("audio.volume=60\n"), "{text}");
+    }
+
     #[cfg(feature = "brick")]
     #[test]
     fn a_brick_save_that_cannot_be_written_says_so() {
@@ -1978,6 +2048,24 @@ wait_lock() {
         let error = write_system_cfg(&[("gba.core".into(), Some("mgba".into()))], Some(&funcs), Some(&file), Some(&lock)).unwrap_err();
         assert!(error.contains("writer ended"), "a failed flush is not a successful settings save: {error}");
         assert!(!lock.exists(), "the failed writer releases its lock for the next attempt");
+    }
+
+    #[test]
+    fn extra_baseos_cores_have_clean_display_labels() {
+        for (id, want) in [
+            ("np2kai", "Neko Project II Kai"),
+            ("genesis_plus_gx", "Genesis Plus GX"),
+            ("puae", "PUAE"),
+            ("vice_x64", "VICE x64"),
+            ("bluemsx", "blueMSX"),
+            ("fuse", "Fuse"),
+            ("cap32", "Caprice32"),
+            ("hatari", "Hatari"),
+            ("mame2003_plus", "MAME 2003-Plus"),
+            ("opera", "Opera"),
+        ] {
+            assert_eq!(core_label(id), want, "{id}");
+        }
     }
 
 }

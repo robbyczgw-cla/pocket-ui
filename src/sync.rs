@@ -1383,6 +1383,17 @@ mod imp {
         crate::secret::load(Path::new(PASSWORD_PATH))
     }
 
+    /// FAT32 mounts without `quiet` refuse chmod with EPERM; accept that on card builds while surfacing real errors.
+    pub(super) fn accept_script_chmod(res: std::io::Result<()>) -> std::io::Result<()> {
+        #[cfg(feature = "brick")]
+        if let Err(ref e) = res {
+            if e.raw_os_error() == Some(libc::EPERM) {
+                return Ok(());
+            }
+        }
+        res
+    }
+
     /// Writes our script and drop-in, sets ROCKNIX's `syncthing.enabled` (so that it starts at boot too) and
     /// (re)starts the service. Returns the web interface password.
     pub fn enable() -> Result<String, String> {
@@ -1394,7 +1405,8 @@ mod imp {
         crate::fsutil::write_atomic(Path::new(SCRIPT_PATH), start_script().as_bytes()).map_err(|e| e.to_string())?;
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(SCRIPT_PATH, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+            accept_script_chmod(std::fs::set_permissions(SCRIPT_PATH, std::fs::Permissions::from_mode(0o700)))
+                .map_err(|e| e.to_string())?;
         }
         crate::fsutil::write_atomic(Path::new(DROPIN_PATH), dropin(Path::new(SCRIPT_PATH)).as_bytes()).map_err(|e| e.to_string())?;
         // system.cfg under ROCKNIX's lock (`system_cfg`), then the service.
@@ -2966,6 +2978,15 @@ mod tests {
         assert!(ids.contains(&"lower-roms".to_string()), "FAT32 case-variant bind-mount overlapped: {ids:?}");
         assert!(ids.contains(&"mnt-root".to_string()), "parent-of-mountpoint overlapped: {ids:?}");
         assert!(!ids.contains(&"other".to_string()), "unrelated BIOS folder untouched: {ids:?}");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn syncthing_enable_tolerates_fat32_chmod_eperm_only() {
+        assert!(imp::accept_script_chmod(Ok(())).is_ok());
+        assert!(imp::accept_script_chmod(Err(std::io::Error::from_raw_os_error(libc::EPERM))).is_ok());
+        assert!(imp::accept_script_chmod(Err(std::io::Error::from_raw_os_error(libc::EACCES))).is_err());
+        assert!(imp::accept_script_chmod(Err(std::io::Error::from_raw_os_error(libc::ENOENT))).is_err());
     }
 
     mod ownership {

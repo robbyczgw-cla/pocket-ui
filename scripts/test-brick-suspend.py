@@ -13,7 +13,8 @@ HELPERS = Path(__file__).resolve().parents[1] / 'deploy/brick/hwroot/usr/bin'
 
 
 class Suspend(unittest.TestCase):
-    def fixture(self, shell, outcome='success', wifi=True, radio='1', marker=False, bt=False):
+    def fixture(self, shell, outcome='success', wifi=True, radio='1', marker=False, bt=False, refused=0):
+        """`refused`: how often the kernel refuses "mem" as busy (exit 1, its success counter unchanged) before `outcome`."""
         tmp = tempfile.TemporaryDirectory(prefix='brick-suspend-test-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -41,7 +42,7 @@ class Suspend(unittest.TestCase):
         put('brightness', '42\n')
         if marker:
             put('tmp/system_suspend', 'pre-existing owner\n')
-        env = dict(os.environ, BRICK_SUSPEND_ROOT=str(root), BRICK_SUSPEND_SETTLE='0',
+        env = dict(os.environ, BRICK_SUSPEND_ROOT=str(root), BRICK_SUSPEND_SETTLE='0', BRICK_SUSPEND_RETRY_DELAY='0',
                    BRICK_SUSPEND_LOG=str(root / 'suspend.log'), BRICK_SYNC='/bin/true')
         env['BRICK_BT'] = executable('bt', f'''echo "bt $1" >>'{root}/calls'
 [ "$1" != start ] || sed -n 's/^SigIgn:[[:space:]]*//p' /proc/$$/status >'{root}/bt-sigign'
@@ -60,6 +61,7 @@ esac''' % ('echo 123' if wifi else 'exit 1'))
         enter = f'''echo enter >>'{root}/calls'
 test -e '{root}/tmp/system_suspend' || exit 4
 test "$(cat '{root}/brightness')" = 0 || exit 5
+[ "$(grep -c '^enter$' '{root}/calls')" -gt {refused} ] || exit 1
 '''
         if outcome in ('success', 'false-negative'):
             stats = root / 'sys/kernel/debug/suspend_stats'
@@ -91,7 +93,8 @@ test "$(cat '{root}/brightness')" = 0 || exit 5
                         self.assertEqual(result.returncode, 0 if outcome in ('success', 'false-negative') else 1,
                                          result.stderr)
                         calls = (root / 'calls').read_text()
-                        self.assertEqual(calls.count('enter\n'), 1, 'no surprise re-suspend after a wake')
+                        self.assertEqual(calls.count('enter\n'), 5 if outcome == 'failed' else 1,
+                                         'tried again only while the kernel refuses, no surprise re-suspend after a wake')
                         self.assertEqual('wpa start' in calls, wifi, 'restore only an originally running client')
                         self.assertEqual('ubus call service delete' in calls, wifi)
                         self.assertNotIn('bt sleep', calls, 'Bluetooth off in Settings stays off')
@@ -103,6 +106,19 @@ test "$(cat '{root}/brightness')" = 0 || exit 5
                         self.assertEqual((root / 'tmp/system_suspend').exists(), marker)
                         if marker:
                             self.assertEqual((root / 'tmp/system_suspend').read_text(), 'pre-existing owner\n')
+
+    def test_a_busy_kernel_right_after_the_power_key_is_asked_again(self):
+        # One refusal ("busy", right after the key's release) left the Brick awake and warm with its screen dark.
+        for shell in [['dash']] + ([['busybox', 'ash']] if shutil.which('busybox') else []):
+            for refused, slept in [(1, True), (4, True), (9, False)]:
+                with self.subTest(shell=shell, refused=refused):
+                    root, _, run = self.fixture(shell, refused=refused)
+                    result = run()
+                    calls = (root / 'calls').read_text()
+                    self.assertEqual(result.returncode, 0 if slept else 1, result.stderr)
+                    self.assertEqual(calls.count('enter\n'), refused + 1 if slept else 5)
+                    self.assertEqual(calls.count('ubus call service delete'), 1, 'the radios stop once, not per try')
+                    self.assertEqual((root / 'brightness').read_text().strip(), '42')
 
     def test_an_alarm_due_within_seconds_stops_nothing(self):
         # A switch-off alarm (or a test's safety alarm) about to ring would wake the Brick at once: no transition.
@@ -216,6 +232,43 @@ test "$(cat '{root}/brightness')" = 0 || exit 5
             f'udhcpc) echo {os.getpid()};;\n*) exit 1;;\nesac\n')
         self.assertEqual(run().returncode, 0)
         self.assertEqual(renewals, [True], 'a retained address alone does not restore the default route')
+
+    def test_hung_ubus_times_out_and_restores_screen_input_and_radios(self):
+        shells = [['dash']] + ([['busybox', 'ash']] if shutil.which('busybox') else [])
+        for shell in shells:
+            with self.subTest(shell=shell):
+                root, env, run = self.fixture(shell)
+                env['BRICK_SUSPEND_UBUS_TIMEOUT'] = '1'
+                Path(env['BRICK_UBUS']).write_text('#!/bin/sh\nexec sleep 20\n')
+                t0 = time.monotonic()
+                result = run()
+                elapsed = time.monotonic() - t0
+                self.assertNotEqual(result.returncode, 0)
+                self.assertLess(elapsed, 4.0, f'{shell}: hung ubus stalled suspend for {elapsed:.2f}s')
+                self.assertEqual((root / 'brightness').read_text().strip(), '42')
+                self.assertFalse((root / 'tmp/system_suspend').exists())
+                self.assertFalse((root / 'tmp/brick-suspend.lock').exists())
+                calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+                self.assertNotIn('enter\n', calls)
+                self.assertIn('wpa start', calls)
+
+    def test_audio_is_silenced_before_suspend_and_resumed_after_wake_or_failure(self):
+        shells = [['dash']] + ([['busybox', 'ash']] if shutil.which('busybox') else [])
+        for shell in shells:
+            for outcome in ['success', 'failed']:
+                with self.subTest(shell=shell, outcome=outcome):
+                    root, env, run = self.fixture(shell, outcome=outcome)
+                    vol = root / 'fake-volume'
+                    vol.write_text(f'#!/bin/sh\necho "volume $1" >>"{root}/calls"\n')
+                    vol.chmod(0o755)
+                    env['BRICK_VOLUME'] = str(vol)
+                    result = run()
+                    self.assertEqual(result.returncode, 0 if outcome == 'success' else 1, result.stderr)
+                    calls = (root / 'calls').read_text().splitlines()
+                    self.assertIn('volume suspend', calls)
+                    self.assertIn('volume resume', calls)
+                    self.assertLess(calls.index('volume suspend'), calls.index('enter'))
+                    self.assertGreater(calls.index('volume resume'), calls.index('enter'))
 
 
 if __name__ == '__main__':

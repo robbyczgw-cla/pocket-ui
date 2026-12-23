@@ -250,6 +250,19 @@ pub const BRICK_PPSSPP: &[(&str, &str)] = &[
     PPSSPP_GL,
 ];
 
+/// PSP defaults on the Smart Pro S (Allwinner A523, Mali-G57 MC1 capped at 600 MHz, 1280x720 panel):
+/// 2x internal resolution (`960x544`) with frameskip off, JIT, fast memory, and GLES backend, staying
+/// thermal-balanced within 1 GB LPDDR4 + 512 MB zram while remaining user-overridable.
+pub const SMARTPROS_PPSSPP: &[(&str, &str)] = &[
+    ("ppsspp_frameskip", "disabled"),
+    ("ppsspp_frameskiptype", "Number of frames"),
+    ("ppsspp_auto_frameskip", "disabled"),
+    ("ppsspp_internal_resolution", "960x544"),
+    ("ppsspp_cpu_core", "JIT"),
+    ("ppsspp_fast_memory", "enabled"),
+    PPSSPP_GL,
+];
+
 /// PSP everywhere pocket-core runs on Linux (`curation`): PPSSPP draws with OpenGL (ES), the only hardware context pocket-core
 /// gives a core (`hw_render`). ROCKNIX's RetroArch options set "vulkan" on RK3566 (retroarch-core-options.cfg), pocket-core
 /// reads those for 3D cores (`hw_render::retroarch_options`), and with "vulkan" PPSSPP asks only for Vulkan, gets a refusal
@@ -262,6 +275,16 @@ pub const PPSSPP_GL: (&str, &str) = ("ppsspp_backend", "opengl");
 pub const BRICK_MUPEN64: &[(&str, &str)] =
     &[("mupen64plus-EnableCopyColorToRDRAM", "Off"), ("mupen64plus-ThreadedRenderer", "True"), ("mupen64plus-EnableNativeResFactor", "1")];
 
+/// N64 defaults on the Smart Pro S (8x Cortex-A55, Mali-G57 MC1 capped at 600 MHz): 2x internal resolution (640x480)
+/// with the threaded renderer and fast default RDRAM copy off (per-game compatibility profiles still enable Async/Sync
+/// for titles that need framebuffer readbacks).
+pub const SMARTPROS_MUPEN64: &[(&str, &str)] = &[
+    ("mupen64plus-EnableCopyColorToRDRAM", "Off"),
+    ("mupen64plus-EnableCopyDepthToRDRAM", "Off"),
+    ("mupen64plus-ThreadedRenderer", "True"),
+    ("mupen64plus-EnableNativeResFactor", "2"),
+];
+
 /// Dreamcast (Flycast) defaults on the Brick card (`curation`).
 pub const BRICK_FLYCAST: &[(&str, &str)] = &[
     ("flycast_per_content_vmus", "VMU A1"),
@@ -270,6 +293,18 @@ pub const BRICK_FLYCAST: &[(&str, &str)] = &[
     ("flycast_alpha_sorting", "per-triangle (normal)"),
     ("flycast_anisotropic_filtering", "off"),
     ("flycast_mipmapping", "disabled"),
+];
+
+/// Dreamcast (Flycast) defaults on the Smart Pro S (Mali-G57 MC1 capped at 600 MHz): 640x480 native resolution with
+/// threaded rendering and per-triangle alpha sorting to stay cool and within 1 GB LPDDR4, while enabling hardware
+/// mipmapping and 4x anisotropic filtering that PowerVR GE8300 disables.
+pub const SMARTPROS_FLYCAST: &[(&str, &str)] = &[
+    ("flycast_per_content_vmus", "VMU A1"),
+    ("flycast_internal_resolution", "640x480"),
+    ("flycast_threaded_rendering", "enabled"),
+    ("flycast_alpha_sorting", "per-triangle (normal)"),
+    ("flycast_anisotropic_filtering", "4"),
+    ("flycast_mipmapping", "enabled"),
 ];
 
 const FLYCAST_HIDDEN: &[&str] = &[
@@ -326,11 +361,37 @@ pub fn add_game_defaults(options: &mut Vec<(&str, &str)>, core: &str, rom: &Path
     }
 }
 
+/// Hardware curation tier on Linux: PowerVR GE8300 TrimUI boards, Mali-G57 Smart Pro S, or standard Linux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BrickCuration {
+    Standard,
+    PowerVr,
+    SmartProS,
+}
+
+fn active_brick_curation() -> BrickCuration {
+    #[cfg(feature = "brick")]
+    {
+        match crate::brick_profile::board() {
+            Some(crate::brick_profile::Board::SmartProS) => BrickCuration::SmartProS,
+            Some(_) | None => BrickCuration::PowerVr,
+        }
+    }
+    #[cfg(not(feature = "brick"))]
+    {
+        BrickCuration::Standard
+    }
+}
+
 /// Curation by the core's file name without `_libretro.so` (`gambatte`, `mgba`, …).
 /// Checked against the option lists on the device (`pocket-core --dump-options`, 2026-10-21): gambatte,
 /// mgba, nestopia, snes9x, genesis_plus_gx, beetle_pce_fast, pcsx_rearmed, picodrive. The pinned Android
 /// Sega cores have additional defaults in `android_curation`; installed Linux profiles stay as before.
 pub fn curation(core: &str) -> Curation {
+    curation_for_profile(core, active_brick_curation())
+}
+
+pub(crate) fn curation_for_profile(core: &str, profile: BrickCuration) -> Curation {
     match core {
         // Game Boy and Game Boy Color. A DMG game gets its game-specific colours when the core knows
         // them (Auto), else the classic green. The start-up logo animation of an official boot ROM
@@ -539,8 +600,10 @@ pub fn curation(core: &str) -> Curation {
         },
         // Dreamcast. One memory card per game, as ROCKNIX's standalone Flycast keeps them; pocket-core
         // links it to that emulator's file (`vfs::share_flycast_vmus`), so saves carry over both ways.
-        // On the Brick card, Flycast keeps its fast PowerVR GE8300 defaults when selected as fallback.
-        "flycast" if cfg!(feature = "brick") => Curation { defaults: BRICK_FLYCAST, hidden: FLYCAST_HIDDEN, only: &[] },
+        // On PowerVR GE8300 TrimUI boards, Flycast keeps its fast PowerVR defaults; Smart Pro S (Mali-G57)
+        // keeps 640x480 threaded rendering while enabling hardware mipmapping and 4x anisotropic filtering.
+        "flycast" if profile == BrickCuration::PowerVr => Curation { defaults: BRICK_FLYCAST, hidden: FLYCAST_HIDDEN, only: &[] },
+        "flycast" if profile == BrickCuration::SmartProS => Curation { defaults: SMARTPROS_FLYCAST, hidden: FLYCAST_HIDDEN, only: &[] },
         "flycast" => Curation {
             defaults: &[("flycast_per_content_vmus", "VMU A1")],
             hidden: FLYCAST_HIDDEN,
@@ -569,7 +632,9 @@ pub fn curation(core: &str) -> Curation {
         // frameskip=disabled held full 30 real game fps / 60 Hz paced (8.9 ms core p50, 0 missed refreshes in steady
         // state, 0 ALSA xruns, 0 active dropped audio frames). Defaults only: a value chosen in Options › Emulator wins.
         // Auto frameskip stays off: it skips by the wall clock, and the player paces the core itself.
-        "ppsspp" if cfg!(feature = "brick") => Curation { defaults: BRICK_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
+        "ppsspp" if profile == BrickCuration::PowerVr => Curation { defaults: BRICK_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
+        // PSP on the Smart Pro S (Mali-G57 capped at 600 MHz, 1280x720 panel): 2x (960x544), frameskip off, JIT and fast memory.
+        "ppsspp" if profile == BrickCuration::SmartProS => Curation { defaults: SMARTPROS_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
         // PSP on every other Linux handheld, the small chips (H700, RK3566, RK3326) included since 0.8.1: OpenGL (ES) only
         // (`PPSSPP_GL`), the core's own speed defaults otherwise.
         "ppsspp" => Curation { defaults: &[PPSSPP_GL], hidden: &["ppsspp_backend"], only: &[] },
@@ -582,7 +647,10 @@ pub fn curation(core: &str) -> Curation {
         // RK3326 default) instead of 640x480: busy scenes waited for the GPU, Banjo-Kazooie's intro 37 -> 53 fps, Zelda's title
         // flight 41 -> 46 fps. The card has no Resolution row (`render_scale`). Defaults only: Options › Emulator wins, e.g. for
         // a game whose effect needs the copy.
-        "mupen64plus_next" if cfg!(feature = "brick") => Curation { defaults: BRICK_MUPEN64, ..Curation::default() },
+        "mupen64plus_next" if profile == BrickCuration::PowerVr => Curation { defaults: BRICK_MUPEN64, ..Curation::default() },
+        // N64 on the Smart Pro S (Mali-G57 capped at 600 MHz): 2x internal resolution (640x480) with threaded rendering;
+        // per-game compatibility profiles sit above this layer for games that need colour or depth readbacks.
+        "mupen64plus_next" if profile == BrickCuration::SmartProS => Curation { defaults: SMARTPROS_MUPEN64, ..Curation::default() },
         // dsperate_gpu3d_scale: Options → Picture → Resolution decides it where the handheld has the row (`render_scale`, its GPU
         // raster); elsewhere it stays 1, the software renderer. Read at load only (the core's "(restart)").
         "dsperate" => Curation {
@@ -1189,6 +1257,10 @@ pub struct CoreOptionsFile {
     /// that RetroArch value again on the next start instead of keeping `option.default`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retroarch_underlay: BTreeMap<String, String>,
+    /// Player-friendly summary of the matched per-game compatibility/performance profile (`game_profiles`), when one
+    /// applies to this game; drives the pause menu's "Tuned for this game" hint and "Reset to recommended" label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_summary: Option<String>,
 }
 
 /// A line of the pause menu's Emulator page: one of the core's categories (a page of its own) or an option. The page
@@ -1735,6 +1807,7 @@ mod tests {
             }],
             controls: Default::default(),
             retroarch_underlay: Default::default(),
+            profile_summary: None,
         };
         assert!(file.write(&path));
         assert_eq!(CoreOptionsFile::read(&path, Path::new("/roms/gbc/a.gbc")), Some(file));
@@ -2166,5 +2239,126 @@ mod tests {
             assert_eq!(f.get("flycast_anisotropic_filtering"), Some("off"));
             assert_eq!(f.get("flycast_mipmapping"), Some("disabled"));
         }
+        // Standard Linux, PowerVR GE8300, and Mali-G57 (Smart Pro S) stay cleanly separated.
+        assert_eq!(curation_for_profile("flycast", BrickCuration::Standard).defaults, &[("flycast_per_content_vmus", "VMU A1")]);
+        assert_eq!(curation_for_profile("ppsspp", BrickCuration::Standard).defaults, &[PPSSPP_GL]);
+        assert!(curation_for_profile("mupen64plus_next", BrickCuration::Standard).defaults.is_empty());
+        assert_eq!(curation_for_profile("flycast", BrickCuration::PowerVr).defaults, BRICK_FLYCAST);
+        assert_eq!(curation_for_profile("ppsspp", BrickCuration::PowerVr).defaults, BRICK_PPSSPP);
+        assert_eq!(curation_for_profile("mupen64plus_next", BrickCuration::PowerVr).defaults, BRICK_MUPEN64);
+        assert_eq!(curation_for_profile("flycast", BrickCuration::SmartProS).defaults, SMARTPROS_FLYCAST);
+        assert_eq!(curation_for_profile("ppsspp", BrickCuration::SmartProS).defaults, SMARTPROS_PPSSPP);
+        assert_eq!(curation_for_profile("mupen64plus_next", BrickCuration::SmartProS).defaults, SMARTPROS_MUPEN64);
+    }
+
+    #[test]
+    fn smartpros_mali_g57_3d_core_defaults_avoid_powervr_compromises_and_respect_overrides() {
+        let psp_defs_with_backend = || {
+            let mut defs = ppsspp_defs();
+            defs.push(def("ppsspp_backend", &["auto", "opengl", "vulkan"]));
+            defs
+        };
+        // PPSSPP on Smart Pro S: crisp 2x (960x544), no frameskip, JIT + fast memory, GLES backend bound,
+        // and user overrides still win for resolution while backend stays bound to OpenGL.
+        let mut psp = OptionSet::new(curation_for_profile("ppsspp", BrickCuration::SmartProS), &[]);
+        psp.declare(vec![], psp_defs_with_backend());
+        assert_eq!(psp.get("ppsspp_internal_resolution"), Some("960x544"), "Smart Pro S uses 2x PSP instead of PowerVR 480x272");
+        assert_eq!(psp.get("ppsspp_frameskip"), Some("disabled"));
+        assert_eq!(psp.get("ppsspp_auto_frameskip"), Some("disabled"));
+        assert_eq!(psp.get("ppsspp_cpu_core"), Some("JIT"));
+        assert_eq!(psp.get("ppsspp_fast_memory"), Some("enabled"));
+        assert_eq!(psp.get("ppsspp_backend"), Some("opengl"));
+        let mut psp_user = OptionSet::new(
+            curation_for_profile("ppsspp", BrickCuration::SmartProS),
+            &[("ppsspp_internal_resolution".into(), "480x272".into()), ("ppsspp_backend".into(), "vulkan".into())],
+        );
+        psp_user.declare(vec![], psp_defs_with_backend());
+        assert_eq!(psp_user.get("ppsspp_internal_resolution"), Some("480x272"), "player resolution override wins");
+        assert_eq!(psp_user.get("ppsspp_backend"), Some("opengl"), "GLES backend stays bound");
+
+        // Flycast on Smart Pro S: 640x480 threaded + per-triangle (thermal-safe under 600 MHz cap + 1 GB RAM),
+        // with hardware mipmapping and 4x anisotropic filtering enabled (unlike PowerVR GE8300).
+        let mut dc = OptionSet::new(curation_for_profile("flycast", BrickCuration::SmartProS), &[]);
+        dc.declare(
+            vec![],
+            vec![
+                def("flycast_per_content_vmus", &["disabled", "VMU A1"]),
+                def("flycast_internal_resolution", &["1280x960", "640x480"]),
+                def("flycast_threaded_rendering", &["disabled", "enabled"]),
+                def("flycast_alpha_sorting", &["per-pixel (accurate)", "per-triangle (normal)"]),
+                def("flycast_anisotropic_filtering", &["off", "2", "4", "8"]),
+                def("flycast_mipmapping", &["disabled", "enabled"]),
+            ],
+        );
+        assert_eq!(dc.get("flycast_per_content_vmus"), Some("VMU A1"));
+        assert_eq!(dc.get("flycast_internal_resolution"), Some("640x480"));
+        assert_eq!(dc.get("flycast_threaded_rendering"), Some("enabled"));
+        assert_eq!(dc.get("flycast_alpha_sorting"), Some("per-triangle (normal)"));
+        assert_eq!(dc.get("flycast_anisotropic_filtering"), Some("4"));
+        assert_eq!(dc.get("flycast_mipmapping"), Some("enabled"));
+
+        // Nodosumi on Smart Pro S: clean 640x480 + 1x RTT + fast hardware depth, debug hidden.
+        let mut nodo = OptionSet::new(curation_for_profile("nodosumi", BrickCuration::SmartProS), &[]);
+        nodo.declare(
+            vec![],
+            vec![
+                def("nodosumi_internal_resolution", &["1280x960", "640x480"]),
+                def("nodosumi_rtt_upscale", &["2x", "1x"]),
+                def("nodosumi_accurate_depth", &["enabled", "disabled"]),
+                def("nodosumi_bios", &["enabled", "disabled"]),
+                def("nodosumi_stats", &["enabled", "disabled"]),
+            ],
+        );
+        assert_eq!(nodo.get("nodosumi_internal_resolution"), Some("640x480"));
+        assert_eq!(nodo.get("nodosumi_rtt_upscale"), Some("1x"));
+        assert_eq!(nodo.get("nodosumi_accurate_depth"), Some("disabled"));
+
+        // Mupen64Plus-Next on Smart Pro S: 2x N64 (640x480) + threaded renderer, while per-game profiles
+        // (such as Ocarina of Time on DeviceTier::Mid) still override CopyColorToRDRAM above curation.
+        let mut n64 = OptionSet::new(curation_for_profile("mupen64plus_next", BrickCuration::SmartProS), &[]);
+        n64.declare(vec![], mupen64_defs());
+        assert_eq!(n64.get("mupen64plus-EnableNativeResFactor"), Some("2"), "Smart Pro S runs N64 at 2x instead of PowerVR 1x");
+        assert_eq!(n64.get("mupen64plus-ThreadedRenderer"), Some("True"));
+        assert_eq!(n64.get("mupen64plus-EnableCopyColorToRDRAM"), Some("Off"));
+
+        let oot_id = crate::game_profiles::RomIdentity {
+            game_code: Some("NZLE".into()),
+            game_code_base: Some("NZL".into()),
+            internal_name: Some("THE LEGEND OF ZELDA".into()),
+            file_stem: "Ocarina of Time (USA)".into(),
+            ..Default::default()
+        };
+        let resolved = crate::game_profiles::resolve(
+            "n64",
+            "mupen64plus_next",
+            &oot_id,
+            crate::device_tier::DeviceTier::Mid,
+            crate::game_profiles::Capabilities::default(),
+        );
+        let mut n64_oot = OptionSet::with_layers(
+            curation_for_profile("mupen64plus_next", BrickCuration::SmartProS),
+            &OptionLayers {
+                recommended: resolved.tier_owned_pairs(),
+                game_profile: resolved.game_owned_pairs(),
+                ..Default::default()
+            },
+        );
+        n64_oot.declare(vec![], mupen64_defs());
+        assert_eq!(n64_oot.get("mupen64plus-EnableNativeResFactor"), Some("2"), "Mid tier preserves Smart Pro S 2x N64");
+        assert_eq!(n64_oot.get("mupen64plus-EnableCopyColorToRDRAM"), Some("Async"), "per-game profile overrides default CopyColor");
+
+        // DSperate on Smart Pro S: software 1x (no Vulkan), automatic underrun-only frameskip.
+        let mut ds = OptionSet::new(curation_for_profile("dsperate", BrickCuration::SmartProS), &[]);
+        ds.declare(
+            vec![],
+            vec![
+                def("dsperate_frameskip", &["disabled", "auto", "slotplus"]),
+                def("dsperate_gpu3d_scale", &["1", "2", "3"]),
+                def("dsperate_slot2", &["empty", "rumble pak"]),
+            ],
+        );
+        assert_eq!(ds.get("dsperate_frameskip"), Some("auto"));
+        assert_eq!(ds.get("dsperate_gpu3d_scale"), Some("1"));
+        assert_eq!(ds.get("dsperate_slot2"), Some("empty"));
     }
 }

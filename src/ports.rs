@@ -82,27 +82,37 @@ struct Source {
     md5: String,
 }
 
-/// Non-experimental aarch64 ports, ready to run or not, sorted by title. On the TrimUI card, ports
-/// requiring missing controls, desktop graphics or a newer stock C library are left out.
+/// Non-experimental ports supported by this handheld, ready to run or not, sorted by title. On the standalone TrimUI
+/// and BaseOS cards, ports requiring missing controls, desktop graphics, Westonpack, RetroArch, or a newer C library
+/// are left out.
 pub fn parse_catalog(json: &[u8]) -> Vec<Port> {
-    let capabilities = trimui_capabilities();
-    parse_catalog_with(json, capabilities.as_deref(), &|launcher| Path::new(PORTS_DIR).join(launcher).exists())
+    let (capabilities, max_glibc) = match card_capabilities() {
+        Some((caps, glibc)) => (Some(caps), glibc),
+        None => (None, (2, 33)),
+    };
+    parse_catalog_with(json, capabilities.as_deref(), max_glibc, &|launcher| Path::new(PORTS_DIR).join(launcher).exists())
 }
 
 #[cfg(test)]
 fn parse_catalog_for(json: &[u8], capabilities: Option<&[&str]>) -> Vec<Port> {
-    parse_catalog_with(json, capabilities, &|_| false)
+    parse_catalog_with(json, capabilities, (2, 33), &|_| false)
+}
+
+#[cfg(test)]
+fn parse_catalog_for_glibc(json: &[u8], capabilities: Option<&[&str]>, max_glibc: (u32, u32)) -> Vec<Port> {
+    parse_catalog_with(json, capabilities, max_glibc, &|_| false)
 }
 
 /// `installed(launcher)`: a port that can't run here but is already on the card stays listed, so its Remove still
 /// takes the whole port away (the shelf's Delete would leave its folder behind).
-fn parse_catalog_with(json: &[u8], capabilities: Option<&[&str]>, installed: &dyn Fn(&str) -> bool) -> Vec<Port> {
+fn parse_catalog_with(json: &[u8], capabilities: Option<&[&str]>, max_glibc: (u32, u32), installed: &dyn Fn(&str) -> bool) -> Vec<Port> {
     let Ok(catalog) = serde_json::from_slice::<Catalog>(json) else { return Vec::new() };
+    let allow_armhf = capabilities.is_some_and(|caps| caps.contains(&"armhf"));
     let mut ports: Vec<Port> = catalog
         .ports
         .into_values()
-        .filter(|e| !e.attr.exp && e.attr.arch.iter().any(|a| a == "aarch64"))
-        .filter(|e| capabilities.is_none_or(|caps| requirements_match(&e.attr.reqs, caps) && stock_glibc_supports(e.attr.min_glibc.as_deref())
+        .filter(|e| !e.attr.exp && e.attr.arch.iter().any(|a| a == "aarch64" || (allow_armhf && a == "armhf")))
+        .filter(|e| capabilities.is_none_or(|caps| requirements_match(&e.attr.reqs, caps) && stock_glibc_supports_max(e.attr.min_glibc.as_deref(), max_glibc)
             && (!unsupported_on_trimui(&e.name, &e.attr.runtime) || e.items.iter().find(|i| i.ends_with(".sh")).is_some_and(|l| installed(l)))))
         .filter_map(|e| {
             let remove_only = capabilities.is_some() && unsupported_on_trimui(&e.name, &e.attr.runtime);
@@ -127,7 +137,7 @@ fn parse_catalog_with(json: &[u8], capabilities: Option<&[&str]>, installed: &dy
     ports
 }
 
-/// The standalone card owns this runtime. Cards started inside another system leave PortMaster to it.
+/// The standalone TrimUI card owns this runtime. Cards started inside another system leave PortMaster to it.
 pub fn trimui_standalone() -> bool {
     #[cfg(feature = "brick")]
     { crate::device::brick() && crate::brick_profile::standalone() }
@@ -135,13 +145,52 @@ pub fn trimui_standalone() -> bool {
     { false }
 }
 
+/// BaseOS on Anbernic H700 runs the same card-owned PortMaster helper and runtime architecture.
+pub fn baseos_standalone() -> bool {
+    crate::device::baseos_host()
+}
+
+/// Any card-owned standalone PortMaster runtime (TrimUI Brick/Smart Pro or BaseOS H700).
+pub fn card_standalone() -> bool {
+    trimui_standalone() || baseos_standalone()
+}
+
 /// Whether the existing PortMaster browser can install games on this system.
 pub fn offered() -> bool {
     // PortMaster is a Linux program: Android's handheld view has none (`device::ANDROID_HIDES`'s kind of row).
     if crate::device::android_profile() { return false; }
+    if baseos_standalone() { return true; }
     #[cfg(feature = "brick")]
     if crate::device::brick() { return crate::brick_profile::standalone(); }
     true
+}
+
+/// PortMaster capabilities for BaseOS 1.6.0 on Anbernic H700 (64-bit aarch64 + 32-bit armhf userspace,
+/// Mali-G31 GLES + Vulkan 1.1, GLIBC 2.35, 1 GB RAM; desktop OpenGL is not claimed).
+pub fn baseos_capabilities_for(model: Option<crate::device::Model>) -> Vec<&'static str> {
+    let mut caps = vec!["aarch64", "armhf", "vulkan", "1gb", "analog_0"];
+    let (screen, sticks) = match model {
+        Some(crate::device::Model::H700(b)) => {
+            let count = if b.key == "rg40xx-v" { 1 } else if b.sticks { 2 } else { 0 };
+            (b.screen, count)
+        }
+        _ => ((640, 480), 0),
+    };
+    if sticks >= 1 { caps.push("analog_1"); }
+    if sticks >= 2 { caps.push("analog_2"); }
+    match screen {
+        (720, 720) => caps.extend(["720x720", "1:1", "hires"]),
+        (720, 480) => caps.extend(["720x480", "3:2", "lowres"]),
+        _ => caps.extend(["640x480", "4:3", "lowres"]),
+    }
+    caps
+}
+
+fn card_capabilities() -> Option<(Vec<&'static str>, (u32, u32))> {
+    if baseos_standalone() {
+        return Some((baseos_capabilities_for(crate::device::current().model), (2, 35)));
+    }
+    trimui_capabilities().map(|caps| (caps, (2, 33)))
 }
 
 fn trimui_capabilities() -> Option<Vec<&'static str>> {
@@ -154,7 +203,7 @@ fn trimui_capabilities() -> Option<Vec<&'static str>> {
         // are deliberately not claimed. Brick Pro keeps its separate, experimental device profile.
         let mut caps = vec!["aarch64", "analog_0", "hires", "1gb"];
         if board.sticks() { caps.extend(["analog_1", "analog_2"]); }
-        if board == Board::SmartPro { caps.extend(["1280x720", "16:9", "wide"]); } else { caps.extend(["1024x768", "4:3"]); }
+        if matches!(board, Board::SmartPro | Board::SmartProS) { caps.extend(["1280x720", "16:9", "wide"]); } else { caps.extend(["1024x768", "4:3"]); }
         Some(caps)
     }
     #[cfg(not(feature = "brick"))]
@@ -199,10 +248,10 @@ fn unsupported_on_trimui(name: &str, runtime: &serde_json::Value) -> bool {
     needs_compositor(runtime) || NEEDS_RETROARCH.contains(&name)
 }
 
-fn stock_glibc_supports(minimum: Option<&str>) -> bool {
+fn stock_glibc_supports_max(minimum: Option<&str>, max: (u32, u32)) -> bool {
     let Some(minimum) = minimum.filter(|v| !v.is_empty()) else { return true; };
     let parts: Option<Vec<u32>> = minimum.split('.').map(|v| v.parse().ok()).collect();
-    parts.is_some_and(|p| p.len() >= 2 && (p[0], p[1]) <= (2, 33))
+    parts.is_some_and(|p| p.len() >= 2 && (p[0], p[1]) <= max)
 }
 
 fn helper_path() -> PathBuf {
@@ -220,6 +269,10 @@ fn helper_command(helper: &Path, action: &str) -> Command {
 
 /// A port stays a standalone guest, with the same private session for pause and quit as on ROCKNIX.
 /// `run` checks the runtime in the child; it never downloads without the store's explicit offer.
+pub fn card_launch_command(launcher: &Path) -> Option<Command> {
+    card_standalone().then(|| launch_command(&helper_path(), launcher))
+}
+
 pub fn trimui_launch_command(launcher: &Path) -> Option<Command> {
     trimui_standalone().then(|| launch_command(&helper_path(), launcher))
 }
@@ -231,7 +284,7 @@ fn launch_command(helper: &Path, launcher: &Path) -> Command {
 }
 
 pub fn pm_dir() -> PathBuf {
-    if trimui_standalone() {
+    if card_standalone() {
         if let Some(home) = std::env::var_os("BRICK_PORTMASTER_HOME") { return home.into(); }
     }
     PathBuf::from(PM_DIR)
@@ -360,7 +413,7 @@ pub fn catalog_with_cancel(data_dir: &Path, cancel: &DownloadCancel) -> Result<V
         let _ = std::fs::create_dir_all(data_dir);
         let tmp = cache.with_extension("part");
         let mut download = Command::new("curl");
-        if trimui_standalone() { download.args(["--limit-rate", "512k"]); }
+        if card_standalone() { download.args(["--limit-rate", "512k"]); }
         download.args(["-fsSL", "--connect-timeout", "20", "--max-time", "120", "-o"])
             .arg(&tmp).arg(CATALOG_URL);
         let result = output_with_progress(&mut download, &|_| {}, cancel);
@@ -748,7 +801,7 @@ fn needs_setup(pm_dir: &Path) -> bool {
 /// Unpacks PortMaster or repairs it when needed (see `needs_setup`); cheap when nothing is to do.
 /// Called before PortMaster installs and before a port starts.
 pub fn ensure_ready() -> Result<(), String> {
-    if trimui_standalone() {
+    if card_standalone() {
         return if runtime_status()? == RuntimeStatus::Ready { Ok(()) } else { Err("Get PortMaster in Extras first.".into()) };
     }
     if needs_setup(Path::new(PM_DIR)) {
@@ -763,7 +816,7 @@ pub fn ensure_ready() -> Result<(), String> {
 
 fn harbourmaster_report(args: &[&str], report: Option<&DownloadReporter>, cancel: &DownloadCancel) -> Result<(), String> {
     ensure_ready()?;
-    let mut command = harbourmaster_command(args, trimui_standalone(), &helper_path());
+    let mut command = harbourmaster_command(args, card_standalone(), &helper_path());
     let out = output_with_progress(&mut command, report.unwrap_or(&|_| {}), cancel).map_err(|e| e.to_string())?;
     command_result(&format!("harbourmaster {}", args.join(" ")), out)
 }
@@ -1081,7 +1134,7 @@ mod tests {
         let brick = parse_catalog_for(json, Some(&["aarch64", "analog_0"]));
         assert_eq!(brick.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mono.zip", "plain.zip"]);
         assert_eq!(parse_catalog_for(json, None).len(), 5, "ROCKNIX runs Westonpack ports; its catalogue keeps them");
-        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), &|launcher| launcher == "Alex.sh");
+        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), (2, 33), &|launcher| launcher == "Alex.sh");
         assert_eq!(installed.iter().map(|p| (p.name.as_str(), p.remove_only)).collect::<Vec<_>>(),
             [("alex4.zip", true), ("mono.zip", false), ("plain.zip", false)],
             "one installed before the update stays listed, so Remove still takes its whole folder away");
@@ -1098,7 +1151,7 @@ mod tests {
         let brick = parse_catalog_for(json, Some(&["aarch64", "analog_0"]));
         assert_eq!(brick.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["2048plus.zip"], "a native port of a similar name stays");
         assert_eq!(parse_catalog_for(json, None).len(), 3, "ROCKNIX has RetroArch");
-        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), &|launcher| launcher == "2048.sh");
+        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), (2, 33), &|launcher| launcher == "2048.sh");
         assert!(installed.iter().any(|p| p.name == "2048.zip" && p.remove_only), "one already installed can still be removed");
     }
 
@@ -1603,5 +1656,49 @@ Passed file validation.\n  - Done.\n - PortMaster Multiverse: Cache out of date.
         // A hand-made port.json without "rtr" is never treated as needing files.
         std::fs::write(dir.join("empty/port.json"), r#"{"items":["Empty.sh","empty"],"attr":{"title":"Empty"}}"#).unwrap();
         assert!(installed_port(&dir, &dir.join("Empty.sh")).unwrap().rtr);
+    }
+
+    #[test]
+    fn baseos_h700_capabilities_cover_all_models_armhf_vulkan_and_glibc_235() {
+        let board = |key: &str| crate::device::Model::H700(crate::device::H700_BOARDS.iter().find(|b| b.key == key).unwrap());
+        let v = baseos_capabilities_for(Some(board("rg40xx-v")));
+        assert!(v.contains(&"aarch64") && v.contains(&"armhf") && v.contains(&"vulkan") && v.contains(&"analog_1") && !v.contains(&"analog_2") && !v.contains(&"opengl"), "{v:?}");
+        let sp = baseos_capabilities_for(Some(board("rg35xx-sp")));
+        assert!(sp.contains(&"640x480") && sp.contains(&"4:3") && sp.contains(&"lowres") && !sp.contains(&"analog_1"), "{sp:?}");
+        let h = baseos_capabilities_for(Some(board("rg35xx-h")));
+        assert!(h.contains(&"analog_1") && h.contains(&"analog_2"), "{h:?}");
+        let cube = baseos_capabilities_for(Some(board("rgcubexx")));
+        assert!(cube.contains(&"720x720") && cube.contains(&"1:1") && cube.contains(&"hires") && cube.contains(&"analog_2"), "{cube:?}");
+        let gba = baseos_capabilities_for(Some(board("rg34xx")));
+        assert!(gba.contains(&"720x480") && gba.contains(&"3:2") && gba.contains(&"lowres") && !gba.contains(&"analog_1"), "{gba:?}");
+
+        let json = br#"{"ports":{
+            "arm32.zip":{"name":"arm32.zip","items":["Arm32.sh","arm32"],"attr":{"title":"Arm32","arch":["armhf"],"reqs":[],"min_glibc":"2.35"},"source":{}},
+            "vulk.zip":{"name":"vulk.zip","items":["Vulk.sh","vulk"],"attr":{"title":"Vulk","arch":["aarch64"],"reqs":["vulkan"],"min_glibc":"2.35"},"source":{}},
+            "toonew.zip":{"name":"toonew.zip","items":["TooNew.sh","toonew"],"attr":{"title":"TooNew","arch":["aarch64"],"reqs":[],"min_glibc":"2.36"},"source":{}},
+            "deskgl.zip":{"name":"deskgl.zip","items":["DeskGL.sh","deskgl"],"attr":{"title":"DeskGL","arch":["aarch64"],"reqs":["opengl"]},"source":{}},
+            "weston.zip":{"name":"weston.zip","items":["Weston.sh","weston"],"attr":{"title":"Weston","arch":["aarch64"],"runtime":["weston_pkg_0.2"]},"source":{}},
+            "ra.zip":{"name":"2048.zip","items":["2048.sh","2048"],"attr":{"title":"2048","arch":["aarch64"]},"source":{}}
+        }}"#;
+        let offered = parse_catalog_for_glibc(json, Some(&h), (2, 35));
+        assert_eq!(offered.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["arm32.zip", "vulk.zip"],
+            "BaseOS accepts aarch64 + armhf + vulkan up to GLIBC 2.35 and rejects 2.36, desktop OpenGL, Weston, and RetroArch");
+        let brick = parse_catalog_for_glibc(json, Some(&["aarch64", "analog_0"]), (2, 33));
+        assert!(brick.is_empty(), "TrimUI Brick must keep its 2.33 / aarch64 / no-vulkan filter: {brick:?}");
+    }
+
+    #[test]
+    fn baseos_portmaster_asound_uses_direct_plug_without_dmix() {
+        let cfg = alsa_uncommented(include_str!("../deploy/baseos/portmaster/asound.conf"));
+        assert!(!cfg.contains("dmix"), "BaseOS kernel has no SYSVIPC so PortMaster asound.conf must never use dmix: {cfg}");
+        assert!(alsa_mixer(&cfg, "!default").is_none(), "no dmix chain on BaseOS");
+        let default = alsa_pcm(&cfg, "!default").expect("BaseOS PortMaster asound.conf defines pcm.!default");
+        assert!(default.contains("type asym") && default.contains("playback.pcm") && default.contains("capture.pcm"), "{default}");
+        let playback = alsa_slave(default).expect("playback.pcm");
+        let block = alsa_pcm(&cfg, playback).expect("playback block");
+        assert!(block.contains("type plug"), "{block}");
+        let codec_name = alsa_slave(block).expect("plug slave");
+        let codec = alsa_pcm(&cfg, codec_name).expect("codec hw block");
+        assert!(codec.contains("type hw") && codec.contains("card audiocodec") && codec.contains("device 0"), "{codec}");
     }
 }

@@ -256,9 +256,75 @@ impl TvState {
         self.handheld = false;
     }
 
+    /// True while Cabinet TV still owns a running, starting, orphaned, or unreaped showcase child.
+    /// Pocket TV must wait for this to clear before spawning its own demo so two showcase processes
+    /// never overlap during a Cabinet TV -> Pocket TV transition.
+    pub(crate) fn has_pending_cleanup(&self) -> bool {
+        self.starting.is_some() || self.live.is_some() || !self.orphans.is_empty() || !self.reap.is_empty()
+    }
+
+    /// Reaps terminated Cabinet TV showcase children and late-arriving orphaned starters without blocking.
+    pub(crate) fn reap_children(&mut self, now: Instant) {
+        self.reap(now);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_live_child(&mut self, child: std::process::Child, file: PathBuf) {
+        let want = Want {
+            system: "snes".into(),
+            rom: PathBuf::from("/roms/snes/Cabinet.sfc"),
+            cover: None,
+            w: 160,
+            h: 120,
+            lcd: false,
+            console_fallback: false,
+            quad: None,
+            played: pocket_ui::look_settings::TvPlayed::Saved,
+        };
+        self.live = Some(Live {
+            want,
+            child,
+            core: PathBuf::from("/cores/snes9x_libretro.so"),
+            may: true,
+            reader: pocket_ui::showcase::Reader::new(&file),
+            file,
+            started: Instant::now(),
+            pic: None,
+            frames: 0,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_starting_rx(
+        &mut self,
+        rx: Receiver<Option<(std::process::Child, PathBuf, bool)>>,
+        file: PathBuf,
+    ) {
+        let want = Want {
+            system: "snes".into(),
+            rom: PathBuf::from("/roms/snes/CabinetStarting.sfc"),
+            cover: None,
+            w: 160,
+            h: 120,
+            lcd: false,
+            console_fallback: false,
+            quad: None,
+            played: pocket_ui::look_settings::TvPlayed::Saved,
+        };
+        self.starting = Some((want, file, rx));
+    }
+
     /// A showcase run is playing on the glass.
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
+    }
+
+    /// Screen-space rectangle `(x, y, w, h)` of the Cabinet TV glass from the last frame, if visible.
+    pub(crate) fn glass_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let (x, y) = self.at?;
+        let (_, body) = self.body.as_ref()?;
+        let (gx, gy, gw, gh) = body.glass;
+        (gw > 0 && gh > 0).then_some((x + gx, y + gy, gw, gh))
     }
 
     /// Stops the run on the glass (if any); the still picture comes back with a crossfade.
@@ -580,7 +646,9 @@ impl App {
         let want = Want { system: system.to_string(), rom: rom.to_path_buf(), cover, w: gw, h: gh, lcd, console_fallback: !on_desk && !lcd, quad: body.quad, played: played_mode };
         let inline = self.cabinet.inline;
         let data_dir = self.data_dir.clone();
-        let allow_showcase = showcase_allowed_for(self.play_evidence(rom).ever_played(), played_mode);
+        let allow_showcase = showcase_allowed_for(self.play_evidence(rom).ever_played(), played_mode)
+            && !self.pocket_tv.is_active()
+            && !self.pocket_tv_ui.has_active_or_pending_showcase();
         // After dark: the TV's warm light on the board, the shelves and their cases round it (`tv_glow`), under the TV.
         let glow = self.cabinet.room.tv_dark * if pocket_ui::palette::pal().is_light() { 0.5 } else { 1.0 };
         // The console beside the TV, or the handheld in its place, while the Cozy scene has it in front: dark and out.
@@ -748,6 +816,10 @@ fn showcase_step_with(tv: &mut TvState, want: &Want, data_dir: &Path, now: Insta
     if let Some(live) = &mut tv.live {
         if !same_game(&live.want, want) {
             tv.showcase_stop();
+        } else if matches!(live.child.try_wait(), Ok(Some(_)) | Err(_)) {
+            let dead = tv.live.take().unwrap();
+            showcase::clear(&[&dead.file, &showcase::hand_state(&dead.file), &showcase::hand_frame(&dead.file)]);
+            tv.played = Some(want.clone());
         } else if now.duration_since(live.started) >= showcase::live() {
             tv.showcase_stop();
             tv.played = Some(want.clone());
@@ -792,8 +864,12 @@ fn showcase_step_with(tv: &mut TvState, want: &Want, data_dir: &Path, now: Insta
             tv.poll_starting(now);
             return;
         }
+        if !tv.orphans.is_empty() || !tv.reap.is_empty() {
+            tv.reap(now);
+            return;
+        }
         let Some(core) = showcase::core_for(&want.system, &want.rom) else { return };
-        let file = showcase::frame_file(std::process::id());
+        let file = showcase::next_frame_file(std::process::id());
         showcase::clear(&[&file, &showcase::hand_state(&file), &showcase::hand_frame(&file)]);
         let (tx, rx) = std::sync::mpsc::channel();
         let (bin, out, w) = (PathBuf::from(super::host_bin()), file.clone(), want.clone());
@@ -820,6 +896,9 @@ impl App {
     /// A frame for the TV's showcase alone: painted over the last whole frame when nothing else asked for one
     /// (`paint_tv_partial`).
     pub(crate) fn request_tv_redraw(&self) {
+        if self.screen_unseen() {
+            return;
+        }
         TV_REDRAW.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -840,7 +919,9 @@ impl App {
         let now = Instant::now();
         let data_dir = self.data_dir.clone();
         let played_mode = pocket_ui::look_settings::tv_played();
-        let allow_showcase = self.cabinet.tv.live.as_ref().is_some_and(|l| showcase_allowed_for(self.play_evidence(&l.want.rom).ever_played(), played_mode));
+        let allow_showcase = self.cabinet.tv.live.as_ref().is_some_and(|l| showcase_allowed_for(self.play_evidence(&l.want.rom).ever_played(), played_mode))
+            && !self.pocket_tv.is_active()
+            && !self.pocket_tv_ui.has_active_or_pending_showcase();
         let tv = &mut self.cabinet.tv;
         let (Some((x, y)), Some(body), Some(want)) = (tv.at, tv.body.as_ref().map(|(_, b)| b.clone()), tv.live.as_ref().map(|l| l.want.clone())) else { return };
         if !allow_showcase { tv.showcase_stop(); }
@@ -860,6 +941,8 @@ impl App {
         let seen = self.theme == super::Theme::Cabinet
             && self.screen != super::Screen::Crate
             && self.shelf_in_front()
+            && !self.pocket_tv.is_active()
+            && !self.pocket_tv_ui.has_active_or_pending_showcase()
             && self.running.is_none()
             && self.pending_launch.is_none()
             && self.launch_at.is_none()
@@ -1007,7 +1090,6 @@ impl App {
     /// state and its picture, `showcase::headless`) and the picture starts to grow out of the TV. False when the game
     /// can't go on from the TV (nothing playing yet, another core, a save of its own): it starts the usual way.
     pub(crate) fn showcase_hand_over(&mut self, path: &Path, core: &str) -> bool {
-        let (data_dir, view) = (self.data_dir.clone(), self.screen_size());
         // A game still in the shop's film starts with the film tearing off, whatever the TV played (`tear_wrap`).
         let sealed = self.sealed(path);
         let tv = &mut self.cabinet.tv;
@@ -1023,16 +1105,42 @@ impl App {
         let (gx, gy, gw, gh) = body.glass;
         let from = (x + gx, y + gy, gw, gh);
         let Some(Live { want, child, file, .. }) = tv.live.take() else { return false };
-        // The run writes its state and picture and ends (`showcase::headless`); not TERM, which would end it bare.
-        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGUSR1) };
-        pocket_ui::showcase::clear(&[&file]);
-        let (state, frame) = (pocket_ui::showcase::hand_state(&file), pocket_ui::showcase::hand_frame(&file));
-        tv.reap.push((child, Instant::now()));
         // Back on the shelf the game shows the player's own last moment.
         tv.played = Some(want.clone());
+        let long = if pocket_ui::motion::allowed(pocket_ui::motion::Kind::Fade) { pocket_ui::showcase::GROW } else { std::time::Duration::ZERO };
+        if !self.install_showcase_handover(want.system, path, child, file, from, pic, long) {
+            return false;
+        }
+        println!("showcase: A goes on with {} from the TV", path.display());
+        true
+    }
+
+    /// Hands over a running `pocket-core --showcase` child (Cabinet TV or Pocket TV) via `SIGUSR1` into `Grow`
+    /// so `pocket-core` continues immediately from the handed-over state with 500 ms smoothstep audio fade-in.
+    /// Returns `false` if the child has already exited or `SIGUSR1` failed, so callers fall back to normal launch.
+    pub(crate) fn install_showcase_handover(
+        &mut self,
+        system: String,
+        path: &Path,
+        mut child: std::process::Child,
+        file: PathBuf,
+        from: (i32, i32, i32, i32),
+        pic: Rc<Pic>,
+        long: std::time::Duration,
+    ) -> bool {
+        let (data_dir, view) = (self.data_dir.clone(), self.screen_size());
+        let (state, frame) = (pocket_ui::showcase::hand_state(&file), pocket_ui::showcase::hand_frame(&file));
+        // The run writes its state and picture and ends (`showcase::headless`); not TERM, which would end it bare.
+        if !pocket_ui::showcase::signal_handover(&mut child) {
+            pocket_ui::showcase::clear(&[&file, &state, &frame]);
+            self.cabinet.tv.reap.push((child, Instant::now()));
+            return false;
+        }
+        pocket_ui::showcase::clear(&[&file]);
+        self.cabinet.tv.reap.push((child, Instant::now()));
         // The game's picture where pocket-core will draw it (`launch_picture::placement`), off the frame.
         let (tx, rx) = std::sync::mpsc::channel();
-        let (system, rom) = (want.system.clone(), path.to_path_buf());
+        let rom = path.to_path_buf();
         std::thread::spawn(move || {
             let t = Instant::now();
             while !frame.exists() && t.elapsed() < HAND_WAIT {
@@ -1058,13 +1166,11 @@ impl App {
             });
             let _ = tx.send(game);
         });
-        let long = if pocket_ui::motion::allowed(pocket_ui::motion::Kind::Fade) { pocket_ui::showcase::GROW } else { std::time::Duration::ZERO };
         let now = pocket_ui::frame_clock::now();
-        tv.grow = Some(Grow { rom: path.to_path_buf(), state, from, tv: pic, rx: Some(rx), game: None, asked: now, began: None, long, told: false, kept: None });
+        self.cabinet.tv.grow = Some(Grow { rom: path.to_path_buf(), state, from, tv: pic, rx: Some(rx), game: None, asked: now, began: None, long, told: false, kept: None });
         // Hide any lingering shelf toast once the TV grow launch scene takes over the screen.
         self.toast = None;
         self.toast_over_page = false;
-        println!("showcase: A goes on with {} from the TV", path.display());
         true
     }
 

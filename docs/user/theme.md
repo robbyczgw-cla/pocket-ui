@@ -63,3 +63,10 @@ Light variant that follows [Appearance](settings.md#appearance):
 
 The pause menu, power menu and in-game overlays always stay dark so they don't blind you mid-game (and follow your
 active Retro theme when Retro style is on).
+
+## Custom themes and community bezels
+
+Open **Settings → Connections → Web companion** and go to the **Themes & bezels** tab to install your own custom JSON
+colour themes (`themes/<slug>/theme.json`, with optional cabinet wood and wallpaper PNGs) and transparent community PNG
+bezels (`frames/`, with automatic gameplay window detection) across Linux, TrimUI Brick and Android. pocket-ui applies an
+automatic WCAG AA contrast guard to custom themes so menus, selection bars and text stay legible in every view.

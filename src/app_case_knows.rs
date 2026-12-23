@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use pocket_ui::case_knows::{Progress, TeamArt};
 use pocket_ui::case_knows_art::Art;
+use pocket_ui::case_knows_card::{CardSection, CheckItem, CheckStyle, PartyMember, ProgressCard};
 use pocket_ui::case_knows_read::{self, Reader};
 use pocket_ui::cozy_extras::{self, Extra};
 
@@ -24,12 +25,16 @@ pub(crate) struct CaseKnows {
     asked: RefCell<HashSet<PathBuf>>,
     /// The answers: None for a game with nothing to show.
     known: HashMap<PathBuf, Option<Progress>>,
+    /// Structured Living Box Back progress cards keyed by ROM path (O(1) RAM lookup, 0 disk I/O per frame).
+    cards: HashMap<PathBuf, Arc<ProgressCard>>,
     /// Pictures from the player's own ROM for the answers that have them.
     art: HashMap<PathBuf, Arc<Art>>,
     /// `POCKETUI_SNAPSHOT_ART_ROM`: the snapshot's made-up team pictured from that ROM on this computer.
     pub(crate) made_up_art: Option<Arc<Art>>,
     /// `POCKETUI_SNAPSHOT_PROGRESS`: every game says this (snapshots only; the reading has its own tests).
     pub(crate) made_up: Option<Progress>,
+    /// `POCKETUI_SNAPSHOT_PROGRESS`: matching structured Living Box Back card for snapshots.
+    pub(crate) made_up_card: Option<Arc<ProgressCard>>,
     /// The game (system, ROM) whose "Where was I?" card is up without its line yet: an answer for it goes onto the card.
     pub(crate) card_waits: Option<(String, PathBuf)>,
 }
@@ -75,12 +80,24 @@ impl App {
         }
         self.case_knows.look(system, path, || {
             let proxy = std::sync::Mutex::new(self.proxy.clone());
-            Reader::start(self.data_dir.clone(), move |(_, rom), progress, art| {
+            Reader::start(self.data_dir.clone(), move |(_, rom), progress, card, art| {
                 if let Ok(proxy) = proxy.lock() {
-                    let _ = proxy.send_event(UserEvent::CaseKnows(rom, progress, art.map(Arc::new)));
+                    let _ = proxy.send_event(UserEvent::CaseKnows(rom, progress, card, art.map(Arc::new)));
                 }
             })
         })
+    }
+
+    /// Structured Living Box Back card for `path`, from RAM only (0 disk I/O per frame).
+    pub(crate) fn case_card(&self, system: &str, path: &Path) -> Option<Arc<ProgressCard>> {
+        if !cozy_extras::on(Extra::ProgressFromSaves) {
+            return None;
+        }
+        if let Some(p) = &self.case_knows.made_up {
+            return snapshot_game(p, path).then(|| self.case_knows.made_up_card.clone()).flatten();
+        }
+        let _ = self.case_progress(system, path);
+        self.case_knows.cards.get(path).cloned()
     }
 
     /// The line in the interface's language ("8 Orden · Glurak Lv. 45 · 31:12 Std."), or None.
@@ -117,8 +134,14 @@ impl App {
     }
 
     /// The thread's answer: painted at the next frame when it changed.
-    pub(crate) fn case_answer(&mut self, rom: PathBuf, progress: Option<Progress>, art: Option<Arc<Art>>) {
-        let changed = self.case_knows.known.get(&rom) != Some(&progress) || self.case_knows.art.get(&rom) != art.as_ref();
+    pub(crate) fn case_answer(&mut self, rom: PathBuf, progress: Option<Progress>, card: Option<Arc<ProgressCard>>, art: Option<Arc<Art>>) {
+        let changed = self.case_knows.known.get(&rom) != Some(&progress)
+            || self.case_knows.cards.get(&rom).map(|c| c.fingerprint) != card.as_ref().map(|c| c.fingerprint)
+            || self.case_knows.art.get(&rom) != art.as_ref();
+        match card {
+            Some(c) => self.case_knows.cards.insert(rom.clone(), c),
+            None => self.case_knows.cards.remove(&rom),
+        };
         match art {
             Some(a) => self.case_knows.art.insert(rom.clone(), a),
             None => self.case_knows.art.remove(&rom),
@@ -196,6 +219,19 @@ fn snapshot_game(p: &Progress, path: &Path) -> bool {
         Progress::Shards { .. } => name.contains("amazing mirror"),
         Progress::Jiggies { .. } => name.contains("banjo"),
         Progress::Mission { .. } => name.contains("goldeneye"),
+        Progress::Castle { .. } => name.contains("castlevania") || name.contains("symphony") || name.contains("aria of sorrow"),
+        Progress::DiscRpg { .. } => name.contains("final fantasy viii") || name.contains("final fantasy ix") || name.contains("final fantasy 8") || name.contains("final fantasy 9"),
+        Progress::Squad { .. } => name.contains("final fantasy tactics"),
+        Progress::Crash2 { .. } => name.contains("crash bandicoot 2"),
+        Progress::Spyro { .. } => name.contains("spyro"),
+        Progress::Stealth { .. } => name.contains("metal gear solid"),
+        Progress::Survival { .. } => name.contains("resident evil 2"),
+        Progress::Emeralds { .. } => name.contains("sonic") && name.contains("knuckles"),
+        Progress::Stages { .. } => name.contains("yoshi"),
+        Progress::ManaSeeds { .. } => name.contains("secret of mana"),
+        Progress::Triforce { .. } => name.contains("legend of zelda") && !name.contains("link") && !name.contains("ocarina") && !name.contains("majora") && !name.contains("oracle") && !name.contains("minish"),
+        Progress::GoldenCoins { .. } => name.contains("mario land 2"),
+        Progress::WarRoom { .. } => name.contains("advance wars"),
     }
 }
 
@@ -225,6 +261,8 @@ pub(crate) fn snapshot_progress(case: &str) -> Option<Progress> {
         "paper-mario" => Progress::StarSpirits { rescued: 3, level: 9, hours: 12, minutes: 3 },
         "earthbound" => Progress::Party { lead: ("Ness".into(), 23), friends: 3 },
         "ff6" => Progress::Hero { lead: Some(("Terra".into(), 32)), hours: 18, minutes: 44 },
+        "ff7" => Progress::Hero { lead: Some(("Cloud".into(), 36)), hours: 24, minutes: 18 },
+        "zero-mission" => Progress::Items { percent: 74, hours: 2, minutes: 15 },
         "zelda" => Progress::Quest { pendants: 2, crystals: 0, hearts: 9, dark_world: false },
         "ladx" => Progress::Instruments { done: 5, hearts: 9 },
         "minish" => Progress::Elements { done: 3, hearts: 11 },
@@ -251,6 +289,289 @@ pub(crate) fn snapshot_progress(case: &str) -> Option<Progress> {
         "zelda-dark" => Progress::Quest { pendants: 3, crystals: 5, hearts: 15, dark_world: true },
         _ => return None,
     })
+}
+
+/// Matching structured [`ProgressCard`] for `POCKETUI_SNAPSHOT_PROGRESS=<case>` across all 15 Living Box Back classics.
+pub(crate) fn snapshot_card(case: &str) -> Option<Arc<ProgressCard>> {
+    let p = snapshot_progress(case)?;
+    let member = |name: &str, level: u8, hp: Option<(u16, u16)>, icon_index: Option<usize>| PartyMember {
+        name: name.into(),
+        level,
+        hp,
+        is_egg: false,
+        icon_index,
+    };
+    let card = match case {
+        "pokemon" | "pokemon-de" => {
+            let lead = if case == "pokemon-de" { "Glurak" } else { "Charizard" };
+            ProgressCard::new(
+                None,
+                p.parts(),
+                Some((31, 12)),
+                vec![
+                    CardSection::Party(vec![
+                        member(lead, 45, Some((134, 148)), Some(0)),
+                        member("Pikachu", 42, Some((92, 92)), Some(1)),
+                        member("Blaziken", 44, Some((131, 138)), Some(2)),
+                        member("Swampert", 43, Some((152, 152)), Some(3)),
+                        member("Gardevoir", 41, Some((114, 114)), Some(4)),
+                        member("Metagross", 45, Some((140, 140)), Some(5)),
+                    ]),
+                    CardSection::Checklist {
+                        title: None,
+                        items: (0..8)
+                            .map(|i| CheckItem {
+                                code: "",
+                                got: i < 6,
+                                color: Some([0xC8B08A, 0x5BA4E6, 0xF0C848, 0x6CC86C, 0xD874B8, 0xE8B44C, 0xE8604C, 0x7EC894][i]),
+                            })
+                            .collect(),
+                        style: CheckStyle::Badges,
+                    },
+                    CardSection::Stats(vec![("Pokédex", "118/386".into())]),
+                ],
+            )
+        }
+        "pokemon-gold" | "pokemon-gold-de" => {
+            let lead = if case == "pokemon-gold-de" { "Tornupto" } else { "Typhlosion" };
+            ProgressCard::new(
+                None,
+                p.parts(),
+                Some((27, 5)),
+                vec![
+                    CardSection::Party(vec![
+                        member(lead, 41, Some((124, 124)), Some(0)),
+                        member("Ampharos", 39, Some((128, 128)), Some(1)),
+                        member("Pikachu", 37, Some((84, 84)), Some(2)),
+                        member("Gyarados", 38, Some((132, 132)), Some(3)),
+                    ]),
+                    CardSection::Checklist {
+                        title: None,
+                        items: (0..8).map(|i| CheckItem { code: "", got: i < 6, color: Some(0xF0C848) }).collect(),
+                        style: CheckStyle::Badges,
+                    },
+                    CardSection::Stats(vec![("Pokédex", "94/251".into()), ("Money", "38,420".into())]),
+                ],
+            )
+        }
+        "zelda" => ProgressCard::new(
+            Some("File 1".into()),
+            p.parts(),
+            None,
+            vec![
+                CardSection::Hearts { current_quarters: Some(34), max_hearts: 9, cap_hearts: 20 },
+                CardSection::Checklist {
+                    title: None,
+                    items: vec![
+                        CheckItem { code: "C", got: true, color: Some(0x52C468) },
+                        CheckItem { code: "P", got: true, color: Some(0x5B9CF0) },
+                        CheckItem { code: "W", got: false, color: Some(0xE85858) },
+                    ],
+                    style: CheckStyle::Medallions,
+                },
+                CardSection::Stats(vec![("Rupees", "340".into()), ("Sword", "Lv. 2".into())]),
+            ],
+        ),
+        "zelda-dark" => ProgressCard::new(
+            Some("File 1".into()),
+            p.parts(),
+            None,
+            vec![
+                CardSection::Hearts { current_quarters: Some(58), max_hearts: 15, cap_hearts: 20 },
+                CardSection::Checklist {
+                    title: None,
+                    items: (0..7)
+                        .map(|i| CheckItem { code: ["1", "2", "3", "4", "5", "6", "7"][i], got: i < 5, color: Some(0x74B8F0) })
+                        .collect(),
+                    style: CheckStyle::Medallions,
+                },
+                CardSection::Stats(vec![("Rupees", "620".into()), ("Sword", "Lv. 3".into()), ("Armor", "Blue".into())]),
+            ],
+        ),
+        "ladx" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::Hearts { current_quarters: Some(36), max_hearts: 9, cap_hearts: 14 },
+                CardSection::Checklist {
+                    title: None,
+                    items: (0..8).map(|i| CheckItem { code: "", got: i < 5, color: Some(0xE8C050) }).collect(),
+                    style: CheckStyle::Medallions,
+                },
+                CardSection::Stats(vec![("Rupees", "485".into()), ("Heart pieces", "2/4".into())]),
+            ],
+        ),
+        "ocarina" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::Hearts { current_quarters: Some(42), max_hearts: 11, cap_hearts: 20 },
+                CardSection::Checklist {
+                    title: None,
+                    items: vec![
+                        CheckItem { code: "E", got: true, color: Some(0x4CC868) },
+                        CheckItem { code: "R", got: true, color: Some(0xE85858) },
+                        CheckItem { code: "S", got: true, color: Some(0x5298F0) },
+                        CheckItem { code: "F", got: true, color: Some(0x4CC868) },
+                        CheckItem { code: "Fi", got: true, color: Some(0xE85858) },
+                        CheckItem { code: "W", got: false, color: Some(0x5298F0) },
+                        CheckItem { code: "Sp", got: false, color: Some(0xF0A040) },
+                        CheckItem { code: "Sh", got: false, color: Some(0xA86CE8) },
+                        CheckItem { code: "L", got: false, color: Some(0xF0DC60) },
+                    ],
+                    style: CheckStyle::Medallions,
+                },
+                CardSection::Stats(vec![("Skulltulas", "42/100".into()), ("Rupees", "250".into())]),
+            ],
+        ),
+        "majora" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::Hearts { current_quarters: Some(36), max_hearts: 9, cap_hearts: 20 },
+                CardSection::Checklist {
+                    title: None,
+                    items: vec![
+                        CheckItem { code: "O", got: true, color: Some(0x52C468) },
+                        CheckItem { code: "Go", got: true, color: Some(0xE86850) },
+                        CheckItem { code: "Gy", got: false, color: Some(0x5298F0) },
+                        CheckItem { code: "T", got: false, color: Some(0xE8C050) },
+                    ],
+                    style: CheckStyle::Medallions,
+                },
+                CardSection::Stats(vec![("Masks", "14/24".into()), ("Save", "Owl".into())]),
+            ],
+        ),
+        "mario" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::ProgressBar { label: "Exits", done: 43, of: 96, detail: None },
+                CardSection::Checklist {
+                    title: Some("Switches"),
+                    items: vec![
+                        CheckItem { code: "Y", got: true, color: Some(0xF0D048) },
+                        CheckItem { code: "G", got: true, color: Some(0x52C468) },
+                        CheckItem { code: "R", got: true, color: Some(0xE85858) },
+                        CheckItem { code: "B", got: false, color: Some(0x5298F0) },
+                    ],
+                    style: CheckStyle::Switches,
+                },
+            ],
+        ),
+        "mario64" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::ProgressBar { label: "Stars", done: 62, of: 120, detail: None },
+                CardSection::Checklist {
+                    title: Some("Caps"),
+                    items: vec![
+                        CheckItem { code: "W", got: true, color: Some(0xE85858) },
+                        CheckItem { code: "M", got: true, color: Some(0xA8B8C8) },
+                        CheckItem { code: "V", got: false, color: Some(0x58B8F0) },
+                        CheckItem { code: "K1", got: true, color: Some(0xF0C848) },
+                        CheckItem { code: "K2", got: true, color: Some(0xF0C848) },
+                    ],
+                    style: CheckStyle::Switches,
+                },
+                CardSection::Stats(vec![("Courses", "6/15".into()), ("Secret", "8/15".into())]),
+            ],
+        ),
+        "metroid" | "zero-mission" => ProgressCard::new(
+            None,
+            p.parts(),
+            Some((4, 31)),
+            vec![
+                CardSection::ProgressBar {
+                    label: "Items",
+                    done: if case == "zero-mission" { 74 } else { 62 },
+                    of: 100,
+                    detail: None,
+                },
+                CardSection::Checklist {
+                    title: Some("Gear"),
+                    items: vec![
+                        CheckItem { code: "Ch", got: true, color: Some(0xF0D058) },
+                        CheckItem { code: "Ic", got: true, color: Some(0x70C8F8) },
+                        CheckItem { code: "Wa", got: true, color: Some(0xB878F0) },
+                        CheckItem { code: "Sp", got: true, color: Some(0xF0A048) },
+                        CheckItem { code: "Pl", got: false, color: Some(0x58D078) },
+                        CheckItem { code: "Va", got: true, color: Some(0xE88040) },
+                        CheckItem { code: "Gr", got: true, color: Some(0x9070E8) },
+                    ],
+                    style: CheckStyle::Switches,
+                },
+                CardSection::Stats(vec![
+                    ("E-Tanks", "9".into()),
+                    ("Missiles", "115".into()),
+                    ("Supers", "25".into()),
+                    ("P. Bombs", "15".into()),
+                ]),
+            ],
+        ),
+        "chrono" => ProgressCard::new(
+            Some("File 1".into()),
+            p.parts(),
+            Some((11, 38)),
+            vec![
+                CardSection::Party(vec![
+                    member("Crono", 24, Some((428, 428)), None),
+                    member("Marle", 23, Some((362, 362)), None),
+                    member("Frog", 24, Some((456, 456)), None),
+                ]),
+                CardSection::Stats(vec![("Gold", "18,450".into())]),
+            ],
+        ),
+        "earthbound" => ProgressCard::new(
+            None,
+            p.parts(),
+            None,
+            vec![
+                CardSection::Party(vec![
+                    member("Ness", 23, Some((198, 212)), None),
+                    member("Paula", 21, Some((134, 140)), None),
+                    member("Jeff", 22, Some((158, 165)), None),
+                    member("Poo", 20, Some((172, 172)), None),
+                ]),
+                CardSection::Stats(vec![("Cash", "$1,240".into()), ("ATM", "$24,800".into())]),
+            ],
+        ),
+        "ff6" => ProgressCard::new(
+            Some("File 1".into()),
+            p.parts(),
+            Some((18, 44)),
+            vec![
+                CardSection::Party(vec![
+                    member("Terra", 32, Some((1480, 1480)), None),
+                    member("Locke", 31, Some((1320, 1410)), None),
+                    member("Edgar", 32, Some((1590, 1590)), None),
+                    member("Celes", 31, Some((1420, 1420)), None),
+                ]),
+                CardSection::Stats(vec![("Gil", "42,680".into()), ("Espers", "14/27".into())]),
+            ],
+        ),
+        "ff7" => ProgressCard::new(
+            Some("Slot 1".into()),
+            p.parts(),
+            Some((24, 18)),
+            vec![
+                CardSection::Party(vec![
+                    member("Cloud", 36, Some((1840, 1920)), None),
+                    member("Tifa", 34, Some((1580, 1620)), None),
+                    member("Barret", 35, Some((2040, 2180)), None),
+                ]),
+                CardSection::Stats(vec![("Gil", "28,450".into()), ("Place", "Cosmo Canyon".into())]),
+            ],
+        ),
+        _ => ProgressCard::from_progress(&p),
+    };
+    Some(Arc::new(card))
 }
 
 /// `POCKETUI_SNAPSHOT_ART_ROM=<rom>`: the made-up Pokémon progress pictured from that ROM (the developer's own copy of a
@@ -298,7 +619,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("pocketui-case-knows-unit-").tempdir().unwrap();
         let start = || {
             starts.set(starts.get() + 1);
-            Reader::start(dir.path().to_path_buf(), |_, _, _| {})
+            Reader::start(dir.path().to_path_buf(), |_, _, _, _| {})
         };
         assert!(k.look("gba", Path::new("/roms/gba/Emerald.gba"), start).is_none(), "nothing read yet");
         assert!(k.look("gba", Path::new("/roms/gba/Emerald.gba"), || unreachable!("started once")).is_none());
@@ -317,7 +638,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let start = || {
             let tx = std::sync::Mutex::new(tx);
-            Reader::start(dir.path().to_path_buf(), move |(_, rom), _, _| {
+            Reader::start(dir.path().to_path_buf(), move |(_, rom), _, _, _| {
                 let _ = tx.lock().unwrap().send(rom);
             })
         };

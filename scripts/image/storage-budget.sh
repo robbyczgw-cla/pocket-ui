@@ -27,6 +27,9 @@ need=0
 line() { printf '  %6d blocks  %s\n' "$2" "$1"; need=$((need + $2)); }
 echo "STORAGE budget ($P2_FREE_BLOCKS of $((P2_SIZE / 8)) blocks are free in the image's STORAGE):"
 for f in pocket-ui pocket-core pocket-splash; do line "$f ($(stat -c %s "$BIN/$f") bytes)" "$(blocks "$BIN/$f")"; done
+if [ -s "$BIN/pocket-kwin" ]; then
+  line "pocket-kwin ($(stat -c %s "$BIN/pocket-kwin") bytes)" "$(blocks "$BIN/pocket-kwin")"
+fi
 if [ -d "$BIN/cores" ]; then
   n=0; for f in $(find "$BIN/cores" -type f); do n=$((n + $(blocks "$f"))); done
   line "cores/" "$n"

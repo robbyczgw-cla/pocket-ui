@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::hotkeys::{Enabled, Hotkeys};
 use crate::over_game::Level;
 use crate::power::{Fan, Performance, Power};
-use crate::rewind::Rewind;
+use crate::rewind_recorder::Recorder;
 use crate::rumble::Strength;
 
 /// Set by pocket-ui for a Kids Mode game (`app_kids`): no HOME shortcut does anything.
@@ -51,7 +51,6 @@ fn level_for(value: &str, allowed: bool) -> Level {
 }
 
 pub use crate::play_speed::{FastForward, MAX_FF_BUDGET_MS, MAX_FF_RUNS};
-use crate::play_speed::{REWIND_BYTES, REWIND_FRAMES};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
@@ -123,52 +122,18 @@ impl Settings {
     }
 }
 
-/// Running totals of the rewind captures.
-#[derive(Default)]
-pub struct Capture {
-    pub count: u64,
-    pub total_ms: f64,
-    pub max_ms: f32,
-}
-
-impl Capture {
-    pub fn add(&mut self, ms: f32) {
-        self.count += 1;
-        self.total_ms += ms as f64;
-        self.max_ms = self.max_ms.max(ms);
-    }
-}
-
-/// Test aid (`POCKET_CORE_REWIND_CHECK=1`): remembers a checksum of every frame shown while playing and
-/// compares it with the frame that comes out when the same state is rewound to. They must be identical.
-#[derive(Default)]
-pub struct Verify {
-    pub hashes: std::collections::VecDeque<u64>,
-    pub same: u64,
-    pub different: u64,
-}
-
-/// FNV-1a over the bytes of a frame.
-pub fn frame_hash(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
-}
-
 pub struct Extras {
     pub cfg: Settings,
     pub hotkeys: Arc<Mutex<Hotkeys>>,
     pub power: Power,
-    pub rewind: Rewind,
+    /// Rewind (`rewind_recorder`): pocket-core's frame loop gives it each refresh, and steps back with it.
+    pub rewind: Recorder,
     /// Fast-forward was switched on with its shortcut (`HOME + R2` / F-key).
     pub ff_on: bool,
     /// Temporary fast-forward overlay held by a hardware 2-position FN switch (orthogonal to `ff_on`).
     pub ff_switch: bool,
-    /// The rewind shortcut over the refreshes (`play_speed::RewindHold`): held before, frames stepped back.
+    /// The rewind shortcut over the refreshes (`play_speed::RewindHold`): held before, states stepped back.
     pub rewind_hold: crate::play_speed::RewindHold,
-    /// Scratch buffer for `retro_serialize`.
-    pub scratch: Vec<u8>,
-    /// Time spent capturing rewind states, for the exit report.
-    pub capture: Capture,
-    pub verify: Option<Verify>,
     /// Run-ahead (`run_ahead`): pocket-core's frame loop asks it each refresh.
     pub ahead: crate::run_ahead::RunAhead,
     /// What is drawn over the game now: the setting's level, moved on by HOME + Y until the setting changes.
@@ -180,6 +145,10 @@ pub struct Extras {
 
 impl Extras {
     pub fn new(values: &BTreeMap<String, String>, power: Power) -> Self {
+        Self::new_for_host(values, power, crate::device::baseos_host())
+    }
+
+    pub(crate) fn new_for_host(values: &BTreeMap<String, String>, power: Power, is_baseos: bool) -> Self {
         let cfg = Settings::from_values(values);
         let ex = Extras {
             // What is in place before anything is applied: the system's own fan (Auto), so a Quiet game sets it.
@@ -189,26 +158,29 @@ impl Extras {
             },
             hotkeys: Arc::new(Mutex::new(Hotkeys::new(allowed_shortcuts(cfg.shortcuts)))),
             power,
-            rewind: Rewind::new(REWIND_BYTES, REWIND_FRAMES),
+            rewind: Recorder::default(),
             ff_on: false,
             ff_switch: std::env::var_os(FF_SWITCH_ENV).is_some_and(|v| v == "1"),
             rewind_hold: Default::default(),
-            scratch: Vec::new(),
-            capture: Capture::default(),
-            verify: std::env::var_os("POCKET_CORE_REWIND_CHECK").map(|_| Verify::default()),
             ahead: crate::run_ahead::RunAhead::new(),
             over_game: Level::Off,
             fan_request: crate::fan_curve::request_target(),
         };
         let mut ex = ex;
-        ex.apply_settings(cfg);
+        ex.apply_settings_for_host(cfg, is_baseos);
         // On the Brick, Auto selects the steady per-system CPU clock tier: apply it once at launch.
         #[cfg(feature = "brick")]
-        if cfg.performance == Performance::Auto && crate::device::brick() {
+        if cfg.performance == Performance::Auto && !is_baseos && crate::device::brick() {
             ex.power.set_performance(Performance::Auto);
         }
-        if cfg.performance == Performance::Auto && crate::device::current().model.is_some_and(|m| m.h700_class()) {
-            ex.power.set_performance(Performance::Auto);
+        if cfg.performance == Performance::Auto {
+            if is_baseos {
+                if !ex.power.has_saved_cpu() {
+                    ex.power.set_performance_baseos(Performance::Auto);
+                }
+            } else if crate::device::current().model.is_some_and(|m| m.h700_class()) {
+                ex.power.set_performance(Performance::Auto);
+            }
         }
         // Always, Auto too: pocket-ui otherwise goes by Games: fan, which this game may have overridden.
         if let Some(p) = &ex.fan_request {
@@ -232,11 +204,24 @@ impl Extras {
 
     /// Switches to `new`, doing only what changed.
     pub fn apply_settings(&mut self, new: Settings) {
+        self.apply_settings_for_host(new, crate::device::baseos_host());
+    }
+
+    pub(crate) fn apply_settings_for_host(&mut self, new: Settings, is_baseos: bool) {
         let old = std::mem::replace(&mut self.cfg, new);
         if new.rumble != old.rumble {
             crate::rumble::set_strength(new.rumble);
         }
-        if new.performance != old.performance {
+        let old_extra = old.rewind || old.run_ahead > 0;
+        let new_extra = new.rewind || new.run_ahead > 0;
+        if is_baseos {
+            if new.performance != old.performance {
+                self.power.set_extra_load_flag(new_extra);
+                self.power.set_performance_baseos(new.performance);
+            } else if new_extra != old_extra {
+                self.power.set_extra_load_for_host(new_extra, true);
+            }
+        } else if new.performance != old.performance {
             self.power.set_performance(new.performance);
         }
         if new.fan != old.fan {
@@ -247,10 +232,7 @@ impl Extras {
                 }
             }
         }
-        if !new.rewind {
-            self.rewind.clear();
-            self.verify.iter_mut().for_each(|v| v.hashes.clear());
-        }
+        self.rewind.switch(new.rewind);
         self.hotkeys.lock().unwrap().enabled = allowed_shortcuts(new.shortcuts);
         self.ahead.configure(new.run_ahead);
         if new.over_game != old.over_game {
@@ -260,30 +242,21 @@ impl Extras {
 
     /// One `set <key> <value>` from the pause menu.
     pub fn set(&mut self, key: &str, value: &str) {
+        self.set_for_host(key, value, crate::device::baseos_host());
+    }
+
+    pub(crate) fn set_for_host(&mut self, key: &str, value: &str, is_baseos: bool) {
         let mut next = self.cfg;
         if next.set(key, value) {
-            self.apply_settings(next);
+            self.apply_settings_for_host(next, is_baseos);
         }
     }
 
-    /// A line for the exit log: what rewind cost.
-    pub fn report(&self) {
-        if let Some(v) = &self.verify {
-            println!("rewind check: {} frames came back identical, {} differed", v.same, v.different);
-        }
-        for line in [self.ahead.report_plain(), self.ahead.report()].into_iter().flatten() {
+    /// Lines for the exit log: what run-ahead and rewind cost.
+    pub fn report(&mut self) {
+        let ahead = [self.ahead.report_plain(), self.ahead.report()].into_iter().flatten();
+        for line in ahead.chain(self.rewind.report()) {
             println!("{line}");
-        }
-        let c = &self.capture;
-        if c.count > 0 {
-            println!(
-                "rewind: {} captures, {:.2} ms each (max {:.2} ms), history {} frames in {:.1} MB",
-                c.count,
-                c.total_ms / c.count as f64,
-                c.max_ms,
-                self.rewind.len(),
-                self.rewind.bytes() as f64 / 1048576.0
-            );
         }
     }
 
@@ -469,5 +442,87 @@ mod tests {
         assert_eq!(ex.fast_forward(), None);
         ex.set("hk_ff", "on");
         assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+    }
+
+    #[test]
+    fn baseos_extras_hybrid_policy_handles_light_2d_rewind_run_ahead_heavy_battery_and_exit() {
+        let make_sysfs = |label: &str| {
+            let root = TestDir::new(&format!("extras-baseos-{label}"));
+            let cpufreq = root.join("sys/devices/system/cpu/cpufreq");
+            let pol = cpufreq.join("policy0");
+            std::fs::create_dir_all(&pol).unwrap();
+            std::fs::write(pol.join("scaling_governor"), "ondemand\n").unwrap();
+            std::fs::write(pol.join("scaling_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("cpuinfo_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("scaling_available_governors"), "ondemand performance\n").unwrap();
+            std::fs::write(pol.join("scaling_available_frequencies"), "480000 720000 1008000 1200000 1512000\n").unwrap();
+            let od = cpufreq.join("ondemand");
+            std::fs::create_dir_all(&od).unwrap();
+            std::fs::write(od.join("sampling_rate"), "2000000\n").unwrap();
+            std::fs::write(od.join("min_sampling_rate"), "40000\n").unwrap();
+            std::fs::write(od.join("up_threshold"), "95\n").unwrap();
+            std::fs::write(od.join("io_is_busy"), "0\n").unwrap();
+            root
+        };
+        let gov = |root: &Path| std::fs::read_to_string(root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap().trim().to_string();
+        let max = |root: &Path| std::fs::read_to_string(root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")).unwrap().trim().to_string();
+
+        // 1. Light 2D (GBA / SNES / NES) under Auto stays on dynamic scaling (`ondemand` @ 1512 MHz);
+        //    live pause-menu toggles for Rewind and Run-Ahead lift to `performance` and drop back when both are off.
+        for sys in ["gba", "snes", "nes"] {
+            let root = make_sysfs(&format!("light-{sys}"));
+            let mut ex = Extras::new_for_host(&values(&[]), Power::with_root(&root, root.join("r.json")).with_system(sys), true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} Auto launch");
+
+            // Pause menu: Rewind ON -> performance; Rewind OFF -> back to ondemand.
+            ex.set_for_host("rewind", "on", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} rewind on");
+            ex.set_for_host("rewind", "off", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} rewind off");
+
+            // Pause menu: Run-Ahead 1 -> performance; adding Rewind keeps performance;
+            // turning Run-Ahead off while Rewind is still ON keeps performance; turning both off returns to ondemand.
+            ex.set_for_host("run_ahead", "1", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} run_ahead=1");
+            ex.set_for_host("rewind", "on", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} both on");
+            ex.set_for_host("run_ahead", "off", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} rewind still on");
+            ex.set_for_host("rewind", "off", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} both off");
+
+            // Switching to Battery caps to 1008 MHz ondemand even if Rewind is enabled while on Battery,
+            // and returning to Auto with Rewind still enabled immediately lifts to performance.
+            ex.set_for_host("performance", "battery", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1008000"), "{sys} Battery");
+            ex.set_for_host("rewind", "on", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1008000"), "{sys} Battery + rewind");
+            ex.set_for_host("performance", "auto", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Auto + rewind");
+            assert!(ex.power.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} exit restore");
+        }
+
+        // 2. Light 2D launching with Rewind OR Run-Ahead already enabled starts straight on `performance`.
+        for (label, pair) in [("launch-rewind", ("rewind", "on")), ("launch-runahead", ("run_ahead", "1"))] {
+            let root = make_sysfs(label);
+            let mut ex = Extras::new_for_host(&values(&[pair]), Power::with_root(&root, root.join("r.json")).with_system("gba"), true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{label}");
+            ex.set_for_host(pair.0, "off", true);
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{label} turned off");
+            assert!(ex.power.restore());
+        }
+
+        // 3. Heavy system (PS1 / N64 / Dreamcast / Arcade) launches on `performance` @ 1512 MHz under Auto,
+        //    switches to Battery (`ondemand` @ 1008 MHz), returns to `performance` on Auto, and restores on exit.
+        let root = make_sysfs("heavy-psx");
+        let mut ex = Extras::new_for_host(&values(&[]), Power::with_root(&root, root.join("r1.json")).with_system("psx"), true);
+        assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"));
+        ex.set_for_host("performance", "battery", true);
+        assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1008000"));
+        ex.set_for_host("performance", "auto", true);
+        assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"));
+        assert!(ex.power.restore());
+        assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"));
     }
 }

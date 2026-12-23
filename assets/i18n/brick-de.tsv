@@ -124,3 +124,6 @@ Fast-forwards games while down; keeps your shortcut setting intact.	Spult Spiele
 Turns Night light on while down; restores your mode and schedule when up.	Schaltet das Nachtlicht ein, solange unten; oben kehren Modus und Zeitplan zurück.
 Turns all Brick lights off while down; restores your colours and effects when up.	Schaltet alle Brick-Lichter aus, solange unten; oben kehren Farben und Effekte zurück.
 Leaves the switch inactive.	Lässt den Schalter ohne Funktion.
+Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Warmes, langsames Kerzenlicht im Tisch-Lademodus; der FN-Schalter schaltet es sofort aus.
+Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Behält dein gewähltes Licht im Tisch-Lademodus bei; der FN-Schalter schaltet es sofort aus.
+Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Schaltet die Lichter im Tisch-Lademodus aus und stellt sie beim Wecken des Regals wieder her.

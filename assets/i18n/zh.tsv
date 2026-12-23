@@ -763,6 +763,9 @@ REWIND	倒带
 The graphics couldn't start: {s}	图形界面无法启动：{s}
 The graphics couldn't start: no EGL configuration.	图形界面无法启动：缺少 EGL 配置。
 Rewind is off. Switch it on under Speed, rumble, fan.	倒带已关闭。请在“速度、震动、风扇”中开启。
+Rewind is too slow for this game on this handheld. It stays off for now.	在这台掌机上，此游戏的倒带太慢，暂时保持关闭。
+This game needs too much memory for rewind.	此游戏倒带所需的内存过多。
+Rewind stopped working. It is back the next time you start the game.	倒带已停止工作。下次启动游戏时会恢复。
 In-game save is newer: not resumed	游戏内存档更新：未自动续玩
 Took over the DraStic save	已接管 DraStic 存档
 Saved to slot {n}	已保存到槽位 {n}
@@ -1457,6 +1460,7 @@ Multiplayer	多人
 No save states for ScummVM: START opens its own Save and Load	ScummVM 不支持即时存档：按 START 打开游戏自带的保存与读取
 No save states for PICO-8: carts keep their own saves	PICO-8 不支持即时存档：卡带自行保存进度
 No save states for TIC-80: games keep their own saves	TIC-80 不支持即时存档：游戏自行保存进度
+No save states for PC-98: games keep their own saves	PC-98 不支持即时存档：游戏自行保存进度
 {s} needs a BIOS file in roms/bios: {s2} or {s3}	{s} 需要在 roms/bios 中放置 BIOS 文件：{s2} 或 {s3}
 {s} needs a BIOS file in roms/bios: {s2}	{s} 需要在 roms/bios 中放置 BIOS 文件：{s2}
 
@@ -6795,6 +6799,8 @@ Game Boy Advance runs lighter	Game Boy Advance 更轻快
 Lighter than mGBA, with the same picture and in-game saves.	比 mGBA 更轻量，画面和游戏内存档不变。
 Settings › Look › Text size	设置 › 外观 › 字体大小
 Settings › Look › Layout › Cabinet	设置 › 外观 › 布局 › 陈列柜
+Settings › Look › Layout	设置 › 外观 › 布局
+Settings › Look › Cozy extras › Pocket TV	设置 › 外观 › 舒适细节 › Pocket TV
 Settings › Playing › Emulators › Game Boy Advance	设置 › 游玩 › 模拟器 › Game Boy Advance
 Old computer games start on disk	老电脑游戏从软盘启动
 Disks slide into the drive, ZX Spectrum tapes into the deck.	软盘滑入软驱，ZX Spectrum 磁带放入磁带仓。
@@ -7496,6 +7502,7 @@ Protected standalone saves for 1 emulator app.	已保护 1 款模拟器应用的
 Protected standalone saves for {n} emulator apps.	已保护 {n} 款模拟器应用的独立存档。
 Kept 1 newer or conflicting file in pocket-ui/ untouched.	保留了 pocket-ui/ 中 1 个更新或冲突的文件未做改动。
 Kept {n} newer or conflicting files in pocket-ui/ untouched.	保留了 pocket-ui/ 中 {n} 个更新或冲突的文件未做改动。
+Earlier versions are kept in pocket-ui/earlier-saves/.	较早的版本保存在 pocket-ui/earlier-saves/ 中。
 Some files could not be mirrored. Check storage space and permissions.	部分文件无法镜像，请检查存储空间和权限。
 Restored saves for 1 game from pocket-ui/.	已从 pocket-ui/ 恢复 1 款游戏的存档。
 Restored saves for {n} games from pocket-ui/.	已从 pocket-ui/ 恢复 {n} 款游戏的存档。
@@ -7691,3 +7698,374 @@ Look: {s}	画面风格：{s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	示例游戏预览。按 X 可在开机时继续上次的游戏。
 Pick how your shelf looks with your own games. X enables auto-resume.	你的游戏预览。按 X 可在开机时继续上次的游戏。
 Easy + Quick	简约 + 快速
+{s} in {s2} is a link or a folder, not a game file	{s2} 中的 {s} 是链接或文件夹，不是游戏文件。
+Subtle	柔和
+Authentic	原味
+Strong	浓郁
+Richer colours with lighter LCD shadows and a softer grid.	保留更鲜艳的色彩，搭配轻柔的 LCD 阴影与网格。
+Balanced reflective LCD backing, drop shadows and pixel grid.	均衡呈现反射式 LCD 底纹、像素阴影与网格。
+Deeper LCD shadows, firmer grid and richer backing texture.	加深 LCD 阴影、强化网格并突出底纹质感。
+Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.	调节反射式 LCD 底纹、像素阴影与网格的强度。\n柔和可保留更鲜艳的色彩，阴影更轻柔。\n原味还原经典反射式 LCD 屏幕观感。\n浓郁可加深阴影、网格与底纹质感。
+CRT Phosphor	CRT 荧光
+Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.	轻量 CRT 扫描线与荧光粉掩膜，专为所有掌机稳定 60 帧调校。
+Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.	单次纹理采样即可呈现轻量 CRT 扫描线与不降亮度的荧光粉掩膜，专为所有掌机满速 60 帧打造。观感近似电视，而非主机原生像素。
+# Living Box Backs progress card labels
+Pokédex	宝可梦图鉴
+Money	金钱
+File {n}	存档 {n}
+Rupees	卢比
+Sword	剑
+Lv. {n}	Lv. {n}
+Armor	护甲
+Heart pieces	心之碎片
+Skulltulas	黄金蜘蛛
+Masks	面具
+Owl	猫头鹰
+Exits	出口
+Switches	开关
+Caps	帽子
+Courses	关卡
+Secret	隐藏
+Items	道具
+Gear	装备
+E-Tanks	能量槽
+Missiles	导弹
+Supers	超级导弹
+P. Bombs	超级炸弹
+Cash	现金
+Gil	基尔
+Espers	幻兽
+Egg	蛋
+Progress	进度
+Hard	困难
+Cover & console	封面与主机
+Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.	在书架浏览和游玩时跟随所选游戏的封面配色，没有封面时使用主机颜色。
+Desk charge light	桌面充电灯光
+Candlelight	烛光
+Keep as is	保持不变
+Warm slow candlelight glow while Desk charge mode is on.	桌面充电模式开启时呈现温暖缓慢的烛光呼吸灯效。
+Keeps your chosen stick light while Desk charge mode is on.	桌面充电模式开启时保持你当前选择的摇杆灯光。
+Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.	桌面充电模式开启时关闭摇杆灯光，唤醒书架后自动恢复。
+Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.	直接访问文件可更快加载游戏，并解锁完整封面、盒脊和存档功能。pocket-ui 只会读取那里的游戏和图片。
+Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.	请先按 A 允许访问所有文件（推荐）。只想选一个文件夹？按 X 选择。
+Allow all files access	允许访问所有文件
+Recommended for direct files	推荐用于直接读取文件
+Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.	直接访问文件可更快加载游戏，并解锁完整封面、盒脊和存档功能。你仍可以选择一个文件夹。
+Walkthrough	攻略指南
+Prev section	上一节
+Next section	下一节
+< Sec	< 节
+Sec >	节 >
+No strategy guide found for this game.	未找到此游戏的攻略指南。
+Loading guide...	正在加载攻略...
+Guide file is too large.	攻略文件过大。
+Could not open this guide.	无法打开此攻略。
+No note saved for this game yet.	此游戏尚未保存笔记。
+Loading map...	正在加载地图...
+Loading page...	正在加载页面...
+Map image is too large.	地图图片过大。
+Page image is too large.	页面图片过大。
+This image format is not supported here.	此处不支持此图片格式。
+Could not open this map.	无法打开此地图。
+Could not open this page.	无法打开此页面。
+1 unplayed	1 款未玩
+{n} unplayed	{n} 款未玩
+All played	已全部玩过
+Mystery Box	神秘盲盒
+Try an unplayed game for 5 minutes	花 5 分钟试玩一款未玩过的游戏
+From your unplayed shelf · 5-minute try	来自未玩书架 · 5 分钟试玩
+Start 5-minute try	开始 5 分钟试玩
+Play with a gentle reminder at 5 minutes. Never forces you out.	满 5 分钟时仅轻柔提示，绝不会强制退出游戏。
+Draw another	换一款
+Pick a different unplayed game from your shelf.	从书架上另抽一款未玩过的游戏。
+Back to shelf	返回书架
+Next Mystery Box	下一个神秘盲盒
+Add to Favourites and keep it on your shelf.	加入收藏并保留在书架上。
+Jump right back in with no timer.	不再计时，立刻继续游玩。
+Draw another unplayed game for 5 minutes.	再抽一款未玩过的游戏试玩 5 分钟。
+5 minutes up. Quit anytime to favourite or try the next Mystery Box.	5 分钟到了。随时退出即可收藏或打开下一个神秘盲盒。
+You've tried every unplayed game on your shelf!	书架上所有未玩过的游戏你都试玩过了！
+Under 1 min played	已游玩不到 1 分钟
+1 min played	已游玩 1 分钟
+{n} min played	已游玩 {n} 分钟
+Tuned for this game	已为此游戏调优
+Your settings win	以你的设置为准
+Tuned for this game · Your settings win	已为此游戏调优 · 以你的设置为准
+Reset to recommended	恢复推荐设置
+Clears your changes and restores the recommended settings for this game.	清除你的更改并恢复此游戏的推荐设置。
+Restored the recommended settings for this game.	已恢复此游戏的推荐设置。
+Keeps snow effects smooth and frame pacing steady.	保持雪景特效流畅且帧步调稳定。
+Enables accurate photo detection and camera framing.	启用准确的照片识别与相机取景框。
+A game is running. Try again after quitting.	游戏正在运行。退出后再试。
+Bezel PNG must be under 8 MB.	边框 PNG 必须小于 8 MB。
+File is not a valid PNG.	文件不是有效的 PNG。
+Bezel PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	边框 PNG 尺寸({s}x{s2})超过限制({s3}x{s4})。
+Could not decode bezel PNG.	无法解码边框 PNG。
+No transparent game window found in this PNG.	此 PNG 中未找到透明的游戏窗口区域。
+Could not encode bezel PNG.	无法编码边框 PNG。
+Could not write bezel PNG data.	无法写入边框 PNG 数据。
+Re-encoded bezel PNG exceeds 8 MB.	重新编码后的边框 PNG 超过 8 MB。
+Unknown base theme '{s}'.	未知的基础主题 '{s}'。
+Invalid hex colour for '{s}': expected #RRGGBB.	'{s}' 的十六进制颜色无效：应为 #RRGGBB。
+Theme name must use lowercase letters, numbers, hyphens or underscores (1 to 48 characters).	主题名称必须使用小写字母、数字、连字符或下划线(1 到 48 个字符)。
+Theme JSON must be under 64 KB.	主题 JSON 必须小于 64 KB。
+Invalid theme JSON: {s}	无效的主题 JSON：{s}
+Unsupported theme version {s}.	不支持的主题版本 {s}。
+Theme JSON needs a non-empty name.	主题 JSON 需要非空名称。
+wallpaper.dim must be between 0.0 and 0.85.	wallpaper.dim 必须在 0.0 到 0.85 之间。
+Invalid hex colour for 'cabinet.wood_dark': expected #RRGGBB.	'cabinet.wood_dark' 的十六进制颜色无效：应为 #RRGGBB。
+Invalid hex colour for 'cabinet.wood_light': expected #RRGGBB.	'cabinet.wood_light' 的十六进制颜色无效：应为 #RRGGBB。
+PNG file is too large.	PNG 文件过大。
+PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	PNG 尺寸({s}x{s2})超过限制({s3}x{s4})。
+Could not decode PNG image.	无法解码 PNG 图像。
+Could not encode PNG.	无法编码 PNG。
+Could not write PNG data.	无法写入 PNG 数据。
+Re-encoded wood PNG exceeds 1 MB.	重新编码后的木纹 PNG 超过 1 MB。
+Re-encoded wallpaper PNG exceeds 4 MB.	重新编码后的壁纸 PNG 超过 4 MB。
+Wood texture PNG exceeds 1 MB.	木纹 PNG 超过 1 MB。
+Wallpaper PNG exceeds 4 MB.	壁纸 PNG 超过 4 MB。
+Themes & bezels	主题与边框
+Custom JSON & PNG	自定义 JSON 与 PNG
+Upload failed.	上传失败。
+Theme slug	主题标识
+Enter a theme slug first.	请先输入主题标识。
+Choose a theme JSON file.	请选择主题 JSON 文件。
+Theme saved with automatic contrast fixes.	已保存主题并自动修正对比度。
+Theme uploaded.	主题已上传。
+Upload theme	上传主题
+Active	当前使用
+Custom wood	自定义木纹
+Wallpaper	壁纸
+Theme removed.	已删除主题。
+No custom themes uploaded yet.	尚未上传自定义主题。
+Choose a bezel PNG file.	请选择边框 PNG 文件。
+Bezel uploaded.	边框已上传。
+Upload bezel	上传边框
+Bezel removed.	已删除边框。
+No custom bezels uploaded yet.	尚未上传自定义边框。
+Custom themes	自定义主题
+Upload a JSON colour theme with optional wood texture and wallpaper PNGs. Low contrast text is adjusted automatically.	上传 JSON 配色主题及可选的木纹与壁纸 PNG。低对比度文字会自动修正。
+Optional wood PNG	可选木纹 PNG
+Optional wallpaper PNG	可选壁纸 PNG
+Activate right away	立即启用
+Community bezels	社区边框
+Upload a transparent PNG bezel for a console. The gameplay window is detected automatically.	为主机上传带透明区域的 PNG 边框，系统会自动识别游戏画面窗口。
+Bezel PNG	边框 PNG
+TV dock mode	电视底座模式
+Switch to a TV profile when plugged into a TV or monitor, keeping your handheld settings untouched.	连接电视或显示器时切换至电视配置，不改动你的掌机设置。
+TV profile	电视配置
+On TV	电视输出中
+Auto-dock on TV	连接电视自动切换
+External controller as Player 1	外接手柄设为玩家 1
+Larger text on TV	电视大号字体
+TV layout	电视布局
+TV screen frames	电视屏幕边框
+TV safe area	电视安全边距
+TV audio	电视音频
+Automatically switches to your TV profile when plugged into a TV or monitor. Unplugging restores your handheld settings.	连接电视或显示器时自动切换至电视配置。拔下线缆后恢复你的掌机设置。
+Makes a connected wireless or USB controller Player 1 on TV. Built-in controls take over if none is connected.	在电视上将已连接的无线或 USB 手柄设为玩家 1。未连接外接手柄时自动保留机身按键控制。
+Uses larger couch text when playing on a TV so menus stay easy to read from across the room.	在电视上游玩时使用更大的客厅字体，远距离也能清晰阅读菜单。
+Shelf layout used while docked on a TV. Your handheld layout stays unchanged.	连接电视时使用的书架布局，不影响掌机布局。
+Screen frames used while docked on a TV. Your handheld frame setting stays unchanged.	连接电视时使用的屏幕边框，不影响掌机设置。
+Adds an edge margin for TVs that trim the outer picture.	为会裁切边缘画面的电视增加四周留白。
+Sends sound to the TV when supported. Headphones and wireless audio always keep priority.	支持时将声音输出至电视。有线耳机和无线音频始终优先。
+Same as handheld	与掌机相同
+Auto (TV)	自动 (电视)
+Keep on handheld	保留在掌机
+{s} is now Player 1 (TV mode)	{s} 已设为玩家 1 (电视模式)
+While charging	充电时
+Always	始终开启
+Only unplayed	仅未玩过
+Pocket TV	Pocket TV
+Shows games from your shelf while idle, muted and capped on battery.	空闲时静音轮播游戏架上的游戏，使用电池时会自动限时。
+Start after	空闲触发时间
+Game pool	游戏范围
+Battery limit	电池时长上限
+Live gameplay demos	实时游戏画面演示
+All games played, showing full library	所有游戏都已玩过，改为显示完整游戏库
+Fav	收藏
+Screen off is shorter than Pocket TV, so the screen turns off first.	息屏时间短于 Pocket TV，屏幕会先熄灭。
+Start Pocket TV now	立即启动 Pocket TV
+How long the shelf stays still before Pocket TV begins.	书架保持静止多久后启动 Pocket TV。
+Choose all visible games or only games you have not played yet.	选择全部可见游戏，或仅选择尚未玩过的游戏。
+Stops Pocket TV on battery after this time so auto-sleep works as usual. Plugged in caps at 30 min.	电池供电达到此时长后停止 Pocket TV，以便自动休眠正常工作。充电时上限为 30 分钟。
+Runs supported classic games live without sound. Heavy consoles and low battery use the CRT slideshow.	静音实时运行受支持的经典游戏。高负载主机和低电量时使用 CRT 幻灯片。
+Preview Pocket TV right now on your shelf.	立即在书架上预览 Pocket TV。
+Add a game to your shelf first to preview Pocket TV.	请先向书架添加一款游戏再预览 Pocket TV。
+Pocket TV pauses below 20% battery. Plug in to preview.	电量低于 20% 时 Pocket TV 会暂停，请插电预览。
+LIVE	实时
+Existing library found	发现已有游戏库
+Your original files stay untouched. Nothing is moved or replaced.	你的原始文件将保持原样，不会移动或覆盖任何内容。
+Save states only work in the exact emulator build that made them, so pocket-ui leaves them where they are. Your in-game saves come across safely.	即时存档仅适用于创建它的同一模拟器版本，因此 pocket-ui 会将其留在原地。你的游戏内存档会安全导入。
+Import selected & continue	导入所选项并继续
+Skip for now	暂时跳过
+Copy from second card	从第二张卡复制
+Import existing library	导入已有游戏库
+Bring saves, favourites, ratings, play log and artwork from your existing folders. Originals stay untouched.	从现有文件夹导入存档、收藏、评分、游玩记录和封面。原文件保持不变。
+Existing game lists	已有游戏列表
+Favourites and ratings from your existing game lists.	来自现有游戏列表的收藏与评分。
+No game list found	未找到游戏列表
+pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.	pocket-ui 会从各机种的 ROM 文件夹（如 roms/gba/gamelist.xml）以及现有游戏列表文件夹读取 gamelist.xml。复制进去后重新打开此页面即可。
+Your list favourites: {s}	列表中的收藏：{s}
+No game on your shelf is marked as a favourite in your game lists.	你的游戏架上没有在游戏列表中标记为收藏的游戏。
+Your list ratings: {s}	列表中的评分：{s}
+No game on your shelf has a rating in your game lists.	你的游戏架上没有在游戏列表中带有评分的游戏。
+In-game saves	游戏内存档
+In-game saves ({n})	游戏内存档 ({n})
+Favourites & ratings	收藏与评分
+Favourites ({n})	收藏 ({n})
+Ratings ({n})	评分 ({n})
+Favourites ({n}) & ratings ({m})	收藏 ({n}) 与评分 ({m})
+Play history ({n})	游玩记录 ({n})
+Missing BIOS files	缺失的 BIOS 文件
+Missing BIOS files ({n})	缺失的 BIOS 文件 ({n})
+Existing covers ({n})	已有封面 ({n})
+Existing pocket-ui settings	已有 pocket-ui 设置
+Existing pocket-ui data	已有 pocket-ui 数据
+Scanning your folders…	正在扫描文件夹…
+Importing {n} of {m} items…	正在导入第 {n}/{m} 项…
+Importing {n} of {m} items{s}	正在导入第 {n}/{m} 项{s}
+{n} games across {m} systems, {k} covers ready in place.	{m} 个机种共 {n} 款游戏，{k} 张封面已就绪。
+{n} games across {m} systems, 1 cover ready in place.	{m} 个机种共 {n} 款游戏，1 张封面已就绪。
+{n} games across {m} systems ready in place.	{m} 个机种共 {n} 款游戏已就绪。
+Everything on this card is already ready in place.	此存储卡上的所有内容均已就绪。
+{n} old save states found, left untouched.	发现 {n} 个旧即时存档，已保持原样。
+{n} ready	{n} 项就绪
+{n} favs, {m} ratings	{n} 收藏，{m} 评分
+{n} favourites	{n} 个收藏
+{n} ratings	{n} 条评分
+1 favourite	1 个收藏
+1 rating	1 条评分
+{n} play log entries	{n} 条游玩记录
+details for {n} games	{n} 款游戏的信息
+details for 1 game	1 款游戏的信息
+Import	导入
+Imported 1 save safely. Originals stayed untouched.	已安全导入 1 个存档。原文件保持不变。
+Imported {n} saves safely. Originals stayed untouched.	已安全导入 {n} 个存档。原文件保持不变。
+Could not import saves. Check free space and storage access.	无法导入存档。请检查可用空间与存储访问权限。
+Your existing pocket-ui saves stayed untouched.	你已有的 pocket-ui 存档保持不变。
+All found saves are already in pocket-ui.	找到的所有存档均已在 pocket-ui 中。
+No extra battery saves found.	未找到其他游戏内存档。
+Could not finish importing. Your original files stayed untouched.	无法完成导入。你的原始文件保持不变。
+Nothing new to import. Your library is ready in place.	没有需要导入的新内容。你的游戏库已就绪。
+Stopped after importing {s}. Originals stayed untouched.	导入 {s} 后已停止。原文件保持不变。
+Imported {s}. Originals stayed untouched.	已导入 {s}。原文件保持不变。
+Migration bundle	迁移数据包
+Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.	将游戏存档、收藏、游玩记录和设置打包为一个文件迁移到新 SD 卡。绝不包含密钥和登录信息。
+Download migration bundle	下载迁移数据包
+Restore migration bundle	恢复迁移数据包
+Existing saves are backed up automatically before anything is replaced.	替换任何文件前都会自动备份现有存档。
+Restoring migration bundle…	正在恢复迁移数据包…
+Could not restore the migration bundle.	无法恢复迁移数据包。
+Restored {n} saves and {m} data files.	已恢复 {n} 个存档和 {m} 个数据文件。
+Not restored, as their folder is read-only on this device: {n}.	因文件夹在此设备上为只读而未恢复：{n}。
+Existing saves were backed up first.	已先备份现有存档。
+Connection lost while restoring. Reload the page and check your saves before trying again.	恢复过程中连接中断。请重新加载页面并检查存档后再重试。
+How your games stand: Cabinet, Shelf, Easy or Split, with a live preview.	游戏的陈列方式：陈列柜、书架、简约或分栏，支持实时预览。
+Real box art for your games, fetched free online. No account, only game titles sent.	免费在线获取游戏的实体包装盒封面。无需账号，仅发送游戏名称。
+# Living Box Backs classic save readers
+Disc {n}	光盘 {n}
+Castle cleared	已通关城堡
+{n} of {m} souls	{n}/{m} 魂魄
+{n}% map	地图 {n}%
+{n} of {m} bosses	{n}/{m} 首领
+{n} of {m} gems	{n}/{m} 宝石
+{n} of {m} eggs	{n}/{m} 龙蛋
+{n} of {m} dragons	{n}/{m} 巨龙
+Clear run	已通关周目
+Card Lv. {n}	门卡 Lv.{n}
+Cleared	已通关
+{n} of {m} super emeralds	{n}/{m} 超级翡翠
+{n} of {m} emeralds	{n}/{m} 混沌翡翠
+Zone {n}	区域 {n}
+{n} of {m} stages	{n}/{m} 关卡
+1 perfect stage	1 个满分关卡
+{n} perfect stages	{n} 个满分关卡
+{n} of {m} mana seeds	{n}/{m} 玛娜种子
+1st Quest	表关
+2nd Quest	里关
+{n} of {m} Triforce	{n}/{m} 三角力量
+{n} of {m} golden coins	{n}/{m} 金币
+Advance Clear	进阶战役已通关
+Campaign Clear	战役已通关
+Field Training Clear	基础训练已完成
+{n} of {m} War Room	{n}/{m} 作战室
+{n} of {m} COs	{n}/{m} 指挥官
+1 mission	1 个任务
+{n} missions	{n} 个任务
+{n} of {m} training	{n}/{m} 项训练
+Rank #{n} {s}	排名 #{n} {s}
+1 coin	1 枚硬币
+{n} coins	{n} 枚硬币
+1 unit	1 名队员
+{n} units	{n} 名队员
+Lives	生命
+Continues	续关
+Emeralds	翡翠
+Zones	区域
+Castle	城堡
+Souls	魂魄
+Stages	关卡
+100-Point Stages	100 分关卡
+Worlds	世界
+Mana Seeds	玛娜种子
+Quest	周目
+Wooden	木剑
+Magical	魔法剑
+Deaths	阵亡
+Coins	金币
+Golden Coins	金硬币
+Field Training	基础训练
+{n} cleared	已通关 {n}
+Rank	排名
+Campaign	战役
+Crystals	水晶
+Gems	宝石
+Dragons	巨龙
+Eggs	龙蛋
+Homeworlds	主世界
+Extreme	极限
+Keycard	门卡
+Rations	口粮
+Stealth + Bandana	隐身衣 + 头带
+Stealth	隐身衣
+Bandana	头带
+Scenario	剧情
+Healthy	良好
+Caution	注意
+Danger	危险
+Health	生命
+Guardian Forces	召唤兽
+Units	队员
+Bosses	首领
+Overview	概览
+Full details	完整详情
+Story, facts and game connections.	简介、资料与游戏关联线。
+Developer, publisher, play time and more.	开发商、发行商、游玩时长等。
+
+# The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
+how your games are shown	游戏的展示方式
+Pick how your games stand on Home. Your current look stays until you change it.	选择游戏在主页上的摆放方式。在你更改之前，当前外观保持不变。
+a little retro TV while your handheld rests	掌机休息时的复古小电视
+Turn your idle handheld into a cozy little TV. It is off until you choose it.	让闲置的掌机变成温馨的小电视。在你选择之前保持关闭。
+Living Box Backs	会变化的盒背
+Turn a box to see your progress in over 70 games.	翻转游戏盒，查看 70 多款游戏的进度。
+Game details › SELECT	游戏详情 › SELECT
+Arcade cabinet & clear cases	街机与透明盒
+In Cabinet, arcade games get their own machine and PlayStation games clear cases.	在陈列柜中，街机游戏有自己的机台，PlayStation 游戏有透明盒。
+Your own themes	你自己的主题
+Upload colour themes and screen frames in the Web companion.	在网页助手中上传配色主题和屏幕边框。
+Press Y on Just Play and try an unplayed game for five minutes.	在即刻开玩上按 Y，用五分钟试玩一款没玩过的游戏。
+Pixel Transparency strength	像素透底强度
+Choose Subtle, Authentic or Strong for your handheld games.	为掌机游戏选择柔和、原味或浓郁。
+Bring over saves and favourites. Your original files stay as they are.	把存档和收藏带过来。你的原始文件保持不变。
+Lights that match your game	与游戏相配的灯光
+Choose Cover & console and the lights follow your game.	选择封面与主机，灯光就会跟随你的游戏。
+Connect a TV for bigger text and a wireless controller as Player 1.	连接电视即可使用更大的文字，并让无线手柄成为玩家 1。
+Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.	你的 ROCKNIX 存储卡在卡槽 2 中。可从中复制游戏、BIOS 文件、封面和存档。旧卡保持不变。
+Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.	从你的 ROCKNIX 卡复制到卡槽 1。游戏就绪后，还可以带来收藏和游玩时长。
+Your handheld sleeps as usual.	掌机照常休眠。
+Starts when idle on the charger.	充电且闲置时启动。
+Starts when idle, on battery for a short while too.	闲置时启动，使用电池时只播放一小会儿。
+Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST 需要在 Roms/bios 中放置 TOS ROM：tos.img
+Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 需要在 Roms/bios 中放置 Kickstart 文件：kick40060.CD32 和 kick40060.CD32.ext

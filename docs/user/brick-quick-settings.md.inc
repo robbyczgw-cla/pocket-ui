@@ -57,9 +57,14 @@ A short press of the power key either turns the screen off or puts the Brick to 
 says (below). **Sleep** is the default: the game is saved first and the Brick really sleeps, Wi-Fi and Bluetooth go off, the
 power key wakes it, and the game waits in its pause menu (Continue plays on). Wi-Fi and Bluetooth come back by themselves a few
 seconds later; headphones that were connected are asked to connect again. **Screen off** only darkens the screen, the game waits
-behind it and the power key turns it back on; it still uses battery. For a longer break, use **Switch off after** below or
-**Power off**; powering off saves the game so it can continue on the next start.
-If standby fails, the screen comes back on with a message. A running game returns to its pause menu.
+behind it and the power key turns it back on; it still uses battery until **Sleep after** puts the Brick to sleep. For a longer
+break, use **Switch off after** below or **Power off**; powering off saves the game so it can continue on the next start.
+If standby fails after you press the power key, the screen comes back on with a message. A running game returns to its pause menu.
+
+**Left alone**, the Brick turns its screen off after 2 minutes and pauses the game. After 2 more minutes on battery it saves the
+game and goes to sleep, just as with the power key. It stays awake with the screen off while it is on the charger, while
+something downloads or installs, and while your browser is sending files to it. Change both times below.
+
 If a restart finds the screen dark and its previous brightness was lost, it brings back a dim picture;
 choose your brightness again in Quick settings.
 
@@ -81,14 +86,13 @@ choose your brightness again in Quick settings.
 ### Sleep & power settings
 
 Settings → System → **Sleep & power**. Up/Down choose a row, Left/Right change it, A goes on to its next choice; the line under the
-rows says what the selected choice does. On the Brick the page has Screen off after, Switch off after
-sleeping (counted while the screen is off on battery) and Short press (Screen off or Sleep); the other rows are for handhelds that
-sleep by themselves.
+rows says what the selected choice does. On the Brick the page has Screen off after, Sleep after, Switch off after
+sleeping (counted from the moment the screen goes off, on battery) and Short press (Screen off or Sleep).
 
 | Row | Choices (default in bold) |
 |---|---|
 | **Screen off after** | Never, 30 s, 1 min, **2 min**, 5 min without a button press before the screen goes dark. In a game the game pauses. Never: the screen stays on until you press the power key |
-| **Sleep after** | Never, 1 min, **2 min**, 5 min, 15 min: not on the Brick: it sleeps only when you press the power key with Short press on Sleep |
-| **Switch off after sleeping** | **Off**, 15 min, 30 min, 1 h, 3 h, 8 h with the screen off on battery before the Brick saves the game and switches off |
+| **Sleep after** | Never, 1 min, **2 min**, 5 min, 15 min with the screen off, on battery, before the Brick saves the game and sleeps. The power key wakes it. Never: it stays awake with the screen off and uses more battery. If you had set Short press to Screen off in an earlier version, this starts on Never |
+| **Switch off after sleeping** | **Off**, 15 min, 30 min, 1 h, 3 h, 8 h with the screen off or asleep on battery before the Brick saves the game and switches off |
 | **Short press** | On the Brick: **Sleep** (the game is saved, the Brick sleeps; the power key wakes it into the pause menu), Screen off (the screen goes dark, the game waits) |
 | **Hold** | **Power menu**, Sleep: not on the Brick, where holding the power key always opens the power menu |

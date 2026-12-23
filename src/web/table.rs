@@ -229,6 +229,7 @@ pub fn save_note(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Respo
         guide_line: v.get("guideLine").and_then(|n| n.as_u64()).and_then(|n| usize::try_from(n).ok()),
         active_guide: v.get("activeGuide").and_then(|s| s.as_str()).map(|g| (!g.is_empty()).then(|| g.to_string())),
         active_tab: None,
+        ..game_table::SessionUpdate::default()
     };
     let state = game_table::apply_session_update(&ctx.shared.data_dir, &t.system, &t.path, &update)
         .map_err(|_| Response::error(500, "Could not save your note on the Pocket."))?;
@@ -247,7 +248,9 @@ pub fn save_note(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Respo
 pub fn upload_guide(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Response, Response> {
     let t = resolve_target(ctx, req, None).ok_or_else(|| Response::error(404, "No active or recent game."))?;
     let name = req.query("name").filter(|n| !n.is_empty()).ok_or_else(|| Response::error(400, "Missing file name."))?;
-    let kind = GuideKind::from_path(Path::new(name)).ok_or_else(|| Response::error(400, "Only .txt, .md and .pdf guides are supported."))?;
+    let kind = GuideKind::from_path(Path::new(name))
+        .filter(|k| k.is_uploadable())
+        .ok_or_else(|| Response::error(400, "Only .txt, .md and .pdf guides are supported."))?;
 
     // PDF uploads require parsing and JPEG page extraction; refuse them while a game runs to protect 1 GB handhelds.
     if kind == GuideKind::Pdf && ctx.shared.playing() {

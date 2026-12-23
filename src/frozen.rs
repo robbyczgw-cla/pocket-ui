@@ -232,6 +232,10 @@ pub struct Game {
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn resume_files(g: &Game) -> Vec<PathBuf> {
     if g.emulator == "pocket-core" {
+        // No save states here (PC-98, TIC-80, ScummVM): a file left from another core or an older version is never loaded.
+        if crate::hostsys::find(&g.system).is_some_and(|h| h.no_states.is_some()) || crate::state_policy::core_no_states(&g.core).is_some() {
+            return Vec::new();
+        }
         // Hardcore: the start begins at the in-game save, the moment stays for later (`achievements::hardcore`).
         if crate::achievements::hardcore::skips_moments(&g.system, &g.path) {
             return Vec::new();
@@ -300,6 +304,18 @@ fn current_mark(g: &Game) -> Option<Mark> {
             if g.mark.as_ref().is_some_and(pocket_elsewhere) {
                 return None;
             }
+        }
+    }
+    // Android's player validates moments against the sidecar mark beside the state (`frozen_phone::at_start_for_patches`);
+    // when no recents mark is present (or on Android), consult that sidecar so launch previews match the player.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if g.emulator == "pocket-core" && (g.mark.is_none() || crate::device::android_profile()) {
+        let base = crate::slots::base_for_core_patched(&g.system, &g.path, &g.core, &g.patches);
+        if let Some(mut mark) = crate::frozen_phone::read_mark(&base) {
+            if mark.emulator == crate::frozen_phone::EMULATOR {
+                mark.emulator = g.emulator.clone();
+            }
+            return Some(mark);
         }
     }
     g.mark.clone()
@@ -520,6 +536,21 @@ mod tests {
     }
 
     use crate::testutil::TestDir;
+
+    /// What the launch asks (`app_launch::prepare`): a system without save states and a port have no moment to go back
+    /// to, whatever files or marks are around; a game that has one still does.
+    #[test]
+    fn systems_without_save_states_and_ports_have_no_moment() {
+        let d = tempfile::tempdir().unwrap();
+        let rom = d.path().join("Game.rom");
+        std::fs::write(&rom, b"game").unwrap();
+        let g = |system: &str, emulator: &str, core: &str| Game { system: system.into(), path: rom.clone(), emulator: emulator.into(), core: core.into(), mark: None, patches: Vec::new() };
+        for (system, core) in [("pc98", "np2kai"), ("pc-9800", "np2kai"), ("tic-80", "tic80"), ("scummvm", "scummvm"), ("pico-8", "fake08")] {
+            assert!(resume_files(&g(system, "pocket-core", core)).is_empty(), "{system}");
+        }
+        assert!(resume_files(&g("ports", "ports", "")).is_empty(), "a port");
+        assert!(!resume_files(&g("snes", "pocket-core", "snes9x")).is_empty());
+    }
 
     /// An open card follows the shelf's reads: a read that is out shows nothing instead of the old time, and each look has its own.
     #[test]
@@ -919,5 +950,35 @@ mod tests {
         assert!(of(&[&a, &other], &[&gone]).is_empty(), "hidden and since deleted");
         assert!(of(&[&a, &other], &[&gba]).is_empty(), "another system's");
         assert!(of(&[&a, &other], &[&a]).is_empty(), "itself hidden");
+    }
+
+    #[test]
+    fn a_replaced_rom_without_a_recents_entry_consults_the_sidecar_mark() {
+        const CHILD: &str = "POCKET_FROZEN_SIDECAR_MARK_TEST";
+        let Ok(root) = std::env::var(CHILD) else {
+            let d = TestDir::new("frozen-sidecar-mark");
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "frozen::tests::a_replaced_rom_without_a_recents_entry_consults_the_sidecar_mark", "--nocapture"])
+                .env(CHILD, d.as_os_str())
+                .env("POCKETUI_STATES", d.join("states"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let rom = Path::new(&root).join("Super Metroid.sfc");
+        std::fs::write(&rom, b"original snes rom bytes").unwrap();
+        let base = crate::slots::base_for_core_patched("snes", &rom, "snes9x", &[]);
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        crate::state_file::write(&crate::slots::auto_path(&base), b"saved moment").unwrap();
+        let mark = Mark::new(crate::frozen_phone::EMULATOR, "snes9x", &rom, None).unwrap();
+        crate::frozen_phone::write_mark(&base, &mark);
+        let g = Game { system: "snes".into(), path: rom.clone(), emulator: "pocket-core".into(), core: "snes9x".into(), mark: None, patches: Vec::new() };
+        assert!(is_frozen(&g, &resume_files(&g)), "matching ROM still resumes via its sidecar mark");
+        assert_eq!(at_launch(&g, true), AtLaunch::Normal);
+        // Replace the ROM under the same filename after the recents entry is gone: the sidecar mark invalidates the moment.
+        std::fs::write(&rom, b"different replacement rom bytes of new length").unwrap();
+        assert!(!is_frozen(&g, &resume_files(&g)), "changed ROM must not stay frozen or show a stale launch picture");
+        assert_eq!(at_launch(&g, true), AtLaunch::Fresh(CHANGED));
     }
 }

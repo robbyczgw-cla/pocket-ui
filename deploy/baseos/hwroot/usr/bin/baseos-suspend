@@ -1,0 +1,479 @@
+#!/bin/sh
+# Real ARISC deep sleep (mem suspend-to-RAM) on BaseOS H700.
+# Invoked via hwroot/usr/bin/systemctl suspend after pocket-ui has paused the game
+# and closed the ALSA stream.
+#   (no argument)  sleep, and bring everything back at the wake. Exit 0: slept. Exit 90: the lid opened on the way down, nothing
+#                  slept and everything is back on. Anything else: no sleep.
+#   --recover      a suspend that ended on its way down without its own way back (SIGKILL: pocket-ui's time limit, the kernel
+#                  out of memory) left the screen, the lights, the sound or the radios off: bring them back from its note
+#                  ($RECOVERY). Without a note there is nothing to do.
+#   stop-restore   before a power off: the radios of the last wake that are still on their way back stay down
+#   restore-radios the background job that brings them back (started by this script, a process group of its own)
+#   busy           exit 0 while a suspend holds the lock
+# The log is on the card, and a card that hangs is one reason a sleep goes wrong: nothing here waits for a line to be written.
+set -u
+HW=${BASEOS_HW:-/mnt/sdcard/pocket-ui/app/bin/brick-hw}
+BIN=$(dirname "$0")
+HDMI_CMD=${BASEOS_HDMI_CMD:-$BIN/baseos-hdmi}
+VOL_CMD=${BASEOS_VOLUME_CMD:-$BIN/volume}
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+LOG=${BASEOS_LOG:-$RUN/baseos-suspend.log}
+POWER_STATE=${BASEOS_SYS_POWER:-/sys/power/state}
+STATS=${BASEOS_SUSPEND_STATS:-/sys/kernel/debug/suspend_stats}
+FB_BLANK=${BASEOS_FB_BLANK:-/sys/class/graphics/fb0/blank}
+WORK_LED=${BASEOS_WORK_LED:-/sys/class/power_supply/axp2202-battery/work_led}
+MCU_PWR=${BASEOS_MCU_PWR:-/sys/class/power_supply/axp2202-battery/mcu_pwr}
+OS_SLEEP=${BASEOS_OS_SLEEP:-/sys/class/power_supply/axp2202-battery/os_sleep}
+HALLKEY=${BASEOS_HALLKEY:-/sys/class/power_supply/axp2202-battery/hallkey}
+ALSACTL=${BASEOS_ALSACTL:-alsactl}
+HOST_SYSTEMCTL=${BASEOS_SYSTEMCTL:-/usr/sbin/systemctl}
+PIDOF=${BASEOS_PIDOF:-pidof}
+KILLALL=${BASEOS_KILLALL:-killall}
+IFCONFIG=${BASEOS_IFCONFIG:-/sbin/ifconfig}
+FLOCK=${BASEOS_FLOCK:-flock}
+LOCK_TRIES=${BASEOS_SUSPEND_LOCK_TRIES:-10}
+# One suspend at a time: an exclusive flock on this file, held on fd 9. The kernel lets it go with the process, so a suspend
+# that is killed (pocket-ui's timeout ends the whole group with SIGKILL, no EXIT trap) never blocks the next one or the HDMI
+# watcher until a reboot. Every program started while it is held gets fd 9 closed, so none of them keeps it.
+LOCKF=$RUN/suspend.flock
+LAST_BL=$RUN/last-bl
+RESTORE_PIDF=$RUN/restore-radios.pid
+RESTORE_WANT=$RUN/restore-radios.want
+# What was on before the teardown, written in one piece before the first thing goes off. Once screen and sound are back it
+# becomes RESTORE_WANT by a rename (the radios on their way back), so one of the two always says what is still missing.
+RECOVERY=$RUN/suspend-recovery.env
+# Set by the power off and the restart (systemctl) for as long as this boot lasts: no radio starts any more.
+POWER_OFF=$RUN/power-off
+# How often `--recover` asks for the lock (x 0.05 s): the killed suspend may still be on its way out of the kernel.
+RECOVER_TRIES=${BASEOS_RECOVER_LOCK_TRIES:-60}
+PROC=${BASEOS_PROC:-/proc}
+SELF_SH=${BASEOS_SELF_SH:-}
+LID_REOPENED=90
+# The wake that owns the background work (radios back, the TV after sleep): each suspend publishes a new number before the
+# lock is let go, and a background job from an earlier wake checks it before every step, so it never undoes a newer one.
+GEN_FILE=$RUN/restore-radios.gen
+UI_PID_FILE=$RUN/pocket-ui.pid
+HDMI_SWITCH_FILE=$RUN/hdmi-switch
+# After resume the kernel's hdmi_resume reports the cable as gone (extcon 0) until its detect thread runs again: the cable
+# is read until it gives the same answer HPD_SAME times in a row, every HPD_STEP_SECS, for at most HPD_TRIES reads.
+HPD_SAME=${BASEOS_HPD_SAME:-4}
+HPD_TRIES=${BASEOS_HPD_TRIES:-20}
+HPD_STEP_SECS=${BASEOS_HPD_STEP_SECS:-0.15}
+
+mkdir -p "$RUN" 2>/dev/null || :
+have_flock() { command -v "$FLOCK" >/dev/null 2>&1; }
+# `baseos-suspend busy`: exit 0 while a suspend holds the lock (start.sh's HDMI watcher asks before each look).
+if [ "${1:-}" = busy ]; then
+  [ -e "$LOCKF" ] && have_flock || exit 1
+  ( "$FLOCK" -n 9 ) 9>>"$LOCKF" 2>/dev/null && exit 1
+  exit 0
+fi
+# A line in the card's log, written beside: a card that hangs keeps that writer waiting, never this script.
+note_log() { ( echo "baseos-suspend: $*" >>"$LOG" ) </dev/null >/dev/null 2>&1 9>&- & }
+
+next_gen() {
+  gen=
+  [ -r "$GEN_FILE" ] && IFS= read -r gen <"$GEN_FILE" 2>/dev/null
+  case "$gen" in ''|*[!0-9]*) gen=0 ;; esac
+  gen=$((gen + 1))
+}
+# This run's number: from here on a background job of an earlier wake stops before its next step.
+publish_gen() {
+  if printf '%s\n' "$gen" >"$GEN_FILE.tmp" 2>/dev/null && mv -f "$GEN_FILE.tmp" "$GEN_FILE" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$GEN_FILE.tmp" 2>/dev/null || :
+  return 1
+}
+current_gen() {
+  [ -n "$gen" ] || return 0
+  _g=
+  IFS= read -r _g <"$GEN_FILE" 2>/dev/null || return 0
+  [ "$_g" = "$gen" ]
+}
+is_us() { tr '\000' '\n' <"$PROC/$1/cmdline" 2>/dev/null | grep -q 'baseos-suspend$'; }
+# The job that brings the last wake's radios back, still running: its pid. A pid file can outlive its job and the number be
+# given to another program, so the process has to be this script.
+restore_job() {
+  _rpid=
+  [ -r "$RESTORE_PIDF" ] && IFS= read -r _rpid <"$RESTORE_PIDF" 2>/dev/null
+  case "$_rpid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_rpid" 2>/dev/null && is_us "$_rpid"
+}
+# Ends that job with everything it started (its process group), so nothing of it goes on by itself.
+stop_restore_radios() {
+  if restore_job; then
+    _t=$_rpid
+    kill -0 "-$_rpid" 2>/dev/null && _t=-$_rpid
+    kill -TERM "$_t" 2>/dev/null || :
+    _w=0
+    while kill -0 "$_t" 2>/dev/null && [ "$_w" -lt 20 ]; do
+      sleep 0.05
+      _w=$((_w + 1))
+    done
+    kill -0 "$_t" 2>/dev/null && kill -KILL "$_t" 2>/dev/null || :
+  fi
+  rm -f "$RESTORE_PIDF" 2>/dev/null || :
+}
+# `baseos-suspend stop-restore`: exit 0 when a job was stopped (its Bluetooth start may have got under way), 1 when none ran.
+if [ "${1:-}" = stop-restore ]; then
+  next_gen
+  publish_gen || rm -f "$GEN_FILE" 2>/dev/null || :
+  _was=1
+  restore_job && _was=0
+  stop_restore_radios
+  rm -f "$RESTORE_WANT" 2>/dev/null || :
+  exit "$_was"
+fi
+
+BT_CMD=${BASEOS_BT_SERVICE:-$BIN/brick-bluetooth}
+SYNC_CMD=${BASEOS_SYNC_SERVICE:-$BIN/brick-syncthing}
+MDNS=${BASEOS_MDNS:-/usr/sbin/baseos-mdns}
+# `baseos-suspend restore-radios GEN WIFI BT`
+radios_wanted() { current_gen && [ ! -e "$POWER_OFF" ]; }
+if [ "${1:-}" = restore-radios ]; then
+  gen=${2:-}
+  echo "$$" >"$RESTORE_PIDF" 2>/dev/null || :
+  if [ "${3:-}" = 1 ] && radios_wanted; then
+    "$IFCONFIG" wlan0 up 2>/dev/null || :
+    if [ -x "${POCKETUI_HW_ROOT:-}/usr/bin/wifictl" ] && radios_wanted; then
+      "${POCKETUI_HW_ROOT}/usr/bin/wifictl" boot >/dev/null 2>&1 || :
+    fi
+  fi
+  if [ "${4:-}" = 1 ] && radios_wanted; then
+    "$BT_CMD" start >/dev/null 2>&1 || :
+  fi
+  # Only this wake's own note: a newer suspend keeps the radios it is waiting for.
+  current_gen && rm -f "$RESTORE_WANT" "$RESTORE_PIDF" 2>/dev/null
+  exit 0
+fi
+
+saved_bl=0 led_was= mcu_was= wifi_was_up=0 bt_was_up=0 hdmi_was_active=0 mixer= note_pid=
+read_note() { # file: how things were before a suspend that has not brought everything back
+  while IFS='=' read -r _k _v; do
+    case "$_v" in ''|*[!0-9]*) continue ;; esac
+    case "$_k" in
+      pid)   note_pid=$_v ;;
+      bl)    [ "$_v" -gt 0 ] && saved_bl=$_v ;;
+      led)   led_was=$_v ;;
+      mcu)   mcu_was=$_v ;;
+      wifi)  [ "$_v" = 1 ] && wifi_was_up=1 ;;
+      bt)    [ "$_v" = 1 ] && bt_was_up=1 ;;
+      hdmi)  hdmi_was_active=$_v ;;
+      mixer) mixer=$_v ;;
+    esac
+  done <"$1"
+}
+read_radios() { # file
+  while IFS='=' read -r _k _v; do
+    case "$_k=$_v" in wifi=1) wifi_was_up=1 ;; bt=1) bt_was_up=1 ;; esac
+  done <"$1"
+}
+screen_on() {
+  [ -w "$FB_BLANK" ] && echo 0 >"$FB_BLANK" 2>/dev/null || :
+  if [ "$hdmi_was_active" = 0 ]; then
+    [ "$saved_bl" -gt 0 ] || saved_bl=128
+    "$HW" bl-set "$saved_bl" >/dev/null 2>&1 9>&- || :
+  fi
+}
+# The suspend that wrote the note is still at work: it brings everything back itself. One with SIGKILL waiting for it hangs in
+# the kernel and never will.
+note_owner_works() {
+  [ -n "$note_pid" ] && kill -0 "$note_pid" 2>/dev/null && is_us "$note_pid" || return 1
+  ! grep -Eq '^(Sig|Shd)Pnd:.*[13579bdf][0-9a-f][0-9a-f]$' "$PROC/$note_pid/status" 2>/dev/null
+}
+
+recover=0
+case "${1:-}" in
+  --recover)
+    if [ -f "$RECOVERY" ]; then
+      read_note "$RECOVERY"
+      note_owner_works && exit 0
+      # The screen before anything else: before the lock, the log and every other program.
+      screen_on
+      recover=1
+      LOCK_TRIES=$RECOVER_TRIES
+    elif [ -f "$RESTORE_WANT" ] && ! restore_job; then
+      # Ended between the screen's return and the radios'.
+      recover=radios
+    else
+      exit 0
+    fi ;;
+  *) grep -qw mem "$POWER_STATE" 2>/dev/null || { echo "baseos-suspend: no mem state" >&2; exit 1; } ;;
+esac
+
+# A program run while the lock is held, without the lock's fd.
+x() { "$@" 9>&-; }
+lock_held=0
+if have_flock; then
+  exec 9>>"$LOCKF" || { echo "baseos-suspend: cannot open $LOCKF" >&2; exit 1; }
+  # A short wait: the HDMI watcher's own look takes the lock for a moment.
+  n=0
+  until "$FLOCK" -n 9 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -ge "$LOCK_TRIES" ]; then
+      [ "$recover" = 1 ] || { echo "baseos-suspend: already suspending" >&2; exit 1; }
+      # The killed suspend hangs in the kernel with the lock: a Pocket that is back without the lock beats a dead one.
+      note_log "recovering without the lock, the suspend before still holds it"
+      exec 9>&-
+      break
+    fi
+    sleep 0.05
+  done
+  [ "$n" -ge "$LOCK_TRIES" ] || lock_held=1
+else
+  note_log "no $FLOCK here, suspending without the lock"
+fi
+release_lock() {
+  [ "${lock_held:-0}" = 1 ] || return 0
+  lock_held=0
+  "$FLOCK" -u 9 2>/dev/null || :
+  exec 9>&-
+}
+trap 'release_lock' EXIT
+next_gen
+
+is_clamshell() {
+  case "${BASEOS_TARGET:-}" in
+    rg35xxsp|rg34xxsp|rgsp) return 0 ;;
+  esac
+  case "${POCKETUI_DEVICE:-}" in
+    rg35xx-sp|rg34xx-sp|rg-sp) return 0 ;;
+  esac
+  return 1
+}
+
+read_hallkey() {
+  _hk=
+  [ -r "$HALLKEY" ] && IFS= read -r _hk <"$HALLKEY" 2>/dev/null || :
+  _hk=${_hk%"$(printf '\r')"}
+  printf '%s' "$_hk"
+}
+
+lid_closed_at_entry=0
+# How things are now, for the way back. Nothing is changed yet that a suspend that ends here would have to undo.
+look_around() {
+  # Clamshell SP targets: keep os_sleep=0 so opening the lid wakes without pressing Power,
+  # and record whether the lid was closed at entry so a last-millisecond reopen aborts mem sleep.
+  if is_clamshell; then
+    [ -w "$OS_SLEEP" ] && printf '0' >"$OS_SLEEP" 2>/dev/null || :
+    [ "$(read_hallkey)" = 0 ] && lid_closed_at_entry=1
+  fi
+
+  # Remember the last non-zero panel brightness so a suspend entered after the screen was already dimmed to 0
+  # (for example State::Light or a quick lid close) never wakes to a black screen (bl-set 0).
+  raw_bl=$(x "$HW" bl-get 2>/dev/null || true)
+  case "$raw_bl" in
+    ''|*[!0-9]*) raw_bl=0 ;;
+  esac
+  if [ "$raw_bl" -gt 0 ]; then
+    saved_bl=$raw_bl
+    printf '%s\n' "$saved_bl" >"$LAST_BL.tmp" 2>/dev/null && mv -f "$LAST_BL.tmp" "$LAST_BL" 2>/dev/null || :
+  else
+    prev_bl=$(cat "$LAST_BL" 2>/dev/null || true)
+    case "$prev_bl" in
+      ''|*[!0-9]*) prev_bl=0 ;;
+    esac
+    if [ "$prev_bl" -gt 0 ]; then
+      saved_bl=$prev_bl
+    else
+      saved_bl=128
+    fi
+  fi
+
+  [ -x "$HDMI_CMD" ] && x "$HDMI_CMD" active >/dev/null 2>&1 && hdmi_was_active=1
+  # The power LED and the stick-light MCU rail come back as they were.
+  led_was=$(cat "$WORK_LED" 2>/dev/null)
+  mcu_was=$(cat "$MCU_PWR" 2>/dev/null)
+  # The radios the last wake is still bringing back count as on. Their note first: a job that ends meanwhile leaves them on.
+  [ -f "$RESTORE_WANT" ] && read_radios "$RESTORE_WANT"
+  x "$PIDOF" wpa_supplicant >/dev/null 2>&1 && wifi_was_up=1
+  [ -x "$BT_CMD" ] && x "$BT_CMD" status >/dev/null 2>&1 && bt_was_up=1
+  # A suspend that never came back up left its note: what is off now is off because of it, so the note says how things were.
+  if [ -f "$RECOVERY" ]; then
+    note_log "the suspend before ended on its way down; its note says what was on"
+    read_note "$RECOVERY"
+  fi
+  # Its mixer too, when it got as far as saving it.
+  if [ -z "$mixer" ] || [ ! -f "$RUN/mixer.$mixer.state" ]; then
+    mixer=$gen
+    rm -f "$RUN/mixer.$mixer.state" 2>/dev/null || :
+  fi
+}
+# The note for --recover, in one piece. A note that is not there must never be found out after the screen went off.
+write_note() {
+  printf 'pid=%s\nbl=%s\nled=%s\nmcu=%s\nhdmi=%s\nmixer=%s\nwifi=%s\nbt=%s\n' "$$" "$saved_bl" "$led_was" "$mcu_was" \
+    "$hdmi_was_active" "$mixer" "$wifi_was_up" "$bt_was_up" >"$RECOVERY.tmp" 2>/dev/null && mv -f "$RECOVERY.tmp" "$RECOVERY" 2>/dev/null
+}
+
+aborted_lid=0
+rc=0
+before= after=
+# The way down (steps 1 to 3); `--recover` starts at step 4.
+go_down() {
+# 1. Screen & LEDs off, save the ALSA mixer (a suspend that ends meanwhile leaves no half file).
+x "$HW" bl-set 0 >/dev/null 2>&1 || :
+[ -w "$FB_BLANK" ] && echo 1 >"$FB_BLANK" 2>/dev/null || :
+[ -w "$WORK_LED" ] && echo 0 >"$WORK_LED" 2>/dev/null || :
+[ -w "$MCU_PWR" ] && echo 0 >"$MCU_PWR" 2>/dev/null || :
+[ -f "$RUN/mixer.$mixer.state" ] ||
+  { x "$ALSACTL" store -f "$RUN/mixer.$mixer.tmp" 2>/dev/null && mv -f "$RUN/mixer.$mixer.tmp" "$RUN/mixer.$mixer.state" 2>/dev/null; } || :
+
+# 2. Quiesce Wi-Fi cleanly (never rfkill-bounce mid-suspend)
+if x "$PIDOF" wpa_supplicant >/dev/null 2>&1; then
+  [ -x "$MDNS" ] && x "$MDNS" stop wlan0 >/dev/null 2>&1 &
+  x "$HOST_SYSTEMCTL" stop wpa_supplicant >/dev/null 2>&1 || :
+  x "$KILLALL" udhcpc 2>/dev/null || :
+  x "$IFCONFIG" wlan0 down 2>/dev/null || :
+fi
+
+# Bluetooth (our service, boards with a radio): down for the sleep, the connected headset asked back afterwards.
+if [ "$bt_was_up" = 1 ] && [ -x "$BT_CMD" ]; then
+  x "$BT_CMD" sleep >/dev/null 2>&1 || :
+fi
+
+# Flush Syncthing config/keys from tmpfs to the card before sleep so pairing changes survive battery drain.
+[ -x "$SYNC_CMD" ] && x "$SYNC_CMD" sync 2>/dev/null || :
+
+# 3. Enter ARISC mem deep sleep (unless a clamshell lid reopened during teardown)
+x sync
+before=$(sed -n 's/^success: *//p' "$STATS" 2>/dev/null)
+if [ "$lid_closed_at_entry" = 1 ] && [ "$(read_hallkey)" = 1 ]; then
+  aborted_lid=1
+  note_log "lid reopened before mem entry; aborting suspend and restoring"
+else
+  if is_clamshell && [ -w "$OS_SLEEP" ]; then
+    printf '0' >"$OS_SLEEP" 2>/dev/null || :
+  fi
+  echo mem >"$POWER_STATE"
+  rc=$?
+fi
+after=$(sed -n 's/^success: *//p' "$STATS" 2>/dev/null)
+}
+# From the note on, whatever ends this suspend is undone from it. Without the note nothing goes off: the radios that are on
+# their way back go on, too.
+if [ "$recover" = 0 ]; then
+  look_around
+  if ! write_note; then
+    rm -f "$RECOVERY.tmp" 2>/dev/null
+    echo "baseos-suspend: could not write $RECOVERY; not suspending" >&2
+    note_log "could not write $RECOVERY; not suspending"
+    exit 1
+  fi
+  if ! publish_gen; then
+    rm -f "$RECOVERY" 2>/dev/null || :
+    echo "baseos-suspend: could not publish $GEN_FILE; not suspending" >&2
+    note_log "could not publish $GEN_FILE; not suspending"
+    exit 1
+  fi
+else
+  if ! publish_gen; then
+    # Could not update the generation file (e.g. full /tmp): align $gen with what is on disk so radio restore still runs.
+    gen=
+    [ -r "$GEN_FILE" ] && IFS= read -r gen <"$GEN_FILE" 2>/dev/null || :
+  fi
+fi
+stop_restore_radios
+case "$recover" in
+  0)
+    rm -f "$RESTORE_WANT" 2>/dev/null || :
+    go_down
+    screen_on ;;
+  1) [ -f "$RESTORE_WANT" ] && read_radios "$RESTORE_WANT" ;;
+  radios) read_radios "$RESTORE_WANT" ;;
+esac
+
+# 4. Instant-on display (above), then lights and sound
+if [ "$recover" != radios ]; then
+  [ -w "$WORK_LED" ] && echo "${led_was:-1}" >"$WORK_LED" 2>/dev/null || :
+  [ -w "$MCU_PWR" ] && [ "$mcu_was" = 1 ] && echo 1 >"$MCU_PWR" 2>/dev/null || :
+  [ -f "$RUN/mixer.$mixer.state" ] && x "$ALSACTL" restore -f "$RUN/mixer.$mixer.state" 2>/dev/null || :
+  # Keep handheld speaker/lineout gating aligned with live HDMI video after alsactl restore.
+  [ -x "$VOL_CMD" ] && x "$VOL_CMD" restore >/dev/null 2>&1 || :
+
+  # The radios this wake brings back, noted while the lock is still held: a second suspend right after the release reads them.
+  # The note itself becomes theirs: a rename needs no room in a full /tmp and leaves no moment without either.
+  if [ "$wifi_was_up" = 1 ] || [ "$bt_was_up" = 1 ]; then
+    mv -f "$RECOVERY" "$RESTORE_WANT" 2>/dev/null || :
+  else
+    rm -f "$RECOVERY" 2>/dev/null || :
+  fi
+  rm -f "$RUN"/mixer.*.state "$RUN"/mixer.*.tmp 2>/dev/null || :
+fi
+[ "$recover" = 0 ] || note_log "recovered: bl=$saved_bl led=$led_was mcu=$mcu_was wifi=$wifi_was_up bt=$bt_was_up hdmi=$hdmi_was_active"
+
+# Release the lock right after display/audio restore so a rapid second lid close is never blocked for 20-40 s by background
+# Wi-Fi/Bluetooth reconnection (those jobs never hold it: the fd is closed before they start).
+release_lock
+
+# The cable as it settles after resume: "1" or "0" once HPD_SAME reads agree, "?" when it never settles.
+stable_hpd() {
+  last= same=0 n=0
+  while [ "$n" -lt "$HPD_TRIES" ]; do
+    now=0
+    "$HDMI_CMD" connected >/dev/null 2>&1 && now=1
+    if [ "$now" = "$last" ]; then same=$((same + 1)); else same=1; last=$now; fi
+    [ "$same" -ge "$HPD_SAME" ] && { echo "$now"; return 0; }
+    n=$((n + 1))
+    sleep "$HPD_STEP_SECS"
+  done
+  echo '?'
+}
+# Asks start.sh's loop for `lcd` or `hdmi`: pocket-ui is stopped only once the request file is really in place (a full
+# /tmp or a failed mv must not look like a crash to the start script).
+request_switch() { # lcd | hdmi
+  current_gen || { note_log "a newer suspend took over; no $1 switch from this wake"; return 0; }
+  ui_pid=$(cat "$UI_PID_FILE" 2>/dev/null || true)
+  if [ -n "$ui_pid" ] && kill -0 "$ui_pid" 2>/dev/null; then
+    if printf '%s\n' "$1" >"$HDMI_SWITCH_FILE.tmp" 2>/dev/null && mv -f "$HDMI_SWITCH_FILE.tmp" "$HDMI_SWITCH_FILE" 2>/dev/null; then
+      kill -TERM "$ui_pid" 2>/dev/null || :
+    else
+      rm -f "$HDMI_SWITCH_FILE.tmp" 2>/dev/null
+      note_log "could not ask for the $1 switch ($HDMI_SWITCH_FILE); pocket-ui keeps running"
+    fi
+  elif [ "$1" = lcd ]; then
+    "$HDMI_CMD" switch lcd >>"$LOG" 2>&1 || :
+  fi
+}
+
+# The TV after sleep: the screen that is on, the cable as it settled, and what was on before sleep, together. A cable
+# pulled while asleep brings the panel back; a TV output lost in sleep with the cable still in is asked for again.
+# In the background: waiting for HPD to settle never holds up the wake (the handheld without a TV skips it at once).
+hdmi_after_wake() {
+  hdmi_now=0
+  "$HDMI_CMD" active >/dev/null 2>&1 && hdmi_now=1
+  if [ "$hdmi_now" = 1 ] || [ "$hdmi_was_active" = 1 ]; then
+    cable=$(stable_hpd)
+    note_log "after wake HDMI was=$hdmi_was_active now=$hdmi_now cable=$cable"
+    if [ "$hdmi_now" = 1 ] && [ "$cable" = 0 ]; then
+      note_log "HDMI unplugged during sleep; requesting LCD return"
+      request_switch lcd
+    elif [ "$hdmi_was_active" = 1 ] && [ "$hdmi_now" = 0 ] && [ "$cable" = 1 ]; then
+      note_log "the TV output did not come back with the cable in; requesting HDMI again"
+      request_switch hdmi
+    fi
+  fi
+}
+if [ "$recover" != radios ] && [ -x "$HDMI_CMD" ]; then
+  ( trap - EXIT; exec </dev/null >/dev/null 2>&1; hdmi_after_wake ) &
+fi
+
+# 5. Bring Wi-Fi/BT back in background so UI/game resumes immediately: a process group of its own, which the next suspend or a
+# power off ends as a whole.
+if { [ "$wifi_was_up" = 1 ] || [ "$bt_was_up" = 1 ]; } && [ ! -e "$POWER_OFF" ]; then
+  if command -v setsid >/dev/null 2>&1; then
+    setsid $SELF_SH "$0" restore-radios "$gen" "$wifi_was_up" "$bt_was_up" </dev/null >/dev/null 2>&1 &
+  else
+    $SELF_SH "$0" restore-radios "$gen" "$wifi_was_up" "$bt_was_up" </dev/null >/dev/null 2>&1 &
+  fi
+  echo "$!" >"$RESTORE_PIDF" 2>/dev/null || :
+fi
+
+[ "$recover" = 0 ] || exit 0
+if [ "$aborted_lid" = 1 ]; then
+  exit "$LID_REOPENED"
+fi
+if [ -n "$before" ] && [ -n "$after" ] && [ "$after" -gt "$before" ]; then
+  exit 0
+fi
+exit "${rc:-1}"

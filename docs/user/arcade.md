@@ -20,6 +20,10 @@ Your folder decides which core launches by default (ROCKNIX defaults):
 | `roms/arcade`, `roms/mame` | MAME 2003-Plus |
 | `roms/fbneo`, `roms/neogeo`, `roms/cps1`, `roms/cps2`, `roms/cps3` | FinalBurn Neo |
 
+Keep the folder names in lowercase. BaseOS on Anbernic H700 handhelds uses the same folders and defaults, plus `fbn` for
+FinalBurn Neo, and plays them in pocket-ui's own player. The TrimUI Brick reads `fbneo`, `arcade`, `fbn`, `neogeo` and
+`cps1` to `cps3` and plays all of them with FinalBurn Neo, so use FinalBurn Neo sets in its `arcade` folder too.
+
 Want a different core for a specific game or folder? Press **START** on a console page (on a game card START, then
 **Runs on**) to open [Runs on](options.md#runs-on) and switch cores with Left/Right.
 

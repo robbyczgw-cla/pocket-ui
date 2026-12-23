@@ -1980,7 +1980,7 @@ fn textfit_brick_031_info_keeps_the_year_beside_a_favourite() {
 /// online (`extras-portmaster-installed` starts on the PortMaster row) and offline, in Barlow and Retro, normal and Large.
 /// Returns the problems found; `rows` is how many rows the device lists.
 fn extras_explanations_whole(device: &str, standalone: bool, sizes: &[&str], rows: usize) -> Vec<String> {
-    const BOX_ART: &str = "Real box art for your games, fetched free online. Box art downloads free online: no account, only game titles sent. Off skips auto downloads.";
+    const BOX_ART: &str = "Real box art for your games, fetched free online. No account, only game titles sent.";
     let tmp = tempfile::tempdir().unwrap();
     fake_library(tmp.path());
     let stub = wayland(tmp.path());

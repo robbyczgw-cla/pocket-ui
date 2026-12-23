@@ -29,6 +29,7 @@ At run time it uses the cores already on the card by path (`.system/tg5040/cores
 | `src/soft_screen.rs` | `POCKET_CORE_SOFTWARE=1`: pocket-core without GL, the CPU copies the core's picture into a `wl_shm` window |
 | `src/brick_picture.rs` | `pocket_picture`/`pocket_shaders`: pocket-core's renderer (shaders, screen frames) inside `pocket-fb --gl`, on the picture a game hands over at its own size |
 | `src/brick_gl.rs` | The GPU through the system's EGL on PVR's Null WSI: a context, and a client's picture through a texture onto the screen (`pocket-fb --gl`) |
+| `src/brick_gbm.rs` | The Smart Pro S's screen through DRM/KMS and GBM (`--gl-window gbm`, `libdrm.so.2` and the Mali library opened at run time), and a GBM render device for a 3D core's context ([TRIMUI-SMART-PRO.md](TRIMUI-SMART-PRO.md), "The GPU on the Smart Pro S") |
 | `src/bin/brick_egl.rs` (`brick-egl`) | The GPU question on its own: `GL_VERSION`, frame times, `--probe` (can it draw here), `--panel` (the moving test a person looks at, with a read-back) |
 | `scripts/brick/` | `start.sh` (the one start script), `env.sh` (the environment), `pocket-ui.pak/launch.sh` (a thin entry into `start.sh`) |
 | `scripts/brick-kit.sh`, `scripts/brick-run.sh` | The first device hour in stages (POSIX sh; the Brick has no bash, python or `timeout`); `brick-run.sh` holds `/tmp/brick-device.lock` for a whole stage |
@@ -117,6 +118,8 @@ painting the slide and fade itself; the bridge slides and fades the page's pictu
 `motion::Transition` (`Transition::look`) without the rows' stagger. A change of window (the pause menu over a game, a game starting or
 ending) crossfades on the GPU for 150 ms. Each animation writes a line `pocket-fb: gpu page push: N frames in M ms, worst gap G ms`. Without
 the GPU the bridge answers no and pocket-ui keeps its CPU transitions. The glide along the shelf is still painted by the CPU each frame.
+`pocket_quiet on` finishes the frame under way; until `pocket_quiet off` nothing is drawn and what uses the GPU or the panel waits; BaseOS uses it around its suspend
+([SLEEP.md](SLEEP.md)).
 
 **Paint and present side by side, and the colour look on the GPU (2026-11-16, BRICK-60FPS.md).** Measured in the real UI on the device,
 pocket-ui's frame took 13.7 ms of CPU and pocket-fb's present 11.4 ms (texture upload 7.9, draw and swap 3.5), and they ran one after

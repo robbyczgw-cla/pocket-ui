@@ -61,7 +61,8 @@ After **Pick several games** on a game's card (under **Cozy extras**, see [Chang
 | A | Type the highlighted key (or jump to results when on **Results**). |
 | B | Backspace, or close search when empty. |
 | START | Jump to matching games (or recent searches if nothing is typed). |
-| SELECT | With [RomM](romm.md) set to **Show games: Downloaded**: also search the RomM games that aren't on this Pocket (**All RomM**), and press again for your downloaded games only. Works in the results too. |
+| SELECT | Close the search at once, from the results too. What you typed is there the next time. |
+| R2 | With [RomM](romm.md) set to **Show games: Downloaded**: also search the RomM games that aren't on this Pocket (**All RomM**), and press again for your downloaded games only. Works in the results too. |
 
 Inside search results:
 
@@ -72,6 +73,7 @@ Inside search results:
 | Y | Star or unstar the game. |
 | X | Open the game's [card](library.md) (B returns to search). |
 | B or START | Return to the keyboard with your query intact. |
+| SELECT | Close the search. |
 
 ## In the Lens
 

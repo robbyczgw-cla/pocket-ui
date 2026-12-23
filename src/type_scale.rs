@@ -199,12 +199,13 @@ fn retro_screen_grid_active() -> bool {
 }
 
 /// Whether type is painted larger than the design right now (Large, a density, the Brick, a system font scale,
-/// or Retro's 2:1 small-panel screen-grid floor).
+/// couch mode, or Retro's 2:1 small-panel screen-grid floor).
 pub fn scaled() -> bool {
     paneled()
         || (get() != TextSize::Normal
             || SYSTEM.with(|s| s.get()) != 1.0
             || on_brick()
+            || couch_mode()
             || density().is_some()
             || retro_screen_grid_active())
             && !FIXED.with(|f| f.get())
@@ -500,6 +501,30 @@ pub fn external_output() -> bool {
     EXTERNAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(not(test))]
+static COUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static COUCH: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+}
+
+/// Auto-Dock couch text mode: enables the 3-metre minimum small-type floor (`brick_base`, same as Android TV)
+/// on docked TVs (both 720p and 1080p) at crisp 1:1 native scale without activating remote-only TV mode.
+pub fn set_couch_mode(on: bool) {
+    #[cfg(not(test))]
+    COUCH.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    COUCH.with(|c| c.store(on, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// Whether Auto-Dock couch text mode is active (`set_couch_mode`).
+pub fn couch_mode() -> bool {
+    #[cfg(not(test))]
+    return COUCH.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    COUCH.with(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The Android player's library has no Linux model table (`device_model.rs`), so it sizes type from Android's own
 /// display density (`set_android_display`, `PocketBase.displayDensityOf`), as the handheld view does.
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
@@ -638,7 +663,7 @@ fn old_large_sized(px: u32) -> u32 {
         return px.max(SYSTEM.with(|s| (px as f32 * s.get()).round() as u32));
     }
     let grown = quarter_more(px);
-    let floor = if crate::tv_mode::on() { brick_base(px).max(brick_floor(px)) } else { brick_floor(px) };
+    let floor = if crate::tv_mode::on() || couch_mode() { brick_base(px).max(brick_floor(px)) } else { brick_floor(px) };
     let brick_mm = match density().filter(|d| !(paneled() && panel_factor() >= *d) && !DRAWING.with(|g| g.get())) {
         Some(d) => ((grown.max(brick_base(px)) as f32 * d).round() as u32).min(64),
         None => 0,
@@ -668,7 +693,7 @@ fn wide_px(px: u32, sized: u32) -> u32 {
 /// `px` without a wide page's factor (`panel`).
 #[inline]
 fn sized_px(px: u32) -> u32 {
-    let tv = crate::tv_mode::on();
+    let tv = crate::tv_mode::on() || couch_mode();
     // Inside `paneled()` (e.g. 720x720 `SQUARE_PAGE`), `px()` applies `retro_screen_grid_floor` after `wide_px`
     // so pages already above the 2x threshold do not double-grow.
     let retro_floor = if paneled() { 0 } else { retro_screen_grid_floor(px) };

@@ -1894,7 +1894,6 @@ fn move_saved_state(from: &Path, to: &Path) -> bool {
 
 mod dolphin {
     use std::path::Path;
-    use std::process::Command;
     use std::time::Duration;
 
     /// Time between the window appearing and the hotkeys being read reliably.
@@ -2008,10 +2007,23 @@ mod dolphin {
         }
     }
 
+    /// A mapped Dolphin render window in sway's tree (it has no app_id; its title starts with "Dolphin").
+    pub fn has_window(tree: &str) -> bool {
+        fn find(node: &serde_json::Value) -> bool {
+            node["name"].as_str().is_some_and(|n| n.starts_with("Dolphin"))
+                || node["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .chain(node["floating_nodes"].as_array())
+                    .flatten()
+                    .any(find)
+        }
+        serde_json::from_str::<serde_json::Value>(tree).is_ok_and(|t| find(&t))
+    }
+
     /// Dolphin's render window is mapped in sway (it has no app_id; its title starts with "Dolphin").
     pub fn window_open() -> bool {
-        crate::proc::run_with_timeout(Command::new("swaymsg").args(["-t", "get_tree"]), crate::control::SWAY_TIMEOUT)
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"name\": \"Dolphin"))
+        crate::control::ipc::tree_json(crate::control::SWAY_TIMEOUT).is_some_and(|tree| has_window(&tree))
     }
 }
 
@@ -2019,7 +2031,6 @@ mod dolphin {
 /// slot, and the window it runs in.
 mod azahar {
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::time::Duration;
 
     /// Quick Save and Quick Load (slot 0) in ROCKNIX's qt-config.ini; ROCKNIX's HOME+R1/L1 send the same.
@@ -2108,8 +2119,7 @@ mod azahar {
     }
 
     pub fn game_running() -> bool {
-        crate::proc::run_with_timeout(Command::new("swaymsg").args(["-t", "get_tree"]), crate::control::SWAY_TIMEOUT)
-            .is_ok_and(|o| game_window(&String::from_utf8_lossy(&o.stdout)))
+        crate::control::ipc::tree_json(crate::control::SWAY_TIMEOUT).is_some_and(|tree| game_window(&tree))
     }
 
     fn pid() -> Option<i32> {
@@ -2117,7 +2127,7 @@ mod azahar {
     }
 
     fn swaymsg(cmd: &str) -> bool {
-        crate::proc::run_with_timeout(Command::new("swaymsg").arg(cmd), crate::control::SWAY_TIMEOUT).is_ok_and(|o| o.status.success())
+        crate::control::sway_command(cmd)
     }
 
     /// Keyboard shortcuts reach the focused window only, and sway doesn't focus a window hidden behind
@@ -2889,6 +2899,7 @@ mod guest {
                 ("wiiu", "cemu") => Some(Guest::Cemu),
                 ("ps3", "rpcs3") => Some(Guest::Rpcs3),
                 ("ports", _) => Some(Guest::Port),
+                ("pico-8", "pico-8") if crate::device::baseos_host() => Some(Guest::Port),
                 ("psvita", "vita3k") => Some(Guest::Vita3k),
                 _ => None,
             }
@@ -2938,7 +2949,8 @@ mod guest {
         if let Ok(mut cur) = GUEST.lock() {
             *cur = Some((id, g));
         }
-        // A port's performance and fan are applied by `port_perf` (its own choice per port), not here.
+        // PortMaster ports and BaseOS native PICO-8 have their CPU performance applied and restored by
+        // `port_perf` (`app_port_perf`), not through ROCKNIX's `runemu.sh` standalone watcher.
         if g == Guest::Port {
             return;
         }
@@ -3594,6 +3606,137 @@ mod tests {
         assert!(!azahar::game_window(idle));
         assert!(azahar::game_window(game));
         assert!(!azahar::game_window("not json"));
+        assert!(dolphin::has_window(r#"{"nodes":[{"name":"Dolphin 2409 | Metroid Prime","nodes":[]}]}"#));
+        assert!(!dolphin::has_window(idle));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dolphin_and_azahar_route_over_ipc_socket_without_swaymsg() {
+        use crate::sway_ipc_server::{listen_atomic, serve_conn, ConnState, Criteria, IpcConn, IpcHandler};
+        use crate::wm_contract::{tree_json, WindowRecord};
+        use std::sync::{Arc, Mutex};
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        struct EnvGuard {
+            prev_sock: Option<std::ffi::OsString>,
+            prev_ipc: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.prev_sock {
+                    Some(v) => std::env::set_var("SWAYSOCK", v),
+                    None => std::env::remove_var("SWAYSOCK"),
+                }
+                match &self.prev_ipc {
+                    Some(v) => std::env::set_var("POCKETUI_SWAY_IPC", v),
+                    None => std::env::remove_var("POCKETUI_SWAY_IPC"),
+                }
+            }
+        }
+        let _guard = EnvGuard {
+            prev_sock: std::env::var_os("SWAYSOCK"),
+            prev_ipc: std::env::var_os("POCKETUI_SWAY_IPC"),
+        };
+
+        struct State {
+            windows: Vec<WindowRecord>,
+            actions: Vec<(Option<Criteria>, String, Option<i32>)>,
+            tree_peers: Vec<Option<i32>>,
+        }
+        struct FakeBridge(Arc<Mutex<State>>);
+        impl IpcHandler for FakeBridge {
+            fn version(&self) -> serde_json::Value {
+                serde_json::json!({"major": 1, "minor": 10, "patch": 0, "human_readable": "fake"})
+            }
+            fn workspaces(&self) -> serde_json::Value {
+                serde_json::json!([])
+            }
+            fn outputs(&self) -> serde_json::Value {
+                serde_json::json!([])
+            }
+            fn tree(&self) -> serde_json::Value {
+                let s = self.0.lock().unwrap();
+                tree_json(&s.windows)
+            }
+            fn run_action(&mut self, criteria: Option<&Criteria>, action: &str, peer_pid: Option<i32>) -> bool {
+                self.0.lock().unwrap().actions.push((criteria.cloned(), action.to_string(), peer_pid));
+                true
+            }
+        }
+
+        let dir = scratch("standalone-ipc");
+        let sock = dir.join("sway.sock");
+        let listener = listen_atomic(&sock).unwrap();
+        let state = Arc::new(Mutex::new(State {
+            windows: vec![
+                WindowRecord {
+                    id: 11,
+                    app_id: None,
+                    class: None,
+                    name: "Dolphin 2409 | Luigi".into(),
+                    pid: Some(4100),
+                    focused: true,
+                    visible: true,
+                    floating: false,
+                    output: Some("DSI-2".into()),
+                },
+                WindowRecord {
+                    id: 12,
+                    app_id: Some("org.azahar_emu.Azahar".into()),
+                    class: None,
+                    name: "Azahar 2126.2 | Mario".into(),
+                    pid: Some(4200),
+                    focused: false,
+                    visible: true,
+                    floating: false,
+                    output: Some("DSI-2".into()),
+                },
+            ],
+            actions: Vec::new(),
+            tree_peers: Vec::new(),
+        }));
+        let state_bg = state.clone();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut handler = FakeBridge(state_bg.clone());
+            let mut conns: Vec<IpcConn> = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while stop_rx.try_recv().is_err() && std::time::Instant::now() < deadline {
+                while let Ok((stream, _)) = listener.accept() {
+                    let conn = IpcConn::new(stream);
+                    state_bg.lock().unwrap().tree_peers.push(conn.peer_pid());
+                    conns.push(conn);
+                }
+                conns.retain_mut(|c| serve_conn(&mut handler, c) != ConnState::Closed);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        std::env::remove_var("POCKETUI_SWAY_IPC");
+        std::env::set_var("SWAYSOCK", &sock);
+
+        assert!(dolphin::window_open(), "Dolphin window_open must read compact GET_TREE directly over SWAYSOCK");
+        assert!(azahar::game_running(), "Azahar game_running must read GET_TREE directly over SWAYSOCK");
+        assert!(azahar::close_window(4200));
+        assert!(azahar::close_windows(&[4200, 4201]));
+
+        let _ = stop_tx.send(());
+        server.join().unwrap();
+
+        let my_pid = std::process::id() as i32;
+        let s = state.lock().unwrap();
+        assert!(!s.tree_peers.is_empty() && s.tree_peers.iter().all(|p| *p == Some(my_pid)), "all requests must come directly from this process, not a swaymsg subprocess: {:?}", s.tree_peers);
+        assert_eq!(
+            s.actions,
+            vec![
+                (Some(Criteria::Pid(4200)), "kill".into(), Some(my_pid)),
+                (Some(Criteria::Pid(4200)), "kill".into(), Some(my_pid)),
+                (Some(Criteria::Pid(4201)), "kill".into(), Some(my_pid)),
+            ]
+        );
     }
 
     #[test]

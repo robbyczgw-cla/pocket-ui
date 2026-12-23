@@ -395,6 +395,13 @@ impl App {
 }
 
 impl App {
+    /// Your look's picture: the player's Home in look `v` of `Theme::ALL`, as Settings › Look previews it. All four are
+    /// painted at once (`render_look_previews`) and kept while the tour asks for another one.
+    fn tour_look_preview(&mut self, v: usize) -> Option<pocket_ui::image::Image> {
+        self.refresh_look_previews();
+        self.look_previews.as_ref().and_then(|(all, _)| all.get(v).cloned())
+    }
+
     /// The update tour's picture of choice `i` with value `v` (`update_tour::LIVE`): Seasons set to it, Home as it is now
     /// painted at the screen's size by the shelf's own code, in the look, style, appearance and library in use, so the
     /// picture is exactly what the shelf will show; None in a look Seasons doesn't decorate (Split, Easy) and outside the
@@ -402,7 +409,11 @@ impl App {
     /// Made once per value when the choice comes to it (a frame's work, then kept by the tour). Only the page is painted
     /// (`paint_home_page`), not what Home tells once (a save conflict, a power-off note): those wait for the real Home.
     pub(crate) fn tour_live_preview(&mut self, i: usize, v: usize) -> Option<pocket_ui::image::Image> {
-        if pocket_ui::features::FEATURES.get(i)?.id != "seasons" || !matches!(self.theme, Theme::Shelf | Theme::Cabinet) || self.screen != super::Screen::Home || seasons::now().is_none() {
+        let id = pocket_ui::features::FEATURES.get(i)?.id;
+        if id == "look_100" {
+            return self.tour_look_preview(v);
+        }
+        if id != "seasons" || !matches!(self.theme, Theme::Shelf | Theme::Cabinet) || self.screen != super::Screen::Home || seasons::now().is_none() {
             return None;
         }
         let mode = Mode::from_index(v as u8);

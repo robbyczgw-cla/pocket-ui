@@ -346,6 +346,50 @@ pub fn extract_rom(zip_path: &Path, wanted: &[&str]) -> Result<(String, Vec<u8>)
     extract_rom_from_file(&mut file, zip_path, wanted)
 }
 
+/// What [`extract_rom`] would take out of the zip at `zip_path`, from its directory alone (nothing unpacked, the
+/// file not read whole): the entry's name, its declared unpacked size, and whether it is a link or a folder rather
+/// than a plain file (by the Unix type bits of its attributes, or a name ending in '/').
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedEntry {
+    pub name: String,
+    pub size: u64,
+    pub link_or_dir: bool,
+}
+
+pub fn picked_entry(zip_path: &Path, wanted: &[&str]) -> Result<PickedEntry, String> {
+    let mut f = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    let list = directory_in(&mut f)?.ok_or_else(|| "not a valid zip file".to_string())?;
+    let zip_name = zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("The zip file");
+    let e = pick(&list, wanted, zip_name)?;
+    Ok(PickedEntry { name: e.name.clone(), size: e.usize as u64, link_or_dir: link_or_dir(e) })
+}
+
+fn link_or_dir(e: &Entry) -> bool {
+    let kind = e.unix_mode & 0o170000;
+    kind == 0o120000 || kind == 0o040000 || e.name.ends_with('/')
+}
+
+/// [`extract_rom`] for a small handheld: the zip opened only when it is at most `max_zip` bytes, the game refused
+/// when its entry is a link or a folder or declares more than `max_rom` bytes. The entry is then streamed as
+/// [`extract_rom`] streams it, which never unpacks past the size the entry declares. Zip files only.
+pub fn extract_rom_capped(zip_path: &Path, wanted: &[&str], max_zip: u64, max_rom: usize) -> Result<(String, Vec<u8>), String> {
+    let zip_name = zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("The zip file");
+    let mut file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    let len = file.metadata().map_err(|e| format!("{}: {e}", zip_path.display()))?.len();
+    if len > max_zip {
+        return Err(format_too_big(zip_path, len, max_zip));
+    }
+    let list = directory_in_bounded(&mut file, Some(MAX_ENTRIES))?.ok_or_else(|| message("incomplete", zip_name))?;
+    let e = pick(&list, wanted, zip_name)?;
+    if link_or_dir(e) {
+        return Err(format!("{} in {zip_name} is a link or a folder, not a game file", e.name));
+    }
+    if e.usize > max_rom.min(MAX_ROM) {
+        return Err(format!("{} is too big to unpack", e.name));
+    }
+    extract_rom_from_file(&mut file, zip_path, wanted)
+}
+
 /// Unpacks one ROM from an already-opened zip handle, checking the archive size directly on `file.metadata()`
 /// and keeping in-memory output bounded to [`MAX_ROM`] (64 MiB) with at most [`MAX_ENTRIES`] entries.
 fn extract_rom_from_file(file: &mut std::fs::File, zip_path: &Path, wanted: &[&str]) -> Result<(String, Vec<u8>), String> {
@@ -533,7 +577,7 @@ fn unpack_runtime_filtered(zip_path: &Path, destination: &Path, skip: impl Fn(&s
     tree.insert(String::new(), RuntimeNode::Directory);
     let mut total = 0usize;
     let mut existing = RuntimeDestination::default();
-    existing.check(destination)?;
+    existing.check_root(destination)?;
     // Validate the complete namespace and every header before creating any destination file.
     for (index, entry) in list.iter().enumerate() {
         let relative = runtime_path(&entry.name)?.to_string_lossy().into_owned();
@@ -592,7 +636,7 @@ fn unpack_runtime_filtered(zip_path: &Path, destination: &Path, skip: impl Fn(&s
     }
     let mut plan = RuntimePlan { entries: &list, outputs: Vec::new(), expanded: 0, name_bytes: 0 };
     runtime_walk("", "", &tree, &children, &mut std::collections::HashSet::new(), &mut plan)?;
-    for (name, _) in &plan.outputs { existing.check(&destination.join(name))?; }
+    for (name, _) in &plan.outputs { existing.check_entry(destination, Path::new(name))?; }
     let total = plan.outputs.iter().filter(|(name, _)| !skip(name))
         .filter_map(|(_, source)| source.map(|index| list[index].usize as u64)).sum();
     let mut done = 0;
@@ -731,10 +775,31 @@ struct RuntimeDestination {
 }
 
 impl RuntimeDestination {
-    fn check(&mut self, path: &Path) -> Result<(), String> {
+    /// Verifies the caller-chosen destination and its ancestors without scanning unrelated OS
+    /// parent mounts for case aliases (e.g. BaseOS keeps `/mnt/SDCARD -> /mnt/sdcard` beside
+    /// `/mnt/sdcard` in `/mnt`).
+    fn check_root(&mut self, destination: &Path) -> Result<(), String> {
         let mut checked = std::path::PathBuf::new();
-        for component in path.components() {
+        for component in destination.components() {
             if matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::Prefix(_)) {
+                return Err("The runtime destination is unsafe.".into());
+            }
+            checked.push(component.as_os_str());
+            if !self.checked.insert(checked.clone()) { continue; }
+            match std::fs::symlink_metadata(&checked) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return Err("The runtime destination contains a symbolic link or existing file.".into()),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    fn check_entry(&mut self, destination: &Path, relative: &Path) -> Result<(), String> {
+        let mut checked = destination.to_path_buf();
+        for component in relative.components() {
+            if matches!(component, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::Prefix(_) | std::path::Component::RootDir) {
                 return Err("The runtime destination is unsafe.".into());
             }
             checked.push(component.as_os_str());
@@ -1578,6 +1643,26 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read(dir.join("out").join(existing).join("One.so")).unwrap(), b"keep");
             assert!(!dir.join("out/good").exists(), "refuse the collision before copying any new files");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn portable_runtime_allows_case_alias_sibling_above_destination() {
+        let dir = TestDir::new("runtime-parent-case-alias");
+        let mnt = dir.join("mnt");
+        let sdcard = mnt.join("sdcard");
+        let dest = sdcard.join("pocket-ui/portmaster/.stage/runtime");
+        std::fs::create_dir_all(&dest).unwrap();
+        // Mirrors BaseOS's `/mnt/SDCARD -> /mnt/sdcard` compatibility symlink beside `/mnt/sdcard`.
+        std::os::unix::fs::symlink(&sdcard, mnt.join("SDCARD")).unwrap();
+        let source = dir.join("runtime.zip");
+        std::fs::write(&source, zip(&[stored("bin/python3", b"elf"), stored("lib/libpython.so", b"so")])).unwrap();
+        unpack_runtime(&source, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("bin/python3")).unwrap(), b"elf");
+        assert_eq!(std::fs::read(dest.join("lib/libpython.so")).unwrap(), b"so");
+        // Unpacking through the symlinked alias itself is still refused.
+        let alias_dest = mnt.join("SDCARD/pocket-ui/portmaster/.stage/runtime2");
+        assert!(unpack_runtime(&source, &alias_dest).is_err());
     }
 
     #[test]

@@ -155,6 +155,32 @@ class BrickPro(unittest.TestCase):
                         os.killpg(proc.pid, signal.SIGKILL)
                         proc.wait(timeout=5)
 
+    def test_brickpro_enables_gpio243_slider_while_smartpro_keeps_it_disabled(self):
+        text = (ROOT / 'deploy/brick/start.sh').read_text()
+        slider_gate = text[text.index('case "$BOARD" in brick|brickpro'):text.index('# Overlap mixer setup')]
+        watch_gate = text[text.index('# Brick and Brick Pro share'):text.index('[ -z "$SSHSTOPPID" ]')]
+        for shell in (['dash'], ['busybox', 'ash']):
+            for board, want_disabled, want_watch in [
+                ('brick', '', 'yes'),
+                ('brickpro', '', 'yes'),
+                ('smartpro', '1', 'no'),
+            ]:
+                with self.subTest(shell=shell, board=board), tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    (root / 'bin').mkdir()
+                    hw = root / 'bin/brick-hw'
+                    hw.write_text(f'#!/bin/sh\necho "$1" >"{root}/watched"\n')
+                    hw.chmod(0o755)
+                    script = (
+                        f'BOARD={board}; P="{root}"; LOG="{root}/log"; unset BRICK_NO_SLIDER\n'
+                        + slider_gate + '\n'
+                        + watch_gate + '\n'
+                        + 'wait\n'
+                        + 'printf "%s|%s\\n" "${BRICK_NO_SLIDER:-}" "$([ -e "$P/watched" ] && echo yes || echo no)"\n'
+                    )
+                    out = subprocess.check_output(shell + ['-c', script], text=True, timeout=5)
+                    self.assertEqual(out.strip(), f'{want_disabled}|{want_watch}')
+
 
 if __name__ == '__main__':
     unittest.main()

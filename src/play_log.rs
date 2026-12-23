@@ -3,7 +3,8 @@
 //! source of Curator → History and the Year in review (`play_history`, `history_page`). Private: nothing reads it
 //! but pocket-ui, and it never leaves the device, except as `library_sync`'s `history.json` to the player's own other
 //! devices when they switched on Settings → Sync → Library data (whose sessions come back through [`set_extra`] and
-//! are shown with this log, never written into it).
+//! are shown with this log, never written into it), and when the player moves to another device: the Web Companion's
+//! migration bundle and the import from another card carry it, and what is new in it is added here ([`merge_into`]).
 //!
 //! * **Recording is off the UI thread.** [`started`], [`ended`], [`status`], [`paused`] and [`resumed`] put a
 //!   command in a channel (a lock and a push, no I/O, no clock reads beyond `SystemTime::now` and `Instant::now`); a
@@ -76,9 +77,21 @@ pub const CLOCK_SET: u64 = 1_700_000_000;
 const START_QUIET: Duration = Duration::from_secs(3);
 /// How long the flush at exit tries to write what a full card held back (`settle` waits two seconds in all).
 const FLUSH_FOR: Duration = Duration::from_millis(1500);
+/// How long a migration waits for the writer to take in another device's log.
+const MERGE_WAIT: Duration = Duration::from_secs(60);
 const FLUSH_RETRY: Duration = Duration::from_millis(150);
 /// The longest string kept (a path); longer ones are cut at a character boundary.
 const STRING_MAX: usize = 4000;
+/// What a file may grow to in memory. Its size alone says little: one long name costs a few bytes each time it is used
+/// again, and a whole copy in memory. A full file of [`MAX_BYTES`] stays far below both.
+const DECODED_STRINGS_MAX: usize = 32 << 20;
+const DECODED_RECORDS_MAX: usize = 400_000;
+/// The highest name or session number read from a file. No log gets near it, and numbers given out after it never overflow.
+const ID_MAX: u32 = 1 << 30;
+/// From this number on a file is numbered anew when it is opened, long before a new record would have no number.
+const RENUMBER_FROM: u32 = ID_MAX / 2;
+/// The most that is read of a file: one over [`MAX_BYTES`] is read whole and made smaller.
+const READ_MAX: u64 = 4 * MAX_BYTES;
 
 pub const KIND_NAME: u8 = 1;
 pub const KIND_START: u8 = 2;
@@ -100,7 +113,7 @@ pub struct Game {
 }
 
 /// One session. `game` is an index into [`Log::games`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Session {
     pub game: usize,
     /// Unix seconds of the start (wall clock).
@@ -167,7 +180,7 @@ impl Session {
 }
 
 /// The player set a game's status (the card's picker).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusChange {
     pub game: usize,
     pub at: u64,
@@ -176,7 +189,7 @@ pub struct StatusChange {
 }
 
 /// What a game had been played before the log began (from library.json and the recent games).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Carried {
     pub game: usize,
     pub secs: u64,
@@ -186,7 +199,7 @@ pub struct Carried {
 }
 
 /// Everything in the log, in time order (sessions by start).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Log {
     pub games: Vec<Game>,
     pub sessions: Vec<Session>,
@@ -210,6 +223,14 @@ impl Log {
     /// The game of a file, if it was ever played.
     pub fn find(&self, path: &str) -> Option<usize> {
         self.by_path.get(path).copied()
+    }
+
+    /// The strings [`Self::game`] would keep a new copy of; an empty one for each it has already.
+    fn kept<'a>(&self, path: &'a str, name: &'a str, system: &'a str) -> [&'a str; 3] {
+        match self.find(path).map(|i| &self.games[i]) {
+            Some(g) => ["", if g.name == name { "" } else { name }, if g.system == system { "" } else { system }],
+            None => [path, name, system],
+        }
     }
 
     /// The game's index, adding it (and taking the newer name and system).
@@ -350,6 +371,33 @@ struct Open {
     running: Option<u64>,
 }
 
+/// What was read so far, against [`DECODED_STRINGS_MAX`] and [`DECODED_RECORDS_MAX`].
+#[derive(Default)]
+struct Budget {
+    strings: usize,
+    records: usize,
+}
+
+impl Budget {
+    /// One more record that keeps a copy of `strings`.
+    fn take(&mut self, strings: &[&str]) -> Result<(), String> {
+        self.records += 1;
+        self.strings = strings.iter().fold(self.strings, |n, s| n.saturating_add(s.len()));
+        if self.records > DECODED_RECORDS_MAX || self.strings > DECODED_STRINGS_MAX {
+            return Err("more in it than a play log holds".into());
+        }
+        Ok(())
+    }
+}
+
+/// The number after `highest` (None: nothing is numbered yet, and it is `first`).
+fn next_number(highest: Option<u32>, first: u32) -> Result<u32, String> {
+    match highest {
+        None => Ok(first),
+        Some(n) => n.checked_add(1).filter(|n| *n <= ID_MAX).ok_or_else(|| format!("number {n} is out of range")),
+    }
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     if bytes.len() < HEADER || &bytes[..4] != MAGIC {
         return Err("not a play log".into());
@@ -363,10 +411,11 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     let mut carried: HashSet<usize> = HashSet::new();
     let (mut at, mut good_end) = (HEADER, HEADER);
     // The highest id any frame refers to: a new name never takes an id whose name frame was lost to damage.
-    let mut max_ref = 0u32;
+    let mut max_ref: Option<u32> = None;
     let mut max_session = 0u32;
+    let mut budget = Budget::default();
     let mut name = |names: &HashMap<u32, String>, id: u32| {
-        max_ref = max_ref.max(id);
+        max_ref = max_ref.max(Some(id));
         names.get(&id).cloned().unwrap_or_default()
     };
     while at < bytes.len() {
@@ -387,7 +436,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
         match kind {
             KIND_NAME => {
                 let Some(id) = f.u32() else { continue };
-                names.insert(id, String::from_utf8_lossy(f.0).into_owned());
+                let text = String::from_utf8_lossy(f.0);
+                let text = cut(&text);
+                budget.take(&[text])?;
+                names.insert(id, text.to_string());
             }
             KIND_START => {
                 let (Some(start), Some(tz), Some(p), Some(n), Some(s), Some(e)) = (f.u32(), f.i16(), f.u32(), f.u32(), f.u32(), f.u32()) else { continue };
@@ -398,16 +450,19 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 if path.is_empty() {
                     continue;
                 }
-                let game = log.game(&path, &name(&names, n), &name(&names, s));
+                let (title, system, emulator) = (name(&names, n), name(&names, s), name(&names, e));
+                budget.take(&log.kept(&path, &title, &system))?;
+                budget.take(&[&emulator])?;
+                let game = log.game(&path, &title, &system);
                 max_session = max_session.max(id);
                 let key = if id != 0 { Key::Id(id) } else { Key::Old(start, p) };
                 // The same start again: written twice (a write tried again), not a new session.
                 if let Some(o) = open.get(&key) {
-                    log.sessions[o.i].emulator = name(&names, e);
+                    log.sessions[o.i].emulator = emulator;
                     log.sessions[o.i].continued = continued;
                     continue;
                 }
-                log.sessions.push(Session { game, start: start as u64, tz: tz as i32 * 60, emulator: name(&names, e), id, continued, ..Default::default() });
+                log.sessions.push(Session { game, start: start as u64, tz: tz as i32 * 60, emulator, id, continued, ..Default::default() });
                 open.insert(key, Open { i: log.sessions.len() - 1, running: Some(start as u64) });
             }
             KIND_END => {
@@ -417,7 +472,9 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 if path.is_empty() {
                     continue;
                 }
-                let game = log.game(&path, &name(&names, n), &name(&names, s));
+                let (title, system) = (name(&names, n), name(&names, s));
+                budget.take(&log.kept(&path, &title, &system))?;
+                let game = log.game(&path, &title, &system);
                 max_session = max_session.max(id);
                 let key = if id != 0 { Key::Id(id) } else { Key::Old(start, p) };
                 match open.get(&key) {
@@ -437,6 +494,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 let s = &mut log.sessions[o.i];
                 // Only the stretch running now, once (a frame written twice, or one out of order, is left out).
                 if let Some(since) = o.running.filter(|_| !s.ended && s.parts.len() == k as usize) {
+                    budget.take(&[])?;
                     s.pause(since, secs as u64);
                     o.running = None;
                 }
@@ -455,7 +513,9 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 if path.is_empty() {
                     continue;
                 }
-                let game = log.game(&path, &name(&names, n), &name(&names, s));
+                let (title, system) = (name(&names, n), name(&names, s));
+                budget.take(&log.kept(&path, &title, &system))?;
+                let game = log.game(&path, &title, &system);
                 log.statuses.push(StatusChange { game, at: t as u64, tz: tz as i32 * 60, status });
             }
             KIND_CARRIED => {
@@ -464,7 +524,9 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 if path.is_empty() {
                     continue;
                 }
-                let game = log.game(&path, &name(&names, n), &name(&names, s));
+                let (title, system) = (name(&names, n), name(&names, s));
+                budget.take(&log.kept(&path, &title, &system))?;
+                let game = log.game(&path, &title, &system);
                 // Each game's carried total counts once, even when the migration ran again or a write was tried again: never more
                 // time from before.
                 if carried.insert(game) {
@@ -477,18 +539,45 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
         }
     }
     log.sort();
-    let next_id = names.keys().map(|k| k + 1).max().unwrap_or(0).max(max_ref.saturating_add(1));
+    let next_id = next_number(names.keys().copied().max().max(max_ref), 0)?;
+    let next_session = next_number(Some(max_session), 1)?;
     let ids = names.into_iter().map(|(k, v)| (v, k)).collect();
-    Ok(Parsed { log, ids, next_id, next_session: max_session.saturating_add(1).max(1), good_end })
+    Ok(Parsed { log, ids, next_id, next_session, good_end })
 }
 
 /// Reads the play log of a data directory: what the History pages and the web companion read. An absent or
 /// unreadable file is an empty log.
 pub fn read(data_dir: &Path) -> Log {
-    match std::fs::read(data_dir.join(FILE)) {
+    match read_plain(&data_dir.join(FILE)) {
         Ok(bytes) => parse(&bytes).map(|p| p.log).unwrap_or_default(),
         Err(_) => Log::default(),
     }
+}
+
+/// Opens the log's file itself: never what a link in its place points at, and never waiting on a pipe.
+fn open_plain(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = how.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(f)
+}
+
+/// The file, unless it is far larger than the writer ever leaves one ([`READ_MAX`]): that is no play log (`InvalidData`).
+fn read_plain(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_plain(path, OpenOptions::new().read(true))?.take(READ_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > READ_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "larger than a play log gets"));
+    }
+    Ok(bytes)
+}
+
+/// Whether something that is no file of its own (a link, a folder) lies where the log of `data_dir` goes: nothing is
+/// written there.
+pub fn place_refused(data_dir: &Path) -> bool {
+    std::fs::symlink_metadata(data_dir.join(FILE)).is_ok_and(|m| !m.is_file())
 }
 
 // ---- writing ---------------------------------------------------------------------------------------------------------
@@ -547,7 +636,7 @@ fn file_id(m: &std::fs::Metadata) -> FileId {
 }
 
 fn file_id_of(path: &Path) -> Option<FileId> {
-    std::fs::metadata(path).ok().map(|m| file_id(&m))
+    std::fs::symlink_metadata(path).ok().map(|m| file_id(&m))
 }
 
 /// The session running now, as the writer follows it.
@@ -625,7 +714,15 @@ impl Writer {
             fail: (0, false),
         };
         let set_aside = w.path.with_extension("bin.damaged").exists();
-        let bytes = std::fs::read(&w.path).unwrap_or_default();
+        let bytes = read_plain(&w.path).unwrap_or_else(|e| {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!("play log: {} can't be read: {e}", w.path.display());
+            }
+            if e.kind() == io::ErrorKind::InvalidData {
+                let _ = std::fs::rename(&w.path, w.path.with_extension("bin.damaged"));
+            }
+            Vec::new()
+        });
         if bytes.is_empty() {
             Arc::make_mut(&mut w.log).set_aside = set_aside;
             w.file = file_id_of(&w.path);
@@ -638,7 +735,7 @@ impl Writer {
                 }
                 if p.good_end < bytes.len() {
                     eprintln!("play log: {} bytes of a torn write cut off", bytes.len() - p.good_end);
-                    if let Err(e) = OpenOptions::new().write(true).open(&w.path).and_then(|f| f.set_len(p.good_end as u64)) {
+                    if let Err(e) = open_plain(&w.path, OpenOptions::new().write(true)).and_then(|f| f.set_len(p.good_end as u64)) {
                         eprintln!("play log: can't cut it off: {e}");
                     }
                 }
@@ -651,10 +748,26 @@ impl Writer {
         }
         Arc::make_mut(&mut w.log).set_aside = w.path.with_extension("bin.damaged").exists();
         w.file = file_id_of(&w.path);
-        if w.file.is_some_and(|f| f.len > MAX_BYTES) {
+        if w.next_session.max(w.next_id) >= RENUMBER_FROM {
+            w.try_renumber();
+        } else if w.file.is_some_and(|f| f.len > MAX_BYTES) {
             w.compact();
         }
         w
+    }
+
+    /// Renumbers sessions from 1 and compacts the file; restores the previous state if writing fails.
+    fn try_renumber(&mut self) -> bool {
+        let (log, next_s, next_i, ids) = (self.log.clone(), self.next_session, self.next_id, self.ids.clone());
+        self.next_session = 1;
+        Arc::make_mut(&mut self.log).sessions.iter_mut().for_each(|s| s.id = 0);
+        self.compact();
+        if self.log.sessions.iter().any(|s| s.id == 0) {
+            (self.log, self.next_session, self.next_id, self.ids) = (log, next_s, next_i, ids);
+            false
+        } else {
+            true
+        }
     }
 
     /// Reads the file again when it is no longer the one this writer left (see `file`).
@@ -676,7 +789,9 @@ impl Writer {
             self.fail = fail;
         }
         // The running session's start is not in that file: its end goes in under a number the file doesn't use.
-        self.running = running.map(|r| Run { id: self.new_session(), ..r });
+        self.running = running.and_then(|r| {
+            (self.next_session < ID_MAX || self.try_renumber()).then(|| Run { id: self.new_session(), ..r })
+        });
     }
 
     pub fn log(&self) -> Arc<Log> {
@@ -711,6 +826,12 @@ impl Writer {
     /// Writes an event: the log in memory first (what `view` shows), then the file.
     pub fn apply(&mut self, e: Event) {
         self.follow_file();
+        if matches!(e, Event::Started { .. } | Event::Ended { .. } | Event::Status { .. })
+            && (self.next_session >= ID_MAX || self.next_id.saturating_add(4) >= ID_MAX)
+            && (!self.try_renumber() || self.next_session >= ID_MAX || self.next_id.saturating_add(4) >= ID_MAX)
+        {
+            return;
+        }
         let mut out = Vec::new();
         match e {
             Event::Started { at, path, name, system, emulator, continued, mono } => {
@@ -863,6 +984,91 @@ impl Writer {
         self.append(out);
     }
 
+    /// Appends what another device's log has and this one doesn't ([`additions`]), under numbers of its own; the running
+    /// session goes on. All or nothing: a card that takes no more leaves the file as it was, and it is an error.
+    fn merge(&mut self, other: &Log) -> io::Result<usize> {
+        if self.path.parent().is_some_and(place_refused) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{FILE} is a link or no file")));
+        }
+        self.follow_file();
+        if !self.flush(FLUSH_FOR) {
+            return Err(io::Error::other("earlier sessions could not be written yet"));
+        }
+        let new = additions(&self.log, other, &|g| cut(&g.path).to_string());
+        if new.is_empty() {
+            return Ok(0);
+        }
+        let before = (self.log.clone(), self.ids.clone(), self.next_id, self.next_session);
+        let running = self.running.as_ref().map(|r| r.id);
+        let mut out = Vec::new();
+        let mut added = 0;
+        for s in &new.sessions {
+            let g = &new.games[s.game];
+            let ids = [self.id(&g.path, &mut out), self.id(&g.name, &mut out), self.id(&g.system, &mut out)];
+            let here = self.log.find(&g.path);
+            // A session this log never saw the end of: only its end is missing.
+            let open = self.log.sessions.iter().find(|h| Some(h.game) == here && h.start == s.start && !h.ended && s.start >= CLOCK_SET && h.id != 0).map(|h| h.id);
+            match open {
+                Some(id) if Some(id) == running => continue,
+                Some(id) => out.extend(end_frame(s, ids, id)),
+                None => {
+                    let em = self.id(&s.emulator, &mut out);
+                    let n = self.new_session();
+                    out.extend(session_frames(s, [ids[0], ids[1], ids[2], em], n));
+                }
+            }
+            added += 1;
+        }
+        for c in &new.statuses {
+            let g = &new.games[c.game];
+            let mut b = (c.at as u32).to_le_bytes().to_vec();
+            b.extend(tzm(c.tz));
+            for v in [self.id(&g.path, &mut out), self.id(&g.name, &mut out), self.id(&g.system, &mut out)] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(status_code(c.status));
+            out.extend(frame(KIND_STATUS, &b));
+            added += 1;
+        }
+        for c in &new.carried {
+            let g = &new.games[c.game];
+            let ids = [self.id(&g.path, &mut out), self.id(&g.name, &mut out), self.id(&g.system, &mut out)];
+            out.extend(frame_u32(KIND_CARRIED, &[ids[0], ids[1], ids[2], c.secs.min(u32::MAX as u64) as u32, c.sessions, c.last_played.unwrap_or(0).min(u32::MAX as u64) as u32]));
+            added += 1;
+        }
+        if added == 0 {
+            return Ok(0);
+        }
+        // In memory first, read off the very bytes: `append` leaves the oldest out of it when the file gets too large.
+        let whole = match read_plain(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+            here => {
+                let mut whole = here.unwrap_or_default();
+                if whole.is_empty() {
+                    whole.extend(header());
+                }
+                whole.extend(&out);
+                parse(&whole)
+            }
+        };
+        let mut p = match whole {
+            Ok(p) => p,
+            Err(e) => {
+                (self.log, self.ids, self.next_id, self.next_session) = before;
+                return Err(io::Error::other(e));
+            }
+        };
+        p.log.set_aside = before.0.set_aside;
+        (self.log, self.ids, self.next_id, self.next_session) = (Arc::new(p.log), p.ids, p.next_id, p.next_session.max(self.next_session));
+        self.append(out);
+        if self.unwritten.is_empty() {
+            return Ok(added);
+        }
+        self.unwritten.clear();
+        (self.log, self.ids, self.next_id, self.next_session) = before;
+        Err(io::Error::other("the card took no more"))
+    }
+
     /// Appends frames (and any that failed before) in one write, then syncs. Compacts past [`MAX_BYTES`]. A write
     /// that fails is cut back off the file, so trying it again never leaves a frame twice.
     fn append(&mut self, frames: Vec<u8>) {
@@ -876,7 +1082,7 @@ impl Writer {
             if let Some(dir) = self.path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            let mut f = open_plain(&self.path, OpenOptions::new().create(true).append(true))?;
             let mut before = file_id(&f.metadata()?);
             // An earlier try that failed half way and could not be cut back then: cut back now (this file only).
             if let Some(k) = known.filter(|k| retry && (k.dev, k.ino) == (before.dev, before.ino) && before.len > k.len) {
@@ -948,12 +1154,7 @@ impl Writer {
 
     /// Rewrites the file without its oldest sessions, atomically, down to about [`COMPACT_TO`].
     fn compact(&mut self) {
-        let mut log = (*self.log).clone();
-        // 67 bytes a session (start and end); names and the rest are small next to it.
-        let keep = (COMPACT_TO as usize / SESSION_BYTES).min(log.sessions.len());
-        let dropped = log.sessions.len() - keep;
-        log.sessions.drain(..dropped);
-        let bytes = encode(&log);
+        let (bytes, dropped) = encode_trimmed(&self.log);
         match crate::fsutil::write_atomic(&self.path, &bytes) {
             Ok(()) => {
                 println!("play log: {dropped} oldest sessions left out, {} bytes now", bytes.len());
@@ -970,8 +1171,188 @@ impl Writer {
     }
 }
 
+/// A UTC offset (seconds) as the file keeps it.
+fn tzm(tz: i32) -> [u8; 2] {
+    ((tz / 60).clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes()
+}
+
+/// The frames of a whole session: `ids` are its path, name, system and emulator, `n` its number.
+fn session_frames(s: &Session, ids: [u32; 4], n: u32) -> Vec<u8> {
+    let [p, nm, sy, em] = ids;
+    let mut out = Vec::new();
+    let mut b = (s.start as u32).to_le_bytes().to_vec();
+    b.extend(tzm(s.tz));
+    for v in [p, nm, sy, em, n] {
+        b.extend(v.to_le_bytes());
+    }
+    b.push(s.continued as u8);
+    out.extend(frame(KIND_START, &b));
+    // Every stretch ends in a pause, so the end adds none: the stretches read back as they were.
+    for (k, part) in s.parts.iter().enumerate() {
+        if k > 0 {
+            out.extend(frame_u32(KIND_RESUME, &[n, k as u32, part.at as u32]));
+        }
+        out.extend(frame_u32(KIND_PAUSE, &[n, k as u32, (part.at + part.secs) as u32, part.secs.min(u32::MAX as u64) as u32]));
+    }
+    if s.ended {
+        out.extend(end_frame(s, [p, nm, sy], n));
+    }
+    out
+}
+
+fn end_frame(s: &Session, ids: [u32; 3], n: u32) -> Vec<u8> {
+    let mut b = (s.start as u32).to_le_bytes().to_vec();
+    b.extend(tzm(s.tz));
+    b.extend((s.secs.min(u32::MAX as u64) as u32).to_le_bytes());
+    for v in ids.into_iter().chain([n]) {
+        b.extend(v.to_le_bytes());
+    }
+    frame(KIND_END, &b)
+}
+
+/// The file for `log` without its oldest sessions, down to about [`COMPACT_TO`], and how many were left out.
+fn encode_trimmed(log: &Log) -> (Vec<u8>, usize) {
+    let mut log = log.clone();
+    // 67 bytes a session (start and end); names and the rest are small next to it.
+    let keep = (COMPACT_TO as usize / SESSION_BYTES).min(log.sessions.len());
+    let dropped = log.sessions.len() - keep;
+    log.sessions.drain(..dropped);
+    (encode(&log), dropped)
+}
+
+// ---- another device's log --------------------------------------------------------------------------------------------
+
+/// Reads a play log's bytes as the writer would: a torn or damaged frame is skipped. An error says why it is no play log.
+pub fn decode(bytes: &[u8]) -> Result<Log, String> {
+    parse(bytes).map(|p| p.log)
+}
+
+/// A play log as it may move to another device: what this version reads of it, written anew, so a torn end, a damaged stretch
+/// or an unknown record stays behind. At most [`MAX_BYTES`].
+pub fn portable(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let log = decode(bytes)?;
+    let out = encode(&log);
+    Ok(if out.len() as u64 > MAX_BYTES { encode_trimmed(&log).0 } else { out })
+}
+
+/// Whether every byte of a play log sent here is a frame that holds, as [`portable`] makes it. Reads each byte once.
+pub fn check_whole(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("larger than a play log gets".into());
+    }
+    if bytes.len() < HEADER || bytes[..4] != MAGIC[..] || bytes[4] != VERSION {
+        return Err("not a play log this version reads".into());
+    }
+    let mut at = HEADER;
+    while at < bytes.len() {
+        at = frame_at(bytes, at).ok_or_else(|| format!("damaged at byte {at}"))?.2;
+    }
+    Ok(())
+}
+
+/// Whether two records of a game are the same session: its start tells them apart, as `library_sync::union` has it. Without a
+/// set clock starts repeat, so there its time has to agree too.
+fn same_session(a: &Session, b: &Session) -> bool {
+    a.start == b.start && (a.start >= CLOCK_SET || (a.secs, a.ended) == (b.secs, b.ended))
+}
+
+/// What `other` has that `own` doesn't, as a log of its own: sessions, status changes and carried totals each once, and a
+/// session `own` never saw the end of when `other` has it. `path` gives a game's file on this device.
+pub fn additions(own: &Log, other: &Log, path: &dyn Fn(&Game) -> String) -> Log {
+    let mut out = Log::default();
+    let paths: Vec<String> = other.games.iter().map(path).collect();
+    let mut sessions: HashMap<(usize, u64), Vec<&Session>> = HashMap::new();
+    for s in &own.sessions {
+        sessions.entry((s.game, s.start)).or_default().push(s);
+    }
+    let statuses: HashSet<(usize, u64, u8)> = own.statuses.iter().map(|c| (c.game, c.at, status_code(c.status))).collect();
+    let carried: HashSet<usize> = own.carried.iter().map(|c| c.game).collect();
+    let mut place = |i: usize| -> usize {
+        let (g, p) = (&other.games[i], &paths[i]);
+        // The name this device knows the game by stays.
+        let g = own.find(p).map_or(g, |here| &own.games[here]);
+        out.game(p, &g.name, &g.system)
+    };
+    let mut new = (Vec::new(), Vec::new(), Vec::new());
+    for s in &other.sessions {
+        let here = own.find(&paths[s.game]).and_then(|g| sessions.get(&(g, s.start)));
+        if here.is_some_and(|have| have.iter().any(|h| same_session(h, s) && (h.ended || !s.ended))) {
+            continue;
+        }
+        new.0.push(Session { game: place(s.game), id: 0, ..s.clone() });
+    }
+    for c in &other.statuses {
+        if own.find(&paths[c.game]).is_none_or(|g| !statuses.contains(&(g, c.at, status_code(c.status)))) {
+            new.1.push(StatusChange { game: place(c.game), ..c.clone() });
+        }
+    }
+    for c in &other.carried {
+        if own.find(&paths[c.game]).is_none_or(|g| !carried.contains(&g)) {
+            let game = place(c.game);
+            // Two of its games may be one file here: a game has one carried total.
+            if !new.2.iter().any(|n: &Carried| n.game == game) {
+                new.2.push(Carried { game, ..c.clone() });
+            }
+        }
+    }
+    (out.sessions, out.statuses, out.carried) = new;
+    out.sort();
+    out
+}
+
+impl Log {
+    /// Whether nothing was ever recorded.
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.statuses.is_empty() && self.carried.is_empty()
+    }
+
+    /// Takes in what [`additions`] found.
+    pub fn extend(&mut self, new: &Log) {
+        let games: Vec<usize> = new.games.iter().map(|g| self.game(&g.path, &g.name, &g.system)).collect();
+        self.sessions.extend(new.sessions.iter().map(|s| Session { game: games[s.game], ..s.clone() }));
+        self.statuses.extend(new.statuses.iter().map(|c| StatusChange { game: games[c.game], ..c.clone() }));
+        self.carried.extend(new.carried.iter().map(|c| Carried { game: games[c.game], ..c.clone() }));
+        self.sort();
+    }
+}
+
+/// Whether [`merge_into`] could add `other` to the log of `data_dir`: together they are no more than a play log holds, and
+/// every record gets a number. Writes nothing.
+pub fn can_merge(data_dir: &Path, other: &Log) -> Result<(), String> {
+    let mut all = match read_plain(&data_dir.join(FILE)) {
+        // A damaged one is set aside when it is written to, and a new one begun.
+        Ok(bytes) => decode(&bytes).unwrap_or_default(),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Log::default(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let new = additions(&all, other, &|g| cut(&g.path).to_string());
+    all.extend(&new);
+    parse(&encode(&all)).map(|_| ())
+}
+
+/// Adds another device's log to the one of `data_dir`, for good: through this process's writer when it has that file open
+/// (whose numbers and running session go on), else straight to the file. Returns how many records were new; none when it was
+/// all there already, or when Play history is off here ([`crate::curator::prefs::shares_history`]). Waits for the card:
+/// never on the UI thread.
+pub fn merge_into(data_dir: &Path, other: Log) -> io::Result<usize> {
+    if !crate::curator::prefs::shares_history(data_dir) {
+        return Ok(0);
+    }
+    let tx = {
+        let r = recorder();
+        if r.dir.as_deref() == Some(data_dir) && !r.enabled {
+            return Ok(0);
+        }
+        r.tx.clone().filter(|_| r.dir.as_deref() == Some(data_dir))
+    };
+    let Some(tx) = tx else { return Writer::open(data_dir, local_offset).merge(&other) };
+    let (done, wait) = channel();
+    tx.send(Cmd::Merge(Box::new(other), done)).map_err(|_| io::Error::other("the play log's writer is gone"))?;
+    wait.recv_timeout(MERGE_WAIT).map_err(|_| io::Error::other("the play log is still being written"))?
+}
+
 /// A whole file for a log (compaction, tests, fake data): names first, then every record. Sessions keep their
-/// numbers (one without gets the next free one) and their stretches.
+/// numbers (one without gets the next free one; when there are not enough left, all are numbered anew) and their stretches.
 pub fn encode(log: &Log) -> Vec<u8> {
     let mut ids: HashMap<String, u32> = HashMap::new();
     let mut names = Vec::new();
@@ -988,7 +1369,6 @@ pub fn encode(log: &Log) -> Vec<u8> {
         ids.insert(s.to_string(), i);
         i
     };
-    let tzm = |tz: i32| ((tz / 60).clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes();
     for c in &log.carried {
         let g = &log.games[c.game];
         let fields = [id(&g.path, &mut names), id(&g.name, &mut names), id(&g.system, &mut names), c.secs.min(u32::MAX as u64) as u32, c.sessions, c.last_played.unwrap_or(0) as u32];
@@ -1007,39 +1387,20 @@ pub fn encode(log: &Log) -> Vec<u8> {
         b.push(status_code(st.status));
         body.extend(frame(KIND_STATUS, &b));
     }
-    let mut next_session = log.sessions.iter().map(|s| s.id).max().unwrap_or(0);
+    let highest = log.sessions.iter().map(|s| s.id).max().unwrap_or(0);
+    let unnumbered = log.sessions.iter().filter(|s| s.id == 0).count() as u32;
+    let anew = unnumbered > 0 && highest.checked_add(unnumbered).is_none_or(|n| n >= ID_MAX);
+    let mut next_session = if anew { 0 } else { highest };
     for s in &log.sessions {
         let g = &log.games[s.game];
-        let n = if s.id != 0 {
+        let n = if s.id != 0 && !anew {
             s.id
         } else {
             next_session += 1;
             next_session
         };
         let (p, nm, sy) = (id(&g.path, &mut names), id(&g.name, &mut names), id(&g.system, &mut names));
-        let mut b = (s.start as u32).to_le_bytes().to_vec();
-        b.extend(tzm(s.tz));
-        for v in [p, nm, sy, id(&s.emulator, &mut names), n] {
-            b.extend(v.to_le_bytes());
-        }
-        b.push(s.continued as u8);
-        body.extend(frame(KIND_START, &b));
-        // Every stretch ends in a pause, so the end adds none: the stretches read back as they were.
-        for (k, part) in s.parts.iter().enumerate() {
-            if k > 0 {
-                body.extend(frame_u32(KIND_RESUME, &[n, k as u32, part.at as u32]));
-            }
-            body.extend(frame_u32(KIND_PAUSE, &[n, k as u32, (part.at + part.secs) as u32, part.secs.min(u32::MAX as u64) as u32]));
-        }
-        if s.ended {
-            let mut b = (s.start as u32).to_le_bytes().to_vec();
-            b.extend(tzm(s.tz));
-            b.extend((s.secs.min(u32::MAX as u64) as u32).to_le_bytes());
-            for v in [p, nm, sy, n] {
-                b.extend(v.to_le_bytes());
-            }
-            body.extend(frame(KIND_END, &b));
-        }
+        body.extend(session_frames(s, [p, nm, sy, id(&s.emulator, &mut names)], n));
     }
     let mut out = header().to_vec();
     out.extend(names);
@@ -1070,6 +1431,8 @@ pub type MakeSeed = Box<dyn FnOnce() -> Seed + Send>;
 enum Cmd {
     Event(Event),
     Seed(MakeSeed),
+    /// Another device's log to add ([`merge_into`]): how many records were new.
+    Merge(Box<Log>, Sender<io::Result<usize>>),
     /// Write everything handed over; true when it is on the card.
     Flush(Sender<bool>),
 }
@@ -1169,6 +1532,12 @@ fn serve(mut w: Writer, rx: Receiver<Cmd>, publish: impl Fn(Arc<Log>)) {
         match cmd {
             Cmd::Event(e) => w.apply(e),
             Cmd::Seed(make) => w.seed(&make()),
+            Cmd::Merge(other, done) => {
+                let added = w.merge(&other);
+                publish(w.log());
+                let _ = done.send(added);
+                continue;
+            }
             // Not acknowledged before what a full card held back was tried again and synced.
             Cmd::Flush(done) => {
                 let _ = done.send(w.flush(FLUSH_FOR));
@@ -2016,5 +2385,243 @@ mod tests {
         assert_eq!(fields.0, Some(T0 as u32));
         assert_eq!(fields.6, Some(1), "the session number where it always was");
         assert_eq!(f.0, [0], "the byte after it");
+    }
+
+    fn games(names: &[&str]) -> Vec<Game> {
+        names.iter().map(|n| Game { path: format!("/r/{n}.gba"), name: n.to_string(), system: "gba".into() }).collect()
+    }
+
+    fn played(game: usize, start: u64, secs: u64) -> Session {
+        Session { game, start, secs, ended: true, tz: 3600, emulator: "mgba".into(), ..Default::default() }
+    }
+
+    /// Another device's log joins this one's: each session, status and older total once, under numbers of this file.
+    #[test]
+    fn another_devices_log_is_added_once_and_the_running_game_goes_on() {
+        let d = dir("play-log-merge");
+        let mut w = Writer::open(&d, vienna);
+        start(&mut w, 1_770_000_000, "/r/A.gba");
+        end(&mut w, 1_770_000_600, "/r/A.gba", 600);
+        start(&mut w, 1_770_001_000, "/r/A.gba");
+        let mut other = build(
+            games(&["A", "B"]),
+            vec![played(0, 1_770_000_000, 600), played(0, 1_760_000_000, 300), Session { parts: vec![Part { at: 1_760_100_000, secs: 40 }, Part { at: 1_760_100_100, secs: 20 }], continued: true, ..played(1, 1_760_100_000, 60) }],
+            vec![StatusChange { game: 1, at: 1_760_200_000, tz: 3600, status: Status::Completed }],
+            vec![Carried { game: 1, secs: 5000, sessions: 7, last_played: Some(1_750_000_000) }],
+        );
+        other.migrated = true;
+        assert_eq!(w.merge(&other).unwrap(), 4, "the session both have is not new");
+        assert_eq!(w.merge(&other).unwrap(), 0, "a second time nothing is");
+        end(&mut w, 1_770_001_100, "/r/A.gba", 100);
+
+        let log = read(&d);
+        assert_eq!(*w.log(), log, "in memory as in the file");
+        assert_eq!(log.damaged, 0);
+        assert!(!log.migrated, "this device's own older totals are still to come");
+        let got: Vec<_> = log.sessions.iter().map(|s| (log.games[s.game].name.as_str(), s.start, s.secs, s.ended)).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!((got[0].1, got[1].1, got[2].1, got[3].1), (1_760_000_000, 1_760_100_000, 1_770_000_000, 1_770_001_000));
+        assert_eq!((got[3].2, got[3].3), (100, true), "the game that ran meanwhile has its end");
+        assert_eq!((log.sessions[1].parts.len(), log.sessions[1].continued), (2, true));
+        assert_eq!((log.statuses.len(), log.carried.len()), (1, 1));
+        let ids: HashSet<u32> = log.sessions.iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), 4, "every session has a number of its own");
+    }
+
+    /// A card that takes no more: an error, the file as before, and the next write is whole.
+    #[test]
+    fn a_merge_that_can_not_be_written_changes_nothing() {
+        let d = dir("play-log-merge-full");
+        let mut w = Writer::open(&d, vienna);
+        start(&mut w, 1_770_000_000, "/r/A.gba");
+        end(&mut w, 1_770_000_600, "/r/A.gba", 600);
+        let before = raw(&d).unwrap();
+        w.fail = (1, true);
+        let other = build(games(&["B"]), vec![played(0, 1_760_000_000, 300)], Vec::new(), Vec::new());
+        assert!(w.merge(&other).is_err());
+        assert_eq!(raw(&d).unwrap(), before);
+        assert_eq!(w.log().sessions.len(), 1);
+        assert_eq!(w.merge(&other).unwrap(), 1);
+        assert_eq!((read(&d).sessions.len(), read(&d).damaged), (2, 0));
+        assert_eq!(read(&d).find("/r/B.gba").map(|i| read(&d).games[i].name.clone()).as_deref(), Some("B"));
+    }
+
+    /// A session whose end this device missed gets it; one that is ended here stays as it is.
+    #[test]
+    fn an_end_only_the_other_device_knows_is_taken_over() {
+        let d = dir("play-log-merge-end");
+        let mut w = Writer::open(&d, vienna);
+        start(&mut w, 1_770_000_000, "/r/A.gba");
+        drop(w);
+        let mut w = Writer::open(&d, vienna);
+        let other = build(games(&["A"]), vec![played(0, 1_770_000_000, 600)], Vec::new(), Vec::new());
+        assert_eq!(w.merge(&other).unwrap(), 1);
+        let log = read(&d);
+        assert_eq!(log.sessions.len(), 1);
+        assert_eq!((log.sessions[0].secs, log.sessions[0].ended), (600, true));
+        let open = build(games(&["A"]), vec![Session { ended: false, secs: 0, ..played(0, 1_770_000_000, 0) }], Vec::new(), Vec::new());
+        assert_eq!(w.merge(&open).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_log_moves_whole_and_a_damaged_one_only_in_its_sound_parts() {
+        let log = build(games(&["A", "B"]), vec![played(0, 1_760_000_000, 300), played(1, 1_760_100_000, 60)], Vec::new(), Vec::new());
+        let bytes = encode(&log);
+        let out = portable(&bytes).unwrap();
+        check_whole(&out).unwrap();
+        assert_eq!(decode(&out).unwrap(), decode(&bytes).unwrap());
+        assert_eq!(portable(&out).unwrap(), out, "moved again it stays the same");
+
+        // An unknown record and a torn end stay behind.
+        let mut dirty = bytes.clone();
+        dirty.extend(frame(200, b"CANARY"));
+        dirty.extend_from_slice(&frame(KIND_START, &[1; 26])[..9]);
+        assert!(check_whole(&dirty).is_err());
+        let out = portable(&dirty).unwrap();
+        check_whole(&out).unwrap();
+        assert!(!out.windows(6).any(|w| w == b"CANARY"));
+        assert_eq!(decode(&out).unwrap().sessions.len(), 2);
+        assert!(portable(b"PK\x03\x04 not a log").is_err() && check_whole(b"PPL1").is_err());
+        // Too many sessions for one file: the newest go.
+        let many = (0..70_000).map(|i| played(0, CLOCK_SET + i * 100, 10)).collect();
+        let out = portable(&encode(&build(games(&["A"]), many, Vec::new(), Vec::new()))).unwrap();
+        assert!(out.len() as u64 <= MAX_BYTES);
+        assert_eq!(decode(&out).unwrap().sessions.last().unwrap().start, CLOCK_SET + 69_999 * 100);
+    }
+
+    /// A start frame of its own: the ids of path, name, system and emulator, and the session's number.
+    fn start_frame(at: u32, ids: [u32; 4], session: u32) -> Vec<u8> {
+        let mut p = at.to_le_bytes().to_vec();
+        p.extend_from_slice(&0i16.to_le_bytes());
+        ids.iter().chain([&session]).for_each(|v| p.extend_from_slice(&v.to_le_bytes()));
+        frame(KIND_START, &p)
+    }
+
+    fn name_frame(id: u32, text: &str) -> Vec<u8> {
+        frame(KIND_NAME, &[&id.to_le_bytes()[..], text.as_bytes()].concat())
+    }
+
+    /// A small file whose one long name every session repeats would fill the memory: it is refused, and so is one numbered up
+    /// to the end, where the next name or session would have no number.
+    #[test]
+    fn a_log_that_unpacks_to_too_much_or_is_numbered_too_high_is_refused() {
+        let empty = encode(&Log::default());
+        let mut bomb = [empty.clone(), name_frame(0, "/roms/gb/A.gb"), name_frame(1, &"x".repeat(STRING_MAX))].concat();
+        for n in 1..=(DECODED_STRINGS_MAX / STRING_MAX) as u32 + 1 {
+            bomb.extend(start_frame(T0 as u32 + n, [0, 0, 0, 1], n));
+        }
+        assert!(bomb.len() < 1 << 20, "small on the card: {}", bomb.len());
+        assert!(decode(&bomb).unwrap_err().contains("more in it"));
+        assert!(portable(&bomb).is_err());
+
+        let named = |id: u32, session: u32| [empty.clone(), name_frame(id, "/roms/gb/A.gb"), start_frame(T0 as u32, [id; 4], session)].concat();
+        assert_eq!(decode(&named(7, 9)).unwrap().sessions.len(), 1);
+        for (id, session) in [(u32::MAX, 1), (1, u32::MAX), (ID_MAX, 1), (1, ID_MAX)] {
+            let bytes = named(id, session);
+            assert!(decode(&bytes).unwrap_err().contains("out of range"), "{id} {session}");
+            // As the file here: read as empty, and the writer opened on it goes on.
+            let d = dir("numbers");
+            fs::write(d.join(FILE), &bytes).unwrap();
+            assert!(read(&d).sessions.is_empty());
+            start(&mut Writer::open(&d, vienna), T0, "/roms/gb/Tetris.gb");
+        }
+    }
+
+    /// A link where the log goes is never followed: what it points at keeps every byte, whatever is recorded or added.
+    #[test]
+    fn a_link_in_the_logs_place_is_never_written_through() {
+        let other = build(games(&["A"]), vec![played(0, 1_760_000_000, 300)], Vec::new(), Vec::new());
+        let mut torn = encode(&other);
+        torn.extend_from_slice(&frame(KIND_START, &[1; 26])[..9]);
+        for target in [&b"somebody else's file"[..], b"", &torn] {
+            let d = dir("link");
+            let elsewhere = d.join("elsewhere.bin");
+            fs::write(&elsewhere, target).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, d.join(FILE)).unwrap();
+            assert!(place_refused(&d));
+            assert!(read(&d).sessions.is_empty());
+            let mut w = Writer::open(&d, vienna);
+            start(&mut w, T0, "/roms/gb/Tetris.gb");
+            end(&mut w, T0 + 700, "/roms/gb/Tetris.gb", 600);
+            assert!(w.merge(&other).is_err());
+            assert!(merge_into(&d, other.clone()).is_err());
+            assert_eq!(fs::read(&elsewhere).unwrap(), target);
+            assert!(fs::symlink_metadata(d.join(FILE)).unwrap().is_symlink());
+        }
+        let d = dir("no-link");
+        assert!(!place_refused(&d), "nothing there yet");
+        assert_eq!(merge_into(&d, other.clone()).unwrap(), 1);
+        assert!(!place_refused(&d));
+    }
+
+    /// With Play history off here, or its switch unreadable, another device's log adds nothing.
+    #[test]
+    fn nothing_is_added_while_play_history_is_off() {
+        let other = build(games(&["A"]), vec![played(0, 1_760_000_000, 300)], Vec::new(), Vec::new());
+        for prefs in [r#"{"history":false}"#, r#"{"history":fal"#, ""] {
+            let d = dir("off");
+            fs::write(d.join(crate::curator::prefs::FILE), prefs).unwrap();
+            assert_eq!(merge_into(&d, other.clone()).unwrap(), 0, "{prefs:?}");
+            assert!(!d.join(FILE).exists(), "{prefs:?}");
+        }
+        let d = dir("on");
+        fs::write(d.join(crate::curator::prefs::FILE), r#"{"lens":true}"#).unwrap();
+        assert_eq!(merge_into(&d, other).unwrap(), 1);
+    }
+
+    /// A file numbered up to the end is numbered anew when it is opened: what comes next has a number, and the file stays one
+    /// that can be read.
+    #[test]
+    fn a_log_numbered_up_to_the_end_goes_on() {
+        let other = build(games(&["B"]), (0..3).map(|i| played(0, 1_760_000_000 + i * 1000, 300)).collect(), Vec::new(), Vec::new());
+        let high = |ids: &[u32]| {
+            let mut log = build(games(&["A"]), (0..ids.len()).map(|i| played(0, 1_770_000_000 + i as u64 * 1000, 300)).collect(), Vec::new(), Vec::new());
+            log.sessions.iter_mut().zip(ids).for_each(|(s, id)| s.id = *id);
+            log
+        };
+        let d = dir("numbered-high");
+        fs::write(d.join(FILE), encode(&high(&[5, ID_MAX - 1]))).unwrap();
+        assert!(can_merge(&d, &other).is_ok());
+        assert_eq!(merge_into(&d, other.clone()).unwrap(), 3);
+        let mut w = Writer::open(&d, vienna);
+        start(&mut w, T0, "/roms/gb/Tetris.gb");
+        end(&mut w, T0 + 700, "/roms/gb/Tetris.gb", 600);
+        let back = decode(&fs::read(d.join(FILE)).unwrap()).unwrap();
+        assert_eq!((back.sessions.len(), back.damaged), (6, 0));
+        // A card that takes nothing just then: the numbers go on from the old ones.
+        fs::write(d.join(FILE), encode(&high(&[5, RENUMBER_FROM]))).unwrap();
+        crate::fsutil::fail_next_write();
+        let mut w = Writer::open(&d, vienna);
+        assert_eq!((w.next_session, w.log().sessions[1].id), (RENUMBER_FROM + 1, RENUMBER_FROM));
+        start(&mut w, T0, "/roms/gb/Tetris.gb");
+        assert_eq!(read(&d).sessions.len(), 3);
+        // Written whole, too: those without a number get one that can be read.
+        let mut mixed = high(&[ID_MAX - 1, 0]);
+        mixed.extend(&additions(&mixed.clone(), &other, &|g| g.path.clone()));
+        assert_eq!(decode(&encode(&mixed)).unwrap().sessions.len(), 5);
+        // Renumbering failed at ID_MAX - 1: a following game start must not write ID_MAX and corrupt the file.
+        let d2 = dir("numbered-at-max");
+        fs::write(d2.join(FILE), encode(&high(&[5, ID_MAX - 1]))).unwrap();
+        crate::fsutil::fail_next_write();
+        let mut w2 = Writer::open(&d2, vienna);
+        assert_eq!(w2.next_session, ID_MAX);
+        crate::fsutil::fail_next_write();
+        start(&mut w2, T0, "/roms/gb/Tetris.gb");
+        let parsed = decode(&fs::read(d2.join(FILE)).unwrap()).unwrap();
+        assert_eq!((parsed.sessions.len(), parsed.damaged), (2, 0));
+    }
+
+    /// A file far larger than any play log is not read into memory: it is set aside, and a new log begins.
+    #[test]
+    fn a_file_far_too_large_is_set_aside_unread() {
+        let d = dir("huge");
+        let bytes = encode(&build(games(&["A"]), vec![played(0, 1_760_000_000, 300)], Vec::new(), Vec::new()));
+        fs::write(d.join(FILE), &bytes).unwrap();
+        OpenOptions::new().write(true).open(d.join(FILE)).unwrap().set_len(READ_MAX + 1).unwrap();
+        assert_eq!(read_plain(&d.join(FILE)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(read(&d).sessions.is_empty());
+        start(&mut Writer::open(&d, vienna), T0, "/roms/gb/Tetris.gb");
+        assert_eq!(read(&d).sessions.len(), 1);
+        assert_eq!(fs::metadata(d.join(FILE).with_extension("bin.damaged")).unwrap().len(), READ_MAX + 1);
     }
 }

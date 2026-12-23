@@ -87,6 +87,14 @@ there for a later year's review.
   whatever the setting says; no writer thread, no migration. The log says
   `play log: POCKETUI_NO_HISTORY is set, nothing of this run is recorded` at start.
 
+### Moving to another device
+
+`play-log.bin` moves with the web companion's migration bundle and with **Import existing library** from another card. It is
+never copied over the log that is here: `play_log::merge_into` adds the sessions, status changes and older totals this
+device doesn't have, through the running writer, so a second import adds nothing. A session is the same one when its game and
+start agree (`additions`). `portable` writes a log anew before it leaves, so a torn end or an unknown record stays behind.
+With Play history off, the log is left out of both.
+
 ### The migration
 
 The first time the writer reads a log that has not taken over the totals from before (`migrated`), the App hands

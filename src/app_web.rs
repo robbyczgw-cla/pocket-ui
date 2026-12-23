@@ -80,7 +80,7 @@ pub(crate) fn shelf_named(prefs: &pocket_ui::curator::prefs::Prefs, index: usize
 /// so an edit the browser was told failed is never applied afterwards. A new game list from an upload is taken all the
 /// same: the upload is done, and no browser waits on that answer. None: the edit was dropped.
 pub(crate) fn take_edit(edit: Edit, reply: &web::EditReply, apply: impl FnOnce(Edit) -> Result<(), String>) -> Option<Result<(), String>> {
-    if !reply.claim() && !matches!(edit, Edit::LibraryChanged(_)) {
+    if !reply.claim() && !matches!(edit, Edit::LibraryChanged(_) | Edit::MigrationBundleRestored) {
         eprintln!("web: an edit came after its browser gave up; not applied");
         return None;
     }
@@ -471,7 +471,13 @@ impl App {
                 self.curator.touch();
                 Ok(())
             }
-            Edit::Note { path, note } => io(self.library.set_note(&path, &note)),
+            Edit::Note { path, note } => {
+                let res = io(self.library.set_note(&path, &note));
+                if res.is_ok() {
+                    self.live_guide_invalidate();
+                }
+                res
+            }
             Edit::Rating { path, rating } => {
                 io(self.library.set_rating(&path, rating))?;
                 self.curator.touch();
@@ -564,6 +570,20 @@ impl App {
                 self.web_publish();
                 Ok(())
             }
+            Edit::ThemeChanged { slug, activate } => {
+                if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() {
+                    return Err("A game is running. Try again after quitting.".into());
+                }
+                self.reload_custom_themes(if activate { slug.as_deref() } else { None });
+                Ok(())
+            }
+            Edit::FramesChanged => {
+                if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() {
+                    return Err("A game is running. Try again after quitting.".into());
+                }
+                Ok(())
+            }
+            Edit::MigrationBundleRestored => self.reload_after_migration_bundle(),
         }
     }
 
@@ -573,6 +593,11 @@ impl App {
         self.web.page = Some(WebPage::new(self.web.prefs));
         self.web_page_refresh();
         Some(SettingsPage::Web)
+    }
+
+    /// A browser is sending files to the web companion now (bytes moved in the last seconds, `Shared::transfer`).
+    pub(crate) fn web_upload_running(&self) -> bool {
+        self.web.server.is_some() && self.web.shared.as_ref().is_some_and(|s| s.transfer(Instant::now()).0.is_some_and(|t| !t.finished))
     }
 
     /// The page's lists from the shared state: paired browsers, addresses, the code's time left.
@@ -601,9 +626,10 @@ impl App {
         if let View::Browsers { sel, .. } = &mut page.view {
             *sel = (*sel).min(page.browsers.len().saturating_sub(1));
         }
-        // The Brick's userspace Tailscale: that socket is on 127.0.0.1, the address to open is the node's (shown once it is known).
+        // The card's userspace Tailscale (the Brick's own card, BaseOS): that socket is on 127.0.0.1, the address to open is the
+        // node's (shown once it is known).
         #[cfg(feature = "brick")]
-        let userspace = pocket_ui::brick_profile::standalone();
+        let userspace = pocket_ui::remote::own_card();
         #[cfg(not(feature = "brick"))]
         let userspace = false;
         page.addresses = if running { page_addresses(&listening, &lan, lan_name.as_deref(), name.as_deref(), userspace) } else { Vec::new() };

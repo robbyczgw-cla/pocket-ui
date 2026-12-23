@@ -1,13 +1,14 @@
 //! brick-egl: the Brick's GPU question, on its own (docs/TRIMUI-BRICK.md, "The GPU"). EGL through the system's libEGL with
 //! the window the blob wants, GL_VERSION, a `#version 300 es` shader, and frame times.
 //!
-//!   brick-egl [--window null|fbdev|pbuffer] [--seconds 10] [--size 1024x768]
+//!   brick-egl [--window null|fbdev|pbuffer|gbm|gbm-pbuffer] [--seconds 10] [--size 1024x768]
 //!   brick-egl --probe [--window null] [--size 1024x768]                       one black frame and out: exit 0 if GL can draw here
 //!   brick-egl --shaders [--frames 120] [--window null] [--size 1024x768]    pocket-core's picture effects, frame times per variant
 //!   brick-egl --panel [--seconds 20] [--window null] [--size 1024x768] [--fb /dev/fb0] [--readback file.raw]
 //!
 //! `null`: no native window (PVR's NULL WSEGL takes that). `fbdev`: `{ u16 width, u16 height }`, what Knulli's SDL "mali"
-//! driver hands over. `pbuffer`: off screen, for a computer. Loads everything by dlopen, each step says how it went.
+//! driver hands over. `pbuffer`: off screen, for a computer. `gbm`: the panel through DRM/KMS and GBM (the Smart Pro S's Mali-G57,
+//! `--size 1280x720`), `gbm-pbuffer`: off screen on the DRM render node. Loads everything by dlopen, each step says how it went.
 //! `--panel` is the moving test for a person to look at (`panel`); with `--fb` it also reads what is on fb0's visible page.
 //! Exit: 0 fine, 3 no GLES 3 but GLES 2 works, 21 the visible page didn't hold the picture, other = where it stopped.
 //! Only behind the `brick` feature.

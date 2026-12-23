@@ -1,0 +1,10 @@
+# pocket-ui mini runs on the Miyoo Mini family's Cortex-A7 (SSD202D): NEON, VFPv4 and the hardware divide, as Allium
+# builds (its .cargo/config.toml). Generic armv7 has neither: every division was a library call (0 udiv/sdiv in a
+# generic armv7 build). target-cpu alone brings the divide but not NEON: Rust's armv7 target switches
+# NEON off (-neon, -d32) after the CPU's defaults, so it is asked for again, as Allium does (rustc warns that the
+# feature names are unstable; they work on stable). Only for this crate's own builds (cargo reads this from mini/ down).
+# A RUSTFLAGS in the environment replaces these (cargo does not merge them): mini/build.sh, which sets RUSTFLAGS for
+# its path remapping, adds the same flags itself and refuses a result without NEON. The plain armv7 build for A/B:
+# `cargo zigbuild` directly with CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="" and no RUSTFLAGS.
+[target.armv7-unknown-linux-gnueabihf]
+rustflags = ["-C", "target-cpu=cortex-a7", "-C", "target-feature=+neon,+vfp4"]

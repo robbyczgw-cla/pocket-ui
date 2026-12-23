@@ -579,14 +579,25 @@ Messages ("Saved to slot 3", "FF 4x", "REWIND") are drawn over the picture by `s
 game shows (below): the FPS line, or Pixel Path's strip beside the picture (`src/pixel_live.rs`,
 [CURATOR.md](CURATOR.md#pixel-path-over-the-game-featpixel-path-live-2026-10-23)).
 
-**Extras** (`src/extras.rs`, `src/rewind.rs`, `src/power.rs`):
+**Extras** (`src/extras.rs`, `src/rewind_recorder.rs`, `src/power.rs`):
 - *Fast-forward speed*: 2x, 3x, 4x (default), 8x or as fast as possible. The core runs that many frames per screen
   refresh (max: as many as fit into 12 ms); only the last picture is drawn and sound is muted. The frames before the
   last are run without picture or sound (`Core::run_with`, GET_AUDIO_VIDEO_ENABLE, software-rendered cores only),
   "as fast as possible" shows the frame it expects to be the last within its 12 ms.
-- *Rewind*: every frame's `retro_serialize` state is kept as a reverse delta of the next one (XOR, unchanged 8-byte
-  words left out), at most 48 MB and 60 s. Holding HOME + L2 loads one state back per refresh (real-time reverse, sound
-  muted); at the oldest state the picture holds. Loading a state clears the history, and so does the instant resume
+- *Rewind* (`src/rewind_recorder.rs`, Android's player too): the game's `retro_serialize` states are kept as reverse
+  deltas of the next one (XOR, unchanged 8-byte words left out), at most 48 MB (what the buffers hold, the
+  working one included, used or not) and 60 s.
+  Only `retro_serialize` runs on the game's thread, after the picture is out; the delta and clearing the next buffer are
+  the `rewind` thread's, and a state that is due while it is still busy is left out. How often a state is taken is
+  measured (`src/rewind_pace.rs`): it has to fit into 90 % of the refresh beside the game's own work, and all of them
+  may take 15 % of the time, so a light core keeps one per refresh and PlayStation on an H700 every second or third.
+  When most of the first five don't fit, or a minute passes without room for one, rewind stops for the game and says so;
+  a state above 20 MB (Flycast, PPSSPP) stops it too, and so does a lack of memory. Before the game's first picture
+  nothing is taken or judged. The setting stays; switching it off and on, the next start or
+  another 3D resolution tries again. Earlier never takes its state in a refresh in which rewind took one: rewind leaves
+  the next one to it. Holding HOME + L2 plays backwards in real time (sound muted): each state stands for
+  the refreshes to the next one, six at most, so a gap is jumped over; at the oldest state the picture
+  holds. Loading a state clears the history, and so does the instant resume
   at start (a hardware core resumes some 30 frames in, after rewind has recorded its boot).
 - *Over the game* (`src/over_game.rs`, 2026-10-25; until then Show FPS with On / Sensors / Pixel Path, the Pixel Path
   shortcut and Curator's "Pixel Path over every game"): one level, **Off**, **FPS**, **FPS + sensors** or **Pixel

@@ -163,3 +163,57 @@ fn the_panel_shows_the_console_and_a_big_cover_in_the_plus_share_of_every_screen
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// A waiting game's "Continue" stands at the end of its row in Split, and its name ends before it: long names on the small
+/// screens, both text sizes, both letter styles. Measured from where the words' ink is (`POCKETUI_TEXT_BOXES`: `O` two
+/// strings over each other, `T` two that touch).
+#[test]
+fn a_long_name_ends_before_its_rows_continue() {
+    let tmp = tempfile::Builder::new().prefix("pui-split-word-").tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = library_in(&tmp.path().join("lib"), None, "split");
+    let recent = |system: &str, file: &str, hours: i64| {
+        serde_json::json!({"system": system, "name": file.split(" (").next().unwrap(), "path": lib.join("roms").join(system).join(file),
+            "last_played": 1_794_139_200 - 3600 * hours, "play_secs": 3600})
+    };
+    let recents = serde_json::json!([
+        recent("snes", "Donkey Kong Country (USA) (Rev 2).sfc", 1), recent("snes", "Chrono Trigger (USA).sfc", 2),
+        recent("megadrive", "Streets of Rage 2 (USA).md", 3), recent("nds", "Professor Layton and the Curious Village (USA).nds", 4),
+    ]);
+    std::fs::write(lib.join("data/recents.json"), recents.to_string()).unwrap();
+    let mut bad = Vec::new();
+    for (size, device) in [("1024x768", "brick"), ("640x480", "rg35xx-plus")] {
+        for text in ["normal", "large"] {
+            for font in ["retro", "barlow"] {
+                let at = format!("{size}-{text}-{font}");
+                let (png, seen, boxes) = (tmp.path().join(format!("{at}.png")), tmp.path().join(format!("{at}.txt")), tmp.path().join(format!("{at}.tsv")));
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                if let Some(s) = &stub {
+                    cmd.env("WAYLAND_DISPLAY", &s.1);
+                }
+                let out = cmd.args(["--snapshot", "home:3", png.to_str().unwrap()])
+                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", "en")
+                    .env("POCKETUI_DEVICE", device).env("POCKETUI_SNAPSHOT_SIZE", size)
+                    .env("POCKETUI_TEXT_SIZE", text).env("POCKETUI_FONT", font)
+                    .env("POCKETUI_SNAPSHOT_FROZEN", "all").env("POCKETUI_HOST_BIN", "/bin/sh")
+                    .env("POCKETUI_VISIBLE_TEXT", &seen).env("POCKETUI_TEXT_BOXES", &boxes)
+                    .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg")).env("POCKETUI_DATA", lib.join("data"))
+                    .output().expect("run pocket-ui");
+                assert!(out.status.success(), "{at}: {}", String::from_utf8_lossy(&out.stderr));
+                if let Some(dir) = std::env::var_os("SPLIT_SHOTS") {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::copy(&png, Path::new(&dir).join(format!("word-{at}.png")));
+                }
+                let seen = std::fs::read_to_string(&seen).unwrap_or_default();
+                // The rows are there to be measured: a name and the word beside it.
+                let words = seen.lines().filter(|l| *l == "Continue").count();
+                if words < 3 || !seen.contains("Donkey Kong") {
+                    bad.push(format!("{at}: {words} rows say Continue: {seen:?}"));
+                }
+                let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
+                bad.extend(faults.lines().filter(|l| (l.starts_with('O') || l.starts_with('T')) && l.contains("Continue")).map(|l| format!("{at}: {l}")));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

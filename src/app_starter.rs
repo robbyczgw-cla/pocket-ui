@@ -776,7 +776,9 @@ impl App {
     pub(crate) fn paint_empty_home_around(&mut self, c: &mut Canvas, with_hints: bool) {
         match self.theme {
             crate::Theme::Shelf => self.paint_empty_shelf(c),
-            crate::Theme::Split | crate::Theme::Cabinet | crate::Theme::Big => {}
+            // Under the words, which say how tall it can be: painted after them.
+            crate::Theme::Cabinet => {}
+            crate::Theme::Split | crate::Theme::Big => {}
         }
         let dy = pocket_ui::ui_art::above_words(c, pocket_ui::ui_art::Art::NoGames, MARGIN, false, EMPTY_ART_TOP, 300, 50);
         self.text.draw(c, Face::Title, 50, MARGIN, 300 + dy, pal().chalk, "No games yet");
@@ -799,7 +801,10 @@ impl App {
         // Files that can't be read stay said after B (the warning vanished with the hint), Y as on the hint.
         let unread = self.starter_unread_line();
         if let Some(line) = unread {
-            self.paint_unread_line(c, line, y, false);
+            y = self.paint_unread_line(c, line, y, false);
+        }
+        if self.theme == crate::Theme::Cabinet {
+            self.paint_empty_cabinet(c, y);
         }
         if with_hints {
             let mut hints = vec![("A", "Show the starter pack"), ("START", "Settings")];

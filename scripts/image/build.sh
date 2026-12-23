@@ -351,6 +351,11 @@ assemble() {
   # /storage/pocket-ui/licences, where Settings > About points, is a link to them: a second 1.4 MB copy no longer fits into the
   # 32 MiB STORAGE next to the programs (0.3.1 was 27 blocks short, scripts/image/storage-budget.sh). /flash is the FAT partition.
   for f in pocket-ui pocket-core pocket-splash; do install -m 755 "$W/bin/$f" "$S/storage/$f"; done
+  HAS_KWIN=0
+  if [ -f "$W/bin/pocket-kwin" ]; then
+    install -m 755 "$W/bin/pocket-kwin" "$S/storage/pocket-kwin"
+    HAS_KWIN=1
+  fi
   install -m 755 /repo/deploy/portmaster-setup.sh "$S/storage/portmaster-setup.sh"
   install -m 755 /repo/deploy/run-pocket-ui.sh "$S/storage/run-pocket-ui.sh"
   install -m 644 /repo/deploy/essway-pocket-ui.conf "$S/storage/10-pocket-ui.conf"
@@ -468,6 +473,7 @@ assemble() {
     for f in pocket-ui pocket-core pocket-splash portmaster-setup.sh; do
       echo "write $S/storage/$f /$R/$f"
     done
+    [ "$HAS_KWIN" != 1 ] || echo "write $S/storage/pocket-kwin /$R/pocket-kwin"
     # The Chinese font files next to the programs (scripts/shipped-fonts.sh, src/text_fallback.rs `shipped_dir`).
     echo "mkdir /$R/fonts"
     for f in $SHIPPED_FONTS; do
@@ -483,6 +489,7 @@ assemble() {
     for f in pocket-ui pocket-core portmaster-setup.sh; do
       echo "symlink /pocket-ui/$f current/$f"
     done
+    [ "$HAS_KWIN" != 1 ] || echo "symlink /pocket-ui/pocket-kwin current/pocket-kwin"
     # Not .config itself: ROCKNIX would refuse to grow STORAGE (deploy/image/mount-storage.sh).
     echo "mkdir /.pocket-seed"
     echo "mkdir /.pocket-seed/.config"
@@ -533,7 +540,9 @@ assemble() {
     fi
     FONT_PATHS="/$R/fonts"
     for f in $SHIPPED_FONTS; do FONT_PATHS="$FONT_PATHS /$R/fonts/$f"; done
-    for p in / /pocket-ui /pocket-ui/releases "/$R" "/$R/pocket-ui" "/$R/pocket-core" "/$R/pocket-splash" "/$R/portmaster-setup.sh" $FONT_PATHS \
+    KWIN_PATHS=
+    [ "$HAS_KWIN" != 1 ] || KWIN_PATHS="/$R/pocket-kwin /pocket-ui/pocket-kwin"
+    for p in / /pocket-ui /pocket-ui/releases "/$R" "/$R/pocket-ui" "/$R/pocket-core" "/$R/pocket-splash" "/$R/portmaster-setup.sh" $KWIN_PATHS $FONT_PATHS \
       /pocket-ui/run-pocket-ui.sh /pocket-ui/current /pocket-ui/pocket-ui /pocket-ui/pocket-core \
       /pocket-ui/portmaster-setup.sh /pocket-ui/licences /.pocket-seed /.pocket-seed/.config /.pocket-seed/.config/system.d "/$SEED" \
       "/$SEED/10-pocket-ui.conf" "/$UNITS/pocket-splash.service" "/$UNITS/sysinit.target.wants" \

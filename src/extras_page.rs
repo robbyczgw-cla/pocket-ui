@@ -188,24 +188,55 @@ pub fn paint(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, rows: &[Row], s
     // The rows of every Settings list (`kit::row`, `kit::ROW_FONT`): at 62 px around 32 px names and 28 px values the page
     // read a size smaller than the list it opens from, in Large text about as the list in Normal (a 4" 640x480 handheld).
     let row_h = kit::row();
-    // The explanation stays whole (Box art's two paragraphs ended in "no account i…" beside the pill on the Brick's
-    // 1024x768 with four lines): as many lines as leave two rows above it, never fewer than four; the rows scroll.
-    // Reserve the tallest description across all rows on the page so scrolling never jumps the visible row count.
+    // Reserve the tallest description across all rows on the page under each row's possible hint bars
+    // (narrow through wide, because a wider pill can shrink `kit::footer_px` while a narrower pill keeps
+    // full `kit::SMALL` and sits higher on screen). Keeping the candidate set independent of `sel`
+    // guarantees zero row-count jumping and zero text overlap whether or not the status card is shown.
     let room = (kit::footer_baseline(c.h) - 12 - top - 2 * row_h) / type_scale::line(kit::SMALL, 10);
     let max_lines = (room.max(0) as usize).max(4);
-    let actual_bottom = kit::footer(c, text, hits, &hints, selected.map_or("", |r| r.desc.as_str()), max_lines,
+    let _ = kit::footer(c, text, hits, &hints, selected.map_or("", |r| r.desc.as_str()), max_lines,
         if footer.alert { pal().alert } else { pal().text });
-    let bottom = if footer.status.is_some() {
-        // When the status card is mounted above the list, reserve a fixed 3-line floor (never overlapping a
-        // taller selected description) so the five ScreenScraper rows fit together on small screens without
-        // jumping between 1-, 2- and 3-line descriptions.
-        actual_bottom.min(kit::footer_reserved_top(c.h, 3))
-    } else {
-        let worst_hints = [("B", "Back"), ("X", "Remove"), ("A", "Download")];
-        let pill_w = kit::pill_width(text, (c.w, c.h), &hints).max(kit::pill_width(text, (c.w, c.h), &worst_hints));
-        let pill_x = c.w - kit::PAD - pill_w;
-        actual_bottom.min(kit::footer_stable_top(text, c.w, c.h, pill_x, max_lines, rows.iter().map(|r| r.desc.as_str())))
+    const ROW_HINTS: [&[(&str, &str)]; 7] = [
+        &[("B", "Back")],
+        &[("B", "Back"), ("A", "Switch")],
+        &[("B", "Back"), ("A", "Browse")],
+        &[("B", "Back"), ("X", "Remove"), ("A", "Download")],
+        &[("B", "Back"), ("X", "Sign out"), ("A", "Download")],
+        &[("B", "Back"), ("X", "Remove"), ("A", "Update")],
+        &[("< >", "Change"), ("A", "Change"), ("B", "Back")],
+    ];
+    const SS_ACTIVE_HINTS: [&[(&str, &str)]; 2] = [
+        &[("B", "Back"), ("X", "Sign in"), ("A", "Switch")],
+        &[("B", "Back"), ("X", "Sign out"), ("A", "Switch")],
+    ];
+    const SS_OFF_HINTS: [&[(&str, &str)]; 2] = [
+        &[("B", "Back"), ("A", "Switch")],
+        &[("B", "Back"), ("X", "Sign out"), ("A", "Switch")],
+    ];
+    let ss_active = footer.status.as_ref().is_some_and(|card| card.badge != "ScreenScraper · Off");
+    let mut bottom = kit::hint_bar_top(c.h);
+    let mut pill_xs = |list: &[&[(&str, &str)]]| -> Vec<i32> {
+        let mut xs = Vec::with_capacity(list.len());
+        for cand in list {
+            let px = c.w - kit::PAD - kit::pill_width(text, (c.w, c.h), cand);
+            if !xs.contains(&px) {
+                xs.push(px);
+            }
+        }
+        xs
     };
+    let row_xs = pill_xs(&ROW_HINTS);
+    let ss_xs = pill_xs(if ss_active { &SS_ACTIVE_HINTS } else { &SS_OFF_HINTS });
+    for row in rows {
+        if row.desc.trim().is_empty() {
+            continue;
+        }
+        let xs = if row.name == "ScreenScraper" { &ss_xs } else { &row_xs };
+        for &px in xs {
+            let (t, _) = kit::footer_top(text, &row.desc, c.w, c.h, px, max_lines);
+            bottom = bottom.min(t);
+        }
+    }
     let visible = ((bottom - 12 - top) / row_h).max(1) as usize;
     let first = sel.saturating_add(1).saturating_sub(visible);
     let first = footer.keep_to.map_or(first, |to| first.max((to + 1).min(rows.len()).saturating_sub(visible)).min(sel));
@@ -300,36 +331,66 @@ mod tests {
     #[test]
     fn extras_page_visible_row_count_is_invariant_across_descriptions() {
         let mut rows = sample_rows();
-        rows[0].desc = "Short.".into();
+        rows[0].desc = "Real box art for your games, fetched free online.\nBox art downloads free online: no account, only game titles sent. Off skips auto downloads.".into();
+        rows[1].desc = "Short.".into();
+        rows[2].desc = "No account needed. Signing in (X) raises the daily limit.\nData and media: ScreenScraper.fr (CC BY-NC-SA 4.0)".into();
         rows[3].desc = "A much longer multi-sentence description that wraps across four or more lines on small screens in Large text so any dynamic footer calculation would shrink the visible list.".into();
+        rows.push(Row { name: "Cheats".into(), value: "Get".into(), desc: "Optional cheat codes for supported consoles.".into() });
+        rows.push(Row { name: "Starter pack".into(), value: "Browse".into(), desc: "Free games to jump right in. Grab one or take them all.".into() });
+        let card = StatusCard {
+            badge: "ScreenScraper · Signed in as player".into(),
+            right: Some("Found 7".into()),
+            detail: Some("Looking up 12 of 140 games…".into()),
+            progress: Some((12, 140)),
+            tone: Tone::Active,
+        };
         let was_size = type_scale::get();
         let mut faults = Vec::new();
-        for panel in [(640u32, 480u32), (720, 720), (1024, 768), (1920, 1080)] {
-            let logical = crate::scaled_layout::logical_size_for(panel, false);
-            crate::scaled_layout::set_step(logical, panel);
-            let (w, h) = logical;
-            for style in [crate::font_style::FontStyle::Barlow, crate::font_style::FontStyle::Retro] {
-                let _s = crate::font_style::for_this_thread(style, crate::font_style::RetroLetters::Departure);
-                let mut text = Text::new();
-                for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
-                    type_scale::set(size);
-                    let mut counts = Vec::new();
-                    for sel in [0usize, 1, 3, 6] {
-                        let mut px = vec![0u32; (w * h) as usize];
-                        let mut hits = HitMap::default();
-                        paint(&mut Canvas::new(&mut px, w, h), &mut text, &mut hits, &rows, sel, None, Footer {
-                            action: Some("Switch"),
-                            alert: false,
-                            remove: false,
-                            north: None,
-                            keep_to: None,
-                            status: None,
-                        });
-                        let visible = hits.targets().iter().filter(|(_, t)| matches!(t, crate::touch::Target::Row(_))).count();
-                        counts.push((sel, visible));
-                    }
-                    if counts.iter().any(|&(_, v)| v != counts[0].1) {
-                        faults.push(format!("{panel:?} {style:?} {size:?}: visible row count jumped: {counts:?}"));
+        for status in [None, Some(card)] {
+            let status_tag = if status.is_some() { "status=Some" } else { "status=None" };
+            for panel in [(640u32, 480u32), (720, 720), (1024, 768), (1920, 1080)] {
+                let logical = crate::scaled_layout::logical_size_for(panel, false);
+                crate::scaled_layout::set_step(logical, panel);
+                let (w, h) = logical;
+                for style in [crate::font_style::FontStyle::Barlow, crate::font_style::FontStyle::Retro] {
+                    let _s = crate::font_style::for_this_thread(style, crate::font_style::RetroLetters::Departure);
+                    let mut text = Text::new();
+                    for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                        type_scale::set(size);
+                        let mut counts = Vec::new();
+                        let mut firsts = Vec::new();
+                        for (sel, action, north, remove) in [
+                            (0usize, Some("Download"), None, false),
+                            (1, Some("Change"), None, false),
+                            (2, Some("Switch"), Some("Sign out"), false),
+                            (3, Some("Switch"), None, false),
+                            (6, Some("Browse"), None, true),
+                        ] {
+                            let mut px = vec![0u32; (w * h) as usize];
+                            let mut hits = HitMap::default();
+                            paint(&mut Canvas::new(&mut px, w, h), &mut text, &mut hits, &rows, sel, None, Footer {
+                                action,
+                                alert: false,
+                                remove,
+                                north,
+                                keep_to: None,
+                                status: status.clone(),
+                            });
+                            let visible_rows: Vec<usize> = hits.targets().iter().filter_map(|(_, t)| match t {
+                                crate::touch::Target::Row(i) => Some(*i),
+                                _ => None,
+                            }).collect();
+                            counts.push((sel, visible_rows.len()));
+                            if sel <= 2 {
+                                firsts.push((sel, visible_rows.first().copied()));
+                            }
+                        }
+                        if counts.iter().any(|&(_, v)| v != counts[0].1) {
+                            faults.push(format!("{status_tag} {panel:?} {style:?} {size:?}: visible row count jumped: {counts:?}"));
+                        }
+                        if counts[0].1 >= 3 && firsts.iter().any(|&(_, f)| f != Some(0)) {
+                            faults.push(format!("{status_tag} {panel:?} {style:?} {size:?}: first row drifted from 0 across sel 0..=2: {firsts:?}"));
+                        }
                     }
                 }
             }

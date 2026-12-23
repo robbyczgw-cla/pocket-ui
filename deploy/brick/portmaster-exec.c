@@ -21,7 +21,7 @@
 static volatile sig_atomic_t child_pid;
 static volatile sig_atomic_t stopping;
 static pid_t guardian_pid;
-static char mounts[16][PATH_MAX];
+static char mounts[32][PATH_MAX];
 static int mounted;
 static void forward(int sig) { stopping = 1; if (child_pid > 0) kill(child_pid, sig); }
 static int removed(const char *p, const struct stat *st, int kind, struct FTW *ftw) {
@@ -109,9 +109,35 @@ static int path(char *out, const char *base, const char *name) {
     return 0;
 }
 static int make(const char *p) { return mkdir(p, 0700) && errno != EEXIST ? -1 : 0; }
-static int bind(const char *from, const char *to) {
-    if (mounted >= 16 || mount(from, to, NULL, MS_BIND, NULL)) return -1;
+static int bind_flags(const char *from, const char *to, unsigned long flags) {
+    if (mounted >= 32 || mount(from, to, NULL, flags, NULL)) return -1;
     strcpy(mounts[mounted++], to); return 0;
+}
+static int bind(const char *from, const char *to) {
+    return bind_flags(from, to, MS_BIND);
+}
+static int bind_rec(const char *from, const char *to) {
+    return bind_flags(from, to, MS_BIND | MS_REC);
+}
+static int resolve_bash(char *out, const char *app) {
+    if (path(out, app, "bin/bash") == 0 && access(out, X_OK) == 0) return 0;
+    if (access("/bin/bash", X_OK) == 0) {
+        strcpy(out, "/host-bin/bash");
+        return 0;
+    }
+    return -1;
+}
+static int copy_file(const char *out, const char *from_path) {
+    FILE *to = fopen(out, "w"); if (!to) return -1;
+    FILE *from = fopen(from_path, "r"); if (!from) { fclose(to); return -1; }
+    char buffer[8192]; int failed = 0; size_t n;
+    while ((n = fread(buffer, 1, sizeof buffer, from)) > 0) {
+        if (fwrite(buffer, 1, n, to) != n) { failed = 1; break; }
+    }
+    if (ferror(from)) failed = 1;
+    fclose(from);
+    if (fputc('\n', to) == EOF) failed = 1;
+    return fclose(to) || failed ? -1 : 0;
 }
 static int link_path(const char *root, const char *name, const char *target) {
     char to[PATH_MAX]; if (path(to, root, name)) return -1;
@@ -145,16 +171,58 @@ static int setup(const char *root, const char *app) {
     for (int i = 0; shared[i]; ++i) {
         if (path(source, "", shared[i]) || path(dest, root, shared[i]) || bind(source, dest)) return -1;
     }
-    // Ports open ALSA's "default"; the firmware's is a second mixer on the chip pocket-ui already holds, so it fails
-    // busy and the port is silent. Inside this root only, /etc/asound.conf is ours (portmaster/asound.conf): HOME-
-    // independent, since some port scripts point HOME at their own folder and never read the card's .asoundrc.
-    // The firmware file comes first, so its other PCMs (capture, named devices) stay; only a regular file is used.
-    if (path(source, app, "portmaster/asound.conf")) return -1;
+    // BaseOS exposes udev data (/run/udev/data) and persistent shader cache (/data/cache) under /run and /data.
+    const char *optional_shared[] = {"run", "data", NULL};
+    for (int i = 0; optional_shared[i]; ++i) {
+        struct stat st;
+        if (path(source, "", optional_shared[i]) || stat(source, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (path(dest, root, optional_shared[i]) || make(dest) || bind(source, dest)) return -1;
+    }
+    // Ports open ALSA's "default"; inside this root only, /etc/asound.conf is ours (portmaster/asound.conf or a
+    // session override): HOME-independent, since some port scripts point HOME at their own folder and never read
+    // the card's .asoundrc. On TrimUI the firmware file comes first so its named PCMs stay; on BaseOS
+    // BRICK_PORTMASTER_REPLACE_ASOUND=1 replaces it completely so stock hooks never lock digital volume.
+    const char *asound_override = getenv("BRICK_PORTMASTER_ASOUND");
+    if (asound_override && asound_override[0] == '/') {
+        if (snprintf(source, sizeof source, "%s", asound_override) >= (int)sizeof source) { errno = ENAMETOOLONG; return -1; }
+    } else if (path(source, app, "portmaster/asound.conf")) {
+        return -1;
+    }
     struct stat firmware;
+    int replaced_asound = 0;
+    char merged[PATH_MAX];
+    const char *replace = getenv("BRICK_PORTMASTER_REPLACE_ASOUND");
     if (access(source, R_OK) == 0 && lstat(firmware_asound, &firmware) == 0 && S_ISREG(firmware.st_mode)) {
-        char merged[PATH_MAX];
-        if (path(merged, root, "tmp/asound.conf") || merge_alsa(merged, firmware_asound, source)) return -1;
+        if (path(merged, root, "tmp/asound.conf")) return -1;
+        if (replace && !strcmp(replace, "1")) {
+            if (copy_file(merged, source)) return -1;
+            replaced_asound = 1;
+        } else if (merge_alsa(merged, firmware_asound, source)) {
+            return -1;
+        }
         if (path(dest, root, firmware_asound + 1) || bind(merged, dest)) return -1;
+        if (replaced_asound) {
+            // Complete ALSA master config excluding ~/.asoundrc so the guest session audio route
+            // (USB-C, Bluetooth, HDMI, or codec) always wins without modifying the user's file.
+            char alsa_master[PATH_MAX];
+            if (path(alsa_master, root, "tmp/alsa.conf")) return -1;
+            FILE *mf = fopen(alsa_master, "w");
+            if (!mf) return -1;
+            int werr = fputs(
+                "</usr/share/alsa/alsa.conf>\n"
+                "@hooks.!0 {\n"
+                "    func load\n"
+                "    files [\n"
+                "        \"/var/lib/alsa/conf.d\"\n"
+                "        \"/usr/etc/alsa/conf.d\"\n"
+                "        \"/etc/alsa/conf.d\"\n"
+                "        \"/etc/asound.conf\"\n"
+                "    ]\n"
+                "    errors false\n"
+                "}\n",
+                mf) == EOF;
+            if (fclose(mf) || werr) return -1;
+        }
     }
     // Legacy launchers chmod/write tty0 even after control.txt chose /dev/null.
     // Their console belongs to this launch, so it cannot draw over the UI or
@@ -175,14 +243,39 @@ static int setup(const char *root, const char *app) {
         if (path(source, "/host-bin", entry->d_name) || link_path(bin, entry->d_name, source)) { closedir(dir); return -1; }
     }
     closedir(dir);
-    if (path(source, app, "bin/bash") || link_path(bin, "bash", source)) return -1;
+    if (path(source, app, "bin/bash")) return -1;
+    if (access(source, X_OK) != 0 && access("/bin/bash", X_OK) == 0) strcpy(source, "/host-bin/bash");
+    if (link_path(bin, "bash", source)) return -1;
     if (path(source, app, "bin/portmaster-exec")) return -1;
     const char *scoped[] = {"pidof", "pkill", "killall", NULL};
     for (int i = 0; scoped[i]; ++i) if (link_path(bin, scoped[i], source)) return -1;
-    if (path(dest, root, "mnt/SDCARD") || make(dest) || bind("/mnt/SDCARD", dest)) return -1;
-    const char *card = getenv("BRICK_CARD"); if (!card) card = "/mnt/SDCARD";
-    if (path(source, card, "pocket-ui/storage") || path(dest, root, "storage") || bind(source, dest)) return -1;
-    if (path(dest, root, "storage/roms") || make(dest) || path(source, card, "Roms") || bind(source, dest)) return -1;
+    const char *bind_storage = getenv("BRICK_PORTMASTER_BIND_STORAGE");
+    if (bind_storage && !strcmp(bind_storage, "1")) {
+        const char *card = getenv("BRICK_CARD"); if (!card || card[0] != '/') card = "/mnt/sdcard";
+        if (!strcmp(card, "/mnt/sdcard")) {
+            if (path(dest, root, "mnt/sdcard") || make(dest) || bind(card, dest)) return -1;
+            if (link_path(root, "mnt/SDCARD", "/mnt/sdcard")) return -1;
+        } else {
+            if (path(dest, root, "mnt/SDCARD") || make(dest) || bind(card, dest)) return -1;
+        }
+        if (path(dest, root, "storage") || bind_rec("/storage", dest)) return -1;
+        // Defense in depth: shadow the guest's user .asoundrc inside this private chroot mount namespace
+        // without touching the host file, so even a guest that unsets ALSA_CONFIG_PATH keeps the session route.
+        if (replaced_asound) {
+            const char *user_dir = getenv("HOME");
+            struct stat home_rc;
+            if (user_dir && user_dir[0] == '/' && !strstr(user_dir, "..") &&
+                snprintf(dest, sizeof dest, "%s%s/.asoundrc", root, user_dir) < (int)sizeof dest &&
+                lstat(dest, &home_rc) == 0 && S_ISREG(home_rc.st_mode)) {
+                if (bind(merged, dest)) return -1;
+            }
+        }
+    } else {
+        if (path(dest, root, "mnt/SDCARD") || make(dest) || bind("/mnt/SDCARD", dest)) return -1;
+        const char *card = getenv("BRICK_CARD"); if (!card) card = "/mnt/SDCARD";
+        if (path(source, card, "pocket-ui/storage") || path(dest, root, "storage") || bind(source, dest)) return -1;
+        if (path(dest, root, "storage/roms") || make(dest) || path(source, card, "Roms") || bind(source, dest)) return -1;
+    }
     if (link_path(root, "roms", "/storage/roms")) return -1;
     if (path(dest, root, "opt/tools") || make(dest)) return -1;
     const char *pm = getenv("BRICK_PORTMASTER_HOME");
@@ -345,7 +438,7 @@ int main(int argc, char **argv) {
         fputs("PortMaster: expected a live UI owner outside the port session\n", stderr); return 125;
     }
     char root[PATH_MAX], bash[PATH_MAX];
-    if (path(bash, app, "bin/bash") || access(bash, X_OK)) { perror("PortMaster Bash"); return 125; }
+    if (resolve_bash(bash, app)) { perror("PortMaster Bash"); return 125; }
     if (path(root, run, "portmaster-root-XXXXXX") || !mkdtemp(root)) { perror("port root"); return 125; }
     // The kernel lists mount points resolved ("/tmp/pocket-ui//x" as "/tmp/pocket-ui/x"); so must undo_root.
     {
@@ -365,6 +458,10 @@ int main(int argc, char **argv) {
         signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGHUP, SIG_DFL);
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (chroot(root) || chdir("/")) { perror("port chroot"); _exit(125); }
+        const char *replace_asound = getenv("BRICK_PORTMASTER_REPLACE_ASOUND");
+        if (replace_asound && !strcmp(replace_asound, "1") && access("/tmp/alsa.conf", R_OK) == 0) {
+            setenv("ALSA_CONFIG_PATH", "/tmp/alsa.conf", 1);
+        }
         // Firmware's ld.so.cache may point through /tmp. The ordinary library
         // directories must also work without that host cache inside the chroot.
         char libraries[PATH_MAX];

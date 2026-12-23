@@ -33,7 +33,20 @@ struct MadeKey {
     spine_photo: bool,
     pictures: usize,
     back: Option<u64>,
+    progress_fp: Option<u64>,
+    art_ptr: Option<usize>,
     look: (pocket_ui::palette::Palette, pocket_ui::font_style::FontStyle, pocket_ui::i18n::Lang, u32),
+}
+
+fn progress_fingerprint(card: Option<&pocket_ui::case_knows_card::ProgressCard>, line: Option<&str>) -> Option<u64> {
+    if let Some(c) = card {
+        return Some(c.fingerprint);
+    }
+    line.map(|s| {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0100_0000_01b3;
+        s.as_bytes().iter().fold(OFFSET, |h, &b| (h ^ b as u64).wrapping_mul(PRIME)).max(1)
+    })
 }
 
 /// The lower screen's box: its turn, its pictures and where its buttons are.
@@ -62,9 +75,17 @@ pub(crate) struct BoxSpin {
     /// How long the box itself took to paint last (`box_spin::paint`, POCKETUI_BENCH_FRAMES), and at what detail.
     pub(crate) painted_in: Duration,
     pub(crate) detail: Option<box_spin::Detail>,
+    /// The box in the retained frame: its turn, its tilt and its pictures (`detail` is the fourth part). A frame asked
+    /// for by something else while the box rests (a background answer) finds it there and paints none of it.
+    last_turn: Option<(f32, f32, Rc<Faces>)>,
 }
 
 impl BoxSpin {
+    /// The retained frame already shows the box of `faces` at this turn and detail.
+    fn shows(&self, yaw: f32, pitch: f32, faces: &Rc<Faces>, detail: box_spin::Detail) -> bool {
+        self.detail == Some(detail) && self.last_turn.as_ref().is_some_and(|(y, p, f)| *y == yaw && *p == pitch && Rc::ptr_eq(f, faces))
+    }
+
     /// Cached `box_spin::fit_extent(size)`, avoiding 72-turn projections on every spin frame.
     fn extent_for(&mut self, size: (f32, f32, f32)) -> (f32, f32) {
         let key = [size.0.to_bits(), size.1.to_bits(), size.2.to_bits()];
@@ -261,6 +282,7 @@ impl App {
             painted_rect = Some(box_spin::paint_at_extent(c, &faces, room, yaw, pitch, detail, ext));
             bs.painted_in = t0.elapsed();
             bs.detail = Some(detail);
+            bs.last_turn = Some((yaw, pitch, faces));
         }
         // Front, Spine, Back: the side nearest in the selection's colour.
         self.paint_box_buttons(c, buttons, label, shown);
@@ -392,18 +414,19 @@ impl App {
             let y1 = (ry + rh).clamp(0, max_h) as u32;
             dirty.add(y0, y1);
         };
-        if let Some((_, px)) = bs.backdrop.as_ref() {
-            restore_backdrop_rect(c, px, c.w as usize, prev_rect);
+        let n = c.n().max(1);
+        let detail = if moves && box_spin::coarse_while_moving(c.w / n, c.h / n) { box_spin::Detail::Half } else { box_spin::Detail::Full };
+        if let (Some(faces), Some(ext)) = (faces.filter(|f| !bs.shows(yaw, pitch, f, detail)), extent) {
+            if let Some((_, px)) = bs.backdrop.as_ref() {
+                restore_backdrop_rect(c, px, c.w as usize, prev_rect);
+            }
             add_rect_rows(&mut dirty, prev_rect, c.h);
-        }
-        if let (Some(faces), Some(ext)) = (faces, extent) {
-            let n = c.n().max(1);
-            let detail = if moves && box_spin::coarse_while_moving(c.w / n, c.h / n) { box_spin::Detail::Half } else { box_spin::Detail::Full };
             let t0 = Instant::now();
             let rect = box_spin::paint_at_extent(c, &faces, room, yaw, pitch, detail, ext);
             bs.painted_in = t0.elapsed();
             bs.detail = Some(detail);
             bs.last_rect = Some(rect);
+            bs.last_turn = Some((yaw, pitch, faces));
             add_rect_rows(&mut dirty, rect, c.h);
         }
         let prev_shown = bs.last_shown;
@@ -504,6 +527,9 @@ impl App {
         let card_w = room.2;
         let pictures = self.card_pictures(item, card_w);
         let real_back = self.real_back(&system, path, room.2, room.3);
+        let progress_line = self.case_or_achievements(&system, path);
+        let progress_card = self.case_card(&system, path);
+        let case_art = progress_line.as_ref().and_then(|_| self.case_art(path));
         let key = MadeKey {
             path: path.to_path_buf(),
             room_h: case_h,
@@ -511,6 +537,8 @@ impl App {
             spine_photo: photo.is_some(),
             pictures: pictures.iter().filter(|p| p.image.is_some()).count(),
             back: real_back.as_ref().map(|b| b.fingerprint()),
+            progress_fp: progress_fingerprint(progress_card.as_deref(), progress_line.as_ref().map(|(l, _)| l.as_str())),
+            art_ptr: case_art.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize),
             look: (pal(), self.text.style(), pocket_ui::i18n::current(), pocket_ui::type_scale::px(24)),
         };
         if let Some((k, f)) = bs.made.as_ref() {
@@ -540,6 +568,9 @@ impl App {
         // The back: the card's back at the case's own size and proportions.
         if bs.data.as_ref().is_none_or(|(p, _)| p != path) {
             bs.data = Some((path.to_path_buf(), self.box_spin_card(&system, &name, path)));
+        }
+        if let Some((_, data)) = bs.data.as_mut() {
+            self.apply_box_spin_progress(data, &system, path);
         }
         let back_tex = {
             let data = &bs.data.as_ref().expect("just made").1;
@@ -582,7 +613,23 @@ impl App {
         if let (Some(text), Some(title)) = (cached, article) {
             data.summary = pocket_ui::game_card_model::Summary::Wikipedia { text, title };
         }
+        self.apply_box_spin_progress(&mut data, system, path);
         data
+    }
+
+    /// Populates `data`'s Living Box Back progress fields from RAM caches only (0 disk I/O per frame).
+    fn apply_box_spin_progress(&self, data: &mut CardData, system: &str, path: &Path) {
+        let line = self.case_or_achievements(system, path);
+        let from_achievements = line.as_ref().is_some_and(|(_, ra)| *ra);
+        let progress = line.map(|(l, _)| l);
+        let meter = self.case_progress(system, path).and_then(|p| p.meter());
+        let art = self.case_art(path);
+        let card = self.case_card(system, path);
+        data.case_meter = progress.as_ref().and(meter).filter(|_| art.is_none());
+        data.case_art = progress.as_ref().and(art);
+        data.progress_card = card;
+        data.progress = progress;
+        data.progress_achievements = from_achievements;
     }
 
     /// `--snapshot second:box:<system>:<name>[:<moves>]`: the Game box below, its moves (comma separated) played through
@@ -879,6 +926,21 @@ mod tests {
         assert!(box_spin_tick_with(&mut spin, true, t0 + Duration::from_millis(72)).is_none(), "returning surface stays calm until touched again");
     }
 
+    /// A frame at rest leaves the box alone only when the retained frame has the same turn, tilt, detail and pictures.
+    #[test]
+    fn a_frame_at_rest_finds_the_box_it_would_paint() {
+        let faces = |c: u32| Rc::new(Faces { front: Tex::plain(c), spine: Tex::plain(c), back: Tex::plain(c), edge: c, size: (10.0, 14.0, 2.0) });
+        let (a, b) = (faces(1), faces(2));
+        let mut bs = BoxSpin::default();
+        assert!(!bs.shows(0.0, 0.0, &a, box_spin::Detail::Full), "nothing painted yet");
+        (bs.last_turn, bs.detail) = (Some((0.5, 0.0, a.clone())), Some(box_spin::Detail::Half));
+        assert!(!bs.shows(0.5, 0.0, &a, box_spin::Detail::Full), "the coarse box of a turn is not the sharp one");
+        bs.detail = Some(box_spin::Detail::Full);
+        assert!(bs.shows(0.5, 0.0, &a, box_spin::Detail::Full));
+        assert!(!bs.shows(0.51, 0.0, &a, box_spin::Detail::Full) && !bs.shows(0.5, 0.1, &a, box_spin::Detail::Full), "turned or tilted");
+        assert!(!bs.shows(0.5, 0.0, &b, box_spin::Detail::Full), "new pictures");
+    }
+
     #[test]
     fn inspect_tick_cleans_up_stale_drag_after_3s_with_no_wake_loop() {
         use pocket_ui::game_card::{Action, Mode, Section};
@@ -1021,5 +1083,38 @@ mod tests {
             let r_full = hashes_full.changed(&full, w as u32, h as u32);
             assert_eq!(r_partial, r_full, "step {step_idx}: dirty row spans must match full row hash");
         }
+    }
+
+    #[test]
+    fn made_key_invalidates_when_progress_card_or_art_arrives() {
+        let base = MadeKey {
+            path: PathBuf::from("/roms/psx/Final Fantasy VII (USA).cue"),
+            room_h: 500,
+            front: None,
+            spine_photo: false,
+            pictures: 0,
+            back: None,
+            progress_fp: None,
+            art_ptr: None,
+            look: (pal(), pocket_ui::font_style::FontStyle::Barlow, pocket_ui::i18n::Lang::En, 24),
+        };
+        let card = pocket_ui::case_knows_card::ProgressCard::new(
+            Some("Slot 1".into()),
+            vec!["Cloud Lv. 36".into(), "game clock 24:18".into()],
+            Some((24, 18)),
+            vec![],
+        );
+        let with_card = MadeKey { progress_fp: progress_fingerprint(Some(&card), None), ..base.clone() };
+        assert!(base != with_card, "arriving ProgressCard must invalidate cached 3D box faces");
+        let updated = pocket_ui::case_knows_card::ProgressCard::new(
+            Some("Slot 1".into()),
+            vec!["Cloud Lv. 37".into(), "game clock 25:01".into()],
+            Some((25, 1)),
+            vec![],
+        );
+        let with_updated = MadeKey { progress_fp: progress_fingerprint(Some(&updated), None), ..base.clone() };
+        assert!(with_card != with_updated, "changed save progress must rebuild 3D box faces once");
+        let with_art = MadeKey { art_ptr: Some(0x1234), ..with_card.clone() };
+        assert!(with_card != with_art, "arriving ROM art must rebuild 3D box faces once");
     }
 }

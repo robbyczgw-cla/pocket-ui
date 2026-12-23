@@ -112,6 +112,38 @@ kill $W 2>/dev/null; wait $W 2>/dev/null
 check "slider-watch without a command refuses" '! BRICK_SLIDER_CMD= "$HW" slider-watch 2>/dev/null'
 put sys/class/gpio/gpio243/value ""
 check "unreadable pin: slider-get fails" '! "$HW" slider-get 2>/dev/null'
+rm -rf "$S/sys/class/gpio/gpio243"; put sys/class/gpio/export ""
+check "unexported pin: slider-get requests gpio243 export and fails safe when kernel node is absent" '! "$HW" slider-get 2>/dev/null && [ "$(val sys/class/gpio/export)" = 243 ]'
+
+# --- seed-rng: the random generator ready from the kept seed; a seed is never counted twice (the count itself needs root
+#     and a cold kernel: BRICK_RNG_COLD pretends the generator is not ready, BRICK_RNG_DEV a plain file refuses the count)
+R=$WORK/rng; mkdir -p "$R"
+head -c 512 /dev/urandom >"$R/seed"; cp "$R/seed" "$R/seed.before"
+echo leftover >"$R/seed.pocket-new"
+out=$("$HW" seed-rng "$R/seed"); rc=$?
+check "seed-rng, generator already ready: exit 0, a fresh 512-byte seed, the leftover gone" '[ $rc = 0 ] && [ "$(wc -c <"$R/seed")" = 512 ] && ! cmp -s "$R/seed" "$R/seed.before" && [ ! -e "$R/seed.pocket-new" ] && echo "$out" | grep -q "it was already"'
+check "seed-rng: the new seed is private to its owner" '[ "$(stat -c %a "$R/seed")" = 600 ]'
+cp "$R/seed" "$R/seed.before"; : >"$R/fake-dev"
+out=$(BRICK_RNG_COLD=1 BRICK_RNG_DEV="$R/fake-dev" "$HW" seed-rng "$R/seed"); rc=$?
+check "seed-rng, cold and the count refused: exit 1, the seed kept as it was, nothing left behind" '[ $rc = 1 ] && cmp -s "$R/seed" "$R/seed.before" && [ ! -e "$R/seed.pocket-new" ] && echo "$out" | grep -q "was not counted"'
+head -c 10 /dev/urandom >"$R/short"; cp "$R/short" "$R/short.before"
+out=$(BRICK_RNG_COLD=1 BRICK_RNG_DEV="$R/fake-dev" "$HW" seed-rng "$R/short"); rc=$?
+check "seed-rng, cold with a seed too short to count: exit 1, left alone" '[ $rc = 1 ] && cmp -s "$R/short" "$R/short.before" && echo "$out" | grep -q "no seed"'
+out=$(BRICK_RNG_COLD=1 "$HW" seed-rng "$R/missing"); rc=$?
+check "seed-rng, cold without a seed: exit 1, no file made" '[ $rc = 1 ] && [ ! -e "$R/missing" ] && [ ! -e "$R/missing.pocket-new" ]'
+head -c 512 /dev/urandom >"$R/target"; cp "$R/target" "$R/target.before"; ln -s "$R/target" "$R/link"
+out=$(BRICK_RNG_COLD=1 BRICK_RNG_DEV="$R/fake-dev" "$HW" seed-rng "$R/link"); rc=$?
+check "seed-rng never reads or writes through a link" '[ $rc = 1 ] && cmp -s "$R/target" "$R/target.before" && [ -L "$R/link" ]'
+mkdir -p "$R/ro"; head -c 512 /dev/urandom >"$R/ro/seed"; cp "$R/ro/seed" "$R/ro.before"; chmod 555 "$R/ro"
+if [ -w "$R/ro" ]; then
+  ok "seed-rng read-only folder: skipped (running as root)"
+else
+  out=$(BRICK_RNG_COLD=1 "$HW" seed-rng "$R/ro/seed"); rc=$?
+  check "seed-rng, cold in a read-only folder: nothing counted (the seed could not be renewed), exit 1" '[ $rc = 1 ] && cmp -s "$R/ro/seed" "$R/ro.before" && echo "$out" | grep -q "cannot write .*not counted"'
+  out=$("$HW" seed-rng "$R/ro/seed"); rc=$?
+  check "seed-rng, ready in a read-only folder: exit 0, nothing changed" '[ $rc = 0 ] && cmp -s "$R/ro/seed" "$R/ro.before"'
+fi
+chmod 755 "$R/ro"
 
 # --- the volume stand-in mutes the way the slider needs (stateful fake amixer)
 echo 22 >"$WORK/mixer-raw"

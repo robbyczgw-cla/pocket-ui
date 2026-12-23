@@ -22,7 +22,8 @@ final class LowerManualPager {
     static final int TABS = 5;
     static final String[] TAB_NAMES = {"Manual", "Map", "Box", "Guide", "Trophies"};
 
-    /** Double tap zoom (the reading glass; a map goes further), the 1x render cap and the zoomed render cap. */
+    /** Double tap zoom (the reading glass; a map goes further), continuous pinch bounds, and render caps. */
+    static final float ZOOM_MIN = 1.0f, ZOOM_MAX = 4.0f;
     static final float ZOOM = 2.2f, MAP_ZOOM = 3.5f;
     static final int FIT_EDGE = 1920, ZOOM_EDGE = 3840;
     /** Decode caps for pictures: a box back, and a map (larger: its details matter at 3.5x). Pixels bound memory
@@ -30,6 +31,12 @@ final class LowerManualPager {
     static final int BOX_EDGE = 3072, BOX_PIXELS = 3072 * 3072, MAP_EDGE = 8192, MAP_PIXELS = 12_000_000;
     /** Pages held as 1x bitmaps: the one shown and its two neighbours. */
     static final int CACHE_PAGES = 3;
+    /** Bounded decoded map cache size (2 images max, protects RAM alongside emulator). */
+    static final int MAP_CACHE_MAX = 2;
+    /** Maximum walkthrough text/Markdown bytes read off disk on the worker thread (1 MiB). */
+    static final int MAX_GUIDE_TEXT_BYTES = 1 << 20;
+    /** Touch idle delay before debounced Schema v2 bookmarks flush over JNI (1.5 seconds). */
+    static final long BOOKMARK_DEBOUNCE_MS = 1500L;
 
     /** What a lifted finger meant ({@link #gesture}). */
     static final int G_NONE = 0, G_NEXT = 1, G_PREV = 2, G_TAP = 3;
@@ -114,8 +121,10 @@ final class LowerManualPager {
         return words != null && i >= 0 && i < words.length && hasText(words[i]) ? words[i].trim() : english;
     }
 
-    /** `lower_reading::LABELS`: Manual, Map, Box, Guide, Achievements, Screen off, Back, Notes, Controls, About the game. */
-    static final int W_MANUAL = 0, W_MAP = 1, W_BOX = 2, W_GUIDE = 3, W_ACHIEVEMENTS = 4, W_SCREEN_OFF = 5, W_BACK = 6, W_NOTES = 7, W_CONTROLS = 8, W_ABOUT = 9;
+    /** `lower_reading::LABELS`: Manual, Map, Box, Guide, Achievements, Screen off, Back, Notes, Controls, About the game,
+     *  Walkthrough, Prev section, Next section. */
+    static final int W_MANUAL = 0, W_MAP = 1, W_BOX = 2, W_GUIDE = 3, W_ACHIEVEMENTS = 4, W_SCREEN_OFF = 5, W_BACK = 6,
+        W_NOTES = 7, W_CONTROLS = 8, W_ABOUT = 9, W_WALKTHROUGH = 10, W_PREV_SEC = 11, W_NEXT_SEC = 12;
     /** The label for each tab in {@link #TAB_NAMES} order. */
     static final int[] TAB_WORDS = {W_MANUAL, W_MAP, W_BOX, W_GUIDE, W_ACHIEVEMENTS};
 
@@ -238,6 +247,597 @@ final class LowerManualPager {
     static float zoomOffset(float tap, float offset, float fromZoom, float toZoom, float fitSize, float view) {
         float at = (tap - offset) / fromZoom;
         return clampPan(view / 2f - at * toZoom, fitSize * toZoom, view);
+    }
+
+    /** Clamps a continuous pinch/step zoom multiplier into {@link #ZOOM_MIN}..={@link #ZOOM_MAX}. */
+    static float clampZoom(float zoom) {
+        if (Float.isNaN(zoom) || Float.isInfinite(zoom)) return ZOOM_MIN;
+        return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom));
+    }
+
+    /** One axis of continuous pinch-to-zoom around `focal`: keeps the exact image pixel under the pinch focal point
+     *  pinned in place while clamping pan edges so no empty margin appears. */
+    static float pinchOffset(float focal, float offset, float fromZoom, float toZoom, float fitSize, float view) {
+        float fz = fromZoom > 0f && !Float.isNaN(fromZoom) ? fromZoom : ZOOM_MIN;
+        float tz = clampZoom(toZoom);
+        float at = (focal - offset) / fz;
+        return clampPan(focal - at * tz, fitSize * tz, view);
+    }
+
+    /** Formats a zoom multiplier for the lower control bar (e.g. "2.5x"). */
+    static String zoomLabel(float zoom) {
+        return String.format(java.util.Locale.ROOT, "%.1fx", clampZoom(zoom));
+    }
+
+    /** Converts zoom (`1.0..=4.0`) into Schema v2 per-mille (`1000..=4000`). */
+    static int zoomToMilli(float zoom) {
+        return Math.round(clampZoom(zoom) * 1000f);
+    }
+
+    /** Converts Schema v2 zoom per-mille (`0` or `1000..=4000`) back into `1.0..=4.0`. */
+    static float milliToZoom(int milli) {
+        if (milli <= 0) return ZOOM_MIN;
+        return clampZoom(milli / 1000f);
+    }
+
+    /** Converts screen-space offset into resolution-independent Schema v2 normalized pan center (`0..=1000`). */
+    static int panToMilli(float offset, float contentSize, float view) {
+        if (!(contentSize > 0f) || Float.isNaN(offset) || Float.isInfinite(offset)) return 500;
+        float norm = (view * 0.5f - offset) / contentSize;
+        if (Float.isNaN(norm) || Float.isInfinite(norm)) return 500;
+        float clamped = Math.max(0f, Math.min(1f, norm));
+        return Math.round(clamped * 1000f);
+    }
+
+    /** Restores a screen-space offset from Schema v2 normalized pan center (`0..=1000`), clamped to viewport edges. */
+    static float milliToPan(int panMilli, float contentSize, float view) {
+        int clamped = Math.max(0, Math.min(1000, panMilli));
+        float norm = clamped / 1000f;
+        return clampPan(view * 0.5f - norm * contentSize, contentSize, view);
+    }
+
+    // ---- multi-map & walkthrough file path helpers (zero Binder bloat)
+
+    /** Hard total UTF-16 byte ceiling for all lower-reading Intent extras combined (128 KiB; 8x under 1 MiB Binder cap). */
+    static final int MAX_READING_INTENT_BYTES = 128 * 1024;
+    /** Per-list UTF-16 byte ceiling for newline-separated `lowerMaps` and `lowerGuideFiles`. */
+    static final int MAX_PATH_LIST_BYTES = 32 * 1024;
+    /** Hard UTF-16 byte ceiling for the `lowerBookmark` JSON extra; larger JSON is omitted completely, never truncated. */
+    static final int MAX_BOOKMARK_INTENT_BYTES = 8 * 1024;
+    /** Upper bound on parsed path entries in a single map/guide switcher. */
+    static final int MAX_SPLIT_PATHS = 64;
+
+    private static int utf16Bytes(String s) {
+        return s == null ? 0 : s.length() * 2;
+    }
+
+    private static String trimUtf16Bytes(String s, int maxUtf16Bytes) {
+        if (s == null || maxUtf16Bytes <= 0) return "";
+        if (utf16Bytes(s) <= maxUtf16Bytes) return s;
+        int keepChars = maxUtf16Bytes / 2;
+        if (keepChars > 0 && Character.isHighSurrogate(s.charAt(keepChars - 1))) keepChars--;
+        return s.substring(0, keepChars);
+    }
+
+    /** Trims a newline-separated path list to fit within `maxUtf16Bytes` on whole-line boundaries (never mid-path). */
+    static String clampPathList(String newlineList, int maxUtf16Bytes) {
+        if (!hasText(newlineList) || maxUtf16Bytes <= 0) return "";
+        StringBuilder out = new StringBuilder();
+        int used = 0;
+        int count = 0;
+        for (String line : newlineList.split("\n")) {
+            String p = line.trim();
+            if (p.isEmpty()) continue;
+            if (count >= MAX_SPLIT_PATHS) break;
+            int sep = out.length() == 0 ? 0 : 2;
+            int add = sep + utf16Bytes(p);
+            if (used + add > maxUtf16Bytes) break;
+            if (out.length() > 0) out.append('\n');
+            out.append(p);
+            used += add;
+            count++;
+        }
+        return out.toString();
+    }
+
+    /** Total UTF-16 byte size of a `PlayerSecond.READING` extras array. */
+    static int readingUtf16Bytes(String[] reading) {
+        if (reading == null) return 0;
+        int total = 0;
+        for (String s : reading) total += utf16Bytes(s);
+        return total;
+    }
+
+    /**
+     * Enforces {@link #MAX_READING_INTENT_BYTES} across all `PlayerSecond.READING` extras before putting them into
+     * an Android launch {@code Intent} (indices: 0=manual, 1=boxBack, 2=note, 3=title, 4=info, 5=controls,
+     * 6=achievements, 7=map, 8=maps, 9=guideFiles, 10=bookmark, 11=gameKey).
+     * Oversized bookmark JSON is omitted completely rather than truncated mid-object.
+     */
+    static String[] clampReadingExtras(String[] reading) {
+        if (reading == null) return null;
+        String[] out = new String[reading.length];
+        for (int i = 0; i < reading.length; i++) out[i] = reading[i] == null ? "" : reading[i];
+        if (out.length > 8) out[8] = clampPathList(out[8], MAX_PATH_LIST_BYTES);
+        if (out.length > 9) out[9] = clampPathList(out[9], MAX_PATH_LIST_BYTES);
+        if (out.length > 10 && utf16Bytes(out[10]) > MAX_BOOKMARK_INTENT_BYTES) out[10] = "";
+        int[] listOrder = new int[]{9, 8};
+        for (int idx : listOrder) {
+            int total = readingUtf16Bytes(out);
+            if (total <= MAX_READING_INTENT_BYTES) return out;
+            if (idx < out.length) {
+                int excess = total - MAX_READING_INTENT_BYTES;
+                int keep = Math.max(0, utf16Bytes(out[idx]) - excess);
+                out[idx] = clampPathList(out[idx], keep);
+            }
+        }
+        int[] textOrder = new int[]{6, 4, 5, 2};
+        for (int idx : textOrder) {
+            int total = readingUtf16Bytes(out);
+            if (total <= MAX_READING_INTENT_BYTES) return out;
+            if (idx < out.length) {
+                int excess = total - MAX_READING_INTENT_BYTES;
+                int keep = Math.max(0, utf16Bytes(out[idx]) - excess);
+                out[idx] = trimUtf16Bytes(out[idx], keep);
+            }
+        }
+        // Omit bookmark JSON completely if total still exceeds the hard Binder budget (never slice JSON).
+        if (out.length > 10 && readingUtf16Bytes(out) > MAX_READING_INTENT_BYTES) {
+            out[10] = "";
+        }
+        // Final safety pass before putExtra so the total budget is guaranteed across every remaining field.
+        if (out.length > 3 && readingUtf16Bytes(out) > MAX_READING_INTENT_BYTES) {
+            int excess = readingUtf16Bytes(out) - MAX_READING_INTENT_BYTES;
+            out[3] = trimUtf16Bytes(out[3], Math.max(0, utf16Bytes(out[3]) - excess));
+        }
+        int[] dropOrder = new int[]{1, 0, 7, 11};
+        for (int idx : dropOrder) {
+            if (readingUtf16Bytes(out) <= MAX_READING_INTENT_BYTES) return out;
+            if (idx < out.length) out[idx] = "";
+        }
+        for (int idx = out.length - 1; idx >= 0 && readingUtf16Bytes(out) > MAX_READING_INTENT_BYTES; idx--) {
+            out[idx] = "";
+        }
+        return out;
+    }
+
+    /** Splits a newline-separated list of file paths (plus optional single fallback) into deduplicated usable files. */
+    static String[] splitPaths(String newlineList, String fallbackSingle) {
+        List<String> out = new ArrayList<>();
+        if (hasText(newlineList)) {
+            for (String line : newlineList.split("\n")) {
+                if (out.size() >= MAX_SPLIT_PATHS) break;
+                String p = line.trim();
+                if (usableFile(p) && !out.contains(p)) out.add(p);
+            }
+        }
+        if (hasText(fallbackSingle)) {
+            String p = fallbackSingle.trim();
+            if (usableFile(p) && !out.contains(p)) {
+                if (out.size() >= MAX_SPLIT_PATHS) out.remove(out.size() - 1);
+                out.add(0, p);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** True when `path` lives inside a shared `_shared/` reference folder. */
+    static boolean isSharedPath(String path) {
+        if (!hasText(path)) return false;
+        String norm = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        return norm.contains("/_shared/") || norm.startsWith("_shared/");
+    }
+
+    /** Clean human-readable label for a map or guide file path (without extension; tags `_shared/` reference charts). */
+    static String fileLabel(String path) {
+        if (!hasText(path)) return "";
+        String name = new File(path).getName();
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String clean = stem.replace('_', ' ').trim();
+        return isSharedPath(path) ? clean + " (Shared)" : clean;
+    }
+
+    /** Switcher label for multi-map or multi-guide rows (e.g. "2 / 4 \u00b7 Type Chart (Shared)"). */
+    static String itemLabel(int index, String[] paths) {
+        if (paths == null || paths.length == 0) return "";
+        int i = clampPage(index, paths.length);
+        String name = fileLabel(paths[i]);
+        if (paths.length == 1) return name;
+        return (i + 1) + " / " + paths.length + " \u00b7 " + name;
+    }
+
+    /** Reads a UTF-8 text or Markdown guide file bounded to `maxBytes` (returns null if unreadable or oversized). */
+    static String readTextFileBounded(String path, int maxBytes) {
+        if (!usableFile(path) || maxBytes <= 0) return null;
+        File f = new File(path);
+        if (f.length() > maxBytes) return null;
+        byte[] buf = new byte[(int) Math.min(f.length(), maxBytes)];
+        int total = 0;
+        try (InputStream in = new FileInputStream(f)) {
+            int r;
+            while (total < buf.length && (r = in.read(buf, total, buf.length - total)) > 0) total += r;
+        } catch (IOException | RuntimeException failed) {
+            return null;
+        }
+        return new String(buf, 0, total, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    // ---- walkthrough Markdown / plain-text parser & chapter anchors
+
+    static final int KIND_BODY = 0, KIND_H1 = 1, KIND_H2 = 2, KIND_H3 = 3, KIND_BULLET = 4,
+        KIND_QUOTE = 5, KIND_CODE = 6, KIND_TABLE_HEAD = 7, KIND_TABLE_ROW = 8, KIND_RULE = 9;
+
+    static final class Heading {
+        final int level;
+        final int sourceLine;
+        final String title;
+        Heading(int level, int sourceLine, String title) {
+            this.level = level;
+            this.sourceLine = sourceLine;
+            this.title = title;
+        }
+    }
+
+    static final class WalkthroughLine {
+        final int sourceLine;
+        final int kind;
+        final String text;
+        WalkthroughLine(int sourceLine, int kind, String text) {
+            this.sourceLine = sourceLine;
+            this.kind = kind;
+            this.text = text;
+        }
+    }
+
+    static final class WalkthroughParsed {
+        final boolean markdown;
+        final WalkthroughLine[] lines;
+        final Heading[] sections;
+        final int totalSourceLines;
+        WalkthroughParsed(boolean markdown, WalkthroughLine[] lines, Heading[] sections, int totalSourceLines) {
+            this.markdown = markdown;
+            this.lines = lines;
+            this.sections = sections;
+            this.totalSourceLines = totalSourceLines;
+        }
+    }
+
+    /** Parses a `.md` or `.txt` walkthrough file into structured display lines and `#`/`##` chapter anchors
+     *  mapped back to exact 0-based logical source lines. */
+    static WalkthroughParsed parseWalkthrough(String path, String text) {
+        String norm = text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n');
+        String[] raw = norm.split("\n", -1);
+        boolean isMd = path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".md");
+        List<WalkthroughLine> out = new ArrayList<>(raw.length);
+        List<Heading> sections = new ArrayList<>();
+        if (!isMd) {
+            for (int i = 0; i < raw.length; i++) {
+                out.add(new WalkthroughLine(i, KIND_BODY, raw[i]));
+            }
+            return new WalkthroughParsed(false, out.toArray(new WalkthroughLine[0]), new Heading[0], raw.length);
+        }
+
+        boolean inFence = false;
+        boolean inComment = false;
+        boolean nextTableBody = false;
+        for (int i = 0; i < raw.length; i++) {
+            String line = raw[i];
+            String trimmed = line.trim();
+            if (!inComment && trimmed.startsWith("```")) {
+                inFence = !inFence;
+                nextTableBody = false;
+                continue;
+            }
+            if (inFence) {
+                out.add(new WalkthroughLine(i, KIND_CODE, line));
+                continue;
+            }
+            if (inComment) {
+                if (trimmed.contains("-->")) inComment = false;
+                continue;
+            }
+            if (trimmed.startsWith("<!--")) {
+                if (!trimmed.contains("-->")) inComment = true;
+                continue;
+            }
+            if (trimmed.isEmpty()) {
+                nextTableBody = false;
+                out.add(new WalkthroughLine(i, KIND_BODY, ""));
+                continue;
+            }
+            if (isRuleLine(trimmed)) {
+                nextTableBody = false;
+                out.add(new WalkthroughLine(i, KIND_RULE, ""));
+                continue;
+            }
+            int hashes = 0;
+            while (hashes < trimmed.length() && hashes < 6 && trimmed.charAt(hashes) == '#') hashes++;
+            if (hashes >= 1 && hashes < trimmed.length() && trimmed.charAt(hashes) == ' ') {
+                nextTableBody = false;
+                String title = stripInlineMarkdown(trimmed.substring(hashes + 1).trim());
+                int kind = hashes == 1 ? KIND_H1 : (hashes == 2 ? KIND_H2 : KIND_H3);
+                out.add(new WalkthroughLine(i, kind, title));
+                if (hashes <= 2 && !title.isEmpty()) {
+                    sections.add(new Heading(hashes, i, title));
+                }
+                continue;
+            }
+            if (trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length() >= 3) {
+                if (isTableSeparator(trimmed)) {
+                    nextTableBody = true;
+                    continue;
+                }
+                String formatted = formatTableRow(trimmed);
+                int kind = nextTableBody ? KIND_TABLE_ROW : KIND_TABLE_HEAD;
+                out.add(new WalkthroughLine(i, kind, formatted));
+                continue;
+            }
+            nextTableBody = false;
+            if (trimmed.startsWith("> ")) {
+                out.add(new WalkthroughLine(i, KIND_QUOTE, stripInlineMarkdown(trimmed.substring(2).trim())));
+            } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                out.add(new WalkthroughLine(i, KIND_BULLET, "\u2022 " + stripInlineMarkdown(trimmed.substring(2).trim())));
+            } else {
+                out.add(new WalkthroughLine(i, KIND_BODY, stripInlineMarkdown(trimmed)));
+            }
+        }
+        return new WalkthroughParsed(true, out.toArray(new WalkthroughLine[0]), sections.toArray(new Heading[0]), raw.length);
+    }
+
+    private static boolean isRuleLine(String t) {
+        if (t.length() < 3) return false;
+        char c = t.charAt(0);
+        if (c != '-' && c != '*' && c != '_') return false;
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch != c && ch != ' ') return false;
+        }
+        return true;
+    }
+
+    private static boolean isTableSeparator(String t) {
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch != '|' && ch != '-' && ch != ':' && ch != ' ') return false;
+        }
+        return t.indexOf('-') >= 0;
+    }
+
+    private static String formatTableRow(String t) {
+        String inner = t.substring(1, t.length() - 1);
+        String[] cells = inner.split("\\|", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) sb.append("  \u00b7  ");
+            sb.append(stripInlineMarkdown(cells[i].trim()));
+        }
+        return sb.toString();
+    }
+
+    /** Strips inline Markdown emphasis/code/link markers (`**bold**`, `*em*`, `` `code` ``, `[label](url)`). */
+    static String stripInlineMarkdown(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(s.length());
+        int n = s.length();
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c == '[') {
+                int close = s.indexOf("](", i + 1);
+                if (close > i) {
+                    int end = s.indexOf(')', close + 2);
+                    if (end > close) {
+                        out.append(s, i + 1, close);
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+            if (c == '*' || c == '`') {
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /** Returns the previous `#`/`##` heading source line strictly before `currentLine`, or -1 if none. */
+    static int prevSectionLine(Heading[] sections, int currentLine) {
+        if (sections == null) return -1;
+        for (int i = sections.length - 1; i >= 0; i--) {
+            if (sections[i].sourceLine < currentLine) return sections[i].sourceLine;
+        }
+        return -1;
+    }
+
+    /** Returns the next `#`/`##` heading source line strictly after `currentLine`, or -1 if none. */
+    static int nextSectionLine(Heading[] sections, int currentLine) {
+        if (sections == null) return -1;
+        for (int i = 0; i < sections.length; i++) {
+            if (sections[i].sourceLine > currentLine) return sections[i].sourceLine;
+        }
+        return -1;
+    }
+
+    // ---- Schema v2 Bookmark JSON roundtrip (matches Rust `guide_bookmark::TableState`)
+
+    static final class Bookmark {
+        int tab = NONE;
+        int manualPage = 0;
+        int manualZoomMilli = 1000;
+        int manualPanXMilli = 500;
+        int manualPanYMilli = 500;
+        int mapIndex = 0;
+        String activeMap = "";
+        int mapZoomMilli = 1000;
+        int mapPanXMilli = 500;
+        int mapPanYMilli = 500;
+        int guideLine = 0;
+        int guideSubline = 0;
+        String activeGuide = "";
+    }
+
+    /** Parses a Schema v2 `TableState` JSON string handed from Rust (`lowerBookmark`). Never throws. */
+    static Bookmark parseBookmarkJson(String json) {
+        Bookmark b = new Bookmark();
+        if (!hasText(json)) return b;
+        b.manualPage = Math.max(0, jsonInt(json, "manual_page", 0));
+        b.mapIndex = Math.max(0, jsonInt(json, "map_index", 0));
+        b.activeMap = jsonString(json, "active_map");
+        b.guideLine = Math.max(0, jsonInt(json, "guide_line", 0));
+        b.guideSubline = Math.max(0, jsonInt(json, "guide_subline", 0));
+        b.activeGuide = jsonString(json, "active_guide");
+        String tabName = jsonString(json, "active_tab");
+        if ("manual".equals(tabName)) b.tab = MANUAL;
+        else if ("map".equals(tabName)) b.tab = MAP;
+        else if ("guide".equals(tabName) || "notes".equals(tabName)) b.tab = GUIDE;
+
+        String mv = jsonObject(json, "manual_view");
+        if (mv != null) {
+            b.manualZoomMilli = clampMilliZoom(jsonInt(mv, "zoom_milli", 1000));
+            b.manualPanXMilli = clampMilliPan(jsonInt(mv, "pan_x_milli", 500));
+            b.manualPanYMilli = clampMilliPan(jsonInt(mv, "pan_y_milli", 500));
+        }
+        String mpv = jsonObject(json, "map_view");
+        if (mpv != null) {
+            b.mapZoomMilli = clampMilliZoom(jsonInt(mpv, "zoom_milli", 1000));
+            b.mapPanXMilli = clampMilliPan(jsonInt(mpv, "pan_x_milli", 500));
+            b.mapPanYMilli = clampMilliPan(jsonInt(mpv, "pan_y_milli", 500));
+        }
+        return b;
+    }
+
+    /** Encodes `b` into compact Schema v2 JSON accepted by `guide_bookmark::apply_bookmark_json`. */
+    static String encodeBookmarkJson(Bookmark b) {
+        if (b == null) return "{}";
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"version\":2");
+        sb.append(",\"manual_page\":").append(Math.max(0, b.manualPage));
+        sb.append(",\"manual_view\":{\"zoom_milli\":").append(clampMilliZoom(b.manualZoomMilli))
+            .append(",\"pan_x_milli\":").append(clampMilliPan(b.manualPanXMilli))
+            .append(",\"pan_y_milli\":").append(clampMilliPan(b.manualPanYMilli)).append('}');
+        sb.append(",\"map_index\":").append(Math.max(0, b.mapIndex));
+        if (hasText(b.activeMap)) {
+            sb.append(",\"active_map\":\"").append(escapeJson(b.activeMap)).append('"');
+        }
+        sb.append(",\"map_view\":{\"zoom_milli\":").append(clampMilliZoom(b.mapZoomMilli))
+            .append(",\"pan_x_milli\":").append(clampMilliPan(b.mapPanXMilli))
+            .append(",\"pan_y_milli\":").append(clampMilliPan(b.mapPanYMilli)).append('}');
+        sb.append(",\"guide_line\":").append(Math.max(0, b.guideLine));
+        sb.append(",\"guide_subline\":").append(Math.max(0, b.guideSubline));
+        if (hasText(b.activeGuide)) {
+            sb.append(",\"active_guide\":\"").append(escapeJson(b.activeGuide)).append('"');
+        }
+        String tabStr = b.tab == MANUAL ? "manual" : (b.tab == MAP ? "map" : (b.tab == GUIDE ? "guide" : null));
+        if (tabStr != null) {
+            sb.append(",\"active_tab\":\"").append(tabStr).append('"');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static int clampMilliZoom(int z) { return z <= 0 ? 1000 : Math.max(1000, Math.min(4000, z)); }
+    private static int clampMilliPan(int p) { return Math.max(0, Math.min(1000, p)); }
+
+    private static String escapeJson(String s) {
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\') { out.append('\\').append(c); }
+            else if (c == '\n') { out.append("\\n"); }
+            else if (c == '\r') { out.append("\\r"); }
+            else if (c == '\t') { out.append("\\t"); }
+            else if (c >= 0x20) { out.append(c); }
+        }
+        return out.toString();
+    }
+
+    private static int findJsonKey(String json, String key) {
+        String pat = "\"" + key + "\"";
+        int idx = 0;
+        int depth = 0;
+        boolean inStr = false;
+        while (idx < json.length()) {
+            char c = json.charAt(idx);
+            if (inStr) {
+                if (c == '\\') { idx += 2; continue; }
+                if (c == '"') inStr = false;
+                idx++;
+                continue;
+            }
+            if (c == '"') {
+                if (depth == 1 && json.startsWith(pat, idx)) {
+                    int after = idx + pat.length();
+                    while (after < json.length() && Character.isWhitespace(json.charAt(after))) after++;
+                    if (after < json.length() && json.charAt(after) == ':') {
+                        after++;
+                        while (after < json.length() && Character.isWhitespace(json.charAt(after))) after++;
+                        return after;
+                    }
+                }
+                inStr = true;
+                idx++;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}') depth--;
+            idx++;
+        }
+        return -1;
+    }
+
+    private static int jsonInt(String json, String key, int def) {
+        int at = findJsonKey(json, key);
+        if (at < 0 || at >= json.length()) return def;
+        int end = at;
+        if (json.charAt(end) == '-') end++;
+        while (end < json.length() && Character.isDigit(json.charAt(end))) end++;
+        if (end == at) return def;
+        try { return Integer.parseInt(json.substring(at, end)); }
+        catch (NumberFormatException e) { return def; }
+    }
+
+    private static String jsonString(String json, String key) {
+        int at = findJsonKey(json, key);
+        if (at < 0 || at >= json.length() || json.charAt(at) != '"') return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = at + 1; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '\\' && i + 1 < json.length()) {
+                char n = json.charAt(++i);
+                if (n == 'n') sb.append('\n');
+                else if (n == 'r') sb.append('\r');
+                else if (n == 't') sb.append('\t');
+                else sb.append(n);
+            } else if (c == '"') {
+                return sb.toString();
+            } else {
+                sb.append(c);
+            }
+        }
+        return "";
+    }
+
+    private static String jsonObject(String json, String key) {
+        int at = findJsonKey(json, key);
+        if (at < 0 || at >= json.length() || json.charAt(at) != '{') return null;
+        int depth = 0;
+        boolean inStr = false;
+        for (int i = at; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') inStr = true;
+            else if (c == '{') depth++;
+            else if (c == '}') {
+                depth--;
+                if (depth == 0) return json.substring(at, i + 1);
+            }
+        }
+        return null;
     }
 
     /** What a finger lifted after `dx`, `dy` in `ms` milliseconds means. Not zoomed: a quick horizontal swipe turns the

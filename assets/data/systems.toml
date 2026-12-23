@@ -738,9 +738,8 @@ short = "Neo Geo"
 case = "console-cart"
 
 [system.catalog]
-name = "Neo Geo / Arcade"
-lookup = ["arcade", "fbneo"]
-launcher = "retroarch:mame"
+name = "Neo Geo"
+launcher = "retroarch:fbneo"
 colour = 0x80a878
 takes = ["zip"]
 
@@ -899,21 +898,77 @@ folders = ["atomiswave"]
 id = "arcade"
 short = "Arcade"
 case = "jewel-case"
-folders = ["mame", "fbneo"]
+
+[system.catalog]
+name = "Arcade"
+launcher = "retroarch:mame"
+colour = 0x80a878
+takes = ["zip"]
 
 [system.listing]
 name = "Arcade"
 folders = ["arcade", "mame", "fbneo"]
 
+# Arcade sets belong to one emulator's list: a set made for FinalBurn Neo seldom starts in MAME and the other way round,
+# so each folder is a system of its own with its own core. The manual lists both under Arcade.
+[[system]]
+id = "mame"
+short = "Arcade"
+case = "jewel-case"
+
+[system.catalog]
+name = "MAME"
+launcher = "retroarch:mame"
+colour = 0x80a878
+takes = ["zip"]
+
+[[system]]
+id = "fbneo"
+short = "FBNeo"
+case = "jewel-case"
+
+[system.catalog]
+name = "FinalBurn Neo"
+launcher = "retroarch:fbneo"
+colour = 0x80a878
+takes = ["zip"]
+
 [[system]]
 id = "cps1"
 short = "Arcade"
 case = "jewel-case"
-folders = ["cps2", "cps3"]
+
+[system.catalog]
+name = "Capcom Play System"
+launcher = "retroarch:fbneo"
+colour = 0x80a878
+takes = ["zip"]
 
 [system.listing]
 name = "Capcom Play System I / II / III"
 folders = ["cps1", "cps2", "cps3"]
+
+[[system]]
+id = "cps2"
+short = "Arcade"
+case = "jewel-case"
+
+[system.catalog]
+name = "Capcom Play System II"
+launcher = "retroarch:fbneo"
+colour = 0x80a878
+takes = ["zip"]
+
+[[system]]
+id = "cps3"
+short = "Arcade"
+case = "jewel-case"
+
+[system.catalog]
+name = "Capcom Play System III"
+launcher = "retroarch:fbneo"
+colour = 0x80a878
+takes = ["zip"]
 
 [[system]]
 id = "pcfx"

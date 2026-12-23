@@ -294,7 +294,7 @@ impl App {
         if self.settings_page == Some(SettingsPage::Manual) {
             return Some(Page::Manual);
         }
-        if self.setup.is_some() {
+        if self.setup.is_some() && !self.card_import_over_setup() {
             return Some(Page::Setup(setup_depth(self.onboarded, self.settings_page)));
         }
         if let Some(p) = self.settings_page {

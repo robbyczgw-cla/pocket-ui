@@ -41,10 +41,11 @@ fn template_of(png: &[u8]) -> Template {
     Template { body, glass }
 }
 
-/// Which TV stands in the Cabinet: one of the console's era (0.9, 04.12.2026), today's for the rest.
+/// Which TV stands in the Cabinet: one of the console's era (0.9, 04.12.2026), an arcade cabinet for arcade boards,
+/// today's for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TvModel {
-    /// `tv.png`: arcade boards, ports, computers, anything without one era.
+    /// `tv.png`: ports, computers, anything without one era.
     Today,
     /// The 8- and 16-bit consoles' living-room set, walnut wood.
     Wood80s,
@@ -52,13 +53,16 @@ pub enum TvModel {
     Black90s,
     /// The 2000s' silver CRT.
     Silver2000s,
+    /// Classic upright wooden arcade cabinet for arcade boards.
+    Arcade,
 }
 
 impl TvModel {
     /// The TV for a game of `system` (its picture's id, `system_art::picture_id`, so aliases go with their console;
-    /// the folder names other front ends use too, `gc`, `sg1000`, `32x`, `jaguar`, `tg-cd`).
+    /// the folder names other front ends use too, `gc`, `sg1000`, `32x`, `jaguar`, `tg-cd`, `fba`, `model2`, `model3`).
     pub fn of(system: &str) -> TvModel {
         match crate::system_art::picture_id(system) {
+            "arcade" | "fbneo" | "fba" | "fbn" | "mame" | "cps1" | "cps2" | "cps3" | "naomi" | "atomiswave" | "model2" | "model3" | "segamodel3" | "daphne" => TvModel::Arcade,
             "atari2600" | "atari5200" | "atari7800" | "colecovision" | "intellivision" | "vectrex" | "sg-1000" | "sg1000" | "nes" | "fds"
             | "mastersystem" | "pcengine" | "pcenginecd" | "tg-cd" | "turbografx16" | "supergrafx" | "megadrive" | "segacd" | "snes" | "neogeo" => TvModel::Wood80s,
             "sega32x" | "32x" | "3do" | "atarijaguar" | "jaguar" | "psx" | "ps1" | "playstation" | "saturn" | "n64" | "neocd" | "virtualboy" | "dreamcast" => TvModel::Black90s,
@@ -67,14 +71,15 @@ impl TvModel {
         }
     }
 
-    /// Its picture: today's is 81 x 71, the era models twice as dense (`tv-*-hd.png`, drawn at half the scale).
+    /// Its picture: today's is 81 x 71, the era models and arcade cabinet twice as dense (`tv-*-hd.png`, drawn at half the scale).
     pub fn template(self) -> &'static Template {
-        static T: std::sync::OnceLock<[Template; 3]> = std::sync::OnceLock::new();
+        static T: std::sync::OnceLock<[Template; 4]> = std::sync::OnceLock::new();
         let era = T.get_or_init(|| {
             [
                 template_of(include_bytes!("../assets/media/tv/tv-wood80s-hd.png")),
                 template_of(include_bytes!("../assets/media/tv/tv-black90s-hd.png")),
                 template_of(include_bytes!("../assets/media/tv/tv-silver2000s-hd.png")),
+                template_of(include_bytes!("../assets/media/tv/tv-arcade-hd.png")),
             ]
         });
         match self {
@@ -82,6 +87,7 @@ impl TvModel {
             TvModel::Wood80s => &era[0],
             TvModel::Black90s => &era[1],
             TvModel::Silver2000s => &era[2],
+            TvModel::Arcade => &era[3],
         }
     }
 }

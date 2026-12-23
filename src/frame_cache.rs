@@ -68,8 +68,9 @@ pub const CODE: u64 = {
 pub enum Recipe {
     /// A built-in style drawn for a picture at `game` on a `view` screen, `px` output pixels per game pixel.
     Builtin { style: Style, view: (u32, u32), game: Rect, px: f32 },
-    /// A pack's PNG with its hole.
-    Pack { path: PathBuf, hole: Rect },
+    /// A pack's PNG with its hole. When `png` is `Some`, decoding and cache keying operate directly on those
+    /// already-verified bytes and their SHA-256 hex digest without reopening `path` on disk.
+    Pack { path: PathBuf, hole: Rect, png: Option<(std::sync::Arc<[u8]>, String)> },
 }
 
 impl Recipe {
@@ -78,7 +79,10 @@ impl Recipe {
     pub fn key(&self) -> Option<String> {
         match self {
             Recipe::Builtin { style, view, game, px } => Some(format!("{CODE:016x} builtin {style:?} {}x{} {game:?} px={:08x}", view.0, view.1, px.to_bits())),
-            Recipe::Pack { path, hole } => {
+            Recipe::Pack { path, hole, png: Some((bytes, digest)) } => {
+                Some(format!("{CODE:016x} pack {} {} {digest} {hole:?}", path.display(), bytes.len()))
+            }
+            Recipe::Pack { path, hole, png: None } => {
                 use std::os::unix::fs::MetadataExt;
                 let m = fs::metadata(path).ok()?;
                 Some(format!("{CODE:016x} pack {} {} {}.{} {hole:?}", path.display(), m.len(), m.mtime(), m.mtime_nsec()))
@@ -90,8 +94,11 @@ impl Recipe {
     pub fn make(&self) -> Option<Bezel> {
         match self {
             Recipe::Builtin { style, view, game, px } => crate::bezel::generate(*style, view.0, view.1, *game, *px),
-            Recipe::Pack { path, hole } => {
-                let img = crate::bezel::load_png_rgba(path);
+            Recipe::Pack { path, hole, png } => {
+                let img = match png {
+                    Some((bytes, _)) => crate::bezel::decode_png_rgba_bytes(bytes),
+                    None => crate::bezel::load_png_rgba(path),
+                };
                 if img.is_none() {
                     eprintln!("bezel: can't read {}", path.display());
                 }
@@ -401,13 +408,13 @@ mod tests {
         let dir = temp_dir("pack");
         let png = dir.join("gbc.png");
         crate::bezel::write_pack(&dir, "Test", "gbc", &brick().make().unwrap()).unwrap();
-        let pack = Recipe::Pack { path: png.clone(), hole: GB_7X };
+        let pack = Recipe::Pack { path: png.clone(), hole: GB_7X, png: None };
         let k1 = pack.key().unwrap();
-        assert_ne!(Recipe::Pack { path: png.clone(), hole: GBA_5X }.key().unwrap(), k1, "another hole");
+        assert_ne!(Recipe::Pack { path: png.clone(), hole: GBA_5X, png: None }.key().unwrap(), k1, "another hole");
         let t = fs::metadata(&png).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
         fs::File::options().write(true).open(&png).unwrap().set_modified(t).unwrap();
         assert_ne!(pack.key().unwrap(), k1, "the pack's file changed");
-        assert!(Recipe::Pack { path: dir.join("missing.png"), hole: GB_7X }.key().is_none());
+        assert!(Recipe::Pack { path: dir.join("missing.png"), hole: GB_7X, png: None }.key().is_none());
         // A frame kept for one key is not found for another.
         let made = brick().make().unwrap();
         store(&dir, &keys[0], &made);

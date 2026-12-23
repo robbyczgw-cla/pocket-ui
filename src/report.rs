@@ -163,6 +163,18 @@ pub struct Sources {
     pub card_dir: Option<PathBuf>,
     /// PipeWire's `pactl`, for the codec of Bluetooth headphones in system.txt; `None` where there is none (the Brick).
     pub pactl: Option<PathBuf>,
+    /// The card's own `pocket-ui/logs` where a start script on the card runs pocket-ui (`POCKETUI_BRICK_CARD`: BaseOS, the
+    /// standalone Brick): its `boot.log` (the start, sound, Wi-Fi, HDMI) and `bluetooth.log` ([`CARD_LOGS`]).
+    pub card_logs: Option<PathBuf>,
+}
+
+/// The card's start-script logs (`Sources::card_logs`), each with its `.old` half: name and how much from its end.
+/// A tester's BaseOS report of 20.12.2026 had neither, so a Bluetooth that would not start could not be read from it.
+pub const CARD_LOGS: [(&str, u64); 2] = [("boot.log", 192 * 1024), ("bluetooth.log", 64 * 1024)];
+
+/// `<card>/logs` from the start script's `POCKETUI_BRICK_CARD` (empty or unset: no card logs).
+pub fn card_logs_dir(card: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    card.filter(|v| !v.is_empty()).map(|c| PathBuf::from(c).join("logs"))
 }
 
 /// `<card>/reports` when `card` is a mount point in `mounts` (the text of `/proc/mounts`) and not the file system
@@ -193,6 +205,7 @@ impl Sources {
             out_dir: out_dir.clone(),
             card_dir: games_card_reports(&std::fs::read_to_string("/proc/mounts").unwrap_or_default(), Path::new(GAMES_CARD), &out_dir),
             pactl: pactl_here(),
+            card_logs: card_logs_dir(std::env::var_os("POCKETUI_BRICK_CARD")),
         }
     }
 
@@ -456,6 +469,15 @@ pub fn entries(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Ve
     if let Ok(t) = std::fs::read_to_string(logs.join(crate::logs::PORTAL_LAST)) {
         files.push((format!("logs/{}", crate::logs::PORTAL_LAST), t));
     }
+    // The card's start script's own logs (BaseOS, the Brick): what happened before pocket-ui ran and Bluetooth's every step.
+    if let Some(card_logs) = &src.card_logs {
+        for (name, cap) in CARD_LOGS {
+            match tail_with_old(&card_logs.join(name), cap) {
+                Some(t) => files.push((format!("logs/{name}"), t)),
+                None => missing.push(name),
+            }
+        }
+    }
     // The two starts before this one (the logger keeps three in all): a Power off that came back on shows in both.
     for (prev, folder) in previous_boots(&logs).into_iter().zip(["previous-boot", "boot-before-that"]) {
         for (name, cap) in [(crate::logs::UI_LOG, PREVIOUS_UI_TAIL), (crate::logs::KERNEL_LOG, PREVIOUS_KERNEL_TAIL), (crate::logs::SENSORS_LOG, PREVIOUS_SENSORS_TAIL), (crate::logs::NET_LOG, PREVIOUS_NET_TAIL), (crate::logs::SHUTDOWN_LOG, SHUTDOWN_TAIL)] {
@@ -468,7 +490,8 @@ pub fn entries(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Ve
         }
     }
 
-    let mut out: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, t)| (n, redactor.clean(&t).into_bytes())).collect();
+    let clean = |name: &str, text: &str| if name == "system.txt" { redactor.clean_around(text, &version_line()) } else { redactor.clean(text) };
+    let mut out: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, t)| { let t = clean(&n, &t).into_bytes(); (n, t) }).collect();
     // README.txt is pocket-ui's own text (the template, the files' names and sizes, the fixed "not found" lines, the
     // version and time): nothing in it comes from the player, so it is not cleaned. Cleaning it took "wifi" out of
     // its own "[wifi-name]" when a network profile was called "wifi".
@@ -495,6 +518,8 @@ fn readme(now: u64, local: &Stamp, files: &[(String, Vec<u8>)], missing: &[&str]
             "logs/crash.log" => "one line for each crash or unexpected shutdown",
             "logs/shutdown.log" => "each power off or restart: which one, the clock alarm, the command and how it ended",
             "logs/pocket-core.error" => "why the last game stopped",
+            "logs/boot.log" => "the card's start log: the start, sound, Wi-Fi and TV output before and around pocket-ui",
+            "logs/bluetooth.log" => "every step of Bluetooth's start and stop, with the reason when it did not start",
             _ => "",
         };
         list.push_str(&format!("  {name:<40} {:>8}  {what}\n", size_text(bytes.len() as u64)));
@@ -654,11 +679,18 @@ fn memory_line(src: &Sources) -> String {
     }
 }
 
+/// system.txt's line about this build, all of it our own words: which version, from which commit.
+fn version_line() -> String {
+    format!("pocket_ui = {} (commit {})", crate::update::app_version(), option_env!("POCKETUI_COMMIT").unwrap_or("not recorded, a build of its own"))
+}
+
 fn system_txt(src: &Sources, now: u64) -> String {
     let mut s = String::new();
     let mut kv = |k: &str, v: &str| s.push_str(&format!("{k} = {v}\n"));
     kv("report_made", &crate::crash::timestamp(now));
-    kv("pocket_ui", &format!("{} (commit {})", crate::update::app_version(), option_env!("POCKETUI_COMMIT").unwrap_or("not recorded, a build of its own")));
+    s.push_str(&version_line());
+    s.push('\n');
+    let mut kv = |k: &str, v: &str| s.push_str(&format!("{k} = {v}\n"));
     kv("build", if crate::update::release_build() { "release" } else { "development" });
     kv("pocket_core", &pocket_core_version(&src.pocket_core));
     let os = std::fs::read_to_string(src.sys("etc/os-release")).unwrap_or_default();
@@ -846,8 +878,10 @@ pub fn known_secrets(src: &Sources) -> Vec<(String, &'static str)> {
         }
     }
     // Paired Bluetooth devices named after their owner ("Alex's AirPods"); a controller's model name stays, it tells
-    // which pad a problem is about.
-    for adapter in std::fs::read_dir(src.storage.join(".cache/bluetooth")).into_iter().flatten().flatten() {
+    // which pad a problem is about. ROCKNIX keeps BlueZ's pairings in /storage/.cache, BaseOS and the Brick in the
+    // system's /var/lib/bluetooth (BaseOS: a link to its /data).
+    let stores = [src.storage.join(".cache/bluetooth"), src.sys("var/lib/bluetooth")];
+    for adapter in stores.iter().flat_map(|s| std::fs::read_dir(s).into_iter().flatten().flatten()) {
         for device in std::fs::read_dir(adapter.path()).into_iter().flatten().flatten() {
             for line in std::fs::read_to_string(device.path().join("info")).unwrap_or_default().lines() {
                 if let Some(("Name" | "Alias", v)) = line.split_once('=') {
@@ -1211,6 +1245,36 @@ mod tests {
         }
     }
 
+    /// The build's own line in system.txt keeps its commit whatever the version is. The same words anywhere else (another log, a
+    /// second time in system.txt) may hold an address.
+    #[test]
+    fn report_keeps_the_commit_only_in_system_txts_own_line() {
+        let r = Redactor::new(vec![], &[]);
+        let own = "pocket_ui = 1.0.0 (commit 13a8fc1cd5b2)";
+        let foreign = "pocket_ui = 1.0.0 (commit 00005e00537f)";
+        let gone = "pocket_ui = 1.0.0 (commit [mac])";
+        assert_eq!(r.clean_around(&format!("made = now\n{own}\nlast_crash = {foreign}\n{foreign}\n{own}\n"), own),
+            format!("made = now\n{own}\nlast_crash = {gone}\n{gone}\n{gone}\n"));
+        assert_eq!(r.clean_around(own, own), own);
+        assert_eq!(r.clean_around(&format!("x {own}\n{own}x"), own), format!("x {gone}\n{gone}x"));
+        assert_eq!(r.clean(own), gone);
+
+        // In the report itself: what stands for the commit is the player's network name here as well. It stays in system.txt's own
+        // line and goes everywhere else, also where another log holds that very line.
+        let d = tmp("ownline");
+        let src = pocket(&d);
+        let line = version_line();
+        let commit = line.split_once("(commit ").unwrap().1.trim_end_matches(')').to_string();
+        std::fs::write(d.join("storage/.config/system/configs/system.cfg"), format!("wifi.ssid={commit}\n")).unwrap();
+        std::fs::write(d.join("data/logs/net.log"), format!("{line}\nConnected to {commit}\n")).unwrap();
+        let files = entries(&src, &games(), NOW, &LOCAL);
+        let text = |name: &str| String::from_utf8_lossy(&files.iter().find(|(n, _)| n == name).unwrap().1).into_owned();
+        let system = text("system.txt");
+        assert_eq!((system.lines().filter(|l| *l == line).count(), system.matches(&commit).count()), (1, 1), "{system}");
+        let net = text("logs/net.log");
+        assert!(net.contains("Connected to ") && !net.contains(&commit), "{net}");
+    }
+
     /// A Pocket as ROCKNIX sets it up: the host name is the chip ("SM8250"), the Wi-Fi profile is called "wifi". Those
     /// are ROCKNIX's words, not the player's: they stay everywhere, and the README is left as pocket-ui wrote it (it
     /// said "[[wifi-name]-name]"). The network's real name and password still go.
@@ -1387,6 +1451,7 @@ mod tests {
             out_dir: d.join("roms/pocket-ui/reports"),
             card_dir: None,
             pactl: None,
+            card_logs: None,
         }
     }
 
@@ -1435,6 +1500,53 @@ mod tests {
         assert!(readme.contains(&format!("write to {}.", crate::CONTACT)) && !readme.contains("{contact}"), "{readme}");
         assert!(readme.contains("logs/portal-last.html") && readme.contains("needed a full browser"), "{readme}");
         assert!(!std::fs::read_dir(&src.out_dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+    }
+
+    /// An RG40XX V on BaseOS, 20.12.2026: Bluetooth stopped at "turning on", and the tester's report had neither the
+    /// card's boot.log nor its bluetooth.log. A card with a start script (POCKETUI_BRICK_CARD) puts both in, their `.old`
+    /// half too, cleaned like every other log; a card without them says they are missing.
+    #[test]
+    fn a_card_started_pocket_ui_reports_the_cards_boot_and_bluetooth_logs() {
+        let d = tmp("card-logs");
+        let mut src = pocket(&d);
+        assert_eq!(card_logs_dir(Some("/mnt/sdcard/pocket-ui".into())), Some(PathBuf::from("/mnt/sdcard/pocket-ui/logs")));
+        assert_eq!(card_logs_dir(Some("".into())), None);
+        assert_eq!(card_logs_dir(None), None);
+        let card = d.join("card/pocket-ui/logs");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("boot.log.old"), "[+3.1s] === BaseOS boot: target=rg40xxv device=rg40xx-v (the start before) ===\n").unwrap();
+        std::fs::write(card.join("boot.log"), fill("[+3.4s] audio: route audiocodec\n[+9.0s] wifi: wlan0 up as {mac1} on Heimnetz Müller 5G\nbrick-bluetooth: Bluetooth did not start: the adapter did not power on (details in logs/bluetooth.log)\n")).unwrap();
+        std::fs::write(card.join("bluetooth.log"), fill("[+40.1s] === start on rg40xx-v (BaseOS 1.6.0) ===\n[+46.2s] chip attached (hci0) after 1 s more\n[+47.0s] FAILED: the adapter did not power on\n  | Failed to set power on: org.bluez.Error.Blocked\n  | Device {mac2} Alex's AirPods Pro\n")).unwrap();
+        // BaseOS keeps the pairings in the system's /var/lib/bluetooth: an owner's name from there goes too.
+        let store = d.join("root/var/lib/bluetooth/00:00:5E:00:53:01/00:00:5E:00:53:42");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("info"), "[General]\nName=Robin's Buds Live\n").unwrap();
+        std::fs::OpenOptions::new().append(true).open(card.join("bluetooth.log")).unwrap()
+            .write_all(b"  | [NEW] Device 00:00:5E:00:53:42 Robin's Buds Live\n").unwrap();
+        src.card_logs = card_logs_dir(Some(d.join("card/pocket-ui").into_os_string()));
+        let files = entries(&src, &games(), NOW, &LOCAL);
+        let text = |n: &str| files.iter().find(|(f, _)| f == n).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+        let boot = text("logs/boot.log").expect("the card's boot.log is in the report");
+        assert!(boot.contains("(the start before)") && boot.contains("route audiocodec") && boot.contains("Bluetooth did not start"), "{boot}");
+        let bt = text("logs/bluetooth.log").expect("the card's bluetooth.log is in the report");
+        assert!(bt.contains("FAILED: the adapter did not power on") && bt.contains("org.bluez.Error.Blocked"), "{bt}");
+        let both = format!("{boot}{bt}");
+        for p in private().iter().map(String::as_str).chain(["Heimnetz", "AirPods Pro", "Robin's Buds", "00:00:5E:00:53:42"]) {
+            assert!(!both.to_lowercase().contains(&p.to_lowercase()), "{p:?} is still in the card logs:\n{both}");
+        }
+        let readme = text("README.txt").unwrap();
+        assert!(readme.contains("logs/boot.log") && readme.contains("logs/bluetooth.log") && readme.contains("every step of Bluetooth"), "{readme}");
+        // A card whose start never wrote them: named as missing, nothing made up.
+        std::fs::remove_file(card.join("bluetooth.log")).unwrap();
+        let files = entries(&src, &games(), NOW, &LOCAL);
+        assert!(!files.iter().any(|(n, _)| n == "logs/bluetooth.log"));
+        let readme = String::from_utf8_lossy(&files[0].1).into_owned();
+        assert!(readme.contains("  bluetooth.log"), "{readme}");
+        // Not a card start (ROCKNIX, Android, a desktop): no card logs asked for.
+        src.card_logs = None;
+        let files = entries(&src, &games(), NOW, &LOCAL);
+        assert!(!files.iter().any(|(n, _)| n == "logs/boot.log" || n == "logs/bluetooth.log"));
+        assert!(!String::from_utf8_lossy(&files[0].1).contains("bluetooth.log"));
     }
 
     /// R36S, 22.11.2026: with an ArkOS card read in place in TF2, `/storage/roms` is the internal storage (ext4 on the system
@@ -1622,7 +1734,7 @@ mod tests {
     #[test]
     fn report_on_a_bare_pocket_still_says_what_is_missing() {
         let d = &tmp("bare");
-        let src = Sources { data_dir: d.join("data"), live_log: d.join("x"), root: d.join("root"), storage: d.join("s"), battery: d.join("b"), pocket_core: d.join("pc"), out_dir: d.join("out"), card_dir: None, pactl: None };
+        let src = Sources { data_dir: d.join("data"), live_log: d.join("x"), root: d.join("root"), storage: d.join("s"), battery: d.join("b"), pocket_core: d.join("pc"), out_dir: d.join("out"), card_dir: None, pactl: None, card_logs: None };
         let files = entries(&src, &[], NOW, &LOCAL);
         let readme = String::from_utf8_lossy(&files[0].1).into_owned();
         assert!(readme.contains("pocket-ui.log") && readme.contains("no crash recorded"), "{readme}");

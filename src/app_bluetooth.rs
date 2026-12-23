@@ -119,10 +119,10 @@ impl BluetoothUi {
     }
 }
 
-/// The standalone Brick reads its running service, not ROCKNIX's setting.
+/// The standalone Brick and BaseOS read their running card service, not ROCKNIX's setting.
 fn brick_bluetooth() -> bool {
     #[cfg(feature = "brick")]
-    { pocket_ui::device::brick() && pocket_ui::brick_profile::standalone() }
+    { pocket_ui::brick_profile::card_bluetooth() }
     #[cfg(not(feature = "brick"))]
     { false }
 }

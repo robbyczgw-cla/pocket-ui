@@ -170,11 +170,31 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
         return darkos_inputs(sys, path, host_bin, fell_back);
     }
     let system = sys.name.as_str();
-    let bios = Path::new(hostsys::BIOS_DIR);
+    let bios = hostsys::bios_dir();
+    if system == "pico-8" && pocket_ui::baseos::host() {
+        let roms = bios.parent().unwrap_or(bios.as_path());
+        let native_ready = pocket_ui::pico8_splore::baseos_native_ready(roms);
+        let is_splore = path.is_some_and(hostsys::is_splore);
+        let archive_cart = !is_splore && path.is_some_and(pocket_ui::pico8_splore::is_archive_cart);
+        let prefer_native = native_ready && !archive_cart;
+        let file_ok = if is_splore {
+            false
+        } else {
+            path.is_none_or(|p| hostsys::hosts_file(system, p))
+        };
+        return Inputs {
+            pocket_core: host_bin.then_some("fake08"),
+            pocket_cores: &[],
+            file_ok,
+            fell_back,
+            default_override: prefer_native.then_some(("pico-8", "")),
+            rocknix_first: prefer_native,
+        };
+    }
     // pocket-core opens zip and 7z files itself (`archive`, `seven_zip`): only file types its core doesn't take stay
     // with RetroArch.
     let file_ok = path.is_none_or(|path| hostsys::hosts_file(system, path));
-    let pocket_core = HOST_CORES.iter().find(|(s, _)| *s == system).map(|(_, core)| *core).or_else(|| hostsys::route(system, bios));
+    let pocket_core = HOST_CORES.iter().find(|(s, _)| *s == system).map(|(_, core)| *core).or_else(|| hostsys::route(system, &bios));
     // The Brick has other cores than the default ones (`brick_profile::core_for`), for the verified systems (PlayStation, Sega) as well.
     #[cfg(feature = "brick")]
     let pocket_core = pocket_ui::brick_profile::additional_core(system).or_else(|| pocket_core.map(pocket_ui::brick_profile::core_for));
@@ -186,7 +206,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
     let extra_cores: &'static [&'static str] = if gba {
         pocket_ui::h700_gba::CORES
-    } else if system == "dreamcast" && pocket_ui::device::brick() && pocket_ui::brick_profile::standalone() {
+    } else if system == "dreamcast" && ((pocket_ui::device::brick() && pocket_ui::brick_profile::standalone()) || pocket_ui::device::baseos_host()) {
         pocket_ui::brick_profile::dreamcast_cores_on_card(pocket_ui::brick_profile::has_nodosumi_core())
     } else {
         &[]
@@ -199,7 +219,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
         file_ok,
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).
-        default_override: hostsys::default_emulator(system, bios),
+        default_override: hostsys::default_emulator(system, &bios),
         rocknix_first: hostsys::rocknix_first(system),
     }
 }
@@ -249,6 +269,13 @@ pub(crate) fn rocknix_problem(runner: &Runner, system: &str) -> Option<String> {
     }
     if runner.emulator == "hakux" && !hakux::installed() {
         return Some("hakuX is missing. Install a pocket-ui update to play Xbox games.".into());
+    }
+    if runner.emulator == "pico-8"
+        && device::baseos_host()
+        && !emu_choice::installed(runner, system, |p| p.is_file())
+    {
+        let emulator = emu_choice::label(runner, &[]);
+        return Some(format!("{emulator} is missing. Update your system or choose another emulator under Runs on."));
     }
     if !runner.is_pocket_core() && runner.emulator != "hakux"
         && Path::new("/usr/bin/runemu.sh").is_file() && !device::darkos_port()
@@ -593,11 +620,11 @@ impl App {
         }
     }
 
-    /// On the Brick the choice goes to system.cfg without ROCKNIX's shell functions (its card has none), and the page hears
-    /// whether it got there (`emu_choice_written`). Other devices write as without the brick feature.
+    /// On the Brick and BaseOS the choice goes to system.cfg without ROCKNIX's shell functions (their cards have none), and the
+    /// page hears whether it got there (`emu_choice_written`). Other devices write as without the brick feature.
     #[cfg(feature = "brick")]
     fn emu_choice_write_brick(&mut self, edits: Vec<(String, Option<String>)>) {
-        if !pocket_ui::device::brick() {
+        if !emu_choice::native_writer_here() {
             emu_choice::write_in_background(edits);
             return;
         }
@@ -605,7 +632,7 @@ impl App {
         let serial = self.emu.opened;
         let _ = std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
             let started = std::time::Instant::now();
-            let result = emu_choice::write_system_cfg_brick(&edits, Path::new(emu_choice::SYSTEM_CFG));
+            let result = emu_choice::write_here(&edits, Path::new(emu_choice::SYSTEM_CFG));
             match &result {
                 Ok(()) => println!("emulator choice: wrote {} system.cfg key(s) in {:?}", edits.len(), started.elapsed()),
                 Err(e) => eprintln!("emulator choice: {e}"),
@@ -1063,5 +1090,132 @@ mod tests {
         for (sys, game) in [("gba", "Pocket Demo (World).7z"), ("gba", "Pocket Demo (World).zip"), ("gba", "Pocket Demo (World).gba"), ("nds", "Pocket Demo.7z"), ("snes", "Pocket Demo.7Z")] {
             assert!(inputs_for(&system(sys), Some(Path::new(game)), true, false).file_ok, "{sys} {game}");
         }
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_pico8_defaults_to_native_when_installed_and_keeps_fake08_as_choice() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_PICO8_CHOICE";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let roms = dir.join("roms");
+            let es = dir.join("es_systems.cfg");
+            let systems = pocket_ui::library::load(&es).unwrap();
+            let pico = systems.iter().find(|s| s.name == "pico-8").expect("pico-8 in BaseOS es_systems.cfg");
+            let cart = roms.join("pico-8/Celeste.p8.png");
+            let splore = roms.join("pico-8/Splore.png");
+            let empty_cfg = Cfg::default();
+
+            let resolve_cfg = |sys: &System, path: Option<&Path>, cfg: &Cfg| {
+                let i = inputs_for(sys, path, true, false);
+                let ctx = emu_choice::Ctx {
+                    system: &sys.name,
+                    emulators: &sys.emulators,
+                    pocket_core: i.pocket_core,
+                    pocket_cores: i.pocket_cores,
+                    file_ok: i.file_ok,
+                    fell_back: i.fell_back,
+                    default_override: i.default_override,
+                    rocknix_first: i.rocknix_first,
+                };
+                let file = path.and_then(|p| p.file_name()).and_then(|n| n.to_str());
+                (emu_choice::resolve(&ctx, cfg, file), emu_choice::choices(&ctx))
+            };
+
+            // 1. Without pico8_64 + pico8.dat (or with empty/non-ELF pico8_64): defaults cleanly to pocket-core/fake08.
+            let (res_no_bin, _) = resolve_cfg(pico, Some(&cart), &empty_cfg);
+            assert_eq!(res_no_bin.runner, Runner::new("pocket-core", "fake08"));
+            assert!(!emu_choice::installed(&Runner::new("pico-8", ""), "pico-8", |p| p.exists()));
+
+            std::fs::write(roms.join("pico-8/pico8_64"), b"").unwrap();
+            std::fs::write(roms.join("pico-8/pico8.dat"), b"data").unwrap();
+            let (res_empty_bin, _) = resolve_cfg(pico, Some(&cart), &empty_cfg);
+            assert_eq!(res_empty_bin.runner, Runner::new("pocket-core", "fake08"), "empty pico8_64 must stay on FAKE-08");
+
+            // 2. With valid AArch64 ELF pico8_64 + pico8.dat + pico8-run: defaults to Standalone pico-8 and keeps FAKE-08 selectable!
+            let mut valid_elf = vec![0u8; 64 + 56 + 16];
+            let total = valid_elf.len() as u64;
+            let base_vaddr: u64 = 0x0040_0000;
+            valid_elf[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+            valid_elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+            valid_elf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+            valid_elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+            valid_elf[24..32].copy_from_slice(&(base_vaddr + 120).to_le_bytes()); // e_entry
+            valid_elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+            valid_elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+            valid_elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+            valid_elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+            valid_elf[64..68].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+            valid_elf[68..72].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+            valid_elf[72..80].copy_from_slice(&0u64.to_le_bytes()); // p_offset
+            valid_elf[80..88].copy_from_slice(&base_vaddr.to_le_bytes()); // p_vaddr
+            valid_elf[88..96].copy_from_slice(&base_vaddr.to_le_bytes()); // p_paddr
+            valid_elf[96..104].copy_from_slice(&total.to_le_bytes()); // p_filesz
+            valid_elf[104..112].copy_from_slice(&total.to_le_bytes()); // p_memsz
+            valid_elf[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
+            std::fs::write(roms.join("pico-8/pico8_64"), &valid_elf).unwrap();
+            let (res_native, choices_native) = resolve_cfg(pico, Some(&cart), &empty_cfg);
+            assert_eq!(res_native.runner, Runner::new("pico-8", ""));
+            assert_eq!(emu_choice::label(&res_native.runner, &pico.emulators), "Standalone · PICO-8");
+            assert!(choices_native.contains(&Runner::new("pico-8", "")), "{choices_native:?}");
+            assert!(choices_native.contains(&Runner::new("pocket-core", "fake08")), "{choices_native:?}");
+            assert_eq!(
+                choices_native.iter().filter(|r| r.emulator == "pico-8").count(),
+                1,
+                "native pico-8 must appear once in Runs on: {choices_native:?}"
+            );
+            assert!(emu_choice::installed(&Runner::new("pico-8", ""), "pico-8", |p| p.exists()));
+
+            // 2b. Archive carts (.zip / .7z) MUST stay on FAKE-08 even when native pico8_64 is installed!
+            let zip_cart = roms.join("pico-8/Bundle.zip");
+            let seven_z_cart = roms.join("pico-8/Bundle.7z");
+            assert_eq!(resolve_cfg(pico, Some(&zip_cart), &empty_cfg).0.runner, Runner::new("pocket-core", "fake08"));
+            assert_eq!(resolve_cfg(pico, Some(&seven_z_cart), &empty_cfg).0.runner, Runner::new("pocket-core", "fake08"));
+
+            // 3. Console-wide FAKE-08 choice plays regular carts on FAKE-08, while Splore ALWAYS uses native pico-8!
+            let fake08_cfg = Cfg::parse("pico-8.emulator=pocket-core\npico-8.core=fake08\n");
+            let (res_cart_fake, _) = resolve_cfg(pico, Some(&cart), &fake08_cfg);
+            assert_eq!(res_cart_fake.runner, Runner::new("pocket-core", "fake08"));
+            let (res_splore, _) = resolve_cfg(pico, Some(&splore), &fake08_cfg);
+            assert_eq!(res_splore.runner, Runner::new("pico-8", ""), "Splore must always resolve to native pico-8");
+
+            // 4. Dreamcast on BaseOS: flycast stays default, nodosumi is offered cleanly alongside it.
+            let dc = systems.iter().find(|s| s.name == "dreamcast").expect("dreamcast in BaseOS es_systems.cfg");
+            let dc_game = roms.join("dreamcast/Sonic.chd");
+            let (res_dc, choices_dc) = resolve_cfg(dc, Some(&dc_game), &empty_cfg);
+            assert_eq!(res_dc.runner, Runner::new("pocket-core", "flycast"), "Dreamcast default must stay flycast");
+            assert!(choices_dc.contains(&Runner::new("pocket-core", "flycast")), "{choices_dc:?}");
+            assert!(choices_dc.contains(&Runner::new("pocket-core", "nodosumi")), "{choices_dc:?}");
+            assert_eq!(emu_choice::core_label("nodosumi"), "Nodosumi");
+            let nodo_cfg = Cfg::parse("dreamcast.emulator=pocket-core\ndreamcast.core=nodosumi\n");
+            let (res_dc_nodo, _) = resolve_cfg(dc, Some(&dc_game), &nodo_cfg);
+            assert_eq!(res_dc_nodo.runner, Runner::new("pocket-core", "nodosumi"));
+            return;
+        }
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let roms = dir.join("roms");
+        std::fs::create_dir_all(roms.join("bios")).unwrap();
+        std::fs::create_dir_all(roms.join("pico-8")).unwrap();
+        std::fs::create_dir_all(roms.join("dreamcast")).unwrap();
+        std::fs::write(roms.join("pico-8/Celeste.p8.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        std::fs::write(roms.join("dreamcast/Sonic.chd"), b"chd").unwrap();
+        let launcher = dir.join("pico8-run");
+        std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+        let es = dir.join("es_systems.cfg");
+        let cfg = include_str!("../deploy/baseos/es_systems.cfg").replace("/storage/roms", &roms.to_string_lossy());
+        std::fs::write(&es, cfg).unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["app_emu_choice::tests::baseos_pico8_defaults_to_native_when_installed_and_keeps_fake08_as_choice", "--exact"])
+            .env(CHILD, dir)
+            .env("POCKETUI_HOST", "baseos")
+            .env("POCKETUI_BIOS", roms.join("bios"))
+            .env("BRICK_PICO8_RUN", &launcher)
+            .env_remove("POCKETUI_PICO8_BIN")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
     }
 }

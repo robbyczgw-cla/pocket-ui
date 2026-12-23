@@ -26,10 +26,12 @@ pub mod api;
 pub mod assets;
 pub mod auth;
 mod cover_edit;
+pub mod customize;
 mod diagnostics;
 pub mod files;
 pub mod http;
 pub mod media;
+pub mod migration_bundle;
 pub mod net;
 pub mod patches;
 pub mod pockets;
@@ -136,6 +138,12 @@ pub enum Edit {
     CheckUpdate,
     /// Install the offered signed release `version` (never while a game runs).
     InstallUpdate { version: String },
+    /// A custom theme was uploaded or deleted in `<data>/themes/` (`web::customize`).
+    ThemeChanged { slug: Option<String>, activate: bool },
+    /// A community bezel was uploaded or deleted in `<data>/frames/` (`web::customize`).
+    FramesChanged,
+    /// A migration bundle finished restoring saves and allowlisted data files: reload live state.
+    MigrationBundleRestored,
 }
 
 /// The game list as `library::load` reads it, passed along whole.
@@ -265,6 +273,8 @@ pub struct Shared {
     pub library_epoch: AtomicU64,
     /// Software update state published by the App (`updates::UpdateSnapshot`).
     pub update: Mutex<updates::UpdateSnapshot>,
+    /// Serializes `POST /api/migration/bundle` so at most one migration restore runs at a time.
+    pub(crate) migration_restore_lock: Mutex<()>,
 }
 
 impl Shared {
@@ -293,6 +303,7 @@ impl Shared {
             trust_epoch: AtomicU64::new(0),
             library_epoch: AtomicU64::new(0),
             update: Mutex::new(updates::UpdateSnapshot::initial()),
+            migration_restore_lock: Mutex::new(()),
         })
     }
 

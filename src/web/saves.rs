@@ -270,40 +270,66 @@ fn is_state_rel(rel: &str) -> bool {
 /// Every save on the card, as the saves backup takes them (`backup_saves::on_card`), and on the Brick and dArkOS the
 /// saves' own folder too: (name in the ZIP, path, size, time).
 pub(crate) fn card_files(roots: &Roots, states: bool) -> Vec<(String, PathBuf, u64, u64)> {
+    card_files_checked(roots, states).0
+}
+
+/// Like [`card_files`], also returning how many directories or entries could not be read.
+pub(crate) fn card_files_checked(roots: &Roots, states: bool) -> (Vec<(String, PathBuf, u64, u64)>, usize) {
     let storage = roots.roms.parent().unwrap_or(Path::new("/"));
-    let (items, _) = crate::backup_saves::on_card(storage);
+    let (items, mut unreadable) = crate::backup_saves::on_card(storage);
     let mut out: Vec<(String, PathBuf, u64, u64)> =
         items.into_iter().filter(|i| states || !is_state_rel(&i.path)).map(|i| (i.path.clone(), storage.join(&i.path), i.bytes, i.modified)).collect();
     if let Some(own) = &roots.saves {
         let mut found = Vec::new();
-        walk_saves(own, own, 4, &mut found, &mut 40_000);
+        walk_saves_checked(own, own, 4, &mut found, &mut 40_000, &mut unreadable);
         // dArkOS's `/storage/saves` is in the saves backup's list too (`backup_saves::wanted`), and its `psp` is the memory
         // stick `roms/psp/ppsspp` shows read only: each file once in the ZIP, by the file and not its name.
         let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
         let have: std::collections::HashSet<(u64, u64)> = out.iter().filter_map(|(_, p, _, _)| id(p)).collect();
         out.extend(found.into_iter().filter(|(_, p, _, _)| id(p).is_none_or(|i| !have.contains(&i))).map(|(rel, p, bytes, modified)| (format!("saves/{rel}"), p, bytes, modified)));
     }
-    out
+    (out, unreadable)
 }
 
 /// Saves below `dir` (the Brick's own saves folder), names only and a `stat` per save.
 /// Top-level `backup` (save history, manual backups) is skipped so internal history files are never
 /// listed or zipped as active saves.
-fn walk_saves(base: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf, u64, u64)>, budget: &mut usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
+fn walk_saves_checked(
+    base: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<(String, PathBuf, u64, u64)>,
+    budget: &mut usize,
+    unreadable: &mut usize,
+) {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(_) => {
+            *unreadable += 1;
+            return;
+        }
+    };
+    for e in rd {
+        let Ok(e) = e else {
+            *unreadable += 1;
+            continue;
+        };
         if *budget == 0 {
             return;
         }
         *budget -= 1;
-        let Ok(t) = e.file_type() else { continue };
+        let Ok(t) = e.file_type() else {
+            *unreadable += 1;
+            continue;
+        };
         let path = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
         let hidden = name.starts_with('.');
         let skipped = dir == base && (name.eq_ignore_ascii_case("backup") || name.eq_ignore_ascii_case("backups") || name.eq_ignore_ascii_case("sync-backups"));
         if t.is_dir() && depth > 1 && !hidden && !skipped {
-            walk_saves(base, &path, depth - 1, out, budget);
+            walk_saves_checked(base, &path, depth - 1, out, budget, unreadable);
         } else if t.is_file() && !hidden && game_files::is_save(&path) {
             if let (Ok(m), Ok(rel)) = (e.metadata(), path.strip_prefix(base)) {
                 out.push((rel.to_string_lossy().into_owned(), path.clone(), m.len(), seconds(&m)));

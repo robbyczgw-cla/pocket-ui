@@ -3,7 +3,8 @@
 //! screen through a texture: what `pocket-fb --gl` does instead of copying to fb0, and what `brick-egl --panel` measures.
 //!
 //! PVR's Null WSI draws straight into pages of fb0 and pans between them (read 2026-11-02: `fb0/pan` moves from 0,0 to 0,768 during a
-//! run, the visible page holds the GL picture), so a swap is a real flip without a copy. Only behind the `brick` feature.
+//! run, the visible page holds the GL picture), so a swap is a real flip without a copy. The Smart Pro S's Mali-G57 has no Null WSI:
+//! its window is a GBM surface scanned out through DRM/KMS (`gbm`, `brick_gbm`). Only behind the `brick` feature.
 
 use std::ffi::{c_void, CStr, CString};
 
@@ -30,16 +31,30 @@ pub const EGL_CONTEXT_LOST: i32 = 0x300e;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_QUERIES: [(&str, i32); 4] = [("EGL_VENDOR", 0x3053), ("EGL_VERSION", 0x3054), ("EGL_CLIENT_APIS", 0x308D), ("EGL_EXTENSIONS", 0x3055)];
 
-/// `libEGL.so.1`, or what `BRICK_EGL_LIB` names (the test of a system without the library).
-fn egl_library() -> String {
-    std::env::var("BRICK_EGL_LIB").unwrap_or_else(|_| "libEGL.so.1".into())
+/// `libEGL.so.1`, or what `BRICK_EGL_LIB` names (the test of a system without the library); then the Mali blob, which exports EGL
+/// itself (the Smart Pro S firmware has no `libEGL.so.1`).
+pub fn egl_libraries() -> Vec<String> {
+    crate::brick_gbm::with_mali("BRICK_EGL_LIB", "libEGL.so.1")
 }
 
+/// `libGLESv2.so.2`, then the Mali blob.
+pub fn gles_libraries() -> Vec<String> {
+    crate::brick_gbm::with_mali("BRICK_GLES_LIB", "libGLESv2.so.2")
+}
+
+const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
+const EGL_EXTENSIONS: i32 = 0x3055;
+const EGL_PLATFORM_GBM_KHR: u32 = 0x31D7;
+
+/// The native window ARM's Mali fbdev blobs take (`struct fbdev_window { unsigned short width; unsigned short height; }`,
+/// `EGL/fbdev_window.h`): the Mali-G31 r20p0 driver of BaseOS on H700 (AArch64) and standard SDL mali fbdev drivers hand over the
+/// same 4 bytes. A wider or reordered struct would make the blob read the height from the wrong place.
 #[repr(C)]
 struct FbdevWindow {
     width: u16,
     height: u16,
 }
+const _: () = assert!(std::mem::size_of::<FbdevWindow>() == 4 && std::mem::align_of::<FbdevWindow>() == 2);
 
 /// Where the set-up stopped: the step, the exit code `brick-egl` ends with, what the system said.
 #[derive(Debug)]
@@ -67,18 +82,36 @@ macro_rules! sym {
     }};
 }
 
+/// What EGL draws into besides its own surfaces: the DRM display (`gbm`) or a render-node device (`gbm-pbuffer`).
+enum Native {
+    None,
+    Scanout(std::cell::RefCell<crate::brick_gbm::Kms>),
+    Render(crate::brick_gbm::Offscreen),
+}
+
+impl Native {
+    fn device(&self) -> Option<*mut c_void> {
+        match self {
+            Native::None => None,
+            Native::Scanout(k) => Some(k.borrow().device()),
+            Native::Render(o) => Some(o.device()),
+        }
+    }
+}
+
 /// An EGL display, context and surface, current on this thread until dropped.
 pub struct Egl {
     pub gl: glow::Context,
     /// False when only GLES 2 was to be had.
     pub es3: bool,
     display: Handle,
+    /// Null for a surfaceless context (`gbm-pbuffer` on a driver without pbuffers).
     surface: Handle,
     context: Handle,
     /// A small pbuffer beside a window surface (`add_pbuffer`), null until made: where the context is current between `on_window`s.
     pbuffer: Handle,
-    /// Which surface is currently bound to `context` on this thread, avoiding redundant `eglMakeCurrent` calls.
-    current_surface: std::cell::Cell<Handle>,
+    /// Which surface is currently bound to `context` on this thread (None: not known), avoiding redundant `eglMakeCurrent` calls.
+    current_surface: std::cell::Cell<Option<Handle>>,
     config: Handle,
     create_pbuffer: unsafe extern "C" fn(Handle, Handle, *const i32) -> Handle,
     swap: unsafe extern "C" fn(Handle, Handle) -> u32,
@@ -88,20 +121,45 @@ pub struct Egl {
     destroy_context: unsafe extern "C" fn(Handle, Handle) -> u32,
     terminate: unsafe extern "C" fn(Handle) -> u32,
     get_proc: unsafe extern "C" fn(*const std::ffi::c_char) -> *const c_void,
-    // Last: the function pointers above live in these.
+    // Last: the function pointers above live in these. `native` goes before the libraries it was loaded beside.
+    native: Native,
     _native: Box<FbdevWindow>,
     _egl: Library,
     _gles: Library,
 }
 
+/// Picks the best EGL config index from a list of `(red, green, blue, alpha)` channel bit sizes.
+///
+/// Per EGL 1.4/1.5 sorting rules, `eglChooseConfig` sorts larger requested RGB totals first, so a query
+/// specifying `R5 G6 B5` returns `R10 G10 B10 A2` ahead of `R8 G8 B8 A8` on Mali-G31 r20p0. 10-bit
+/// surfaces break cores (such as GLideN64 on N64) that assume 8-bit colour channels and 8-bit alpha.
+/// Preference order: exact `(8, 8, 8, 8)` > exact `(8, 8, 8, 0)` > any `<= 8`-bit config with
+/// `>= 8`-bit RGB > any `<= 8`-bit config (e.g. `5/6/5`) > first available config as last resort.
+pub fn pick_config(rgba_bits: &[(i32, i32, i32, i32)]) -> Option<usize> {
+    let rank = |(r, g, b, a): &(i32, i32, i32, i32)| -> u8 {
+        match (*r, *g, *b, *a) {
+            (8, 8, 8, 8) => 0,
+            (8, 8, 8, 0) => 1,
+            (r, g, b, a) if r == 8 && g == 8 && b == 8 && a <= 8 => 2,
+            (r, g, b, a) if r <= 8 && g <= 8 && b <= 8 && a <= 8 => 3,
+            _ => 4,
+        }
+    };
+    rgba_bits
+        .iter()
+        .enumerate()
+        .min_by_key(|&(idx, bits)| (rank(bits), idx))
+        .map(|(idx, _)| idx)
+}
+
 impl Egl {
-    /// `window`: `null` (PVR's Null WSI, the screen), `fbdev` (`{ u16 width, u16 height }`, refused by this blob) or `pbuffer` (off
-    /// screen, for a computer). Every step goes to `say`.
+    /// `window`: `null` (PVR's Null WSI, the screen), `fbdev` (`{ u16 width, u16 height }`, Mali fbdev), `pbuffer` (off
+    /// screen, for a computer or 3D core), `gbm` (the screen through DRM/KMS and GBM: the Smart Pro S, `brick_gbm::Kms`) or
+    /// `gbm-pbuffer` (off screen on a GBM render device, surfaceless where the driver has no pbuffer). Every step goes to `say`.
     pub fn open(window: &str, (w, h): (i32, i32), say: &mut dyn FnMut(String)) -> Result<Egl, Failure> {
-        // SAFETY: loading the system's EGL and GLES; their initialisers are what any EGL program runs.
-        let egl = unsafe { Library::new(egl_library()) }.map_err(|e| failure("libEGL.so.1", 10, e))?;
-        let gles = unsafe { Library::new("libGLESv2.so.2") }.map_err(|e| failure("libGLESv2.so.2", 10, e))?;
-        say("libraries loaded".into());
+        let (egl, egl_name) = crate::brick_gbm::open_first(&egl_libraries()).map_err(|e| failure("libEGL.so.1", 10, e))?;
+        let (gles, gles_name) = crate::brick_gbm::open_first(&gles_libraries()).map_err(|e| failure("libGLESv2.so.2", 10, e))?;
+        say(format!("libraries loaded ({egl_name}, {gles_name})"));
 
         let get_display = sym!(egl, "eglGetDisplay", unsafe extern "C" fn(*mut c_void) -> Handle);
         let initialize = sym!(egl, "eglInitialize", unsafe extern "C" fn(Handle, *mut i32, *mut i32) -> u32);
@@ -123,11 +181,35 @@ impl Egl {
 
         let error = || format!("EGL error 0x{:x}", unsafe { get_error() });
         let null: Handle = std::ptr::null_mut();
-        let mut native = Box::new(FbdevWindow { width: w as u16, height: h as u16 });
+        let gbm = window == "gbm" || window == "gbm-pbuffer";
+        let native = match window {
+            "gbm" => Native::Scanout(std::cell::RefCell::new(crate::brick_gbm::Kms::open((w, h), &mut *say).map_err(|e| failure("DRM/GBM display", 40, e))?)),
+            "gbm-pbuffer" => Native::Render(crate::brick_gbm::Offscreen::open(&mut *say).map_err(|e| failure("GBM render device", 41, e))?),
+            _ => Native::None,
+        };
+        let mut fbdev = Box::new(FbdevWindow { width: w as u16, height: h as u16 });
         // SAFETY: every call below is plain EGL in its documented order; each result is checked before it's used, and the
-        // native window lives as long as the surface (`_native`).
+        // native window lives as long as the surface (`_native`, `native`).
         unsafe {
-            let display = get_display(null);
+            let display = match native.device() {
+                // `eglGetPlatformDisplayEXT` is an extension: only `eglGetProcAddress` has it (the blob does not export the name).
+                Some(device) => {
+                    let platform = get_proc(c"eglGetPlatformDisplayEXT".as_ptr());
+                    let by_platform = if platform.is_null() {
+                        null
+                    } else {
+                        let f: unsafe extern "C" fn(u32, *mut c_void, *const i32) -> Handle = std::mem::transmute(platform);
+                        f(EGL_PLATFORM_GBM_KHR, device, std::ptr::null())
+                    };
+                    if by_platform.is_null() {
+                        say("no eglGetPlatformDisplayEXT display; eglGetDisplay(gbm device)".into());
+                        get_display(device)
+                    } else {
+                        by_platform
+                    }
+                }
+                None => get_display(null),
+            };
             if display.is_null() {
                 return Err(failure("eglGetDisplay", 12, error()));
             }
@@ -143,20 +225,102 @@ impl Egl {
                 }
             }
             bind_api(EGL_OPENGL_ES_API);
-            let kind = if window == "pbuffer" { EGL_PBUFFER_BIT } else { EGL_WINDOW_BIT };
-            let attrs = |renderable: i32| [EGL_SURFACE_TYPE, kind, EGL_RENDERABLE_TYPE, renderable, EGL_RED_SIZE, 5, EGL_GREEN_SIZE, 6, EGL_BLUE_SIZE, 5, EGL_NONE];
-            let mut config: Handle = null;
-            let mut count = 0;
-            let es3_attrs = attrs(EGL_OPENGL_ES3_BIT);
-            let mut es3 = choose(display, es3_attrs.as_ptr(), &mut config, 1, &mut count) != 0 && count > 0;
-            if !es3 {
-                say(format!("no GLES 3 config ({}), trying GLES 2", error()));
-                let es2_attrs = attrs(EGL_OPENGL_ES2_BIT);
-                if choose(display, es2_attrs.as_ptr(), &mut config, 1, &mut count) == 0 || count == 0 {
-                    terminate(display);
-                    return Err(failure("eglChooseConfig", 14, error()));
+            let mut es3 = true;
+            let mut surfaceless = false;
+            let config = match &native {
+                Native::Scanout(kms) => {
+                    let formats = kms.borrow().formats();
+                    let picked = [EGL_OPENGL_ES3_BIT, EGL_OPENGL_ES2_BIT].into_iter().find_map(|renderable| {
+                        formats.iter().find_map(|format| {
+                            let alpha = if *format == crate::brick_gbm::GBM_FORMAT_ARGB8888 { 8 } else { 0 };
+                            let attrs = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, renderable, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, alpha, EGL_NONE];
+                            let mut configs = [null; 64];
+                            let mut count = 0;
+                            if choose(display, attrs.as_ptr(), configs.as_mut_ptr(), configs.len() as i32, &mut count) == 0 || count <= 0 {
+                                return None;
+                            }
+                            let configs = &configs[..count as usize];
+                            let visuals: Vec<Option<u32>> = configs
+                                .iter()
+                                .map(|c| {
+                                    let mut v = 0;
+                                    (get_attrib(display, *c, EGL_NATIVE_VISUAL_ID, &mut v) != 0).then_some(v as u32)
+                                })
+                                .collect();
+                            let i = crate::brick_gbm::pick_config(&visuals, *format)?;
+                            if let Err(e) = kms.borrow_mut().make_surface(*format) {
+                                say(e);
+                                return None;
+                            }
+                            Some((configs[i], *format, renderable))
+                        })
+                    });
+                    let Some((config, format, renderable)) = picked else {
+                        terminate(display);
+                        return Err(failure("eglChooseConfig", 14, format!("no config with the native visual of {}", formats.iter().map(|f| crate::brick_gbm::fourcc_name(*f)).collect::<Vec<_>>().join("/"))));
+                    };
+                    es3 = renderable == EGL_OPENGL_ES3_BIT;
+                    say(format!("GBM format {}", crate::brick_gbm::fourcc_name(format)));
+                    config
                 }
-            }
+                _ => {
+                    let kind = if matches!(window, "pbuffer" | "gbm-pbuffer") { EGL_PBUFFER_BIT } else { EGL_WINDOW_BIT };
+                    let pick_for = |surface_kind: i32, renderable: i32| -> Option<Handle> {
+                        let mut configs = [null; 64];
+                        // Ask for R8 G8 B8 A8 first, falling back to R5 G6 B5, and choose from all matching configs
+                        // via `pick_config` so EGL's largest-RGB sort never hands us R10 G10 B10 A2 over R8 G8 B8 A8.
+                        let queries = [
+                            [EGL_SURFACE_TYPE, surface_kind, EGL_RENDERABLE_TYPE, renderable, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE],
+                            [EGL_SURFACE_TYPE, surface_kind, EGL_RENDERABLE_TYPE, renderable, EGL_RED_SIZE, 5, EGL_GREEN_SIZE, 6, EGL_BLUE_SIZE, 5, EGL_NONE, EGL_NONE, EGL_NONE],
+                        ];
+                        for attrs in queries {
+                            let mut count = 0;
+                            if choose(display, attrs.as_ptr(), configs.as_mut_ptr(), configs.len() as i32, &mut count) != 0 && count > 0 {
+                                let n = (count as usize).min(configs.len());
+                                let bits: Vec<(i32, i32, i32, i32)> = configs[..n]
+                                    .iter()
+                                    .map(|&cfg| {
+                                        let attr = |a: i32| {
+                                            let mut v = 0;
+                                            get_attrib(display, cfg, a, &mut v);
+                                            v
+                                        };
+                                        (attr(EGL_RED_SIZE), attr(EGL_GREEN_SIZE), attr(EGL_BLUE_SIZE), attr(EGL_ALPHA_SIZE))
+                                    })
+                                    .collect();
+                                if let Some(best) = pick_config(&bits) {
+                                    return Some(configs[best]);
+                                }
+                            }
+                        }
+                        None
+                    };
+                    let mut found = pick_for(kind, EGL_OPENGL_ES3_BIT);
+                    if found.is_none() {
+                        say(format!("no GLES 3 config ({}), trying GLES 2", error()));
+                        es3 = false;
+                        found = pick_for(kind, EGL_OPENGL_ES2_BIT);
+                    }
+                    // A render device without pbuffers: any config, and the context current on no surface (its own framebuffers).
+                    if found.is_none() && window == "gbm-pbuffer" && crate::brick_gbm::has_extension(query(display, EGL_EXTENSIONS), "EGL_KHR_surfaceless_context") {
+                        say("no pbuffer config; surfaceless".into());
+                        surfaceless = true;
+                        es3 = true;
+                        found = pick_for(0, EGL_OPENGL_ES3_BIT);
+                        if found.is_none() {
+                            es3 = false;
+                            found = pick_for(0, EGL_OPENGL_ES2_BIT);
+                        }
+                    }
+                    match found {
+                        Some(c) => c,
+                        None => {
+                            terminate(display);
+                            return Err(failure("eglChooseConfig", 14, error()));
+                        }
+                    }
+                }
+            };
             let size = |attr: i32| {
                 let mut v = 0;
                 get_attrib(display, config, attr, &mut v);
@@ -173,12 +337,25 @@ impl Egl {
                     return Err(failure("eglCreateContext", 15, error()));
                 }
             }
-            let surface = match window {
-                "pbuffer" => create_pbuffer(display, config, [EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE].as_ptr()),
-                "fbdev" => create_window(display, config, (&mut *native as *mut FbdevWindow).cast(), [EGL_NONE].as_ptr()),
+            let surface = match (window, &native) {
+                (_, Native::Scanout(kms)) => {
+                    let native_window = kms.borrow().surface_handle();
+                    create_window(display, config, native_window, [EGL_NONE].as_ptr())
+                }
+                ("gbm-pbuffer", _) if surfaceless => null,
+                ("gbm-pbuffer", _) => {
+                    let p = create_pbuffer(display, config, [EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE].as_ptr());
+                    if p.is_null() && crate::brick_gbm::has_extension(query(display, EGL_EXTENSIONS), "EGL_KHR_surfaceless_context") {
+                        say(format!("no pbuffer ({}); surfaceless", error()));
+                        surfaceless = true;
+                    }
+                    p
+                }
+                ("pbuffer", _) => create_pbuffer(display, config, [EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE].as_ptr()),
+                ("fbdev", _) => create_window(display, config, (&mut *fbdev as *mut FbdevWindow).cast(), [EGL_NONE].as_ptr()),
                 _ => create_window(display, config, null, [EGL_NONE].as_ptr()),
             };
-            if surface.is_null() {
+            if surface.is_null() && !surfaceless {
                 let detail = error();
                 destroy_context(display, context);
                 terminate(display);
@@ -186,13 +363,17 @@ impl Egl {
             }
             if make_current(display, surface, surface, context) == 0 {
                 let detail = error();
-                destroy_surface(display, surface);
+                if !surface.is_null() {
+                    destroy_surface(display, surface);
+                }
                 destroy_context(display, context);
                 terminate(display);
                 return Err(failure("eglMakeCurrent", 17, detail));
             }
-            say(format!("context current on a {window} window"));
-            swap_interval(display, 1);
+            say(format!("context current on a {window} {}", if surfaceless { "context without a surface" } else { "window" }));
+            if !gbm {
+                swap_interval(display, 1);
+            }
             let gl = glow::Context::from_loader_function(|name| {
                 let c = CString::new(name).unwrap();
                 let p = get_proc(c.as_ptr());
@@ -204,7 +385,30 @@ impl Egl {
             for (name, v) in [("GL_VERSION", glow::VERSION), ("GL_RENDERER", glow::RENDERER), ("GL_VENDOR", glow::VENDOR), ("GL_SHADING_LANGUAGE_VERSION", glow::SHADING_LANGUAGE_VERSION)] {
                 say(format!("{name}: {}", gl.get_parameter_string(v)));
             }
-            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, current_surface: std::cell::Cell::new(surface), config, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, _native: native, _egl: egl, _gles: gles })
+            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, current_surface: std::cell::Cell::new(Some(surface)), config, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, native, _native: fbdev, _egl: egl, _gles: gles })
+        }
+    }
+
+    /// The size of the screen's mode when this context scans out through DRM (`gbm`), else None: the size the caller gave.
+    pub fn scanout_size(&self) -> Option<(i32, i32)> {
+        match &self.native {
+            Native::Scanout(k) => Some(k.borrow().route.mode.size()),
+            _ => None,
+        }
+    }
+
+    /// Another program takes the display (a native port): with `gbm` our DRM master role goes and frames stop reaching the screen
+    /// until `reclaim_display`. Nothing to do on the other windows.
+    pub fn release_display(&self) {
+        if let Native::Scanout(k) = &self.native {
+            k.borrow_mut().release_display();
+        }
+    }
+
+    /// The display is ours again; with `gbm` the next frame sets the mode.
+    pub fn reclaim_display(&self) {
+        if let Native::Scanout(k) = &self.native {
+            k.borrow_mut().reclaim_display();
         }
     }
 
@@ -242,22 +446,22 @@ impl Egl {
     /// The context current on the window surface (true) or on the pbuffer (`add_pbuffer`, false), returning the EGL error code on failure.
     pub fn on_window_with_code(&self, window: bool) -> Result<(), (i32, String)> {
         let surface = if window || self.pbuffer.is_null() { self.surface } else { self.pbuffer };
-        if self.current_surface.get() == surface {
+        if self.current_surface.get() == Some(surface) {
             return Ok(());
         }
         // SAFETY: display, surfaces and context are alive for as long as `self`.
         if unsafe { (self.make_current)(self.display, surface, surface, self.context) } == 0 {
-            self.current_surface.set(std::ptr::null_mut());
+            self.current_surface.set(None);
             let code = unsafe { (self.get_error)() };
             return Err((code, format!("eglMakeCurrent: EGL error 0x{code:x}")));
         }
-        self.current_surface.set(surface);
+        self.current_surface.set(Some(surface));
         Ok(())
     }
 
     /// Re-validates the context binding unconditionally (used during teardown to detect silent context loss).
     pub fn ensure_offscreen_current(&self) -> Result<(), String> {
-        self.current_surface.set(std::ptr::null_mut());
+        self.current_surface.set(None);
         self.on_window(false)
     }
 
@@ -266,11 +470,19 @@ impl Egl {
         self.on_window_with_code(window).map_err(|(_, e)| e)
     }
 
+    /// The frame to the screen: EGL's swap, and with `gbm` the page flip (`brick_gbm::Kms::present`). A context without a surface
+    /// has nothing to swap.
     pub fn swap_with_code(&self) -> Result<(), (i32, String)> {
+        if self.surface.is_null() {
+            return Ok(());
+        }
         // SAFETY: display and surface are alive and current for as long as `self`.
         if unsafe { (self.swap)(self.display, self.surface) } == 0 {
             let code = unsafe { (self.get_error)() };
             return Err((code, format!("eglSwapBuffers: EGL error 0x{code:x}")));
+        }
+        if let Native::Scanout(k) = &self.native {
+            k.borrow_mut().present().map_err(|e| (EGL_BAD_NATIVE_WINDOW, e))?;
         }
         Ok(())
     }
@@ -280,20 +492,32 @@ impl Egl {
     }
 }
 
+/// The code a failed page flip reports through `swap_with_code` (EGL's own for a native window it cannot use).
+pub const EGL_BAD_NATIVE_WINDOW: i32 = 0x300B;
+
 impl Drop for Egl {
     fn drop(&mut self) {
         let null: Handle = std::ptr::null_mut();
         // SAFETY: what `open` made, once, in the order EGL wants; drain pending GPU work
         // (including anything submitted during core unload) before detaching and destroying.
+        // With `gbm`: the CRTC as it was before the EGL surface goes, the GBM surface after it, the device and card last (`Kms`'s drop).
         unsafe {
             if self.on_window(false).is_ok() {
                 self.gl.finish();
             }
             (self.make_current)(self.display, null, null, null);
+            if let Native::Scanout(k) = &self.native {
+                k.borrow_mut().restore();
+            }
             if !self.pbuffer.is_null() {
                 (self.destroy_surface)(self.display, self.pbuffer);
             }
-            (self.destroy_surface)(self.display, self.surface);
+            if !self.surface.is_null() {
+                (self.destroy_surface)(self.display, self.surface);
+            }
+            if let Native::Scanout(k) = &self.native {
+                k.borrow_mut().drop_surface();
+            }
             (self.destroy_context)(self.display, self.context);
             (self.terminate)(self.display);
         }
@@ -371,6 +595,8 @@ pub struct Presenter {
 impl Presenter {
     pub fn new(window: &str, screen: (i32, i32), say: &mut dyn FnMut(String)) -> Result<Presenter, Failure> {
         let egl = Egl::open(window, screen, say)?;
+        // Through DRM the surface is the panel's mode (`brick_gbm::check_mode`); pictures still go top left.
+        let screen = egl.scanout_size().unwrap_or(screen);
         if !egl.es3 {
             return Err(failure("GLES 3", 3, "only GLES 2 here"));
         }
@@ -674,6 +900,21 @@ mod tests {
         );
     }
 
+    /// Mali fbdev (`struct fbdev_window { unsigned short width, height; }`): 4 bytes, width at offset 0, height at 2, in the
+    /// machine's byte order, for every BaseOS panel (640x480, 720x480, 720x720 and the RG28XX's 480x640).
+    #[test]
+    fn fbdev_window_matches_the_mali_blob_layout_on_every_baseos_panel() {
+        assert_eq!(std::mem::size_of::<super::FbdevWindow>(), 4);
+        assert_eq!(std::mem::align_of::<super::FbdevWindow>(), 2);
+        for (w, h) in [(640u16, 480u16), (720, 480), (720, 720), (480, 640)] {
+            let win = super::FbdevWindow { width: w, height: h };
+            // SAFETY: a repr(C) struct of two u16 has no padding (checked above); reading its 4 bytes is defined.
+            let bytes: [u8; 4] = unsafe { std::mem::transmute_copy(&win) };
+            assert_eq!(u16::from_ne_bytes([bytes[0], bytes[1]]), w, "width first");
+            assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), h, "height second");
+        }
+    }
+
     #[test]
     fn compose_pass_letterboxes_smaller_picture_at_top_left_and_respects_gles2() {
         let gl = MockComposeGl::default();
@@ -689,5 +930,19 @@ mod tests {
                 Op::Viewport(0, 0, 1024, 768),
             ]
         );
+    }
+
+    #[test]
+    fn egl_config_selection_prefers_r8g8b8a8_over_r10g10b10a2() {
+        use super::pick_config;
+        // Mali-G31 r20p0 sorts R10 G10 B10 A2 ahead of R8 G8 B8 A8; pick_config must choose R8 G8 B8 A8.
+        assert_eq!(pick_config(&[(10, 10, 10, 2), (8, 8, 8, 8), (5, 6, 5, 0)]), Some(1));
+        assert_eq!(pick_config(&[(10, 10, 10, 2), (8, 8, 8, 0), (8, 8, 8, 8)]), Some(2));
+        // Without RGBA8, prefer RGB8 (A0) and then 5/6/5 over 10-bit surfaces.
+        assert_eq!(pick_config(&[(10, 10, 10, 2), (8, 8, 8, 0), (5, 6, 5, 0)]), Some(1));
+        assert_eq!(pick_config(&[(10, 10, 10, 2), (5, 6, 5, 0)]), Some(1));
+        // Only if the driver offers nothing <= 8-bit per channel do we fall back to 10-bit.
+        assert_eq!(pick_config(&[(10, 10, 10, 2)]), Some(0));
+        assert_eq!(pick_config(&[]), None);
     }
 }

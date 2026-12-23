@@ -1,7 +1,7 @@
 //! Fast-forward and rewind, as both players run them: pocket-core on Linux (`extras`, its frame loop) and Android's player
 //! (`android/player/src/player.rs`). The same choices (Speed, rumble, fan › Fast-forward speed, Rewind), the same shortcuts
-//! (HOME + R2 turns fast-forward on and off, HOME + L2 held plays backwards, `hotkeys`), the same history (`rewind`: one
-//! state back per screen refresh, a minute at most) and the same lines when rewind can't run.
+//! (HOME + R2 turns fast-forward on and off, HOME + L2 held plays backwards, `hotkeys`), the same history (`rewind_recorder`:
+//! backwards in real time, a minute at most) and the same lines when rewind can't run.
 //!
 //! Until 18.11.2026 this lived in `extras` alone and Android's player had neither (ROADMAP „Android-Player wie Karte").
 
@@ -47,7 +47,7 @@ impl Default for FastForward {
 pub const FF_KEY: &str = "ff_speed";
 pub const REWIND_KEY: &str = "rewind";
 
-/// Rewind keeps at most this much memory and this many frames (a minute at 60 fps).
+/// Rewind keeps at most this much memory and this many refreshes of play (a minute at 60 fps).
 pub const REWIND_BYTES: usize = 48 << 20;
 pub const REWIND_FRAMES: usize = 3600;
 
@@ -57,6 +57,13 @@ pub const MAX_FF_RUNS: u32 = 24;
 
 /// What HOME + L2 says when rewind is switched off.
 pub const REWIND_OFF: &str = "Rewind is off. Switch it on under Speed, rumble, fan.";
+
+/// Said once when rewind stops for the running game (`rewind_pace::Off`), and again whenever its shortcut is pressed. The
+/// setting stays as it is.
+pub const REWIND_TOO_SLOW: &str = "Rewind is too slow for this game on this handheld. It stays off for now.";
+pub const REWIND_TOO_LARGE: &str = "This game needs too much memory for rewind.";
+/// Rewind's own thread ended (`rewind_recorder`).
+pub const REWIND_FAILED: &str = "Rewind stopped working. It is back the next time you start the game.";
 
 /// The badge in the top right corner while it runs: "REWIND", "FF 4x"; empty otherwise.
 pub fn badge(back: bool, ff: Option<FastForward>) -> String {
@@ -90,18 +97,18 @@ pub fn last_run(ff: Option<FastForward>, i: u32, runs: u32, spent_ms: f32) -> bo
 pub struct RewindHold {
     /// The shortcut was down on the previous refresh.
     pub was_held: bool,
-    /// Frames stepped back during the current hold.
+    /// States stepped back during the current hold.
     pub rewound: u32,
 }
 
 /// What one refresh does with the rewind shortcut.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Turn {
-    /// Step one state back this refresh.
+    /// Play backwards this refresh.
     pub back: bool,
     /// Said when the shortcut goes down but rewind can't run (Hardcore, or Rewind off).
     pub notice: Option<&'static str>,
-    /// The hold ended after this many frames back: the moment rewound to is the game's now (achievements start over).
+    /// The hold ended after this many states back: the moment rewound to is the game's now (achievements start over).
     pub ended: Option<u32>,
 }
 
@@ -111,9 +118,10 @@ impl RewindHold {
         self.turn_with(held, on, hardcore, None)
     }
 
-    /// Like [`turn`], with an optional `no_states` reason when the core has save states disabled
-    /// (`state_policy::core_no_states` / `hostsys::HostSystem::no_states`): holding rewind never
-    /// stalls emulation and instead reports the reason once per press.
+    /// Like [`turn`], with a reason why this game has no rewind: the core's save states are disabled
+    /// (`state_policy::core_no_states` / `hostsys::HostSystem::no_states`) or rewind stopped for it
+    /// (`rewind_recorder::Recorder::off_notice`). Holding rewind never stalls emulation then and instead
+    /// reports the reason once per press.
     pub fn turn_with(&mut self, held: bool, on: bool, hardcore: bool, no_states: Option<&'static str>) -> Turn {
         let mut t = Turn::default();
         if held && !self.was_held {

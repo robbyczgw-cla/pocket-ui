@@ -7,8 +7,8 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 
 | Category | What is inside |
 |---|---|
-| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, style, theme (eleven colour themes plus 80s, 90s, 2000s and Firefly rooms, shared across Barlow and Retro), text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
-| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. DS and 3DS games in the built-in player use both screens, with the touch screen below, also while it is off. |
+| Look | Layout (Cabinet, Shelf, Easy or Split), appearance, style, theme (eleven colour themes plus 80s, 90s, 2000s and Firefly rooms, shared across Barlow and Retro), text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
+| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. DS games in the built-in player use both screens, with the touch screen below, also while it is off. 3DS, GameCube, Wii, PS2, Xbox and arcade games play in emulator apps you install yourself, and those apps have their own second-screen settings. |
 | Controls | Buttons (Button symbols and Game buttons: Auto, Xbox or Nintendo, in case A and B are swapped in games) and Game rumble (global On/Off; Off overrides each game's own Rumble option). Pair external controllers in Android's settings. |
 | Playing | Emulators (pick the player or app per console, plus pause menu in emulator apps), Remind me where I was, screen frames, Photos of big moments and RetroAchievements. |
 | Games | Shelf space, RomM, Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Systems on the shelf, Hidden games (restore titles you hid from the shelf), Curator, Screenshots and Ports & apps. |
@@ -18,7 +18,7 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 
 ## Choose a look
 
-Open Settings → Look → **Layout** to choose Shelf, Easy, Split or Cabinet. If you used Minimal or Cards, your shelf
+Open Settings → Look → **Layout** to choose Cabinet, Shelf, Easy or Split. If you used Minimal or Cards, your shelf
 now opens in Split.
 
 ## Emulators

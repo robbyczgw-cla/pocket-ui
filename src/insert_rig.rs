@@ -874,6 +874,7 @@ macro_rules! bytes {
     };
 }
 
+#[cfg(not(feature = "mini-rigs"))]
 const RIGS: &[Row] = &[
     (&["psx", "ps1", "playstation"], bytes!("psx", "rig.json"), bytes!("psx", "base.png"), Some(bytes!("psx", "over.png")), Some(bytes!("psx", "top.png")), Some(bytes!("psx", "under.png"))),
     (&["ps2", "playstation2"], bytes!("ps2", "rig.json"), bytes!("ps2", "base.png"), Some(bytes!("ps2", "over.png")), Some(bytes!("ps2", "tray.png")), None),
@@ -930,32 +931,74 @@ const RIGS: &[Row] = &[
     (&["psvita"], bytes!("psvita", "rig.json"), bytes!("psvita", "base.png"), None, None, None),
 ];
 
+/// pocket-ui mini (`mini-rigs`): only the rigs of the systems the mini runs. A pixel-art rig's closed frame stands as its
+/// base (the scene draws it from its frames alone, `insert_scene::Rigged::of_files`), so none of its photo layers is in
+/// the binary; the systems without a pixel-art rig yet keep their photo rig, as in pocket-ui.
+#[cfg(feature = "mini-rigs")]
+const RIGS: &[Row] = &[
+    (&["psx", "ps1", "playstation"], bytes!("psx", "rig.json"), bytes!("psx", "pixel_closed.png"), None, None, None),
+    (&["snes", "sfc", "snesh", "satellaview", "sufami"], bytes!("snes", "rig.json"), bytes!("snes", "pixel_closed.png"), None, None, None),
+    (&["snes-us"], bytes!("snes-us", "rig.json"), bytes!("snes-us", "pixel_closed.png"), None, None, None),
+    (&["gba"], bytes!("gba", "rig.json"), bytes!("gba", "pixel_closed.png"), None, None, None),
+    (&["gba-sp"], bytes!("gba-sp", "rig.json"), bytes!("gba-sp", "pixel_closed.png"), None, None, None),
+    (&["gb"], bytes!("gb", "rig.json"), bytes!("gb", "pixel_closed.png"), None, None, None),
+    (&["gbc"], bytes!("gbc", "rig.json"), bytes!("gbc", "pixel_closed.png"), None, None, None),
+    (&["gamegear"], bytes!("gamegear", "rig.json"), bytes!("gamegear", "pixel_closed.png"), None, None, None),
+    (&["megadrive", "genesis", "megadrive-japan"], bytes!("megadrive", "rig.json"), bytes!("megadrive", "pixel_closed.png"), None, None, None),
+    (&["pcengine"], bytes!("pcengine", "rig.json"), bytes!("pcengine", "pixel_closed.png"), None, None, None),
+    (&["mastersystem"], bytes!("mastersystem", "rig.json"), bytes!("mastersystem", "pixel_closed.png"), None, None, None),
+    (&["nes"], bytes!("nes", "rig.json"), bytes!("nes", "pixel_closed.png"), None, None, None),
+    (&["famicom"], bytes!("famicom", "rig.json"), bytes!("famicom", "pixel_closed.png"), None, None, None),
+    (&["ngpc"], bytes!("ngpc", "rig.json"), bytes!("ngpc", "base.png"), None, None, None),
+    (&["wonderswan", "wonderswancolor"], bytes!("wonderswan", "rig.json"), bytes!("wonderswan", "base.png"), None, None, None),
+    (&["atari2600"], bytes!("atari2600", "rig.json"), bytes!("atari2600", "base.png"), Some(bytes!("atari2600", "over.png")), None, None),
+    (&["atarilynx", "lynx"], bytes!("atarilynx", "rig.json"), bytes!("atarilynx", "base.png"), None, None, None),
+    (&["virtualboy"], bytes!("virtualboy", "rig.json"), bytes!("virtualboy", "base.png"), Some(bytes!("virtualboy", "over.png")), None, None),
+    (&["pokemini"], bytes!("pokemini", "rig.json"), bytes!("pokemini", "base.png"), None, None, None),
+    (&["segacd", "megacd", "megacdjp"], bytes!("segacd", "rig.json"), bytes!("segacd", "base.png"), Some(bytes!("segacd", "over.png")), Some(bytes!("segacd", "tray.png")), None),
+    (&["neogeo", "neogeoaes"], bytes!("neogeo", "rig.json"), bytes!("neogeo", "base.png"), Some(bytes!("neogeo", "over.png")), None, None),
+];
+
 /// Every compiled-in rig, by its first name.
 pub fn rig_ids() -> impl Iterator<Item = &'static str> {
     RIGS.iter().map(|r| r.0[0])
 }
 
 /// The consoles that turn round from their front to their back first ([`Files::front`]).
+#[cfg(not(feature = "mini-rigs"))]
 const FRONTS: &[(&str, &[u8])] = &[("psp", bytes!("psp", "front.png"))];
+#[cfg(feature = "mini-rigs")]
+const FRONTS: &[(&str, &[u8])] = &[];
 
 /// Compiled-in registered pixel-art multi-frame rigs (`closed`, `half`, `open`, optional `led`).
 pub(crate) const PIXEL_FRAMES: &[(&str, (&[u8], &[u8], &[u8], Option<&[u8]>))] = &[
     ("psx", (bytes!("psx", "pixel_closed.png"), bytes!("psx", "pixel_half.png"), bytes!("psx", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("gamecube", (bytes!("gamecube", "pixel_closed.png"), bytes!("gamecube", "pixel_half.png"), bytes!("gamecube", "pixel_open.png"), None)),
     ("gba-sp", (bytes!("gba-sp", "pixel_closed.png"), bytes!("gba-sp", "pixel_half.png"), bytes!("gba-sp", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("saturn", (bytes!("saturn", "pixel_closed.png"), bytes!("saturn", "pixel_half.png"), bytes!("saturn", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("dreamcast", (bytes!("dreamcast", "pixel_closed.png"), bytes!("dreamcast", "pixel_half.png"), bytes!("dreamcast", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("ps2", (bytes!("ps2", "pixel_closed.png"), bytes!("ps2", "pixel_half.png"), bytes!("ps2", "pixel_open.png"), Some(bytes!("ps2", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("nds", (bytes!("nds", "pixel_closed.png"), bytes!("nds", "pixel_half.png"), bytes!("nds", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("3ds", (bytes!("3ds", "pixel_closed.png"), bytes!("3ds", "pixel_half.png"), bytes!("3ds", "pixel_open.png"), None)),
+    #[cfg(not(feature = "mini-rigs"))]
     ("psp", (bytes!("psp", "pixel_closed.png"), bytes!("psp", "pixel_half.png"), bytes!("psp", "pixel_open.png"), None)),
     ("nes", (bytes!("nes", "pixel_closed.png"), bytes!("nes", "pixel_half.png"), bytes!("nes", "pixel_open.png"), Some(bytes!("nes", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("n64", (bytes!("n64", "pixel_closed.png"), bytes!("n64", "pixel_half.png"), bytes!("n64", "pixel_open.png"), Some(bytes!("n64", "pixel_led.png")))),
     ("snes", (bytes!("snes", "pixel_closed.png"), bytes!("snes", "pixel_half.png"), bytes!("snes", "pixel_open.png"), Some(bytes!("snes", "pixel_led.png")))),
     ("megadrive", (bytes!("megadrive", "pixel_closed.png"), bytes!("megadrive", "pixel_half.png"), bytes!("megadrive", "pixel_open.png"), Some(bytes!("megadrive", "pixel_led.png")))),
     ("gba", (bytes!("gba", "pixel_closed.png"), bytes!("gba", "pixel_half.png"), bytes!("gba", "pixel_open.png"), Some(bytes!("gba", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("wii", (bytes!("wii", "pixel_closed.png"), bytes!("wii", "pixel_half.png"), bytes!("wii", "pixel_open.png"), Some(bytes!("wii", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("ps3", (bytes!("ps3", "pixel_closed.png"), bytes!("ps3", "pixel_half.png"), bytes!("ps3", "pixel_open.png"), Some(bytes!("ps3", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("wiiu", (bytes!("wiiu", "pixel_closed.png"), bytes!("wiiu", "pixel_half.png"), bytes!("wiiu", "pixel_open.png"), Some(bytes!("wiiu", "pixel_led.png")))),
     ("gb", (bytes!("gb", "pixel_closed.png"), bytes!("gb", "pixel_half.png"), bytes!("gb", "pixel_open.png"), Some(bytes!("gb", "pixel_led.png")))),
     ("gbc", (bytes!("gbc", "pixel_closed.png"), bytes!("gbc", "pixel_half.png"), bytes!("gbc", "pixel_open.png"), Some(bytes!("gbc", "pixel_led.png")))),
@@ -964,6 +1007,7 @@ pub(crate) const PIXEL_FRAMES: &[(&str, (&[u8], &[u8], &[u8], Option<&[u8]>))] =
     ("mastersystem", (bytes!("mastersystem", "pixel_closed.png"), bytes!("mastersystem", "pixel_half.png"), bytes!("mastersystem", "pixel_open.png"), Some(bytes!("mastersystem", "pixel_led.png")))),
     ("gamegear", (bytes!("gamegear", "pixel_closed.png"), bytes!("gamegear", "pixel_half.png"), bytes!("gamegear", "pixel_open.png"), Some(bytes!("gamegear", "pixel_led.png")))),
     ("pcengine", (bytes!("pcengine", "pixel_closed.png"), bytes!("pcengine", "pixel_half.png"), bytes!("pcengine", "pixel_open.png"), Some(bytes!("pcengine", "pixel_led.png")))),
+    #[cfg(not(feature = "mini-rigs"))]
     ("xbox", (bytes!("xbox", "pixel_closed.png"), bytes!("xbox", "pixel_half.png"), bytes!("xbox", "pixel_open.png"), Some(bytes!("xbox", "pixel_led.png")))),
 ];
 

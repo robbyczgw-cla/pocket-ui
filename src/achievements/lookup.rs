@@ -20,6 +20,30 @@ pub const FRESH_FOR: u64 = 3600;
 /// How long "RetroAchievements doesn't know this game" is trusted.
 pub const UNKNOWN_FOR: u64 = 7 * 24 * 3600;
 
+/// Why a lookup brought nothing: whether asking again soon can bring more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// The file has no RetroAchievements hash and none is kept for it: a disc image that can't be hashed, or a placeholder
+    /// of Android's handheld view. The same file gives the same answer however often it is asked.
+    Unhashable,
+    /// Nothing came this time, and why: no connection, a server that refused, a file that can't be opened right now.
+    Unanswered(String),
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Miss::Unhashable => f.write_str("unidentified"),
+            Miss::Unanswered(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Whether a kept hash and id name the game, so that a lookup needs no hash of the file ([`identify`]).
+pub fn names_game(hash: &str, game_id: u32) -> bool {
+    !hash.is_empty() && game_id != 0
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct ConsoleProgress {
     updated: u64,
@@ -78,17 +102,17 @@ fn console_progress(transport: &dyn Transport, data_dir: &Path, account: &Accoun
     }
 }
 
-/// Looks the game up and keeps the answer. None when the system has no achievements, the ROM can't be hashed or the
-/// server couldn't be asked; Some(summary with game_id 0) when RetroAchievements doesn't know the game. `fresh`: the
+/// Looks the game up and keeps the answer. A [`Miss`] when the system has no achievements, the ROM can't be hashed or the
+/// server couldn't be asked; a summary with game_id 0 when RetroAchievements doesn't know the game. `fresh`: the
 /// numbers from the server now, not from the console's kept list (after a game ended).
-pub fn lookup(transport: &dyn Transport, data_dir: &Path, account: &Account, system: &str, rom: &Path, now: u64, fresh: bool) -> Option<Summary> {
-    let console = consoles::console_id(system)?;
+pub fn lookup(transport: &dyn Transport, data_dir: &Path, account: &Account, system: &str, rom: &Path, now: u64, fresh: bool) -> Result<Summary, Miss> {
+    let console = consoles::console_id(system).ok_or(Miss::Unhashable)?;
     let user = Some(account.username.as_str());
     let known = Summary::load_for(data_dir, user, system, rom);
     // The list of this very file knows its hash for sure; the tally (by file name) may be another folder's game of that name.
     let listed = GameSet::load_for(data_dir, user, system, rom).filter(|s| !s.hash.is_empty() && s.game_id != 0);
     let kept = listed.map(|s| (s.hash, s.game_id)).or_else(|| known.as_ref().map(|s| (s.hash.clone(), s.game_id)));
-    let (hash, game_id) = identify(transport, data_dir, console, rom, kept, fresh).ok()?;
+    let (hash, game_id) = identify(transport, data_dir, console, rom, kept, fresh)?;
     // A tally of another game (a different id) says nothing about this one's numbers.
     let known = known.filter(|k| k.game_id == game_id && (k.hash.is_empty() || k.hash.eq_ignore_ascii_case(&hash)));
     if game_id == 0 {
@@ -99,10 +123,11 @@ pub fn lookup(transport: &dyn Transport, data_dir: &Path, account: &Account, sys
             ..Default::default()
         };
         s.save_for(data_dir, user, system, rom);
-        return Some(s);
+        return Ok(s);
     }
     let newer_than = known.as_ref().map_or(0, |k| k.updated);
-    let list = console_progress(transport, data_dir, account, console, now, newer_than, fresh)?;
+    let list = console_progress(transport, data_dir, account, console, now, newer_than, fresh)
+        .ok_or_else(|| Miss::Unanswered("no progress list".into()))?;
     let p = list.iter().find(|p| p.game_id == game_id);
     let s = Summary {
         game_id,
@@ -112,17 +137,17 @@ pub fn lookup(transport: &dyn Transport, data_dir: &Path, account: &Account, sys
         unlocked: p.map_or(0, |p| p.unlocked),
         updated: now,
     };
-    keep_unless_newer(&s, data_dir, user, system, rom, now)
+    Ok(keep_unless_newer(&s, data_dir, user, system, rom, now))
 }
 
 /// Keeps `s` unless the game's tally changed since this lookup began at `started` (a game played meanwhile wrote a newer
 /// one): that one is the answer then, never taken back by an older question.
-fn keep_unless_newer(s: &Summary, data_dir: &Path, user: Option<&str>, system: &str, rom: &Path, started: u64) -> Option<Summary> {
+fn keep_unless_newer(s: &Summary, data_dir: &Path, user: Option<&str>, system: &str, rom: &Path, started: u64) -> Summary {
     match Summary::load_for(data_dir, user, system, rom).filter(|l| l.updated > started && l.game_id == s.game_id) {
-        Some(newer) => Some(newer),
+        Some(newer) => newer,
         None => {
             s.save_for(data_dir, user, system, rom);
-            Some(s.clone())
+            s.clone()
         }
     }
 }
@@ -132,26 +157,30 @@ fn keep_unless_newer(s: &Summary, data_dir: &Path, user: Option<&str>, system: &
 /// same hash, so a translation patched in or a ROM replaced since is identified anew. A placeholder of Android's handheld
 /// view has no bytes to hash: only a hash a session of the game brought counts, and without one the game stays
 /// unidentified (never "unknown to RetroAchievements").
-fn identify(transport: &dyn Transport, data_dir: &Path, console: u32, rom: &Path, kept: Option<(String, u32)>, fresh: bool) -> Result<(String, u32), String> {
+fn identify(transport: &dyn Transport, data_dir: &Path, console: u32, rom: &Path, kept: Option<(String, u32)>, fresh: bool) -> Result<(String, u32), Miss> {
     let unhashable = super::is_placeholder(rom) && !consoles::hashes_file_name(console);
     identify_as(transport, data_dir, console, rom, kept, fresh, unhashable)
 }
 
 /// [`identify`], told whether the file can't be hashed (a placeholder).
-fn identify_as(transport: &dyn Transport, data_dir: &Path, console: u32, rom: &Path, kept: Option<(String, u32)>, fresh: bool, unhashable: bool) -> Result<(String, u32), String> {
-    let kept = kept.filter(|(h, id)| !h.is_empty() && *id != 0);
+fn identify_as(transport: &dyn Transport, data_dir: &Path, console: u32, rom: &Path, kept: Option<(String, u32)>, fresh: bool, unhashable: bool) -> Result<(String, u32), Miss> {
+    let kept = kept.filter(|(h, id)| names_game(h, *id));
     if unhashable {
-        return kept.ok_or_else(|| "unidentified".to_string());
+        return kept.ok_or(Miss::Unhashable);
     }
     if let Some(k) = kept.as_ref().filter(|_| !fresh) {
         return Ok(k.clone());
     }
     let patches = crate::softpatch::active_patches(data_dir, rom);
-    let hash = super::hash_rom_with_patches(console, rom, &patches).ok_or_else(|| "hash".to_string())?;
+    let hash = super::hash_rom_with_patches(console, rom, &patches).ok_or_else(|| match std::fs::File::open(rom) {
+        // Not there right now (its card is out): nothing said about the file itself.
+        Err(e) => Miss::Unanswered(format!("can't read the file: {e}")),
+        Ok(_) => Miss::Unhashable,
+    })?;
     if let Some(k) = kept.filter(|(h, _)| h.eq_ignore_ascii_case(&hash)) {
         return Ok(k);
     }
-    let id = api::resolve_hash(transport, &hash)?;
+    let id = api::resolve_hash(transport, &hash).map_err(Miss::Unanswered)?;
     Ok((hash, id))
 }
 
@@ -185,10 +214,8 @@ pub fn lookup_game_set(
     rom: &Path,
     now: u64,
     fresh: bool,
-) -> Result<GameSet, String> {
-    let Some(console) = consoles::console_id(system) else {
-        return Err("unsupported".into());
-    };
+) -> Result<GameSet, Miss> {
+    let console = consoles::console_id(system).ok_or(Miss::Unhashable)?;
     let user = Some(account.username.as_str());
     let cached = GameSet::load_for(data_dir, user, system, rom);
     let known_summary = Summary::load_for(data_dir, user, system, rom);
@@ -221,9 +248,9 @@ pub fn lookup_game_set(
         let _ = keep_unless_newer(&empty.summary(), data_dir, user, system, rom, now);
         return Ok(empty);
     }
-    let set_data = api::game_sets(transport, account, game_id, &hash)?;
-    let soft_ids: std::collections::HashSet<u32> = api::user_unlocks(transport, account, game_id, false)?.into_iter().collect();
-    let hard_ids: std::collections::HashSet<u32> = api::user_unlocks(transport, account, game_id, true)?.into_iter().collect();
+    let set_data = api::game_sets(transport, account, game_id, &hash).map_err(Miss::Unanswered)?;
+    let soft_ids: std::collections::HashSet<u32> = api::user_unlocks(transport, account, game_id, false).map_err(Miss::Unanswered)?.into_iter().collect();
+    let hard_ids: std::collections::HashSet<u32> = api::user_unlocks(transport, account, game_id, true).map_err(Miss::Unanswered)?.into_iter().collect();
     let mut set = GameSet {
         game_id: if set_data.game_id != 0 { set_data.game_id } else { game_id },
         title: set_data.title,
@@ -304,14 +331,14 @@ mod tests {
             2
         );
         // No achievements for PICO-8; nothing asked.
-        assert_eq!(lookup(&mock, &dir, &account, "pico-8", &rom, 0, false), None);
+        assert_eq!(lookup(&mock, &dir, &account, "pico-8", &rom, 0, false), Err(Miss::Unhashable));
         // Unknown game: kept as such for a week.
         let unknown = Mock::new(vec![("gameid", Response::ok(r#"{"Success":true,"GameID":0}"#))]);
         let u = lookup(&unknown, &dir, &account, "gbc", &rom, 50, false).unwrap();
         assert_eq!((u.game_id, u.text()), (0, None));
         assert!(!wanted(Some(&u), 50 + UNKNOWN_FOR) && wanted(Some(&u), 51 + UNKNOWN_FOR));
         // Offline: nothing new, nothing written.
-        assert_eq!(lookup(&Mock::new(vec![]), &dir, &account, "nes", &rom, 0, false), None);
+        assert!(matches!(lookup(&Mock::new(vec![]), &dir, &account, "nes", &rom, 0, false), Err(Miss::Unanswered(_))));
     }
 
     /// After a game: the numbers from the server, not the console's kept list; and a kept list older than the game's own
@@ -337,8 +364,28 @@ mod tests {
         // pocket-core keeps 20 after playing; the console's list (kept at 1200, 15) is older: asked again, never used.
         Summary { game_id: 1234, hash: Summary::load(&dir, "gb", &rom).unwrap().hash, total: 40, unlocked: 20, updated: 1300, ..Default::default() }.save(&dir, "gb", &rom);
         let offline = Mock::new(vec![]);
-        assert_eq!(lookup(&offline, &dir, &account, "gb", &rom, 1400, false), None, "offline: nothing written");
+        assert!(matches!(lookup(&offline, &dir, &account, "gb", &rom, 1400, false), Err(Miss::Unanswered(_))), "offline: nothing written");
         assert_eq!(Summary::load(&dir, "gb", &rom).unwrap().unlocked, 20, "the game's own tally stays");
+    }
+
+    /// Why a lookup brought nothing decides whether it is asked again: a disc image without a hash is the same the next
+    /// time (and nothing is asked of the server), a server that didn't answer or a file that isn't there may be back.
+    #[test]
+    fn a_lookup_says_whether_the_file_or_the_moment_was_the_reason() {
+        let dir = TestDir::new("ra-lookup-miss");
+        let account = Account { username: "Alex".into(), token: "Tk".into(), ..Default::default() };
+        let disc = dir.join("Disc.chd");
+        std::fs::write(&disc, b"not a disc image").unwrap();
+        let server = Mock::new(vec![]);
+        assert_eq!(lookup(&server, &dir, &account, "ps2", &disc, 1000, false), Err(Miss::Unhashable));
+        assert_eq!(lookup_game_set(&server, &dir, &account, "ps2", &disc, 1000, false), Err(Miss::Unhashable));
+        assert!(server.asked.lock().unwrap().is_empty(), "no hash: nothing goes out");
+        let gone = dir.join("Gone.gb");
+        assert!(matches!(lookup(&server, &dir, &account, "gb", &gone, 1000, false), Err(Miss::Unanswered(_))), "its card is out");
+        let rom = dir.join("Game.gb");
+        std::fs::write(&rom, vec![7u8; 4096]).unwrap();
+        assert!(matches!(lookup(&server, &dir, &account, "gb", &rom, 1000, false), Err(Miss::Unanswered(_))), "no answer");
+        assert!(matches!(lookup_game_set(&server, &dir, &account, "gb", &rom, 1000, false), Err(Miss::Unanswered(_))), "no answer");
     }
 
     #[test]
@@ -502,7 +549,7 @@ mod tests {
         let server = ByHash { games: vec![(old.clone(), 1234, vec![1, 2], vec![1]), (new.clone(), 5678, vec![5, 6, 7], vec![])], asked: Default::default() };
         let progress = |id: u32, n: u32| Response::ok(format!(r#"{{"Success":true,"Response":{{"{id}":{{"Achievements":10,"Unlocked":{n},"UnlockedHardcore":0}}}}}}"#));
         let first = Mock::new(vec![("gameid", Response::ok(r#"{"Success":true,"GameID":1234}"#)), ("allprogress", progress(1234, 4))]);
-        assert_eq!(lookup(&first, &dir, &account, "gb", &rom, 1000, false).map(|s| (s.game_id, s.unlocked)), Some((1234, 4)));
+        assert_eq!(lookup(&first, &dir, &account, "gb", &rom, 1000, false).map(|s| (s.game_id, s.unlocked)), Ok((1234, 4)));
         assert_eq!(lookup_game_set(&server, &dir, &account, "gb", &rom, 1000, false).unwrap().game_id, 1234);
 
         // The player drops in another ROM under the same name and plays it.
@@ -514,7 +561,7 @@ mod tests {
         assert_eq!((set.game_id, set.total(), set.hash.as_str()), (5678, 3, new.as_str()));
         // The same file hashed again with the same bytes: its id is reused, nothing asked twice.
         let again = Mock::new(vec![("allprogress", progress(5678, 3))]);
-        assert_eq!(lookup(&again, &dir, &account, "gb", &rom, 1200, true).map(|s| s.game_id), Some(5678));
+        assert_eq!(lookup(&again, &dir, &account, "gb", &rom, 1200, true).map(|s| s.game_id), Ok(5678));
         assert!(again.asked.lock().unwrap().iter().all(|r| !r.post_data.as_deref().unwrap_or_default().starts_with("r=gameid")));
         // A kept list of another game than the newer tally names is fetched again.
         let list_of = |game_id: u32, updated: u64| GameSet { game_id, updated, achievements: vec![Trophy::default()], ..Default::default() };
@@ -571,11 +618,11 @@ mod tests {
         let (a, b) = (player("Alpha"), player("Bravo"));
         let progress = Response::ok(r#"{"Success":true,"Response":{"1234":{"Achievements":40,"Unlocked":12,"UnlockedHardcore":0}}}"#);
         let online = Mock::new(vec![("gameid", Response::ok(r#"{"Success":true,"GameID":1234}"#)), ("allprogress", progress)]);
-        assert_eq!(lookup(&online, &dir, &a, "gb", &rom, 1000, false).map(|s| s.unlocked), Some(12));
+        assert_eq!(lookup(&online, &dir, &a, "gb", &rom, 1000, false).map(|s| s.unlocked), Ok(12));
         assert_eq!(Summary::load_for(&dir, Some("Bravo"), "gb", &rom), None, "A's tally is A's");
         // B within the hour, the server's list unreachable: nothing, never A's numbers.
         let no_list = Mock::new(vec![("gameid", Response::ok(r#"{"Success":true,"GameID":1234}"#))]);
-        assert_eq!(lookup(&no_list, &dir, &b, "gb", &rom, 1010, false), None);
+        assert!(matches!(lookup(&no_list, &dir, &b, "gb", &rom, 1010, false), Err(Miss::Unanswered(_))));
         assert_eq!(Summary::load_for(&dir, Some("Bravo"), "gb", &rom), None);
         assert_eq!(Summary::load_for(&dir, Some("alpha"), "gb", &rom).map(|s| s.unlocked), Some(12), "A keeps its own, by user name in any case");
     }

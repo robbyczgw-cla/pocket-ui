@@ -37,6 +37,12 @@ public final class LowerManualPagerTest {
         words();
         labelsFit();
         cache();
+        pinchZoomAndViewportRoundtrip();
+        multiMapAndSharedPaths();
+        markdownWalkthroughAndChapters();
+        schemaV2BookmarkJsonRoundtrip();
+        intentBudgetClampsHugeMapLists();
+        intentBudgetDropsOversizedBookmarkJson();
         System.out.println("LowerManualPagerTest ok (" + checks + " checks)");
     }
 
@@ -538,6 +544,209 @@ public final class LowerManualPagerTest {
             cache.retain(LowerManualPager.keepPages(page, 40));
             require(cache.size() <= LowerManualPager.CACHE_PAGES, "never more than three");
         }
+    }
+
+    static void pinchZoomAndViewportRoundtrip() {
+        require(near(LowerManualPager.clampZoom(0.4f), 1.0f), "clamp below min");
+        require(near(LowerManualPager.clampZoom(9.5f), 4.0f), "clamp above max");
+        require(near(LowerManualPager.clampZoom(Float.NaN), 1.0f), "NaN falls back to 1x");
+        require(near(LowerManualPager.clampZoom(Float.POSITIVE_INFINITY), 1.0f), "Inf falls back to 1x");
+        require("2.5x".equals(LowerManualPager.zoomLabel(2.5f)), "zoom label");
+
+        // Continuous pinch-to-zoom keeps the focal pixel pinned in place.
+        float fitW = 1000f, viewW = 1000f;
+        float off1 = 0f;
+        float focalX = 720f;
+        float z1 = 1.0f, z2 = 2.4f;
+        float off2 = LowerManualPager.pinchOffset(focalX, off1, z1, z2, fitW, viewW);
+        // Image coord under focal before: (720 - 0) / 1.0 = 720. After: off2 + 720 * 2.4 should equal focalX (when unclamped).
+        float focalAfter = off2 + 720f * z2;
+        require(Math.abs(focalAfter - focalX) < 1.0f, "pinch keeps focal point pinned: " + focalAfter + " vs " + focalX);
+
+        // Schema v2 normalized viewport roundtrip across 1920x1080 -> 1024x768.
+        int zm = LowerManualPager.zoomToMilli(2.75f);
+        require(zm == 2750, "zoomToMilli");
+        require(near(LowerManualPager.milliToZoom(zm), 2.75f), "milliToZoom");
+        require(near(LowerManualPager.milliToZoom(0), 1.0f), "zero milli zoom -> 1.0");
+
+        float content1920 = 1920f * 2.5f;
+        float off1920 = -1800f;
+        int panMilli = LowerManualPager.panToMilli(off1920, content1920, 1920f);
+        require(panMilli > 500 && panMilli < 1000, "normalized pan center: " + panMilli);
+        float restored1024 = LowerManualPager.milliToPan(panMilli, 1024f * 2.5f, 1024f);
+        int panMilliAgain = LowerManualPager.panToMilli(restored1024, 1024f * 2.5f, 1024f);
+        require(Math.abs(panMilli - panMilliAgain) <= 2, "cross-resolution pan roundtrip: " + panMilli + " vs " + panMilliAgain);
+    }
+
+    static void multiMapAndSharedPaths() throws IOException {
+        File dir = Files.createTempDirectory("lower-maps").toFile();
+        File shared = new File(dir, "_shared");
+        shared.mkdirs();
+        File m1 = new File(dir, "Emerald_Overworld.png");
+        File m2 = new File(shared, "Type_Chart.png");
+        File missing = new File(dir, "missing.png");
+        write(m1, new byte[]{1, 2, 3});
+        write(m2, new byte[]{4, 5, 6});
+
+        String list = m1.getPath() + "\n" + m2.getPath() + "\n" + missing.getPath() + "\n" + m1.getPath();
+        String[] paths = LowerManualPager.splitPaths(list, m1.getPath());
+        require(paths.length == 2, "deduplicates and skips missing: " + paths.length);
+        require(paths[0].equals(m1.getPath()) && paths[1].equals(m2.getPath()), "preserves priority order");
+        require(!LowerManualPager.isSharedPath(paths[0]) && LowerManualPager.isSharedPath(paths[1]), "detects _shared");
+        require("Emerald Overworld".equals(LowerManualPager.fileLabel(paths[0])), "clean label: " + LowerManualPager.fileLabel(paths[0]));
+        require("Type Chart (Shared)".equals(LowerManualPager.fileLabel(paths[1])), "shared label: " + LowerManualPager.fileLabel(paths[1]));
+        require(LowerManualPager.itemLabel(1, paths).startsWith("2 / 2"), "multi-map label: " + LowerManualPager.itemLabel(1, paths));
+
+        // Bounded text file reader respects MAX_GUIDE_TEXT_BYTES.
+        File md = new File(dir, "walkthrough.md");
+        write(md, "# Title\nHello".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String read = LowerManualPager.readTextFileBounded(md.getPath(), LowerManualPager.MAX_GUIDE_TEXT_BYTES);
+        require("# Title\nHello".equals(read), "reads valid UTF-8 guide");
+        require(LowerManualPager.readTextFileBounded(md.getPath(), 4) == null, "rejects oversized guide");
+        require(LowerManualPager.readTextFileBounded(missing.getPath(), 1024) == null, "rejects missing guide");
+    }
+
+    static void markdownWalkthroughAndChapters() {
+        String md = "# World Guide\n"
+            + "\n"
+            + "Intro with **bold** and `code` and [link](https://example.com).\n"
+            + "## Chapter 1: Forest\n"
+            + "- First item\n"
+            + "> Quiet tip\n"
+            + "```\n"
+            + "# Not a chapter inside code\n"
+            + "```\n"
+            + "<!--\n"
+            + "## Not a chapter inside comment\n"
+            + "-->\n"
+            + "| Type | Weak |\n"
+            + "| --- | --- |\n"
+            + "| Fire | Water |\n"
+            + "## Chapter 2: Castle\n"
+            + "Final line";
+        LowerManualPager.WalkthroughParsed parsed = LowerManualPager.parseWalkthrough("quest.md", md);
+        require(parsed.markdown, "detects markdown");
+        require(parsed.sections.length == 3, "extracts only real #/## headings: " + parsed.sections.length);
+        require("World Guide".equals(parsed.sections[0].title) && parsed.sections[0].sourceLine == 0, "h1 anchor");
+        require("Chapter 1: Forest".equals(parsed.sections[1].title) && parsed.sections[1].sourceLine == 3, "h2 ch1 anchor");
+        require("Chapter 2: Castle".equals(parsed.sections[2].title) && parsed.sections[2].sourceLine == 15, "h2 ch2 anchor");
+        require(LowerManualPager.nextSectionLine(parsed.sections, 0) == 3, "next section from 0 -> 3");
+        require(LowerManualPager.nextSectionLine(parsed.sections, 3) == 15, "next section from 3 -> 15");
+        require(LowerManualPager.nextSectionLine(parsed.sections, 15) == -1, "no section after last");
+        require(LowerManualPager.prevSectionLine(parsed.sections, 15) == 3, "prev section from 15 -> 3");
+        require(LowerManualPager.prevSectionLine(parsed.sections, 0) == -1, "no section before 0");
+
+        // Plain text keeps exact lines and no sections.
+        LowerManualPager.WalkthroughParsed txt = LowerManualPager.parseWalkthrough("quest.txt", "# Not md\nLine 2");
+        require(!txt.markdown && txt.sections.length == 0 && txt.lines.length == 2, "plain text preserves raw lines");
+    }
+
+    static void schemaV2BookmarkJsonRoundtrip() {
+        LowerManualPager.Bookmark b = new LowerManualPager.Bookmark();
+        b.tab = LowerManualPager.MAP;
+        b.manualPage = 5;
+        b.manualZoomMilli = 1800;
+        b.manualPanXMilli = 410;
+        b.manualPanYMilli = 620;
+        b.mapIndex = 2;
+        b.activeMap = "Type \"Chart\"_v2.png";
+        b.mapZoomMilli = 2750;
+        b.mapPanXMilli = 710;
+        b.mapPanYMilli = 290;
+        b.guideLine = 84;
+        b.guideSubline = 1;
+        b.activeGuide = "Emerald Quest.md";
+
+        String json = LowerManualPager.encodeBookmarkJson(b);
+        require(json.contains("\"version\":2"), "v2 schema version: " + json);
+        require(json.contains("\"active_tab\":\"map\""), "active_tab encoded: " + json);
+
+        LowerManualPager.Bookmark rt = LowerManualPager.parseBookmarkJson(json);
+        require(rt.tab == LowerManualPager.MAP, "tab roundtrip");
+        require(rt.manualPage == 5 && rt.manualZoomMilli == 1800 && rt.manualPanXMilli == 410 && rt.manualPanYMilli == 620, "manual view roundtrip");
+        require(rt.mapIndex == 2 && "Type \"Chart\"_v2.png".equals(rt.activeMap), "escaped map name roundtrip: " + rt.activeMap);
+        require(rt.mapZoomMilli == 2750 && rt.mapPanXMilli == 710 && rt.mapPanYMilli == 290, "map view roundtrip");
+        require(rt.guideLine == 84 && rt.guideSubline == 1 && "Emerald Quest.md".equals(rt.activeGuide), "guide position roundtrip");
+
+        // Corrupt / empty / out-of-range JSON never throws and clamps cleanly.
+        LowerManualPager.Bookmark bad = LowerManualPager.parseBookmarkJson("{bad json");
+        require(bad.tab == LowerManualPager.NONE && bad.mapZoomMilli == 1000, "corrupt JSON safe defaults");
+        LowerManualPager.Bookmark clamped = LowerManualPager.parseBookmarkJson("{\"map_view\":{\"zoom_milli\":99999,\"pan_x_milli\":5000}}");
+        require(clamped.mapZoomMilli == 4000 && clamped.mapPanXMilli == 1000, "out-of-range viewport clamped");
+    }
+
+    static void intentBudgetClampsHugeMapLists() {
+        // 3,500 map paths of ~200 chars each (~1.4 MiB UTF-16) would exceed Android's 1 MiB Binder transaction limit.
+        StringBuilder pad = new StringBuilder();
+        for (int k = 0; k < 140; k++) pad.append('x');
+        StringBuilder maps = new StringBuilder();
+        StringBuilder guides = new StringBuilder();
+        for (int i = 0; i < 3500; i++) {
+            if (i > 0) {
+                maps.append('\n');
+                guides.append('\n');
+            }
+            maps.append("/storage/emulated/0/ROMs/Guides/snes/Quest_").append(i).append('_').append(pad).append(".png");
+            guides.append("/storage/emulated/0/ROMs/Guides/snes/Walkthrough_").append(i).append('_').append(pad).append(".md");
+        }
+        String[] raw = new String[]{
+            "", "", "My note", "Quest", "Description", "A: Jump", "",
+            "/storage/emulated/0/ROMs/Guides/snes/Quest.png",
+            maps.toString(),
+            guides.toString(),
+            "{\"version\":2}",
+            "snes\n/roms/snes/Quest.sfc"
+        };
+        require(LowerManualPager.readingUtf16Bytes(raw) > 1024 * 1024, "unclamped fixture must exceed 1 MiB");
+        String[] clamped = LowerManualPager.clampReadingExtras(raw);
+        int totalBytes = LowerManualPager.readingUtf16Bytes(clamped);
+        require(totalBytes <= LowerManualPager.MAX_READING_INTENT_BYTES, "clamped extras must stay within 128 KiB budget: " + totalBytes);
+        String[] keptMaps = clamped[8].split("\n");
+        require(keptMaps.length > 0 && keptMaps.length <= LowerManualPager.MAX_SPLIT_PATHS, "kept map count bounded: " + keptMaps.length);
+        require(keptMaps[0].contains("Quest_0_"), "highest-priority map kept first: " + keptMaps[0]);
+        for (String line : keptMaps) {
+            require(line.endsWith(".png"), "map path must never be truncated mid-line: " + line);
+        }
+        String[] keptGuides = clamped[9].split("\n");
+        require(keptGuides.length > 0 && keptGuides.length <= LowerManualPager.MAX_SPLIT_PATHS, "kept guide count bounded: " + keptGuides.length);
+        for (String line : keptGuides) {
+            require(line.endsWith(".md"), "guide path must never be truncated mid-line: " + line);
+        }
+    }
+
+    static void intentBudgetDropsOversizedBookmarkJson() {
+        // A 530,000-char ASCII `active_map` produces >1 MiB UTF-16 JSON in reading[10].
+        StringBuilder bigMapName = new StringBuilder(530_000);
+        for (int i = 0; i < 530_000; i++) bigMapName.append('m');
+        String hugeBookmark = "{\"version\":2,\"active_map\":\"" + bigMapName + "\"}";
+        String[] raw = new String[]{
+            "", "", "Short note", "Quest", "Short info", "A: Jump", "",
+            "/storage/emulated/0/ROMs/Guides/snes/Quest.png",
+            "/storage/emulated/0/ROMs/Guides/snes/Quest.png",
+            "",
+            hugeBookmark,
+            "snes\n/roms/snes/Quest.sfc"
+        };
+        require(LowerManualPager.readingUtf16Bytes(raw) > 1024 * 1024, "oversized bookmark fixture must exceed 1 MiB");
+        String[] clamped = LowerManualPager.clampReadingExtras(raw);
+        int totalBytes = LowerManualPager.readingUtf16Bytes(clamped);
+        require(totalBytes <= LowerManualPager.MAX_READING_INTENT_BYTES,
+            "oversized bookmark must not blow Binder budget: " + totalBytes);
+        require(clamped[10].isEmpty(), "oversized bookmark JSON must be omitted completely, never truncated");
+        require("/storage/emulated/0/ROMs/Guides/snes/Quest.png".equals(clamped[7]), "map path stays intact");
+
+        // Even if non-list fields like title/gameKey are huge, the total budget before putExtra still holds.
+        StringBuilder hugeTitle = new StringBuilder(90_000);
+        for (int i = 0; i < 90_000; i++) hugeTitle.append('T');
+        String[] hugeOther = new String[]{
+            "", "", "", hugeTitle.toString(), "", "", "",
+            "/storage/emulated/0/ROMs/Guides/snes/Quest.png",
+            "", "", "{\"version\":2,\"active_tab\":\"map\"}", "snes\n/roms/snes/Quest.sfc"
+        };
+        String[] clampedOther = LowerManualPager.clampReadingExtras(hugeOther);
+        int otherBytes = LowerManualPager.readingUtf16Bytes(clampedOther);
+        require(otherBytes <= LowerManualPager.MAX_READING_INTENT_BYTES,
+            "final budget must hold even for oversized non-list fields: " + otherBytes);
     }
 
     static void write(File file, byte[] bytes) throws IOException {

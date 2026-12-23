@@ -61,8 +61,17 @@ three pixels of its top and both sides mixed toward a cool grey #767482 (55, 30,
 left in the shelf's shade), the two rows of feet 45 / 30 % toward it. Same outline and glass, no new pixels.
 
 The Cabinet picks the TV by the selected game's console era (`cabinet_tv_art::TvModel::of`): 80s wood up to the 16-bit
-consoles, 90s black for the 32/64-bit generation and the Dreamcast, 2000s silver for PS2, GameCube, Xbox, Wii and later;
-everything else keeps `tv.png`. Each is fitted into `tv.png`'s box at its size (aspect kept) and averaged down with
-glass and body apart where a template pixel is under one screen pixel.
+consoles, 90s black for the 32/64-bit generation and the Dreamcast, 2000s silver for PS2, GameCube, Xbox, Wii and later,
+and the upright arcade cabinet (`tv-arcade-hd.png`) for arcade systems; everything else keeps `tv.png`. Each is fitted
+into `tv.png`'s box at its size (aspect kept) and averaged down with glass and body apart where a template pixel is
+under one screen pixel.
+
+## Upright wooden arcade cabinet at twice the density
+
+`tv-arcade-hd.png` (138 x 150, glass 22, 40, 94 x 65): classic wooden upright arcade cabinet with sunset-stripe marquee,
+navy control deck, red ball-top joystick, four arcade buttons, and brass coin slot. Sampled on its native 4 px pixel
+grid to strip JPEG compression borders, background flood-filled transparent, downscaled nearest-neighbour to 138 x 150,
+CRT glass replaced by an exact rounded `#FF00FF` rectangle over the same bounding box, bezel rim cleaned of stray pink
+pixels, body median-cut quantized to <= 48 flat colours (no dither). `tv-arcade-hd.json` records `screen` and `size`.
 
 ## Sleeping cat for the TV's top: see `assets/media/props/SOURCES.md` (`cat_sleep_*`).

@@ -142,6 +142,10 @@ fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     if matches!(opens, Opens::Cartridge) && !pocket_ui::device::current().has_second_card_slot() {
         return false;
     }
+    // TV dock mode needs external HDMI or USB-C DisplayPort output on Linux (Android offers it on handhelds, hidden on Android TV via TV_HIDES).
+    if matches!(opens, Opens::DockMode) && !pocket_ui::device::android_profile() && !pocket_ui::device::current().offers_dock_mode() {
+        return false;
+    }
     shown_in(opens, sticks, nextui_owned, pocket_ui::device::android_profile())
 }
 
@@ -226,6 +230,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Web => "web",
         Opens::PcStreaming => "pc_streaming",
         Opens::NightLight => "night_light",
+        Opens::DockMode => "dock_mode",
         Opens::ScreenColour => "screen_colour",
         Opens::Battery => "battery",
         Opens::HomeApp => "android_home",
@@ -234,6 +239,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Gamelist => "gamelist",
         Opens::ImportSaves => "import_saves",
         Opens::CardImport => "card_import",
+        Opens::Migrate => "migrate",
         Opens::Backup => "backup",
         Opens::TestButtons => "test_buttons",
         Opens::Report => "report",
@@ -480,6 +486,7 @@ pub(crate) struct Switches {
     layout: pocket_ui::button_layout::ButtonLayout,
     motion: pocket_ui::motion::Motion,
     colours: pocket_ui::palette::Colours,
+    theme_gen: u32,
     font: pocket_ui::font_style::FontStyle,
     letters: pocket_ui::font_style::RetroLetters,
     prompts: pocket_ui::button_prompts::PromptStyle,
@@ -492,6 +499,7 @@ impl Switches {
             layout,
             motion: pocket_ui::motion::level(),
             colours: pocket_ui::palette::colours(),
+            theme_gen: pocket_ui::palette::theme_gen(),
             font: pocket_ui::font_style::get(),
             letters: pocket_ui::font_style::retro_letters(),
             prompts: pocket_ui::button_prompts::get(),
@@ -499,9 +507,9 @@ impl Switches {
     }
 }
 
-/// The Theme row's value: shared across Barlow and Retro.
-fn colours_label() -> &'static str {
-    pocket_ui::palette::colours().label()
+/// The Theme row's value: shared across Barlow and Retro (custom theme name when active, else built-in label).
+fn colours_label() -> String {
+    pocket_ui::palette::active_theme_label()
 }
 
 /// The icon of each category of `SETTINGS_GROUPS` in the Retro style (`retro`), in its order: colour pictures.
@@ -553,8 +561,10 @@ pub(crate) fn value_is_typed(i: usize) -> bool {
 
 fn typed_value(opens: Opens, wifi: &Option<values::Wifi>) -> bool {
     // Rows whose value is a name in every language: the style's font ("Barlow"), the buttons' layouts ("Nintendo"), the
-    // language in its own name ("Deutsch") and the time zone's city (already in the language, `timezone::city_here`).
+    // language in its own name ("Deutsch"), a user-authored custom theme name, and the time zone's city (already in
+    // the language, `timezone::city_here`).
     matches!(opens, Opens::Font | Opens::Buttons | Opens::Language | Opens::Time)
+        || (matches!(opens, Opens::Colours) && pocket_ui::palette::has_custom_theme())
         || matches!(opens, Opens::Setup(Only::Wifi)) && matches!(wifi, Some(values::Wifi::Connected(Some(_))))
 }
 
@@ -684,6 +694,7 @@ impl App {
             Opens::Leds if pocket_ui::device::brick() => page(super::app_brick_lights::list_value(&self.leds)),
             Opens::Leds => page(self.leds.summary()),
             Opens::NightLight => page(&self.night.summary()),
+            Opens::DockMode => page(&self.dock_list_value()),
             Opens::Tailscale => self.tailscale_list_value(),
             Opens::Romm => self.romm_list_value(),
             Opens::Web => self.web_list_value(),
@@ -705,6 +716,7 @@ impl App {
             Opens::Setup(Only::Games) => page(&values::games(self.systems.iter().map(|s| s.games.len()).sum())),
             Opens::GameCheck => page(&self.game_check_value()),
             Opens::ImportSaves => page(&self.card_save_import_list_value()),
+            Opens::Migrate => page(""),
             // The code itself (`restart_code`, memory only); the row is there only with one.
             Opens::LastRestart => pocket_ui::restart_code::shown(pocket_ui::recents::now_secs()).map(|r| r.code()).unwrap_or_default(),
             // Hidden systems that have games: the row says so, since Home shows nothing of them; otherwise note Favourites first when on.
@@ -848,6 +860,7 @@ impl App {
     /// focus mark. Returns where the rows start.
     pub(crate) fn paint_settings_header(&mut self, c: &mut Canvas, g: usize, tabs: bool) -> i32 {
         let pill_left = self.status_pill(c);
+        let pill_left = self.paint_tv_profile_badge(c, pill_left);
         let shown = shown_groups();
         let n = shown.len() as i32;
         let at = shown.iter().position(|s| *s == g).unwrap_or(0) as i32;
@@ -1422,7 +1435,7 @@ mod tests {
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
             ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
-            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "While playing", "Menu sounds", "Case sounds", "Mono audio", "Clock", "Headphone pause"]),
+            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "While playing", "Menu sounds", "Case sounds", "Mono audio", "Clock", "Headphone pause", "TV dock mode"]),
             ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
             ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Move from another card", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
@@ -1435,7 +1448,7 @@ mod tests {
         assert_eq!(adv, [
             "Screen colour", "Console boot screen",
             "Over the game", "Zoom in the pause menu", "Performance & fan",
-            "From EmulationStation", "Cartridge mode", "Tools",
+            "Existing game lists", "Import existing library", "Cartridge mode", "Tools",
             "Run in background",
         ]);
         // The switches keep their pages and values: only the place moved.
@@ -1450,7 +1463,7 @@ mod tests {
         // Android: Controls keeps Buttons and Game rumble, Screen & sound is display & audio only, Playing has Emulators & photos, Games starts with Shelf space & RomM and exposes Hidden games directly.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
         assert_eq!(android(category("Controls")), ["Buttons", "Game rumble"]);
-        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio", "Headphone pause"]);
+        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio", "Headphone pause", "TV dock mode"]);
         assert_eq!(android(category("Playing")), ["Emulators", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]);
         assert_eq!(android(category("Games")), ["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]);
         // Controller setup's line names where pairing is, only where that row is.
@@ -1515,6 +1528,7 @@ mod tests {
         ("Case sounds", "the shelf"),
         ("Mono audio", "pocket-core and the app's own sounds (`audio::set_mono`, `android_handheld::launch_settings`)"),
         ("Headphone pause", "the player's disconnect auto-pause and mute (`audio::set_headphone_pause`, `android_handheld::launch_settings`, `AudioRoute`)"),
+        ("TV dock mode", "non-destructive TV profile overlay on external displays, larger couch text, 16:9 Cabinet, and external controller as Player 1 (`app_dock_mode`, `dock_mode`, `android_pads`)"),
         ("Remind me where I was", "the shelf's Where was I"),
         ("Console boot screen", "the player: its switch from this view's settings, the BIOS from its private folder (`boot_screen`)"),
         ("Buttons", "the hints; the prompts are handed to the player"),
@@ -1551,7 +1565,8 @@ mod tests {
         ("Hidden games", "Android direct entry to Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
         ("Artwork storage", "where every cover, game picture and manual is looked up and downloaded to: internal storage or a microSD card's pocket-ui-media folder (`app_media_place`, `media_place`)"),
         ("Save backup", "visible pocket-ui/ save mirror (saves, states, central settings and standalone emulator snapshots) plus ZIP export/import (`app_save_backup`, `android_save_mirror`, SaveBackup.java)"),
-        ("Advanced", "System › Advanced: Console boot screen and Run in background"),
+        ("Import existing library", "unified zero-risk migration on Android (All-Files & SAF battery saves into app-private + pocket-ui/ mirror, favourites, ratings and read-only legacy state count; `app_migration`, `android_save_import`)"),
+        ("Advanced", "System › Advanced: Console boot screen, Import existing library and Run in background"),
     ];
 
     /// The class behind "First-start setup names Wi-Fi" and "Screen frame offers Glow": every row of Settings that Android's handheld
@@ -1638,16 +1653,23 @@ mod tests {
             // "Read your games", a sheet of ours since 26.11.2026 (before: Java's dialog with its own languages).
             ("Read your games", true, {
                 use crate::app_android_files::*;
-                own(vec![TITLE, WHAT, SAVES, WITHOUT, ALLOW, PICK])
+                own(vec![
+                    TITLE, WHAT, SAVES, WITHOUT, ALLOW, PICK,
+                    pocket_ui::setup::ALLOW_FILES_LABEL,
+                    pocket_ui::setup::ALLOW_FILES_STATE,
+                    pocket_ui::setup::ALLOW_FILES_NOTE,
+                ])
             }),
             // 0.12: the web companion on Android (its own notes: home network, port 8080, every browser pairs).
             ("Web companion", true, crate::app_web::android_lines()),
+            ("Pocket TV", true, crate::app_pocket_tv::android_lines()),
             ("Save backup", true, {
                 use crate::app_save_backup::*;
                 own(vec![
                     SETTINGS_NAME, SETTINGS_LINE, ROW_MIRROR, ROW_STANDALONE, ROW_MIRROR_NOW, ROW_RESTORE_FOLDER,
                     MIRROR_ABOUT, STANDALONE_ABOUT, MIRROR_NOW_ABOUT, RESTORE_ABOUT, MIRROR_BUSY, RESTORE_BUSY,
                     MIRROR_OFF_NOTE, MIRROR_NO_ACCESS, MIRROR_UNAVAILABLE, MIRROR_NOT_FOUND, STARTUP_RESTORED,
+                    pocket_ui::android_save_mirror::EARLIER_KEPT,
                 ])
             }),
         ]
@@ -1664,8 +1686,8 @@ mod tests {
             for text in &texts {
                 for lang in &langs {
                     let shown = if translated { pocket_ui::i18n::tr_in(*lang, text) } else { text.clone() };
-                    // A console's or handheld's own brand name or the cross-platform Pocket Sync feature name is no Linux-only word.
-                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Retroid Pocket", "Retroid").replace("Pocket Sync", "");
+                    // A console's or handheld's own brand name or cross-platform Pocket Sync / Pocket TV feature names are not Linux-only words.
+                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Retroid Pocket", "Retroid").replace("Pocket Sync", "").replace("Pocket TV", "");
                     for word in LINUX_ONLY_WORDS.iter().filter(|w| names_word(&shown, w)) {
                         found.push(format!("{page} ({lang:?}) says {word:?}: {shown:?}"));
                     }
@@ -2083,6 +2105,7 @@ fn brick_hides_with(opens: Opens, standalone: bool) -> bool {
         && matches!(
             opens,
             Opens::NightLight
+                | Opens::DockMode
                 | Opens::OverGame
                 | Opens::Screenshots
                 | Opens::Web

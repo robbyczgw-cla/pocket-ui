@@ -377,6 +377,7 @@ Beetle Saturn
 Handy
 Stella
 FinalBurn Neo
+FBNeo
 MAME
 ParaLLEl N64
 Yabause
@@ -438,6 +439,8 @@ Flycast 2021
 DOSBox Core
 PUAE
 PC98
+PICO8
+TIC80
 PUAE 2021
 UAE4ARM
 Geolith
@@ -599,7 +602,9 @@ Tearaway
 GameCube / Wii
 Sega Saturn
 Mega CD
-Neo Geo / Arcade
+Capcom Play System
+Capcom Play System II
+Capcom Play System III
 
 WonderSwan Color
 
@@ -714,6 +719,8 @@ Smart Pro
 # Product names shown by the TrimUI board profile.
 TrimUI Brick Pro
 Brick Pro
+TrimUI Smart Pro S
+Smart Pro S
 # Controller setup title: the pad's product name and the last 8 characters of its id (the snapshots' demo pad ends "-pad-one", src/app_controllers.rs).
 re:^8BitDo SN30 Pro · -pad-
 
@@ -904,3 +911,127 @@ re:.* \(\d / \d\)$
 {s} ({s} / {s})
 # Settings › Help & tools › Discord & feedback: the invite as it is typed (app_community.rs)
 discord.gg/sDqUV4M49g
+# Core names shown in Runs on (src/emu_choice.rs)
+Neko Project II Kai
+VICE x64
+Fuse
+Caprice32
+Yabause
+# Pocket TV CRT channel and favourite star formatting (src/pocket_tv_stage.rs)
+{s} · CH {s}
+CH {s}
+# Classic save readers (proper names, game zones and save areas)
+Alucard
+Richter
+Soma
+Julius
+Squall
+Zell
+Irvine
+Quistis
+Rinoa
+Selphie
+Seifer
+Edea
+Sonic & Tails
+Sonic
+Tails
+Knuckles
+Girl
+Sprite
+HUNK
+Tofu
+EX Battle
+Leon A
+Leon B
+Claire A
+Claire B
+Tetra Master
+Triforce
+War Room
+COs
+Angel Island
+Hydrocity
+Marble Garden
+Carnival Night
+Launch Base
+Mushroom Hill
+Flying Battery
+Sandopolis
+Lava Reef
+Hidden Palace
+Sky Sanctuary
+Death Egg
+Doomsday
+Dock
+Heliport
+Tank Hangar
+Cell
+Medi room
+Armory
+Armory Sth
+Canyon
+Nuke Bldg 1
+Nuke Bldg. B1
+Cmnder room
+Nuke Bldg. B2
+Lab
+Cave
+U.Grnd Pssge
+Comm Twr A
+Roof/Comm Twr
+Comm Twr B
+Twr Wall A
+Walkway
+Snowfield
+Blast Furnace
+Cargo Elev.
+Warehouse
+Warehouse Nth
+U.Grnd Base 1
+U.Grnd Base 2
+U.Grnd Base 3
+Cmnd room
+Spply Rte.
+Esc Route
+Waiting Room
+Hall
+Dark Room
+Storeroom L
+Storeroom R
+Control Room 1
+Control Room 2
+Water Pool
+Factory
+Pump Room
+Security Room
+Monitor Room
+Gun Shop
+Cabin
+Scenario 1st
+Scenario 2nd
+4th Survivor
+EX Battle 1
+EX Battle 2
+EX Battle 3
+Gray
+Opal
+Jade
+Ebon
+Rat
+Hen
+Hare
+Dog
+Ape
+Ram
+Topi
+Steed
+Wolf
+Bull
+Puma
+Bear
+Tiger
+Lion
+Dragon
+# Official PICO-8 cartridge browser (src/library.rs)
+Splore

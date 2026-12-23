@@ -80,11 +80,16 @@ const UI_NAME: &str = "Pocket UI";
 static UI_SAVER: OnceLock<Option<Saver>> = OnceLock::new();
 
 #[cfg(feature = "brick")]
+fn ui_screenshot_allowed(kids_on: bool, brick: bool, baseos: bool) -> bool {
+    !kids_on && (brick || baseos)
+}
+
+#[cfg(feature = "brick")]
 impl App {
-    /// HOME + A in pocket-ui itself (the Brick's own card: nothing else takes the screen): the screen as `grim` hands it over (the card's
+    /// HOME + A in pocket-ui itself (Brick and BaseOS cards: nothing else takes the screen): the screen as `grim` hands it over (the card's
     /// stand-in asks pocket-fb for the window on show), a toast and the shutter when it is in place, or why not. Kids Mode has no key for it.
     fn ui_screenshot(&mut self) {
-        if self.kids.cfg.on || !pocket_ui::device::brick() {
+        if !ui_screenshot_allowed(self.kids.cfg.on, pocket_ui::device::brick(), pocket_ui::baseos::host()) {
             return;
         }
         let saver = UI_SAVER.get_or_init(|| {
@@ -132,6 +137,16 @@ mod tests {
         assert!(applies("retroarch"), "HOME + A in a RetroArch game is pocket-ui's");
         assert!(!applies(pocket_ui::moonlight::EMULATOR) && !applies(pocket_ui::tools::EMULATOR), "apps have no screenshot");
         assert!(!applies("darkos"), "dArkOS's RetroArch takes HOME + A there");
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn ui_screenshot_is_enabled_on_brick_and_baseos_outside_kids_mode() {
+        assert!(ui_screenshot_allowed(false, true, false));
+        assert!(ui_screenshot_allowed(false, false, true));
+        assert!(!ui_screenshot_allowed(false, false, false));
+        assert!(!ui_screenshot_allowed(true, true, false));
+        assert!(!ui_screenshot_allowed(true, false, true));
     }
 
     /// Options → Shortcuts → Screenshot off is off in RetroArch games as in pocket-core's; Kids Mode has no shortcuts.

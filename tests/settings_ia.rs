@@ -25,9 +25,9 @@ const TREE: [(&str, &[&str]); 8] = [
 ];
 
 /// Rows under Settings › System › Advanced on the mock desktop profile (Linux, no H700-only Cartridge mode, no Android-only rows).
-const ADVANCED: [&str; 7] = [
+const ADVANCED: [&str; 8] = [
     "Screen colour", "Console boot screen", "Over the game", "Zoom in the pause menu",
-    "Performance & fan", "From EmulationStation", "Tools",
+    "Performance & fan", "Existing game lists", "Import existing library", "Tools",
 ];
 
 struct Stub(std::process::Child, PathBuf);

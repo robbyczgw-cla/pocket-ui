@@ -439,18 +439,25 @@ pub fn copy_solid(c: &mut Canvas, x: i32, y: i32, w: usize, px: &[u32]) {
 /// (`paint_strip`). Made once per tile and place, kept beside the tile (the Shelf look's row).
 pub fn half_tile(px: &[u32], w: usize, fx: u8, fy: u8) -> Vec<u32> {
     let h = px.len() / w.max(1);
+    let mut out = vec![0u32; (fx as usize % 2 + w).div_ceil(2) * (fy as usize % 2 + h).div_ceil(2)];
+    half_tile_cols(px, w, fx, fy, (0, w), &mut out);
+    out
+}
+
+/// The cells of `out`, a [`half_tile`] of `px` at this place, that show any of the design columns `from..to`, made again.
+pub fn half_tile_cols(px: &[u32], w: usize, fx: u8, fy: u8, (from, to): (usize, usize), out: &mut [u32]) {
+    let h = px.len() / w.max(1);
     let (fx, fy) = (fx as usize & 1, fy as usize & 1);
     let (hw, hh) = ((fx + w).div_ceil(2), (fy + h).div_ceil(2));
-    let mut out = vec![0u32; hw * hh];
+    let cols = (from + fx) / 2..(to + fx).div_ceil(2).min(hw);
     for j in 0..hh {
         let Some(y) = (2 * j).checked_sub(fy).filter(|y| y + 1 < h) else { continue };
         let (a, b) = (&px[y * w..][..w], &px[(y + 1) * w..][..w]);
-        for i in 0..hw {
+        for i in cols.clone() {
             let Some(x) = (2 * i).checked_sub(fx).filter(|x| x + 1 < w) else { continue };
             out[j * hw + i] = avg4(a[x], a[x + 1], b[x], b[x + 1]);
         }
     }
-    out
 }
 
 /// At `n` = 2: a strip of solid tiles (`tiles[k]` is tile `first + k`, each `tile_w` design pixels wide and `room` rows
@@ -1490,6 +1497,18 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
     let h = inner + BOARD;
     let mut p = Pic::new(w, h, OPAQUE);
     let (back_c, wall_face, board_top, board_edge) = (wood(BACK), wood(WALL_FACE), wood(BOARD_TOP), wood(BOARD_EDGE));
+    let wood_tex = crate::palette::custom_wood_texture();
+    let sample_wood = |x: i32, y: i32, fallback: u32, part_k: f32, k: f32| -> u32 {
+        if let Some(ref tex) = wood_tex {
+            let tw = tex.w.max(1) as usize;
+            let th = tex.h.max(1) as usize;
+            let tx = (x.rem_euclid(tex.w.max(1))) as usize % tw;
+            let ty = ((y + (seed as i32) * 37).rem_euclid(tex.h.max(1))) as usize % th;
+            fast(tex.px[ty * tw + tx] & 0x00ff_ffff, part_k * k)
+        } else {
+            fast(fallback, k)
+        }
+    };
     let top_face = 9;
     let back = grain_table(w as usize + 64, seed);
     let walls = grain_table(4 * WALL as usize + 64, seed ^ 0x51);
@@ -1515,7 +1534,8 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
             } else {
                 1.0
             };
-            row[x as usize] = OPAQUE | fast(wall_face, grain(&walls, local as f32 * 1.6 + side, shift * 0.5) * edge);
+            let gk = if wood_tex.is_some() { edge } else { grain(&walls, local as f32 * 1.6 + side, shift * 0.5) * edge };
+            row[x as usize] = OPAQUE | sample_wood(x, y, wall_face, 0.78, gk);
         }
         if y < inner {
             // The back panel, in shadow under the board above, near the walls and at the floor.
@@ -1526,20 +1546,27 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
             // Brushed metal: the grain runs across, one value a row (a little of the wood's along it for life).
             let across = back[(y as usize * 3) % back.len()];
             for x in WALL..w - WALL {
-                let k = if brushed { 0.6 * across + 0.4 * (0.93 + 0.07 * back[(x as usize + i).min(back.len() - 1)]) } else { back[(x as usize + i).min(back.len() - 1)] };
+                let k = if wood_tex.is_some() {
+                    1.0
+                } else if brushed {
+                    0.6 * across + 0.4 * (0.93 + 0.07 * back[(x as usize + i).min(back.len() - 1)])
+                } else {
+                    back[(x as usize + i).min(back.len() - 1)]
+                };
                 row[x as usize] = OPAQUE
                     | if from_wall[x as usize] < 10 {
                         // The wall's inner side, seen at an angle.
-                        fast(wall_face, side_k * k)
+                        sample_wood(x, y, wall_face, 0.78, side_k * k)
                     } else {
-                        fast(back_c, k * row_ao * col_ao[x as usize])
+                        sample_wood(x, y, back_c, 0.55, k * row_ao * col_ao[x as usize])
                     };
             }
         } else if y < inner + top_face {
             // The board's top, lighter towards its front.
             let t = 0.82 + 0.18 * (y - inner) as f32 / top_face as f32;
             for x in WALL..w - WALL {
-                row[x as usize] = OPAQUE | fast(board_top, grain(&board, (y - inner) as f32 * 3.0, drift[x as usize]) * t);
+                let gk = if wood_tex.is_some() { t } else { grain(&board, (y - inner) as f32 * 3.0, drift[x as usize]) * t };
+                row[x as usize] = OPAQUE | sample_wood(x, y, board_top, 1.0, gk);
             }
         } else {
             // The board's front edge: a lit top line, grain along it, dark underneath.
@@ -1551,7 +1578,8 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
                 _ => 1.0 - (e as f32 / (BOARD - top_face) as f32) * 0.12,
             };
             for x in WALL..w - WALL {
-                row[x as usize] = OPAQUE | fast(board_edge, grain(&board, (y - inner) as f32 * 2.6, drift[x as usize] * 1.5) * edge);
+                let gk = if wood_tex.is_some() { edge } else { grain(&board, (y - inner) as f32 * 2.6, drift[x as usize] * 1.5) * edge };
+                row[x as usize] = OPAQUE | sample_wood(x, y, board_edge, 0.86, gk);
             }
         }
     }
@@ -1570,13 +1598,23 @@ fn fast(c: u32, k: f32) -> u32 {
 pub fn top_board(w: i32, h: i32) -> Pic {
     let mut p = Pic::new(w, h, OPAQUE);
     let board_edge = wood(BOARD_EDGE);
+    let wood_tex = crate::palette::custom_wood_texture();
     let table = grain_table(3 * h as usize + 64, 0x1234);
     let brushed = metal();
     let drift: Vec<_> = (0..w).map(|x| if brushed { 0.0 } else { 3.0 * (x as f32 * 0.004).sin() + 4.0 + 2.0 * noise(x as f32 * 0.02, 9) }).collect();
     for (y, row) in (0..h).zip(p.px.chunks_exact_mut(p.w as usize)) {
         let shade = if y == 0 { 1.3 } else if y >= h - 3 { 0.66 } else { 1.0 };
-        for (pixel, &drift) in row.iter_mut().zip(&drift) {
-            *pixel = OPAQUE | scale_rgb(board_edge, grain(&table, y as f32 * 2.2, drift) * shade);
+        if let Some(ref tex) = wood_tex {
+            let tw = tex.w.max(1) as usize;
+            let th = tex.h.max(1) as usize;
+            let ty = (y as usize) % th;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = OPAQUE | fast(tex.px[ty * tw + (x % tw)] & 0x00ff_ffff, 0.86 * shade);
+            }
+        } else {
+            for (pixel, &drift) in row.iter_mut().zip(&drift) {
+                *pixel = OPAQUE | scale_rgb(board_edge, grain(&table, y as f32 * 2.2, drift) * shade);
+            }
         }
     }
     p
@@ -1747,8 +1785,13 @@ pub const CASE_TRIM: f32 = 0.10;
 
 /// `cover_fit` for a case's insert `m`: a DS or 3DS case's cover may lose up to [`CASE_TRIM`] of its longer side and
 /// the rest of the insert takes the cover's own edge colour, not a darker margin (thick
-/// grey bars above and below Mario Kart DS). Every other case as `cover_fit`.
+/// grey bars above and below Mario Kart DS); a PlayStation jewel case sits in a clear acrylic frame so wide full-case
+/// scans fill edge-to-edge and square booklets sit flush right beside a clear ribbed hinge rather than an opaque black
+/// bar. Every other case as `cover_fit`.
 pub fn cover_fit_case(img: &Image, w: i32, h: i32, m: crate::media::Medium) -> Image {
+    if m == crate::media::Medium::Ps1 {
+        return fit_ps1_clear_jewel(img, w, h);
+    }
     if matches!(m, crate::media::Medium::Ds | crate::media::Medium::N3ds) {
         // The game card reuses this insert. Only enlarge through a plain scan border,
         // never through lettering on a printed edge.
@@ -1764,6 +1807,127 @@ pub fn cover_fit_case(img: &Image, w: i32, h: i32, m: crate::media::Medium) -> I
     } else {
         cover_fit(img, w, h)
     }
+}
+
+/// Paints a dark smoked translucent ribbed acrylic jewel-case hinge strip into `rect` of `px` (`stride` pixels wide).
+/// Matches the dark anthracite polycarbonate tray visible behind the clear outer rim on real PlayStation jewel cases:
+/// dark smoked acrylic with subtle light-grey horizontal rib glints (never milky white and never a flat opaque black bar).
+/// Set `opaque_alpha` for `Pic` (0xff00_0000) or false for `Image`.
+pub(crate) fn paint_clear_jewel_hinge(px: &mut [u32], stride: i32, (rx, ry, rw, rh): (i32, i32, i32, i32), tint: u32, opaque_alpha: bool) {
+    if rw <= 0 || rh <= 0 || stride <= 0 {
+        return;
+    }
+    let alpha = if opaque_alpha { OPAQUE } else { 0 };
+    // Dark smoked-anthracite polycarbonate tone matching real PlayStation jewel-case trays (mean luma ~50-65),
+    // gently harmonized with a whisper of the cover's own palette.
+    let soft_tint = mix(tint & 0xffffff, 0x30343c, 232);
+    let base = mix(0x2b2f37, soft_tint, 56);
+    // Molded horizontal grip ribs (~18 down the case height, at least 3 px per rib so small screens stay sharp).
+    let period = (rh as f32 / 18.0).max(3.0);
+    let max_x = stride;
+    let max_y = (px.len() as i32) / stride;
+    let y0 = ry.max(0);
+    let y1 = (ry + rh).min(max_y);
+    let x0 = rx.max(0);
+    let x1 = (rx + rw).min(max_x);
+    for y in y0..y1 {
+        let ly = y - ry;
+        let phase = (ly as f32 % period) / period;
+        // Molded dark smoked-acrylic rib profile: fine light-grey top catch, curved charcoal rib body,
+        // subtle lower edge catch, and deep smoked groove between ribs.
+        let rib_tone = if ly < 2 || ly >= rh - 2 {
+            mix(base, 0x181a1f, 128)
+        } else if phase < 0.20 {
+            let k = 1.0 - phase / 0.20;
+            mix(base, 0x9aa2ae, (72.0 + k * 54.0) as u32)
+        } else if phase < 0.44 {
+            let k = (phase - 0.20) / 0.24;
+            mix(mix(base, 0x5c626d, 56), base, (k * 255.0) as u32)
+        } else if phase < 0.58 {
+            let k = (phase - 0.44) / 0.14;
+            mix(base, 0x7e8692, (42.0 + k * 48.0) as u32)
+        } else if phase < 0.88 {
+            let k = (phase - 0.58) / 0.30;
+            mix(base, 0x0e1014, (96.0 + k * 104.0) as u32)
+        } else {
+            let k = (phase - 0.88) / 0.12;
+            mix(mix(base, 0x0e1014, 180), mix(base, 0x707783, 48), (k * 255.0) as u32)
+        };
+        // Gentle overhead light falloff along the acrylic height.
+        let v_sheen = (1.0 - (ly as f32 / rh.max(1) as f32 - 0.30).abs() * 1.1).clamp(0.0, 1.0);
+        let row_base = mix(rib_tone, 0x6c737f, (v_sheen * 24.0) as u32);
+        let row_off = (y * stride) as usize;
+        for x in x0..x1 {
+            let lx = x - rx;
+            let u = (lx as f32 + 0.5) / rw.max(1) as f32;
+            // Left-biased cylindrical glass catch tapering softly darker toward the inner booklet edge.
+            let left_catch = (1.0 - ((u - 0.22) / 0.36).abs()).clamp(0.0, 1.0);
+            let smooth = left_catch * left_catch * (3.0 - 2.0 * left_catch);
+            let right_shade = ((u - 0.45) / 0.55).clamp(0.0, 1.0);
+            let lit = mix(
+                mix(row_base, 0x9aa2af, (smooth * 46.0) as u32),
+                0x121418,
+                (right_shade * 68.0) as u32,
+            );
+            let c = if lx == 0 {
+                // Thin recessed seam separating the bright clear outer rim from the dark smoked tray.
+                mix(lit, 0x101216, 130)
+            } else if lx == 1 && rw >= 4 {
+                // Subtle inner acrylic highlight catching along the left edge of the ribs.
+                mix(lit, 0x868e9a, 54)
+            } else if lx == rw - 1 && rw >= 3 {
+                // Subtle translucent glass divider line framing where the booklet begins.
+                mix(lit, 0x5d6470, 58)
+            } else if lx == rw - 2 && rw >= 5 {
+                // Thin inner tray shadow just behind the booklet lip.
+                mix(lit, 0x101216, 105)
+            } else {
+                lit
+            };
+            px[row_off + x as usize] = alpha | c;
+        }
+    }
+}
+
+/// Fits a PlayStation cover into its wide clear jewel-case window (`w` x `h`, ~1.15:1) without cropping or distorting:
+/// wide full-case covers (such as 320x275 ScreenScraper scans that already carry the hinge) fill width edge-to-edge;
+/// square booklets (NTSC with black PlayStation banner or PAL/JP 1:1 covers) sit flush right against the opening edge
+/// with a dark smoked-acrylic ribbed hinge filling the left tray space.
+fn fit_ps1_clear_jewel(img: &Image, w: i32, h: i32) -> Image {
+    let (w_u, h_u) = (w.max(1) as u32, h.max(1) as u32);
+    if img.w == 0 || img.h == 0 {
+        return Image { w: w_u, h: h_u, px: vec![0; (w_u * h_u) as usize] };
+    }
+    let wide = img.w as u64 * h_u as u64 >= img.h as u64 * w_u as u64;
+    if wide {
+        // Wide full-case cover: fill full width, keep cover's own edge colour on any 1-2 px top/bottom margin.
+        return fit_with(img, w, h, 0.0, 0);
+    }
+    // Square or narrower booklet: fit full height and align flush right, leaving the clear acrylic hinge on the left.
+    let fw = ((img.w as f32 * h_u as f32 / img.h as f32).round() as u32).clamp(1, w_u);
+    let fh = h_u;
+    let scaled = img.resized(fw as i32, fh as i32);
+    let ox = w_u - fw;
+    // Sample average cover edge colour to gently harmonize the translucent clear hinge.
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for (x, y) in (0..img.w).flat_map(|x| [(x, 0), (x, img.h - 1)]).chain((0..img.h).flat_map(|y| [(0, y), (img.w - 1, y)])) {
+        let p = img.px[(y * img.w + x) as usize];
+        r += (p >> 16 & 0xff) as u64;
+        g += (p >> 8 & 0xff) as u64;
+        b += (p & 0xff) as u64;
+        n += 1;
+    }
+    let n = n.max(1);
+    let edge = ((r / n) << 16 | (g / n) << 8 | (b / n)) as u32;
+    let mut px = vec![0u32; (w_u * h_u) as usize];
+    if ox > 0 {
+        paint_clear_jewel_hinge(&mut px, w_u as i32, (0, 0, ox as i32, h_u as i32), edge, false);
+    }
+    for y in 0..fh {
+        let dst = (y * w_u + ox) as usize;
+        px[dst..dst + fw as usize].copy_from_slice(&scaled.px[(y * fw) as usize..((y + 1) * fw) as usize]);
+    }
+    Image { w: w_u, h: h_u, px }
 }
 
 /// `cover_fit` that may cut off `trim` of the cover's overflowing side to fill more, its margin darkened by `darken`.
@@ -2730,6 +2894,24 @@ mod tests {
     }
 
     #[test]
+    fn some_columns_of_a_half_tile_made_again_are_the_whole_made_again() {
+        let (w, h) = (64usize, 9usize);
+        let px = |seed: u32| (0..(w * h) as u32).map(|i| super::hash(i ^ seed) & 0x00ff_ffff).collect::<Vec<u32>>();
+        let (old, new) = (px(1), px(2));
+        for (from, to) in [(0, 7), (10, 11), (13, 30), (50, 64), (0, 64)] {
+            let mut tile = old.clone();
+            for y in 0..h {
+                tile[y * w + from..y * w + to].copy_from_slice(&new[y * w + from..y * w + to]);
+            }
+            for (fx, fy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let mut half = super::half_tile(&old, w, fx, fy);
+                super::half_tile_cols(&tile, w, fx, fy, (from, to), &mut half);
+                assert!(half == super::half_tile(&tile, w, fx, fy), "columns {from}..{to} at {fx},{fy}");
+            }
+        }
+    }
+
+    #[test]
     fn a_translucent_film_is_pixel_exact_at_every_place_and_shade() {
         for alpha in [1, 8, 38, 85, 128, 254] {
             let film = Pic::new(23, 17, (alpha << 24) | crate::shrink_wrap::FILM);
@@ -3137,6 +3319,45 @@ mod tests {
         }
         // Other cases as before.
         assert_eq!(cover_fit_case(&img, w, h, crate::media::Medium::Ps2).px, plain.px);
+    }
+
+    #[test]
+    fn a_ps1_clear_jewel_case_fits_wide_covers_full_width_and_aligns_square_booklets_flush_right() {
+        let (w, h) = (170, 148);
+        // 1. Wide 320x275 cover (typical ScreenScraper PS1 scan): fills full width with no dark margin bars.
+        let wide = Image { w: 320, h: 275, px: vec![0xd84030; 320 * 275] };
+        let out_wide = cover_fit_case(&wide, w, h, crate::media::Medium::Ps1);
+        assert_eq!((out_wide.w, out_wide.h), (w as u32, h as u32));
+        assert_eq!(out_wide.px[(h as usize / 2) * w as usize], 0xd84030, "wide cover reaches left edge");
+        assert_eq!(out_wide.px[(h as usize / 2) * w as usize + (w as usize - 1)], 0xd84030, "wide cover reaches right edge");
+        assert!(luma(out_wide.px[w as usize / 2]) > 80, "top margin keeps cover tone, never darkened bar");
+
+        // 2. Square 1:1 NTSC booklet (black PlayStation strip on left 18%, bright cyan art on right 82%).
+        let (sw, sh) = (280u32, 280u32);
+        let sq = Image {
+            w: sw,
+            h: sh,
+            px: (0..sh).flat_map(|_| (0..sw).map(|x| if x < 50 { 0x101012 } else { 0x20b0d0 })).collect(),
+        };
+        let out_sq = cover_fit_case(&sq, w, h, crate::media::Medium::Ps1);
+        let ox = (w - h) as usize;
+        // Flush right: no right-side pillarbox; rightmost column is the cover's bright cyan.
+        let right_mid = out_sq.px[(h as usize / 2) * w as usize + (w as usize - 1)];
+        assert_eq!(right_mid, 0x20b0d0, "square booklet sits flush right: {right_mid:06x}");
+        // Left PlayStation black strip survives whole directly after the clear hinge.
+        let ps_strip = out_sq.px[(h as usize / 2) * w as usize + ox + 4];
+        assert!(luma(ps_strip) < 30, "black PlayStation banner preserved whole at x={}: {ps_strip:06x}", ox + 4);
+        // Smoked dark-anthracite ribbed hinge (0..ox): neither a flat opaque black block nor bright milky silver,
+        // with crisp horizontal rib glints matching real PlayStation jewel-case trays.
+        let hinge_lumas: Vec<u32> = (8..h as usize - 8).map(|y| luma(out_sq.px[y * w as usize + ox / 2])).collect();
+        let mean_luma = hinge_lumas.iter().sum::<u32>() / hinge_lumas.len().max(1) as u32;
+        let min_luma = *hinge_lumas.iter().min().unwrap();
+        let max_luma = *hinge_lumas.iter().max().unwrap();
+        assert!((35..=95).contains(&mean_luma), "smoked hinge must be dark charcoal acrylic, not black or milky silver (mean luma {mean_luma})");
+        assert!(max_luma >= 75 && max_luma - min_luma >= 35, "smoked hinge must show crisp molded rib glints (range {min_luma}..{max_luma})");
+
+        // Classic SegaDisc jewel case retains standard cover_fit unchanged.
+        assert_eq!(cover_fit_case(&sq, w, h, crate::media::Medium::SegaDisc).px, cover_fit(&sq, w, h).px);
     }
 
     #[test]

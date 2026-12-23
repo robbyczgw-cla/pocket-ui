@@ -12,12 +12,22 @@ use std::thread::JoinHandle;
 pub const CORES: &[&str] = &["gpsp", "mgba"];
 pub fn is_gba(system: &str) -> bool { matches!(system, "gba" | "gbah" | "gbav") }
 
-/// Beside the programs in the version directory, so OTA rollback also rolls back the core.
+/// Beside the programs in the version directory, so OTA rollback also rolls back the core. A card that keeps its cores
+/// apart from the programs names their folder in POCKETUI_CORES (BaseOS: the program folder's `cores`, seen as
+/// /storage/cores): gpSP is looked for there next, so the Continue check below runs there too.
 pub fn bundled_path() -> PathBuf {
-    std::env::var_os("POCKETUI_GBA_CORE").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_default().join("cores/gpsp_libretro.so")
-    })
+    if let Some(p) = std::env::var_os("POCKETUI_GBA_CORE") {
+        return PathBuf::from(p);
+    }
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default().join("cores/gpsp_libretro.so");
+    if beside.is_file() {
+        return beside;
+    }
+    std::env::var("POCKETUI_CORES")
+        .ok()
+        .and_then(|d| d.split(':').filter(|p| !p.is_empty()).map(|p| Path::new(p).join("gpsp_libretro.so")).find(|p| p.is_file()))
+        .unwrap_or(beside)
 }
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -229,6 +239,35 @@ pub fn preload() {
 
 #[cfg(test)]
 mod tests {
+
+    /// BaseOS keeps the cores in the program folder's `cores` (POCKETUI_CORES=/storage/cores), not beside the programs:
+    /// gpSP is found there, so the GBA default and its Continue check are on, and pocket-core loads that gpSP. Red before:
+    /// only `bin/cores` was looked at, the check was off and an mGBA moment could be started on gpSP.
+    #[test]
+    fn gpsp_in_the_cards_core_folder_is_the_bundled_one() {
+        const CHILD: &str = "POCKETUI_TEST_GBA_CORE_DIR";
+        if let Ok(file) = std::env::var(CHILD) {
+            assert_eq!(bundled_path(), PathBuf::from(&file));
+            assert!(enabled(), "the GBA default and its Continue check are on");
+            assert_eq!(crate::store::core_path("gpsp"), PathBuf::from(&file));
+            return;
+        }
+        let dir = crate::testutil::TestDir::new("gba-core-dir");
+        let cores = dir.join("cores");
+        std::fs::create_dir_all(&cores).unwrap();
+        std::fs::write(cores.join("gpsp_libretro.so"), b"core").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["h700_gba::tests::gpsp_in_the_cards_core_folder_is_the_bundled_one", "--exact"])
+            .env(CHILD, cores.join("gpsp_libretro.so"))
+            .env("POCKETUI_CORES", format!("{}:/nonexistent", cores.display()))
+            .env("POCKETUI_DEVICE", "rg35xx-plus")
+            .env("POCKETUI_HOST", "baseos")
+            .env_remove("POCKETUI_GBA_CORE")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
     use super::*;
 
     fn gpsp_state() -> Vec<u8> {

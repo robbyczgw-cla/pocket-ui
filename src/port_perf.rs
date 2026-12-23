@@ -597,53 +597,117 @@ static SESSION: Mutex<Option<Arc<End>>> = Mutex::new(None);
 /// How often the thread looks for the port's own process.
 const POLL: Duration = Duration::from_millis(250);
 
+/// Whether `(system, emulator)` on `is_baseos` is the native BaseOS PICO-8 / Splore path
+/// (launched outside `pocket-core` and needing BaseOS in-game CPU governor lifting).
+pub fn is_baseos_native_pico8(system: &str, emulator: &str, is_baseos: bool) -> bool {
+    is_baseos && system == "pico-8" && emulator == "pico-8"
+}
+
 /// A port has started in process group `pgid` with `wanted`: on a thread, wait for its own process, apply the
 /// performance, then look at how it uses the processor (and keep the verdict in `store`). A session still running
 /// (no end was said) ends here first.
 pub fn start(pgid: Option<i32>, rom: &Path, wanted: Wanted, store: &Shared) {
+    start_with_measure(pgid, rom, wanted, store, true);
+}
+
+/// A BaseOS native standalone game (official `pico8_64` / Splore) has started in process group `pgid`:
+/// applies the BaseOS in-game CPU profile immediately and restores dynamic shelf scaling on exit without
+/// writing PortMaster busy-core verdicts to `port-cpu.json`.
+pub fn start_native(pgid: Option<i32>, rom: &Path, wanted: Wanted, store: &Shared) {
+    start_with_measure(pgid, rom, wanted, store, false);
+}
+
+fn start_with_measure(pgid: Option<i32>, rom: &Path, wanted: Wanted, store: &Shared, measure_busy: bool) {
     let Some(pgid) = pgid else { return };
     let end = Arc::new(End::default());
     if let Some(old) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).replace(end.clone()) {
         old.set();
     }
-    spawn_session(end, pgid, rom, wanted, store, Paths::system());
+    spawn_session_for_host(
+        end,
+        pgid,
+        rom,
+        wanted,
+        store,
+        Paths::system(),
+        measure_busy,
+        crate::device::baseos_host(),
+    );
 }
 
+#[cfg(test)]
 fn spawn_session(end: Arc<End>, pgid: i32, rom: &Path, wanted: Wanted, store: &Shared, paths: Paths) -> Option<std::thread::JoinHandle<()>> {
+    spawn_session_for_host(end, pgid, rom, wanted, store, paths, true, false)
+}
+
+fn spawn_session_for_host(
+    end: Arc<End>,
+    pgid: i32,
+    rom: &Path,
+    wanted: Wanted,
+    store: &Shared,
+    paths: Paths,
+    measure_busy: bool,
+    is_baseos: bool,
+) -> Option<std::thread::JoinHandle<()>> {
     let (rom, store) = (rom.to_path_buf(), store.clone());
     std::thread::Builder::new()
         .name("port-perf".into())
-        .spawn(move || run(&end, pgid, &rom, wanted, &store, &paths))
+        .spawn(move || run_for_host(&end, pgid, &rom, wanted, &store, &paths, measure_busy, is_baseos))
         .ok()
 }
 
-fn run(end: &End, pgid: i32, rom: &Path, wanted: Wanted, store: &Shared, paths: &Paths) {
+fn run_for_host(
+    end: &End,
+    pgid: i32,
+    rom: &Path,
+    wanted: Wanted,
+    store: &Shared,
+    paths: &Paths,
+    measure_busy: bool,
+    is_baseos: bool,
+) {
     let proc = paths.proc.as_path();
     let since = Instant::now();
-    let mut tracker = Tracker::default();
-    let wants = |m: Performance| if m == Performance::Auto { String::new() } else { format!("; performance {} not applied", m.value()) };
+    let wants = |m: Performance| {
+        if !is_baseos && m == Performance::Auto {
+            String::new()
+        } else {
+            format!("; performance {} not applied", m.value())
+        }
+    };
     let what = match wanted {
         Wanted::Mode(m) => wants(m),
         Wanted::Later(..) => "; its performance not applied".to_string(),
     };
-    let found = loop {
-        if let Some(f) = tracker.look(proc, pgid, rom, Instant::now()) {
-            break f;
-        }
-        if end.wait(POLL) || !group_alive(proc, pgid) {
-            println!("ports: {} ended before its own process was seen{what}", rom.display());
+    if is_baseos {
+        // BaseOS launches PortMaster and native PICO-8 directly via card wrappers (no runemu.sh overriding
+        // governors), so apply the in-game CPU profile as soon as the session group is live.
+        if end.is_set() || !group_alive(proc, pgid) {
+            println!("ports: {} ended before CPU profile applied{what}", rom.display());
             return;
         }
-        if since.elapsed() > START_WAIT {
-            println!("ports: {}: its own process didn't show in {} s{what}", rom.display(), START_WAIT.as_secs());
-            return;
-        }
-    };
-    let how = match found {
-        Found::Launcher(pid) => format!("pid {pid}"),
-        Found::AfterExec(pid) => format!("pid {pid}, its launcher's exec"),
-    };
-    println!("ports: {} runs ({how}, {:.1} s after its start)", rom.display(), since.elapsed().as_secs_f32());
+    } else {
+        let mut tracker = Tracker::default();
+        let found = loop {
+            if let Some(f) = tracker.look(proc, pgid, rom, Instant::now()) {
+                break f;
+            }
+            if end.wait(POLL) || !group_alive(proc, pgid) {
+                println!("ports: {} ended before its own process was seen{what}", rom.display());
+                return;
+            }
+            if since.elapsed() > START_WAIT {
+                println!("ports: {}: its own process didn't show in {} s{what}", rom.display(), START_WAIT.as_secs());
+                return;
+            }
+        };
+        let how = match found {
+            Found::Launcher(pid) => format!("pid {pid}"),
+            Found::AfterExec(pid) => format!("pid {pid}, its launcher's exec"),
+        };
+        println!("ports: {} runs ({how}, {:.1} s after its start)", rom.display(), since.elapsed().as_secs_f32());
+    }
     let mode = match wanted {
         Wanted::Mode(m) => m,
         Wanted::Later(p, f) => match with_when_loaded(store, START_WAIT, || end.is_set(), |s| s.choice(rom, (p, f)).performance) {
@@ -654,31 +718,37 @@ fn run(end: &End, pgid: i32, rom: &Path, wanted: Wanted, store: &Shared, paths: 
             }
         },
     };
-    let applied = if mode == Performance::Auto { None } else { apply(end, pgid, rom, mode, paths) };
-    if let Some(v) = measure(end, proc, pgid) {
-        println!(
-            "ports: {} {} (busiest thread {:.2} cores, the rest {:.2})",
-            rom.display(),
-            if v.busy { "keeps a core busy" } else { "doesn't spin" },
-            v.top,
-            v.rest
-        );
-        // Read for minutes by now; never a reason to hold the CPU after the port ended.
-        if with_when_loaded(store, START_WAIT, || end.is_set(), |s| s.keep(rom, v)).is_none() {
-            eprintln!("ports: the ports' settings weren't read; the verdict for {} isn't kept", rom.display());
+    let applied = if !is_baseos && mode == Performance::Auto {
+        None
+    } else {
+        apply_for_host(end, pgid, rom, mode, paths, is_baseos)
+    };
+    if measure_busy {
+        if let Some(v) = measure(end, proc, pgid) {
+            println!(
+                "ports: {} {} (busiest thread {:.2} cores, the rest {:.2})",
+                rom.display(),
+                if v.busy { "keeps a core busy" } else { "doesn't spin" },
+                v.top,
+                v.rest
+            );
+            // Read for minutes by now; never a reason to hold the CPU after the port ended.
+            if with_when_loaded(store, START_WAIT, || end.is_set(), |s| s.keep(rom, v)).is_none() {
+                eprintln!("ports: the ports' settings weren't read; the verdict for {} isn't kept", rom.display());
+            }
         }
     }
     if let Some((power, lease)) = applied {
-        // Ours until the port ends: the session's end, or its group gone (runemu.sh has ended).
+        // Ours until the port ends: the session's end, or its group gone (runemu.sh or wrapper has ended).
         while !end.wait(Duration::from_millis(500)) && group_alive(proc, pgid) {}
         put_back(power, lease, paths);
     }
 }
 
 /// Takes the CPU's lease (after the game before has put everything back), checks the session is still the running
-/// one, then notes the group and applies `mode` (the restore note first, `Power::set_port`). None when nothing was
+/// one, then notes the group and applies `mode` (the restore note first, `Power::set_port_for_host`). None when nothing was
 /// changed.
-fn apply(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &Paths) -> Option<(Power, Lease)> {
+fn apply_for_host(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &Paths, is_baseos: bool) -> Option<(Power, Lease)> {
     let Some(lease) = Lease::take(&paths.lease, crate::power::LEASE_WAIT, || end.is_set()) else {
         if !end.is_set() {
             println!("ports: the CPU is still another game's; performance {} not applied for {}", mode.value(), rom.display());
@@ -700,10 +770,10 @@ fn apply(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &Paths) -> 
         return None;
     }
     let mut p = Power::with_root(&paths.root, &paths.restore);
-    let ok = p.set_port(mode);
+    let ok = p.set_port_for_host(mode, is_baseos);
     println!("ports: performance {}: {}", mode.value(), if ok { "set" } else { "not possible here" });
     if !paths.restore.exists() {
-        // Nothing noted, so nothing was written (`Power::set_port` said why).
+        // Nothing noted, so nothing was written (`Power::set_port_for_host` said why).
         let _ = std::fs::remove_file(&paths.pgid);
         return None;
     }
@@ -1268,5 +1338,119 @@ mod tests {
             (Some(4300), Some(1290)),
             "a name with a space and parentheses' content"
         );
+    }
+
+    #[test]
+    fn baseos_portmaster_and_native_pico8_lift_from_dynamic_shelf_to_performance_and_restore() {
+        assert!(is_baseos_native_pico8("pico-8", "pico-8", true));
+        assert!(!is_baseos_native_pico8("pico-8", "pocket-core", true));
+        assert!(!is_baseos_native_pico8("pico-8", "pico-8", false));
+        assert!(!is_baseos_native_pico8("ports", "ports", true));
+
+        let make_baseos_env = |label: &str| {
+            let root = dir(&format!("baseos-native-cpu-{label}"));
+            let cpufreq = root.join("sys/devices/system/cpu/cpufreq");
+            let pol = cpufreq.join("policy0");
+            std::fs::create_dir_all(&pol).unwrap();
+            std::fs::write(pol.join("scaling_governor"), "ondemand\n").unwrap();
+            std::fs::write(pol.join("scaling_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("cpuinfo_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("scaling_available_governors"), "ondemand performance\n").unwrap();
+            std::fs::write(pol.join("scaling_available_frequencies"), "480000 720000 1008000 1200000 1512000\n").unwrap();
+            let od = cpufreq.join("ondemand");
+            std::fs::create_dir_all(&od).unwrap();
+            std::fs::write(od.join("sampling_rate"), "40000\n").unwrap();
+            std::fs::write(od.join("min_sampling_rate"), "40000\n").unwrap();
+            std::fs::write(od.join("up_threshold"), "55\n").unwrap();
+            std::fs::write(od.join("io_is_busy"), "1\n").unwrap();
+            let paths = Paths {
+                root: root.to_path_buf(),
+                proc: root.join("proc"),
+                restore: root.join("port.restore"),
+                pgid: root.join("port.pgid"),
+                lease: root.join("perf.lock"),
+            };
+            (root, paths)
+        };
+        let gov = |root: &Path| std::fs::read_to_string(root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap().trim().to_string();
+        let max = |root: &Path| std::fs::read_to_string(root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")).unwrap().trim().to_string();
+
+        // 1. PortMaster on BaseOS H700 (launched via `sh portmaster run <launcher>` -> `portmaster-exec`):
+        //    Auto & Performance lift from dynamic `ondemand` shelf to `performance` @ 1512 MHz;
+        //    Battery keeps dynamic `ondemand` @ `battery_cap` (1008 MHz); exit restores `ondemand` @ 1512 MHz.
+        for (mode, want_gov, want_max) in [
+            (Performance::Auto, "performance", "1512000"),
+            (Performance::Performance, "performance", "1512000"),
+            (Performance::Battery, "ondemand", "1008000"),
+        ] {
+            let (root, paths) = make_baseos_env(&format!("pm-{}", mode.value()));
+            fake_proc(
+                &paths.proc,
+                &[
+                    (400, 400, &["sh", "/mnt/sdcard/pocket-ui/app/bin/portmaster", "run", ROM], &[]),
+                    (410, 400, &["/mnt/sdcard/pocket-ui/app/bin/portmaster-exec", ROM], &[]),
+                ],
+                1000,
+                7000,
+            );
+            let end = Arc::new(End::default());
+            let worker = spawn_session_for_host(
+                end.clone(),
+                400,
+                Path::new(ROM),
+                Wanted::Mode(mode),
+                &loaded_store(),
+                paths.clone(),
+                true,
+                true,
+            )
+            .unwrap();
+            until("BaseOS PortMaster CPU profile", || {
+                gov(&root) == want_gov && max(&root) == want_max && paths.restore.exists()
+            });
+            end.set();
+            worker.join().unwrap();
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "PortMaster {} exit restore", mode.value());
+            assert!(!paths.restore.exists() && !paths.pgid.exists());
+        }
+
+        // 2. Native PICO-8 & Splore on BaseOS H700 (`sh pico8-run <pico8_64> splore|run <cart>` -> `pico8_64`):
+        //    Never runs `bash <rom>`, yet Auto & Performance lift from dynamic shelf to `performance` @ 1512 MHz,
+        //    Battery keeps dynamic @ `battery_cap` (1008 MHz), and exit restores dynamic shelf cleanly.
+        for (rom_path, mode, want_gov, want_max) in [
+            ("/storage/roms/pico-8/Splore.png", Performance::Auto, "performance", "1512000"),
+            ("/storage/roms/pico-8/Celeste.p8.png", Performance::Performance, "performance", "1512000"),
+            ("/storage/roms/pico-8/Celeste.p8.png", Performance::Battery, "ondemand", "1008000"),
+        ] {
+            let (root, paths) = make_baseos_env(&format!("pico8-{}", mode.value()));
+            fake_proc(
+                &paths.proc,
+                &[
+                    (500, 500, &["sh", "/mnt/sdcard/pocket-ui/app/bin/pico8-run", "/storage/roms/pico-8/pico8_64", "splore"], &[]),
+                    (520, 500, &["/run/pocket-ui-pico8/session-500/pico8_64", "-splore"], &[]),
+                ],
+                1000,
+                7000,
+            );
+            let end = Arc::new(End::default());
+            let worker = spawn_session_for_host(
+                end.clone(),
+                500,
+                Path::new(rom_path),
+                Wanted::Mode(mode),
+                &loaded_store(),
+                paths.clone(),
+                false,
+                true,
+            )
+            .unwrap();
+            until("BaseOS native PICO-8 CPU profile", || {
+                gov(&root) == want_gov && max(&root) == want_max && paths.restore.exists()
+            });
+            end.set();
+            worker.join().unwrap();
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "PICO-8 {} exit restore", mode.value());
+            assert!(!paths.restore.exists() && !paths.pgid.exists());
+        }
     }
 }

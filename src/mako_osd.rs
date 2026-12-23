@@ -44,6 +44,7 @@ const END: &str = "# END pocket-ui";
 const APP_NAME: &str = "mako-notify";
 /// Where the session bus is on ROCKNIX when the environment doesn't say (`/etc/profile.d/050-sway.conf`).
 const RUNTIME_DIR: &str = "/var/run/0-runtime-dir";
+const SESSION_BUS: &str = "unix:path=/var/run/0-runtime-dir/bus";
 
 /// What `mako-notify` writes when the config is missing (ROCKNIX 20261001, H700 and the others alike). A card that
 /// never had a volume press has no file yet: the box of the first press would come before our block, so we write the
@@ -117,12 +118,40 @@ fn ensure_in(config: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn makoctl(bin: &Path, args: &[&str]) -> Result<(), String> {
+fn makoctl_fallback_env(
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    dbus_addr: Option<&std::ffi::OsStr>,
+) -> (Option<&'static str>, Option<&'static str>) {
+    let xdg = xdg_runtime_dir.filter(|v| !v.is_empty()).is_none().then_some(RUNTIME_DIR);
+    let dbus = dbus_addr.filter(|v| !v.is_empty()).is_none().then_some(SESSION_BUS);
+    (xdg, dbus)
+}
+
+fn makoctl_cmd(
+    bin: &Path,
+    args: &[&str],
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    dbus_addr: Option<&std::ffi::OsStr>,
+) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        cmd.env("XDG_RUNTIME_DIR", RUNTIME_DIR);
+    let (xdg, dbus) = makoctl_fallback_env(xdg_runtime_dir, dbus_addr);
+    if let Some(dir) = xdg {
+        cmd.env("XDG_RUNTIME_DIR", dir);
     }
+    if let Some(addr) = dbus {
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
+    }
+    cmd
+}
+
+fn makoctl(bin: &Path, args: &[&str]) -> Result<(), String> {
+    let mut cmd = makoctl_cmd(
+        bin,
+        args,
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+    );
     match cmd.status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("makoctl {} failed ({s})", args.join(" "))),
@@ -282,6 +311,31 @@ mod tests {
         ));
         assert!(makoctl(&bin, &["fail"]).is_err());
         assert!(set_mode(&dir.join("nothing"), Display::PocketUi).is_err(), "no makoctl: an error, no panic");
+    }
+
+    #[test]
+    fn makoctl_sets_rocknix_dbus_and_runtime_fallbacks_when_unset() {
+        use std::ffi::OsStr;
+        assert_eq!(makoctl_fallback_env(None, None), (Some(RUNTIME_DIR), Some(SESSION_BUS)));
+        assert_eq!(
+            makoctl_fallback_env(Some(OsStr::new("")), Some(OsStr::new(""))),
+            (Some(RUNTIME_DIR), Some(SESSION_BUS))
+        );
+        assert_eq!(
+            makoctl_fallback_env(Some(OsStr::new("/run/user/1000")), None),
+            (None, Some(SESSION_BUS))
+        );
+        assert_eq!(
+            makoctl_fallback_env(Some(OsStr::new("/run/user/1000")), Some(OsStr::new("unix:path=/run/user/1000/bus"))),
+            (None, None)
+        );
+        let dir = TestDir::new("makoctl-env");
+        let bin = dir.join("makoctl");
+        let log = dir.join("env");
+        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s|%s\\n' \"$XDG_RUNTIME_DIR\" \"$DBUS_SESSION_BUS_ADDRESS\" > {}\n", log.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(makoctl_cmd(&bin, &["reload"], None, None).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{RUNTIME_DIR}|{SESSION_BUS}\n"));
     }
     #[test]
     fn file_source_rule_notification_config() {

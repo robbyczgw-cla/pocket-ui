@@ -1,0 +1,170 @@
+#!/bin/sh
+# BaseOS hwroot systemctl shim for pocket-ui.
+set -u
+BIN=$(dirname "$0")
+POWEROFF=${BASEOS_POWEROFF:-/usr/sbin/poweroff}
+REBOOT=${BASEOS_REBOOT:-/usr/sbin/reboot}
+HOST_SYSTEMCTL=${BASEOS_SYSTEMCTL:-/usr/sbin/systemctl}
+BT=${BASEOS_BT_SERVICE:-$BIN/brick-bluetooth}
+SUSPEND=${BASEOS_SUSPEND_CMD:-$BIN/baseos-suspend}
+SSH=${BASEOS_SSH_SERVICE:-$BIN/brick-ssh}
+TS=${BASEOS_TS_SERVICE:-$BIN/brick-tailscale}
+SYNC=${BASEOS_SYNC_SERVICE:-$BIN/brick-syncthing}
+NTP_BIN=${BASEOS_NTP:-/usr/sbin/baseos-ntp}
+NTPD=${BASEOS_NTPD:-/usr/sbin/ntpd}
+NTP_NOTIFY=${BASEOS_NTP_NOTIFY:-/usr/sbin/baseos-ntp-notify}
+NTP_STATE=${BASEOS_NTP_STATE_FILE:-/data/ntp-enabled}
+NTP_PID=${BASEOS_NTP_PID_FILE:-/run/baseos-ntp.pid}
+NTP_LOG=${BASEOS_NTP_LOG:-/var/log/baseos-ntp.log}
+NTP_SERVERS=${BASEOS_NTP_SERVERS:-0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org}
+NTP_SECS=${BASEOS_NTP_ONESHOT_SECS:-12}
+UMOUNT=${BASEOS_UMOUNT:-umount}
+MOUNT_CMD=${BASEOS_MOUNT_CMD:-mount}
+MOUNTS=${BASEOS_PROC_MOUNTS:-/proc/mounts}
+# The second card's own mounts (pocket-cards.sh): games and saves, and a ROCKNIX card's storage (read-only).
+CARD_MOUNTS=${BASEOS_CARD_MOUNTS:-/run/pocket-tf2 /run/pocket-rocknix-tf2}
+LOG=${BASEOS_LOG:-/dev/null}
+# Set before the first service stops and left there: in RAM, so it is gone with the boot. brick-bluetooth and the radios coming
+# back from a sleep (baseos-suspend) start nothing any more while it is there.
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+POWER_OFF=$RUN/power-off
+
+verb= unit=
+for a in "$@"; do
+  case "$a" in
+    --*) ;;
+    *) if [ -z "$verb" ]; then verb=$a; else unit=${unit:-$a}; fi ;;
+  esac
+done
+
+say() { echo "systemctl: $*" >>"$LOG" 2>/dev/null || :; }
+mounted() { grep -q " $1 " "$MOUNTS" 2>/dev/null; }
+# A folder that is mounted comes off; when that fails, its card is made read-only (flushed and marked clean) instead. Every
+# failure goes to the log.
+release() { # mount point
+  mounted "$1" || return 0
+  if _err=$("$UMOUNT" "$1" 2>&1); then return 0; fi
+  say "could not unmount $1 (${_err:-busy})"
+  case " $CARD_MOUNTS " in
+    *" $1 "*)
+      if _err=$("$MOUNT_CMD" -o remount,ro "$1" 2>&1); then
+        say "$1 is read-only for the power off"
+      else
+        say "could not make $1 read-only either (${_err:-busy})"
+      fi ;;
+  esac
+}
+release_storage_binds() {
+  for mp in /storage/cores /storage/roms/bios/PPSSPP /storage/roms/bios/scummvm /storage/roms/savestates /storage/roms /storage; do
+    release "$mp"
+  done
+}
+# Before the power goes: the services that write to the cards stop (their state saved), then the cards are let go.
+quiesce() { # poweroff | reboot
+  # No radio may start any more: one that comes up now would write its log to a card that is being let go.
+  mkdir -p "$RUN" 2>/dev/null
+  : >"$POWER_OFF" 2>/dev/null || say "$1: could not write $POWER_OFF"
+  if [ -x "$SUSPEND" ] && "$SUSPEND" stop-restore >/dev/null 2>&1; then
+    say "$1: stopped the radios still coming back from sleep"
+  fi
+  # Bluetooth, running or on its way up, ends with everything it started; Settings' "on" stays for the next start. `halt` takes
+  # 5 s at most by itself.
+  if [ -x "$BT" ]; then
+    "$BT" halt >/dev/null 2>&1 &
+    _b=$! _n=0
+    while kill -0 "$_b" 2>/dev/null && [ "$_n" -lt 60 ]; do sleep 0.1 2>/dev/null || { sleep 1; _n=$((_n + 9)); }; _n=$((_n + 1)); done
+    kill -KILL "$_b" 2>/dev/null && say "Bluetooth did not stop within 6 s"
+  fi
+  say "$1: stopping the card services"
+  [ -x "$SYNC" ] && { "$SYNC" stop >/dev/null 2>&1 || say "syncthing did not stop cleanly"; }
+  [ -x "$TS" ] && { "$TS" stop >/dev/null 2>&1 || say "tailscale did not stop cleanly"; }
+  sync
+  release_storage_binds
+  for mp in $CARD_MOUNTS; do release "$mp"; done
+  sync
+}
+
+ntp_enabled() { _v=; [ -s "$NTP_STATE" ] && IFS= read -r _v <"$NTP_STATE" 2>/dev/null; [ "$_v" = yes ]; }
+ntp_running() {
+  _p=; [ -s "$NTP_PID" ] && IFS= read -r _p <"$NTP_PID" 2>/dev/null
+  case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_p" 2>/dev/null
+}
+# "Sync time now": one bounded ask of the time servers (BusyBox ntpd -q sets the clock once and ends), its result as the exit
+# code. The network time switch stays as the player left it: when it is on and its background service is not running, that
+# service starts again detached; when it is off, nothing keeps running.
+sync_time_now() {
+  [ -x "$NTPD" ] || { echo "systemctl: $NTPD is missing" >&2; return 1; }
+  set -- -n -q
+  for s in $NTP_SERVERS; do set -- "$@" -p "$s"; done
+  "$NTPD" "$@" </dev/null >/dev/null 2>&1 &
+  _q=$!
+  ( sleep "$NTP_SECS"; kill "$_q" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+  _w=$!
+  wait "$_q"; _rc=$?
+  kill "$_w" 2>/dev/null; wait "$_w" 2>/dev/null
+  # The clock was set: mark the boot synchronized and keep the time in the RTC, as the service does.
+  [ "$_rc" = 0 ] && [ -x "$NTP_NOTIFY" ] && "$NTP_NOTIFY" </dev/null >/dev/null 2>&1
+  if ntp_enabled && ! ntp_running && [ -x "$NTP_BIN" ]; then
+    [ -d "${NTP_LOG%/*}" ] || NTP_LOG=/dev/null
+    if command -v setsid >/dev/null 2>&1; then
+      setsid "$NTP_BIN" run </dev/null >>"$NTP_LOG" 2>&1 &
+    else
+      "$NTP_BIN" run </dev/null >>"$NTP_LOG" 2>&1 &
+    fi
+  fi
+  [ "$_rc" = 0 ] || echo "systemctl: no answer from the time servers" >&2
+  return "$_rc"
+}
+
+# pocket-ui's own services on the card: Bluetooth (brick-bluetooth: BaseOS's chip attach, bluetoothd, our pairing agent,
+# BlueALSA), Remote access (brick-ssh: the card's dropbear with the device's password) and Tailscale (brick-tailscale: the
+# card's tailscaled). start.sh links each into pocket-ui's hardware root only on boards that have the radio for it.
+service=
+case "${unit:-}" in
+  bluetooth|bluetooth.service) service=$BT ;;
+  ssh|ssh.service|sshd|sshd.service|dropbear) service=$SSH ;;
+  tailscaled|tailscaled.service) service=$TS ;;
+  syncthing|syncthing.service) service=$SYNC ;;
+esac
+if [ -n "$service" ]; then
+  [ -x "$service" ] || { [ "$verb" = is-active ] && { echo inactive; exit 3; }; exit 1; }
+  case "$verb" in
+    start|stop) exec "$service" "$verb" ;;
+    restart) "$service" stop; exec "$service" start ;;
+    is-active) if "$service" status; then echo active; exit 0; else echo inactive; exit 3; fi ;;
+  esac
+fi
+
+case "${verb:-}" in
+  daemon-reload)
+    exit 0
+    ;;
+  poweroff)
+    quiesce poweroff
+    "$POWEROFF" && exit 0
+    _rc=$?
+    # Still on: the radios may start again.
+    rm -f "$POWER_OFF" 2>/dev/null
+    exit "$_rc"
+    ;;
+  reboot)
+    quiesce reboot
+    "$REBOOT" && exit 0
+    _rc=$?
+    # Still on: the radios may start again.
+    rm -f "$POWER_OFF" 2>/dev/null
+    exit "$_rc"
+    ;;
+  suspend)
+    exec "$BIN/baseos-suspend"
+    ;;
+  restart)
+    case " $* " in
+      *" systemd-timesyncd "*|*" systemd-timesyncd.service "*) sync_time_now; exit $? ;;
+    esac
+    exit 1
+    ;;
+  is-active) echo inactive; exit 3 ;;
+  *) exit 1 ;;
+esac

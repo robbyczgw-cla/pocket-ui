@@ -163,16 +163,42 @@ pub fn make(dir: &Path, req: Request, screen: &dyn Fn() -> Option<Vec<u8>>) -> O
     }
 }
 
-/// The screen as `grim` writes it: a PNG on stdout.
+/// The screen as `grim` writes it: a PNG on stdout. Falls back to the IPC bridge's
+/// `pocket_grab [-o <OUT>] <file>` when `grim` is not installed or a bridge is active.
 pub fn grim_png() -> Option<Vec<u8>> {
-    let mut grim = std::process::Command::new("grim");
-    // Two screens: the upper one's, both while the DS emulator plays over them (`second_screen::grim_output`).
     #[cfg(target_os = "linux")]
-    if let Some(output) = crate::second_screen::grim_output() {
-        grim.args(["-o", &output]);
+    {
+        let output = crate::second_screen::grim_output();
+        let socket = crate::control::ipc::socket();
+        grim_png_using(Path::new("grim"), output.as_deref(), socket.as_deref(), GRIM_TIMEOUT)
     }
-    let out = crate::proc::run_with_timeout(grim.args(["-t", "png", "-"]), GRIM_TIMEOUT).ok()?;
-    out.status.success().then_some(out.stdout)
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut grim = std::process::Command::new("grim");
+        let out = crate::proc::run_with_timeout(grim.args(["-t", "png", "-"]), GRIM_TIMEOUT).ok()?;
+        out.status.success().then_some(out.stdout)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn grim_png_using(grim_bin: &Path, output: Option<&str>, bridge: Option<&Path>, timeout: Duration) -> Option<Vec<u8>> {
+    if crate::image::prefer_bridge_grab() {
+        return crate::image::bridge_grab_png(bridge?, output, timeout);
+    }
+    let deadline = std::time::Instant::now().checked_add(timeout)?;
+    let mut grim = std::process::Command::new(grim_bin);
+    if let Some(out_name) = output {
+        grim.args(["-o", out_name]);
+    }
+    match crate::proc::run_with_timeout(grim.args(["-t", "png", "-"]), timeout) {
+        Ok(out) => out.status.success().then_some(out.stdout),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let socket = bridge?;
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            crate::image::bridge_grab_png(socket, output, left)
+        }
+        Err(_) => None,
+    }
 }
 
 /// The thread that makes screenshots, one at a time.
@@ -516,6 +542,58 @@ mod tests {
             assert!(find(&dir, "gba", "Game", evil).is_none(), "{evil:?}");
         }
         assert!(find(&dir, "..", "Game", "2026-10-24 18-05-09").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn grim_png_falls_back_to_pocket_grab_with_output_when_grim_is_missing() {
+        use crate::sway_ipc_server::{listen_atomic, serve_conn, ConnState, Criteria, IpcConn, IpcHandler};
+        use crate::wm_contract::ContractAction;
+        let _serial = crate::image::BRIDGE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("grim-png-bridge");
+        let sock = dir.join("bridge.sock");
+        let listener = listen_atomic(&sock).unwrap();
+        let expected_png = encode_rgb(2, 1, &[255, 0, 0, 0, 0, 255]).unwrap();
+        let png_for_srv = expected_png.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            struct Grabber {
+                png: Vec<u8>,
+                tx: std::sync::mpsc::Sender<(Option<String>, PathBuf)>,
+            }
+            impl IpcHandler for Grabber {
+                fn version(&self) -> serde_json::Value { serde_json::json!({}) }
+                fn workspaces(&self) -> serde_json::Value { serde_json::json!([]) }
+                fn outputs(&self) -> serde_json::Value { serde_json::json!([]) }
+                fn tree(&self) -> serde_json::Value { serde_json::json!({}) }
+                fn run_action(&mut self, _: Option<&Criteria>, action: &str, _: Option<i32>) -> bool {
+                    let Some(ContractAction::PocketGrab { output, path }) = ContractAction::parse(action) else {
+                        return false;
+                    };
+                    std::fs::write(&path, &self.png).unwrap();
+                    let _ = self.tx.send((output, PathBuf::from(path)));
+                    true
+                }
+            }
+            let mut h = Grabber { png: png_for_srv, tx };
+            let end = std::time::Instant::now() + Duration::from_secs(3);
+            let mut conns = Vec::new();
+            while stop_rx.try_recv().is_err() && std::time::Instant::now() < end {
+                while let Ok((s, _)) = listener.accept() { conns.push(IpcConn::new(s)); }
+                conns.retain_mut(|c| serve_conn(&mut h, c) != ConnState::Closed);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        let got = grim_png_using(Path::new("pocket-ui-no-such-grim"), Some("HDMI-A-1"), Some(&sock), Duration::from_secs(2))
+            .expect("missing grim must fall back to pocket_grab");
+        assert_eq!(got, expected_png);
+        let (got_output, got_path) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _ = stop_tx.send(());
+        server.join().unwrap();
+        assert_eq!(got_output.as_deref(), Some("HDMI-A-1"));
+        assert!(!got_path.exists() && !got_path.parent().unwrap().exists());
     }
 
     #[test]

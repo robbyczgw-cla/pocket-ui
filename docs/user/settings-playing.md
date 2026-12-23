@@ -140,7 +140,7 @@ In the Playing menu, the row shows your username when connected or "Off" when si
 ## Games
 
 Settings → **Games** manages your library, shelf space, RomM, box art, visible consoles, hidden games on Android, Curator and screenshots.
-From EmulationStation lives under Settings → System → [Advanced](settings-system.md#advanced).
+Existing game lists lives under Settings → System → [Advanced](settings-system.md#advanced).
 
 | Entry | What it holds |
 |---|---|

@@ -110,23 +110,29 @@ impl Rolling {
 
     /// Adds `text` (whole lines). A card that went away loses the text, not the program.
     pub fn append(&mut self, text: &str) {
+        let _ = self.try_append(text);
+    }
+
+    /// [`Rolling::append`] for who has to know whether the text got there.
+    pub fn try_append(&mut self, text: &str) -> std::io::Result<()> {
         if text.is_empty() {
-            return;
+            return Ok(());
         }
         let len = text.len() as u64;
         if self.size > 0 && self.size + len > self.segment {
             self.roll();
         }
         if self.file.is_none() {
-            self.file = OpenOptions::new().create(true).append(true).open(&self.path).ok();
+            self.file = Some(OpenOptions::new().create(true).append(true).open(&self.path)?);
         }
-        let Some(file) = self.file.as_mut() else { return };
-        if file.write_all(text.as_bytes()).is_ok() {
+        let written = self.file.as_mut().map_or(Ok(()), |f| f.write_all(text.as_bytes()));
+        if written.is_ok() {
             self.size += len;
             self.dirty = true;
         } else {
             self.file = None;
         }
+        written
     }
 
     fn roll(&mut self) {
@@ -138,9 +144,15 @@ impl Rolling {
 
     /// Forces what was written to the card. Does nothing when nothing is new.
     pub fn sync(&mut self) {
+        let _ = self.try_sync();
+    }
+
+    /// [`Rolling::sync`] for who has to know whether the card took it.
+    pub fn try_sync(&mut self) -> std::io::Result<()> {
+        let mut synced = Ok(());
         if self.dirty {
             if let Some(f) = &self.file {
-                let _ = f.sync_data();
+                synced = f.sync_data();
                 #[cfg(test)]
                 {
                     self.sync_count += 1;
@@ -148,6 +160,7 @@ impl Rolling {
             }
             self.dirty = false;
         }
+        synced
     }
 
     #[cfg(test)]
@@ -229,12 +242,22 @@ fn stream_files(name: &str) -> [String; 2] {
     [name.to_string(), format!("{name}.old")]
 }
 
-/// The newest write time (Unix seconds) among the current boot's logs.
-fn newest_mtime(logs: &Path) -> Option<u64> {
+/// Where the card's start script keeps when its own logs (`boot.log`, `bluetooth.log`) were last written in the boot before
+/// (BaseOS): a folder of empty files with those times. It appends to the same logs at every start, long before pocket-ui runs,
+/// so their own times already belong to the new boot by then.
+pub const LAST_LOGS_ENV: &str = "POCKETUI_LAST_LOGS";
+
+/// The newest write time (Unix seconds) among the finished boot's logs and the start script's `marks` ([`LAST_LOGS_ENV`]).
+fn newest_mtime(logs: &Path, marks: Option<&Path>) -> Option<u64> {
+    let marks = marks.and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path());
     STREAMS
         .iter()
         .flat_map(|n| stream_files(n))
-        .filter_map(|n| fs::metadata(logs.join(n)).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok())
+        // An empty log was made or cut off without a word in it (a card that lost its last writes): its time is no sign of life.
+        .map(|n| logs.join(n))
+        .filter(|f| fs::metadata(f).is_ok_and(|m| m.len() > 0))
+        .chain(marks)
+        .filter_map(|f| fs::metadata(f).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .max()
 }
@@ -284,6 +307,11 @@ pub fn begin_boot(data_dir: &Path, boot_id: &str, now: u64) -> Option<Unclean> {
 /// start after a restart said "The device shut down unexpectedly last time."; RG556 release check, 02.12.2026). The
 /// logs move into their boot folder all the same, and the old boot is still returned.
 pub fn begin_boot_with(data_dir: &Path, boot_id: &str, now: u64, notice: bool) -> Option<Unclean> {
+    begin_boot_marked(data_dir, boot_id, now, notice, None)
+}
+
+/// [`begin_boot_with`]; `marks`: the times of the start script's own logs of the boot before ([`LAST_LOGS_ENV`]).
+fn begin_boot_marked(data_dir: &Path, boot_id: &str, now: u64, notice: bool, marks: Option<&Path>) -> Option<Unclean> {
     let logs = data_dir.join(DIR_NAME);
     fs::create_dir_all(&logs).ok()?;
     let _lock = lock(&logs.join(LOCK_FILE), true);
@@ -298,7 +326,7 @@ pub fn begin_boot_with(data_dir: &Path, boot_id: &str, now: u64, notice: bool) -
         seq = p.seq + 1;
         if !logs.join(CLEAN_FILE).exists() {
             unclean = Some(Unclean {
-                last_alive: newest_mtime(&logs).unwrap_or(p.started),
+                last_alive: newest_mtime(&logs, marks).unwrap_or(p.started),
                 kernel_tail: tail_lines(&logs, KERNEL_LOG, TAIL_LINES),
                 sensors_last: tail_lines(&logs, SENSORS_LOG, 1).pop(),
             });
@@ -419,7 +447,8 @@ pub fn save_portal_page(data_dir: &Path, html: &str) -> std::io::Result<()> {
 /// nothing where there is no boot id.
 pub fn begin_boot_now(data_dir: &Path) -> Option<Unclean> {
     // Android: pocket-ui is an app there; a restart of the phone is no unexpected end (`begin_boot_with`).
-    begin_boot_with(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = "android"))
+    let marks = std::env::var_os(LAST_LOGS_ENV).map(PathBuf::from);
+    begin_boot_marked(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = "android"), marks.as_deref())
 }
 
 // ---- kernel messages ----------------------------------------------------------------------------------
@@ -612,7 +641,14 @@ fn fan(root: &Path) -> String {
         .iter()
         .find(named)
         .or_else(|| hwmons.iter().find(|h| dir.join(h).join("fan1_input").exists()));
-    let Some(h) = pick else { return "?".into() };
+    let Some(h) = pick else {
+        if let Some((cdir, max_state)) = crate::perf_fan::cooling_fan_dir(root) {
+            if let Some(cur) = read_i64(&cdir.join("cur_state")) {
+                return format!("cdev{cur}/{max_state}");
+            }
+        }
+        return "?".into();
+    };
     match (read_i64(&dir.join(h).join("fan1_input")), read_i64(&dir.join(h).join("pwm1"))) {
         (Some(rpm), _) => format!("{rpm}rpm"),
         (None, Some(pwm)) => format!("pwm{pwm}"),
@@ -975,7 +1011,41 @@ mod tests {
         let src = include_str!("logs.rs");
         let body = &src[src.find("pub fn begin_boot_now(").unwrap()..];
         let body: String = body[..body.find("\n}\n").unwrap()].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        assert!(body.contains("begin_boot_with(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = \"android\"))"), "{body}");
+        assert!(body.contains("begin_boot_marked(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = \"android\"), "), "{body}");
+    }
+
+    /// BaseOS: the logger doesn't run and `shutdown.log` may be old, but the start script's boot.log was written until the
+    /// end. The report's end time is that one's, as the start script kept it, never the new boot's first line in it.
+    #[test]
+    fn the_start_scripts_last_write_dates_the_end_of_the_boot_before() {
+        let end = |marked: bool| {
+            let root = tmp(&format!("marks-{marked}"));
+            let data = root.to_path_buf();
+            let at = |f: &Path, t: u64| File::options().write(true).open(f).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(t)).unwrap();
+            begin_boot(&data, "boot-a", 1_791_900_000);
+            put(&logs_of(&data), SHUTDOWN_LOG, "sleep: returned\n");
+            at(&logs_of(&data).join(SHUTDOWN_LOG), 1_791_900_100);
+            let marks = data.join("last-logs");
+            put(&marks, "boot.log", "");
+            at(&marks.join("boot.log"), 1_791_900_760);
+            put(&marks, "bluetooth.log", "");
+            at(&marks.join("bluetooth.log"), 1_791_900_300);
+            let u = begin_boot_marked(&data, "boot-b", 1_791_990_000, true, marked.then_some(marks.as_path())).unwrap();
+            let report = fs::read_to_string(data.join(crate::crash::LOG_FILE)).unwrap();
+            assert!(report.contains(&format!("without a clean shutdown at {}", crate::crash::timestamp(u.last_alive))), "{report}");
+            u.last_alive
+        };
+        // An empty log says nothing about when the Pocket was last alive, however new it is.
+        let root = tmp("empty-log");
+        begin_boot(&root, "boot-a", 1_791_900_000);
+        put(&logs_of(&root), SHUTDOWN_LOG, "sleep: returned\n");
+        put(&logs_of(&root), UI_LOG, "");
+        for (name, at) in [(SHUTDOWN_LOG, 1_791_900_100), (UI_LOG, 1_791_900_900)] {
+            File::options().write(true).open(logs_of(&root).join(name)).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+        }
+        assert_eq!(begin_boot(&root, "boot-b", 1_791_990_000).unwrap().last_alive, 1_791_900_100);
+        assert_eq!(end(true), 1_791_900_760, "boot.log's last write");
+        assert_eq!(end(false), 1_791_900_100, "no start script: the logs themselves, as before");
     }
 
     #[test]

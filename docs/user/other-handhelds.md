@@ -1,8 +1,9 @@
 # Other handhelds
 
 The quick two-file setup in [Getting started](getting-started.md) targets the Retroid Pocket Mini V2. This page covers
-handhelds supported as **experimental**: other Retroid models, Snapdragon 8 Gen 2 (SM8550) devices, the Anbernic H700
-lineup, the R36S and R36XX (beta, same card), TrimUI Brick Pro and Retroid Pocket Classic.
+additional handhelds: other Retroid models, Snapdragon 8 Gen 2 (SM8550) devices, the Anbernic H700 lineup (ROCKNIX
+stable and BaseOS H700 Edition, New in 1.0), the R36S and R36XX (beta, same card), TrimUI Brick Pro, TrimUI Smart Pro S (pre-alpha)
+and Retroid Pocket Classic.
 
 ## Other Retroid devices
 
@@ -56,9 +57,16 @@ always wins. See [device notes](../DEVICES.md).
 
 ## Anbernic H700 handhelds
 
-pocket-ui supports the full Anbernic H700 lineup covered by ROCKNIX's **H700 image**, with per-model
-profiles for screen size, inputs and hardware. The **RG35XX Plus** and **RG35XX SP** have been played on real hardware; the
-rest haven't been played on real hardware yet. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
+pocket-ui supports the full Anbernic H700 lineup through two SD card paths: the recommended **pocket-ui OS (ROCKNIX, stable)**
+per-model images (including dedicated `rg35xx-h-ddr3`, `rg35xx-h-r6` and `rg35xx-h-r6-ddr3` cards) and the standalone
+**BaseOS H700 Edition (New in 1.0)** with one image per model for 12 Anbernic H700 handhelds (RG35XX 2024 and Plus share one; about 5 seconds from power button to
+shelf, Deep Sleep, HDMI, TF2 support, Hybrid CPU Governor keeping lighter games cool with one tester measuring about 7%
+battery use per hour in a GBA game while giving demanding systems full speed, 44 bundled cores, PortMaster installs, Splore
+with your own copy of PICO-8, Auto Panel Refresh-Rate Matching, and Wi-Fi OTA plus offline SD updates; USB-C audio is
+still being tested and some ports need more work; tested on the RG35XX SP and RG40XX V so far; flash a spare microSD card). See
+[Which image for my RG35XX / H700 handheld?](device-anbernic-h700.md#which-image-for-my-rg35xx--h700-handheld) for the
+side-by-side comparison. The **RG35XX Plus** and **RG35XX SP** have been played on real hardware; the rest haven't been
+played on real hardware yet. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
 same-chip RG35XX Plus). Use Settings → Help & tools → Report a problem if anything acts up.
 
 | Model | Screen | Wi-Fi | Sticks | Lid | Lights |
@@ -187,15 +195,25 @@ on your second card don't show up, send a report from Settings → Help & tools 
 ## TrimUI Brick Pro (experimental)
 
 Runs the same TrimUI card package as the Brick and Smart Pro, adding dual sticks (L3/R3 clicks never trigger accidental
-quick-save/load; use MENU or F1/F2) and separate F1/F2 keys. Its 3.95" display uses standard font sizes. **Lights & buttons** has
-**Lights** for the stick rings, shoulders, top bar and F keys together (Off by default, Colour with brightness, or Battery &
-charging) and the F1/F2 assignments; the side switch stays disabled until verified.
+quick-save/load; use MENU or F1/F2), separate F1/F2 keys, default Direct-3D scanout and an active physical side **FN switch**.
+Its 3.95" display uses standard font sizes. **Lights & buttons** offers **Lights** for the stick rings, shoulders, top bar and
+F keys together (Off by default, Colour, **Cover & console** ambient glow, or Battery & charging), **Desk charge light →
+Candlelight**, the **FN switch** override (including immediate LED blackout) and F1/F2 assignments.
 
-The **TrimUI Smart Pro** (1280×720, both sticks) uses the same card and is experimental too; the Smart Pro S isn't
-supported, and the card tells you so.
+The **TrimUI Smart Pro** (1280×720, both sticks) uses the same card and stays experimental, cleanly separated from the Brick
+Pro hardware profile.
 
-Untested on real hardware so far; try it on a spare card and back up saves first. Send feedback via
-Settings → Help & tools → Report a problem (or grab `pocket-ui/logs` off the card if there's no picture).
+Try it on a spare card and back up saves first. Send feedback via Settings → Help & tools → Report a problem (or grab
+`pocket-ui/logs` off the card if there's no picture).
+
+## TrimUI Smart Pro S (pre-alpha)
+
+Early experimental support for the **TrimUI Smart Pro S** (TG5050 / Allwinner A523) brings DRM/GBM scan-out with an automatic
+framebuffer fallback, a PWM fan curve, Mali-G57 core defaults, audio and LED handling.
+
+**Pre-alpha notice:** This is an early pre-alpha test build. Use it at your own risk, with no warranty, and always flash or
+copy it onto a **spare microSD card** while keeping your saves backed up. Send logs and hardware notes through
+**Settings → Help & tools → Report a problem** (or copy `pocket-ui/logs` from the card if there is no picture).
 
 ## Retroid Pocket Classic beta
 

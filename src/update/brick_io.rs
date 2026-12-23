@@ -75,10 +75,15 @@ pub(super) fn download_path(card: &Path, version: &str) -> PathBuf {
     Path::new("/tmp").join(format!("pocket-ui-update-{}", &key[..16])).join(format!("download-{version}.tar.gz"))
 }
 
+pub(super) fn card_download_path(card: &Path, version: &str) -> PathBuf {
+    card.join(".update").join(format!("download-{version}.tar.gz"))
+}
+
 pub(crate) struct Ram {
     pub(crate) dir: PathBuf,
     reserved: u64,
     pub(super) resume: Option<PathBuf>,
+    on_disk: bool,
 }
 impl Ram {
     pub(crate) fn new(card: &Path) -> Result<Self, String> {
@@ -94,10 +99,27 @@ impl Ram {
             return Err("Unsafe update temporary folder.".into());
         }
         // A legacy card's .update is never used for network output. /tmp is tmpfs on the Brick.
-        Ok(Self { dir, reserved: 0, resume: None })
+        Ok(Self { dir, reserved: 0, resume: None, on_disk: false })
     }
+
+    /// Card-backed download staging for BaseOS H700: `/tmp` is a 256 MiB tmpfs on 1 GiB devices, so a full
+    /// ~225 MiB OTA archive must stage directly under `<card>/.update` instead of `/tmp`. Skips POSIX `0700`
+    /// mode checks because TF1 is FAT32.
+    pub(crate) fn on_card(card: &Path) -> Result<Self, String> {
+        let dir = card.join(".update");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err("Unsafe update temporary folder.".into());
+        }
+        Ok(Self { dir, reserved: 0, resume: None, on_disk: true })
+    }
+
     pub(crate) fn reserve(&mut self, bytes: u64) -> Result<(), String> {
         self.reserved = self.reserved.saturating_add(bytes);
+        if self.on_disk {
+            // Card space (download + unpacked program folder + spare) is checked against the SD card itself.
+            return Ok(());
+        }
         let available = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
             s.lines().find_map(|l| l.strip_prefix("MemAvailable:").and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())).map(|n| n * 1024)
         });
@@ -145,5 +167,16 @@ mod tests {
         assert!(ram.reserve(RAM_LIMIT + 1).is_err());
         assert!(!card.exists());
         std::fs::remove_dir_all(&ram.dir).unwrap();
+    }
+    #[test]
+    fn card_backed_staging_bypasses_tmpfs_and_ram_limit() {
+        let dir = crate::testutil::TestDir::new("baseos-card-staging");
+        let card = dir.join("card");
+        let mut staging = Ram::on_card(&card).unwrap();
+        assert_eq!(staging.dir, card.join(".update"));
+        assert!(!download_path(&card, "0.12.1-beta.5").parent().unwrap().exists());
+        // A 225 MiB (or even > RAM_LIMIT) BaseOS OTA must not be refused by 256 MiB /tmp or RAM_SPARE checks.
+        staging.reserve(225 << 20).unwrap();
+        staging.reserve(RAM_LIMIT).unwrap();
     }
 }

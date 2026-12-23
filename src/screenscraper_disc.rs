@@ -26,7 +26,7 @@ use super::{num, text, Identity};
 /// one ScreenScraper has an id for (`system_id`).
 pub fn is_disc(system: &str) -> bool {
     matches!(
-        system,
+        crate::covers::art_system(system),
         "psx" | "ps1" | "playstation" | "ps2" | "ps3" | "psp" | "psvita" | "saturn" | "segacd" | "megacd" | "megacdjp" | "dreamcast"
             | "gamecube" | "gc" | "wii" | "wiiu" | "3ds" | "n3ds"
             | "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" | "neocd" | "neogeocd" | "3do" | "amigacd32" | "cdi" | "xbox"
@@ -36,7 +36,7 @@ pub fn is_disc(system: &str) -> bool {
 /// ScreenScraper's `romtype` parameter for a game looked up through [`DiscAsk`]: `"iso"` for optical discs, `"rom"` for
 /// game cards and cartridges (3DS, PS Vita, large DS ROMs).
 pub fn rom_type(system: &str) -> &'static str {
-    match system {
+    match crate::covers::art_system(system) {
         "psx" | "ps1" | "playstation" | "ps2" | "ps3" | "psp" | "saturn" | "segacd" | "megacd" | "megacdjp" | "dreamcast"
             | "gamecube" | "gc" | "wii" | "wiiu"
             | "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" | "neocd" | "neogeocd" | "3do" | "amigacd32" | "cdi" | "xbox" => "iso",
@@ -280,8 +280,9 @@ pub fn judge(body: &[u8], ask: &DiscAsk, step: &Step, system_id: u32) -> Option<
     if notgame || names.iter().any(|n| n.trim_start().to_ascii_uppercase().starts_with("ZZZ")) {
         return None;
     }
-    // The system asked by, said by the answer.
-    if jeu.get("systeme").map_or(0, |s| num(s, "id")) != system_id {
+    // The system asked by, said by the answer (Game Boy Color titles under a Game Boy folder are returned as system 10).
+    let answer_system = jeu.get("systeme").map_or(0, |s| num(s, "id"));
+    if answer_system != system_id && !(system_id == 9 && answer_system == 10) {
         return None;
     }
     let rom = jeu.get("rom");
@@ -323,13 +324,42 @@ pub fn judge(body: &[u8], ask: &DiscAsk, step: &Step, system_id: u32) -> Option<
     if ["demo", "beta", "proto", "sample", "kiosk", "preview", "trial"].iter().any(|t| lower.contains(&format!("({t}")) || lower.contains(&format!("[{t}"))) {
         return None;
     }
-    names.iter().any(|n| title_matches(&ask.title, n)).then_some(Sure::Title)
+    if names.iter().any(|n| title_matches(&ask.title, n)) {
+        return Some(Sure::Title);
+    }
+    let rom_file = rom_text("romfilename");
+    let rom_stem = Path::new(&rom_file).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    (!rom_stem.is_empty() && title_matches(&ask.title, rom_stem)).then_some(Sure::Title)
+}
+
+/// Folds common Latin diacritics and ligatures to plain ASCII letters so No-Intro ASCII filenames match ScreenScraper
+/// titles such as "Pokémon" or "Ōkami" without loosening exact-title comparison.
+fn fold_latin(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' | 'Ā' => out.push('a'),
+            'é' | 'è' | 'ê' | 'ë' | 'ē' | 'É' | 'È' | 'Ê' | 'Ë' | 'Ē' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'ī' | 'Í' | 'Ì' | 'Î' | 'Ï' | 'Ī' => out.push('i'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' | 'Ō' => out.push('o'),
+            'ú' | 'ù' | 'û' | 'ü' | 'ū' | 'Ú' | 'Ù' | 'Û' | 'Ü' | 'Ū' => out.push('u'),
+            'ñ' | 'Ñ' => out.push('n'),
+            'ç' | 'Ç' => out.push('c'),
+            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => out.push('y'),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'ß' => out.push_str("ss"),
+            '&' => out.push_str("and"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// A name compared: as people say it (`display_name`: tags gone, a trailing article to the front), letters and digits
-/// only, without a leading "the".
+/// only, Latin diacritics folded, without a leading "the".
 fn key(name: &str) -> String {
-    let k = crate::covers::normalize(&crate::library::display_name(name));
+    let k = crate::covers::normalize(&fold_latin(&crate::library::display_name(name)));
     k.strip_prefix("the").filter(|rest| !rest.is_empty()).map(str::to_string).unwrap_or(k)
 }
 
@@ -467,13 +497,40 @@ mod tests {
     #[test]
     fn titles_compare_as_people_say_them() {
         assert!(title_matches("Legend of Dragoon, The (USA) (Disc 1)", "The Legend of Dragoon"));
+        assert!(title_matches("Legend of Zelda, The - The Minish Cap (USA)", "The Legend of Zelda: The Minish Cap"));
         assert!(title_matches("Final Fantasy VII (Europe) (Disc 2)", "Final Fantasy VII"));
+        assert!(title_matches("Pokemon - Emerald Version (USA, Europe)", "Pokémon Emerald Version"));
+        assert!(title_matches("Okami (USA)", "Ōkami"));
+        assert!(title_matches("Yoshi's Cookie (USA)", "Yoshi's Cookie"));
+        assert!(title_matches("Ys III - Wanderers from Ys (USA)", "Ys III: Wanderers from Ys"));
+        assert!(title_matches("X-Men - Mutant Apocalypse (USA)", "X-Men: Mutant Apocalypse"));
+        assert!(title_matches("Rune Factory - A Fantasy Harvest Moon (USA)", "Rune Factory: A Fantasy Harvest Moon"));
+        assert!(title_matches("Sonic & Knuckles (World)", "Sonic and Knuckles"));
+        assert!(!title_matches("Pokemon - FireRed Version (USA)", "Pokémon LeafGreen Version"));
         assert!(!title_matches("Final Fantasy X", "Final Fantasy X: International"));
         assert!(!title_matches("Final Fantasy", "Final Fantasy X"));
         assert!(!title_matches("Final Fantasy X", "Final Fantasy X-2"));
         assert!(!title_matches("Ridge Racer", "Ridge Racer Type 4"));
         assert!(!title_matches("", "Anything"));
         assert!(!title_matches("Metal Gear Solid - Special Missions", "Metal Gear Solid"));
+    }
+
+    #[test]
+    fn judge_handles_gbc_in_gb_folder_diacritics_and_romfilename_stem() {
+        let step = Step { by: By::Name, params: vec![("romnom", "Pokemon - Red Version (USA, Europe).zip".into())] };
+        let a = ask(None, "Pokemon - Red Version (USA, Europe)");
+        // Shortened display title ("Pokémon Red") still matches when ScreenScraper's matched romfilename has the exact title.
+        let body = r#"{"response":{"jeu":{"id":"10","notgame":"false","systeme":{"id":"9"},"noms":[{"region":"us","text":"Pokémon Red"}],"rom":{"romserial":"","romfilename":"Pokemon - Red Version (USA, Europe).gb","romsize":"1048576"}}}}"#;
+        assert_eq!(judge(body.as_bytes(), &a, &step, 9), Some(Sure::Title));
+        // Game Boy Color entry (system 10) inside a Game Boy folder (system 9) is accepted, while unrelated systems are rejected.
+        let gbc_body = r#"{"response":{"jeu":{"id":"11","notgame":"false","systeme":{"id":"10","parentid":"9"},"noms":[{"region":"us","text":"The Legend of Zelda: Link's Awakening DX"}],"rom":{"romserial":"","romfilename":"Legend of Zelda, The - Link's Awakening DX (USA, Europe).gbc","romsize":"1048576"}}}}"#;
+        let zelda = ask(None, "Legend of Zelda, The - Link's Awakening DX (USA, Europe)");
+        assert_eq!(judge(gbc_body.as_bytes(), &zelda, &step, 9), Some(Sure::Title));
+        assert_eq!(judge(gbc_body.as_bytes(), &zelda, &step, 12), None, "GBA must not accept a GBC answer");
+        // Aliases normalize cleanly in is_disc and rom_type.
+        assert!(is_disc("vita") && is_disc("saturnjp") && is_disc("gc") && is_disc("ps1"));
+        assert_eq!(rom_type("vita"), "rom");
+        assert_eq!(rom_type("saturnjp"), "iso");
     }
     #[test]
     fn every_disc_system_has_an_id() {

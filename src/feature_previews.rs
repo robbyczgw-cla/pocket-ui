@@ -381,10 +381,12 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         progress_achievements: false,
         case_art: None,
         case_meter: None,
+        progress_card: None,
         links: Vec::new(),
         plain: false,
         pick_several: false,
         album: None,
+        game_profile: None,
         rows: vec![
             CuratorRow {
                 kind: RowKind::Echoes,
@@ -1470,6 +1472,185 @@ pub fn tv_played(c: &mut Canvas, text: &mut Text) {
     // Home console sitting beside the TV on the top board.
     let console_cx = (tv_x - 200).max(x0 + 220);
     paint_console_sprite(c, "snes", console_cx, board_top + 10, 300, 160);
+}
+
+/// Settings › Look (`look_100`): the start look. The tour shows the player's own Home in the look chosen
+/// (`App::tour_live_preview`); this picture stands in where there is none.
+pub fn look_choice(c: &mut Canvas, text: &mut Text) {
+    look_choice_with(c, text, crate::look_settings::Theme::default());
+}
+
+/// Home in one of its looks, with sample games.
+pub fn look_choice_with(c: &mut Canvas, text: &mut Text, theme: crate::look_settings::Theme) {
+    use crate::cabinet_art::{blit, glow, soft_shadow, top_board, Pic};
+    use crate::look_settings::Theme;
+    use crate::media::{self, Medium};
+    // The Cabinet: its TV and console on the top board, the cases under it.
+    if theme == Theme::Cabinet {
+        return tv_played(c, text);
+    }
+    c.clear(pal().void);
+    let (w, h) = (c.w, c.h);
+    let scene = sample_scene(240, 200);
+    let blue = 0x3d5a8a;
+    // The selected game's case from the front, `high` pixels tall.
+    let front = |text: &mut Text, high: i32| -> Pic {
+        let k = high as f32 / media::front_size(Medium::Snes, 1.0).1.max(1) as f32;
+        media::front(text, Medium::Snes, k, media::case_look("snes", blue, Medium::Snes, Some((blue, 0xe8dcc0))), "Sample game", Some(&scene), None, "snes")
+    };
+    match theme {
+        Theme::Shelf => {
+            let floor = h * 84 / 100;
+            let board = top_board(w - 2 * MARGIN, 44);
+            blit(c, &board, MARGIN, floor, 256, (0, h));
+            let tall = media::spine(text, Medium::Snes, 1.0, media::case_look("snes", blue, Medium::Snes, None), "").h.max(1);
+            let k = h as f32 * 0.30 / tall as f32;
+            let mut x = MARGIN + 36;
+            for (i, col) in [blue, 0x8a3d3d, 0x3d7a4a, 0x7a5a2a, 0x5a3d7a, 0x2a6a72, 0x8a4a68].into_iter().enumerate() {
+                let sp = media::spine(text, Medium::Snes, k, media::case_look("snes", col, Medium::Snes, Some((col, 0xf2e8d4))), "");
+                if x + sp.w > w - MARGIN - 20 {
+                    break;
+                }
+                let lift = if i == 1 { 26 } else { 0 };
+                blit(c, &sp, x, floor - sp.h - lift, 256, (0, floor));
+                x += sp.w + 8;
+            }
+            // The selected game over the row, its words beside it.
+            let f = front(text, h * 40 / 100);
+            let (fx, fy) = (MARGIN + 36, h * 6 / 100);
+            soft_shadow(c, fx + 10, fy + f.h - 6, f.w - 20, 10, 10, 0.4, (0, h));
+            blit(c, &f, fx, fy, 256, (0, h));
+            let tx = fx + f.w + 48;
+            text.draw(c, Face::Title, 56, tx, fy + 90, pal().chalk, "Sample game");
+            text.draw(c, Face::Body, 32, tx, fy + 146, pal().dust, "Super Nintendo");
+        }
+        Theme::Big => {
+            let f = front(text, h * 66 / 100);
+            let (fx, fy) = ((w - f.w) / 2, h * 8 / 100);
+            glow(c, w / 2, fy + f.h / 2, f.w * 3 / 4, f.h * 2 / 3, 0xffd89c, 0.24);
+            soft_shadow(c, fx + 14, fy + f.h - 4, f.w - 28, 14, 14, 0.45, (0, h));
+            blit(c, &f, fx, fy, 256, (0, h));
+            let tw = text.width(Face::Title, 67, "Sample game");
+            text.draw(c, Face::Title, 67, (w - tw) / 2, h * 88 / 100, pal().chalk, "Sample game");
+        }
+        _ => {
+            let lw = w * 46 / 100;
+            for (k, (sys, col)) in [("snes", blue), ("gba", 0x5a3d7a), ("megadrive", 0x2a3248), ("gb", 0x7a5a2a), ("nes", 0x8a3d3d), ("psx", 0x4a4a52)].into_iter().enumerate() {
+                let (y, on) = (h * 12 / 100 + k as i32 * 128, k == 0);
+                c.rect(MARGIN, y, lw, 108, if on { pal().label } else { pal().spine });
+                c.rect(MARGIN, y, STRIPE, 108, stripe(sys));
+                c.rect(MARGIN + 40, y + 36, lw * (70 - k as i32 * 5) / 100, 20, if on { pal().ink } else { pal().chalk });
+                c.rect(MARGIN + 40, y + 70, lw * 34 / 100, 12, if on { col } else { pal().dust });
+            }
+            let rx = MARGIN + lw + 50;
+            let f = front(text, h * 52 / 100);
+            let f = if f.w > w - MARGIN - rx { media::rescaled(&f, (w - MARGIN - rx) as f32 / f.w as f32) } else { f };
+            blit(c, &f, rx, h * 12 / 100, 256, (0, h));
+            let y = h * 12 / 100 + f.h;
+            text.draw(c, Face::Title, 50, rx, y + 80, pal().chalk, "Sample game");
+            text.draw(c, Face::Body, 32, rx, y + 130, pal().dust, "Super Nintendo");
+        }
+    }
+}
+
+/// Settings › Look › Cozy extras › Pocket TV (`pocket_tv_100`): the handheld resting as a little TV.
+pub fn pocket_tv(c: &mut Canvas, text: &mut Text) {
+    pocket_tv_with(c, text, crate::pocket_tv::Mode::Charging);
+}
+
+/// A resting handheld with Pocket TV set to `mode`: Off sleeps with a dark screen, While charging plays on the cable,
+/// Always plays on the battery. No words in the picture.
+pub fn pocket_tv_with(c: &mut Canvas, text: &mut Text, mode: crate::pocket_tv::Mode) {
+    use crate::cabinet_art::{glow, soft_shadow};
+    use crate::pocket_tv::Mode;
+    use crate::pocket_tv::{paint_stage, StageSnapshot};
+    c.clear(pal().void);
+    let (w, h) = (c.w, c.h);
+    let (bw, bh) = (1080, 600);
+    let (bx, by) = ((w - bw) / 2, (h - bh) / 2 - 10);
+    let on = mode != Mode::Off;
+    if on {
+        glow(c, w / 2, h / 2, bw * 5 / 8, bh * 3 / 4, 0xffc98a, 0.26);
+    }
+    // The charging cable from the handheld's lower edge out of the picture.
+    if mode == Mode::Charging {
+        c.rect(w / 2 - 10, by + bh, 20, h - by - bh, 0x3a3632);
+        c.round_rect(w / 2 - 38, by + bh - 8, 76, 72, 12, 0x5a544c);
+    }
+    soft_shadow(c, bx + 40, by + bh - 4, bw - 80, 14, 16, 0.45, (0, h));
+    let (shell, edge, dark) = (0xd9cdb8, 0xb3a58e, 0x3b3733);
+    c.round_rect(bx, by, bw, bh, 84, edge);
+    c.round_rect(bx, by, bw, bh - 12, 84, shell);
+    // The screen, four to three, in its dark surround.
+    let (sw, sh) = (640, 480);
+    let (sx, sy) = ((w - sw) / 2, by + (bh - 12 - sh) / 2);
+    c.round_rect(sx - 24, sy - 24, sw + 48, sh + 48, 26, 0x1d1b19);
+    if on {
+        let scene = sample_scene(320, 240);
+        let mut px = vec![0u32; (sw * sh) as usize];
+        paint_stage(
+            &mut Canvas::new(&mut px, sw as u32, sh as u32),
+            text,
+            &StageSnapshot {
+                system: "snes",
+                system_label: "Super Nintendo",
+                game_title: "Sample game",
+                is_favourite: false,
+                is_live: false,
+                channel_number: 3,
+                anchor: (0, 0, sw, sh),
+                zoom: 1.0,
+                osd_alpha: 0,
+                osd_drift: (0, 0),
+                static_alpha: None,
+                static_seed: 0,
+                swap_alpha: 0.0,
+                fav_osd: None,
+                unplayed_fallback: false,
+                live_pic: None,
+                primary_img: Some(&scene),
+                secondary_img: None,
+                confirm_key: "A",
+                cancel_key: "B",
+            },
+        );
+        c.blit_scaled(&Image { w: sw as u32, h: sh as u32, px }, sx, sy, sw, sh);
+    } else {
+        // Asleep: a dark screen and a small moon.
+        c.rect(sx, sy, sw, sh, 0x0c0c0d);
+        c.disc(w / 2, sy + sh / 2, 46, 0x6a655c);
+        c.disc(w / 2 + 22, sy + sh / 2 - 14, 40, 0x0c0c0d);
+    }
+    // The cross and the four buttons.
+    let (dx, dy) = ((bx + sx - 24) / 2 + 4, by + bh / 2 - 60);
+    c.round_rect(dx - 21, dy - 66, 42, 132, 9, dark);
+    c.round_rect(dx - 66, dy - 21, 132, 42, 9, dark);
+    let gx = w - dx;
+    for (ox, oy, col) in [(0, -50, 0x4f73a8), (50, 0, 0xb3473d), (0, 50, 0xd0a13c), (-50, 0, 0x4f8a5a)] {
+        c.disc(gx + ox, dy + oy, 25, col);
+    }
+    for k in 0..3 {
+        c.round_rect(gx - 42, dy + 150 + k * 22, 84, 8, 4, edge);
+    }
+    // Its battery over the handheld: with a bolt on the charger, part full on its own.
+    if on {
+        let (cw, ch) = (112, 54);
+        let (x, y) = (w / 2 - cw / 2, by - ch - 48);
+        c.round_rect(x, y, cw, ch, 12, pal().soft);
+        c.round_rect(x + 5, y + 5, cw - 10, ch - 10, 8, pal().void);
+        c.rect(x + cw + 2, y + 17, 8, 20, pal().soft);
+        let full = if mode == Mode::Charging { cw - 22 } else { (cw - 22) * 60 / 100 };
+        c.round_rect(x + 11, y + 11, full, ch - 22, 4, 0x6fbf73);
+        if mode == Mode::Charging {
+            let (mx, my) = (x + cw / 2, y + ch / 2);
+            for r in 0..46i32 {
+                // Two slanted strokes, the lower one a little to the left: a bolt.
+                let left = if r < 26 { mx + 8 - r * 7 / 10 } else { mx + 12 - r * 7 / 10 };
+                let wide = if r < 20 { 15 } else if r < 26 { 24 } else { (46 - r) * 3 / 4 };
+                c.rect(left - 3, my - 23 + r, wide.max(1), 1, 0x26231f);
+            }
+        }
+    }
 }
 
 /// Settings › Screen & sound › Lower screen (`lower_screen`): dual-screen handheld composition with the shelf on the

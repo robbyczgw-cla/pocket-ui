@@ -388,7 +388,9 @@ impl Sys {
     pub fn new(hw: SharedHw, data_dir: PathBuf, power_is_mock: bool) -> Sys {
         let mut look = Look::load(&data_dir);
         #[cfg(target_os = "linux")]
-        let (gamma, backend) = if std::env::var_os("POCKETUI_MOCK").is_some() {
+        // The card's own screen bridge (`pocket-fb`, `BRICK_FB`: the Brick, dArkOS, BaseOS) has no gamma control: asking it
+        // cost a second Wayland connection and a registry round trip before the first frame, for the software tint anyway.
+        let (gamma, backend) = if std::env::var_os("POCKETUI_MOCK").is_some() || std::env::var_os("BRICK_FB").is_some() {
             (None, Backend::Soft)
         } else {
             match crate::gamma::Gamma::connect() {

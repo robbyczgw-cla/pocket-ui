@@ -338,13 +338,29 @@ for SH in $SHELLS; do
   refused "a newer ROCKNIX, but the compatibility check fails" "lacks something pocket-ui needs"
   check "$SH: ... and it names what is missing" 'said "missing  pocket-ui needs glibc 2.38"'
   unset FAKE_COMPAT
-  # ROCKNIX with KWin instead of sway (every release after 20261202): refused in words a player understands, before
-  # anything is copied; sway beside a KWin program is still sway's system.
+  # ROCKNIX with KWin instead of sway (every release after 20261202): refused when the package lacks pocket-kwin;
+  # accepted and installed when the package carries pocket-kwin; sway beside a KWin program is still sway's system.
   make_root
   sed -i 's/20261001/20270101/' "$r/etc/os-release"
   : >"$r/usr/bin/kwin_wayland"
-  refused "a ROCKNIX that draws with KWin" "new display system that pocket-ui doesn't support yet"
+  refused "a ROCKNIX that draws with KWin without pocket-kwin" "new display system that pocket-ui doesn't support yet"
   check "$SH: ... and it says what to do" 'said "use ROCKNIX 20261202" && said "pocketui.xyz/install"'
+  cat >"$P/files/pocket-kwin" <<EOF
+#!/bin/sh
+case "\$1" in --version) echo "pocket-kwin $V" ;; esac
+EOF
+  chmod 644 "$P/files/pocket-kwin"
+  (cd "$P/files" && sha256sum pocket-ui pocket-core pocket-splash pocket-kwin portmaster-setup.sh run-pocket-ui.sh 10-pocket-ui.conf pocket-splash.service VERSION >SHA256SUMS)
+  inst --check
+  rc=$?
+  check "$SH: KWin ROCKNIX passes --check when package carries pocket-kwin" '[ $rc = 0 ] && ! said "new display system"'
+  inst --no-restart
+  rc=$?
+  check "$SH: KWin ROCKNIX installs and links pocket-kwin" '[ $rc = 0 ] && [ -x "$r/storage/pocket-ui/releases/$V/pocket-kwin" ] && [ "$(readlink "$r/storage/pocket-ui/pocket-kwin")" = "current/pocket-kwin" ]'
+  inst --check-installed
+  rc=$?
+  check "$SH: KWin ROCKNIX --check-installed sees complete install with pocket-kwin" '[ $rc = 0 ]'
+  make_pkg
   make_root
   sed -i 's/20261001/20261202/' "$r/etc/os-release"
   : >"$r/usr/bin/sway"

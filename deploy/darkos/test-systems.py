@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 """Host-side integration checks for the dArkOS inventory and command boundary."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as E
 
 HERE = Path(__file__).resolve().parent
@@ -157,5 +159,60 @@ class Systems(unittest.TestCase):
             self.assertIn('--appendconfig=' + str(home / '.config/retroarch/retroarch.cfg.ext') + '|' + str(session), run(line.split('retroarch ', 1)[1]))
             devices.write_text(one)
             self.assertIsNone(ext(), 'the built-in pad alone: the wrapper appends nothing, so neither do we')
+
+    def test_prepare_keeps_unchanged_es_systems_mtime_and_inode_and_replaces_atomically(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)
+            roms = p / 'roms'
+            cores = p / 'cores'
+            config = p / 'config'
+            run = p / 'run'
+            (roms / 'gba').mkdir(parents=True)
+            cores.mkdir()
+            run.mkdir()
+            source = p / 'es_source.cfg'
+            source.write_text(
+                '<systemList>'
+                '<system><name>gba</name><fullname>GBA</fullname><path>/roms/gba</path><extension>.gba</extension><command>host %ROM%</command></system>'
+                '</systemList>'
+            )
+
+            systems.prepare(source, roms, cores, config, run)
+            cfg = config / 'es_systems.cfg'
+            self.assertTrue(cfg.is_file())
+            old_ts = 1_700_000_000
+            os.utime(cfg, (old_ts, old_ts))
+            before_stat = (cfg.stat().st_ino, cfg.stat().st_mtime_ns)
+            before_bytes = cfg.read_bytes()
+
+            # Re-running with identical inventory must leave mtime and inode untouched.
+            systems.prepare(source, roms, cores, config, run)
+            self.assertEqual((cfg.stat().st_ino, cfg.stat().st_mtime_ns), before_stat)
+            self.assertEqual(cfg.read_bytes(), before_bytes)
+            self.assertEqual([f.name for f in config.iterdir()], ['es_systems.cfg'])
+
+            # Adding a system updates es_systems.cfg atomically (new inode) with no stray temp files.
+            (roms / 'snes').mkdir()
+            source.write_text(
+                '<systemList>'
+                '<system><name>gba</name><fullname>GBA</fullname><path>/roms/gba</path><extension>.gba</extension><command>host %ROM%</command></system>'
+                '<system><name>snes</name><fullname>SNES</fullname><path>/roms/snes</path><extension>.sfc</extension><command>host %ROM%</command></system>'
+                '</systemList>'
+            )
+            systems.prepare(source, roms, cores, config, run)
+            self.assertNotEqual(cfg.stat().st_ino, before_stat[0], 'changed es_systems.cfg must be replaced atomically')
+            self.assertIn(b'<name>snes</name>', cfg.read_bytes())
+            self.assertEqual([f.name for f in config.iterdir()], ['es_systems.cfg'])
+
+    def test_a_card_that_refuses_file_modes_still_gets_its_list(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t) / 'es_systems.cfg'
+            for error in (PermissionError(1, 'Operation not permitted'), OSError(95, 'Operation not supported')):
+                for text in ('<systemList/>', '<systemList><system/></systemList>'):
+                    with mock.patch.object(systems.os, 'chmod', side_effect=error) as chmod:
+                        self.assertTrue(systems.write_if_changed(cfg, text))
+                    chmod.assert_called_once()
+                    self.assertEqual(cfg.read_text(), text)
+                    self.assertEqual([f.name for f in Path(t).iterdir()], ['es_systems.cfg'])
 
 if __name__ == '__main__': unittest.main()

@@ -85,6 +85,7 @@ if os.environ.get('FIXTURE_OVERLAP')=='1':
  while not all((root/(s+'.start')).exists() for s in peers):
   if time.monotonic()>until:sys.exit('lanes never overlapped: '+','.join(peers))
   time.sleep(.005)
+if kind=='rust' and os.environ.get('FIXTURE_SLOW_RUST'):time.sleep(float(os.environ['FIXTURE_SLOW_RUST']))
 if kind=='small' and os.environ.get('FIXTURE_KILL')=='1':
  os.kill(os.getppid(),9)
  time.sleep(.02)
@@ -103,6 +104,11 @@ case " $* " in
     printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${NEXTEST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >>"$FIXTURE_EVENTS/brick.envs"
     if [ ! -f "$FIXTURE_EVENTS/brick.env" ]; then
      printf '%s|%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${NEXTEST_TEST_THREADS:-}" "${POCKETUI_SNAPSHOT_CACHE_DIR:-}" >"$FIXTURE_EVENTS/brick.env"
+    fi
+    if [ -f "$FIXTURE_EVENTS/rust.end" ]; then
+     echo "after-rust" >"$FIXTURE_EVENTS/brick-nextest.order"
+    else
+     echo "before-rust" >"$FIXTURE_EVENTS/brick-nextest.order"
     fi
     if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ] && [ ! -f "$FIXTURE_EVENTS/brick.start" ]; then
      stage brick || exit $?
@@ -139,7 +145,13 @@ case " $* " in
   stage=linux
   case " $* " in *" --features brick "*) stage=brick ;; esac
   touch "$FIXTURE_EVENTS/check-$stage"
+  if [ "$stage" = brick ] && [ "${FIXTURE_COMPILE_OVERLAP:-0}" = 1 ]; then
+   i=0
+   while [ ! -f "$FIXTURE_EVENTS/check-android" ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i+1)); done
+   [ -f "$FIXTURE_EVENTS/check-android" ] || { echo "brick check did not overlap android check"; exit 1; }
+  fi
   [ "$FIXTURE_FAIL" != "$stage" ] || exit 1
+  touch "$FIXTURE_EVENTS/check-$stage.done"
   echo "compile check"; exit 0 ;;
  *" --no-run "*)
   case " $* " in
@@ -178,9 +190,21 @@ echo 'test result: ok. 1 passed'
 ''')
     put(tree/"scripts/check-platforms.sh",'''#!/bin/sh
 for part in "$@"; do
+ printf '%s\n' "${GATE_ANDROID_TARGET_DIR:-}" >"$FIXTURE_EVENTS/check-$part.tdir"
+ if [ -f "$FIXTURE_EVENTS/check-brick.done" ]; then
+  echo "after-brick" >"$FIXTURE_EVENTS/check-$part.order"
+ else
+  echo "during-brick" >"$FIXTURE_EVENTS/check-$part.order"
+ fi
  touch "$FIXTURE_EVENTS/check-$part"
+ if [ "${FIXTURE_COMPILE_OVERLAP:-0}" = 1 ]; then
+  i=0
+  while [ ! -f "$FIXTURE_EVENTS/check-brick" ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i+1)); done
+  [ -f "$FIXTURE_EVENTS/check-brick" ] || { echo "android check did not overlap brick check"; exit 1; }
+ fi
  [ "$FIXTURE_FAIL" != "$part" ] || exit 1
 done
+echo "check-platforms: $* ok (0 s)"
 ''')
     put(tree/"scripts/test-timing.sh",'''#!/bin/sh
 for lane in rust launcher small; do
@@ -236,6 +260,102 @@ echo 'test result: ok. 1 passed'
     benvs=[line.split('|') for line in (events/'brick.envs').read_text().strip().splitlines()]
     check(len(benvs) >= 2 and int(benvs[0][1]) <= 2 and int(benvs[-1][2]) == 6 and all(row[3].endswith('/snapshots-brick') for row in benvs),
           f'Brick unthrottles after runner.done with snapshots-brick cache: {benvs}')
+    # Even when --no-run finishes well BEFORE runner finishes, brick nextest MUST wait for runner.done and launch unthrottled!
+    out=run('brick-wait-runner-done',extra={'GATE_RUNNER':'nextest','FIXTURE_SLOW_RUST':'0.25','FIXTURE_BRICK_WAIT_RUNNER':'0'})
+    check(out.returncode==0,out.stdout)
+    benvs=[line.split('|') for line in (events/'brick.envs').read_text().strip().splitlines()]
+    check((events/'brick-nextest.order').read_text().strip() == 'after-rust',
+          f'brick nextest started before runner finished: {(events/"brick-nextest.order").read_text()}')
+    check(len(benvs) >= 2 and int(benvs[0][1]) <= 2 and int(benvs[-1][2]) == 6,
+          f'brick nextest did not unthrottle to 6 threads after runner.done: {benvs}')
+    # Unthrottled threads cap respects GATE_TEST_THREADS (e.g. 4 on a 4-thread host).
+    out=run('brick-unthrottle-cap',extra={'GATE_RUNNER':'nextest','GATE_TEST_THREADS':'4','CARGO_BUILD_JOBS':'4','FIXTURE_SLOW_RUST':'0.15'})
+    check(out.returncode==0,out.stdout)
+    benvs=[line.split('|') for line in (events/'brick.envs').read_text().strip().splitlines()]
+    check(len(benvs) >= 2 and int(benvs[-1][2]) == 4, f'brick unthrottled threads must respect GATE_TEST_THREADS=4: {benvs}')
+    # GATE_FAIL_FAST=1 red runner cancels waiting brick_stage before brick nextest ever launches.
+    out=run('brick-fail-fast-no-nextest',fail='rust',extra={'GATE_RUNNER':'nextest','GATE_FAIL_FAST':'1','FIXTURE_SLOW_RUST':'0.15'})
+    check(out.returncode==1 and 'gate: fail-fast: nextest failed' in out.stdout and not (events/'brick').exists(),
+          f'fail-fast red runner must not launch brick nextest: rc={out.returncode} {out.stdout}')
+    # Parallel check-compile.sh: brick --all-targets overlaps check-platforms.sh android with isolated android target dir,
+    # while GATE_COMPILE_PARALLEL=0 stays strictly serial.
+    out=run('compile-parallel-overlap',exclusive='0',overlap='0',extra={'GATE_COMPILE_PARALLEL':'1','FIXTURE_COMPILE_OVERLAP':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and 'brick --all-targets (parallel with platforms)' in out.stdout and 'check-platforms: android ok' in out.stdout,out.stdout)
+    check((events/'check-android.tdir').read_text().strip() == str(default_target) + '-android',
+          f'android target dir not isolated: {(events/"check-android.tdir").read_text()}')
+    out=run('compile-serial-order',exclusive='0',overlap='0',extra={'GATE_COMPILE_PARALLEL':'0','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and (events/'check-android.order').read_text().strip() == 'after-brick',
+          f'GATE_COMPILE_PARALLEL=0 did not serialize android after brick: {out.stdout}')
+    # Parallel post-runner lanes (JVM || i18n_snapshots || text_lane || nav_android): true overlap + strict red propagation!
+    put(tree/'scripts/gate-parts.py','''print("tier=fast heavy='' skip='' nightly_tests='' brick_full=0 brick_text=0 i18n_matrix=1 android=1 android_skip='' shell_tests=0 why_shell='' text_lane=1 why_text='fixture' text_suites='text_size' text_tests='text_case_a' nav_android=1 why_nav='fixture' nav_test='nav_case_a'")
+''')
+    (tree/'tests/i18n_snapshots.rs').touch()
+    companion_post=tree/'scripts/android/test/file-reader-rule.sh'
+    put(companion_post,'''#!/bin/sh
+[ "$1" = --if-available ] || exit 2
+touch "$FIXTURE_EVENTS/post-jvm.start"
+if [ "${FIXTURE_POST_OVERLAP:-0}" = 1 ]; then
+ i=0
+ while { [ ! -f "$FIXTURE_EVENTS/post-i18n.start" ] || [ ! -f "$FIXTURE_EVENTS/post-text.start" ] || [ ! -f "$FIXTURE_EVENTS/post-nav.start" ]; } && [ "$i" -lt 250 ]; do
+  sleep 0.01; i=$((i+1))
+ done
+ [ -f "$FIXTURE_EVENTS/post-i18n.start" ] && [ -f "$FIXTURE_EVENTS/post-text.start" ] && [ -f "$FIXTURE_EVENTS/post-nav.start" ] || { echo "jvm did not overlap post lanes"; exit 1; }
+fi
+touch "$FIXTURE_EVENTS/post-jvm.done"
+[ "${FIXTURE_POST_FAIL:-}" != "jvm" ] || exit 1
+exit 0
+''')
+    saved_cargo_post=(bins/'cargo').read_text()
+    post_cargo_hook=''' *" --test i18n_snapshots "*)
+  touch "$FIXTURE_EVENTS/post-i18n.start"
+  if [ "${FIXTURE_POST_OVERLAP:-0}" = 1 ]; then
+   i=0
+   while { [ ! -f "$FIXTURE_EVENTS/post-jvm.start" ] || [ ! -f "$FIXTURE_EVENTS/post-text.start" ] || [ ! -f "$FIXTURE_EVENTS/post-nav.start" ]; } && [ "$i" -lt 250 ]; do sleep 0.01; i=$((i+1)); done
+   [ -f "$FIXTURE_EVENTS/post-jvm.start" ] && [ -f "$FIXTURE_EVENTS/post-text.start" ] && [ -f "$FIXTURE_EVENTS/post-nav.start" ] || { echo "i18n did not overlap post lanes"; exit 1; }
+  fi
+  touch "$FIXTURE_EVENTS/post-i18n.done"
+  [ "${FIXTURE_POST_FAIL:-}" != "i18n" ] || { echo "FAILED i18n"; exit 1; }
+  echo 'test result: ok. 2 passed'; exit 0 ;;
+ *" --test text_size "*" --ignored --list "*)
+  echo 'text_case_a: test'; exit 0 ;;
+ *" --test text_size "*" --ignored "*)
+  touch "$FIXTURE_EVENTS/post-text.start"
+  if [ "${FIXTURE_POST_OVERLAP:-0}" = 1 ]; then
+   i=0
+   while { [ ! -f "$FIXTURE_EVENTS/post-jvm.start" ] || [ ! -f "$FIXTURE_EVENTS/post-i18n.start" ] || [ ! -f "$FIXTURE_EVENTS/post-nav.start" ]; } && [ "$i" -lt 250 ]; do sleep 0.01; i=$((i+1)); done
+   [ -f "$FIXTURE_EVENTS/post-jvm.start" ] && [ -f "$FIXTURE_EVENTS/post-i18n.start" ] && [ -f "$FIXTURE_EVENTS/post-nav.start" ] || { echo "text_lane did not overlap post lanes"; exit 1; }
+  fi
+  touch "$FIXTURE_EVENTS/post-text.done"
+  [ "${FIXTURE_POST_FAIL:-}" != "text" ] || { echo "FAILED text_case_a"; exit 1; }
+  echo 'test result: ok. 1 passed'; exit 0 ;;
+ *" --test nav_explorer "*" --ignored --list "*)
+  echo 'nav_case_a: test'; exit 0 ;;
+ *" --test nav_explorer "*" --ignored "*)
+  touch "$FIXTURE_EVENTS/post-nav.start"
+  if [ "${FIXTURE_POST_OVERLAP:-0}" = 1 ]; then
+   i=0
+   while { [ ! -f "$FIXTURE_EVENTS/post-jvm.start" ] || [ ! -f "$FIXTURE_EVENTS/post-i18n.start" ] || [ ! -f "$FIXTURE_EVENTS/post-text.start" ]; } && [ "$i" -lt 250 ]; do sleep 0.01; i=$((i+1)); done
+   [ -f "$FIXTURE_EVENTS/post-jvm.start" ] && [ -f "$FIXTURE_EVENTS/post-i18n.start" ] && [ -f "$FIXTURE_EVENTS/post-text.start" ] || { echo "nav_android did not overlap post lanes"; exit 1; }
+  fi
+  touch "$FIXTURE_EVENTS/post-nav.done"
+  [ "${FIXTURE_POST_FAIL:-}" != "nav" ] || { echo "FAILED nav_case_a"; exit 1; }
+  echo 'test result: ok. 1 passed'; exit 0 ;;
+ *" --doc "*)'''
+    put(bins/'cargo',saved_cargo_post.replace(' *" --doc "*)', post_cargo_hook))
+    out=run('post-parallel-overlap',exclusive='0',overlap='0',extra={'GATE_RUNNER':'nextest','GATE_POST_PARALLEL':'1','FIXTURE_POST_OVERLAP':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and 'GATE: ok' in out.stdout,out.stdout)
+    check(all((events/f'post-{k}.done').exists() for k in ('jvm','i18n','text','nav')),'all 4 parallel post-runner lanes executed')
+    check('JVM file-reader companion passed' in out.stdout and 'gate: text lane (fixture)' in out.stdout and 'gate: Android navigation (fixture)' in out.stdout,out.stdout)
+    for red_lane, marker in [('jvm','JVM file-reader companion FAILED'),('i18n','GATE: tests FAILED'),('text',', RED'),('nav',', RED')]:
+        out=run('post-parallel-red-'+red_lane,exclusive='0',overlap='0',extra={'GATE_RUNNER':'nextest','GATE_POST_PARALLEL':'1','FIXTURE_POST_FAIL':red_lane,'GATE_BRICK_PARALLEL':'0'})
+        check(out.returncode==1 and marker in out.stdout and 'GATE: ok' not in out.stdout,
+              f'red parallel post-runner lane {red_lane} must fail gate: rc={out.returncode} {out.stdout}')
+    out=run('post-serial-fallback',exclusive='0',overlap='0',extra={'GATE_RUNNER':'nextest','GATE_POST_PARALLEL':'0','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and all((events/f'post-{k}.done').exists() for k in ('jvm','i18n','text','nav')),out.stdout)
+    put(bins/'cargo',saved_cargo_post)
+    companion_post.unlink()
+    (tree/'tests/i18n_snapshots.rs').unlink()
+    (tree/'scripts/gate-parts.py').unlink()
     # Explicit serial Brick fallback keeps default target and runs after lanes finish.
     out=run('brick-serial',extra={'GATE_BRICK_PARALLEL':'0'})
     check(out.returncode==0,out.stdout)

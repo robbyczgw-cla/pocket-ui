@@ -33,7 +33,7 @@ const FIELD_H: i32 = 84;
 /// Under "No game matches …": a game that isn't on the SD card is the likelier reason before a typo, which the search
 /// mostly forgives (the first-day run, 2026-10-26, searched "mario kart" on a card without it and was told to spell).
 const NO_MATCH: &str = "It may not be in your games folder. Or check the spelling, or type less of the name.";
-/// SELECT's hint in Search while it finds only the shelf's games, and while it finds every RomM game too; the heading then.
+/// R2's hint in Search while it finds only the shelf's games, and while it finds every RomM game too; the heading then.
 const ALL_ROMM_HINT: &str = "All RomM";
 const DOWNLOADED_HINT: &str = "Downloaded";
 const ALL_ROMM_TITLE: &str = "Search all RomM games";
@@ -475,6 +475,12 @@ impl App {
         let selection = (page.focus, page.sel);
         let before = page.kb.text.clone();
         let action = page.press(b, CONFIRM, CANCEL);
+        if b == Button::Select && action == Action::Close {
+            // The way back, as B: any other key that changes the page sounds like a choice (`ui_sound::sound_for`).
+            self.play_sound(pocket_ui::ui_sound::Sound::Back);
+            pocket_ui::ui_sound::played();
+        }
+        let Some(page) = self.find.page.as_ref() else { return };
         if selection != (page.focus, page.sel) || page.kb.text != before {
             self.marquee.restart();
         }
@@ -725,10 +731,12 @@ impl App {
             }
             (Focus::Results, None) => vec![("A", "Search"), ("B", "Keyboard")],
         };
-        // SELECT, the other scope: last, so a short bar leaves it out before the page's own keys (the heading says which).
+        // The other scope, then the way out: after the page's own keys, so a short bar leaves these out first, and SELECT
+        // before R2 (B leads out too, and the shelf's bar has named SELECT already).
         if page.can_widen() {
-            hints.push(("SELECT", if page.all_romm { DOWNLOADED_HINT } else { ALL_ROMM_HINT }));
+            hints.push(("R2", if page.all_romm { DOWNLOADED_HINT } else { ALL_ROMM_HINT }));
         }
+        hints.push(("SELECT", "Close"));
         self.paint_hint_row(c, &hints);
         self.paint_toast(c);
     }
@@ -979,11 +987,11 @@ impl App {
         let mut parts = rest.split(':');
         let mut mode = parts.next().unwrap_or_default();
         self.find.inline = true;
-        // "romm": the results with SELECT's All RomM on, a paired RomM's copies of the library's games standing in for
-        // the ones the shelf leaves out.
-        let romm = mode == "romm";
+        // "romm": the results with R2's All RomM on, a paired RomM's copies of the library's games standing in for
+        // the ones the shelf leaves out; "romm-typing": the same on the keyboard.
+        let romm = matches!(mode, "romm" | "romm-typing");
         if romm {
-            mode = "results";
+            mode = if mode == "romm" { "results" } else { "typing" };
             self.find.off_shelf = Arc::new(self.systems.clone());
         }
         self.find.shelf_len = self.systems.len();
@@ -1036,7 +1044,7 @@ impl App {
         if romm {
             let shown = vec![true; self.find.shelf_len + self.find.off_shelf.len()];
             page.set_systems(shown, Some(self.find.shelf_len));
-            page.press(Button::Select, CONFIRM, CANCEL);
+            page.press(Button::R2, CONFIRM, CANCEL);
         }
         if mode == "results" {
             page.press(Button::Start, CONFIRM, CANCEL);

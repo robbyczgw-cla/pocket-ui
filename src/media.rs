@@ -143,7 +143,7 @@ const TEMPLATES: [Template; 21] = [
     // sms
     Template { spine: (20, 120), front: (85, 120), spine_label: (2, 15, 16, 103), front_label: (8, 8, 69, 104), band: None, front_band: None, caps: (15, 3), tint: false, res: 1 },
     // ps1
-    Template { spine: (13, 79), front: (90, 79), spine_label: (4, 8, 18, 142), front_label: (19, 5, 156, 148), band: None, front_band: None, caps: (1, 1), tint: false, res: 2 },
+    Template { spine: (13, 79), front: (90, 79), spine_label: (4, 8, 18, 142), front_label: (5, 5, 170, 148), band: None, front_band: None, caps: (1, 1), tint: false, res: 2 },
     // segadisc
     Template { spine: (16, 80), front: (90, 80), spine_label: (5, 8, 22, 144), front_label: (19, 5, 156, 150), band: None, front_band: None, caps: (1, 1), tint: false, res: 2 },
     // generic-disc
@@ -428,15 +428,29 @@ fn scaled(s: &Sprite, f: f32, tint: Option<u32>) -> Pic {
     p
 }
 
+type Made = Vec<((usize, u32, Option<u32>), Pic)>;
+
+thread_local! {
+    /// The templates `template_scaled` keeps.
+    static MADE: std::cell::RefCell<Made> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Lets go of the scaled templates this thread keeps (`template_scaled`); the next case of a kind makes its own again.
+/// For a host that needs the memory for something else now (a game about to start).
+pub fn forget_templates() {
+    MADE.with(|m| m.borrow_mut().clear());
+}
+
+/// How many scaled templates this thread keeps, for tests and diagnostics.
+pub fn templates_kept() -> usize {
+    MADE.with(|m| m.borrow().len())
+}
+
 /// `scaled` for a case's own template (`Medium::pics`, decoded once for the program's life): every case of a kind at
 /// one size and tint starts from the same picture, so the last few are kept and copied (the Cabinet made it anew for
 /// each case it pulled out: 2-3 ms of a move on the H700 at 720x720, 14.11.). Only `'static` templates: the key is
 /// where the template lives.
 fn template_scaled(s: &'static Sprite, f: f32, tint: Option<u32>) -> Pic {
-    type Made = Vec<((usize, u32, Option<u32>), Pic)>;
-    thread_local! {
-        static MADE: std::cell::RefCell<Made> = const { std::cell::RefCell::new(Vec::new()) };
-    }
     let key = (s as *const Sprite as usize, f.to_bits(), tint);
     if let Some(p) = MADE.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone())) {
         return p;
@@ -500,13 +514,19 @@ pub fn spine(text: &mut Text, m: Medium, k: f32, look: Look, title: &str) -> Pic
 }
 
 /// The width and height of the picture `spine` and `photo_spine` make at `k` times the shelf size, worked out the way
-/// they scale the template's picture, without making it.
+/// they scale the template's picture, without decoding the PNGs.
 pub fn spine_pic_size(m: Medium, k: f32) -> (i32, i32) {
     let t = m.template();
     let f = shelf_scale() * k;
-    let (spine, _) = m.pics();
+    let png = PNGS[m.index()].0;
+    let (w, h) = if png.len() >= 24 && &png[..8] == b"\x89PNG\r\n\x1a\n" && &png[12..16] == b"IHDR" {
+        (u32::from_be_bytes([png[16], png[17], png[18], png[19]]), u32::from_be_bytes([png[20], png[21], png[22], png[23]]))
+    } else {
+        let (spine, _) = m.pics();
+        (spine.w, spine.h)
+    };
     let at = f / t.res as f32;
-    ((spine.w as f32 * at).round() as i32, (spine.h as f32 * at).round() as i32)
+    ((w as f32 * at).round() as i32, (h as f32 * at).round() as i32)
 }
 
 /// The title size `spine` writes at for `k` times the shelf size (the photo spines write at the same).
@@ -1082,15 +1102,33 @@ pub fn front(text: &mut Text, m: Medium, k: f32, look: Look, title: &str, cover:
         }
         // No box art at all: a plain insert written on by hand (a disc case), or tape across the plain front.
         None if look.tape && is_disc_case(m) => {
-            paper(&mut p, (lx, ly, lw, lh), crate::tape_label::INSERT);
-            let pad = lw / 10;
-            crate::tape_label::write_on(text, &mut p, (lx + pad, ly + lh / 6, lw - 2 * pad, lh * 2 / 3), title, 3);
+            let (ix, iw) = if m == Medium::Ps1 {
+                let hinge = (lw - lh).clamp(lw / 10, lw / 6);
+                p.changed();
+                art::paint_clear_jewel_hinge(&mut p.px, p.w, (lx, ly, hinge, lh), crate::tape_label::INSERT, true);
+                (lx + hinge, lw - hinge)
+            } else {
+                (lx, lw)
+            };
+            paper(&mut p, (ix, ly, iw, lh), crate::tape_label::INSERT);
+            let pad = iw / 10;
+            crate::tape_label::write_on(text, &mut p, (ix + pad, ly + lh / 6, iw - 2 * pad, lh * 2 / 3), title, 3);
         }
         None if look.tape => {
             paper(&mut p, (lx, ly, lw, lh), look.color);
             crate::tape_label::on_label(text, &mut p, (lx, ly, lw, lh), title);
         }
-        None => art::plain_label(text, &mut p, (lx, ly, lw, lh), look, title, console),
+        None => {
+            let (ix, iw) = if m == Medium::Ps1 {
+                let hinge = (lw - lh).clamp(lw / 10, lw / 6);
+                p.changed();
+                art::paint_clear_jewel_hinge(&mut p.px, p.w, (lx, ly, hinge, lh), look.color, true);
+                (lx + hinge, lw - hinge)
+            } else {
+                (lx, lw)
+            };
+            art::plain_label(text, &mut p, (ix, ly, iw, lh), look, title, console);
+        }
     }
     if m.is_cardboard() {
         box_wear(&mut p, shelf_scale() * k);
@@ -3513,6 +3551,70 @@ mod tests {
         let (main, accent) = cover_colors(&[0x2050c0; 400]).unwrap();
         assert_eq!(main, accent);
         assert!(cover_colors(&[]).is_none());
+    }
+
+    #[test]
+    fn ps1_clear_jewel_case_removes_opaque_black_left_bar_across_all_cover_types() {
+        let mut text = Text::new();
+        let look = Look { color: 0x355070, band: 0x6999bf, plastic: 0x202024, tape: false };
+        let (px_ps1, _, pw_ps1, ph_ps1) = label_rect(Medium::Ps1, 1.0);
+        let (px_sega, _, pw_sega, _) = label_rect(Medium::SegaDisc, 1.0);
+        assert!(pw_ps1 > pw_sega && px_ps1 < px_sega / 2, "PS1 clear frame widens cover window ({pw_ps1} vs {pw_sega}, x={px_ps1} vs {px_sega})");
+
+        // Compare PS1 clear left edge vs SegaDisc classic opaque black left tray bar.
+        let (_, ps1_tpl) = Medium::Ps1.pics();
+        let (_, sega_tpl) = Medium::SegaDisc.pics();
+        let mean_col_luma = |s: &Sprite, x0: u32, x1: u32| -> u32 {
+            let mut sum = 0u64;
+            let mut n = 0u64;
+            for y in 20..s.h - 20 {
+                for x in x0..x1 {
+                    sum += luma(s.px[(y * s.w + x) as usize] & 0xffffff) as u64;
+                    n += 1;
+                }
+            }
+            (sum / n.max(1)) as u32
+        };
+        let ps1_left = mean_col_luma(ps1_tpl, 1, 4);
+        let sega_left = mean_col_luma(sega_tpl, 2, 16);
+        assert!(ps1_left >= 120, "PS1 left rim is bright clear acrylic (luma {ps1_left})");
+        assert!(sega_left <= 35, "SegaDisc retains classic black tray bar (luma {sega_left})");
+
+        // 1. NTSC 1:1 booklet (black PlayStation strip on left, bright art on right): no double black bar.
+        let (sw, sh) = (280u32, 280u32);
+        let ntsc_sq = Image {
+            w: sw,
+            h: sh,
+            px: (0..sh).flat_map(|_| (0..sw).map(|x| if x < 48 { 0x0c0c0e } else { 0xe8a828 })).collect(),
+        };
+        let fitted_sq = art::cover_fit_case(&ntsc_sq, pw_ps1, ph_ps1, Medium::Ps1);
+        let front_sq = front(&mut text, Medium::Ps1, 1.0, look, "Croc", Some(&fitted_sq), None, "PS1");
+        let hinge_x = px_ps1 + ((pw_ps1 - ph_ps1) / 2).max(2);
+        let hinge_lumas: Vec<u32> = (24..front_sq.h - 24).map(|y| luma(front_sq.get(hinge_x, y) & 0xffffff)).collect();
+        let hinge_mean: u32 = hinge_lumas.iter().sum::<u32>() / hinge_lumas.len().max(1) as u32;
+        let hinge_span = hinge_lumas.iter().copied().max().unwrap_or(0) - hinge_lumas.iter().copied().min().unwrap_or(0);
+        assert!((35..=95).contains(&hinge_mean), "PS1 NTSC 1:1 left hinge is dark smoked acrylic, neither black nor milky silver (luma {hinge_mean})");
+        assert!(hinge_span >= 35, "PS1 NTSC 1:1 left hinge has distinct horizontal rib glints (span {hinge_span})");
+        // Booklet right edge reaches the right clear acrylic rim with no dark pillarbox.
+        let right_art = front_sq.get(px_ps1 + pw_ps1 - 2, front_sq.h / 2) & 0xffffff;
+        assert!((right_art >> 16 & 0xff) > 180, "booklet fills flush right (got {right_art:06x})");
+
+        // 2. Wide 320x275 NTSC cover: fills full expanded clear window with no double black template bar.
+        let wide = Image { w: 320, h: 275, px: vec![0x3090d8; 320 * 275] };
+        let fitted_wide = art::cover_fit_case(&wide, pw_ps1, ph_ps1, Medium::Ps1);
+        let front_wide = front(&mut text, Medium::Ps1, 1.0, look, "Crash Bandicoot", Some(&fitted_wide), None, "PS1");
+        let left_art = front_wide.get(px_ps1 + 2, front_wide.h / 2) & 0xffffff;
+        assert!((left_art & 0xff) > 180, "wide cover starts immediately inside thin clear left rim ({left_art:06x})");
+
+        // 3. Fallback covers (plain title card + homemade handwritten insert): dark smoked ribbed hinge on left.
+        for fallback_look in [look, homemade(look, Medium::Ps1)] {
+            let f = front(&mut text, Medium::Ps1, 1.0, fallback_look, "Croc", None, None, "PS1");
+            let fb_lumas: Vec<u32> = (24..f.h - 24).map(|y| luma(f.get(hinge_x, y) & 0xffffff)).collect();
+            let fb_hinge: u32 = fb_lumas.iter().sum::<u32>() / fb_lumas.len().max(1) as u32;
+            let fb_span = fb_lumas.iter().copied().max().unwrap_or(0) - fb_lumas.iter().copied().min().unwrap_or(0);
+            assert!((35..=95).contains(&fb_hinge), "PS1 fallback (tape={}) has dark smoked acrylic left hinge (luma {fb_hinge})", fallback_look.tape);
+            assert!(fb_span >= 35, "PS1 fallback (tape={}) has crisp horizontal rib glints (span {fb_span})", fallback_look.tape);
+        }
     }
 }
 

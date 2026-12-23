@@ -286,6 +286,52 @@ pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
     metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+pub(crate) fn metadata_stamp(m: &fs::Metadata) -> Option<(u64, u64)> {
+    if !m.is_file() {
+        return None;
+    }
+    let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    Some((m.len(), mtime))
+}
+
+/// Reads at most `max` bytes from `reader`, returning `Ok(None)` if the stream yields more than `max` bytes.
+pub(crate) fn read_bounded(mut reader: impl Read, max: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    let limit = max.saturating_add(1);
+    (&mut reader).take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+/// Opens a regular file via [`open_regular_until`], checks its open-handle size against `max`, reads at most
+/// `max` bytes via [`read_bounded`], and confirms the read length and open-handle `(len, mtime)` stay unchanged
+/// afterwards. Returns `Ok(None)` for non-regular files, oversized files, or files modified mid-read.
+pub(crate) fn read_regular_bounded(path: impl AsRef<Path>, max: u64) -> io::Result<Option<((u64, u64), Vec<u8>)>> {
+    let Some(mut file) = open_regular_until(path, false, not_stopped as fn() -> bool)? else {
+        return Ok(None);
+    };
+    let before = file.metadata()?;
+    let Some(before_stamp) = metadata_stamp(&before) else {
+        return Ok(None);
+    };
+    if before_stamp.0 > max {
+        return Ok(None);
+    }
+    let Some(bytes) = read_bounded(&mut file, max)? else {
+        return Ok(None);
+    };
+    let after = file.metadata()?;
+    let Some(after_stamp) = metadata_stamp(&after) else {
+        return Ok(None);
+    };
+    if bytes.len() as u64 != before_stamp.0 || after_stamp != before_stamp {
+        return Ok(None);
+    }
+    Ok(Some((before_stamp, bytes)))
+}
+
 pub(crate) fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     if JOB.get().is_none() { return fs::read(path); }
     let mut bytes = Vec::new();
@@ -450,5 +496,55 @@ mod tests {
         assert_eq!(live_hits.load(Ordering::SeqCst), 1, "notified once all pauses cleared");
         assert_eq!(dead_hits.load(Ordering::SeqCst), 0, "dropped hook must not run");
         drop(live_guard);
+    }
+
+    #[test]
+    fn read_bounded_caps_stream_reads_and_rejects_oversized_or_non_regular_sources() {
+        struct CountingStream {
+            byte: u8,
+            remaining: usize,
+            pulled: usize,
+        }
+        impl Read for CountingStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = buf.len().min(self.remaining);
+                buf[..n].fill(self.byte);
+                self.remaining -= n;
+                self.pulled += n;
+                Ok(n)
+            }
+        }
+
+        // Exact boundary passes; 1 byte over limit is discarded.
+        assert_eq!(read_bounded(io::Cursor::new(vec![0xAB; 1024]), 1024).unwrap().map(|v| v.len()), Some(1024));
+        assert_eq!(read_bounded(io::Cursor::new(vec![0xAB; 1025]), 1024).unwrap(), None);
+
+        // An oversized stream (simulating a growing or swapped file) stops strictly at max + 1 bytes.
+        let limit = 64 * 1024 + 17;
+        let mut oversized = CountingStream { byte: 0x55, remaining: limit as usize + 128 * 1024, pulled: 0 };
+        assert_eq!(read_bounded(&mut oversized, limit).unwrap(), None);
+        assert_eq!(oversized.pulled as u64, limit + 1, "must never read past max + 1 bytes");
+
+        // Regular files at and over the limit.
+        let dir = crate::testutil::TestDir::new("bounded-regular");
+        let exact = dir.join("exact.sav");
+        let over = dir.join("over.sav");
+        fs::write(&exact, vec![7u8; 512]).unwrap();
+        fs::write(&over, vec![7u8; 513]).unwrap();
+        let (st, bytes) = read_regular_bounded(&exact, 512).unwrap().expect("exact-size file must pass");
+        assert_eq!(st.0, 512);
+        assert_eq!(bytes.len(), 512);
+        assert_eq!(read_regular_bounded(&over, 512).unwrap(), None, "oversized regular file must be discarded");
+
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            let fifo = dir.join("pipe.sav");
+            let cpath = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
+            assert_eq!(rc, 0, "mkfifo should succeed in temp dir");
+            assert_eq!(read_regular_bounded(&fifo, 512).unwrap(), None, "FIFO must be rejected without blocking");
+        }
     }
 }

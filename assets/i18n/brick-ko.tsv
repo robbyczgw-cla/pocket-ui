@@ -124,3 +124,6 @@ Fast-forwards games while down; keeps your shortcut setting intact.	내려가 �
 Turns Night light on while down; restores your mode and schedule when up.	내려가 있는 동안 야간 모드를 켜고, 올리면 원래 모드와 일정으로 돌아갑니다.
 Turns all Brick lights off while down; restores your colours and effects when up.	내려가 있는 동안 모든 Brick 조명을 끄고, 올리면 원래 색상과 효과로 돌아갑니다.
 Leaves the switch inactive.	스위치를 사용하지 않습니다.
+Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	데스크 충전 모드에서 따뜻한 촛불 빛이 켜지며 FN 스위치로 즉시 끌 수 있습니다.
+Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	데스크 충전 모드에서도 선택한 조명을 유지하며 FN 스위치로 즉시 끌 수 있습니다.
+Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	데스크 충전 모드에서는 조명을 끄고 선반을 깨우면 원래대로 복원합니다.

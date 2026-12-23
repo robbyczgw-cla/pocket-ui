@@ -42,12 +42,21 @@ const BRICK_ROWS: [Row; 7] = [
     Row::Share(Share::Bios),
 ];
 
+/// The rows this device shows: Brick and BaseOS H700 hide the PS2, GameCube & Wii and 3DS share rows.
+#[cfg(feature = "brick")]
+fn rows_for(brick: bool, baseos: bool) -> &'static [Row] {
+    if brick || baseos {
+        &BRICK_ROWS
+    } else {
+        &ROWS
+    }
+}
+
 /// The rows this device shows.
 pub fn rows() -> &'static [Row] {
     #[cfg(feature = "brick")]
-    if crate::device::brick() {
-        return &BRICK_ROWS;
-    }
+    return rows_for(crate::device::brick(), crate::baseos::host());
+    #[cfg(not(feature = "brick"))]
     &ROWS
 }
 
@@ -617,5 +626,23 @@ mod tests {
             held: Vec::new(),
         });
         assert_eq!(p.problems(), vec![]);
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_and_brick_show_only_the_seven_relevant_sync_rows() {
+        for (brick, baseos, want_len) in [(true, false, 7), (false, true, 7), (false, false, 10)] {
+            let list = rows_for(brick, baseos);
+            assert_eq!(list.len(), want_len, "brick={brick} baseos={baseos}");
+            if want_len == 7 {
+                assert!(!list.contains(&Row::Share(Share::Ps2Cards)));
+                assert!(!list.contains(&Row::Share(Share::Dolphin)));
+                assert!(!list.contains(&Row::Share(Share::Azahar)));
+                assert!(list.contains(&Row::Share(Share::Saves)));
+                assert!(list.contains(&Row::Share(Share::States)));
+                assert!(list.contains(&Row::Share(Share::Library)));
+                assert!(list.contains(&Row::Share(Share::Bios)));
+            }
+        }
     }
 }

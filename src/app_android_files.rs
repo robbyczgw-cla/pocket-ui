@@ -21,11 +21,11 @@ use super::{App, CONFIRM, NU_PAD};
 
 pub(crate) const TITLE: &str = "Read your games";
 /// What it is for, what pocket-ui does there, and the way without it (three paragraphs, each a line of the tables).
-pub(crate) const WHAT: &str = "pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.";
+pub(crate) const WHAT: &str = "Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.";
 /// The Handheld view itself keeps no copy outside the app (no copy of the saves into a games
 /// folder): the sheet points at Save backup instead of promising a copy after every game.
 pub(crate) const SAVES: &str = "Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.";
-pub(crate) const WITHOUT: &str = "Prefer not to allow all files? Press X to pick just your games folder.";
+pub(crate) const WITHOUT: &str = "Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.";
 pub(crate) const ALLOW: &str = "Allow access";
 pub(crate) const PICK: &str = "Pick a folder";
 
@@ -48,6 +48,19 @@ fn readable() -> bool {
     }
 }
 
+/// Whether Android currently lets the view read games directly from shared storage.
+pub(crate) fn has_files_access() -> bool {
+    readable()
+}
+
+/// Opens Android's All files access permission page (or storage permission before API 30).
+pub(crate) fn ask_files_access() {
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    if let Err(e) = pocket_ui::platform::android::strings("askFilesAccess", &[]) {
+        eprintln!("files access: askFilesAccess: {e}");
+    }
+}
+
 /// Whether the "Read your games" sheet must stand over the view: on Android (outside a snapshot), while All files
 /// access is denied and no picked folder is read through Android (`picked.json`).
 pub(crate) fn should_ask(android_profile: bool, snapshot: bool, readable: bool, data_dir: &std::path::Path) -> bool {
@@ -64,33 +77,35 @@ impl App {
     /// At start, on resume, and after background picked-folder sync (`UserEvent::FoldersRead`): the sheet is up
     /// exactly while Android doesn't allow the access and no folder was picked to read through Android instead.
     pub(crate) fn android_files_check(&mut self) {
-        let ask = should_ask(pocket_ui::device::android_profile(), super::snapshot_run(), readable(), &self.data_dir);
+        let has_access = readable();
+        if let Some(s) = self.setup.as_mut() {
+            s.set_android_files_access(has_access);
+        }
+        let ask = should_ask(pocket_ui::device::android_profile(), super::snapshot_run(), has_access, &self.data_dir);
         if ask != self.android_files_ask {
             println!("files access: {}", if ask { "not allowed, asking" } else { "allowed" });
             self.android_files_ask = ask;
-            if !ask {
-                self.android_save_mirror_check_fresh_restore();
-            }
             self.request_redraw();
         }
+        // Each time the access is there after it wasn't (at the start too), not only when the sheet goes: the sheet also goes
+        // for a picked folder, and the access may come much later, in Android's settings.
+        if has_access && !std::mem::replace(&mut self.android_files_access, has_access) {
+            self.android_save_mirror_check_first_access();
+        }
+        self.android_files_access = has_access;
     }
 
     /// A: Android's page for the access; X: Android's folder picker. Every other button the sheet takes waits.
     pub(crate) fn android_files_press(&mut self, b: Button) {
-        let call = |name: &str, args: &[&str]| {
-            #[cfg(all(target_os = "android", feature = "handheld"))]
-            if let Err(e) = pocket_ui::platform::android::strings(name, args) {
-                eprintln!("files access: {name}: {e}");
-            }
-            #[cfg(not(all(target_os = "android", feature = "handheld")))]
-            let _ = (name, args);
-        };
         if b == CONFIRM {
             self.play_sound(pocket_ui::ui_sound::Sound::Confirm);
-            call("askFilesAccess", &[]);
+            ask_files_access();
         } else if b == Button::North {
             self.play_sound(pocket_ui::ui_sound::Sound::Confirm);
-            call("chooseFolderAt", &[""]);
+            #[cfg(all(target_os = "android", feature = "handheld"))]
+            if let Err(e) = pocket_ui::platform::android::strings("chooseFolderAt", &[""]) {
+                eprintln!("files access: chooseFolderAt: {e}");
+            }
         }
     }
 
@@ -173,7 +188,7 @@ mod tests {
         }
         let src = include_str!("app_android_files.rs");
         assert!(!src.contains(&["setView", "\"mobile\""].concat()), "no way into the Mobile view");
-        assert!(src.contains("call(\"chooseFolderAt\""), "X opens Android's folder picker");
+        assert!(src.contains("strings(\"chooseFolderAt\""), "X opens Android's folder picker");
     }
 
     #[test]
@@ -224,5 +239,21 @@ mod tests {
         assert!(picked::forget_others(data, &mut index, &[]));
         index.save(data).unwrap();
         assert!(should_ask(true, false, false, data), "losing the last SAF folder shows the sheet again");
+    }
+
+    #[test]
+    fn read_your_games_explains_direct_access_before_folder_picker_in_every_language() {
+        assert!(!WHAT.contains('—') && !WHAT.contains('–') && !WITHOUT.contains('—') && !WITHOUT.contains('–'));
+        assert!(WHAT.contains("faster") && WHAT.contains("box art") && WHAT.contains("spines") && WHAT.contains("saves"));
+        assert!(WITHOUT.contains("Press A") && WITHOUT.contains("Press X"));
+        for lang in pocket_ui::i18n::Lang::ALL {
+            for line in [WHAT, WITHOUT, ALLOW, PICK] {
+                let tr = pocket_ui::i18n::tr_in(lang, line);
+                assert!(!tr.contains('—') && !tr.contains('–'), "{lang:?} uses dash in {tr}");
+                if lang != pocket_ui::i18n::Lang::En {
+                    assert_ne!(tr, line, "{lang:?} is missing translation for {line}");
+                }
+            }
+        }
     }
 }

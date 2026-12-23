@@ -172,7 +172,7 @@ pub fn seed(source: &str, d: &Path) -> Vec<u8> {
         "fan-recovery-note" => {
             let sys=d.join("fake-fan-root/sys");std::fs::create_dir_all(&sys).unwrap();
             std::fs::write(sys.join("pwm"),b"200").unwrap();std::fs::write(sys.join("trip"),b"99000").unwrap();std::fs::write(sys.join("temp"),b"60000").unwrap();
-            pocket_ui::fan_curve::Note {pwm:sys.join("pwm"),trips:vec![(sys.join("trip"),52000)],zone_temp:sys.join("temp")}.text().into_bytes()
+            pocket_ui::fan_curve::Note {pwm:sys.join("pwm"),trips:vec![(sys.join("trip"),52000)],zone_temp:sys.join("temp"),cooling:None}.text().into_bytes()
         }
         "fan-beat" => b"1 1795003200 curve quiet 500 0\n".to_vec(),
         "dpad-remap" => pocket_ui::dpad_stick_rocknix::REMAP.as_bytes().to_vec(),
@@ -326,7 +326,7 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
             let (picture,sound,..)=core.run(0);assert!(picture.is_some() && sound.iter().any(|&s|s!=0));
         }
         source if source.starts_with("report-") => {
-            let src=pocket_ui::report::Sources {data_dir:data.clone(),live_log:d.join("absent-live-log"),root:d.join("report-root"),storage:d.join("report-storage"),battery:d.join("report-battery"),pocket_core:d.join("absent-pocket-core"),out_dir:d.join("reports"),card_dir:None,pactl:None};
+            let src=pocket_ui::report::Sources {data_dir:data.clone(),live_log:d.join("absent-live-log"),root:d.join("report-root"),storage:d.join("report-storage"),battery:d.join("report-battery"),pocket_core:d.join("absent-pocket-core"),out_dir:d.join("reports"),card_dir:None,pactl:None,card_logs:None};
             let local=pocket_ui::report::Stamp {year:2026,month:11,day:18,hour:12,min:0,sec:0};
             let got=pocket_ui::report::entries(&src,&[],1795003200,&local);
             let readme=got.iter().find(|(n,_)|n=="README.txt").unwrap();assert!(!String::from_utf8_lossy(&readme.1).trim().is_empty());

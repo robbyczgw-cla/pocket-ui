@@ -101,6 +101,7 @@ impl App {
         }
         if roster {
             Order::remember_async(self.data_dir.clone(), self.pad.controllers());
+            self.dock_sync_players();
             self.players_event();
             self.test_buttons_roster();
         }
@@ -155,13 +156,28 @@ impl App {
                 println!("players: {} is player {}", from.key, row + 1);
                 let seats = page.seats.clone();
                 let data_dir = self.data_dir.clone();
-                // The card write and the FIFO off the UI thread; pocket-core reads the file after it was written.
-                std::thread::spawn(move || {
-                    if let Err(e) = Order::update(&data_dir, |order| order.order = pocket_ui::players_page::order_of(&seats, &order.order)) {
-                        eprintln!("players: can't save the order: {e}");
-                    }
+                let docked = self.dock_active();
+                if docked {
+                    // Explicit manual seat choice on the Players page wins for this dock session until undock.
+                    self.dock.set_manual_players_override(true);
+                }
+                // Serialized card write and FIFO notification off the UI thread; pocket-core reads after write.
+                let notify: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(|| {
                     control::pocket_core(players::COMMAND);
-                });
+                }));
+                if docked {
+                    players::EffectiveOrderWriter::global().submit_manual_docked(
+                        data_dir,
+                        move |base| pocket_ui::players_page::order_of(&seats, base),
+                        notify,
+                    );
+                } else {
+                    players::EffectiveOrderWriter::global().submit_manual_handheld(
+                        data_dir,
+                        move |base| pocket_ui::players_page::order_of(&seats, base),
+                        notify,
+                    );
+                }
             }
         }
     }

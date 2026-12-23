@@ -21,15 +21,20 @@ const ROW_LIST: [&str; 2] = [report::ROW, "Open EmulationStation\u{2026}"];
 /// Android's handheld view: the report as one text, through Android's share sheet or the clipboard, as the Mobile view sends
 /// it (`report_phone`). Most Android players start in this view; until 0.8.3 it had no way to send a report at all.
 const ANDROID_ROWS: [&str; 2] = ["Share the report", "Copy the report"];
-/// EmulationStation is absent on the TrimUI Brick; its About page keeps the report row.
+/// EmulationStation is absent on the TrimUI Brick and on BaseOS; their About page keeps the report row.
 fn rows() -> &'static [&'static str] {
     // Android's handheld view: the report goes to Android's share sheet or clipboard (`android_report`), not a card's folder;
     // EmulationStation is ROCKNIX's.
     if pocket_ui::device::android_profile() {
         return &ANDROID_ROWS;
     }
-    let brick = { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } };
-    if brick { &ROW_LIST[..1] } else { &ROW_LIST }
+    let no_es = { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } } || pocket_ui::device::baseos_host();
+    rows_for(no_es)
+}
+
+/// The About page's rows: the report alone where there is no EmulationStation to open.
+fn rows_for(no_es: bool) -> &'static [&'static str] {
+    if no_es { &ROW_LIST[..1] } else { &ROW_LIST }
 }
 /// Under "Open EmulationStation…" while it is selected.
 const ES_HELP: &str = "ROCKNIX's own menu, after a warning. Restart the Pocket to come back.";
@@ -256,7 +261,22 @@ impl App {
         let rows_end = y + rows().len() as i32 * row;
         let step = pocket_ui::type_scale::line(NU_SMALL, 10);
         let lines = (((pocket_ui::kit::footer_baseline(c.h) - rows_end - 8) / step) + 1).clamp(1, 3) as usize;
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, help, lines, pal().quiet);
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, help, lines, pal().quiet);
+        // Reserve the tallest help across all rows on the page so the device illustration above the footer
+        // never jumps or changes scale as selection moves between rows.
+        let pill_x = c.w - NU_PAD - pocket_ui::kit::pill_width(&mut self.text, (c.w, c.h), hints);
+        let all_helps: Vec<&str> = if rows().is_empty() {
+            Vec::new()
+        } else if pocket_ui::device::android_profile() {
+            vec![pocket_ui::report_phone::ABOUT]
+        } else {
+            #[cfg(feature = "brick")]
+            let second = if pocket_ui::darkos::host() { pocket_ui::rescue::BACK_ROW_HELP } else { ES_HELP };
+            #[cfg(not(feature = "brick"))]
+            let second = ES_HELP;
+            vec![report::ROW_HELP, second]
+        };
+        let foot = pocket_ui::kit::footer_stable_top(&mut self.text, c.w, c.h, pill_x, lines, all_helps);
         // The handheld in the room left above the footer (`ui_art::this_device`; on an Android device we have no picture of,
         // pocket-ui's mark): twice its pixels where that fits, once where only that does, none on a page with no room left.
         let art = pocket_ui::ui_art::this_device().or_else(|| pocket_ui::device::android_profile().then_some(pocket_ui::ui_art::Art::Logo));
@@ -636,6 +656,13 @@ pub(crate) fn last_restart_text(r: &pocket_ui::restart_code::Restart) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BaseOS on the H700 (and the Brick): no EmulationStation, so About offers the report alone; ROCKNIX keeps its row.
+    #[test]
+    fn about_offers_emulationstation_only_where_there_is_one() {
+        assert_eq!(rows_for(true), [report::ROW]);
+        assert!(rows_for(false).iter().any(|r| r.contains("EmulationStation")));
+    }
 
     #[test]
     fn the_download_runs_only_while_the_about_page_shows_its_code() {

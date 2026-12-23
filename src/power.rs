@@ -209,8 +209,18 @@ pub struct Power {
     saved: Saved,
     /// [`Power::set_gpu_floor`].
     gpu_floor: bool,
-    /// Active system id (e.g. `"gb"`, `"gba"`, `"n64"`), used by TrimUI Brick `Auto` clock tiers.
+    /// Active system id (e.g. `"gb"`, `"gba"`, `"n64"`), used by TrimUI Brick `Auto` clock tiers
+    /// and BaseOS H700 hybrid CPU governor selection.
     system: Option<String>,
+    /// Last performance profile requested on this handle (restored after BaseOS boost states end).
+    active_mode: Performance,
+    /// Whether BaseOS fast-forward currently forces the `performance` governor.
+    fast_forward_boost: bool,
+    /// Whether BaseOS Rewind or Run-Ahead currently boosts light-2D `Auto` games to `performance`.
+    extra_load_boost: bool,
+    /// Whether this handle manages a BaseOS native game (PortMaster / native `pico8_64` / Splore),
+    /// which always lifts to `performance` under `Auto` and `Performance`.
+    native_boost: bool,
 }
 
 fn read(p: &Path) -> Option<String> {
@@ -286,6 +296,65 @@ pub fn quick_ondemand_once_back(root: &Path, tries: u32, mut wait: impl FnMut())
     quick_ondemand(root)
 }
 
+/// Prefers `schedutil` when listed in `scaling_available_governors`, falling back to `ondemand`
+/// (BaseOS's stock 4.9.170 kernel offers `ondemand` rather than `schedutil`).
+fn preferred_dynamic_governor(policy: &Path) -> &'static str {
+    match read(&policy.join("scaling_available_governors")) {
+        Some(avail) if avail.split_whitespace().any(|g| g == "schedutil") => "schedutil",
+        Some(_) => "ondemand",
+        None => "schedutil",
+    }
+}
+
+/// Writes `schedutil` (or `ondemand` fallback) to `policy/scaling_governor` and tunes `ondemand` sampling when selected.
+/// Silently returns `false` when sysfs is missing or read-only.
+fn write_dynamic_governor(policy: &Path, root: &Path) -> bool {
+    let preferred = preferred_dynamic_governor(policy);
+    let gov_path = policy.join("scaling_governor");
+    let chosen = if write(&gov_path, preferred) {
+        preferred
+    } else if preferred != "ondemand" && write(&gov_path, "ondemand") {
+        "ondemand"
+    } else {
+        return false;
+    };
+    if chosen == "ondemand" {
+        let _ = quick_ondemand(root);
+    }
+    true
+}
+
+/// Switches every cpufreq policy under `root` to dynamic scaling (`schedutil`, fallback `ondemand` with quick sampling)
+/// at full frequency ceiling. Used on BaseOS after the first shelf frame (keeping boot on `performance`) and on game exit.
+pub fn baseos_set_shelf_governor_under(root: &Path) -> bool {
+    let cpufreq = root.join("sys/devices/system/cpu/cpufreq");
+    let mut policies: Vec<PathBuf> = std::fs::read_dir(&cpufreq)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("policy")))
+        .collect();
+    policies.sort();
+    let mut ok = false;
+    for p in policies {
+        if let Some(top) = read(&p.join("cpuinfo_max_freq")) {
+            let _ = write(&p.join("scaling_max_freq"), &top);
+        }
+        ok |= write_dynamic_governor(&p, root);
+    }
+    ok
+}
+
+/// BaseOS shelf governor switch (called after the first frame at boot and when returning from a game).
+pub fn baseos_shelf_governor() {
+    if crate::device::baseos_host() && !crate::proc::mock() {
+        if baseos_set_shelf_governor_under(Path::new("/")) {
+            println!("power: BaseOS shelf governor switched to dynamic scaling");
+        }
+    }
+}
+
 /// The menus have the screen (pocket-ui's start, a game's end): on the Brick, `ondemand` at its quickest rate again
 /// ([`quick_ondemand`]), on a thread that waits up to 10 s for the game's profile to be put back.
 pub fn ui_took_over() {
@@ -307,14 +376,29 @@ impl Power {
 
     /// Paths below `root` (a fake sysfs in tests); originals are noted in `restore_file`.
     pub fn with_root(root: impl Into<PathBuf>, restore_file: impl Into<PathBuf>) -> Self {
-        Power { root: root.into(), restore_file: restore_file.into(), saved: Saved::default(), gpu_floor: false, system: None }
+        Power {
+            root: root.into(),
+            restore_file: restore_file.into(),
+            saved: Saved::default(),
+            gpu_floor: false,
+            system: None,
+            active_mode: Performance::Auto,
+            fast_forward_boost: false,
+            extra_load_boost: false,
+            native_boost: false,
+        }
     }
 
-    /// Associates a game system id with this `Power` handle so TrimUI Brick `Auto` can choose a
-    /// per-system CPU clock tier instead of pinning light 2D systems to the 2.0 GHz peak.
+    /// Associates a game system id with this `Power` handle so TrimUI Brick `Auto` clock tiers and
+    /// BaseOS H700 hybrid CPU governor selection know whether the active system is light 2D or heavy.
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
         self.system = Some(system.into());
         self
+    }
+
+    /// Whether this handle has already captured and journaled the original CPU policy state.
+    pub(crate) fn has_saved_cpu(&self) -> bool {
+        !self.saved.cpu.is_empty()
     }
 
     /// Where the GPU's devfreq has no `performance` governor (the RG556's kernel: `simple_ondemand` only, which dropped
@@ -443,9 +527,116 @@ impl Power {
     /// nothing was).
     #[cfg(not(feature = "brick"))]
     pub fn set_performance(&mut self, mode: Performance) -> bool {
+        if crate::device::baseos_host() {
+            return self.set_performance_baseos(mode);
+        }
         self.set_performance_on(mode, crate::device::current().model.is_some_and(|m| m.h700_class()))
     }
 
+    /// Whether BaseOS H700 should select the steady `performance` governor for `mode` given the active
+    /// system and boost flags (Fast-Forward, Rewind/Run-Ahead, or native PortMaster/PICO-8 game).
+    fn baseos_wants_performance(&self, mode: Performance) -> bool {
+        if self.fast_forward_boost {
+            return true;
+        }
+        match mode {
+            Performance::Performance => true,
+            Performance::Battery => false,
+            Performance::Auto => {
+                self.native_boost
+                    || self.extra_load_boost
+                    || self.system.as_deref().is_some_and(baseos_heavy_system)
+            }
+        }
+    }
+
+    /// BaseOS H700 hybrid CPU governor policy:
+    /// - Shelf / menu / idle / game exit use dynamic scaling (`schedutil`, fallback `ondemand` + quick
+    ///   sampling) at full `cpuinfo_max_freq` (`baseos_shelf_governor` / `Power::restore`).
+    /// - Light 2D systems under `Auto` stay on dynamic scaling at full `cpuinfo_max_freq` unless Rewind,
+    ///   Run-Ahead, or Fast-Forward is active (which immediately boosts to `performance` @ `cpuinfo_max_freq`).
+    /// - Heavy / 3D / arcade systems (`baseos_heavy_system`) and native PortMaster / `pico8_64` games
+    ///   under `Auto` (and every system under `Performance`) run on `performance` @ `cpuinfo_max_freq`.
+    /// - Explicit `Battery` runs on dynamic scaling with `battery_cap` (temporarily lifted to `performance`
+    ///   @ `cpuinfo_max_freq` only while Fast-Forward is active).
+    /// Returns `false` cleanly when sysfs is missing or read-only.
+    pub(crate) fn set_performance_baseos(&mut self, mode: Performance) -> bool {
+        self.active_mode = mode;
+        let policies = self.policies();
+        if policies.is_empty() {
+            return false;
+        }
+        let before = self.saved.clone();
+        self.note_cpu();
+        if self.saved.cpu.is_empty() {
+            return false;
+        }
+        if !self.journal_or_rollback(before, &format!("performance {}", mode.value())) {
+            return false;
+        }
+        let want_perf = self.baseos_wants_performance(mode);
+        let mut ok = false;
+        for p in policies {
+            let key = p.file_name().unwrap().to_string_lossy().into_owned();
+            let Some((_, max)) = self.saved.cpu.get(&key).cloned() else { continue };
+            let full = read(&p.join("cpuinfo_max_freq")).unwrap_or_else(|| max.clone());
+            let want_max = if mode == Performance::Battery && !self.fast_forward_boost {
+                battery_cap(&p, &full)
+            } else {
+                full
+            };
+            let max_ok = write(&p.join("scaling_max_freq"), &want_max);
+            let gov_ok = if want_perf {
+                write(&p.join("scaling_governor"), "performance")
+            } else {
+                write_dynamic_governor(&p, &self.root)
+            };
+            ok |= max_ok & gov_ok;
+        }
+        ok
+    }
+
+    /// On BaseOS H700, lifts the CPU governor to `performance` while Fast-Forward is active and returns to the
+    /// core's configured profile once Fast-Forward ends. No-op off BaseOS or when unchanged (zero per-frame sysfs I/O).
+    pub fn set_fast_forward(&mut self, active: bool) -> bool {
+        self.set_fast_forward_for_host(active, crate::device::baseos_host())
+    }
+
+    pub(crate) fn set_fast_forward_for_host(&mut self, active: bool, is_baseos: bool) -> bool {
+        if !is_baseos || self.fast_forward_boost == active {
+            return false;
+        }
+        self.fast_forward_boost = active;
+        self.set_performance_baseos(self.active_mode)
+    }
+
+    /// Updates the cached Rewind / Run-Ahead boost flag without touching sysfs (used right before
+    /// `set_performance_baseos` when both `performance` and Rewind/Run-Ahead change together).
+    pub(crate) fn set_extra_load_flag(&mut self, active: bool) {
+        self.extra_load_boost = active;
+    }
+
+    /// On BaseOS H700, boosts light-2D `Auto` games to `performance` while Rewind or Run-Ahead is enabled
+    /// and returns to dynamic scaling when both are off. No-op off BaseOS or when the effective governor
+    /// does not change (zero per-frame sysfs I/O).
+    pub fn set_extra_load(&mut self, active: bool) -> bool {
+        self.set_extra_load_for_host(active, crate::device::baseos_host())
+    }
+
+    pub(crate) fn set_extra_load_for_host(&mut self, active: bool, is_baseos: bool) -> bool {
+        if !is_baseos || self.extra_load_boost == active {
+            return false;
+        }
+        let before = self.baseos_wants_performance(self.active_mode);
+        self.extra_load_boost = active;
+        let after = self.baseos_wants_performance(self.active_mode);
+        if before == after {
+            return false;
+        }
+        self.set_performance_baseos(self.active_mode)
+    }
+
+    #[allow(dead_code)]
     fn set_performance_on(&mut self, mode: Performance, h700: bool) -> bool {
         // H700 games bypass runemu.sh: Auto and Battery keep the existing full-speed game profile.
         // Battery saves in menus/idle, not by imposing a half-speed cap while audio must meet deadlines.
@@ -479,6 +670,9 @@ impl Power {
 
     #[cfg(feature = "brick")]
     pub fn set_performance(&mut self, mode: Performance) -> bool {
+        if crate::device::baseos_host() {
+            return self.set_performance_baseos(mode);
+        }
         self.set_performance_brick(mode, crate::device::brick())
     }
 
@@ -597,15 +791,29 @@ impl Power {
 
     /// A PortMaster port (`port_perf`), once its own process runs and runemu.sh has set ROCKNIX's governor: as
     /// [`Power::set_standalone`], except that Battery caps every cluster, the little one too, as pocket-core's Battery
-    /// does. A cap is a `scaling_max_freq`, which ROCKNIX's governor switches (`performance`, `ondemand`, ...) leave alone.
+    /// does. On BaseOS H700, delegates to the BaseOS in-game policy (`performance` at full clock for Auto/Performance,
+    /// dynamic scaling with `battery_cap` for Battery).
     pub fn set_port(&mut self, mode: Performance) -> bool {
         self.set_guest(mode, true)
+    }
+
+    /// Host-parameterized variant of [`Power::set_port`] so tests can verify BaseOS native games offline.
+    pub(crate) fn set_port_for_host(&mut self, mode: Performance, is_baseos: bool) -> bool {
+        if is_baseos {
+            self.native_boost = true;
+            return self.set_performance_baseos(mode);
+        }
+        self.set_port(mode)
     }
 
     /// `set_standalone` and `set_port`: what is written is noted as ours, so `restore` only undoes what nobody changed since.
     /// The whole plan (every file, what goes in, what was there) is noted and written to the note first; only then
     /// is sysfs touched, so a crash at any point leaves a note that undoes all of it.
     fn set_guest(&mut self, mode: Performance, battery_caps_all: bool) -> bool {
+        if crate::device::baseos_host() {
+            self.native_boost = true;
+            return self.set_performance_baseos(mode);
+        }
         self.set_guest_on(mode, battery_caps_all, crate::device::current().model.is_some_and(|m| m.h700_class()))
     }
 
@@ -682,11 +890,16 @@ impl Power {
                 }
             }
         } else if !self.saved.cpu.is_empty() {
+            let mut restored_ondemand = false;
             for p in self.policies() {
                 let key = p.file_name().unwrap().to_string_lossy().into_owned();
                 if let Some((gov, max)) = self.saved.cpu.get(&key) {
                     ok &= write(&p.join("scaling_max_freq"), max) & write(&p.join("scaling_governor"), gov);
+                    restored_ondemand |= gov == "ondemand";
                 }
+            }
+            if restored_ondemand {
+                let _ = quick_ondemand(&self.root);
             }
         }
         ok &= self.set_fan(Fan::Auto);
@@ -766,6 +979,47 @@ pub fn fan_trips(root: &Path) -> Vec<i64> {
 /// under 1.416 GHz (or the system's Auto tier when already lower), avoiding `ondemand` audio crackles.
 #[cfg(any(feature = "brick", test))]
 const BRICK_BATTERY_KHZ: u64 = 1_416_000;
+
+/// Systems that always run on `performance` at full clock under BaseOS H700 `Performance::Auto`.
+/// Light 2D systems (GB/GBC/GBA/NES/SNES/Mega Drive/PCE/NGP/WonderSwan/FAKE-08 PICO-8, etc.) stay on
+/// dynamic scaling (`schedutil` / `ondemand` + quick sampling at full ceiling) under `Auto` unless Rewind,
+/// Run-Ahead, Fast-Forward, or explicit `Performance` is active.
+pub fn baseos_heavy_system(system: &str) -> bool {
+    matches!(
+        system.to_ascii_lowercase().as_str(),
+        "psx"
+            | "ps1"
+            | "playstation"
+            | "n64"
+            | "dreamcast"
+            | "dc"
+            | "psp"
+            | "saturn"
+            | "nds"
+            | "ndsiware"
+            | "naomi"
+            | "atomiswave"
+            | "arcade"
+            | "fbneo"
+            | "fbn"
+            | "fba"
+            | "mame"
+            | "cps1"
+            | "cps2"
+            | "cps3"
+            | "neogeo"
+            | "neocd"
+            | "sega32x"
+            | "32x"
+            | "3do"
+            | "pc98"
+            | "pc-9800"
+            | "dos"
+            | "pc"
+            | "scummvm"
+            | "ports"
+    )
+}
 
 /// Target CPU clock (kHz) for `Performance::Auto` on the TrimUI Brick (Allwinner A133P).
 /// Keeps the steady `performance` governor while avoiding pinning light and mid-weight 2D systems
@@ -1550,6 +1804,159 @@ mod tests {
             drop(p);
             assert!(Power::with_root(&root, root.join("restore.json")).recover());
             assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "2000000"));
+        }
+    }
+
+    #[test]
+    fn baseos_hybrid_governor_keeps_light_2d_dynamic_boosts_heavy_native_and_assists_and_restores_on_exit() {
+        let make_baseos_sysfs = |label: &str, avail: &str, initial_gov: &str| {
+            let root = TestDir::new(&format!("power-baseos-{label}"));
+            let cpufreq = root.join("sys/devices/system/cpu/cpufreq");
+            let pol = cpufreq.join("policy0");
+            std::fs::create_dir_all(&pol).unwrap();
+            std::fs::write(pol.join("scaling_governor"), format!("{initial_gov}\n")).unwrap();
+            std::fs::write(pol.join("scaling_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("cpuinfo_max_freq"), "1512000\n").unwrap();
+            std::fs::write(pol.join("scaling_available_governors"), format!("{avail}\n")).unwrap();
+            std::fs::write(pol.join("scaling_available_frequencies"), "480000 720000 1008000 1200000 1512000\n").unwrap();
+            let od = cpufreq.join("ondemand");
+            std::fs::create_dir_all(&od).unwrap();
+            std::fs::write(od.join("sampling_rate"), "2000000\n").unwrap();
+            std::fs::write(od.join("min_sampling_rate"), "40000\n").unwrap();
+            std::fs::write(od.join("up_threshold"), "95\n").unwrap();
+            std::fs::write(od.join("io_is_busy"), "0\n").unwrap();
+            root
+        };
+        let gov = |root: &Path| read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap();
+        let max = |root: &Path| read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")).unwrap();
+
+        // 1. Shelf / menu / game exit: prefers schedutil when available, falls back to ondemand + quick sampling on 4.9.170.
+        let with_sched = make_baseos_sysfs("shelf-schedutil", "schedutil ondemand performance", "performance");
+        assert!(baseos_set_shelf_governor_under(&with_sched));
+        assert_eq!((gov(&with_sched).as_str(), max(&with_sched).as_str()), ("schedutil", "1512000"));
+
+        let stock_49 = make_baseos_sysfs("shelf-ondemand", "conservative ondemand userspace powersave interactive performance", "performance");
+        assert!(baseos_set_shelf_governor_under(&stock_49));
+        assert_eq!((gov(&stock_49).as_str(), max(&stock_49).as_str()), ("ondemand", "1512000"));
+        assert_eq!(rate(&stock_49), "40000", "ondemand sampling rate tuned for responsive shelf");
+
+        // 2. Light 2D systems under Auto (without Rewind / Run-Ahead / Fast-Forward) stay on dynamic
+        //    scaling (`ondemand` + quick sampling) at full 1512 MHz ceiling; explicit Performance still
+        //    switches to `performance`; Rewind/Run-Ahead (`set_extra_load_for_host`) and Fast-Forward
+        //    immediately lift Auto to `performance` and drop back to dynamic scaling once turned off.
+        for sys in [
+            "gb", "gbc", "gba", "nes", "fds", "snes", "megadrive", "genesis", "mastersystem",
+            "gamegear", "pcengine", "pcenginecd", "ngp", "ngpc", "wonderswan", "wonderswancolor",
+            "lynx", "atarilynx", "atari2600", "pico-8",
+        ] {
+            let root = make_baseos_sysfs(&format!("light-{sys}"), "ondemand performance", "ondemand");
+            let mut p = Power::with_root(&root, root.join("restore.json")).with_system(sys);
+            assert!(p.set_performance_baseos(Performance::Auto));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} Auto stays dynamic");
+            assert_eq!(rate(&root), "40000", "{sys} Auto tunes ondemand sampling");
+            // Rewind / Run-Ahead boost lifts light 2D Auto to performance @ 1512 MHz; repeated ON is a no-op.
+            assert!(!p.set_extra_load_for_host(true, false), "{sys} off-BaseOS must be a no-op");
+            assert!(p.set_extra_load_for_host(true, true), "{sys} extra load boosts Auto");
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Auto + extra load");
+            assert!(!p.set_extra_load_for_host(true, true), "{sys} steady extra load must not rewrite sysfs");
+            // Turning Rewind / Run-Ahead off returns to dynamic scaling @ 1512 MHz.
+            assert!(p.set_extra_load_for_host(false, true), "{sys} clearing extra load returns to dynamic");
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} Auto after extra load");
+            // Fast-Forward lifts light 2D Auto to performance and drops back on release.
+            assert!(p.set_fast_forward_for_host(true, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Auto + FF");
+            assert!(p.set_fast_forward_for_host(false, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} Auto after FF");
+            // Explicit Performance always selects performance @ 1512 MHz; exit restores dynamic shelf.
+            assert!(p.set_performance_baseos(Performance::Performance));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Performance");
+            assert!(p.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} exit restore");
+            assert_eq!(rate(&root), "40000", "{sys} restored shelf keeps quick sampling");
+            assert!(!root.join("restore.json").exists());
+        }
+
+        // 3. Heavy / 3D / Arcade systems always run `performance` @ 1512 MHz under Auto (even without
+        //    Rewind/Run-Ahead) and restore dynamic shelf scaling on exit.
+        for sys in [
+            "psx", "ps1", "playstation", "n64", "dreamcast", "dc", "psp", "saturn", "nds",
+            "ndsiware", "naomi", "atomiswave", "arcade", "fbneo", "fbn", "fba", "mame", "cps1",
+            "cps2", "cps3", "neogeo", "neocd", "sega32x", "32x", "3do", "pc98", "pc-9800", "dos",
+            "pc", "scummvm",
+        ] {
+            let root = make_baseos_sysfs(&format!("heavy-{sys}"), "ondemand performance", "ondemand");
+            let mut p = Power::with_root(&root, root.join("restore.json")).with_system(sys);
+            assert!(p.set_performance_baseos(Performance::Auto));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Auto");
+            assert!(p.set_performance_baseos(Performance::Performance));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("performance", "1512000"), "{sys} Performance");
+            assert!(p.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "{sys} exit restore");
+            assert!(!root.join("restore.json").exists());
+        }
+
+        // 4. Explicit Battery uses dynamic scaling (`ondemand` + quick sampling) + battery_cap (1008 MHz = lowest step >= 50% of 1512 MHz),
+        //    even on heavy systems or with Rewind/Run-Ahead enabled; only active Fast-Forward temporarily lifts
+        //    Battery to `performance` @ 1512 MHz and returns on release.
+        for sys in ["gba", "psx"] {
+            let root_bat = make_baseos_sysfs(&format!("battery-ff-{sys}"), "ondemand performance", "ondemand");
+            let mut p_bat = Power::with_root(&root_bat, root_bat.join("restore.json")).with_system(sys);
+            assert!(p_bat.set_performance_baseos(Performance::Battery));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1008000"), "{sys} Battery caps and scales dynamically");
+            assert_eq!(rate(&root_bat), "40000", "{sys} Battery tunes ondemand sampling");
+            // Rewind / Run-Ahead does not override explicit Battery (but is remembered for switching back to Auto).
+            assert!(!p_bat.set_extra_load_for_host(true, true), "{sys} Battery ignores extra-load governor override");
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1008000"));
+            // Off-BaseOS host must be a no-op for fast-forward boost.
+            assert!(!p_bat.set_fast_forward_for_host(true, false));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1008000"));
+            // Fast-Forward ON overrides Battery to performance @ 1512 MHz; repeated ON is a no-op.
+            assert!(p_bat.set_fast_forward_for_host(true, true));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("performance", "1512000"));
+            assert!(!p_bat.set_fast_forward_for_host(true, true), "steady FF must not rewrite sysfs every frame");
+            // Fast-Forward OFF drops back to Battery (ondemand @ 1008 MHz).
+            assert!(p_bat.set_fast_forward_for_host(false, true));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1008000"));
+            // Switching Battery -> Auto while extra_load_boost is active boosts immediately to performance.
+            assert!(p_bat.set_performance_baseos(Performance::Auto));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("performance", "1512000"));
+            // Exit restores original shelf governor + full ceiling, and shelf helper puts dynamic scaling back.
+            assert!(p_bat.restore());
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1512000"));
+            assert!(baseos_set_shelf_governor_under(&root_bat));
+            assert_eq!((gov(&root_bat).as_str(), max(&root_bat).as_str()), ("ondemand", "1512000"));
+        }
+
+        // 5. Missing or unwritable sysfs fails gracefully (returns false, never panics; works under root too via EISDIR).
+        let empty = TestDir::new("power-baseos-missing");
+        assert!(!baseos_set_shelf_governor_under(&empty));
+        let mut p_missing = Power::with_root(&empty, empty.join("restore.json")).with_system("n64");
+        assert!(!p_missing.set_performance_baseos(Performance::Auto));
+
+        let ro = make_baseos_sysfs("ro", "ondemand performance", "performance");
+        let gov_file = ro.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor");
+        std::fs::remove_file(&gov_file).unwrap();
+        std::fs::create_dir(&gov_file).unwrap();
+        let ro_result = baseos_set_shelf_governor_under(&ro);
+        assert!(!ro_result, "unwritable scaling_governor must return false cleanly");
+
+        // 6. BaseOS native games (`set_port_for_host(..., true)`) lift from dynamic shelf (`ondemand`)
+        //    to `performance` @ 1512 MHz for Auto/Performance (distinct from FAKE-08 `pico-8`),
+        //    keep dynamic + battery_cap for Battery, and cleanly restore dynamic shelf + quick sampling on exit.
+        for (mode, want_gov, want_max) in [
+            (Performance::Auto, "performance", "1512000"),
+            (Performance::Performance, "performance", "1512000"),
+            (Performance::Battery, "ondemand", "1008000"),
+        ] {
+            let root = make_baseos_sysfs(&format!("native-{}", mode.value()), "ondemand performance", "ondemand");
+            let mut p = Power::with_root(&root, root.join("port.restore"));
+            assert!(p.set_port_for_host(mode, true));
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), (want_gov, want_max), "mode {}", mode.value());
+            assert!(root.join("port.restore").exists());
+            assert!(p.restore());
+            assert_eq!((gov(&root).as_str(), max(&root).as_str()), ("ondemand", "1512000"), "restore {}", mode.value());
+            assert_eq!(rate(&root), "40000", "restored ondemand shelf keeps quick sampling");
+            assert!(!root.join("port.restore").exists());
         }
     }
 }

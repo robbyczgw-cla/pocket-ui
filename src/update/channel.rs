@@ -41,6 +41,7 @@ impl UpdateChannel {
 pub const STABLE_URL_ROCKNIX: &str = "https://pocketui.xyz/updates/stable/update.json";
 pub const STABLE_URL_BRICK: &str = "https://pocketui.xyz/updates/brick/update.json";
 pub const STABLE_URL_DARKOS: &str = "https://pocketui.xyz/updates/darkos/update.json";
+pub const STABLE_URL_BASEOS: &str = "https://pocketui.xyz/updates/baseos/update.json";
 pub const STABLE_URL_ANDROID: &str = "https://pocketui.xyz/updates/android/update.json";
 
 /// Signed opt-in beta feeds hosted on GitHub Releases (never on Vercel).
@@ -50,6 +51,7 @@ pub const BETA_FEED_BASE: &str = "https://github.com/robbyczgw-cla/pocket-ui/rel
 pub const BETA_URL_STABLE: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/stable-update.json";
 pub const BETA_URL_BRICK: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/brick-update.json";
 pub const BETA_URL_DARKOS: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/darkos-update.json";
+pub const BETA_URL_BASEOS: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/baseos-update.json";
 pub const BETA_URL_ANDROID: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/android-update.json";
 
 /// Error shown when a manifest signature is missing, invalid, or signed by an unknown key.
@@ -63,6 +65,7 @@ pub fn beta_url_for(stable_url: &str) -> Option<&'static str> {
         STABLE_URL_ROCKNIX => Some(BETA_URL_STABLE),
         STABLE_URL_BRICK => Some(BETA_URL_BRICK),
         STABLE_URL_DARKOS => Some(BETA_URL_DARKOS),
+        STABLE_URL_BASEOS => Some(BETA_URL_BASEOS),
         STABLE_URL_ANDROID => Some(BETA_URL_ANDROID),
         _ => None,
     }
@@ -448,12 +451,13 @@ mod tests {
     }
 
     #[test]
-    fn beta_feed_urls_map_all_four_official_channels_to_github_releases() {
+    fn beta_feed_urls_map_all_five_official_channels_to_github_releases() {
         assert_eq!(beta_url_for(STABLE_URL_ROCKNIX), Some(BETA_URL_STABLE));
         assert_eq!(beta_url_for(STABLE_URL_BRICK), Some(BETA_URL_BRICK));
         assert_eq!(beta_url_for(STABLE_URL_DARKOS), Some(BETA_URL_DARKOS));
+        assert_eq!(beta_url_for(STABLE_URL_BASEOS), Some(BETA_URL_BASEOS));
         assert_eq!(beta_url_for(STABLE_URL_ANDROID), Some(BETA_URL_ANDROID));
-        let all = [BETA_URL_STABLE, BETA_URL_BRICK, BETA_URL_DARKOS, BETA_URL_ANDROID];
+        let all = [BETA_URL_STABLE, BETA_URL_BRICK, BETA_URL_DARKOS, BETA_URL_BASEOS, BETA_URL_ANDROID];
         let tag_prefix = format!("{BETA_FEED_BASE}/");
         for (i, url) in all.iter().enumerate() {
             assert!(url.starts_with(&tag_prefix), "{url}");

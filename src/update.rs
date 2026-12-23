@@ -70,7 +70,7 @@ pub const DEFAULT_URL: &str = "https://pocketui.xyz/updates/stable/update.json";
 
 pub use crate::update_channel::{
     Release, Manifest, UpdateChannel,
-    BETA_FEED_BASE, BETA_URL_STABLE, BETA_URL_BRICK, BETA_URL_DARKOS, BETA_URL_ANDROID,
+    BETA_FEED_BASE, BETA_URL_STABLE, BETA_URL_BRICK, BETA_URL_DARKOS, BETA_URL_BASEOS, BETA_URL_ANDROID,
     beta_url_for, fetch_channel, select_newer, newer, resolve, parse_manifest,
 };
 
@@ -356,6 +356,19 @@ fn fetch_manifest_with(tools: &Tools, url: &str, key: &[u8; 32]) -> Result<Manif
     let manifest = parse_manifest(&json, &String::from_utf8_lossy(&sig), key)?;
     #[cfg(feature = "brick")]
     if crate::darkos::host() { return darkos_manifest(&json, manifest); }
+    #[cfg(feature = "brick")]
+    if crate::baseos::host() { return baseos_manifest(&json, manifest); }
+    Ok(manifest)
+}
+
+/// The BaseOS card's channel carries only its own program folder: a list for any other target (the Brick's, ROCKNIX's)
+/// or one that offers a system image is refused before anything is downloaded.
+#[cfg(feature = "brick")]
+fn baseos_manifest(json: &[u8], manifest: Manifest) -> Result<Manifest, String> {
+    let value: serde_json::Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    if value.get("target").and_then(|v| v.as_str()) != Some(BASEOS_TARGET) || manifest.format != 1 || manifest.os.is_some() {
+        return Err("This update list is not for pocket-ui on BaseOS. Nothing was changed.".into());
+    }
     Ok(manifest)
 }
 
@@ -923,6 +936,9 @@ pub fn default_url() -> String {
     if crate::darkos::host() {
         return darkos_url_from(std::env::var("POCKETUI_DARKOS_UPDATE_URL").ok());
     }
+    if crate::baseos::host() {
+        return baseos_url_from(std::env::var("POCKETUI_BASEOS_UPDATE_URL").ok());
+    }
     default_url_from(std::env::var("POCKETUI_UPDATE_URL").ok(), brick_card().is_some())
 }
 
@@ -934,6 +950,20 @@ pub const DARKOS_DEFAULT_URL: &str = "https://pocketui.xyz/updates/darkos/update
 #[cfg(feature = "brick")]
 fn darkos_url_from(given: Option<String>) -> String {
     given.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| DARKOS_DEFAULT_URL.to_string())
+}
+
+/// pocket-ui on BaseOS (H700): its own signed list (`updates/baseos/`), whose beta twin is `beta-feeds/baseos-update.json`
+/// (`beta_url_for`). A private test card names another list in `pocket-ui/update-url` (start.sh passes it as
+/// POCKETUI_BASEOS_UPDATE_URL). Never the Brick's list: its program folder would not start on BaseOS.
+#[cfg(feature = "brick")]
+pub const BASEOS_DEFAULT_URL: &str = crate::update_channel::STABLE_URL_BASEOS;
+/// The `target` a BaseOS update list must name (`baseos_manifest`).
+#[cfg(feature = "brick")]
+pub const BASEOS_TARGET: &str = "baseos-h700";
+
+#[cfg(feature = "brick")]
+fn baseos_url_from(given: Option<String>) -> String {
+    given.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| BASEOS_DEFAULT_URL.to_string())
 }
 
 #[cfg(feature = "brick")]
@@ -957,6 +987,7 @@ pub fn brick_card() -> Option<PathBuf> {
 pub fn install(rel: &Release, manifest_url: &str, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
     match brick_card() {
         Some(card) if crate::darkos::host() => brick::install_darkos(rel, manifest_url, &card, cancel, progress),
+        Some(card) if crate::baseos::host() => brick::install_baseos(rel, manifest_url, &card, cancel, progress),
         Some(card) => install_brick(rel, manifest_url, &card, cancel, progress),
         None => install_app(rel, manifest_url, Path::new(APP_ROOT), cancel, progress),
     }
@@ -1498,6 +1529,28 @@ mod tests {
         assert_eq!(darkos_url_from(Some(" \n".into())), DARKOS_DEFAULT_URL, "an empty update-url is no channel");
         assert_eq!(darkos_url_from(Some("https://pocketui.xyz/updates/darkos-test/update.json\n".into())), "https://pocketui.xyz/updates/darkos-test/update.json");
         assert_ne!(DARKOS_DEFAULT_URL, BRICK_DEFAULT_URL);
+        assert_ne!(BASEOS_DEFAULT_URL, BRICK_DEFAULT_URL);
+        assert_ne!(BASEOS_DEFAULT_URL, DARKOS_DEFAULT_URL);
+    }
+
+    /// The BaseOS card asks its own list (never the Brick's, whose program folder cannot start there); a private card's
+    /// `update-url` wins; its beta twin is the flat GitHub asset; a list for another target or with a system image is refused.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_baseos_card_asks_its_own_signed_channel_and_refuses_other_targets() {
+        assert_eq!(baseos_url_from(None), "https://pocketui.xyz/updates/baseos/update.json");
+        assert_eq!(baseos_url_from(Some(" \n".into())), BASEOS_DEFAULT_URL, "an empty update-url is no channel");
+        assert_eq!(baseos_url_from(Some("file:///mnt/sdcard/feed/update.json\n".into())), "file:///mnt/sdcard/feed/update.json");
+        assert_eq!(beta_url_for(BASEOS_DEFAULT_URL), Some(BETA_URL_BASEOS));
+        let ok = br#"{"format":1,"target":"baseos-h700","app":null}"#;
+        let m: Manifest = serde_json::from_slice(ok).unwrap();
+        assert!(baseos_manifest(ok, m).is_ok());
+        for bad in [&br#"{"format":1,"target":"darkos-port","app":null}"#[..], br#"{"format":1,"app":null}"#,
+                    br#"{"format":1,"target":"baseos-h700","app":null,"os":{"version":"1","url":"o","sha256":"00","size":1}}"#] {
+            let m: Manifest = serde_json::from_slice(bad).unwrap();
+            let err = baseos_manifest(bad, m).unwrap_err();
+            assert!(err.contains("not for pocket-ui on BaseOS"), "{err}");
+        }
     }
 
     /// The dArkOS versions (docs/DARKOS.md "Versions"): a release is plain X.Y.Z, a beta the last public release + `-darkos-test-N`.
@@ -3692,6 +3745,7 @@ mod brick_card_tests {
 
     mod delta_tests;
     mod darkos_tests;
+    mod baseos_tests;
 }
 
 #[cfg(test)]

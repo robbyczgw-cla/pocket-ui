@@ -70,6 +70,8 @@ use pocket_ui::extras::Extras;
 use pocket_ui::hostsys;
 use pocket_ui::hotkeys::Action;
 use pocket_ui::hw_render::{self, HwContext};
+use pocket_ui::rewind_pace::{frame_ms, Load};
+use pocket_ui::rewind_recorder::{frame_hash, Back, Played};
 use pocket_ui::libretro::{joypad, Core, Frame, Resume, AV_ALL, AV_VIDEO};
 use pocket_ui::options::GameSettings;
 use pocket_ui::overlay::{Hud, Overlay};
@@ -342,6 +344,8 @@ struct App {
     pacing_at: Instant,
     /// Last frame the core produced, for save previews.
     last_frame: Option<Frame>,
+    /// A hardware-rendered core has presented a frame (`last_frame` stays empty then).
+    rendered: bool,
     /// The album's camera (`pocket_ui::album`): compares each battery save the game writes; None with Photos of big
     /// moments off.
     album: Option<pocket_ui::album::Camera>,
@@ -358,6 +362,8 @@ struct App {
     /// Picture settings (pause menu), and the console/ROM they are read for.
     video: VideoSettings,
     video_src: (String, PathBuf),
+    /// Player-friendly summary of the active per-game profile (`game_profiles`), written into `CoreOptionsFile`.
+    profile_summary: Option<String>,
     /// The pause menu is open: the core doesn't run and nothing is drawn (pocket-ui covers us).
     paused: bool,
     /// pocket-ui's sleep (screen off, or the system suspended): the core doesn't run either.
@@ -463,6 +469,9 @@ struct App {
     headphones_disconnected: Arc<AtomicBool>,
     /// Live watcher for wired jack and Bluetooth/USB headphone disconnects while this game runs.
     _disconnect_watch: Option<pocket_ui::audio_route::DisconnectWatch>,
+    /// Safe LCD panel refresh-rate matching session on BaseOS H700 (restores stock rate on exit/drop).
+    #[cfg(feature = "brick")]
+    panel_refresh: Option<pocket_ui::baseos::PanelRefresh>,
 }
 
 impl App {
@@ -495,6 +504,11 @@ impl App {
         }
         pocket_ui::startup::mark("gfx begin");
         let attrs = Window::default_attributes().with_title("pocket-core").with_fullscreen(Some(Fullscreen::Borderless(None)));
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attrs.with_name("pocket-core", "pocket-core")
+        };
         let template = ConfigTemplateBuilder::new().with_alpha_size(0);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
@@ -967,14 +981,19 @@ impl App {
         // RetroArch.
         let hardcore = rewind_held && self.hardcore();
         let no_states = self.core.states_off().then(|| {
-            hostsys::find(&self.video_src.0).and_then(|h| h.no_states).unwrap_or("This emulator has no save states")
+            hostsys::find(&self.video_src.0)
+                .and_then(|h| h.no_states)
+                .or_else(|| pocket_ui::state_policy::core_no_states(&running_core_id()))
+                .unwrap_or("This emulator has no save states")
         });
-        let turn = self.ex.rewind_hold.turn_with(rewind_held, self.ex.cfg.rewind, hardcore, no_states);
+        // Rewind stopped for this game (too slow here, too much memory): the shortcut says so, the game goes on.
+        let no_rewind = no_states.or_else(|| self.ex.rewind.off_notice().filter(|_| !hardcore));
+        let turn = self.ex.rewind_hold.turn_with(rewind_held, self.ex.cfg.rewind, hardcore, no_rewind);
         if let Some(line) = turn.notice {
             self.hud.toast(line);
         }
         if let Some(rewound) = turn.ended {
-            println!("rewound {rewound} frames, {} left in the history", self.ex.rewind.len());
+            println!("rewound {rewound} states, {} left in the history", self.ex.rewind.len());
             // Achievements: the moment rewound to can't unlock anything by itself.
             if let Some(a) = self.cheevos.as_mut() {
                 a.reset();
@@ -983,6 +1002,7 @@ impl App {
         // A call before its refresh (none is due): nothing runs, the picture stays.
         let back = turn.back && due > 0;
         let ff = if back || self.dark || due == 0 { None } else { self.ex.fast_forward() };
+        self.ex.power.set_fast_forward(ff.is_some());
         // The pacing line: what ran, the core's time, whether the game stood still (then it isn't judged).
         let (mut ran, mut core_time, mut judged) = (0u32, Duration::ZERO, true);
         // Plain play (no fast-forward, rewind or run-ahead): the frames whose turn tells the pacer what a frame costs.
@@ -993,8 +1013,9 @@ impl App {
         let mut ran_ahead = false;
         if back {
             self.ex.ahead.forget();
-            // One state back per screen refresh: real-time reverse. At the oldest state the picture holds.
-            if let Some(output) = self.core.rewind_frame(&mut self.ex.rewind) {
+            // Real-time reverse: a state back stands for the refreshes it was away from the next one. At the oldest state
+            // the picture holds.
+            if let Back::Step(output) = self.ex.rewind.back(&mut self.core) {
                 (frame, samples, av, geometry) = output;
                 if let Some(a) = self.cheevos.as_mut() {
                     a.idle();
@@ -1002,13 +1023,7 @@ impl App {
                 self.stats.emulated += 1;
                 self.hud.emulated += 1;
                 self.ex.rewind_hold.rewound += 1;
-                if let (Some(v), Some(f)) = (self.ex.verify.as_mut(), frame.as_ref()) {
-                    match v.hashes.pop_back() {
-                        Some(h) if h == pocket_ui::extras::frame_hash(&f.data) => v.same += 1,
-                        Some(_) => v.different += 1,
-                        None => {}
-                    }
-                }
+                self.ex.rewind.compare(|| frame.as_ref().map(|f| frame_hash(&f.data)));
             }
             if self.core.saves_blocked() {
                 self.require_recovery();
@@ -1125,22 +1140,6 @@ impl App {
             if let Some(c0) = plain_c0 {
                 self.ex.ahead.note_plain((pocket_ui::run_ahead::thread_cpu_ms() - c0) as f32);
             }
-            // A planned rest between two core frames (a fast panel, `Pacer::resting`) has no new moment to keep.
-            if self.ex.cfg.rewind && !resting {
-                let c0 = Instant::now();
-                if ran_ahead {
-                    // Run-ahead saved the real game already; the picture shown is ahead of it, so no rewind check.
-                    self.core.remember_frame(&mut self.ex.rewind, self.ex.ahead.state());
-                } else if self.core.capture_rewind(&mut self.ex.rewind, &mut self.ex.scratch) {
-                    if let (Some(v), Some(f)) = (self.ex.verify.as_mut(), frame.as_ref().or(self.last_frame.as_ref())) {
-                        v.hashes.push_back(pocket_ui::extras::frame_hash(&f.data));
-                        while v.hashes.len() > self.ex.rewind.len() + 1 {
-                            v.hashes.pop_front();
-                        }
-                    }
-                }
-                self.ex.capture.add(c0.elapsed().as_secs_f32() * 1000.0);
-            }
         }
         self.stats.run_ms.push(t0.elapsed().as_secs_f32() * 1000.0);
         pocket_ui::mark!("core-run-end", "frame={} new={}", self.stats.emulated, frame.is_some());
@@ -1172,8 +1171,19 @@ impl App {
             self.write_snapshot();
         }
         if let Some(av) = av {
+            let fps_changed = (av.timing.fps - self.core.av.timing.fps).abs() > 0.005;
             self.core.av = av;
-            self.sync_audio_rate();
+            if fps_changed {
+                self.apply_display_refresh(false);
+            } else {
+                self.sync_audio_rate();
+            }
+        }
+        #[cfg(feature = "brick")]
+        if self.panel_refresh.as_ref().is_some_and(|p| p.has_pending()) {
+            if let Some(mhz) = self.panel_refresh.as_mut().and_then(|p| p.flush_pending()) {
+                self.set_display_mhz(mhz);
+            }
         }
         if let Some(g) = geometry {
             self.core.av.geometry = g;
@@ -1210,6 +1220,7 @@ impl App {
                 h.hold_off(self.dark || self.hold || self.crt_on);
                 let out = h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height));
                 tick_resume_on_hw_frame(&mut self.resume_in, h.frames_seen() > seen_before);
+                self.rendered |= h.frames_seen() > 0;
                 out.or(frame)
             }
             None => frame,
@@ -1272,8 +1283,14 @@ impl App {
             && self.shown_at.is_some_and(|t| t.elapsed() >= pocket_ui::overlay::VEIL)
             && self.gfx.as_ref().is_some_and(|g| g.hw.is_none() && !g.video.frame_pending())
             && !pocket_ui::frame_dump::on();
+        // Waiting for the display inside the swap is no work: rewind may still have that time.
+        let mut display_wait_ms = 0.0;
         if !self.dark && !self.hold && !unchanged {
+            let drawing = self.ex.cfg.rewind.then(|| (Instant::now(), pocket_ui::run_ahead::thread_cpu_ms()));
             self.draw();
+            if let Some((t, cpu)) = drawing {
+                display_wait_ms = (t.elapsed().as_secs_f64() * 1000.0 - (pocket_ui::run_ahead::thread_cpu_ms() - cpu)).max(0.0) as f32;
+            }
         }
         pocket_ui::mark!("core-draw-end", "frame={} skipped={}", self.stats.emulated, unchanged);
         // Twice a second the FPS counter's half-second goes into Pixel Path's window, with the underruns so far.
@@ -1283,6 +1300,9 @@ impl App {
             self.update_strip();
         }
         self.hw_resume();
+        // Rewind's state of this refresh: the picture is out and the core's context is current again. Before the pacer
+        // hears what the turn cost, so that it counts.
+        let serialized = !back && ran > 0 && !self.paused && self.rewind_played(now, ran, ran_ahead, ff.is_some(), display_wait_ms);
         // What a frame costs, for the pacer's catch-up (`Pacer::took`): the whole turn, the core, its picture and the swap.
         // A 3D core's own run is under a millisecond while its picture takes the GL thread 30 ms (Mario Kart 64 on the
         // RG35XX Plus, 18.11.2026): judged by the run alone it caught up, and the extra frame cost a picture.
@@ -1290,7 +1310,7 @@ impl App {
             self.pacer.took(now.elapsed() / plain_frames);
         }
         // Earlier: in what is left of this refresh, before the wait for the next one.
-        self.timeline_play();
+        self.timeline_play(serialized);
         pocket_ui::mark!("core-limit-begin", "frame={} next_us={}", self.stats.emulated,
             self.pacer.next_refresh().map_or(0, |n| n.saturating_duration_since(Instant::now()).as_micros()));
         self.limit();
@@ -1315,11 +1335,46 @@ impl App {
         self.stats.last_swap = Some(now);
     }
 
+    /// The game ran `ran` frames in the refresh begun at `turn`: rewind takes its state if one is due and fits
+    /// (`rewind_recorder`), and says it when it has to stop for this game. True when the core was asked for its state.
+    fn rewind_played(&mut self, turn: Instant, ran: u32, ran_ahead: bool, fast_forward: bool, display_wait_ms: f32) -> bool {
+        if !self.ex.cfg.rewind {
+            return false;
+        }
+        let load = Load {
+            work_ms: turn.elapsed().as_secs_f32() * 1000.0 - display_wait_ms,
+            period_ms: frame_ms(&self.pacer, self.period.as_secs_f32() * 1000.0),
+            fast_forward,
+        };
+        let rendered = self.rendered || self.last_frame.is_some();
+        let (ex, last) = (&mut self.ex, &self.last_frame);
+        let ahead = ran_ahead.then(|| ex.ahead.state());
+        let serialized = ex.rewind.played(&self.core, Played { ran, load, rendered, ahead }, || last.as_ref().map(|f| frame_hash(&f.data)));
+        if let Some(line) = ex.rewind.take_notice() {
+            println!("rewind off: {line}");
+            self.hud.toast(line);
+        }
+        serialized
+    }
+
+    /// The core draws in GL: through a Gfx context of ours, or through the card's GLES bridge (`brick_gles`: BaseOS and the
+    /// Brick, where `gfx.hw` stays empty). Run-ahead, Earlier's in-play captures and Pixel Path treat both alike.
+    fn hw_rendered(&self) -> bool {
+        core_renders_in_gl(self.gfx.as_ref().is_some_and(|g| g.hw.is_some()), self.uses_brick_gles())
+    }
+
+    fn uses_brick_gles(&self) -> bool {
+        #[cfg(feature = "brick")]
+        { self.brick_gles.is_some() }
+        #[cfg(not(feature = "brick"))]
+        { false }
+    }
+
     /// Whether run-ahead runs this refresh. Switched on, the core is looked at once first (`RunAhead::admit`);
     /// a refusal shows as a notice.
     fn run_ahead_ready(&mut self) -> bool {
         if self.ex.ahead.needs_admit() {
-            let hw = self.gfx.as_ref().is_some_and(|g| g.hw.is_some());
+            let hw = self.hw_rendered();
             self.ex.ahead.admit(self.core.has_states(), hw, self.core.serialization_quirks());
             if let Some(n) = self.ex.ahead.take_notice() {
                 self.hud.toast(n);
@@ -1345,6 +1400,7 @@ impl App {
         }
         context.make_current(surface).ok();
         if let Some((w, h)) = frame {
+            self.rendered = true;
             let (fw, fh) = hw.size();
             video.copy_texture(hw.texture(), w.min(fw), h.min(fh), hw.request.bottom_left_origin);
             // Instant resume for 3D cores waits until they present frames with their GL context:
@@ -1390,6 +1446,53 @@ impl App {
                 std::hint::spin_loop();
             }
         }
+    }
+
+    fn set_display_mhz(&mut self, mhz: u32) {
+        let new_period = Duration::from_secs_f64(1000.0 / mhz as f64);
+        let changed = (new_period.as_secs_f64() - self.period.as_secs_f64()).abs() > 1e-6;
+        self.period = new_period;
+        self.refresh_tracker.set_reported(mhz as f64 / 1000.0);
+        if changed {
+            self.refresh_tracker.break_gap();
+            self.pacer.restart();
+        }
+        println!("display {:.3} Hz (core {:.3} fps)", mhz as f64 / 1000.0, self.core.av.timing.fps);
+        self.sync_audio_rate();
+    }
+
+    /// Reads the live display refresh rate (matching the BaseOS LCD panel rate to the core's FPS when
+    /// available) and updates the pacer, refresh tracker, and audio timing to match.
+    fn apply_display_refresh(&mut self, force: bool) {
+        #[cfg(feature = "brick")]
+        let mhz = if let Some(panel) = self.panel_refresh.as_mut() {
+            panel
+                .match_fps(self.core.av.timing.fps, force)
+                .or_else(|| panel.read_live_mhz())
+                .or_else(|| {
+                    self.window
+                        .as_ref()
+                        .and_then(|w| w.current_monitor())
+                        .and_then(|m| m.refresh_rate_millihertz())
+                })
+                .unwrap_or(60_000)
+        } else {
+            self.window
+                .as_ref()
+                .and_then(|w| w.current_monitor())
+                .and_then(|m| m.refresh_rate_millihertz())
+                .unwrap_or(60_000)
+        };
+        #[cfg(not(feature = "brick"))]
+        let mhz = {
+            let _ = force;
+            self.window
+                .as_ref()
+                .and_then(|w| w.current_monitor())
+                .and_then(|m| m.refresh_rate_millihertz())
+                .unwrap_or(60_000)
+        };
+        self.set_display_mhz(mhz);
     }
 
     /// The core's and the display's rates to the pacer and the sound (`core_pacing`): near the display's rate the core
@@ -1458,6 +1561,7 @@ impl App {
             options,
             controls: self.mapping.to_file(targets),
             retroarch_underlay,
+            profile_summary: self.profile_summary.clone(),
         };
         file.write(&core_options::file_path(&data_dir(), &self.video_src.0))
     }
@@ -1514,7 +1618,7 @@ impl App {
                 frame_h,
                 fps: self.core.av.timing.fps,
                 aspect,
-                hw: gfx.is_some_and(|g| g.hw.is_some()),
+                hw: core_renders_in_gl(gfx.is_some_and(|g| g.hw.is_some()), self.uses_brick_gles()),
                 rotation: self.rotate_override.unwrap_or_else(|| self.core.rotation()),
                 turn: self.video.orientation.turns(),
             },
@@ -1590,7 +1694,6 @@ impl App {
                     a.reset();
                 }
                 self.ex.rewind.clear();
-                self.ex.verify.iter_mut().for_each(|v| v.hashes.clear());
                 true
             }
             Err(e) => {
@@ -1673,7 +1776,6 @@ impl App {
         // belongs to another timeline, as after a manual load. Also after a state that was undone again.
         if resumed != Resume::NoState {
             self.ex.rewind.clear();
-            self.ex.verify.iter_mut().for_each(|v| v.hashes.clear());
         }
         // Earlier: where this session began is the state it continued from, copied on the writer's thread.
         if matches!(resumed, Resume::Resumed | Resume::ResumedAgain) && self.ex.cfg.timeline {
@@ -2084,8 +2186,12 @@ impl App {
         self.hud.toast(if ok {
             format!("Saved to slot {}", slot + 1)
         } else if !self.core.has_states() {
-            // ScummVM: the game's own saves (`hostsys::HostSystem::no_states`).
-            hostsys::find(&self.video_src.0).and_then(|h| h.no_states).unwrap_or("This emulator has no save states").to_string()
+            // ScummVM / PC-98: the game's own saves (`hostsys::HostSystem::no_states` / `state_policy::core_no_states`).
+            hostsys::find(&self.video_src.0)
+                .and_then(|h| h.no_states)
+                .or_else(|| pocket_ui::state_policy::core_no_states(&running_core_id()))
+                .unwrap_or("This emulator has no save states")
+                .to_string()
         } else {
             format!("Couldn't save slot {}", slot + 1)
         });
@@ -2238,7 +2344,6 @@ impl App {
                 }
                 // The history before the load belongs to another timeline.
                 self.ex.rewind.clear();
-                self.ex.verify.iter_mut().for_each(|v| v.hashes.clear());
                 format!("Loaded {label}")
             }
             slots::Loaded::RecoveryRequired => {
@@ -2274,7 +2379,6 @@ impl App {
         }
         // The history before belongs to another timeline.
         self.ex.rewind.clear();
-        self.ex.verify.iter_mut().for_each(|v| v.hashes.clear());
         self.hud.toast("From the start. Save & quit replaces the waiting moment");
     }
 
@@ -2298,7 +2402,8 @@ impl App {
     /// Earlier (`pocket_ui::timeline`), once a refresh of play: counts the play, and every 5 minutes of it takes a
     /// state here when the serialize fits into the refresh (`Timeline::moment`, the cost guard); otherwise the next
     /// pause takes it (`timeline_quiet`), or a sleep's resume state is copied (`timeline_after_autosave`).
-    fn timeline_play(&mut self) {
+    /// `serialized`: rewind had the core write a state in this refresh.
+    fn timeline_play(&mut self, serialized: bool) {
         if !self.ex.cfg.timeline || self.bench.is_some() {
             self.timeline.stop();
             return;
@@ -2307,23 +2412,27 @@ impl App {
         if !self.timeline.due() {
             return;
         }
-        PROGRESS.work(|| self.timeline_play_due());
+        PROGRESS.work(|| self.timeline_play_due(serialized));
     }
 
-    fn timeline_play_due(&mut self) {
+    fn timeline_play_due(&mut self, serialized: bool) {
         // ScummVM and the like: nothing to keep (asked only every 5 minutes).
-        if !self.core.has_states() {
+        if !serialized && !self.core.has_states() {
             self.timeline.skip();
             return;
         }
-        let hw = self.gfx.as_ref().is_some_and(|g| g.hw.is_some());
+        let hw = self.hw_rendered();
         // What a serialize of this core costs, if run-ahead or rewind measured it already.
-        let c = &self.ex.capture;
-        let measured = self.ex.ahead.serialize_ms().or_else(|| (c.count > 0).then(|| (c.total_ms / c.count as f64) as f32));
+        let measured = self.ex.ahead.serialize_ms().or_else(|| self.ex.rewind.serialize_ms());
         let period_ms = self.period.as_secs_f32() * 1000.0;
         let core = &self.core;
         if self.timeline.moment(hw, measured, || core.state_size(), period_ms) == pocket_ui::timeline::Moment::InPlay {
-            self.timeline_capture(pocket_ui::timeline::Moment::InPlay);
+            if serialized {
+                // Two in one refresh would cost a picture: the next one is Earlier's, and rewind leaves it out.
+                self.ex.rewind.skip_next();
+            } else {
+                self.timeline_capture(pocket_ui::timeline::Moment::InPlay);
+            }
         }
     }
 
@@ -2410,7 +2519,7 @@ impl App {
                 if !pocket_ui::kids::Config::load(&data_dir()).on {
                     let cur_sharp = pocket_ui::pixel_path::sharpness_value(self.video.sharpness);
                     let cur_eff = pocket_ui::pixel_path::effect_value(self.video.effect);
-                    let (next, sharp, eff) = pocket_ui::look::next_shortcut(cur_sharp, cur_eff, pocket_ui::look::small_gpu());
+                    let (next, sharp, eff) = pocket_ui::look::next_shortcut_for(cur_sharp, cur_eff, Some(&self.video_src.0), pocket_ui::look::small_gpu());
                     self.video.set("sharpness", sharp);
                     self.video.set("effect", eff);
                     #[cfg(feature = "brick")]
@@ -2628,6 +2737,12 @@ impl App {
                     pocket_ui::rumble::stop();
                     if let Some(a) = &self.audio {
                         a.pause(true);
+                        // BaseOS: the pause menu's sounds need the chip, which this stream holds (no dmix): closed for
+                        // the menu, opened again on resume (`Audio::release_for_menu`).
+                        #[cfg(feature = "brick")]
+                        if !a.release_for_menu(true) {
+                            eprintln!("audio: the stream didn't close for the pause menu");
+                        }
                     }
                     PROGRESS.answered();
                     println!("play paused");
@@ -2638,6 +2753,13 @@ impl App {
                 CoreCommand::Resume if self.pause_wait => self.pause_wait = false,
                 CoreCommand::Resume if self.paused => {
                     self.paused = false;
+                    // The stream closed for the pause menu opens again (not while asleep: the wake does that).
+                    #[cfg(feature = "brick")]
+                    if !self.sleeping {
+                        if let Some(a) = &self.audio {
+                            a.release_for_menu(false);
+                        }
+                    }
                     self.paused_at = None; #[cfg(feature = "brick")] if let Some(h) = self.brick_gles.as_mut() { h.resumed(); }
                     self.after_pause();
                     println!("play resumed");
@@ -2715,6 +2837,12 @@ impl App {
                         &mut self.stats.last_swap,
                     );
                     self.refresh_tracker.break_gap();
+                    // The kernel panel refresh module resets timings to stock across suspend/resume:
+                    // schedule a re-apply now (applied immediately if playing, or in after_pause on resume).
+                    #[cfg(feature = "brick")]
+                    if let Some(panel) = self.panel_refresh.as_mut() {
+                        panel.mark_needs_reapply();
+                    }
                     // The screen is back: the button that woke it reaches the game only once it was let go.
                     if woke.was_dark {
                         self.touch.after_pause();
@@ -2727,15 +2855,22 @@ impl App {
                     if woke.was_sleeping {
                         #[cfg(feature = "brick")]
                         self.ex.dark(false);
+                        // Woken into the pause menu on BaseOS: the stream stays closed for the menu's sounds until resume.
                         #[cfg(feature = "brick")]
                         if let Some(a) = &self.audio {
-                            a.hold(false);
+                            if !(self.paused && pocket_ui::audio_route::exclusive_pcm_host()) {
+                                a.hold(false);
+                            }
                         }
                         self.after_pause();
                         self.woke_frame = !self.paused;
                         pocket_ui::trace::step("core: awake");
                         println!("awake{}", if self.paused { " (still paused)" } else { "" });
                     } else {
+                        #[cfg(feature = "brick")]
+                        if !self.paused && !self.sleeping && self.panel_refresh.as_ref().is_some_and(|p| p.needs_reapply()) {
+                            self.apply_display_refresh(true);
+                        }
                         self.timeline.stop();
                         self.hud.restart();
                     }
@@ -2757,8 +2892,8 @@ impl App {
                 CoreCommand::Load(CoreLoad::Slot(slot)) => self.load_slot(slot.unwrap_or(self.slot)),
                 CoreCommand::Slot(n) => self.set_slot(n),
                 CoreCommand::Reload => self.reload_settings(),
-                // "players": the pause menu's Players page wrote a new order (`players::COMMAND`).
-                CoreCommand::Players => self.input.reorder(players::Order::load(&data_dir()).order),
+                // "players": the pause menu's Players page or Auto-Dock wrote a new effective order (`players::COMMAND`).
+                CoreCommand::Players => self.input.reorder_effective(players::EffectiveOrder::load(&data_dir())),
                 CoreCommand::Cheats if self.hardcore_refuses(pocket_ui::achievements::hardcore::NO_CHEATS) => {}
                 CoreCommand::Hardcore(on) => self.switch_hardcore(on),
                 CoreCommand::Cheats => {
@@ -2829,6 +2964,9 @@ impl App {
                 // "opt <key> <value>": a core option changed in the pause menu's Emulator page.
                 CoreCommand::Option(key, value) => {
                     let took = self.core.set_option(key, value);
+                    if took && pocket_ui::render_scale::CORE_KEYS.contains(&key) {
+                        self.ex.rewind.rearm();
+                    }
                     #[cfg(feature = "brick")]
                     println!("core option: {key} = {value} ({})", if took { "the core reads it on its next frame" } else { "not one of the core's values, or already so" });
                     if took && self.write_snapshot() {
@@ -2953,6 +3091,10 @@ impl App {
     fn after_pause(&mut self) {
         if !self.paused && !self.sleeping {
             pocket_ui::audio::set_disconnect_mute(false);
+            #[cfg(feature = "brick")]
+            if self.panel_refresh.as_ref().is_some_and(|p| p.needs_reapply()) {
+                self.apply_display_refresh(true);
+            }
         }
         if let Some(a) = &self.audio {
             a.pause(self.paused || self.sleeping);
@@ -3027,11 +3169,7 @@ impl ApplicationHandler for App {
                 }
             }
             pocket_ui::startup::mark("audio");
-            let mhz = self.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
-            self.period = Duration::from_secs_f64(1000.0 / mhz as f64);
-            self.refresh_tracker.set_reported(mhz as f64 / 1000.0);
-            println!("display {:.3} Hz", mhz as f64 / 1000.0);
-            self.sync_audio_rate();
+            self.apply_display_refresh(true);
             self.stats.started = Instant::now();
         }
     }
@@ -3560,6 +3698,10 @@ fn main() {
     }
     recommended.extend(resolved_profile.tier_owned_pairs());
     let game_profile = resolved_profile.game_owned_pairs();
+    let profile_summary = resolved_profile
+        .profile
+        .filter(|_| !game_profile.is_empty())
+        .map(|p| p.summary.to_string());
     // Mesa's threaded context (a driver thread per GL context) costs 3D cores more than it saves here:
     // Flycast, Sonic Adventure 2 89 % → 69 % CPU, PPSSPP 20-26 % → 18 %, Mupen level, frames as
     // steady (docs/HOST.md). Set before any GL context exists; no other thread runs yet.
@@ -3731,8 +3873,9 @@ fn main() {
         ex.set("run_ahead", n);
     }
 
-    // Who is which player: the order from the Players page, then everyone connected (`players`).
-    let input = Arc::new(Inputs::new(players::Order::load(&data).order, Some(PathBuf::from(players::SEATS_FILE))));
+    // Who is which player: the effective order (Auto-Dock or Players page), then everyone connected (`players`).
+    let eff = players::EffectiveOrder::load(&data);
+    let input = Arc::new(Inputs::new_with_dock(eff.order, eff.dock_prefer_external, Some(PathBuf::from(players::SEATS_FILE))));
     // The pads, the touch screen and the command FIFO are opened on a thread (instant start: walking the input devices
     // took 17-20 ms in the virtual device); the window and the core don't wait for them.
     #[cfg(target_os = "linux")]
@@ -3839,6 +3982,7 @@ fn main() {
         pacing: Default::default(),
         pacing_at: Instant::now(),
         last_frame: None,
+        rendered: false,
         states,
         active_patches,
         commands,
@@ -3848,6 +3992,7 @@ fn main() {
         album_ring: std::collections::VecDeque::new(),
         album_moment: pocket_ui::album::moment_in_play(&data),
         video_src: (system, rom),
+        profile_summary,
         paused: false,
         sleeping: false,
         dark: false,
@@ -3896,6 +4041,8 @@ fn main() {
         prev_kept: false,
         headphones_disconnected,
         _disconnect_watch: disconnect_watch,
+        #[cfg(feature = "brick")]
+        panel_refresh: pocket_ui::baseos::PanelRefresh::open(),
     };
     // RetroAchievements (an account signed in, a console that has them): returns at once, works on its own threads.
     // Hardcore is decided before the resume below: it doesn't load the moment then (`achievements::hardcore`).
@@ -3980,7 +4127,19 @@ fn main() {
         a.close(Duration::from_millis(300));
         pocket_ui::fast_switch::mark("achievements closed");
     }
+    let will_hand_over = pocket_ui::fast_switch::requested()
+        && pocket_ui::fast_switch::may_hand_over(&core_options::core_id(core_so), &app.video_src.0);
     app.ex.power.restore();
+    #[cfg(feature = "brick")]
+    if let Some(p) = app.panel_refresh.as_mut() {
+        if will_hand_over {
+            // Complete panel reset and permanently disarm before announcing handover so a delayed
+            // Drop during teardown can never clobber the successor core's live refresh rate.
+            p.handover_reset();
+        } else {
+            p.reset();
+        }
+    }
     // The next game (a hand-over starts it right after the line below) may note the CPU now.
     drop(perf_lease);
     pocket_ui::rumble::stop();
@@ -3988,7 +4147,7 @@ fn main() {
     // Fast switching (`fast_switch`): the exit save is on the card and the CPU, fan and rumble are back, so pocket-ui
     // may start the next game while the rest of this process ends. PipeWire's quantum stays for that game. Only for
     // the cores whose unload writes nothing of their own; any other ends first, as before (no line).
-    if pocket_ui::fast_switch::requested() && pocket_ui::fast_switch::may_hand_over(&core_options::core_id(core_so), &app.video_src.0) {
+    if will_hand_over {
         if let Some(a) = app.audio.as_mut() {
             a.keep_quantum();
         }
@@ -4616,4 +4775,27 @@ enum Kept {
     Frame(Frame),
     #[cfg(feature = "brick")]
     Gpu(usize),
+}
+
+
+/// A core that draws in GL, through our own context (`gfx_hw`) or the card's GLES bridge (`brick_gles`): its states are
+/// never serialized every frame (run-ahead, Earlier's in-play captures) and Pixel Path calls its source hardware-rendered.
+fn core_renders_in_gl(gfx_hw: bool, brick_gles: bool) -> bool {
+    gfx_hw || brick_gles
+}
+
+#[cfg(test)]
+mod gl_core_tests {
+    /// A GLES-3 core on the card's bridge (N64 on BaseOS) has no `gfx.hw`: it still counts as hardware-rendered, so
+    /// run-ahead refuses it, Earlier takes its moments only in quiet, and Pixel Path says "hw". Red before: only `gfx.hw`
+    /// was asked, and run-ahead serialized GLideN64 every frame.
+    #[test]
+    fn a_core_on_the_gles_bridge_is_hardware_rendered_everywhere() {
+        assert!(super::core_renders_in_gl(false, true));
+        assert!(super::core_renders_in_gl(true, false));
+        assert!(!super::core_renders_in_gl(false, false));
+        let hw = super::core_renders_in_gl(false, true);
+        assert_eq!(pocket_ui::timeline::moment(hw, Some(0.1), Some(1024), 16.6), pocket_ui::timeline::Moment::Quiet);
+        assert_eq!(pocket_ui::timeline::moment(false, Some(0.1), Some(1024), 16.6), pocket_ui::timeline::Moment::InPlay);
+    }
 }

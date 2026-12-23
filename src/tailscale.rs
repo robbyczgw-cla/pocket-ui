@@ -169,15 +169,26 @@ pub const SUGGESTED_HOSTNAME: &str = "pocket-mini";
 /// The TrimUI Brick's own card (docs/TRIMUI-BRICK-REMOTE.md): Tailscale is the card's (official static build), run by the card's
 /// stand-ins instead of ROCKNIX's service. `POCKETUI_TAILSCALE` is its CLI (a wrapper with the daemon's socket), and `tailscale up`
 /// leaves the firmware's DNS and firewall alone.
+/// BaseOS's card runs the same helpers (`remote::own_card`).
 #[cfg(feature = "brick")]
 fn brick_card() -> bool {
-    crate::device::brick() && crate::brick_profile::standalone()
+    crate::remote::own_card()
 }
 
-/// `SUGGESTED_HOSTNAME`, or the Brick's own.
+/// `SUGGESTED_HOSTNAME`, the Brick's own, or on BaseOS `pocket-<model>` (start.sh gives brick-tailscale the same name).
 #[cfg(feature = "brick")]
 pub fn suggested_hostname() -> &'static str {
+    if crate::baseos::host() {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return NAME.get_or_init(|| baseos_hostname(std::env::var("POCKETUI_DEVICE").ok().as_deref()));
+    }
     if brick_card() { "pocket-brick" } else { SUGGESTED_HOSTNAME }
+}
+
+/// The node's name on BaseOS: `pocket-<POCKETUI_DEVICE>` (`pocket-rg40xx-v`), a valid DNS label, `pocket-h700` without a model.
+pub fn baseos_hostname(device: Option<&str>) -> String {
+    let name = clean_hostname(&format!("pocket-{}", device.unwrap_or("")));
+    if valid_hostname(&name) && name != "pocket" { name } else { "pocket-h700".into() }
 }
 
 /// A name Tailscale accepts as a host name: a DNS label.
@@ -1290,6 +1301,12 @@ mod tests {
         assert_eq!(brick, ["up", "--reset", "--ssh=false", "--accept-dns=false", "--netfilter-mode=off", "--hostname=pocket-brick"]);
         assert_eq!(up_args_for(false, None, None, None), ["up", "--reset", "--ssh=false"]);
         assert!(valid_hostname(suggested_hostname()) && valid_hostname("pocket-brick"));
+        // BaseOS: the model's name, as start.sh's BRICK_TS_HOSTNAME="pocket-$DEVICE".
+        assert_eq!(baseos_hostname(Some("rg40xx-v")), "pocket-rg40xx-v");
+        assert_eq!(baseos_hostname(Some("rg35xx-sp")), "pocket-rg35xx-sp");
+        assert_eq!(baseos_hostname(Some("")), "pocket-h700");
+        assert_eq!(baseos_hostname(None), "pocket-h700");
+        assert!(valid_hostname(&baseos_hostname(Some("rg-sp"))));
         }
     }
 

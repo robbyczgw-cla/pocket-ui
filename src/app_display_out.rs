@@ -4,6 +4,7 @@
 //! (`App::touch_event`) rather than tapping blindly on what the TV shows.
 
 use pocket_ui::display_out::{self, Tv};
+use pocket_ui::dock_mode::{DisplaySource, TvDisplay};
 
 use super::{App, UserEvent};
 
@@ -28,6 +29,8 @@ impl App {
         self.tv = tv;
         // On a TV the type keeps the design's rules, on the panel the handheld's millimetres (`type_scale::set_screen`).
         pocket_ui::type_scale::set_external_output(self.tv.is_some());
+        let dock_tv = self.tv.as_ref().map(|t| TvDisplay::from_linux(t, DisplaySource::Sway));
+        self.apply_dock_transition(dock_tv);
         // A finger that was down when the panel went dark must not finish as a tap later.
         self.touch_rec.reset();
     }

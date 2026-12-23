@@ -67,7 +67,7 @@ pub fn from_model(model: Option<Model>, small_memory: bool, is_x86_64: bool) -> 
         Some(Model::PocketClassic | Model::RgVitaPro) => DeviceTier::Mid,
         Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgDsPlus) => DeviceTier::Low,
         #[cfg(feature = "brick")]
-        Some(Model::Brick(_)) => DeviceTier::Low,
+        Some(Model::Brick(b)) => if b.is_powervr() { DeviceTier::Low } else { DeviceTier::Mid },
         Some(_) => DeviceTier::Mid,
         None if small_memory => DeviceTier::Low,
         None if is_x86_64 => DeviceTier::Ultra,
@@ -277,7 +277,10 @@ mod tests {
             assert_eq!(from_model(Some(m), false, false), DeviceTier::Low, "{m:?} stays Low even with extra RAM");
         }
         #[cfg(feature = "brick")]
-        assert_eq!(from_model(Some(Model::Brick(crate::brick_profile::Board::Brick)), true, false), DeviceTier::Low);
+        {
+            assert_eq!(from_model(Some(Model::Brick(crate::brick_profile::Board::Brick)), true, false), DeviceTier::Low);
+            assert_eq!(from_model(Some(Model::Brick(crate::brick_profile::Board::SmartProS)), true, false), DeviceTier::Mid);
+        }
 
         // Unknown Linux devices: 1 GB -> Low, x86_64 (Steam Deck / PC) -> Ultra, other ARM -> Mid.
         assert_eq!(from_model(None, true, false), DeviceTier::Low);

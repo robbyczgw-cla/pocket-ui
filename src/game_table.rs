@@ -1,106 +1,53 @@
-//! Game table: per-game manual, local text or PDF guides, personal note, and reading bookmarks.
+//! Game table: per-game manual, local text, Markdown, PDF, or map image guides, personal note, and reading bookmarks.
 //!
 //! Everything a player keeps beside a game is collected in one [`TableBundle`]:
 //! - The original manual from ScreenScraper (`screenscraper::manual`) or a local PDF guide.
-//! - Local `.txt`, `.md`, or `.pdf` guides next to the ROM (`<stem>.txt`, `<stem>.guide.txt`, `<stem>.pdf`, ...)
-//!   or under `<data>/guides/<system>/`.
-//! - A personal game note (`note`) and reading bookmarks (`manual_page`, `guide_line`, `active_guide`, `active_tab`)
-//!   stored atomically via [`crate::fsutil::write_json`] at `<data>/game-table/<system>/<stem>-<hash>.json`.
+//! - Local `.txt`, `.md`, `.pdf`, or map/chart image guides (`.png`, `.jpg`, `.jpeg`, `.webp`) next to the ROM,
+//!   under `<data>/guides/<system>/`, under `<roms_root>/Guides/<system>/`, or in shared `_shared/` reference folders.
+//! - A personal game note (`note`) and schema-v2 reading bookmarks (`manual_page`, `manual_view`, `map_index`,
+//!   `active_map`, `map_view`, `guide_line`, `guide_subline`, `active_guide`, `active_tab`) stored atomically via
+//!   [`crate::fsutil::write_json`] at `<data>/game-table/<system>/<stem>-<hash>.json`.
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 use crate::screenscraper::manual::Kept;
 
-/// Folder under `data_dir` where per-game table state JSON files live.
-pub const STATE_FOLDER: &str = "game-table";
+#[cfg(test)]
+use crate::guide_bookmark::state_lock;
+pub use crate::guide_bookmark::{
+    apply_bookmark_json, apply_session_update, encode_bookmark_json, load_state, normalize_note,
+    parse_bookmark_update_json, rom_stem, safe_segment, save_state, state_path, update_state,
+    ReaderViewport, SessionUpdate, Tab, TableState, NOTE_MAX, PAN_CENTER_MILLI, PAN_MAX_MILLI,
+    STATE_FOLDER, STATE_VERSION, ZOOM_MAX_MILLI, ZOOM_MIN_MILLI,
+};
+
 /// Folder under `data_dir` where user-supplied or uploaded guides live.
 pub const GUIDES_FOLDER: &str = "guides";
-/// Maximum characters kept in a game table note.
-pub const NOTE_MAX: usize = 500;
+/// Subfolder name for shared reference charts and tables (e.g. type charts or button references).
+pub const SHARED_FOLDER: &str = "_shared";
 /// Maximum byte size of a text or Markdown guide read into the pause reader (1 MB).
 pub const MAX_GUIDE_TEXT_BYTES: u64 = 1 << 20;
 /// Maximum byte size of a local or uploaded PDF guide (16 MB; keeps peak RAM safe on 1 GB handhelds).
 pub const MAX_GUIDE_PDF_BYTES: u64 = 16 << 20;
+/// Maximum byte size of a local map or chart image guide (16 MB; protects 1 GB handhelds from OOM).
+pub const MAX_GUIDE_IMAGE_BYTES: u64 = 16 << 20;
 /// Maximum number of guide files collected from a game's subfolder.
-const MAX_SUBDIR_GUIDES: usize = 16;
-/// Current JSON schema version for table state files.
-const STATE_VERSION: u32 = 1;
+pub const MAX_SUBDIR_GUIDES: usize = 16;
+/// Maximum number of game-specific guide or map files collected for a single game.
+pub const MAX_GAME_GUIDES: usize = 64;
+/// Maximum number of shared reference charts collected from `_shared/` folders.
+pub const MAX_SHARED_GUIDES: usize = 8;
 const PDF_PAGES_FILE: &str = "pages.txt";
 const PDF_CACHE_FOLDER: &str = ".pdf-cache";
 /// Streaming chunk size for guide uploads (64 KB).
 const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+/// Maximum header bytes scanned when probing JPEG SOF dimensions.
+const MAX_IMAGE_HEADER_SCAN_BYTES: usize = 64 * 1024;
 
 static UPLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Tabs shown in the in-game table reader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tab {
-    Manual,
-    Guide,
-    Notes,
-    Phone,
-}
-
-impl Tab {
-    /// Short English label for UI tabs and hints (translated via `i18n`).
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::Manual => "Game manual",
-            Tab::Guide => "Guide",
-            Tab::Notes => "Notes",
-            Tab::Phone => "Phone",
-        }
-    }
-}
-
-fn is_zero(n: &usize) -> bool {
-    *n == 0
-}
-
-/// Per-game note and reading bookmarks stored at `<data>/game-table/<system>/<stem>-<hash>.json`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TableState {
-    pub version: u32,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub note: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub manual_page: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub guide_line: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_guide: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_tab: Option<Tab>,
-}
-
-/// Selective update produced by the in-game reader so fields edited on the web companion while
-/// the reader is open (such as the personal note) are never overwritten when scrolling or closing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionUpdate {
-    pub note: Option<String>,
-    pub manual_page: Option<usize>,
-    pub guide_line: Option<usize>,
-    pub active_guide: Option<Option<String>>,
-    pub active_tab: Option<Tab>,
-}
-
-impl SessionUpdate {
-    pub fn is_empty(&self) -> bool {
-        self.note.is_none()
-            && self.manual_page.is_none()
-            && self.guide_line.is_none()
-            && self.active_guide.is_none()
-            && self.active_tab.is_none()
-    }
-}
 
 /// Kind of a discovered guide file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +55,7 @@ pub enum GuideKind {
     Text,
     Markdown,
     Pdf,
+    Image,
 }
 
 impl GuideKind {
@@ -117,6 +65,7 @@ impl GuideKind {
             "txt" => Some(GuideKind::Text),
             "md" => Some(GuideKind::Markdown),
             "pdf" => Some(GuideKind::Pdf),
+            "png" | "jpg" | "jpeg" | "webp" => Some(GuideKind::Image),
             _ => None,
         }
     }
@@ -125,24 +74,36 @@ impl GuideKind {
         matches!(self, GuideKind::Text | GuideKind::Markdown)
     }
 
+    pub fn is_image(self) -> bool {
+        self == GuideKind::Image
+    }
+
+    /// True when the web companion's guide upload endpoint accepts this kind.
+    pub fn is_uploadable(self) -> bool {
+        matches!(self, GuideKind::Text | GuideKind::Markdown | GuideKind::Pdf)
+    }
+
     pub fn ext(self) -> &'static str {
         match self {
             GuideKind::Text => "txt",
             GuideKind::Markdown => "md",
             GuideKind::Pdf => "pdf",
+            GuideKind::Image => "png",
         }
     }
 }
 
-/// A guide file discovered beside the ROM or under `<data>/guides/<system>/`.
+/// A guide or map file discovered beside the ROM, under `<data>/guides/<system>/`, or in `_shared/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuideFile {
     /// File name only (safe to show in UI or send over the web companion).
     pub name: String,
     pub path: PathBuf,
     pub kind: GuideKind,
-    /// True when the file exceeds the Pocket's size cap so UI can explain why instead of hiding it.
+    /// True when the file exceeds the Pocket's byte or image-dimension cap so UI can explain why instead of hiding it.
     pub too_large: bool,
+    /// True when discovered from a shared `_shared/` reference folder rather than game-specific files.
+    pub shared: bool,
 }
 
 /// Where the game's manual pages come from.
@@ -165,16 +126,25 @@ pub struct TableBundle {
     pub manual: Option<ManualSource>,
     pub text_guides: Vec<GuideFile>,
     pub pdf_guides: Vec<GuideFile>,
+    pub map_guides: Vec<GuideFile>,
 }
 
 impl TableBundle {
-    /// True when the game has a manual, at least one guide file, or a non-empty personal note.
+    /// True when the game has a manual, at least one guide or map file, or a non-empty personal note.
     pub fn has_content(&self) -> bool {
-        self.manual.is_some() || !self.text_guides.is_empty() || !self.pdf_guides.is_empty() || !self.state.note.trim().is_empty()
+        self.manual.is_some()
+            || !self.text_guides.is_empty()
+            || !self.pdf_guides.is_empty()
+            || !self.map_guides.is_empty()
+            || !self.state.note.trim().is_empty()
     }
 
     pub fn has_manual(&self) -> bool {
         self.manual.is_some()
+    }
+
+    pub fn has_map(&self) -> bool {
+        !self.map_guides.is_empty()
     }
 
     pub fn has_text_guide(&self) -> bool {
@@ -234,157 +204,12 @@ impl UploadError {
     }
 }
 
-/// Sanitizes a single path segment (system folder or ROM stem) so it can never escape its directory.
-pub fn safe_segment(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() { "unknown".to_string() } else { trimmed.to_string() }
-}
-
-/// Safe ROM stem derived from `rom`.
-pub fn rom_stem(rom: &Path) -> String {
-    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
-    safe_segment(stem)
-}
-
-/// Stable 8-hex key derived from the ROM's path relative to `system` (mount-point independent,
-/// while distinguishing extensions such as `.sfc` vs `.zip` and subfolders).
-fn state_key_hash(system: &str, rom: &Path) -> String {
-    let sys_lower = system.to_ascii_lowercase();
-    let comps: Vec<String> = rom
-        .components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    let rel = comps
-        .iter()
-        .rposition(|c| c.to_ascii_lowercase() == sys_lower)
-        .and_then(|idx| comps.get(idx + 1..))
-        .filter(|slice| !slice.is_empty())
-        .map(|slice| slice.join("/"))
-        .unwrap_or_else(|| rom.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "unknown".into()));
-    let digest = Sha256::digest(rel.as_bytes());
-    format!("{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3])
-}
-
-/// Path to the game's table state file: `<data>/game-table/<system>/<stem>-<hash>.json`.
-pub fn state_path(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
-    let stem = rom_stem(rom);
-    let hash = state_key_hash(system, rom);
-    data_dir.join(STATE_FOLDER).join(safe_segment(system)).join(format!("{stem}-{hash}.json"))
-}
-
 /// Path to the system's guides folder: `<data>/guides/<system>`.
 pub fn guides_dir(data_dir: &Path, system: &str) -> PathBuf {
     data_dir.join(GUIDES_FOLDER).join(safe_segment(system))
 }
 
-/// Normalizes a user note: converts CRLF/CR to LF, drops other control characters, trims trailing space, caps at [`NOTE_MAX`].
-pub fn normalize_note(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(NOTE_MAX));
-    let mut chars = raw.chars().peekable();
-    let mut count = 0usize;
-    while let Some(c) = chars.next() {
-        let ch = match c {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                '\n'
-            }
-            '\t' => ' ',
-            '\n' => '\n',
-            c if c.is_control() => continue,
-            c => c,
-        };
-        if count >= NOTE_MAX {
-            break;
-        }
-        out.push(ch);
-        count += 1;
-    }
-    out.trim_end().to_string()
-}
-
-/// Loads `<data>/game-table/<system>/<stem>-<hash>.json` (falling back to `.bak` on corruption, or defaults when absent).
-pub fn load_state(data_dir: &Path, system: &str, rom: &Path) -> TableState {
-    let path = state_path(data_dir, system, rom);
-    let mut state = crate::fsutil::read_json_or_backup::<TableState>(&path).unwrap_or_default();
-    state.note = normalize_note(&state.note);
-    state
-}
-
-/// Saves `<data>/game-table/<system>/<stem>-<hash>.json` atomically via `fsutil::write_json` (with `.bak`).
-pub fn save_state(data_dir: &Path, system: &str, rom: &Path, state: &TableState) -> io::Result<()> {
-    let mut clean = state.clone();
-    clean.version = STATE_VERSION;
-    clean.note = normalize_note(&clean.note);
-    let path = state_path(data_dir, system, rom);
-    crate::fsutil::write_json(&path, &clean)
-}
-
-/// One lock per state file. Every read-modify-write of a game's table state (handheld reader and web
-/// companion alike) holds it from the read until the write is on disk, so two writers can never
-/// interleave and bring back a value the other one had already replaced.
-static STATE_LOCKS: std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<std::sync::Mutex<()>>)>> = std::sync::Mutex::new(Vec::new());
-
-fn state_lock(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    let mut locks = STATE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
-    // Forget locks nobody holds any more so the list stays as short as the number of games being edited.
-    locks.retain(|(_, l)| std::sync::Arc::strong_count(l) > 1);
-    if let Some((_, l)) = locks.iter().find(|(p, _)| p == path) {
-        return l.clone();
-    }
-    let l = std::sync::Arc::new(std::sync::Mutex::new(()));
-    locks.push((path.to_path_buf(), l.clone()));
-    l
-}
-
-/// Serialized read-modify-write of one game's table state: takes the game's lock, loads the latest
-/// state from disk, lets `change` edit it, saves atomically and returns what is on disk.
-pub fn update_state(data_dir: &Path, system: &str, rom: &Path, change: impl FnOnce(&mut TableState)) -> io::Result<TableState> {
-    let lock = state_lock(&state_path(data_dir, system, rom));
-    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = load_state(data_dir, system, rom);
-    change(&mut state);
-    state.version = STATE_VERSION;
-    state.note = normalize_note(&state.note);
-    save_state(data_dir, system, rom, &state)?;
-    Ok(state)
-}
-
-/// Merges only the fields modified in `update` into the latest disk state via [`update_state`].
-/// Returns the merged [`TableState`] persisted on disk.
-pub fn apply_session_update(data_dir: &Path, system: &str, rom: &Path, update: &SessionUpdate) -> io::Result<TableState> {
-    update_state(data_dir, system, rom, |state| {
-        if let Some(note) = update.note.as_deref() {
-            state.note = normalize_note(note);
-        }
-        if let Some(page) = update.manual_page {
-            state.manual_page = page;
-        }
-        if let Some(line) = update.guide_line {
-            state.guide_line = line;
-        }
-        if let Some(guide) = update.active_guide.as_ref() {
-            state.active_guide = guide.clone();
-        }
-        if let Some(tab) = update.active_tab {
-            state.active_tab = Some(tab);
-        }
-    })
-}
-
-/// Candidate guide file names for a given ROM stem.
+/// Candidate non-image guide file names for a given ROM stem.
 fn guide_candidates(stem: &str) -> [String; 6] {
     [
         format!("{stem}.txt"),
@@ -396,62 +221,455 @@ fn guide_candidates(stem: &str) -> [String; 6] {
     ]
 }
 
-fn push_guide_if_valid(path: PathBuf, seen: &mut HashSet<PathBuf>, out: &mut Vec<GuideFile>) {
-    let Some(kind) = GuideKind::from_path(&path) else { return };
-    // A link is never a guide: it could point anywhere on the device, and a paired browser reads guides.
-    let Ok(meta) = std::fs::symlink_metadata(&path) else { return };
-    if !meta.is_file() || meta.len() == 0 {
-        return;
-    }
-    let cap = if kind.is_text() { MAX_GUIDE_TEXT_BYTES } else { MAX_GUIDE_PDF_BYTES };
-    let too_large = meta.len() > cap;
-    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    if !seen.insert(key) {
-        return;
-    }
-    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return };
-    out.push(GuideFile { name, path, kind, too_large });
+fn is_single_filename_segment(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0'])
 }
 
-/// Discovers local guide files (`.txt`, `.md`, `.pdf`) in `<data>/guides/<system>/` and next to `rom`.
+fn has_parent_dir(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// Natural case-insensitive file name ordering (`map2.png` before `map10.png`) with an exact tie-break.
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let (si, sj) = (i, j);
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na = &ab[si..i];
+            let nb = &bb[sj..j];
+            let za = na.iter().position(|&c| c != b'0').map_or(&na[na.len()..], |p| &na[p..]);
+            let zb = nb.iter().position(|&c| c != b'0').map_or(&nb[nb.len()..], |p| &nb[p..]);
+            let ord = za.len().cmp(&zb.len()).then_with(|| za.cmp(zb)).then_with(|| na.len().cmp(&nb.len()));
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let ca = ab[i].to_ascii_lowercase();
+            let cb = bb[j].to_ascii_lowercase();
+            if ca != cb {
+                return ca.cmp(&cb);
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
+}
+
+/// Verifies `dir` is a real directory inside `root` with no symlink along the path from `root` to `dir`.
+fn real_dir_within(root: &Path, dir: &Path) -> Option<PathBuf> {
+    if has_parent_dir(dir) {
+        return None;
+    }
+    let root_meta = std::fs::symlink_metadata(root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    let root_canon = std::fs::canonicalize(root).ok()?;
+    if let Ok(rel) = dir.strip_prefix(root) {
+        let mut cur = root.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp);
+            let meta = std::fs::symlink_metadata(&cur).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+        }
+    }
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let canon = std::fs::canonicalize(dir).ok()?;
+    canon.starts_with(&root_canon).then_some(canon)
+}
+
+/// Verifies `path` is a real non-empty regular file (not a symlink) whose canonical path stays inside `root_canon`.
+fn verified_file_within(root_canon: &Path, path: &Path) -> Option<(std::fs::Metadata, PathBuf)> {
+    if has_parent_dir(path) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let canon = std::fs::canonicalize(path).ok()?;
+    if !canon.starts_with(root_canon) {
+        return None;
+    }
+    Some((meta, canon))
+}
+
+/// Reads PNG, JPEG, or WebP pixel dimensions from the file header alone without decoding pixels.
+/// Uses `O_NOFOLLOW` so a symlink is never followed. Returns `None` for non-image or truncated headers.
+pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let file = open_no_follow(path).ok()?;
+    let mut head = Vec::with_capacity(64);
+    file.take(MAX_IMAGE_HEADER_SCAN_BYTES as u64).read_to_end(&mut head).ok()?;
+    probe_image_dimensions_bytes(&head)
+}
+
+/// Parses PNG, JPEG, or WebP pixel dimensions from header bytes.
+pub fn probe_image_dimensions_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width at 16..20, height at 20..24).
+    if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // WebP: RIFF....WEBP followed by VP8 , VP8L, or VP8X chunk.
+    if bytes.len() >= 25 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8 " if bytes.len() >= 30 && bytes[23..26] == [0x9d, 0x01, 0x2a] => {
+                let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff);
+                let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff);
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8L" if bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let w = (bits & 0x3fff) + 1;
+                let h = ((bits >> 14) & 0x3fff) + 1;
+                return Some((w, h));
+            }
+            b"VP8X" if bytes.len() >= 30 => {
+                let w = 1 + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
+                let h = 1 + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
+                return Some((w, h));
+            }
+            _ => return None,
+        }
+    }
+    // JPEG: SOI (FF D8) followed by marker segments until SOF0..SOF15.
+    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        let mut i = 2usize;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i] != 0xff {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == 0xff {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xd9 || marker == 0xda {
+                break;
+            }
+            if marker == 0x00 || marker == 0x01 || (0xd0..=0xd8).contains(&marker) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf);
+            if is_sof && seg_len >= 7 {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += seg_len;
+        }
+    }
+    None
+}
+
+/// Checks whether a candidate guide image respects the byte cap and pixel-dimension bounds.
+pub fn image_within_limits(path: &Path, byte_len: u64, small_memory: bool) -> bool {
+    if byte_len == 0 || byte_len > MAX_GUIDE_IMAGE_BYTES {
+        return false;
+    }
+    match probe_image_dimensions(path) {
+        Some((w, h)) => crate::image::size_ok_for(w, h, small_memory),
+        // Unknown or unparseable header: do not falsely mark as oversized (decode will fail cleanly).
+        None => true,
+    }
+}
+
+fn push_guide_if_valid_in(
+    root_canon: &Path,
+    path: PathBuf,
+    shared: bool,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<GuideFile>,
+) -> bool {
+    let Some(kind) = GuideKind::from_path(&path) else { return false };
+    // A symlink or path escaping `root_canon` is never a guide.
+    let Some((meta, key)) = verified_file_within(root_canon, &path) else { return false };
+    let too_large = match kind {
+        GuideKind::Text | GuideKind::Markdown => meta.len() > MAX_GUIDE_TEXT_BYTES,
+        GuideKind::Pdf => meta.len() > MAX_GUIDE_PDF_BYTES,
+        GuideKind::Image => !image_within_limits(&path, meta.len(), crate::device::small_memory()),
+    };
+    if !seen.insert(key) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return false };
+    out.push(GuideFile { name, path, kind, too_large, shared });
+    true
+}
+
+/// Returns the parent directory of the `<system>` folder inside `rom`, e.g. `/roms` for `/roms/gba/Game.gba`.
+fn roms_root_for(system: &str, rom: &Path) -> Option<PathBuf> {
+    let sys_lower = system.to_ascii_lowercase();
+    let parent = rom.parent()?;
+    for anc in parent.ancestors() {
+        if let Some(name) = anc.file_name().and_then(|n| n.to_str()) {
+            if name.to_ascii_lowercase() == sys_lower {
+                let root = anc.parent()?;
+                if !root.as_os_str().is_empty() {
+                    return Some(root.to_path_buf());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns `<roms_root>/Guides` (or `<roms_root>/guides` when distinct) if present as a real directory.
+fn roms_guides_roots(system: &str, rom: &Path) -> Vec<PathBuf> {
+    let Some(root) = roms_root_for(system, rom) else { return Vec::new() };
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    for folder in ["Guides", GUIDES_FOLDER] {
+        let candidate = root.join(folder);
+        if let Some(canon) = real_dir_within(&root, &candidate) {
+            if seen.insert(canon) {
+                roots.push(candidate);
+            }
+        }
+    }
+    roots
+}
+
+/// True when `file_name` inside a dedicated `Guides/<system>/` folder is an image matching `stem`
+/// (`<stem>.png`, `<stem>.map.png`, `<stem>.types.webp`, etc., without matching a sequel like `<stem> 2.png`).
+fn is_stem_image_in_guides(file_name: &str, stem: &str) -> bool {
+    let Some(rest) = file_name.strip_prefix(stem) else { return false };
+    rest.starts_with('.') && GuideKind::from_path(Path::new(file_name)) == Some(GuideKind::Image)
+}
+
+/// True when `file_name` directly beside the ROM file is an explicitly tagged map or chart image
+/// (avoids matching emulator save-state screenshots like `<stem>.state0.png`).
+fn is_rom_side_map_image(file_name: &str, stem: &str) -> bool {
+    if GuideKind::from_path(Path::new(file_name)) != Some(GuideKind::Image) {
+        return false;
+    }
+    let Some(without_ext) = Path::new(file_name).file_stem().and_then(|s| s.to_str()) else { return false };
+    let Some(rest) = without_ext.strip_prefix(stem) else { return false };
+    let Some(tag) = rest.strip_prefix('.') else { return false };
+    let low = tag.to_ascii_lowercase();
+    matches!(low.as_str(), "map" | "guide" | "chart" | "types")
+        || low.starts_with("map-")
+        || low.starts_with("map_")
+        || low.starts_with("chart-")
+        || low.starts_with("chart_")
+}
+
+/// Collects naturally sorted entries of `dir` (verified inside `root`), filtering with `pred`.
+fn sorted_dir_files(root: &Path, dir: &Path, mut pred: impl FnMut(&str, &Path) -> bool) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let dir_canon = real_dir_within(root, dir)?;
+    let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = e.file_name().to_str()?.to_string();
+            pred(&name, &p).then_some((name, p))
+        })
+        .collect();
+    entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    Some((dir_canon, entries.into_iter().map(|(_, p)| p).collect()))
+}
+
+/// Scans one `Guides` root (`<data>/guides` or `<roms_root>/Guides`) for game-specific files of `(system, stems)`.
+fn collect_game_guides_from_root(
+    guides_root: &Path,
+    system: &str,
+    stems: &[&str],
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<GuideFile>,
+) {
+    let gdir = guides_root.join(safe_segment(system));
+    let Some(gdir_canon) = real_dir_within(guides_root, &gdir) else { return };
+
+    // 1. Direct text/markdown/PDF matches (`<stem>.txt`, `<stem>.guide.md`, `<stem>.pdf`, ...).
+    for &stem in stems {
+        for name in guide_candidates(stem) {
+            push_guide_if_valid_in(&gdir_canon, gdir.join(name), false, seen, out);
+        }
+    }
+
+    // 2. Direct stem-matched image maps/charts (`<stem>.png`, `<stem>.map.png`, `<stem>.types.webp`, ...).
+    if out.len() < MAX_GAME_GUIDES {
+        if let Some((_, imgs)) = sorted_dir_files(guides_root, &gdir, |name, _| {
+            stems.iter().any(|&s| is_stem_image_in_guides(name, s))
+        }) {
+            for p in imgs {
+                if out.len() >= MAX_GAME_GUIDES {
+                    break;
+                }
+                push_guide_if_valid_in(&gdir_canon, p, false, seen, out);
+            }
+        }
+    }
+
+    // 3. Game subfolder `<guides>/<system>/<stem>/*` (text, Markdown, PDF, and multi-map images).
+    for &stem in stems {
+        if out.len() >= MAX_GAME_GUIDES {
+            break;
+        }
+        let sub = gdir.join(stem);
+        if let Some((sub_canon, entries)) = sorted_dir_files(&gdir, &sub, |_, p| GuideKind::from_path(p).is_some()) {
+            let mut added = 0usize;
+            for p in entries {
+                if added >= MAX_SUBDIR_GUIDES || out.len() >= MAX_GAME_GUIDES {
+                    break;
+                }
+                if push_guide_if_valid_in(&sub_canon, p, false, seen, out) {
+                    added += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Scans `<guides>/<system>/_shared/` and `<guides>/_shared/` for shared reference charts and tables.
+fn collect_shared_from_root(
+    guides_root: &Path,
+    system: &str,
+    shared_images: &mut usize,
+    shared_texts: &mut usize,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<GuideFile>,
+) {
+    let dirs = [
+        guides_root.join(safe_segment(system)).join(SHARED_FOLDER),
+        guides_root.join(SHARED_FOLDER),
+    ];
+    for dir in dirs {
+        let Some((dir_canon, entries)) = sorted_dir_files(guides_root, &dir, |_, p| {
+            matches!(GuideKind::from_path(p), Some(GuideKind::Image | GuideKind::Text | GuideKind::Markdown))
+        }) else {
+            continue;
+        };
+        for p in entries {
+            let Some(kind) = GuideKind::from_path(&p) else { continue };
+            let counter = if kind.is_image() { &mut *shared_images } else { &mut *shared_texts };
+            if *counter >= MAX_SHARED_GUIDES {
+                continue;
+            }
+            if push_guide_if_valid_in(&dir_canon, p, true, seen, out) {
+                *counter += 1;
+            }
+        }
+    }
+}
+
+/// Discovers local guide and map files (`.txt`, `.md`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`) in
+/// `<data>/guides/<system>/`, `<roms_root>/Guides/<system>/`, beside `rom`, and in `_shared/` reference folders.
+/// Game-specific entries always come before `_shared/` entries. Symlinks and path traversals are rejected.
 pub fn discover_guides(data_dir: &Path, system: &str, rom: &Path) -> Vec<GuideFile> {
     let raw_stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if raw_stem.is_empty() {
         return Vec::new();
     }
     let safe = safe_segment(raw_stem);
+    let mut stems: Vec<&str> = vec![safe.as_str()];
+    if safe != raw_stem && is_single_filename_segment(raw_stem) {
+        stems.push(raw_stem);
+    }
+
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
-    // 1. Guides under <data>/guides/<system>/ (including uploaded guides).
-    let gdir = guides_dir(data_dir, system);
-    for name in guide_candidates(&safe) {
-        push_guide_if_valid(gdir.join(name), &mut seen, &mut out);
+    // 1. Game-specific guides under `<data>/guides/<system>/`.
+    let data_guides_root = data_dir.join(GUIDES_FOLDER);
+    collect_game_guides_from_root(&data_guides_root, system, &stems, &mut seen, &mut out);
+
+    // 2. User-friendly SD-card `<roms_root>/Guides/<system>/` (when distinct from `<data>/guides`).
+    let extra_roots = roms_guides_roots(system, rom);
+    for root in &extra_roots {
+        collect_game_guides_from_root(root, system, &stems, &mut seen, &mut out);
     }
-    if safe != raw_stem {
-        for name in guide_candidates(raw_stem) {
-            push_guide_if_valid(gdir.join(name), &mut seen, &mut out);
-        }
-    }
-    let sub = gdir.join(&safe);
-    if sub.is_dir() {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&sub)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| GuideKind::from_path(p).is_some())
-            .collect();
-        entries.sort();
-        for p in entries.into_iter().take(MAX_SUBDIR_GUIDES) {
-            push_guide_if_valid(p, &mut seen, &mut out);
+
+    // 3. Guides and tagged maps placed directly beside the ROM file.
+    if let Some(parent) = rom.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent_canon) = real_dir_within(parent, parent) {
+            for &stem in &stems {
+                for name in guide_candidates(stem) {
+                    push_guide_if_valid_in(&parent_canon, parent.join(name), false, &mut seen, &mut out);
+                }
+            }
+            if out.len() < MAX_GAME_GUIDES {
+                if let Some((_, imgs)) = sorted_dir_files(parent, parent, |name, _| {
+                    stems.iter().any(|&s| is_rom_side_map_image(name, s))
+                }) {
+                    for p in imgs {
+                        if out.len() >= MAX_GAME_GUIDES {
+                            break;
+                        }
+                        push_guide_if_valid_in(&parent_canon, p, false, &mut seen, &mut out);
+                    }
+                }
+            }
         }
     }
 
-    // 2. Guides placed directly beside the ROM file.
-    if let Some(parent) = rom.parent().filter(|p| !p.as_os_str().is_empty()) {
-        for name in guide_candidates(raw_stem) {
-            push_guide_if_valid(parent.join(name), &mut seen, &mut out);
+    // 4. Shared reference charts and tables (`_shared/`), always appended after game-specific files.
+    let mut shared_images = 0usize;
+    let mut shared_texts = 0usize;
+    collect_shared_from_root(&data_guides_root, system, &mut shared_images, &mut shared_texts, &mut seen, &mut out);
+    for root in &extra_roots {
+        collect_shared_from_root(root, system, &mut shared_images, &mut shared_texts, &mut seen, &mut out);
+    }
+
+    out
+}
+
+/// Discovers all maps and reference charts for `(system, rom)` in deterministic priority order:
+/// 1. ScreenScraper / card map `<data>/maps/<system>/<stem>.{png,jpg,jpeg,webp}` (if present and real)
+/// 2. Game-specific map/chart images in `Guides/<system>/`, `Guides/<system>/<stem>/`, and beside the ROM
+/// 3. Shared charts in `Guides/<system>/_shared/` and `Guides/_shared/` (capped at [`MAX_SHARED_GUIDES`])
+pub fn discover_maps(data_dir: &Path, system: &str, rom: &Path) -> Vec<GuideFile> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    // 1. ScreenScraper / user card map under `<data>/maps/<system>/`.
+    let maps_root = data_dir.join("maps");
+    let sys_maps = maps_root.join(safe_segment(system));
+    if let Some(sys_canon) = real_dir_within(&maps_root, &sys_maps) {
+        let base = crate::screenscraper::path(data_dir, crate::screenscraper::Face::Map, system, rom);
+        for ext in crate::screenscraper::manual::MAP_EXTS {
+            let candidate = base.with_extension(ext);
+            push_guide_if_valid_in(&sys_canon, candidate, false, &mut seen, &mut out);
+        }
+    }
+
+    // 2 + 3. Image guides discovered in `Guides/` (game-specific first, then `_shared/`).
+    let max_total = MAX_GAME_GUIDES + MAX_SHARED_GUIDES;
+    for g in discover_guides(data_dir, system, rom) {
+        if out.len() >= max_total {
+            break;
+        }
+        if g.kind.is_image() {
+            let key = std::fs::canonicalize(&g.path).unwrap_or_else(|_| g.path.clone());
+            if seen.insert(key) {
+                out.push(g);
+            }
         }
     }
 
@@ -549,7 +767,7 @@ fn cleanup_stale_pdf_cache(cache_root: &Path, stem: &str, keep_name: &str) {
 
 /// Opens a guide for reading without following a symlink at its own name (`O_NOFOLLOW`): what is read is the file
 /// that discovery saw, never the target of a link put there.
-fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)
 }
@@ -668,17 +886,35 @@ pub fn open_local_pdf(data_dir: &Path, system: &str, rom: &Path, pdf: &Path, sto
     }
 }
 
-/// Collects the full [`TableBundle`] for a game: state, manual source, text guides, and PDF guides.
+/// Collects the full [`TableBundle`] for a game: state, manual source, text guides, PDF guides, and map images.
 pub fn discover(data_dir: &Path, system: &str, rom: &Path, lang: &str, screenscraper_listed: bool) -> TableBundle {
     let state = load_state(data_dir, system, rom);
     let guides = discover_guides(data_dir, system, rom);
     let mut text_guides = Vec::new();
     let mut pdf_guides = Vec::new();
+    let mut guide_images = Vec::new();
     for g in guides {
-        if g.kind.is_text() {
-            text_guides.push(g);
-        } else {
-            pdf_guides.push(g);
+        match g.kind {
+            GuideKind::Text | GuideKind::Markdown => text_guides.push(g),
+            GuideKind::Pdf => pdf_guides.push(g),
+            GuideKind::Image => guide_images.push(g),
+        }
+    }
+    // ScreenScraper / card map comes first, followed by game-specific and shared guide images.
+    let mut seen_maps = HashSet::new();
+    let mut map_guides = Vec::new();
+    let maps_root = data_dir.join("maps");
+    let sys_maps = maps_root.join(safe_segment(system));
+    if let Some(sys_canon) = real_dir_within(&maps_root, &sys_maps) {
+        let base = crate::screenscraper::path(data_dir, crate::screenscraper::Face::Map, system, rom);
+        for ext in crate::screenscraper::manual::MAP_EXTS {
+            push_guide_if_valid_in(&sys_canon, base.with_extension(ext), false, &mut seen_maps, &mut map_guides);
+        }
+    }
+    for img in guide_images {
+        let key = std::fs::canonicalize(&img.path).unwrap_or_else(|_| img.path.clone());
+        if seen_maps.insert(key) {
+            map_guides.push(img);
         }
     }
     let manual = if let Some(pages) = cached_manual_pages(data_dir, system, rom, lang) {
@@ -692,7 +928,7 @@ pub fn discover(data_dir: &Path, system: &str, rom: &Path, lang: &str, screenscr
     } else {
         None
     };
-    TableBundle { state, manual, text_guides, pdf_guides }
+    TableBundle { state, manual, text_guides, pdf_guides, map_guides }
 }
 
 /// Fast check used when opening the pause menu to decide whether to show the "Manual & notes" row.
@@ -706,7 +942,7 @@ pub fn quick_has_content(data_dir: &Path, system: &str, rom: &Path, lang: &str, 
     if cached_manual_pages(data_dir, system, rom, lang).is_some() {
         return true;
     }
-    !discover_guides(data_dir, system, rom).is_empty()
+    !discover_guides(data_dir, system, rom).is_empty() || !discover_maps(data_dir, system, rom).is_empty()
 }
 
 /// Returns only already-cached manual pages on disk without performing any PDF extraction.
@@ -889,6 +1125,7 @@ pub fn stream_uploaded_guide(
     use std::os::unix::fs::OpenOptionsExt;
 
     let kind = GuideKind::from_path(Path::new(filename))
+        .filter(|k| k.is_uploadable())
         .ok_or_else(|| UploadError::BadRequest("Only .txt, .md and .pdf guides are supported.".into()))?;
     // PDFs are read whole, parsed and cut into JPEG pages: none of that may run beside a game. A game that
     // starts at any point before the PDF is placed stops the upload and keeps the guide that was there.
@@ -1030,7 +1267,7 @@ pub fn stream_uploaded_guide(
         guard.disarm();
     }
 
-    Ok(GuideFile { name, path: dest, kind, too_large: false })
+    Ok(GuideFile { name, path: dest, kind, too_large: false, shared: false })
 }
 
 /// Validates and stores an in-memory guide buffer (`.txt`, `.md`, `.pdf`) for `(system, rom)` under `<data>/guides/<system>/`.
@@ -1194,6 +1431,7 @@ mod tests {
             guide_line: 142,
             active_guide: Some("Super Metroid (USA).txt".into()),
             active_tab: Some(Tab::Guide),
+            ..TableState::default()
         };
         save_state(&dir, "snes", rom, &saved).unwrap();
 
@@ -1237,7 +1475,7 @@ mod tests {
         let rom = Path::new("/roms/snes/EarthBound.sfc");
 
         // Initial state before opening the in-game reader.
-        save_state(&dir, "snes", rom, &TableState { version: 1, note: "Old note".into(), manual_page: 0, guide_line: 5, active_guide: None, active_tab: Some(Tab::Guide) }).unwrap();
+        save_state(&dir, "snes", rom, &TableState { version: 1, note: "Old note".into(), manual_page: 0, guide_line: 5, active_guide: None, active_tab: Some(Tab::Guide), ..TableState::default() }).unwrap();
 
         // Meanwhile, the player saves a multi-line note from their phone over /table.
         let mut phone_state = load_state(&dir, "snes", rom);
@@ -1251,6 +1489,7 @@ mod tests {
             guide_line: Some(42),
             active_guide: Some(Some("EarthBound.txt".into())),
             active_tab: Some(Tab::Guide),
+            ..SessionUpdate::default()
         };
         let merged = apply_session_update(&dir, "snes", rom, &update).unwrap();
         assert_eq!(merged.note, "Phone line 1\nPhone line 2", "phone note must survive handheld scroll/close");

@@ -374,6 +374,10 @@ else
     install -m 755 "$IN/bin/pocket-splash" "$S/"
     FILES="pocket-ui pocket-core pocket-splash portmaster-setup.sh fonts"
   fi
+  if [ -f "$IN/bin/pocket-kwin" ]; then
+    install -m 755 "$IN/bin/pocket-kwin" "$S/"
+    FILES="$FILES pocket-kwin"
+  fi
   if [ -n "$GBA_CORE_DIR" ]; then
     sh "$ROOT/scripts/gba-core-files.sh" "$GBA_CORE_DIR" "$S/cores"
     FILES="$FILES cores"

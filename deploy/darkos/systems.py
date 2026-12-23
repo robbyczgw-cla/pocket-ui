@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 ALIASES = {'ppsspp': 'psp', 'lynx': 'atarilynx', 'gc': 'gamecube',
@@ -102,6 +103,33 @@ def systems(source, roms, cores):
         yield sid, real, shelf, node
 
 
+def write_if_changed(path, text):
+    data = text.encode('utf-8')
+    try:
+        if path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp_name, 0o644)
+        except OSError:
+            pass  # exFAT and FAT32 cards may refuse modes; the file is as readable as the card's mount makes it.
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return True
+
+
 def prepare(source, roms, cores, config, run):
     root = ET.Element('systemList')
     inventory = {}
@@ -111,7 +139,7 @@ def prepare(source, roms, cores, config, run):
         inventory[sid] = {'path': str(real), 'system': ET.tostring(host, encoding='unicode')}
         mounts.append(sid + '\t' + str(real))
     config.mkdir(parents=True, exist_ok=True)
-    ET.ElementTree(root).write(config / 'es_systems.cfg', encoding='unicode')
+    write_if_changed(config / 'es_systems.cfg', ET.tostring(root, encoding='unicode'))
     (run / 'systems.json').write_text(json.dumps(inventory))
     (run / 'systems.mounts').write_text('\n'.join(mounts) + '\n')
     print('systems: %d folders, %d with pocket-core' %

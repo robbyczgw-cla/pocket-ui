@@ -87,7 +87,16 @@ impl RomIdentity {
                 return id;
             }
         }
-        Self { file_stem, alt_stem, ..Default::default() }
+        // Lightweight cached disc serial lookup (<data>/identify/discs.tsv) without opening large disc images.
+        let disc_serial = data_dir
+            .filter(|_| crate::disc_serial::family(&system.to_ascii_lowercase()).is_some())
+            .and_then(|dir| {
+                crate::disc_serial::cached_serial(dir, content_rom)
+                    .or_else(|| (display_rom != content_rom).then(|| crate::disc_serial::cached_serial(dir, display_rom)).flatten())
+            })
+            .map(|s| normalize_serial(&s))
+            .filter(|s| !s.is_empty());
+        Self { disc_serial, file_stem, alt_stem, ..Default::default() }
     }
 
     fn tag(&self) -> Option<&str> {
@@ -509,6 +518,8 @@ mod tests {
             "scripts/game-profiles-gen.py",
             "assets/data/game-profiles/n64.toml",
             "assets/data/game-profiles/psp.toml",
+            "assets/data/game-profiles/dreamcast.toml",
+            "assets/data/game-profiles/ps2.toml",
             "src/game_profiles_data.rs",
         ] {
             let dst = dir.path().join(rel);
@@ -517,8 +528,12 @@ mod tests {
         }
         let script = dir.path().join("scripts/game-profiles-gen.py");
         let n64_path = dir.path().join("assets/data/game-profiles/n64.toml");
+        let dc_path = dir.path().join("assets/data/game-profiles/dreamcast.toml");
+        let ps2_path = dir.path().join("assets/data/game-profiles/ps2.toml");
         let rust_path = dir.path().join("src/game_profiles_data.rs");
         let clean_n64 = std::fs::read_to_string(&n64_path).unwrap();
+        let clean_dc = std::fs::read_to_string(&dc_path).unwrap();
+        let clean_ps2 = std::fs::read_to_string(&ps2_path).unwrap();
         let clean_rust = std::fs::read_to_string(&rust_path).unwrap();
 
         assert!(run_gen_check(&script).status.success(), "clean copy passes");
@@ -526,28 +541,48 @@ mod tests {
         let bad_cases = [
             (
                 "invalid option value",
+                &n64_path,
+                &clean_n64,
                 "\n[[profile]]\nid = \"bad-val\"\ntitle = \"Bad Val\"\ncodes = [\"ZZZ\"]\nsummary = \"Fixes graphics.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = { \"mupen64plus-ThreadedRenderer\" = \"enabled\" }\n",
                 "invalid for core",
             ),
             (
                 "duplicate code collision",
+                &n64_path,
+                &clean_n64,
                 "\n[[profile]]\nid = \"dup-code\"\ntitle = \"Dup Code\"\ncodes = [\"NPF\"]\nsummary = \"Fixes graphics.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = { \"mupen64plus-ThreadedRenderer\" = \"True\" }\n",
                 "collides with profile",
             ),
             (
                 "jargon in summary",
+                &n64_path,
+                &clean_n64,
                 "\n[[profile]]\nid = \"bad-summary\"\ntitle = \"Bad Summary\"\ncodes = [\"ZZY\"]\nsummary = \"Fixes RDRAM readback issues.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = { \"mupen64plus-ThreadedRenderer\" = \"True\" }\n",
                 "jargon",
             ),
+            (
+                "invalid flycast option value",
+                &dc_path,
+                &clean_dc,
+                "\n[[profile]]\nid = \"bad-dc\"\ntitle = \"Bad DC\"\ntitles = [\"bad dc\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"flycast\"\ntiers = [\"low\"]\noptions = { \"flycast_cable_type\" = \"HDMI\" }\n",
+                "invalid for core",
+            ),
+            (
+                "invalid armsx2 option key",
+                &ps2_path,
+                &clean_ps2,
+                "\n[[profile]]\nid = \"bad-ps2\"\ntitle = \"Bad PS2\"\ntitles = [\"bad ps2\"]\nsummary = \"Keeps snow smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"armsx2\"\ntiers = [\"high\"]\noptions = { \"EmuCore/GS::FakeOption\" = \"1\" }\n",
+                "not in the allowlist",
+            ),
         ];
-        for (label, extra, expect_err) in bad_cases {
-            std::fs::write(&n64_path, format!("{clean_n64}{extra}")).unwrap();
+        for (label, target, clean, extra, expect_err) in bad_cases {
+            std::fs::write(target, format!("{clean}{extra}")).unwrap();
             let out = run_gen_check(&script);
             let err = String::from_utf8_lossy(&out.stderr);
+            std::fs::write(target, clean).unwrap();
             assert!(!out.status.success(), "{label}: must fail");
             assert!(err.contains(expect_err), "{label}: expected {expect_err:?} in stderr, got: {err}");
         }
-        std::fs::write(&n64_path, &clean_n64).unwrap();
 
         // Hand-edited drift in generated Rust file must fail.
         let tampered = format!("{clean_rust}\n// hand edit\n");
@@ -555,5 +590,104 @@ mod tests {
         let drift = run_gen_check(&script);
         assert!(!drift.status.success(), "hand-edited src/game_profiles_data.rs must fail");
         assert!(String::from_utf8_lossy(&drift.stderr).contains("src/game_profiles_data.rs"));
+    }
+
+    #[test]
+    fn h700_brick_low_tier_profiles_apply_to_psp_dc_n64_while_user_opt_wins() {
+        use crate::core_options::{OptionDef, OptionLayers, OptionSet};
+        let caps = Capabilities::default();
+
+        // 1. Dreamcast Low tier (Sonic Adventure 2): profile sets per-strip + auto_skip_frame=some, user override wins.
+        let dc_id = RomIdentity::from_stem("Sonic Adventure 2 (USA)");
+        let dc = resolve("dreamcast", "flycast", &dc_id, DeviceTier::Low, caps);
+        assert_eq!(dc.profile.map(|p| p.id), Some("sonic-adventure-2"));
+        assert!(dc.game_options.contains(&("flycast_alpha_sorting", "per-strip (fast, least accurate)")));
+        assert!(dc.tier_options.contains(&("flycast_internal_resolution", "640x480")));
+        let dc_defs = vec![
+            OptionDef {
+                key: "flycast_alpha_sorting".into(),
+                label: "Alpha Sorting".into(),
+                values: vec![
+                    ("per-triangle (normal)".into(), "Per-Triangle".into()),
+                    ("per-strip (fast, least accurate)".into(), "Per-Strip".into()),
+                ],
+                default: "per-triangle (normal)".into(),
+                visible: true,
+                ..Default::default()
+            },
+            OptionDef {
+                key: "flycast_auto_skip_frame".into(),
+                label: "Auto Frame Skip".into(),
+                values: vec![("disabled".into(), "Disabled".into()), ("some".into(), "Some".into())],
+                default: "disabled".into(),
+                visible: true,
+                ..Default::default()
+            },
+        ];
+        let layers = OptionLayers {
+            recommended: dc.tier_owned_pairs(),
+            game_profile: dc.game_owned_pairs(),
+            saved: vec![("flycast_alpha_sorting".into(), "per-triangle (normal)".into())],
+            ..Default::default()
+        };
+        let mut set = OptionSet::with_layers(crate::core_options::curation("flycast"), &layers);
+        set.declare(vec![], dc_defs);
+        assert_eq!(set.get("flycast_alpha_sorting"), Some("per-triangle (normal)"), "user opt.* wins over profile");
+        assert_eq!(set.get("flycast_auto_skip_frame"), Some("some"), "untouched profile key still applies");
+
+        // 2. PSP Low tier (God of War: Chains of Olympus) applies on Low, stays unthrottled on High.
+        let gow_id = RomIdentity::from_stem("God of War - Chains of Olympus (USA) [UCUS-98653]");
+        let gow_low = resolve("psp", "ppsspp", &gow_id, DeviceTier::Low, caps);
+        assert_eq!(gow_low.profile.map(|p| p.id), Some("god-of-war-chains-of-olympus"));
+        assert!(gow_low.game_options.contains(&("ppsspp_auto_frameskip", "enabled")));
+        let gow_high = resolve("psp", "ppsspp", &gow_id, DeviceTier::High, caps);
+        assert!(gow_high.game_options.is_empty(), "High tier stays unthrottled");
+        assert!(gow_high.tier_options.contains(&("ppsspp_spline_quality", "High")));
+
+        // 3. N64 Low tier (F-Zero X) disables FB emulation on Low while High keeps standard Async tier default.
+        let fz_id = RomIdentity::from_stem("F-Zero X (USA)");
+        let fz_low = resolve("n64", "mupen64plus_next", &fz_id, DeviceTier::Low, caps);
+        assert_eq!(fz_low.profile.map(|p| p.id), Some("f-zero-x"));
+        assert!(fz_low.game_options.contains(&("mupen64plus-EnableFBEmulation", "False")));
+        let fz_high = resolve("n64", "mupen64plus_next", &fz_id, DeviceTier::High, caps);
+        assert!(fz_high.game_options.is_empty());
+        assert!(fz_high.tier_options.contains(&("mupen64plus-EnableCopyColorToRDRAM", "Async")));
+    }
+
+    #[test]
+    fn android_and_linux_resolve_identical_libretro_profiles() {
+        let caps = Capabilities::default();
+        // Simulated staged Android content URI (temp content filename + real display ROM name) vs Linux direct path.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let linux_rom = PathBuf::from("/storage/roms/dreamcast/Bangai-O (USA).chd");
+        let android_staged = PathBuf::from("/data/user/0/app/cache/content_9f8a.chd");
+        let linux_id = RomIdentity::from_path("dreamcast", &linux_rom, Some(dir.path()));
+        let android_id = RomIdentity::from_rom_and_name("dreamcast", &android_staged, &linux_rom, Some(dir.path()));
+
+        for tier in DeviceTier::ALL {
+            let l = resolve("dreamcast", "flycast", &linux_id, tier, caps);
+            let a = resolve("dreamcast", "flycast", &android_id, tier, caps);
+            assert_eq!(l.profile.map(|p| p.id), Some("bangai-o"));
+            assert_eq!(l.options, a.options, "Android and Linux must resolve identical libretro options for tier {tier:?}");
+        }
+    }
+
+    #[test]
+    fn cached_disc_serial_matches_psp_dreamcast_and_ps2_profiles_without_opening_image() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let identify = dir.path().join("identify");
+        std::fs::create_dir_all(&identify).unwrap();
+        let rom = PathBuf::from("/roms/psp/opaque_dump_04.chd");
+        std::fs::write(
+            identify.join("discs.tsv"),
+            format!("psp\t12345\t1700000000\tUCUS-98653\t{}\n", rom.display()),
+        )
+        .unwrap();
+
+        let id = RomIdentity::from_path("psp", &rom, Some(dir.path()));
+        assert_eq!(id.disc_serial.as_deref(), Some("UCUS98653"));
+        let res = resolve("psp", "ppsspp", &id, DeviceTier::Low, Capabilities::default());
+        assert_eq!(res.profile.map(|p| p.id), Some("god-of-war-chains-of-olympus"));
+        assert_eq!(res.match_kind, Some(MatchKind::Serial));
     }
 }

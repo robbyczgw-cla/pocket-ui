@@ -67,7 +67,7 @@ pub const FOUND_ACTIONS: &str = "Press A to install it, B to close.";
 
 /// Which card's channel a list belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target { Rocknix, Brick, Darkos }
+pub enum Target { Rocknix, Brick, Darkos, Baseos }
 
 impl Target {
     /// This build on this card.
@@ -75,6 +75,8 @@ impl Target {
         #[cfg(feature = "brick")]
         {
             if crate::darkos::host() { return Target::Darkos; }
+            // BaseOS also names its card folder in POCKETUI_BRICK_CARD; its list is its own (`baseos-h700`).
+            if crate::baseos::host() { return Target::Baseos; }
             if super::brick_card().is_some() { return Target::Brick; }
         }
         Target::Rocknix
@@ -82,16 +84,17 @@ impl Target {
 
     /// The last part of the update file's name.
     pub fn file_part(self) -> &'static str {
-        match self { Target::Rocknix => "rocknix", Target::Brick => "trimui", Target::Darkos => "darkos" }
+        match self { Target::Rocknix => "rocknix", Target::Brick => "trimui", Target::Darkos => "darkos", Target::Baseos => "baseos" }
     }
 }
 
-/// Read from the signed list itself: dArkOS's names its target, the Brick's app is the card folder's tarball, ROCKNIX's
+/// Read from the signed list itself: dArkOS's and BaseOS's name their target, the Brick's app is the card folder's tarball, ROCKNIX's
 /// the aarch64 one (docs/UPDATE-CHANNEL.md "Layout").
 fn target_of(json: &[u8], manifest: &Manifest) -> Option<Target> {
     let value: serde_json::Value = serde_json::from_slice(json).ok()?;
     match value.get("target") {
         Some(t) if t.as_str() == Some("darkos-port") && manifest.os.is_none() => return Some(Target::Darkos),
+        Some(t) if t.as_str() == Some("baseos-h700") && manifest.os.is_none() => return Some(Target::Baseos),
         Some(_) => return None,
         None => {}
     }
@@ -655,6 +658,23 @@ pub fn places_for(target: Target, card: Option<&Path>) -> Vec<PathBuf> {
             if let Some(root) = card.parent() {
                 push_pocket_ui_update_dirs(&mut out, &root.join("Roms"));
             }
+            push_unique(&mut out, card.join(UPDATES_SUBDIR));
+            push_unique(&mut out, ssh.join(UPDATES_SUBDIR));
+            push_unique(&mut out, ssh.to_path_buf());
+            if let Some(root) = card.parent() {
+                push_unique(&mut out, root.to_path_buf());
+            }
+            push_unique(&mut out, card.to_path_buf());
+            out
+        }
+        // BaseOS: the Brick's places on TF1, and the games card's `Roms/pocket-ui/{updates,}` (TF2 when one holds the games,
+        // seen as /storage/roms in pocket-ui's view) right after TF1's own.
+        (Target::Baseos, Some(card)) => {
+            let mut out = Vec::new();
+            if let Some(root) = card.parent() {
+                push_pocket_ui_update_dirs(&mut out, &root.join("Roms"));
+            }
+            push_pocket_ui_update_dirs(&mut out, Path::new("/storage/roms"));
             push_unique(&mut out, card.join(UPDATES_SUBDIR));
             push_unique(&mut out, ssh.join(UPDATES_SUBDIR));
             push_unique(&mut out, ssh.to_path_buf());

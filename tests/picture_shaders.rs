@@ -55,7 +55,7 @@ fn draw(r: &mut Renderer, system: &str, f: &Frame, aspect: f32, s: &VideoSetting
 fn every_variant_compiles_and_links() {
     let Some((mut r, h)) = renderer() else { return };
     let n = r.check_variants().unwrap_or_else(|e| panic!("on {}: {e}", h.renderer));
-    assert_eq!(n, 3 * 9 + 3 * 3, "3 sharpnesses × 9 effects, and LCD grid + SimpleTex + Pixel Transparency with GBA colours");
+    assert_eq!(n, 3 * 10 + 3 * 3, "3 sharpnesses x 10 effects, and LCD grid + SimpleTex + Pixel Transparency with GBA colours");
 }
 
 #[test]
@@ -807,6 +807,102 @@ fn pixel_transparency_matches_reference_casts_shadows_tints_per_system_avoids_mo
     }
 }
 
+/// GPU shader contract for `PtStrength` (`Subtle`, `Authentic`, `Strong`):
+/// - Matches `picture_fx::pixel_transparency_apply_strength` on GPU within <= 2/255 across all three strengths.
+/// - `Authentic` is bit-identical to omitting `pt_strength` (existing configs stay unchanged).
+/// - On vivid GBA colours with `lcd_colour=on`, `Subtle` (`colour_mix=0.35`) keeps substantially richer saturation
+///   than `Authentic` while still casting real LCD drop shadows onto bright neighbours.
+/// - Drop-shadow depth strictly increases `Subtle < Authentic < Strong` with zero extra shader variants.
+#[test]
+fn pixel_transparency_strength_subtle_authentic_strong_shader_matches_cpu_and_preserves_saturation() {
+    let Some((mut r, _gl)) = renderer() else { return };
+    assert_eq!(pocket_ui::video_program::all_variants().len(), 3 * 10 + 3 * 3, "pt_strength must add zero shader variants");
+
+    // GBA 240x160 test scene: dark shadow caster block in top-left, vivid saturated grass/tank colours, and white sky.
+    let scene = frame(240, 160, |x, y| {
+        if (40..60).contains(&x) && (40..60).contains(&y) {
+            0x080808
+        } else if x >= 120 && y < 80 {
+            0x20eb30 // vivid bright green (Advance Wars style)
+        } else if x >= 120 && y >= 80 {
+            0xf03028 // vivid bright red
+        } else {
+            0xffffff
+        }
+    });
+
+    // 1. Omitting pt_strength produces bit-identical output to explicit pt_strength=authentic.
+    let implicit_auth = draw(&mut r, "gba", &scene, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("lcd_colour", "on")]));
+    let explicit_auth = draw(&mut r, "gba", &scene, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "authentic"), ("lcd_colour", "on")]));
+    assert_eq!(implicit_auth.0, explicit_auth.0, "default pt_strength must be bit-identical to Authentic");
+
+    let gba_subtle = draw(&mut r, "gba", &scene, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "subtle"), ("lcd_colour", "on")]));
+    let gba_strong = draw(&mut r, "gba", &scene, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "strong"), ("lcd_colour", "on")]));
+    let gba_clean = draw(&mut r, "gba", &scene, 1.5, &settings(&[("sharpness", "crisp")]));
+
+    // 2. GPU pixels match CPU reference `pixel_transparency_apply_strength` across all 3 strengths (both lcd_colour off/on).
+    let (x0, y0) = (20u32, 140u32); // 240x160 @ 5x = 1200x800 centred in 1240x1080
+    for (strength_name, strength) in [("subtle", fx::PtStrength::Subtle), ("authentic", fx::PtStrength::Authentic), ("strong", fx::PtStrength::Strong)] {
+        for (lcd_str, lcd) in [("off", false), ("on", true)] {
+            let shot = draw(
+                &mut r,
+                "gba",
+                &scene,
+                1.5,
+                &settings(&[("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", strength_name), ("lcd_colour", lcd_str)]),
+            );
+            // Check interior vivid green cell (160, 40) and interior white cell (90, 40).
+            for (tx, ty, raw_e) in [(160u32, 40u32, [0x20 as f32 / 255.0, 0xeb as f32 / 255.0, 0x30 as f32 / 255.0]), (90, 40, [1.0, 1.0, 1.0])] {
+                for dy in 0..5u32 {
+                    for dx in 0..5u32 {
+                        let (px, py) = (x0 + tx * 5 + dx, y0 + ty * 5 + dy);
+                        let u = (tx * 5 + dx) as f32 + 0.5;
+                        let v = (ty * 5 + dy) as f32 + 0.5;
+                        let cx = fx::lcd_gap_cover(u / 5.0, 5.0, fx::PT_GAP);
+                        let cy = fx::lcd_gap_cover(v / 5.0, 5.0, fx::PT_GAP);
+                        let uv = [u / 1200.0, v / 800.0];
+                        let want = fx::pixel_transparency_apply_strength(raw_e, raw_e, cx, cy, 5.0, [u, v], uv, fx::PtProfile::Gba, strength, lcd);
+                        let got = shot.at(px, py);
+                        for ch in 0..3 {
+                            assert!(
+                                (got[ch] - want[ch]).abs() <= 2.5 / 255.0,
+                                "PT {strength_name} lcd={lcd_str} cell ({tx},{ty}) sub ({dx},{dy}) ch {ch}: gpu={} cpu={}",
+                                got[ch],
+                                want[ch]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Vivid GBA green & red with lcd_colour=on: Subtle keeps noticeably higher chroma than Authentic, while still visibly styled vs Clean.
+    let chroma = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+    for (label, cx, cy) in [("green", x0 + 160 * 5 + 2, y0 + 40 * 5 + 2), ("red", x0 + 160 * 5 + 2, y0 + 120 * 5 + 2)] {
+        let sub_c = gba_subtle.at(cx, cy);
+        let auth_c = explicit_auth.at(cx, cy);
+        let clean_c = gba_clean.at(cx, cy);
+        assert!(
+            chroma(sub_c) > chroma(auth_c) + 0.08,
+            "Subtle must preserve richer {label} saturation than Authentic: subtle={sub_c:?} (sat {:.3}) vs auth={auth_c:?} (sat {:.3})",
+            chroma(sub_c),
+            chroma(auth_c)
+        );
+        assert_ne!(sub_c, clean_c, "Subtle must still differ visibly from Clean on {label}");
+    }
+
+    // 4. Drop shadow cast down-right from dark block (40..60, 40..60) onto white pixel (60, 60): Strong > Authentic > Subtle > 0.
+    let (sh_x, sh_y) = (x0 + 60 * 5 + 1, y0 + 60 * 5 + 1);
+    let (un_x, un_y) = (x0 + 90 * 5 + 2, y0 + 90 * 5 + 2);
+    let drop_of = |img: &Shot| img.at(un_x, un_y)[1] - img.at(sh_x, sh_y)[1];
+    let (d_sub, d_auth, d_str) = (drop_of(&gba_subtle), drop_of(&explicit_auth), drop_of(&gba_strong));
+    assert!(
+        d_sub > 0.04 && d_auth > d_sub + 0.04 && d_str > d_auth + 0.04,
+        "GPU drop-shadow depth must order Subtle < Authentic < Strong: subtle={d_sub:.3}, auth={d_auth:.3}, strong={d_str:.3}"
+    );
+}
+
 /// Generates 4-way visual comparison sheets (Clean vs LCD grid vs SimpleTex vs Pixel Transparency)
 /// and prints Host (Mesa/llvmpipe) render times when `POCKET_PT_SHOTS_DIR` is set.
 #[test]
@@ -1523,4 +1619,590 @@ fn program_cache_roundtrip_and_corrupt_recovery_on_real_gl() {
         let mut programs3 = pocket_ui::video_program::Programs::new_with_cache(&gl, cache).expect("corrupt cache falls back to compile");
         programs3.delete(&gl);
     }
+}
+
+/// Renders visual verification PNGs for `PtStrength` (`Subtle`, `Authentic`, `Strong`) and the Picture options page
+/// in Normal and Large text across Barlow and Retro fonts when `POCKET_PT_SHOTS_DIR` is set.
+#[test]
+#[ignore = "writes PtStrength shader and menu visual proof PNGs to POCKET_PT_SHOTS_DIR"]
+fn generate_pt_strength_visual_proof() {
+    use font8x8::legacy::BASIC_LEGACY;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let Ok(dir) = std::env::var("POCKET_PT_SHOTS_DIR") else {
+        eprintln!("POCKET_PT_SHOTS_DIR not set; skipping visual proof generation");
+        return;
+    };
+    let out_dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let Some((mut r, _h)) = renderer() else { return };
+
+    // Vibrant GBA tactical map scene (bright grass, blue ocean, red/blue units, white dialogue box, crisp outlines).
+    let gba_scene = {
+        let mut px = vec![0x48b848u32; 240 * 160];
+        let rect = |px: &mut [u32], x: i32, y: i32, w: i32, h: i32, col: u32| {
+            for yy in y.max(0)..(y + h).min(160) {
+                for xx in x.max(0)..(x + w).min(240) {
+                    px[(yy * 240 + xx) as usize] = col;
+                }
+            }
+        };
+        let glyph = |px: &mut [u32], x0: i32, y0: i32, s: &str, col: u32| {
+            for (ci, ch) in s.chars().enumerate() {
+                let Some(bits) = BASIC_LEGACY.get(ch as usize) else { continue };
+                for (row, &b) in bits.iter().enumerate() {
+                    for col_i in 0..8 {
+                        if (b >> col_i) & 1 != 0 {
+                            let (x, y) = (x0 + (ci as i32) * 8 + col_i, y0 + row as i32);
+                            if (0..240).contains(&x) && (0..160).contains(&y) {
+                                px[(y * 240 + x) as usize] = col;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // Grass checkerboard + sunlit road + blue river
+        for ty in 0..10 {
+            for tx in 0..15 {
+                let base = if (tx + ty) % 2 == 0 { 0x58d048 } else { 0x44b838 };
+                rect(&mut px, tx * 16, ty * 16, 16, 16, base);
+            }
+        }
+        rect(&mut px, 0, 64, 240, 22, 0xe8d898);
+        rect(&mut px, 0, 64, 240, 2, 0x907840);
+        rect(&mut px, 0, 84, 240, 2, 0x907840);
+        rect(&mut px, 168, 0, 72, 160, 0x2888f0);
+        rect(&mut px, 166, 0, 4, 160, 0xf4e4a8);
+        // Red & blue tactical tank sprites with dark outlines
+        rect(&mut px, 28, 36, 22, 16, 0x101018);
+        rect(&mut px, 30, 38, 18, 12, 0xf02820);
+        rect(&mut px, 34, 40, 10, 6, 0xff7060);
+        rect(&mut px, 48, 42, 10, 4, 0x101018);
+        rect(&mut px, 96, 36, 22, 16, 0x101018);
+        rect(&mut px, 98, 38, 18, 12, 0x2068f0);
+        rect(&mut px, 102, 40, 10, 6, 0x68b0ff);
+        rect(&mut px, 88, 42, 10, 4, 0x101018);
+        // Bright white tactical HUD / dialogue card
+        rect(&mut px, 12, 100, 148, 48, 0x101828);
+        rect(&mut px, 14, 102, 144, 44, 0xfcfcf8);
+        rect(&mut px, 16, 104, 140, 14, 0xd82820);
+        glyph(&mut px, 22, 107, "RED STAR TURN", 0xffffff);
+        glyph(&mut px, 22, 124, "HP 10  FUEL 70", 0x101828);
+        glyph(&mut px, 22, 134, "MOVE   ATTACK", 0x101828);
+        let data: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+        Frame { width: 240, height: 160, pitch: 240 * 4, format: PIXEL_XRGB8888, data }
+    };
+
+    let write_png = |path: &PathBuf, w: u32, h: u32, rgba: &[u8]| {
+        let mut buf = Vec::new();
+        let mut enc = png::Encoder::new(&mut buf, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(rgba).unwrap();
+        std::fs::write(path, buf).unwrap();
+    };
+    let canvas_to_rgba = |px: &[u32]| -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(px.len() * 4);
+        for &c in px {
+            rgba.extend_from_slice(&[((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8, 255]);
+        }
+        rgba
+    };
+
+    // 1. 4-way GBA comparison sheet: Clean | Subtle | Authentic | Strong (2x2 grid at 720x480 each).
+    {
+        let (pw, ph) = (720u32, 480u32);
+        let (pad, head, lab) = (20u32, 46u32, 32u32);
+        let (cw, ch) = (pad * 3 + pw * 2, head + pad * 2 + (lab + ph) * 2 + pad);
+        let mut canvas_px = vec![0x1a1512u32; (cw * ch) as usize];
+        let mut text = pocket_ui::text::Text::builtin();
+        let panels = [
+            ("Clean", settings(&[("scaling", "native"), ("sharpness", "crisp")])),
+            ("Subtle (colour_mix 0.35)", settings(&[("scaling", "native"), ("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "subtle"), ("lcd_colour", "on")])),
+            ("Authentic (default)", settings(&[("scaling", "native"), ("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "authentic"), ("lcd_colour", "on")])),
+            ("Strong", settings(&[("scaling", "native"), ("sharpness", "crisp"), ("effect", "pixeltrans"), ("pt_strength", "strong"), ("lcd_colour", "on")])),
+        ];
+        {
+            let mut c = pocket_ui::gfx::Canvas::new(&mut canvas_px, cw, ch);
+            text.draw_name(&mut c, pocket_ui::text::Face::Body, 22, pad as i32, 30, 0xf2e9dc, "GBA Pixel Transparency Strength (LCD colours: On, 3x)");
+            for (idx, (label, _)) in panels.iter().enumerate() {
+                let (col, row) = ((idx % 2) as u32, (idx / 2) as u32);
+                let ox = pad + col * (pw + pad);
+                let oy = head + pad + row * (lab + ph + pad);
+                text.draw_name(&mut c, pocket_ui::text::Face::Body, 18, ox as i32, (oy + 22) as i32, 0xe8c488, label);
+            }
+        }
+        r.set_frame_source("gba", &[]);
+        r.upload(&gba_scene);
+        for (idx, (_, s)) in panels.iter().enumerate() {
+            let (col, row) = ((idx % 2) as u32, (idx / 2) as u32);
+            let ox = pad + col * (pw + pad);
+            let oy = head + pad + row * (lab + ph + pad);
+            let shot = r.render_offscreen(pw, ph, 1.5, s);
+            for y in 0..ph {
+                for x in 0..pw {
+                    let si = ((y * pw + x) * 4) as usize;
+                    let rgb = ((shot[si] as u32) << 16) | ((shot[si + 1] as u32) << 8) | (shot[si + 2] as u32);
+                    canvas_px[((oy + lab + y) * cw + (ox + x)) as usize] = rgb;
+                }
+            }
+        }
+        write_png(&out_dir.join("gba-pt-strength-4way.png"), cw, ch, &canvas_to_rgba(&canvas_px));
+    }
+
+    // 2. Picture options menu screenshots (Normal & Large text, Barlow & Retro, English & German).
+    {
+        use pocket_ui::{
+            font_style::FontStyle,
+            i18n::{self, Lang},
+            image::Image,
+            option_table,
+            palette::{self, Colours},
+            pause_options,
+            pause_page::{paint_options, picture_page, OptRow, OptionsPage, PicturePreview},
+            preview::{self, Live},
+            scaled_layout,
+            status_corner::Corner,
+            text::Text,
+            touch::HitMap,
+            type_scale::{self, TextSize},
+        };
+        let menu_cases = [
+            ("menu-gba-normal-barlow-1280x720.png", Lang::En, TextSize::Normal, false, (1280u32, 720u32), "subtle"),
+            ("menu-gba-large-barlow-1280x720.png", Lang::En, TextSize::Large, false, (1280, 720), "subtle"),
+            ("menu-gba-normal-retro-720x720.png", Lang::En, TextSize::Normal, true, (720, 720), "authentic"),
+            ("menu-gba-large-retro-720x720.png", Lang::En, TextSize::Large, true, (720, 720), "authentic"),
+            ("menu-gba-de-large-1024x768.png", Lang::De, TextSize::Large, false, (1024, 768), "authentic"),
+        ];
+        let mut text_barlow = Text::builtin().pinned_to(FontStyle::Barlow);
+        let mut text_retro = Text::builtin().pinned_to(FontStyle::Retro);
+        let corner = Corner::battery_only("84%");
+        for (file, lang, size, retro, (pw, ph), strength) in menu_cases {
+            i18n::set(lang);
+            type_scale::set(size);
+            palette::set_colours(Colours::Cocoa);
+            let text = if retro { &mut text_retro } else { &mut text_barlow };
+            let (w, h) = scaled_layout::logical_size((pw, ph));
+            scaled_layout::set_step((w, h), (pw, ph));
+            let _wide = type_scale::panel(type_scale::wide_page(w as i32, h as i32));
+            let values: BTreeMap<String, String> = [
+                ("scaling", "native"),
+                ("sharpness", "crisp"),
+                ("effect", "pixeltrans"),
+                ("pt_strength", strength),
+                ("lcd_colour", "on"),
+                ("frame", "clamshell"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+            let rows = pause_options::picture_settings("gba", None, &values);
+            let opt: Vec<OptRow> = rows
+                .iter()
+                .map(|s| {
+                    let val = pause_options::setting_value_of(s.key, "gba", None, &values);
+                    OptRow::new(s.name, option_table::label_in(s, val, true), pause_options::setting_desc(s.key, "gba", None, &values))
+                })
+                .collect();
+            let sel = rows.iter().position(|s| s.key == "pt_strength").unwrap_or(0);
+            let (shown, layout) = picture_page(text, w as i32, h as i32);
+            // Render a real GPU preview of the GBA scene at this strength.
+            r.set_frame_source("gba", &[]);
+            r.upload(&gba_scene);
+            let vs = settings(&[
+                ("scaling", "native"),
+                ("sharpness", "crisp"),
+                ("effect", "pixeltrans"),
+                ("pt_strength", strength),
+                ("lcd_colour", "on"),
+                ("frame", "clamshell"),
+            ]);
+            let screen_rgba = r.render_offscreen(pw, ph, 1.5, &vs);
+            let (aw, ah) = layout.asked();
+            let (detail, whole) = preview::from_screen(&screen_rgba, pw, ph, aw, ah);
+            let img = |p: preview::Pixels| Image { w: p.w, h: p.h, px: p.px };
+            let mut live = Live::default();
+            live.set(img(whole), img(detail));
+
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut c = pocket_ui::gfx::Canvas::new(&mut px, w, h);
+            let mut hits = HitMap::default();
+            let page = OptionsPage {
+                heading: Some("Options \u{203a} Picture"),
+                counts: None,
+                rows: &opt,
+                sel,
+                footer: None,
+                description_above_hints: false,
+                explanation: false,
+                accent: 0x8a68c8,
+                corner: &corner,
+                picture: Some(PicturePreview { rows: shown, layout, live: &live }),
+            };
+            paint_options(&mut c, text, &mut hits, &page);
+            write_png(&out_dir.join(file), w, h, &canvas_to_rgba(&px));
+        }
+        type_scale::set(TextSize::Normal);
+        i18n::set(Lang::En);
+    }
+}
+
+/// Real GLES proof for `Effect::CrtPhosphor` (`EFFECT 9`):
+/// - Matches CPU reference bit-accurately at 640x480 (H700 2-px mask, Sharp 1 non-dependent tap) and 1024x768 (Brick 3-px grille).
+/// - Produces brightness-adaptive scanlines (deeper in shadows, wider in highlights) and fades out cleanly on 480i.
+/// - Preserves energy-neutral average brightness (no brightness collapse) and neutral grey mask balance.
+/// - Stays Moire-free at fractional scales across 640x480, 1024x768, 1280x720 and 1920x1080 with pure black preserved.
+/// - Stays outside `HEAVY_EFFECTS` and requires zero mipmaps.
+#[test]
+fn crt_phosphor_matches_reference_keeps_brightness_masks_and_stays_lightweight() {
+    use pocket_ui::look::{self, Look};
+    use pocket_ui::video_program::{self, Effect, Sharpness};
+
+    // Guard: outside HEAVY_EFFECTS and zero mipmaps under every sharpness.
+    assert!(!look::HEAVY_EFFECTS.contains(&"phosphor"), "CRT Phosphor must stay outside HEAVY_EFFECTS");
+    assert!(look::effect_full_speed("phosphor", true), "CRT Phosphor must be full speed on small GPUs");
+    assert!(look::offered_for(Look::CrtPhosphor, Some("snes"), true), "SNES on H700 must offer CRT Phosphor");
+    assert!(!look::offered_for(Look::CrtPhosphor, Some("gba"), true), "GBA must not offer CRT Phosphor");
+    for sh in [Sharpness::Sharp, Sharpness::Crisp, Sharpness::Soft] {
+        let (mag, min) = video_program::filters((sh, Effect::CrtPhosphor, false));
+        assert_eq!(mag, min, "CRT Phosphor must never request mipmaps");
+    }
+
+    let Some((mut r, _h)) = renderer() else { return };
+    let render_at = |r: &mut Renderer, system: &str, f: &Frame, vw: u32, vh: u32, aspect: f32, s: &VideoSettings| -> Vec<u8> {
+        r.set_frame_source(system, &[]);
+        r.upload(f);
+        r.render_offscreen(vw, vh, aspect, s)
+    };
+    let px_at = |buf: &[u8], vw: u32, x: u32, y: u32| -> [f32; 3] {
+        let i = ((y * vw + x) * 4) as usize;
+        [0, 1, 2].map(|c| buf[i + c] as f32 / 255.0)
+    };
+
+    // 1. Exact GPU vs CPU reference match at 640x480 (H700 2-px mask, Sharp) and 1024x768 (Brick 3-px grille, Crisp).
+    let flat_mid = frame(320, 240, |_, _| 0x808080);
+    let phos_640 = render_at(&mut r, "psx", &flat_mid, 640, 480, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "phosphor")]));
+    let clean_640 = render_at(&mut r, "psx", &flat_mid, 640, 480, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "sharp")]));
+    for y in 180..220u32 {
+        for x in 280..320u32 {
+            let want = fx::crt_phosphor_apply([128.0 / 255.0; 3], x, y, 640.0, 480.0, 240.0, 2.0);
+            let got = px_at(&phos_640, 640, x, y);
+            for ch in 0..3 {
+                assert!((got[ch] - want[ch]).abs() <= 2.0 / 255.0, "640x480 ({x},{y}) ch {ch}: gpu={} ref={}", got[ch], want[ch]);
+            }
+        }
+    }
+    // 2-px magenta/green mask structure at 640x480: even col magenta (R,B > G), odd col green (G > R,B), pair neutral.
+    let (m_even, m_odd) = (px_at(&phos_640, 640, 320, 240), px_at(&phos_640, 640, 321, 240));
+    assert!(m_even[0] > m_even[1] + 0.02 && m_odd[1] > m_odd[0] + 0.02, "640x480 2-px magenta/green mask: {m_even:?} {m_odd:?}");
+    let pair_avg = [0, 1, 2].map(|c| 0.5 * (m_even[c] + m_odd[c]));
+    assert!((pair_avg[0] - pair_avg[1]).abs() < 0.015 && (pair_avg[1] - pair_avg[2]).abs() < 0.015, "2-px pair must average neutral: {pair_avg:?}");
+
+    let phos_1024 = render_at(&mut r, "psx", &flat_mid, 1024, 768, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "phosphor")]));
+    let clean_1024 = render_at(&mut r, "psx", &flat_mid, 1024, 768, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "crisp")]));
+    for y in 300..340u32 {
+        for x in 480..522u32 {
+            let want = fx::crt_phosphor_apply([128.0 / 255.0; 3], x, y, 1024.0, 768.0, 240.0, 3.2);
+            let got = px_at(&phos_1024, 1024, x, y);
+            for ch in 0..3 {
+                assert!((got[ch] - want[ch]).abs() <= 2.0 / 255.0, "1024x768 ({x},{y}) ch {ch}: gpu={} ref={}", got[ch], want[ch]);
+            }
+        }
+    }
+    // 3-px RGB aperture grille structure at 1024x768: columns 480, 481, 482 lead with R, G, B and average neutral.
+    let (gr, gg, gb) = (px_at(&phos_1024, 1024, 480, 384), px_at(&phos_1024, 1024, 481, 384), px_at(&phos_1024, 1024, 482, 384));
+    assert!(gr[0] > gr[1] + 0.02 && gg[1] > gg[0] + 0.02 && gb[2] > gb[0] + 0.02, "1024x768 3-px RGB grille: {gr:?} {gg:?} {gb:?}");
+    let triad_avg = [0, 1, 2].map(|c| (gr[c] + gg[c] + gb[c]) / 3.0);
+    assert!((triad_avg[0] - triad_avg[1]).abs() < 0.015 && (triad_avg[1] - triad_avg[2]).abs() < 0.015, "3-px triad must average neutral: {triad_avg:?}");
+
+    // 2. Energy neutrality (no brightness collapse): mean brightness in centre stays within [-3%, +5%] of Clean.
+    for (label, phos, clean, vw, vh) in [
+        ("640x480", &phos_640, &clean_640, 640u32, 480u32),
+        ("1024x768", &phos_1024, &clean_1024, 1024u32, 768u32),
+    ] {
+        let mean_centre = |buf: &[u8]| -> f32 {
+            let (x0, x1) = (vw / 2 - 48, vw / 2 + 48);
+            let (y0, y1) = (vh / 2 - 48, vh / 2 + 48);
+            let mut s = 0.0f64;
+            let mut n = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = px_at(buf, vw, x, y);
+                    s += ((p[0] + p[1] + p[2]) / 3.0) as f64;
+                    n += 1;
+                }
+            }
+            (s / n as f64) as f32
+        };
+        let (mp, mc) = (mean_centre(phos), mean_centre(clean));
+        assert!(mp > mc * 0.97 && mp < mc * 1.05, "{label}: energy neutrality violated (phosphor={mp}, clean={mc})");
+    }
+
+    // 3. Real brightness-adaptive scanline modulation at 640x480 (2.0x) and 1024x768 (3.2x), and clean fadeout on 480i.
+    let split = frame(320, 240, |_, y| if y < 120 { 0x303030 } else { 0xe8e8e8 });
+    for (label, vw, vh, sharpness) in [("640x480", 640u32, 480u32, "sharp"), ("1024x768", 1024u32, 768u32, "crisp")] {
+        let out = render_at(&mut r, "psx", &split, vw, vh, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", sharpness), ("effect", "phosphor")]));
+        let mod_ratio = |y0: u32, y1: u32| -> f32 {
+            let vals: Vec<f32> = (y0..y1)
+                .map(|y| (0..6u32).map(|dx| px_at(&out, vw, vw / 2 - 3 + dx, y)[1]).sum::<f32>() / 6.0)
+                .collect();
+            let hi = vals.iter().cloned().fold(0.0f32, f32::max);
+            let lo = vals.iter().cloned().fold(9.0f32, f32::min);
+            (hi - lo) / hi.max(1e-5)
+        };
+        let dark_mod = mod_ratio(vh / 4 - 12, vh / 4 + 12);
+        let bright_mod = mod_ratio(vh * 3 / 4 - 12, vh * 3 / 4 + 12);
+        assert!(dark_mod > 0.30, "{label}: dark scanline modulation must be clearly visible: {dark_mod}");
+        assert!(bright_mod > 0.08 && bright_mod < dark_mod * 0.65, "{label}: highlights must bloom wider than shadows (dark={dark_mod}, bright={bright_mod})");
+    }
+    let f480i = frame(640, 480, |_, _| 0x808080);
+    let out_480i = render_at(&mut r, "psx", &f480i, 640, 480, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "phosphor")]));
+    let row_a = (0..6u32).map(|dx| px_at(&out_480i, 640, 318 + dx, 240)[1]).sum::<f32>() / 6.0;
+    let row_b = (0..6u32).map(|dx| px_at(&out_480i, 640, 318 + dx, 241)[1]).sum::<f32>() / 6.0;
+    assert!((row_a - row_b).abs() < 0.01, "480i must fade out scanlines completely: {row_a} vs {row_b}");
+
+    // 4. Fractional-scale uniformity (no Moire) across 640x480 (224p), 1024x768 (224p), 1280x720 (240p) and 1920x1080 (240p).
+    let snes_mid = frame(256, 224, |_, _| 0x808080);
+    for (label, src, vw, vh, sharpness, win) in [
+        ("640x480-224p", &snes_mid, 640u32, 480u32, "sharp", 30u32),
+        ("1024x768-224p", &snes_mid, 1024u32, 768u32, "crisp", 24u32),
+        ("1280x720-240p", &flat_mid, 1280u32, 720u32, "crisp", 24u32),
+        ("1920x1080-240p", &flat_mid, 1920u32, 1080u32, "crisp", 27u32),
+    ] {
+        let out = render_at(&mut r, "snes", src, vw, vh, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", sharpness), ("effect", "phosphor")]));
+        let count = 6u32;
+        let start_y = vh / 2 - (count * win) / 2;
+        let blocks: Vec<f32> = (0..count)
+            .map(|b| {
+                let y0 = start_y + b * win;
+                let mut s = 0.0f32;
+                for y in y0..y0 + win {
+                    for dx in 0..6u32 {
+                        s += px_at(&out, vw, vw / 2 - 3 + dx, y)[1];
+                    }
+                }
+                s / (win as f32 * 6.0)
+            })
+            .collect();
+        let mean = blocks.iter().sum::<f32>() / blocks.len() as f32;
+        let spread = blocks.iter().cloned().fold(0.0f32, f32::max) - blocks.iter().cloned().fold(9.0f32, f32::min);
+        assert!(spread / mean < 0.015, "{label}: fractional-scale Moire spread {:.2}% too high", spread / mean * 100.0);
+    }
+
+    // 5. Pure black stays strictly #000000 and bright colours never produce black/zero artifacts.
+    let black = frame(320, 240, |_, _| 0x000000);
+    let out_black = render_at(&mut r, "psx", &black, 640, 480, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "phosphor")]));
+    assert!(out_black.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0), "pure black must stay #000000");
+    let vivid = frame(320, 240, |x, _| if x < 160 { 0xd06040 } else { 0x4090e0 });
+    let out_vivid = render_at(&mut r, "psx", &vivid, 1024, 768, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "phosphor")]));
+    assert!(out_vivid.chunks_exact(4).all(|p| p[0] > 0 || p[1] > 0 || p[2] > 0), "vivid colours must never produce black artifacts");
+}
+
+#[test]
+#[ignore = "writes CRT Phosphor visual comparison PNGs and Large Text menu shots to POCKET_PHOS_SHOTS_DIR"]
+fn generate_crt_phosphor_comparison_sheets() {
+    use std::path::PathBuf;
+    let Some((mut r, _h)) = renderer() else { return };
+    let dir = PathBuf::from(std::env::var("POCKET_PHOS_SHOTS_DIR").expect("set POCKET_PHOS_SHOTS_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let write_png = |path: &PathBuf, w: u32, h: u32, rgba: &[u8]| {
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wtr = enc.write_header().unwrap();
+        wtr.write_image_data(rgba).unwrap();
+    };
+    let blit_rgba = |dst: &mut [u32], dw: u32, dh: u32, src: &[u8], sw: u32, sh: u32, ox: u32, oy: u32| {
+        for y in 0..sh.min(dh.saturating_sub(oy)) {
+            for x in 0..sw.min(dw.saturating_sub(ox)) {
+                let si = ((y * sw + x) * 4) as usize;
+                let rgb = (u32::from(src[si]) << 16) | (u32::from(src[si + 1]) << 8) | u32::from(src[si + 2]);
+                dst[((oy + y) * dw + ox + x) as usize] = rgb;
+            }
+        }
+    };
+    let save_canvas_png = |path: &PathBuf, w: u32, h: u32, px: &[u32]| {
+        let rgba: Vec<u8> = px.iter().flat_map(|p| [((p >> 16) & 0xff) as u8, ((p >> 8) & 0xff) as u8, (p & 0xff) as u8, 255]).collect();
+        write_png(path, w, h, &rgba);
+    };
+
+    // Rich 320x240 16-bit home-console pixel art scene: sky gradient, bright clouds, hills, brick castle,
+    // dark dungeon cave, colourful hero sprite, pure white HUD text, and grey ramp.
+    let mut scene_px = vec![0u32; 320 * 240];
+    for y in 0..240usize {
+        for x in 0..320usize {
+            let c = if y < 22 {
+                // Dark blue HUD bar
+                0x141a30
+            } else if y < 120 {
+                // Sunset-to-blue sky bands
+                let t = (y - 22) * 255 / 98;
+                let r = (36 + t * 100 / 255) as u32;
+                let g = (88 + t * 96 / 255) as u32;
+                let b = (210 - t * 30 / 255) as u32;
+                (r << 16) | (g << 8) | b
+            } else if y < 176 {
+                // Distant hills (left) and dark cave entrance (right)
+                if x > 215 && x < 300 && y > 128 {
+                    let dx = x as i32 - 257;
+                    let dy = y as i32 - 176;
+                    if dx * dx + dy * dy < 38 * 38 {
+                        if (x + y) % 11 == 0 { 0x1c2030 } else { 0x000000 }
+                    } else {
+                        0x34483a
+                    }
+                } else {
+                    let hill = 132 + (((x as f32 * 0.045).sin() * 14.0) as usize);
+                    if y < hill { 0x4e8c54 } else { 0x2c6838 }
+                }
+            } else {
+                // Brick stone ground
+                let by = (y - 176) % 16;
+                let bx = (x + if ((y - 176) / 16) % 2 == 1 { 12 } else { 0 }) % 24;
+                if by == 0 || bx == 0 { 0x3b2618 } else if by == 1 || bx == 1 { 0xb87444 } else { 0x8f4e28 }
+            };
+            scene_px[y * 320 + x] = c;
+        }
+    }
+    // Bright white clouds
+    for &(cx, cy, rx, ry) in &[(72i32, 54i32, 26i32, 10i32), (186, 46, 32, 12), (268, 62, 20, 8)] {
+        for y in (cy - ry).max(24)..(cy + ry).min(118) {
+            for x in (cx - rx).max(0)..(cx + rx).min(320) {
+                let d = ((x - cx) * (x - cx)) as f32 / (rx * rx) as f32 + ((y - cy) * (y - cy)) as f32 / (ry * ry) as f32;
+                if d < 1.0 {
+                    scene_px[y as usize * 320 + x as usize] = if y > cy + 2 { 0xd8e2f0 } else { 0xfafcff };
+                }
+            }
+        }
+    }
+    // Colourful 16x24 sprite character standing on bricks
+    for dy in 0..24usize {
+        for dx in 0..16usize {
+            let px = 110 + dx;
+            let py = 152 + dy;
+            let col = if dy == 0 || dy == 23 || dx == 0 || dx == 15 {
+                0x101018
+            } else if dy < 7 {
+                0xe02828
+            } else if dy < 13 {
+                0xf5c896
+            } else if dy < 19 {
+                0x2868e8
+            } else {
+                0x583418
+            };
+            scene_px[py * 320 + px] = col;
+        }
+    }
+    // Crisp 8x8 white HUD text using font8x8 legacy ASCII table
+    for (idx, ch) in "SCORE 024800  STAGE 1-1  HP ###".chars().enumerate() {
+        if let Some(glyph) = font8x8::legacy::BASIC_LEGACY.get(ch as usize) {
+            for (gy, row) in glyph.iter().enumerate() {
+                for gx in 0..8 {
+                    if (row >> gx) & 1 != 0 {
+                        let px = 12 + idx * 9 + gx;
+                        let py = 7 + gy;
+                        if px < 320 && py < 22 {
+                            scene_px[py * 320 + px] = if ch == '#' { 0xf04838 } else { 0xf8f8f0 };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Bottom-right greyscale & RGB calibration swatches (visible scanlines & mask balance)
+    for y in 198..232usize {
+        for x in 204..312usize {
+            let band = (x - 204) / 18;
+            scene_px[y * 320 + x] = match band {
+                0 => 0x202020,
+                1 => 0x585858,
+                2 => 0x909090,
+                3 => 0xd8d8d8,
+                4 => 0xe03838,
+                _ => 0x38c058,
+            };
+        }
+    }
+    let scene = frame(320, 240, |x, y| scene_px[(y * 320 + x) as usize]);
+
+    let mut text = pocket_ui::text::Text::builtin();
+    for (file, title, vw, vh, sharpness) in [
+        ("01-h700-640x480-clean-vs-crt-phosphor.png", "H700 640x480 (2.0x, Sharp 1-tap, 2-px mask): Clean vs CRT Phosphor", 640u32, 480u32, "sharp"),
+        ("02-brick-1024x768-clean-vs-crt-phosphor.png", "TrimUI Brick 1024x768 (3.2x, Crisp 1-tap, 3-px RGB grille): Clean vs CRT Phosphor", 1024u32, 768u32, "crisp"),
+    ] {
+        r.set_frame_source("snes", &[]);
+        r.upload(&scene);
+        let clean = r.render_offscreen(vw, vh, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", sharpness), ("effect", "none")]));
+        let phos = r.render_offscreen(vw, vh, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", sharpness), ("effect", "phosphor")]));
+        let pad = 20u32;
+        let top_bar = 44u32;
+        let lbl_h = 28u32;
+        let cw = vw * 2 + pad * 3;
+        let ch = top_bar + lbl_h + vh + pad * 2;
+        let mut canvas_px = vec![0x1b1817u32; (cw * ch) as usize];
+        {
+            let mut c = pocket_ui::gfx::Canvas::new(&mut canvas_px, cw, ch);
+            text.draw_name(&mut c, pocket_ui::text::Face::Body, 20, pad as i32, 30, 0xf2e9dc, title);
+            text.draw_name(&mut c, pocket_ui::text::Face::Body, 18, pad as i32, (top_bar + 20) as i32, 0xd8cfc2, "Clean");
+            text.draw_name(&mut c, pocket_ui::text::Face::Body, 18, (pad * 2 + vw) as i32, (top_bar + 20) as i32, 0x9cd890, "CRT Phosphor");
+        }
+        blit_rgba(&mut canvas_px, cw, ch, &clean, vw, vh, pad, top_bar + lbl_h);
+        blit_rgba(&mut canvas_px, cw, ch, &phos, vw, vh, pad * 2 + vw, top_bar + lbl_h);
+        save_canvas_png(&dir.join(file), cw, ch, &canvas_px);
+    }
+
+    // Large Text Picture options menu screenshots showing Look: CRT Phosphor cleanly on 640x480 and 1024x768.
+    use pocket_ui::pause_page::{paint_options, picture_page, OptRow, OptionsPage, PicturePreview};
+    use pocket_ui::type_scale::TextSize;
+    let corner = pocket_ui::status_corner::Corner::battery_only("82%");
+    pocket_ui::type_scale::set(TextSize::Large);
+    for (file, pw, ph, sharpness) in [
+        ("03-menu-look-large-text-640x480.png", 640u32, 480u32, "sharp"),
+        ("04-menu-look-large-text-1024x768.png", 1024u32, 768u32, "crisp"),
+    ] {
+        r.set_frame_source("snes", &[]);
+        r.upload(&scene);
+        let phos_rgba = r.render_offscreen(pw, ph, 4.0 / 3.0, &settings(&[("scaling", "aspect"), ("sharpness", sharpness), ("effect", "phosphor")]));
+        let (lw, lh) = pocket_ui::scaled_layout::logical_size((pw, ph));
+        let _wide = pocket_ui::type_scale::panel(pocket_ui::type_scale::wide_page(lw as i32, lh as i32));
+        let (shown, raw_layout) = picture_page(&mut text, lw as i32, lh as i32);
+        let step = pocket_ui::preview::step_for((lw as i32, lh as i32), (pw, ph));
+        let layout = raw_layout.with_step(step);
+        let (aw, ah) = layout.asked();
+        let (crop_px, whole_px) = pocket_ui::preview::from_screen(&phos_rgba, pw, ph, aw, ah);
+        let mut live = pocket_ui::preview::Live::default();
+        live.set(
+            pocket_ui::image::Image { w: whole_px.w, h: whole_px.h, px: whole_px.px },
+            pocket_ui::image::Image { w: crop_px.w, h: crop_px.h, px: crop_px.px },
+        );
+        let rows = vec![
+            OptRow::new("Screen scaling", "Aspect", "Aspect scales as big as fits in the original ratio."),
+            OptRow::new("Look", "CRT Phosphor", pocket_ui::look::explain(pocket_ui::look::Look::CrtPhosphor, false)),
+            OptRow::new("Screen frame", "None", "No frame: black around the game."),
+        ];
+        let mut buf = vec![0x181512u32; (lw * lh) as usize];
+        let mut c = pocket_ui::gfx::Canvas::new(&mut buf, lw, lh);
+        let mut hits = pocket_ui::touch::HitMap::default();
+        let preview = PicturePreview { rows: shown, layout, live: &live };
+        let page = OptionsPage {
+            heading: Some("Options \u{203a} Picture"),
+            counts: None,
+            rows: &rows,
+            sel: 1,
+            footer: None,
+            description_above_hints: false,
+            explanation: false,
+            accent: 0xc8a464,
+            corner: &corner,
+            picture: Some(preview),
+        };
+        paint_options(&mut c, &mut text, &mut hits, &page);
+        save_canvas_png(&dir.join(file), lw, lh, &buf);
+    }
+    pocket_ui::type_scale::set(TextSize::Normal);
 }

@@ -99,6 +99,13 @@ pub struct CardLink {
     pub games: Vec<((usize, usize), std::path::PathBuf)>,
 }
 
+/// Active per-game performance/compatibility profile hint shown calmly in Details › Play & options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameProfileHint {
+    pub summary: String,
+    pub customised: bool,
+}
+
 /// Everything the card shows; filled in by the app from the library, `gamedb`, `library_meta` and the
 /// EmulationStation gamelist (`gamelist::fill_card`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -195,6 +202,8 @@ pub struct CardData {
     /// (`case_knows::Meter`); set with `progress`.
     pub case_art: Option<std::sync::Arc<crate::case_knows_art::Art>>,
     pub case_meter: Option<crate::case_knows::Meter>,
+    /// Structured Living Box Back progress card (`case_knows_card`), set with `progress`.
+    pub progress_card: Option<std::sync::Arc<crate::case_knows_card::ProgressCard>>,
     /// The facts that lead to the player's other games: (index into `facts`, where it leads), in the facts' order.
     /// A fact without one is plain text, never a way into an empty list (`app_connections`).
     pub links: Vec<(usize, CardLink)>,
@@ -206,6 +215,9 @@ pub struct CardData {
     /// The photos of big moments in its case (`album`): Down on the box's front opens the case. None where there is
     /// no case to open (a page without a box).
     pub album: Option<crate::album::AlbumData>,
+    /// Active per-game performance/compatibility profile (`game_profiles` / `standalone_profiles`); None when no
+    /// profile applies or when an external Android app runs the game.
+    pub game_profile: Option<GameProfileHint>,
 }
 
 impl CardData {
@@ -213,7 +225,7 @@ impl CardData {
         crate::play_evidence::Evidence {
             recorded: self.ever_played || self.played.is_some() || self.sessions > 0 || self.status != Status::NotStarted,
             files: self.continue_at.is_some() || self.saves.as_ref().is_some_and(|s| s.newest.is_some() || s.filled.iter().any(|filled| *filled)),
-            progress: self.progress.is_some(),
+            progress: self.progress.is_some() || self.progress_card.is_some(),
         }
     }
 

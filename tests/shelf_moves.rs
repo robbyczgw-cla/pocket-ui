@@ -205,3 +205,54 @@ fn new_games_in_film_scroll_as_quickly_as_opened_games() {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
+
+/// Browsing past what the caches keep, on a reader slower than the hold: the player is served, not the way there.
+///
+/// Right held over 60 games, turned round for ten, then the box opened at once (`bench-playful:<system>:browse`). The
+/// reader is made slower than the hold (70 ms a step): a little (50 ms a picture, two pictures a game), so that covers and
+/// colours come in while the shelf moves, and by far (150 ms), so that more and more wait. Counted is what it read: no
+/// cover twice, hardly one of a game passed long ago, and the open box has its cover and colours after a few reads
+/// (with every cover asked for on the way read first: 14 passed, 37 reads). And the shelf left behind is the shelf
+/// painted new: no other game's cover, no old colour, no badly patched tile.
+#[test]
+fn browsing_past_the_caches_reads_for_the_game_in_front_and_shows_its_own_cover() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(Command::new("python3").args(["-I", &format!("{ROOT}/scripts/perf-library.py"), tmp.path().to_str().unwrap(), "120", "400", "560", "distinct"])
+        .stdout(std::process::Stdio::null()).status().unwrap().success());
+    let wayland = wayland_for_snapshots(tmp.path());
+    for (look, read_ms) in [("shelf", 50.0), ("shelf", 150.0), ("cabinet", 150.0)] {
+        let data = tmp.path().join(format!("data-browse-{look}-{read_ms}"));
+        copy_dir(&tmp.path().join("data"), &data);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        cmd.args(["--snapshot", &format!("bench-playful:gbc:browse:{look}:60:open"), tmp.path().join("browse.png").to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env_remove("POCKETUI_SEALED")
+            .env("POCKETUI_BENCH_READ_MS", read_ms.to_string())
+            .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg"))
+            .env("POCKETUI_DATA", &data);
+        if let Some(w) = &wayland {
+            cmd.env("WAYLAND_DISPLAY", &w.path);
+        }
+        let out = cmd.output().expect("run pocket-ui");
+        assert!(out.status.success(), "{look}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout.lines().find(|l| l.starts_with("browse ")).unwrap_or_else(|| panic!("no browse line in:\n{stdout}"));
+        println!("{line}");
+        let field = |name: &str| -> &str {
+            line.split_whitespace().find_map(|w| w.strip_prefix(name)?.strip_prefix('=')).unwrap_or_else(|| panic!("no {name} in {line}"))
+        };
+        let count = |name: &str| field(name).parse::<f64>().unwrap();
+        assert_eq!(field("same_picture"), "true", "{look}: the browsed shelf is not the shelf painted new: {line}");
+        assert_eq!(count("again"), 0.0, "{look}: a cover was read twice: {line}");
+        assert!(count("stale") <= 2.0, "{look}: covers of games passed long ago were read: {line}");
+        // The game in the box has box art in the fixture: a box without it is not a finished one.
+        assert_eq!(field("box_art"), "read", "{look}: the open box has no cover: {line}");
+        // The memory of the cuts kept (`LABELS_KEEP`, 32), and what one frame adds before the next trim.
+        assert!(count("most_cuts") <= 36.0, "{look}: more cover cuts kept than meant: {line}");
+        assert!(count("box_final_ms") >= 0.0, "{look}: the box never had its cover and colours: {line}");
+        // From the stop on: the read under way, the box's cover and its colours; twice that for a busy computer.
+        assert!(count("box_final_ms") <= 8.0 * read_ms, "{look}: the open box waited for other games' pictures: {line}");
+    }
+}

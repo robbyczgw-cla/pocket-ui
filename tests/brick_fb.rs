@@ -1328,7 +1328,7 @@ fn every_picture_choice_changes_the_game_frame() {
     let aspect = apply(&bridge, &mut game, &[("scaling", "aspect")], 0, &before);
     let crisp = apply(&bridge, &mut game, &[("scaling", "aspect"), ("sharpness", "crisp")], 0, &aspect);
     check("sharpness crisp (Aspect)", &crisp, &aspect, &mut seen, &mut unchanged);
-    for (key, value) in [("sharpness", "soft"), ("effect", "grid"), ("effect", "simpletex"), ("effect", "pixeltrans"), ("effect", "scanlines"), ("effect", "crt"), ("effect", "trinitron"), ("effect", "softglow")] {
+    for (key, value) in [("sharpness", "soft"), ("effect", "grid"), ("effect", "simpletex"), ("effect", "pixeltrans"), ("effect", "phosphor"), ("effect", "scanlines"), ("effect", "crt"), ("effect", "trinitron"), ("effect", "softglow")] {
         let after = apply(&bridge, &mut game, &[(key, value)], 0, &before);
         check(&format!("{key} {value}"), &after, &before, &mut seen, &mut unchanged);
     }
@@ -1341,6 +1341,10 @@ fn every_picture_choice_changes_the_game_frame() {
     let pt = apply(&bridge, &mut game, &[("effect", "pixeltrans")], 0, &before);
     let pt_lcd = apply(&bridge, &mut game, &[("effect", "pixeltrans"), ("lcd_colour", "on")], 0, &pt);
     check("lcd_colour on (under Pixel Transparency)", &pt_lcd, &pt, &mut seen, &mut unchanged);
+    let pt_subtle = apply(&bridge, &mut game, &[("effect", "pixeltrans"), ("pt_strength", "subtle"), ("lcd_colour", "on")], 0, &pt_lcd);
+    check("pt_strength subtle (under Pixel Transparency)", &pt_subtle, &pt_lcd, &mut seen, &mut unchanged);
+    let pt_strong = apply(&bridge, &mut game, &[("effect", "pixeltrans"), ("pt_strength", "strong"), ("lcd_colour", "on")], 0, &pt_lcd);
+    check("pt_strength strong (under Pixel Transparency)", &pt_strong, &pt_lcd, &mut seen, &mut unchanged);
     // Frames (the picture leaves room at 4x): each one against no frame.
     let frames = ["auto", "ambient", "shell", "brick", "pocket", "clamshell", "wide", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"];
     for frame in frames {

@@ -18,7 +18,8 @@ use pocket_ui::achievements::account::Account;
 use pocket_ui::cheats::CheatMenu;
 use pocket_ui::control;
 use pocket_ui::achievements::snapshot::{self, GameSet, Snapshot, Summary, SNAPSHOT_FILE};
-use pocket_ui::achievements::{api, case_line, http, lookup};
+use pocket_ui::achievements::lookup::{self, Miss};
+use pocket_ui::achievements::{api, case_line, http};
 use pocket_ui::achievements_page::{self as page, AchievementsPage, Action, Event, Tone, Typing, View};
 use pocket_ui::game_card::{CuratorRow, RowKind};
 use pocket_ui::gfx::Canvas;
@@ -48,8 +49,8 @@ struct Job {
 }
 
 /// A worker's answers come back one per job in the order the jobs went (one thread each): the App takes them in that
-/// order and drops one asked under an earlier sign-in.
-type Asked = RefCell<VecDeque<(PathBuf, u64)>>;
+/// order and drops one asked under an earlier sign-in or invalidated when the game ended (`forget`).
+type Asked = RefCell<VecDeque<(PathBuf, u64, bool)>>;
 
 /// Where a game's full list stands for the signed-in account. Kept here, so painting only reads it: one fetch at a time,
 /// one per game ended, and a failed or offline one is tried again only after `RETRY_AFTER`.
@@ -59,12 +60,49 @@ pub(crate) enum SetFetch {
     Running,
     /// Not asked: no Wi-Fi when it would have been.
     Offline,
-    /// The last fetch failed at this moment.
-    Failed(Instant),
+    /// The last fetch failed.
+    Failed(Setback),
 }
 
-/// How long a game's list waits after a failed fetch before it is asked again.
+/// Why the last question about a game brought nothing, and so how long it rests. The shelf asks for each game it paints
+/// and an answer may paint it again: a question that failed without resting would be asked again with every frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Setback {
+    /// No answer at this moment: asked again after `RETRY_AFTER`.
+    Unanswered(Instant),
+    /// The file has no hash to ask with ([`Miss::Unhashable`]): not read again before the game was played
+    /// ([`AchievementsUi::forget`]) or someone else signs in, unless an earlier answer names the game (then no hash is needed).
+    Unhashable,
+}
+
+impl Setback {
+    fn of(miss: &Miss) -> Setback {
+        match miss {
+            Miss::Unhashable => Setback::Unhashable,
+            Miss::Unanswered(_) => Setback::Unanswered(Instant::now()),
+        }
+    }
+
+    /// Whether the game still rests; `named`: a kept hash and id say which game it is ([`lookup::names_game`]).
+    fn rests(self, named: bool) -> bool {
+        match self {
+            Setback::Unanswered(at) => at.elapsed() < RETRY_AFTER,
+            Setback::Unhashable => !named,
+        }
+    }
+}
+
+/// How long a game waits after a question that got no answer (its numbers or its list) before it is asked again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// What an answer about a game's numbers changed ([`AchievementsUi::take_tally`]).
+#[derive(Debug, PartialEq, Eq)]
+enum TallyNews {
+    /// Nothing that shows: no answer, or one of an earlier sign-in.
+    Nothing,
+    /// New numbers; `line`: the words on the case differ from before.
+    Kept { summary: Summary, line: bool },
+}
 
 /// How long an answer to "on Wi-Fi?" is kept: the shelf asks for each game it paints.
 const WIFI_KEPT: Duration = Duration::from_secs(10);
@@ -89,6 +127,8 @@ pub(crate) struct AchievementsUi {
     set_fetch: RefCell<HashMap<PathBuf, SetFetch>>,
     /// Games asked about whose answer hasn't come back (one question at a time per game).
     looking_up: RefCell<HashSet<PathBuf>>,
+    /// Games whose last question about their numbers brought nothing ([`Setback`]); an answer takes them out.
+    tally_setbacks: RefCell<HashMap<PathBuf, Setback>>,
     /// Games whose full trophy set is currently being fetched in the background.
     looking_up_sets: RefCell<HashSet<PathBuf>>,
     /// The kept tallies, by game: read at the first look, replaced by each answer (None: no file).
@@ -127,6 +167,7 @@ impl AchievementsUi {
             asked_sets: RefCell::default(),
             set_fetch: RefCell::default(),
             looking_up: RefCell::default(),
+            tally_setbacks: RefCell::default(),
             looking_up_sets: RefCell::default(),
             tallies: RefCell::default(),
             sets: RefCell::default(),
@@ -195,6 +236,7 @@ impl AchievementsUi {
         self.tallies.borrow_mut().clear();
         self.sets.borrow_mut().clear();
         self.looking_up.borrow_mut().clear();
+        self.tally_setbacks.borrow_mut().clear();
         self.looking_up_sets.borrow_mut().clear();
         self.set_fetch.borrow_mut().clear();
         self.ended.borrow_mut().clear();
@@ -202,20 +244,20 @@ impl AchievementsUi {
         self.browser = None;
     }
 
-    /// Takes the next answer of a worker (`asked`, in the order the jobs went): whether it is still this sign-in's answer
-    /// for `rom`. An answer of an earlier sign-in is dropped, never kept or shown.
+    /// Takes the next answer of a worker (`asked`, in the order the jobs went): whether it is still this sign-in's live
+    /// answer for `rom`. An answer of an earlier sign-in or from before `forget(rom)` is dropped, never kept or shown.
     fn answered(&self, asked: &Asked, rom: &Path) -> bool {
         let gen = self.gen.load(Ordering::SeqCst);
         // An answer that isn't the oldest outstanding one can't happen with one thread per worker; drop it anyway.
         let mut q = asked.borrow_mut();
-        let Some(pos) = q.iter().position(|(r, _)| r == rom) else { return false };
-        let (_, at) = q.remove(pos).expect("position is in the queue");
-        at == gen
+        let Some(pos) = q.iter().position(|(r, _, _)| r == rom) else { return false };
+        let (_, at, live) = q.remove(pos).expect("position is in the queue");
+        live && at == gen
     }
 
     /// Whether the game's full trophy list should be fetched now (signed in, on Wi-Fi, not already in flight, and
     /// missing/stale/forced, or the game ended since its last fetch). Marks the game in flight. A fetch that failed is
-    /// asked again only after `RETRY_AFTER` unless `force` (the player asked); without Wi-Fi the game is marked offline.
+    /// asked again only after its [`Setback`] unless `force` (the player asked); without Wi-Fi the game is marked offline.
     pub fn set_due(
         &self,
         rom: &Path,
@@ -228,7 +270,8 @@ impl AchievementsUi {
         if self.made_up.is_some() || self.made_up_set.is_some() || self.user.is_none() || self.looking_up_sets.borrow().contains(rom) {
             return None;
         }
-        if !force && matches!(self.set_fetch.borrow().get(rom), Some(SetFetch::Failed(at)) if at.elapsed() < RETRY_AFTER) {
+        let named = set.is_some_and(|s| lookup::names_game(&s.hash, s.game_id));
+        if !force && matches!(self.set_fetch.borrow().get(rom), Some(SetFetch::Failed(s)) if s.rests(named)) {
             return None;
         }
         let ended = self.ended_sets.borrow().contains(rom);
@@ -258,7 +301,7 @@ impl AchievementsUi {
     /// A fetch couldn't be handed to the worker: the game is free again, and counts as failed for now.
     fn set_not_sent(&self, rom: &Path) {
         self.looking_up_sets.borrow_mut().remove(rom);
-        self.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Instant::now()));
+        self.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Setback::Unanswered(Instant::now())));
     }
 
     /// Where the game's list stands ([`SetFetch`]); None: nothing under way or failed.
@@ -268,13 +311,18 @@ impl AchievementsUi {
 
     /// Whether the game is to be looked up now, and then whether fresh (it just ended): signed in, on Wi-Fi, its
     /// numbers old (`lookup::wanted`) or the game ended, and not asked already (`case_line::ask`). `wifi` is asked only
-    /// when all else says yes, and kept a moment (the shelf looks at every game it paints). Marks the game asked.
+    /// when all else says yes, and kept a moment (the shelf looks at every game it paints). A question that brought nothing
+    /// rests first ([`Setback`]). Marks the game asked.
     pub fn due(&self, rom: &Path, known: Option<&Summary>, now: u64, wifi: impl FnOnce() -> bool) -> Option<bool> {
         if self.made_up.is_some() || self.user.is_none() || self.looking_up.borrow().contains(rom) {
             return None;
         }
         let (wanted, ended) = (lookup::wanted(known, now), self.ended.borrow().contains(rom));
         if !(wanted || ended) {
+            return None;
+        }
+        let named = known.is_some_and(|k| lookup::names_game(&k.hash, k.game_id));
+        if self.tally_setbacks.borrow().get(rom).is_some_and(|s| s.rests(named)) {
             return None;
         }
         let up = match self.wifi.get() {
@@ -293,6 +341,33 @@ impl AchievementsUi {
         Some(ended)
     }
 
+    /// A question about a game's numbers brought nothing, or couldn't be handed to the worker: the game is free again,
+    /// after its rest.
+    fn tally_missed(&self, rom: &Path, setback: Setback) {
+        self.looking_up.borrow_mut().remove(rom);
+        self.tally_setbacks.borrow_mut().insert(rom.to_path_buf(), setback);
+    }
+
+    /// The tally worker's answer for `rom`: new numbers are kept, a miss lets the game rest ([`Setback`]).
+    fn take_tally(&self, rom: &Path, result: Result<Summary, Miss>) -> TallyNews {
+        // An answer asked under an earlier sign-in is another account's: dropped.
+        if !self.answered(&self.asked_tallies, rom) {
+            return TallyNews::Nothing;
+        }
+        let summary = match result {
+            Ok(s) => s,
+            Err(miss) => {
+                self.tally_missed(rom, Setback::of(&miss));
+                return TallyNews::Nothing;
+            }
+        };
+        self.looking_up.borrow_mut().remove(rom);
+        self.tally_setbacks.borrow_mut().remove(rom);
+        let before = self.tallies.borrow_mut().insert(rom.to_path_buf(), Some(summary.clone()));
+        let line = before.flatten().and_then(|b| case_line::line(&b)) != case_line::line(&summary);
+        TallyNews::Kept { summary, line }
+    }
+
     /// Every game's tally read again from its file at its next look: the Mobile view was in front meanwhile and its
     /// player may have kept new ones (`app_android` on resume; the card kept the old count).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -301,12 +376,26 @@ impl AchievementsUi {
         self.sets.borrow_mut().clear();
     }
 
-    /// A game ended: its tally is read again from its file (pocket-core keeps it after playing), and its numbers and its
-    /// list are each asked fresh once.
+    /// A game ended: its tally is read again from its file (pocket-core keeps it after playing), any in-flight
+    /// pre-play lookup for it is invalidated (preserving FIFO order for the single worker thread), and its numbers and
+    /// its list are each asked fresh once.
     pub fn forget(&self, rom: &Path) {
         self.tallies.borrow_mut().remove(rom);
         self.sets.borrow_mut().remove(rom);
+        self.looking_up.borrow_mut().remove(rom);
+        self.looking_up_sets.borrow_mut().remove(rom);
         self.set_fetch.borrow_mut().remove(rom);
+        self.tally_setbacks.borrow_mut().remove(rom);
+        for (r, _, live) in self.asked_tallies.borrow_mut().iter_mut() {
+            if r == rom {
+                *live = false;
+            }
+        }
+        for (r, _, live) in self.asked_sets.borrow_mut().iter_mut() {
+            if r == rom {
+                *live = false;
+            }
+        }
         self.ended.borrow_mut().insert(rom.to_path_buf());
         self.ended_sets.borrow_mut().insert(rom.to_path_buf());
     }
@@ -327,11 +416,17 @@ fn start_worker(proxy: winit::event_loop::EventLoopProxy<UserEvent>, data: PathB
         let curl = http::system(http::user_agent(None));
         for job in rx {
             // Signed out or in as someone else since it was asked: nothing goes out, nothing is kept.
-            let summary = job_account(&data, &job, &gen).and_then(|account| lookup::lookup(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh));
-            let _ = proxy.send_event(UserEvent::Achievements(Event::Tally { system: job.system, rom: job.rom, summary }));
+            let result = job_account(&data, &job, &gen)
+                .ok_or_else(other_account)
+                .and_then(|account| lookup::lookup(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh));
+            let _ = proxy.send_event(UserEvent::Achievements(Event::Tally { system: job.system, rom: job.rom, result }));
         }
     });
     tx
+}
+
+fn other_account() -> Miss {
+    Miss::Unanswered("signed in as someone else".into())
 }
 
 /// The account a job was asked for, when it is still the one signed in under the same sign-in: else the job is dropped.
@@ -348,10 +443,9 @@ fn start_set_worker(proxy: winit::event_loop::EventLoopProxy<UserEvent>, data: P
     let _ = std::thread::Builder::new().name("ra-game-set".into()).spawn(move || {
         let curl = http::system(http::user_agent(None));
         for job in rx {
-            let result = match job_account(&data, &job, &gen) {
-                Some(account) => lookup::lookup_game_set(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh),
-                None => Err("signed in as someone else".into()),
-            };
+            let result = job_account(&data, &job, &gen)
+                .ok_or_else(other_account)
+                .and_then(|account| lookup::lookup_game_set(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh));
             let _ = proxy.send_event(UserEvent::Achievements(Event::GameSet { system: job.system, rom: job.rom, result }));
         }
     });
@@ -475,7 +569,10 @@ impl App {
         Some(SettingsPage::Achievements)
     }
 
+    /// News from the achievements' threads. Each arm asks for its own frame, and only for something that shows: the shelf
+    /// asks about its games while it is painted, so a frame for an answer that changed nothing would ask again.
     pub(crate) fn achievements_event(&mut self, e: Event) {
+        pocket_ui::mark!("ra-answer");
         match e {
             Event::LoggedIn(result) => {
                 if let Ok(a) = &result {
@@ -483,18 +580,14 @@ impl App {
                     self.request_redraw();
                     self.second_redraw();
                 }
+                // The open page says who is signed in now, or why it didn't work.
                 if let Some(p) = self.achievements.page.as_mut() {
                     p.event(Event::LoggedIn(result));
+                    self.request_redraw();
                 }
             }
-            Event::Tally { system, rom, summary } => {
-                // An answer asked under an earlier sign-in is another account's: dropped.
-                if !self.achievements.answered(&self.achievements.asked_tallies, &rom) {
-                    return;
-                }
-                self.achievements.looking_up.borrow_mut().remove(&rom);
-                let Some(summary) = summary else { return };
-                let before = self.achievements.tallies.borrow_mut().insert(rom.clone(), Some(summary.clone()));
+            Event::Tally { system, rom, result } => {
+                let TallyNews::Kept { summary, line } = self.achievements.take_tally(&rom, result) else { return };
                 if let Some(open) = self.card.as_mut().filter(|o| o.path == rom && o.system == system) {
                     open.card.data.achievements = summary.text();
                 }
@@ -506,7 +599,7 @@ impl App {
                     }
                     self.request_redraw();
                 }
-                if before.flatten().and_then(|b| case_line::line(&b)) != case_line::line(&summary) {
+                if line {
                     self.request_redraw();
                     self.second_redraw();
                 }
@@ -518,7 +611,7 @@ impl App {
                 self.achievements.looking_up_sets.borrow_mut().remove(&rom);
                 match &result {
                     Ok(_) => self.achievements.set_fetch.borrow_mut().remove(&rom),
-                    Err(_) => self.achievements.set_fetch.borrow_mut().insert(rom.clone(), SetFetch::Failed(Instant::now())),
+                    Err(miss) => self.achievements.set_fetch.borrow_mut().insert(rom.clone(), SetFetch::Failed(Setback::of(miss))),
                 };
                 match result {
                     Ok(set) => {
@@ -580,9 +673,15 @@ impl App {
         known.and_then(|s| s.text())
     }
 
-    /// Asks the worker about the game when `AchievementsUi::due` says so. Never in a snapshot.
+    /// No background question now: a snapshot, or a handheld that sleeps (nobody sees the answer; the frame after waking
+    /// asks).
+    fn achievements_quiet(&self) -> bool {
+        super::snapshot_run() || self.sleep.state() != pocket_ui::sleep::State::Awake
+    }
+
+    /// Asks the worker about the game when `AchievementsUi::due` says so. Never in a snapshot or asleep.
     fn achievements_refresh(&self, system: &str, path: &Path, known: Option<&Summary>) {
-        if super::snapshot_run() {
+        if self.achievements_quiet() {
             return;
         }
         let Some((user, gen)) = self.achievements.asker() else { return };
@@ -590,10 +689,11 @@ impl App {
         let tx = self.achievements.worker.get_or_init(|| start_worker(self.proxy.clone(), self.data_dir.clone(), self.achievements.gen.clone()));
         let job = Job { system: system.to_string(), rom: path.to_path_buf(), fresh, user, gen };
         if tx.send(job).is_ok() {
-            self.achievements.asked_tallies.borrow_mut().push_back((path.to_path_buf(), gen));
+            pocket_ui::mark!("ra-ask", "{system}");
+            self.achievements.asked_tallies.borrow_mut().push_back((path.to_path_buf(), gen, true));
         } else {
-            // The worker is gone: the game is free to be asked again.
-            self.achievements.looking_up.borrow_mut().remove(path);
+            // The worker is gone: the game is free to be asked again, after a while.
+            self.achievements.tally_missed(path, Setback::Unanswered(Instant::now()));
         }
     }
 
@@ -606,11 +706,11 @@ impl App {
         summary: Option<&Summary>,
         force: bool,
     ) -> bool {
-        if super::snapshot_run() {
-            return false;
-        }
         if self.achievements.looking_up_sets.borrow().contains(path) {
             return true;
+        }
+        if self.achievements_quiet() {
+            return false;
         }
         let Some((user, gen)) = self.achievements.asker() else { return false };
         let Some(fresh) = self.achievements.set_due(path, set, summary, now_secs(), force, wifi_up) else {
@@ -619,7 +719,7 @@ impl App {
         let tx = self.achievements.set_worker.get_or_init(|| start_set_worker(self.proxy.clone(), self.data_dir.clone(), self.achievements.gen.clone()));
         let job = Job { system: system.to_string(), rom: path.to_path_buf(), fresh, user, gen };
         if tx.send(job).is_ok() {
-            self.achievements.asked_sets.borrow_mut().push_back((path.to_path_buf(), gen));
+            self.achievements.asked_sets.borrow_mut().push_back((path.to_path_buf(), gen, true));
             true
         } else {
             self.achievements.set_not_sent(path);
@@ -1199,7 +1299,7 @@ mod tests {
         // A question goes out for RetroFan (as `achievements_refresh` sends it).
         let (user, gen) = ui.asker().unwrap();
         assert_eq!(ui.due(rom, None, 1000, || true), Some(false));
-        ui.asked_tallies.borrow_mut().push_back((rom.to_path_buf(), gen));
+        ui.asked_tallies.borrow_mut().push_back((rom.to_path_buf(), gen, true));
         let job = Job { system: "gba".into(), rom: rom.to_path_buf(), fresh: false, user, gen };
 
         let other = account("Other", "Captain Other");
@@ -1262,6 +1362,145 @@ mod tests {
         assert!(matches!(ui.set_fetch(other), Some(SetFetch::Failed(_))));
         assert_eq!(ui.set_due(other, None, None, 1000, false, || true), None, "a failed fetch waits");
         assert_eq!(ui.set_due(other, None, None, 1000, true, || true), Some(true), "the player's Refresh asks at once");
+    }
+
+    /// The question about a game's numbers as `App::achievements_refresh` sends it: whether one went out for a look now.
+    fn asks(ui: &AchievementsUi, rom: &Path, known: Option<&Summary>) -> bool {
+        let due = ui.due(rom, known, 1000, || true).is_some();
+        if due {
+            let (_, gen) = ui.asker().unwrap();
+            ui.asked_tallies.borrow_mut().push_back((rom.to_path_buf(), gen, true));
+        }
+        due
+    }
+
+    /// A pre-play lookup that finishes after the game ended (`forget`) is dropped without re-installing a setback or
+    /// clobbering the fresh post-play lookup, while preserving FIFO queue order on both workers.
+    #[test]
+    fn a_late_answer_after_forget_is_dropped_and_does_not_block_fresh_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/ps2/Tricky.chd");
+        let ui = signed_in(dir.path());
+        // Case 1: late miss arrives after forget() before the fresh post-play lookup starts.
+        assert!(asks(&ui, rom, None));
+        ui.forget(rom);
+        assert_eq!(ui.take_tally(rom, Err(Miss::Unhashable)), TallyNews::Nothing);
+        assert!(!ui.tally_setbacks.borrow().contains_key(rom), "late miss never re-blocks fresh lookup");
+        assert!(asks(&ui, rom, None), "fresh lookup still runs after late miss");
+        assert!(matches!(ui.take_tally(rom, Ok(tally(4, 1000))), TallyNews::Kept { summary, .. } if summary.unlocked == 4));
+
+        // Case 2: fresh post-play lookup is already queued behind the stale one; FIFO drops #1 and keeps #2.
+        let rom2 = Path::new("/roms/ps2/SSX3.chd");
+        assert!(asks(&ui, rom2, None));
+        ui.forget(rom2);
+        assert_eq!(ui.due(rom2, None, 2000, || true), Some(true), "fresh lookup can start while stale job is in flight");
+        let (_, gen) = ui.asker().unwrap();
+        ui.asked_tallies.borrow_mut().push_back((rom2.to_path_buf(), gen, true));
+        assert_eq!(ui.take_tally(rom2, Err(Miss::Unhashable)), TallyNews::Nothing, "stale #1 dropped");
+        assert!(ui.looking_up.borrow().contains(rom2), "fresh #2 stays in flight");
+        assert!(matches!(ui.take_tally(rom2, Ok(tally(7, 2000))), TallyNews::Kept { summary, .. } if summary.unlocked == 7));
+        assert!(!ui.looking_up.borrow().contains(rom2));
+
+        // Case 3: full set worker FIFO invalidation on forget().
+        let rom3 = Path::new("/roms/ps2/GT3.chd");
+        assert_eq!(ui.set_due(rom3, None, None, 2000, false, || true), Some(false));
+        ui.asked_sets.borrow_mut().push_back((rom3.to_path_buf(), gen, true));
+        ui.forget(rom3);
+        assert_eq!(ui.set_due(rom3, None, None, 2000, false, || true), Some(true));
+        ui.asked_sets.borrow_mut().push_back((rom3.to_path_buf(), gen, true));
+        assert!(!ui.answered(&ui.asked_sets, rom3), "stale set answer #1 dropped");
+        assert!(ui.answered(&ui.asked_sets, rom3), "fresh set answer #2 accepted");
+    }
+
+    /// Moves a game's rest `by` into the past, as if that long had gone by.
+    fn rested(ui: &AchievementsUi, rom: &Path, by: Duration) {
+        let at = Instant::now().checked_sub(by).expect("this computer runs longer than that");
+        ui.tally_setbacks.borrow_mut().insert(rom.to_path_buf(), Setback::Unanswered(at));
+    }
+
+    /// The shelf looks at its games with every frame. A question that got no answer (offline behind a router, a server
+    /// that refuses) rests for `RETRY_AFTER`, then goes out again; an answer ends the rest. Before, nothing was kept of a
+    /// failure: every frame asked again and every answer brought the next frame.
+    #[test]
+    fn a_tally_without_an_answer_rests_before_it_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/ps2/Tricky.chd");
+        let ui = signed_in(dir.path());
+        assert!(asks(&ui, rom, None));
+        assert_eq!(ui.take_tally(rom, Err(Miss::Unanswered("no connection".into()))), TallyNews::Nothing, "nothing to paint");
+        assert!(ui.looking_up.borrow().is_empty(), "not left in flight");
+        assert_eq!((0..1000).filter(|_| asks(&ui, rom, None)).count(), 0, "a thousand frames ask nothing");
+        assert!(asks(&ui, Path::new("/roms/ps2/Other.chd"), None), "another game is asked as always");
+
+        rested(&ui, rom, RETRY_AFTER);
+        assert!(asks(&ui, rom, None), "after the rest: once more");
+        assert!(matches!(ui.take_tally(rom, Ok(tally(3, 900))), TallyNews::Kept { line: true, .. }));
+        assert!(ui.tally_setbacks.borrow().is_empty(), "answered");
+
+        // Old numbers renewed in vain rest too: they stay on the case meanwhile.
+        let old = tally(3, 1);
+        let now = 1000 + lookup::FRESH_FOR;
+        assert_eq!(ui.due(rom, Some(&old), now, || true), Some(false));
+        ui.tally_missed(rom, Setback::Unanswered(Instant::now()));
+        assert_eq!(ui.due(rom, Some(&old), now, || true), None);
+    }
+
+    /// A file without a hash (a disc image that can't be read, a placeholder of Android's handheld view) is not read again
+    /// however long the shelf shows it: only once it was played, or for another account.
+    #[test]
+    fn a_file_without_a_hash_is_asked_once_until_played_or_another_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/ps2/Tricky.chd");
+        let mut ui = signed_in(dir.path());
+        let miss = |ui: &AchievementsUi| assert_eq!(ui.take_tally(rom, Err(Miss::Unhashable)), TallyNews::Nothing);
+        assert!(asks(&ui, rom, None));
+        miss(&ui);
+        assert_eq!(ui.tally_setbacks.borrow().get(rom), Some(&Setback::Unhashable), "no time after which it is read again");
+        assert_eq!((0..1000).filter(|_| asks(&ui, rom, None)).count(), 0);
+
+        ui.forget(rom);
+        assert!(asks(&ui, rom, None), "played: a session may have brought its hash");
+        miss(&ui);
+        assert!(!asks(&ui, rom, None));
+        // The game is named by then: its numbers need no hash of the file.
+        assert_eq!(ui.due(rom, Some(&tally(3, 1)), 1000 + lookup::FRESH_FOR, || true), Some(false));
+
+        let other = account("Other", "");
+        ui.switch_account(Some(&other));
+        assert!(ui.tally_setbacks.borrow().is_empty());
+        assert!(asks(&ui, rom, None), "another account asks for itself");
+    }
+
+    /// The full list rests by the same rules: a file without a hash isn't read again every minute, only when the player
+    /// asks (Refresh).
+    #[test]
+    fn a_list_of_a_file_without_a_hash_is_not_fetched_again_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/ps2/Tricky.chd");
+        let ui = signed_in(dir.path());
+        ui.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Setback::of(&Miss::Unhashable)));
+        assert_eq!(ui.set_due(rom, None, None, 1000, false, || true), None);
+        let long_ago = Instant::now().checked_sub(RETRY_AFTER).unwrap();
+        ui.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Setback::Unanswered(long_ago)));
+        assert_eq!(ui.set_due(rom, None, None, 1000, false, || true), Some(false), "a server that didn't answer is asked again");
+        ui.looking_up_sets.borrow_mut().clear();
+        ui.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Setback::Unhashable));
+        assert_eq!(ui.set_due(rom, None, None, 1000, true, || true), Some(true), "Refresh");
+    }
+
+    /// Only numbers that read differently on the case bring a frame; the same ones again are kept without a word.
+    #[test]
+    fn the_same_numbers_again_change_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/gba/Fusion.gba");
+        let ui = signed_in(dir.path());
+        for (unlocked, updated, changed) in [(3, 900, true), (3, 950, false), (4, 960, true)] {
+            ui.forget(rom);
+            ui.tallies.borrow_mut().insert(rom.to_path_buf(), (updated > 900).then(|| tally(3, 900)));
+            assert!(asks(&ui, rom, None));
+            assert!(matches!(ui.take_tally(rom, Ok(tally(unlocked, updated))), TallyNews::Kept { line, .. } if line == changed), "{unlocked} at {updated}");
+        }
+        assert_eq!(ui.take_tally(rom, Ok(tally(9, 999))), TallyNews::Nothing, "an answer nobody asked for");
     }
 
     /// Without Wi-Fi the lower panel never says the list is loading: a game with known progress and no list says why the

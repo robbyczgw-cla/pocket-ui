@@ -3,7 +3,7 @@
 use super::{Button, Mux, PadEvent};
 #[cfg(test)]
 use super::Axis;
-use crate::players::{Mode, Order, Seats, MAX};
+use crate::players::{self, EffectiveOrder, Mode, Seats, MAX};
 use evdev::{uinput::VirtualDevice, AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, BusType, InputEvent, InputId, KeyCode, UinputAbsSetup};
 use std::path::Path;
 use std::process::Command;
@@ -328,14 +328,112 @@ fn seats() -> std::io::Result<(u16, std::fs::File, Vec<VirtualDevice>)> {
     Ok((base, ids, devices))
 }
 
+/// Watches `/tmp/pocket-core.effective-players.json` (Auto-Dock & Players page) every 500 ms without
+/// blocking input so standalone emulators (Dolphin, ARMSX2) switch Player 1 live with zero restart.
+pub struct EffectiveOrderWatch {
+    effective: std::path::PathBuf,
+    data: std::path::PathBuf,
+    next: Instant,
+    last: EffectiveOrder,
+}
+
+impl EffectiveOrderWatch {
+    const EVERY: Duration = Duration::from_millis(500);
+
+    pub fn new(data: &Path) -> Self {
+        Self::at(std::path::PathBuf::from(players::EFFECTIVE_FILE), data)
+    }
+
+    pub fn at(effective: std::path::PathBuf, data: &Path) -> Self {
+        let last = EffectiveOrder::load_at(&effective, data);
+        Self { effective, data: data.to_path_buf(), next: Instant::now() + Self::EVERY, last }
+    }
+
+    pub fn current(&self) -> &EffectiveOrder {
+        &self.last
+    }
+
+    /// Returns `Some(new_order)` when the effective player order changed since the last check.
+    pub fn poll(&mut self, now: Instant) -> Option<EffectiveOrder> {
+        if now < self.next {
+            return None;
+        }
+        self.next = now + Self::EVERY;
+        let current = EffectiveOrder::load_at(&self.effective, &self.data);
+        if current == self.last {
+            return None;
+        }
+        self.last = current.clone();
+        Some(current)
+    }
+}
+
+/// Manages the four bridged uinput seats and returns which seats changed so the caller flushes neutral
+/// `(0, [0.0; 6])` before forwarding the new controller's state (preventing stuck buttons across swaps).
+pub struct BridgeSeats {
+    pub seats: Seats,
+    order: EffectiveOrder,
+}
+
+impl BridgeSeats {
+    pub fn new(order: EffectiveOrder, connected: &[super::Controller]) -> Self {
+        let resolved = players::effective_order(&order.order, connected, order.dock_prefer_external);
+        let mode = if order.exact && !order.dock_prefer_external { Mode::Exact } else { Mode::Compact };
+        let seats = Seats::arrange(&resolved, connected, mode);
+        Self { seats, order }
+    }
+
+    /// Re-evaluates seats after a controller connect/disconnect. Returns a bitmask of changed seats.
+    pub fn on_roster(&mut self, connected: &[super::Controller]) -> u8 {
+        let before = self.seats.keys();
+        if self.order.dock_prefer_external {
+            let resolved = players::effective_order(&self.order.order, connected, true);
+            self.seats = Seats::arrange(&resolved, connected, Mode::Compact);
+        } else {
+            for c in connected {
+                self.seats.connect(c);
+            }
+            let gone: Vec<_> = (0..MAX)
+                .filter_map(|p| self.seats.get(p))
+                .filter(|c| !connected.iter().any(|n| n.key == c.key))
+                .map(|c| c.key.clone())
+                .collect();
+            for key in gone {
+                self.seats.disconnect(&key);
+            }
+        }
+        Self::diff_mask(&before, &self.seats.keys())
+    }
+
+    /// Applies a live [`EffectiveOrder`] update (e.g. dock/undock). Returns a bitmask of changed seats.
+    pub fn apply_order(&mut self, order: EffectiveOrder, connected: &[super::Controller]) -> u8 {
+        let before = self.seats.keys();
+        let resolved = players::effective_order(&order.order, connected, order.dock_prefer_external);
+        let mode = if order.exact && !order.dock_prefer_external { Mode::Exact } else { Mode::Compact };
+        self.seats = Seats::arrange(&resolved, connected, mode);
+        self.order = order;
+        Self::diff_mask(&before, &self.seats.keys())
+    }
+
+    fn diff_mask(before: &[String], after: &[String]) -> u8 {
+        let mut mask = 0u8;
+        for p in 0..MAX {
+            if before.get(p) != after.get(p) {
+                mask |= 1 << p;
+            }
+        }
+        mask
+    }
+}
+
 fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path, base: u16, _ids: std::fs::File, mut devices: Vec<VirtualDevice>) -> std::io::Result<i32> {
     install_sigcont_handler();
     let (tx, rx) = mpsc::channel();
     super::linux::supervise(move |e| tx.send(e).is_ok());
     let mut mux = Mux::default();
     while let Ok(e) = rx.try_recv() { mux.feed(e); }
-    let order = Order::load(data);
-    let mut seats = Seats::arrange(&order.order, &mux.controllers(), Mode::Compact);
+    let mut order_watch = EffectiveOrderWatch::new(data);
+    let mut bridge = BridgeSeats::new(order_watch.current().clone(), &mux.controllers());
     let mut games_rumble = GamesRumbleWatch::new(data);
     let worker = std::thread::spawn(move || {
         let mut last: [Option<(u32, [f32; 6])>; MAX] = Default::default();
@@ -344,6 +442,10 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
         loop {
             let now = Instant::now();
             games_rumble.look(now);
+            let mut flush_mask = 0u8;
+            if let Some(next_order) = order_watch.poll(now) {
+                flush_mask |= bridge.apply_order(next_order, &mux.controllers());
+            }
             let mut resumed = gate.observe(now, SIGCONT_SEQ.load(Ordering::SeqCst));
             let first = match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(e) => Some(e), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
@@ -355,10 +457,7 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
                 let roster = matches!(e, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
                 mux.feed(e);
                 if roster {
-                    let connected = mux.controllers();
-                    for c in &connected { seats.connect(c); }
-                    let gone: Vec<_> = (0..MAX).filter_map(|p| seats.get(p)).filter(|c| !connected.iter().any(|n| n.key == c.key)).map(|c| c.key.clone()).collect();
-                    for key in gone { seats.disconnect(&key); }
+                    flush_mask |= bridge.on_roster(&mux.controllers());
                 }
             };
             if let Some(e) = first {
@@ -367,22 +466,30 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
                     feed_event(e);
                 }
             }
-            crate::rumble::set_targets(std::array::from_fn(|p| match seats.get(p) {
+            crate::rumble::set_targets(std::array::from_fn(|p| match bridge.seats.get(p) {
                 Some(c) if c.is_builtin() => crate::rumble::Target::Motor,
                 Some(c) => crate::rumble::Target::Node(c.node.clone()),
                 None => crate::rumble::Target::None,
             }));
-            let held_buttons = (0..MAX).fold(0u32, |acc, p| acc | seats.get(p).map_or(0, |c| mux.buttons_of(&c.key)));
+            let held_buttons = (0..MAX).fold(0u32, |acc, p| acc | bridge.seats.get(p).map_or(0, |c| mux.buttons_of(&c.key)));
             let allow = gate.poll(after_wait, held_buttons);
             for p in 0..MAX {
                 if feedback[p].poll(&mut devices[p], p).is_err() { return; }
+                // Neutral button flush on any seat whose controller changed prevents stuck inputs across live swaps.
+                if flush_mask & (1 << p) != 0 {
+                    let neutral = (0u32, [0.0f32; 6]);
+                    if devices[p].emit(&events_for(neutral.0, neutral.1, &super::bindings::Layout::default())).is_err() {
+                        return;
+                    }
+                    last[p] = Some(neutral);
+                }
                 let state = if allow {
-                    seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or((0, [0.0; 6]))
+                    bridge.seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or((0, [0.0; 6]))
                 } else {
                     (0, [0.0; 6])
                 };
                 if resumed || last[p] != Some(state) {
-                    let layout = seats.get(p).map(|c| super::bindings::layout(&c.key)).unwrap_or_default();
+                    let layout = bridge.seats.get(p).map(|c| super::bindings::layout(&c.key)).unwrap_or_default();
                     if devices[p].emit(&events_for(state.0, state.1, &layout)).is_err() { return; }
                     last[p] = Some(state);
                 }
@@ -534,5 +641,44 @@ mod tests {
             matches!(synced.as_slice(), [PadEvent::Button { source: 0, button: Button::South, pressed: false }]),
             "expected BTN_SOUTH release, got {synced:?}"
         );
+    }
+
+    #[test]
+    fn bridge_seats_live_dock_swap_promotes_external_flushes_changed_seats_and_zero_lockout_recovers() {
+        let dir = crate::testutil::TestDir::new("pad-bridge-dock");
+        let eff_path = dir.join("effective-players.json");
+        let builtin = super::super::Controller::builtin();
+        let bt = super::super::Controller { key: "bt:a".into(), name: "DualSense".into(), gamepad: true, node: "/dev/input/event9".into() };
+        let both = vec![builtin.clone(), bt.clone()];
+
+        let mut watch = EffectiveOrderWatch::at(eff_path.clone(), &dir);
+        let mut bridge = BridgeSeats::new(watch.current().clone(), &both);
+        assert_eq!(bridge.seats.keys(), ["builtin", "bt:a", "", ""]);
+
+        // Dock live: write effective file, poll detects it, swaps seats and marks P1+P2 for neutral button flush.
+        EffectiveOrder { order: vec!["builtin".into()], dock_prefer_external: true, exact: false }
+            .write_at(&eff_path)
+            .unwrap();
+        let updated = watch.poll(Instant::now() + Duration::from_secs(1)).expect("order change detected");
+        let mask = bridge.apply_order(updated, &both);
+        assert_eq!(mask, 0b11, "both P1 and P2 changed and require neutral flush");
+        assert_eq!(bridge.seats.keys(), ["bt:a", "builtin", "", ""]);
+
+        // BT controller disconnects mid-game while docked -> builtin recovers P1 immediately (Zero-Lockout!).
+        let mask_dc = bridge.on_roster(&[builtin.clone()]);
+        assert_eq!(mask_dc, 0b11);
+        assert_eq!(bridge.seats.keys(), ["builtin", "", "", ""]);
+
+        // BT controller reconnects mid-game while docked -> promoted back to P1.
+        let mask_rc = bridge.on_roster(&both);
+        assert_eq!(mask_rc, 0b11);
+        assert_eq!(bridge.seats.keys(), ["bt:a", "builtin", "", ""]);
+
+        // Undock: clear effective file -> returns to builtin = P1.
+        EffectiveOrder::clear_at(&eff_path);
+        let reverted = watch.poll(Instant::now() + Duration::from_secs(2)).expect("undock detected");
+        let mask_out = bridge.apply_order(reverted, &both);
+        assert_eq!(mask_out, 0b11);
+        assert_eq!(bridge.seats.keys(), ["builtin", "bt:a", "", ""]);
     }
 }

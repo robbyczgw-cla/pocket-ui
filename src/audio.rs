@@ -164,9 +164,206 @@ pub fn set_headphone_pause(on: bool) {
     }
 }
 
-/// Effective linear gain for game PCM output: 0.0 while disconnect-muted, otherwise [`software_gain`].
+/// What the samples themselves are scaled by, for game PCM and UI sounds alike: the night steps ([`software_gain`]), and on
+/// BaseOS's TV/USB outputs their volume, mute, and mixer-init guard (`audio_route::digital_route_gain`).
+pub fn output_gain() -> f32 {
+    #[cfg(feature = "brick")]
+    { software_gain() * crate::audio_route::digital_route_gain() }
+    #[cfg(not(feature = "brick"))]
+    { software_gain() }
+}
+
+/// Same as [`output_gain`], bound to the stream's actually opened BaseOS target when known.
+#[cfg(feature = "brick")]
+pub fn output_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+    software_gain() * crate::audio_route::digital_route_gain_for(opened)
+}
+
+/// Effective linear gain for game PCM output: 0.0 while disconnect-muted, otherwise [`output_gain`].
 pub fn effective_gain() -> f32 {
-    if disconnect_muted() { 0.0 } else { software_gain() }
+    if disconnect_muted() { 0.0 } else { output_gain() }
+}
+
+/// Same as [`effective_gain`], bound to the stream's actually opened BaseOS target when known.
+#[cfg(feature = "brick")]
+pub fn effective_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+    if disconnect_muted() { 0.0 } else { output_gain_for(opened) }
+}
+
+/// Bounded retry policy when a busy USB-C DAC forced a temporary fallback open on `pipewire` (`Codec`).
+#[cfg(feature = "brick")]
+const USB_FALLBACK_MAX_RETRIES: u32 = 8;
+#[cfg(feature = "brick")]
+const USB_FALLBACK_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Tracks actual backend-opened target separately from desired route on Brick/BaseOS, handles bounded
+/// fallback retries for temporarily busy USB-C DACs, and enforces one shared disconnect-mute decision
+/// across both polling (`fit`) and write-error (`-ENODEV`) recovery paths before speaker playback opens.
+#[cfg(feature = "brick")]
+pub(crate) struct BaseosRouteState {
+    pub(crate) is_baseos: bool,
+    pub(crate) on_bt: bool,
+    pub(crate) opened_target: Option<crate::baseos::BaseosAudioTarget>,
+    pub(crate) desired_target: Option<crate::baseos::BaseosAudioTarget>,
+    pub(crate) fallback_retries: u32,
+    pub(crate) next_try: std::time::Instant,
+    pub(crate) reopen_now: bool,
+    pub(crate) bt_drop_latched: bool,
+}
+
+#[cfg(feature = "brick")]
+impl BaseosRouteState {
+    pub(crate) fn new(
+        is_baseos: bool,
+        on_bt: bool,
+        opened_target: Option<crate::baseos::BaseosAudioTarget>,
+        desired_target: Option<crate::baseos::BaseosAudioTarget>,
+        now: std::time::Instant,
+    ) -> Self {
+        let mut s = Self {
+            is_baseos,
+            on_bt,
+            opened_target,
+            desired_target,
+            fallback_retries: 0,
+            next_try: now,
+            reopen_now: false,
+            bt_drop_latched: false,
+        };
+        if s.is_baseos && s.opened_target != s.desired_target {
+            s.fallback_retries = 1;
+            s.next_try = now + USB_FALLBACK_RETRY_WAIT;
+        }
+        s
+    }
+
+    /// Shared Headphone-pause disconnect-mute decision used by BOTH polling (`fit`) and write-error
+    /// (`-ENODEV`) recovery before reopening (and again if fallback lands on `Codec` while sysfs lags).
+    pub(crate) fn maybe_latch_disconnect_mute(
+        &mut self,
+        prev: Option<&crate::baseos::BaseosAudioTarget>,
+        next: Option<&crate::baseos::BaseosAudioTarget>,
+        bt_now: bool,
+        before_queue: bool,
+        hp_pause: bool,
+        paused: bool,
+    ) -> bool {
+        let dropped_to_speaker = if self.is_baseos {
+            matches!(
+                (prev, next),
+                (
+                    Some(crate::baseos::BaseosAudioTarget::Bluetooth(_) | crate::baseos::BaseosAudioTarget::Usb { .. }),
+                    Some(crate::baseos::BaseosAudioTarget::Codec)
+                )
+            ) || (self.on_bt && !bt_now && next.is_none())
+        } else {
+            self.on_bt && !bt_now
+        };
+        if dropped_to_speaker && !self.bt_drop_latched && !before_queue && hp_pause && !paused {
+            set_disconnect_mute(true);
+            self.bt_drop_latched = true;
+            return true;
+        }
+        false
+    }
+
+    /// Evaluates whether the stream should reopen now (`should_reopen`, `moved`, `usb_sync_needed`).
+    pub(crate) fn plan_reopen(
+        &mut self,
+        ring_mismatch: bool,
+        next_baseos: Option<&crate::baseos::BaseosAudioTarget>,
+        bt_now: bool,
+        now: std::time::Instant,
+    ) -> (bool, bool, bool) {
+        let mut desired_changed = false;
+        let mut usb_sync = false;
+        if self.is_baseos {
+            if let Some(next) = next_baseos {
+                if self.desired_target.as_ref() != Some(next) {
+                    desired_changed = true;
+                    usb_sync = matches!(self.desired_target, Some(crate::baseos::BaseosAudioTarget::Usb { .. }))
+                        || matches!(next, crate::baseos::BaseosAudioTarget::Usb { .. });
+                    self.desired_target = Some(next.clone());
+                    self.fallback_retries = 0;
+                    self.next_try = now;
+                }
+            }
+        }
+        let desired_ref = next_baseos.or(self.desired_target.as_ref());
+        let actual_mismatch = self.is_baseos
+            && matches!((&self.opened_target, desired_ref), (Some(a), Some(b)) if a != b);
+        let bt_changed = bt_now != self.on_bt;
+        let moved = if self.is_baseos { actual_mismatch || bt_changed } else { bt_changed };
+        let retry_fallback = actual_mismatch && !desired_changed && !bt_changed && !ring_mismatch && !self.reopen_now;
+        let should_reopen = if retry_fallback {
+            self.fallback_retries < USB_FALLBACK_MAX_RETRIES && now >= self.next_try
+        } else {
+            (ring_mismatch || moved || self.reopen_now) && now >= self.next_try
+        };
+        (should_reopen, moved, usb_sync)
+    }
+
+    /// Runs the shared disconnect-mute check BEFORE reopening after a write failure (e.g. USB `-ENODEV`).
+    pub(crate) fn prepare_write_error_reopen(
+        &mut self,
+        next_baseos: Option<&crate::baseos::BaseosAudioTarget>,
+        bt_now: bool,
+        hp_pause: bool,
+        paused: bool,
+    ) -> bool {
+        let prev = self.opened_target.clone();
+        let muted = self.maybe_latch_disconnect_mute(prev.as_ref(), next_baseos, bt_now, false, hp_pause, paused);
+        if self.is_baseos {
+            if let Some(next) = next_baseos {
+                if self.desired_target.as_ref() != Some(next) {
+                    self.desired_target = Some(next.clone());
+                    self.fallback_retries = 0;
+                }
+            }
+            crate::audio_route::invalidate_digital_route_gain_cache();
+        }
+        muted
+    }
+
+    /// Records the backend's actually opened target (which may be `Codec` on busy-USB fallback).
+    /// Also catches slow-sysfs `-ENODEV` where desired still read `Usb` but backend fell back to `Codec`.
+    pub(crate) fn record_opened(
+        &mut self,
+        actual: Option<crate::baseos::BaseosAudioTarget>,
+        desired: Option<crate::baseos::BaseosAudioTarget>,
+        bt_now: bool,
+        before_queue: bool,
+        hp_pause: bool,
+        paused: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        let prev = self.opened_target.clone();
+        let muted = self.maybe_latch_disconnect_mute(prev.as_ref(), actual.as_ref(), bt_now, before_queue, hp_pause, paused);
+        self.reopen_now = false;
+        if let Some(ref d) = desired {
+            self.desired_target = Some(d.clone());
+        }
+        if let Some(t) = actual {
+            self.on_bt = matches!(t, crate::baseos::BaseosAudioTarget::Bluetooth(_));
+            let matched = self.desired_target.as_ref() == Some(&t);
+            self.opened_target = Some(t.clone());
+            if matched {
+                self.fallback_retries = 0;
+                self.bt_drop_latched = false;
+            } else {
+                self.fallback_retries = self.fallback_retries.saturating_add(1);
+                self.next_try = now + USB_FALLBACK_RETRY_WAIT;
+                if matches!(t, crate::baseos::BaseosAudioTarget::Codec) {
+                    self.bt_drop_latched = false;
+                }
+            }
+        } else {
+            self.on_bt = bt_now;
+            self.bt_drop_latched = false;
+        }
+        crate::audio_route::invalidate_digital_route_gain_cache();
+        muted
+    }
 }
 
 /// RAII scope giving the current test thread (and any worker threads it spawns) an isolated, clean-default
@@ -181,6 +378,16 @@ impl GainTestGuard {
     pub(crate) fn lock() -> Self {
         Self { _scope: bind_test_gain_state(Arc::new(TestGainState::default())) }
     }
+}
+
+/// Applies `target_gain` to the next PCM block and updates `current_gain`.
+/// Drops straight to exact digital zeros on the very first block whenever `target_gain` reaches silence
+/// (external mute, 0%, disconnect-mute, or uninitialized USB DAC), while preserving smooth click-free
+/// ramps between non-zero levels.
+pub(crate) fn apply_block_gain(samples: &mut [i16], current_gain: &mut f32, target_gain: f32) {
+    let start = if target_gain <= 0.0001 { 0.0 } else { *current_gain };
+    apply_gain(samples, start, target_gain);
+    *current_gain = target_gain;
 }
 
 /// Scales interleaved stereo `i16` frames in place from linear gain `from` to `to` with a smooth per-frame ramp
@@ -424,12 +631,64 @@ fn open_sink_until(ring: Ring, stop: Option<&std::sync::atomic::AtomicBool>) -> 
 /// The game's own stream, at its start and when it is opened again. On Android it also keeps its numbers for the
 /// player's log line (`platform::android::audio_line`); on Linux it also attempts bounded PipeWire recovery.
 fn open_game_until(ring: Ring, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Sink> {
+    #[cfg(target_os = "linux")]
+    #[allow(unused_mut)]
+    let mut sink = wait_for_chip(|| open_sink_until(ring, stop), chip_wait(), CHIP_RETRY_EVERY, stop)?;
+    #[cfg(not(target_os = "linux"))]
     #[allow(unused_mut)]
     let mut sink = open_sink_until(ring, stop)?;
     #[cfg(target_os = "android")]
     sink.report_as_game();
     Some(sink)
 }
+/// How long a game waits for the sound chip where one program at a time has it (`chip_wait`).
+#[cfg(target_os = "linux")]
+const CHIP_WAIT: std::time::Duration = std::time::Duration::from_millis(3000);
+#[cfg(target_os = "linux")]
+const CHIP_RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// BaseOS on the H700: its kernel has no System V IPC, so ALSA cannot mix (no dmix) and pocket-ui's menu sounds and the
+/// game take turns on the chip (`deploy/baseos/asoundrc`). The menu closes its stream as the game starts, but the launch
+/// click may still be playing: the game waits for the chip a little instead of starting without sound. Elsewhere a
+/// mixer or PipeWire shares the chip, and nothing waits.
+#[cfg(target_os = "linux")]
+fn chip_wait() -> std::time::Duration {
+    chip_wait_on(crate::device::baseos_host())
+}
+
+#[cfg(target_os = "linux")]
+fn chip_wait_on(baseos: bool) -> std::time::Duration {
+    if baseos { CHIP_WAIT } else { std::time::Duration::ZERO }
+}
+
+/// `open` until it gives a stream, every `every` for at most `wait` (stopped early by `stop`); one try when `wait` is zero.
+#[cfg(target_os = "linux")]
+fn wait_for_chip<O>(
+    mut open: impl FnMut() -> Option<O>,
+    wait: std::time::Duration,
+    every: std::time::Duration,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<O> {
+    let t0 = std::time::Instant::now();
+    let mut tries = 0u32;
+    loop {
+        tries += 1;
+        if let Some(sink) = open() {
+            if tries > 1 {
+                println!("audio: the sound chip was free after {} ms", t0.elapsed().as_millis());
+            }
+            return Some(sink);
+        }
+        if t0.elapsed() >= wait || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            if !wait.is_zero() {
+                eprintln!("audio: the sound chip stayed busy for {} ms; the game starts without sound", t0.elapsed().as_millis());
+            }
+            return None;
+        }
+        sleep_until(every.min(wait.saturating_sub(t0.elapsed())), stop);
+    }
+}
+
 /// A new stream after the old one failed, tried for `REOPEN_FOR`; None when none comes or the audio is being closed.
 fn reopen_stream(reopen: &impl Fn(Ring) -> Option<Sink>, ring: Ring, stopped: &impl Fn() -> bool) -> Option<Sink> {
     let t0 = std::time::Instant::now();
@@ -1117,48 +1376,126 @@ impl Audio {
                     }
                 };
                 // The Brick also opens it again when the headphones came or went: ALSA's "pipewire" then names BlueALSA or the
-                // chip (`audio_route::brick_route`). A headset whose stream won't open yet is tried again every half second.
+                // chip (`audio_route::brick_route`). BaseOS additionally tracks live USB-C audio hotplug every 250 ms via sysfs
+                // and keeps actual backend target separate from desired route for bounded busy-USB retries.
                 #[cfg(feature = "brick")]
-                let mut on_bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
+                let is_baseos = crate::baseos::host() && sink.opened_baseos_target().is_some();
                 #[cfg(feature = "brick")]
-                let next_try = std::cell::Cell::new(std::time::Instant::now());
-                // Back from a suspend (`hold`): the closed stream is replaced on the route of now, which may have changed meanwhile.
+                let initial_desired = is_baseos.then(crate::baseos::active_audio_target);
                 #[cfg(feature = "brick")]
-                let reopen_now = std::cell::Cell::new(false);
-                // Headphone pause latched its mute for the current Bluetooth drop (`set_disconnect_mute`).
+                let initial_opened = if is_baseos {
+                    sink.opened_baseos_target().or_else(|| initial_desired.clone())
+                } else {
+                    None
+                };
                 #[cfg(feature = "brick")]
-                let bt_drop_latched = std::cell::Cell::new(false);
+                let route_state = std::cell::RefCell::new(BaseosRouteState::new(
+                    is_baseos,
+                    fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed)),
+                    initial_opened,
+                    initial_desired,
+                    std::time::Instant::now(),
+                ));
                 #[cfg(feature = "brick")]
-                let mut fit = |sink: &mut Sink, before_queue: bool| {
+                let mut last_target_check = std::time::Instant::now();
+                #[cfg(feature = "brick")]
+                let mut fit = |sink: &mut Sink, before_queue: bool| -> bool {
                     let want = Route::ring(&fl);
                     let bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
-                    let moved = bt != on_bt;
-                    if (sink.ring().is_some_and(|r| r != want) || moved || reopen_now.get()) && std::time::Instant::now() >= next_try.get() {
-                        // On Brick, Bluetooth headphones dropping falls back to the built-in speaker: latch immediate
-                        // silence before reopening on the speaker when Headphone pause is enabled. Once per drop: a
-                        // speaker stream that only opens on a later try must not mute again after the player resumed.
-                        if moved && on_bt && !bt && !bt_drop_latched.get() && !before_queue && headphone_pause() && !p.load(Ordering::Relaxed) {
-                            set_disconnect_mute(true);
-                            bt_drop_latched.set(true);
+                    let now = std::time::Instant::now();
+                    let check_now = {
+                        let st = route_state.borrow();
+                        is_baseos
+                            && (before_queue
+                                || st.reopen_now
+                                || bt != st.on_bt
+                                || last_target_check.elapsed() >= std::time::Duration::from_millis(250))
+                    };
+                    let next_baseos = if check_now {
+                        last_target_check = now;
+                        Some(crate::baseos::active_audio_target())
+                    } else {
+                        None
+                    };
+                    let (should_reopen, moved, usb_sync) = route_state.borrow_mut().plan_reopen(
+                        sink.ring().is_some_and(|r| r != want),
+                        next_baseos.as_ref(),
+                        bt,
+                        now,
+                    );
+                    if usb_sync {
+                        crate::baseos::sync_volume_async();
+                    }
+                    if !should_reopen {
+                        return false;
+                    }
+                    // A new buffer on the same device (or any exclusive BaseOS move): close the old ALSA stream first so
+                    // an exclusive PCM never refuses the next open with EBUSY and a hotplugged speaker is silent first.
+                    if (!moved || is_baseos) && (sink.is_native_brick_pcm() || (sink.is_alsa() && crate::audio_route::native_alsa_host())) {
+                        sink.close();
+                    }
+                    // Headphones (Bluetooth or USB-C) dropping fall back to the built-in speaker: latch immediate
+                    // silence before reopening on the speaker when Headphone pause is enabled.
+                    {
+                        let mut st = route_state.borrow_mut();
+                        let prev = st.opened_target.clone();
+                        let desired_for_mute = next_baseos.clone().or_else(|| st.desired_target.clone());
+                        if moved {
+                            st.maybe_latch_disconnect_mute(
+                                prev.as_ref(),
+                                desired_for_mute.as_ref(),
+                                bt,
+                                before_queue,
+                                headphone_pause(),
+                                p.load(Ordering::Relaxed),
+                            );
                         }
-                        if let Some(mut new) = reopen(want, &writer_stop) {
-                            reopen_now.set(false);
-                            new.observe(writer_diagnostics.clone());
-                            println!("audio: {want:?} buffer ({} ms){}", want.us() / 1000, if moved { if bt { ", to the headphones" } else { ", to the speaker" } } else { "" });
-                            *sink = new;
-                            on_bt = bt;
-                            bt_drop_latched.set(false);
-                            // A native PCM starts its hardware clock on these
-                            // writes. Leave it prepared across the startup queue
-                            // wait or while still paused; prefill runs once play
-                            // resumes. Pulse/BlueALSA still link right away.
-                            let keep_prepared = sink.is_native_brick_pcm() && (before_queue || p.load(Ordering::Acquire));
-                            if !keep_prepared {
-                                prefill(sink);
-                            }
+                    }
+                    if let Some(mut new) = reopen(want, &writer_stop) {
+                        new.observe(writer_diagnostics.clone());
+                        let desired = next_baseos.or_else(|| route_state.borrow().desired_target.clone());
+                        let actual = if is_baseos {
+                            new.opened_baseos_target().or_else(|| desired.clone())
                         } else {
-                            next_try.set(std::time::Instant::now() + std::time::Duration::from_millis(500));
+                            None
+                        };
+                        let dest_note = if !moved {
+                            ""
+                        } else if let Some(ref t) = actual {
+                            match t {
+                                crate::baseos::BaseosAudioTarget::Bluetooth(_) => ", to Bluetooth headphones",
+                                crate::baseos::BaseosAudioTarget::Usb { .. } => ", to USB audio",
+                                crate::baseos::BaseosAudioTarget::Hdmi => ", to HDMI",
+                                crate::baseos::BaseosAudioTarget::Codec => ", to the speaker",
+                            }
+                        } else if bt {
+                            ", to the headphones"
+                        } else {
+                            ", to the speaker"
+                        };
+                        println!("audio: {want:?} buffer ({} ms){dest_note}", want.us() / 1000);
+                        *sink = new;
+                        route_state.borrow_mut().record_opened(
+                            actual,
+                            desired,
+                            bt,
+                            before_queue,
+                            headphone_pause(),
+                            p.load(Ordering::Relaxed),
+                            std::time::Instant::now(),
+                        );
+                        // A native PCM starts its hardware clock on these
+                        // writes. Leave it prepared across the startup queue
+                        // wait or while still paused; prefill runs once play
+                        // resumes. Pulse/BlueALSA still link right away.
+                        let keep_prepared = sink.is_native_brick_pcm() && (before_queue || p.load(Ordering::Acquire));
+                        if !keep_prepared {
+                            prefill(sink);
                         }
+                        true
+                    } else {
+                        route_state.borrow_mut().next_try = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                        false
                     }
                 };
                 // Opened again before the queue fills, not after: the silence in it blocks until WirePlumber has linked
@@ -1207,6 +1544,9 @@ impl Audio {
                 // restored SPU packet. A pause before the first sample stays silent too.
                 let mut was_paused = true;
                 // Track live gain across chunks so night-volume steps and disconnect mutes ramp without clicks.
+                #[cfg(feature = "brick")]
+                let mut current_gain = effective_gain_for(route_state.borrow().opened_target.as_ref());
+                #[cfg(not(feature = "brick"))]
                 let mut current_gain = effective_gain();
                 // This game's queue grew once already (a later game in the same process may grow again).
                 let mut grew = false;
@@ -1231,9 +1571,14 @@ impl Audio {
                         if stopped() {
                             break;
                         }
-                        reopen_now.set(true);
-                        next_try.set(std::time::Instant::now());
-                        fit(&mut sink, false);
+                        {
+                            let mut st = route_state.borrow_mut();
+                            st.reopen_now = true;
+                            st.next_try = std::time::Instant::now();
+                        }
+                        if fit(&mut sink, false) {
+                            current_gain = effective_gain_for(route_state.borrow().opened_target.as_ref());
+                        }
                         was_paused = true;
                         crate::trace::step("audio: open again after sleep");
                         // A freshly reopened native Brick PCM is already prepared with its clock stopped:
@@ -1318,20 +1663,63 @@ impl Audio {
                             }
                         }
                     }
+                    #[cfg(feature = "brick")]
+                    let target_gain = effective_gain_for(route_state.borrow().opened_target.as_ref());
+                    #[cfg(not(feature = "brick"))]
                     let target_gain = effective_gain();
-                    apply_gain(&mut chunk, current_gain, target_gain);
-                    current_gain = target_gain;
+                    apply_block_gain(&mut chunk, &mut current_gain, target_gain);
                     crate::mark!("audio-write", "queued={} state={}", q.lock().unwrap().len() / 2,
                         health.state.load(Ordering::Relaxed));
                     // Blocks until the server has room: this thread runs at the sound card's pace.
                     if !sink.write(&chunk) {
-                        // The stream is gone (the sound server was restarted, say around a deep sleep): a new one,
-                        // instead of a game without sound until it is started again.
-                        let reopen_now = |r: Ring| reopen(r, &writer_stop);
-                        match reopen_stream(&reopen_now, Route::ring(&fl), &stopped) {
+                        // The stream is gone (the sound server was restarted, say around a deep sleep, or a
+                        // USB-C DAC unplugged with -ENODEV): close first, run the SAME disconnect-mute decision
+                        // before reopening on the speaker, then reopen.
+                        #[cfg(feature = "brick")]
+                        let (err_bt, err_desired) = {
+                            sink.close();
+                            let bt_now = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
+                            let desired = is_baseos.then(crate::baseos::active_audio_target);
+                            let muted = route_state.borrow_mut().prepare_write_error_reopen(
+                                desired.as_ref(),
+                                bt_now,
+                                headphone_pause(),
+                                p.load(Ordering::Relaxed),
+                            );
+                            if muted {
+                                current_gain = 0.0;
+                            }
+                            if is_baseos {
+                                crate::baseos::sync_volume_async();
+                            }
+                            (bt_now, desired)
+                        };
+                        let reopen_now_fn = |r: Ring| reopen(r, &writer_stop);
+                        match reopen_stream(&reopen_now_fn, Route::ring(&fl), &stopped) {
                             Some(mut new) => {
                                 new.observe(writer_diagnostics.clone());
+                                #[cfg(feature = "brick")]
+                                let actual = if is_baseos {
+                                    new.opened_baseos_target().or_else(|| err_desired.clone())
+                                } else {
+                                    None
+                                };
                                 sink = new;
+                                #[cfg(feature = "brick")]
+                                {
+                                    route_state.borrow_mut().record_opened(
+                                        actual,
+                                        err_desired,
+                                        err_bt,
+                                        false,
+                                        headphone_pause(),
+                                        p.load(Ordering::Relaxed),
+                                        std::time::Instant::now(),
+                                    );
+                                    // Snap gain to the new sink's target immediately (0.0 for disconnect-muted speaker
+                                    // or uninitialized USB DAC) so no old 1.0 leaks across a first-chunk ramp.
+                                    current_gain = effective_gain_for(route_state.borrow().opened_target.as_ref());
+                                }
                                 // Re-sync PipeWire quantum and `small` ring policy after a sound-server restart.
                                 #[cfg(target_os = "linux")]
                                 if let Some(wake) = route_wake.as_ref() {
@@ -1360,6 +1748,11 @@ impl Audio {
                     if written.is_multiple_of(32) {
                         lat.store(sink.latency_us(), Ordering::Relaxed);
                     }
+                    #[cfg(feature = "brick")]
+                    if fit(&mut sink, false) {
+                        current_gain = effective_gain_for(route_state.borrow().opened_target.as_ref());
+                    }
+                    #[cfg(not(feature = "brick"))]
                     fit(&mut sink, false);
                     #[cfg(feature = "brick")]
                     if paused && sink.park_after_pause() {
@@ -1488,6 +1881,17 @@ impl Audio {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         true
+    }
+
+    /// The pause menu opens (`menu_open`) or closes. Where one stream holds the sound chip (`audio_route::exclusive_pcm_host`,
+    /// BaseOS: no dmix) the game's stream closes for the menu, whose sounds could not open otherwise (EBUSY), and opens
+    /// again after it; elsewhere it stays open and quiet (`pause`). True once closed (or nothing to do).
+    #[cfg(feature = "brick")]
+    pub fn release_for_menu(&self, menu_open: bool) -> bool {
+        if !crate::audio_route::exclusive_pcm_host() {
+            return true;
+        }
+        self.hold(menu_open)
     }
 
     /// The queue the rate control steers towards now, in frames (`target_frames`).
@@ -2756,6 +3160,214 @@ mod tests {
         assert_eq!(audio.diagnostics()["backend"]["alsa"]["xrun_errors"], 0);
     }
 
+    /// An exclusive PCM for the tests below: a second open while one is open is refused, as the chip refuses it (EBUSY)
+    /// on BaseOS, where ALSA has no dmix. `dies_after`: the first stream's writes fail for good after that many.
+    #[cfg(feature = "brick")]
+    struct Exclusive {
+        held: std::sync::atomic::AtomicBool,
+        opens: AtomicUsize,
+        rings: Mutex<Vec<Ring>>,
+        sound_after_reopen: AtomicUsize,
+        dies_after: usize,
+    }
+
+    #[cfg(feature = "brick")]
+    mod exclusive_pcm {
+        use super::*;
+        pub(super) struct Pcm {
+            pub(super) dev: &'static Exclusive,
+            pub(super) n: usize,
+            pub(super) writes: usize,
+        }
+        pub(super) unsafe extern "C" fn write(p: *mut c_void, samples: *const c_void, frames: c_ulong) -> c_long {
+            let pcm = unsafe { &mut *p.cast::<Pcm>() };
+            pcm.writes += 1;
+            if pcm.n == 1 && pcm.dev.dies_after > 0 && pcm.writes > pcm.dev.dies_after {
+                return -5;
+            }
+            let samples = unsafe { std::slice::from_raw_parts(samples.cast::<i16>(), frames as usize * 2) };
+            if pcm.n >= 2 && samples.iter().any(|&s| s != 0) {
+                pcm.dev.sound_after_reopen.fetch_add(1, Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frames as c_long
+        }
+        pub(super) unsafe extern "C" fn recover(_: *mut c_void, err: c_int, _: c_int) -> c_int { err }
+        pub(super) unsafe extern "C" fn control(_: *mut c_void) -> c_int { 0 }
+        pub(super) unsafe extern "C" fn close(p: *mut c_void) -> c_int {
+            let pcm = unsafe { Box::from_raw(p.cast::<Pcm>()) };
+            pcm.dev.held.store(false, Ordering::SeqCst);
+            0
+        }
+        pub(super) fn open(dev: &'static Exclusive, ring: Ring, native: bool) -> Option<Sink> {
+            if dev.held.swap(true, Ordering::SeqCst) {
+                return None;
+            }
+            let n = dev.opens.fetch_add(1, Ordering::SeqCst) + 1;
+            dev.rings.lock().unwrap().push(ring);
+            Some(Sink::Alsa {
+                _lib: None,
+                pcm: Box::into_raw(Box::new(Pcm { dev, n, writes: 0 })).cast(),
+                writei: write,
+                recover,
+                delay: fake_delay,
+                close,
+                ring,
+                observation: if native {
+                    crate::platform::audio_backend::Observation::with_native_pause(control, control)
+                } else {
+                    Default::default()
+                },
+            })
+        }
+    }
+
+    /// BaseOS, a game's stream fails for good (its recovery fails too): the writer opens a new one on the same chip. Red
+    /// before: the failed stream still held the exclusive PCM, every new open was refused for the whole reopen window, and
+    /// the game went on without sound.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_failed_exclusive_stream_is_closed_before_the_writer_opens_a_new_one() {
+        static DEV: Exclusive = Exclusive {
+            held: std::sync::atomic::AtomicBool::new(false),
+            opens: AtomicUsize::new(0),
+            rings: Mutex::new(Vec::new()),
+            sound_after_reopen: AtomicUsize::new(0),
+            dies_after: 6,
+        };
+        fn open(ring: Ring) -> Option<Sink> { exclusive_pcm::open(&DEV, ring, false) }
+        let mut audio = Audio::start(open(Ring::Short).unwrap(), 48000.0, false, None, open);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while DEV.sound_after_reopen.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "no game sound after the stream failed: opens {}", DEV.opens.load(Ordering::SeqCst));
+            audio.push(&vec![900i16; 800 * 2]);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert_eq!(DEV.opens.load(Ordering::SeqCst), 2, "one new stream, opened once the old one was gone");
+        drop(audio);
+    }
+
+    /// BaseOS, the keeper moves the game's stream to the cycle buffer on the same chip: the old buffer is closed first, so the
+    /// new one opens. Red before: the new stream was opened while the old one still held the chip (EBUSY, every half second
+    /// for the whole game) and the game stayed on the old buffer.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn an_exclusive_stream_changes_its_buffer_without_refusing_itself() {
+        static DEV: Exclusive = Exclusive {
+            held: std::sync::atomic::AtomicBool::new(false),
+            opens: AtomicUsize::new(0),
+            rings: Mutex::new(Vec::new()),
+            sound_after_reopen: AtomicUsize::new(0),
+            dies_after: 0,
+        };
+        fn open(ring: Ring) -> Option<Sink> { exclusive_pcm::open(&DEV, ring, true) }
+        let route = Route { small: Arc::new(AtomicBool::new(false)), decided: Arc::new(AtomicBool::new(true)), bluetooth: Arc::new(AtomicBool::new(false)) };
+        let mut audio = Audio::start_with(open(Ring::Short).unwrap(), 48000.0, false, None, Some(route), open);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while DEV.sound_after_reopen.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the cycle buffer never opened: {:?}", DEV.rings.lock().unwrap());
+            audio.push(&vec![900i16; 800 * 2]);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert_eq!(*DEV.rings.lock().unwrap(), vec![Ring::Short, Ring::Cycle]);
+        drop(audio);
+    }
+
+    /// BaseOS, the pause menu opens over a game: the game's stream gives the chip up, so the menu's own sounds open (no
+    /// dmix there), and the game sounds again after the menu closed. Red before: the paused stream kept the chip and every
+    /// menu sound was refused (EBUSY).
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_pause_menu_gets_the_exclusive_chip_and_the_game_gets_it_back() {
+        static DEV: Exclusive = Exclusive {
+            held: std::sync::atomic::AtomicBool::new(false),
+            opens: AtomicUsize::new(0),
+            rings: Mutex::new(Vec::new()),
+            sound_after_reopen: AtomicUsize::new(0),
+            dies_after: 0,
+        };
+        const CHILD: &str = "POCKETUI_TEST_PAUSE_MENU_CHIP";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["audio::tests::the_pause_menu_gets_the_exclusive_chip_and_the_game_gets_it_back", "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .env("POCKETUI_HOST", "baseos")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        fn open(ring: Ring) -> Option<Sink> { exclusive_pcm::open(&DEV, ring, true) }
+        let mut audio = Audio::start(open(Ring::Short).unwrap(), 48000.0, false, None, open);
+        for _ in 0..6 {
+            audio.push(&vec![700i16; 800 * 2]);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        audio.pause(true);
+        assert!(audio.release_for_menu(true), "the stream closed for the menu");
+        let menu = exclusive_pcm::open(&DEV, Ring::Short, false);
+        assert!(menu.is_some(), "the pause menu's sound could not open the chip");
+        drop(menu);
+        audio.release_for_menu(false);
+        audio.pause(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while DEV.sound_after_reopen.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the game never sounded again after the menu");
+            audio.push(&vec![700i16; 800 * 2]);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        drop(audio);
+    }
+
+    /// BaseOS on a TV: the game's samples follow the volume keys and mute (the HDMI PCM has no mixer), and come back at
+    /// the speaker's own level once the sound returns to the panel. Red before: the TV played every game at full level,
+    /// muted or not.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn game_sound_on_the_tv_follows_volume_and_mute_and_returns_whole_to_the_panel() {
+        const CHILD: &str = "POCKETUI_TEST_HDMI_GAME_GAIN";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let dir = crate::testutil::TestDir::new("hdmi-game-gain");
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["audio::tests::game_sound_on_the_tv_follows_volume_and_mute_and_returns_whole_to_the_panel", "--exact", "--nocapture"])
+                .env(CHILD, &*dir)
+                .env("POCKETUI_HOST", "baseos")
+                .env("BASEOS_RUN", dir.join("run"))
+                .env("BASEOS_STATE", dir.join("state"))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let (run, state) = (dir.join("run"), dir.join("state"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let set = |route: &str, pct: u8, muted: bool| {
+            std::fs::write(run.join("audio-route"), format!("{route}\n")).unwrap();
+            std::fs::write(state.join("baseos-volume"), format!("{pct}\n")).unwrap();
+            if muted { std::fs::write(state.join("baseos-muted"), "").unwrap(); } else { let _ = std::fs::remove_file(state.join("baseos-muted")); }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        };
+        let _gain = GainTestGuard::lock();
+        let (mut audio, captured) = capturing_audio_pipeline();
+        let tone: Vec<i16> = (0..800).flat_map(|i| { let s = if i % 2 == 0 { 16_000 } else { -16_000 }; [s, s] }).collect();
+        set("ahubhdmi", 100, false);
+        let full = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!(full > 15_000, "100 % on the TV is the whole level: {full}");
+        set("ahubhdmi", 50, false);
+        let half = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!(half > 0 && f32::from(half) < f32::from(full) * 0.1, "50 % on the TV: {half} of {full}");
+        set("ahubhdmi", 80, true);
+        assert_eq!(measure_settled_peak(&mut audio, &captured, &tone), 0, "muted on the TV: true zeros");
+        set("audiocodec", 50, false);
+        let panel = measure_settled_peak(&mut audio, &captured, &tone);
+        assert!(panel > 15_000, "back on the panel the speaker's mixer has the level: {panel}");
+        drop(audio);
+    }
+
     #[cfg(feature = "brick")]
     #[test]
     fn a_slow_brick_reopen_keeps_the_first_resumed_game_sound() {
@@ -3725,6 +4337,38 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_game_waits_for_the_sound_chip_the_menu_still_holds() {
+        use std::time::Duration;
+        // BaseOS: no dmix, the launch click still has the chip for the first tries; the game's stream comes after it.
+        let mut tries = 0;
+        let got = wait_for_chip(|| { tries += 1; (tries >= 4).then_some(tries) }, Duration::from_millis(2000), Duration::from_millis(5), None);
+        assert_eq!(got, Some(4), "the game gets its stream once the chip is free");
+        // Elsewhere (a mixer shares the chip): one try, no waiting.
+        let mut tries = 0;
+        let t0 = std::time::Instant::now();
+        assert_eq!(wait_for_chip(|| { tries += 1; None::<u32> }, Duration::ZERO, Duration::from_millis(5), None), None);
+        assert_eq!(tries, 1);
+        assert!(t0.elapsed() < Duration::from_millis(50));
+        // A chip that never frees: bounded, then the game goes on without sound.
+        let t0 = std::time::Instant::now();
+        assert_eq!(wait_for_chip(|| None::<u32>, Duration::from_millis(120), Duration::from_millis(10), None), None);
+        assert!(t0.elapsed() >= Duration::from_millis(120) && t0.elapsed() < Duration::from_millis(600), "{:?}", t0.elapsed());
+        // A stop (SIGTERM while the game starts) ends the wait at once.
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        assert_eq!(wait_for_chip(|| None::<u32>, Duration::from_secs(5), Duration::from_millis(10), Some(&stop)), None);
+        assert!(t0.elapsed() < Duration::from_millis(100));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_baseos_waits_for_the_chip() {
+        assert_eq!(chip_wait_on(true), CHIP_WAIT);
+        assert_eq!(chip_wait_on(false), std::time::Duration::ZERO);
+    }
+
     /// Startup audio open must enforce a hard total recovery budget (never blocking game launch for 18 s
     /// when `systemctl` hangs) and abort immediately when `stop` is raised during recovery or retries.
     #[cfg(target_os = "linux")]
@@ -4251,4 +4895,65 @@ fn apply_gain_attenuates_real_pcm_to_50_25_10_percent_and_ramps_without_clicks()
         assert!(delta <= 50, "per-frame ramp jump {delta} too steep");
         assert!(pair[1][0] <= pair[0][0], "ramp must decrease monotonically");
     }
+}
+
+#[cfg(all(test, feature = "brick"))]
+#[test]
+fn baseos_route_state_retries_busy_usb_bounded_and_mutes_on_enodev_before_speaker_open() {
+    use crate::baseos::BaseosAudioTarget::{Codec, Usb};
+    let _guard = GainTestGuard::lock();
+    let t0 = std::time::Instant::now();
+    let usb = Usb { card: 3, device: 0 };
+
+    // 1. Busy USB DAC fell back to Codec on open: actual (Codec) != desired (Usb).
+    //    Without any new hotplug event, plan_reopen retries bounded times at 500 ms intervals,
+    //    switches to Usb once free, and stops retrying if the DAC stays broken past the cap.
+    let mut st = BaseosRouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
+    assert_eq!(st.opened_target, Some(Codec));
+    assert_eq!(st.desired_target, Some(usb.clone()));
+    assert!(!st.plan_reopen(false, Some(&usb), false, t0 + std::time::Duration::from_millis(100)).0,
+        "backoff must hold until retry interval elapses");
+    assert!(st.plan_reopen(false, Some(&usb), false, t0 + USB_FALLBACK_RETRY_WAIT).0,
+        "busy USB fallback must retry without any new hotplug event");
+    // Simulate USB now free -> backend reports actual Usb -> retries reset to 0 and no further reopens.
+    st.record_opened(Some(usb.clone()), Some(usb.clone()), false, false, true, false, t0 + USB_FALLBACK_RETRY_WAIT);
+    assert_eq!(st.opened_target, Some(usb.clone()));
+    assert_eq!(st.fallback_retries, 0);
+    assert!(!st.plan_reopen(false, Some(&usb), false, t0 + USB_FALLBACK_RETRY_WAIT * 2).0);
+
+    // Exhaust retry budget when USB stays permanently busy -> stops reopening after USB_FALLBACK_MAX_RETRIES.
+    let mut st_cap = BaseosRouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
+    let mut now = t0;
+    let mut attempts = 0;
+    for _ in 0..20 {
+        now += USB_FALLBACK_RETRY_WAIT;
+        if st_cap.plan_reopen(false, Some(&usb), false, now).0 {
+            attempts += 1;
+            st_cap.record_opened(Some(Codec), Some(usb.clone()), false, false, false, false, now);
+        }
+    }
+    assert_eq!(attempts, USB_FALLBACK_MAX_RETRIES - 1, "fallback retries must be strictly bounded");
+
+    // 2. USB unplug mid-write (-ENODEV) with Headphone pause enabled:
+    //    prepare_write_error_reopen MUST latch disconnect mute BEFORE reopening speaker,
+    //    so the very first PCM chunk written to the speaker is all zeros!
+    set_headphone_pause(true);
+    set_disconnect_mute(false);
+    let mut st_err = BaseosRouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
+    assert!(st_err.prepare_write_error_reopen(Some(&Codec), false, true, false));
+    assert!(disconnect_muted(), "-ENODEV to Codec must latch disconnect mute before speaker opens");
+    let mut first_speaker_chunk = vec![15_000i16; 64];
+    let g = effective_gain_for(Some(&Codec));
+    assert_eq!(g, 0.0, "effective gain on disconnect-muted speaker must be 0.0");
+    apply_gain(&mut first_speaker_chunk, g, g);
+    assert!(first_speaker_chunk.iter().all(|&s| s == 0), "first speaker PCM block must be digital zeros");
+
+    // 3. Slow-sysfs -ENODEV: active_audio_target() still reports Usb for a few ms, so prepare sees Usb,
+    //    but backend open fails on USB and falls back to Codec -> record_opened STILL latches mute!
+    set_disconnect_mute(false);
+    let mut st_lag = BaseosRouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
+    assert!(!st_lag.prepare_write_error_reopen(Some(&usb), false, true, false));
+    assert!(!disconnect_muted());
+    assert!(st_lag.record_opened(Some(Codec), Some(usb.clone()), false, false, true, false, t0));
+    assert!(disconnect_muted(), "fallback to Codec after -ENODEV with lagging sysfs must still latch disconnect mute");
 }

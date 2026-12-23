@@ -5,10 +5,29 @@
 # /etc/wifi/wpa_supplicant.conf (`save_config`), as any Wi-Fi setup on the Brick does. FIRST VERSION: written from nmcli's
 # documented output and wpa_cli's, tested against a fake wpa_cli; not yet run against the real supplicant (docs/TRIMUI-BRICK-STANDALONE.md).
 WPA_CLI=${BRICK_WPA_CLI:-wpa_cli}
+WPA_TIMEOUT=${BRICK_WPA_TIMEOUT:-5}
 SOCKETS=${BRICK_WPA_SOCKETS:-/etc/wifi/sockets}
 IFACE=${BRICK_WIFI_IFACE:-wlan0}
 RFKILL=${BRICK_RFKILL:-/sys/class/rfkill}
-wpa() { "$WPA_CLI" -p "$SOCKETS" -i "$IFACE" "$@" 2>/dev/null; }
+# Bound every wpa_cli call so a stalled supplicant during suspend or radio reset never hangs Wi-Fi queries.
+wpa() {
+  "$WPA_CLI" -p "$SOCKETS" -i "$IFACE" "$@" 2>/dev/null &
+  _wp=$!
+  (
+    _n=0; _max=$((WPA_TIMEOUT * 10))
+    while [ "$_n" -lt "$_max" ]; do
+      kill -0 "$_wp" 2>/dev/null || exit 0
+      sleep 0.1
+      _n=$((_n + 1))
+    done
+    kill -KILL "$_wp" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  _wt=$!
+  wait "$_wp"
+  _wrc=$?
+  kill -KILL "$_wt" 2>/dev/null; wait "$_wt" 2>/dev/null
+  return "$_wrc"
+}
 esc() { sed -e 's/\\/\\\\/g' -e 's/:/\\:/g'; }
 
 terse=0; fields=; gfields=; wait_s=30
@@ -47,8 +66,9 @@ radio_on() {
 wait_connected() { # seconds
   n=0
   while [ "$n" -lt "$1" ]; do
-    [ "$(state)" = COMPLETED ] && return 0
-    case "$(state)" in 4WAY_HANDSHAKE|GROUP_HANDSHAKE) saw_handshake=1 ;; esac
+    _st=$(state)
+    [ "$_st" = COMPLETED ] && return 0
+    case "$_st" in 4WAY_HANDSHAKE|GROUP_HANDSHAKE) saw_handshake=1 ;; esac
     sleep 1; n=$((n + 1))
   done
   return 1

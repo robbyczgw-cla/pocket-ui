@@ -165,6 +165,10 @@ window.PocketMediaUpdate = (() => {
             h("span", { class: "name" }, t("Photo album & screenshots")),
             h("span", { class: "side" }, mediaSide))),
         h("li", {},
+          h("a", { class: "spine", href: "#/customize", stripe: "var(--amber)" },
+            h("span", { class: "name" }, t("Themes & bezels")),
+            h("span", { class: "side" }, t("Custom JSON & PNG")))),
+        h("li", {},
           h("a", { class: "spine", href: "#/updates", stripe: upd.available ? "var(--amber)" : null },
             h("span", { class: "name" }, t("Software update")),
             h("span", { class: "side" }, updateSide)))));

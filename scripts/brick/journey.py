@@ -593,11 +593,11 @@ done
         # must also disable light sleep in this private data directory.
         if self.a.phase=='sleep':
             # Power button: Sleep, nothing idle (only the presses sleep), no switch-off alarm of the UI's own.
-            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":0,"sleep_after_min":0,"off_after_min":0,"power_button":"sleep","hold":"menu"}\n')
+            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":0,"sleep_after_min":0,"card_sleep_after_min":0,"off_after_min":0,"power_button":"sleep","hold":"menu"}\n')
         else:
-            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":0,"sleep_after_min":0,"off_after_min":0}\n')
+            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":0,"sleep_after_min":0,"card_sleep_after_min":0,"off_after_min":0}\n')
         if self.a.phase == 'lights':
-            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":30,"sleep_after_min":0,"off_after_min":0}\n')
+            self.r.put(self.work+'/data/sleep.json',b'{"screen_off_secs":30,"sleep_after_min":0,"card_sleep_after_min":0,"off_after_min":0}\n')
         # Release builds check after 60 s; development builds do not. Keep the
         # benchmark on the shelf in either case. The Updates page still performs
         # its real manual check in the network phase.

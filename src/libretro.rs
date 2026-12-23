@@ -14,6 +14,7 @@ use libloading::{Library, Symbol};
 
 use crate::controls::Described;
 use crate::core_options::{self, OptionSet};
+use crate::rewind::Captured;
 
 // Environment commands we answer (libretro.h).
 const ENV_GET_CAN_DUPE: c_uint = 3;
@@ -1721,22 +1722,34 @@ impl Core {
     }
 
     fn capture(&self, buf: &mut Vec<u8>, quick: bool) -> bool {
+        self.capture_within(buf, quick, false, usize::MAX) == Captured::State
+    }
+
+    /// `zeroed`: `buf` holds nothing but zeros already, so only what is missing gets filled. A size over `limit` is
+    /// told before anything is allocated. The core sees the same zeroed buffer either way.
+    fn capture_within(&self, buf: &mut Vec<u8>, quick: bool, zeroed: bool, limit: usize) -> Captured {
         if self.no_states || self.saves_blocked {
-            return false;
+            *buf = Vec::new();
+            return Captured::Refused;
         }
-        let (Some(size), Some(save)) = (self.fns.serialize_size, self.fns.serialize) else { return false };
+        let (Some(size), Some(save)) = (self.fns.serialize_size, self.fns.serialize) else {
+            *buf = Vec::new();
+            return Captured::Refused;
+        };
         let fixed = self.fixed_size && self.pad_min.is_none()
             && SHARED.with_borrow(|s| s.serialization_quirks & QUIRK_CORE_VARIABLE_SIZE == 0);
-        let write = |buf: &mut Vec<u8>, n: usize| {
-            buf.clear();
-            if n == 0 || buf.try_reserve_exact(n).is_err() { return false; }
+        let mut zeroed = zeroed;
+        let mut write = |buf: &mut Vec<u8>, n: usize| {
+            // Good for one try: a refusing core may have written into it.
+            if !std::mem::take(&mut zeroed) { buf.clear(); }
+            if n == 0 || buf.try_reserve_exact(n.saturating_sub(buf.len())).is_err() { return false; }
             buf.resize(n, 0);
             unsafe { save(buf.as_mut_ptr().cast(), n) }
         };
         let kept = self.state_len.take();
-        if fixed && kept > 0 && write(buf, kept) {
+        if fixed && kept > 0 && kept <= limit && write(buf, kept) {
             self.state_len.set(kept);
-            return true;
+            return Captured::State;
         }
         let start = quick.then(std::time::Instant::now);
         let n = unsafe { size() };
@@ -1744,27 +1757,38 @@ impl Core {
             let (calls, ms) = self.size_queries.get();
             self.size_queries.set((calls + 1, ms + t.elapsed().as_secs_f32() * 1000.0));
         }
+        if n > limit {
+            *buf = Vec::new();
+            return Captured::TooLarge(n);
+        }
         let ok = write(buf, n);
         if fixed && ok { self.state_len.set(n); }
-        if !ok { buf.clear(); }
-        ok
+        if !ok { *buf = Vec::new(); }
+        if ok { Captured::State } else { Captured::Refused }
     }
 
-    /// Run-ahead already captured the real frame, in the same serialization format.
-    pub fn remember_frame(&self, history: &mut crate::rewind::Rewind, state: &[u8]) {
+    /// Run-ahead already captured the real frame, in the same serialization format: copied into `buf` for the history.
+    pub fn remember_frame(&self, history: &mut crate::rewind::Rewind, state: &[u8], buf: &mut Vec<u8>, limit: usize) -> Captured {
         history.bind(self.state_generation.get());
-        if state.is_empty() { history.clear(); } else { history.push(state); }
+        if state.len() > limit {
+            *buf = Vec::new();
+            return Captured::TooLarge(state.len());
+        }
+        buf.clear();
+        if state.is_empty() || buf.try_reserve_exact(state.len()).is_err() {
+            *buf = Vec::new();
+            return Captured::Refused;
+        }
+        buf.extend_from_slice(state);
+        Captured::State
     }
 
-    /// A failed capture ends the previous format's history even if the next size happens to match.
-    pub fn capture_rewind(&self, history: &mut crate::rewind::Rewind, buf: &mut Vec<u8>) -> bool {
-        if self.save_state_into(buf) {
-            self.remember_frame(history, buf);
-            true
-        } else {
-            history.clear();
-            false
-        }
+    /// The running game's state into `buf`, for a history of the same format: one of another format (a reset, a changed
+    /// option) is forgotten here, even if the next size happens to match. `buf` comes empty or all zeros
+    /// (`rewind_recorder` clears it off this thread), and nothing larger than `limit` is allocated.
+    pub fn capture_rewind(&self, history: &mut crate::rewind::Rewind, buf: &mut Vec<u8>, limit: usize) -> Captured {
+        history.bind(self.state_generation.get());
+        self.capture_within(buf, false, true, limit)
     }
 
     /// Neither player may advance a partially restored game. Recovery must load a valid moment first.
@@ -5197,12 +5221,97 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         let mut buf = Vec::new();
         for _ in 0..3 {
             core.run(0);
-            assert!(core.capture_rewind(&mut history, &mut buf));
+            buf.clear();
+            assert_eq!(core.capture_rewind(&mut history, &mut buf, usize::MAX), Captured::State);
+            history.push(&buf);
         }
         core.reset();
         assert!(core.rewind_frame(&mut history).is_none());
         assert_eq!(core.save_state().unwrap()[0], 0);
         assert!(history.is_empty());
+    }
+
+    /// Rewind's captures come in buffers zeroed elsewhere: the core has to see what it sees for every other save.
+    #[test]
+    fn a_rewind_capture_is_the_state_a_save_slot_gets() {
+        let _l = globals();
+        for grown in [false, true] {
+            let stub = Stub::new(if grown { "rewind-bytes-grown" } else { "rewind-bytes" });
+            let mut core = stub.load();
+            core.apply_state_policy("testpattern");
+            let mut history = crate::rewind::Rewind::new(1 << 20, 8);
+            // Empty, shorter than the state, as long, longer.
+            for len in [0usize, 24, 80, 300] {
+                core.run(0);
+                if grown && len == 80 {
+                    // The length kept from before is refused; the second try must not see what the first one wrote.
+                    unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_size_grows")() };
+                }
+                let mut buf = vec![0u8; len];
+                assert_eq!(core.capture_rewind(&mut history, &mut buf, usize::MAX), Captured::State);
+                assert_eq!(buf, core.save_state().unwrap(), "from a buffer of {len} zeros");
+                assert_eq!(buf.len(), if grown && len >= 80 { 120 } else { 80 });
+            }
+        }
+    }
+
+    /// Forward and back through a real core library, as both players do it: every frame that comes back is the one shown.
+    #[test]
+    fn the_recorder_brings_back_the_frames_the_core_showed() {
+        use crate::rewind_pace::Load;
+        use crate::rewind_recorder::{frame_hash, Back, Played, Recorder};
+        let _l = globals();
+        let stub = Stub::new("rewind-recorder");
+        let mut core = stub.load();
+        core.apply_state_policy("testpattern");
+        let mut r = Recorder::checking();
+        for _ in 0..3 {
+            for _ in 0..90 {
+                let shown = core.run(0).0;
+                let load = Load { work_ms: 0.0, period_ms: 1000.0, fast_forward: false };
+                r.played(&core, Played { ran: 1, load, rendered: true, ahead: None }, || shown.map(|f| frame_hash(&f.data)));
+                // The stub runs far faster than a real frame; wait for the worker between frames as a 60 Hz game does.
+                r.settle();
+            }
+            let before = r.checked().same;
+            loop {
+                match r.back(&mut core) {
+                    Back::Step((frame, ..)) => r.compare(|| frame.map(|f| frame_hash(&f.data))),
+                    Back::Hold => {}
+                    Back::End => break,
+                }
+            }
+            assert!(r.checked().same >= before + 5, "{:?}", r.checked());
+        }
+        assert_eq!(r.checked().different, 0);
+        assert!(!core.saves_blocked());
+    }
+
+    #[test]
+    fn a_state_over_the_limit_is_told_before_anything_is_allocated() {
+        let _l = globals();
+        let stub = Stub::new("rewind-limit");
+        let mut core = stub.load();
+        core.apply_state_policy("ppsspp");
+        unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_upper_bound")() };
+        let bound = |n: usize| unsafe { hook::<unsafe extern "C" fn(usize)>(&core, "stub_bound_size")(n) };
+        let saves = || unsafe { hook::<unsafe extern "C" fn() -> usize>(&core, "stub_serialize_calls")() };
+        let limit = crate::rewind_pace::MAX_STATE;
+        let mut history = crate::rewind::Rewind::new(crate::play_speed::REWIND_BYTES, 8);
+        let mut buf = Vec::new();
+        for n in [128 << 20, limit + 1] {
+            // The first one is what the core names before its third frame.
+            if n == limit + 1 {
+                (0..3).for_each(|_| drop(core.run(0)));
+            }
+            bound(n);
+            let before = saves();
+            assert_eq!(core.capture_rewind(&mut history, &mut buf, limit), Captured::TooLarge(n));
+            assert_eq!((buf.capacity(), saves()), (0, before), "{n} bytes: no buffer, and the core is not asked to save");
+        }
+        bound(limit);
+        assert_eq!(core.capture_rewind(&mut history, &mut buf, limit), Captured::State);
+        assert_eq!(buf.len(), limit);
     }
 
     #[test]

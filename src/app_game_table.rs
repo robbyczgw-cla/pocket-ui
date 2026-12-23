@@ -264,6 +264,7 @@ impl App {
                         menu.table = Some(session);
                     }
                 }
+                self.live_guide_invalidate();
                 self.refresh_table_menu_row();
                 self.request_redraw();
             }

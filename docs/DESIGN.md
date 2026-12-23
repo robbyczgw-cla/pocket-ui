@@ -755,7 +755,9 @@ second SELECT opens Recent games instead, while it is still down; with another b
 nothing). Every shelf's bar names it, "SELECT Search", right after X Details. Without games on the card (and in Kids
 Mode) SELECT keeps opening Recent games and the bar says that. The search opens on the keyboard with the last query
 typed and its games listed (`Recent::last`, saved in `search.json` when the search closes or starts a game); the query
-is marked like selected text (a tint of the ink under the letters, no caret after it), the first letter typed replaces it and B clears it at once ("B Clear").
+is marked like selected text (a tint of the ink under the letters, no caret after it), the first letter typed replaces it and B clears it at once ("B Clear"). SELECT closes the
+search again from the keyboard and from the results, whatever is typed ("SELECT Close"); R2 switches between the shelf's
+games and all of RomM's ("R2 All RomM"), only where there are some to switch to.
 
 The search screen is built from the shelf's own parts. "Search" in Dust 28 where a list's title goes, the query
 in Title 50 on a paper field (the label: this is what is being worked on) with an ink caret, the count of games

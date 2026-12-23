@@ -18,14 +18,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::fsutil::DirId;
+
 #[cfg(unix)]
 use crate::fsutil::dirfd::{
-    drop_page_cache, is_plain_relative, sync_dirs_checked, DirFd, EntryKind, FileId,
-    PublishNoReplace,
+    anchor_dst_dir, drop_page_cache, is_plain_relative, open_verified_roots, sync_dirs_checked,
+    DirFd, EntryKind, FileId, PublishNoReplace,
 };
 
 /// A scanned game currently on the player's shelf that can receive an imported save.
@@ -61,31 +63,124 @@ pub(crate) enum PlannedUnit {
     Single {
         copy: PlannedCopy,
         src_base: PathBuf,
+        src_base_id: DirId,
         src_rel: PathBuf,
+        src_dir_id: DirId,
         dst_root: PathBuf,
+        dst_root_id: DirId,
         dst_rel: PathBuf,
+        dst_dir_id: Option<DirId>,
+        dst_existing_ancestor: Option<(PathBuf, DirId)>,
+        stem: String,
         siblings: Vec<String>,
     },
     SavePair {
         sram: PlannedCopy,
         sram_base: PathBuf,
+        sram_base_id: DirId,
         sram_rel: PathBuf,
+        sram_dir_id: DirId,
         rtc: PlannedCopy,
         rtc_base: PathBuf,
+        rtc_base_id: DirId,
         rtc_rel: PathBuf,
+        rtc_dir_id: DirId,
         dst_root: PathBuf,
+        dst_root_id: DirId,
         dst_dir_rel: PathBuf,
+        dst_dir_id: Option<DirId>,
+        dst_existing_ancestor: Option<(PathBuf, DirId)>,
         stem: String,
         siblings: Vec<String>,
     },
     PspDir {
         save_id: String,
         src_base: PathBuf,
+        src_base_id: DirId,
         src_dir_rel: PathBuf,
+        src_dir_id: DirId,
         dst_root: PathBuf,
+        dst_root_id: DirId,
         dst_savedata_rel: PathBuf,
+        dst_savedata_id: Option<DirId>,
+        dst_existing_ancestor: Option<(PathBuf, DirId)>,
         files: Vec<(PathBuf, PlannedCopy)>,
     },
+}
+
+impl PlannedUnit {
+    pub(crate) fn target_key(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Self::Single { copy, stem, .. } => {
+                Some((copy.dst.parent()?.to_path_buf(), stem.to_ascii_lowercase()))
+            }
+            Self::SavePair { sram, stem, .. } => {
+                Some((sram.dst.parent()?.to_path_buf(), stem.to_ascii_lowercase()))
+            }
+            Self::PspDir { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_pair(&self) -> bool {
+        matches!(self, Self::SavePair { .. })
+    }
+
+    pub(crate) fn planned_copies(&self) -> Vec<PlannedCopy> {
+        match self {
+            Self::Single { copy, .. } => vec![copy.clone()],
+            Self::SavePair { sram, rtc, .. } => vec![sram.clone(), rtc.clone()],
+            Self::PspDir { files, .. } => files.iter().map(|(_, c)| c.clone()).collect(),
+        }
+    }
+
+    pub(crate) fn sram_dst_name(&self) -> Option<&OsStr> {
+        match self {
+            Self::Single { copy, .. } => copy.dst.file_name(),
+            Self::SavePair { sram, .. } => sram.dst.file_name(),
+            Self::PspDir { .. } => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_sram_verified(&self) -> io::Result<(File, FileId)> {
+        match self {
+            Self::Single { src_base, src_base_id, src_rel, src_dir_id, .. } => {
+                let parent = src_rel.parent().unwrap_or_else(|| Path::new(""));
+                let fname = src_rel
+                    .file_name()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing source filename"))?;
+                let dir = DirFd::open_verified_subdir(src_base, *src_base_id, parent, *src_dir_id, true)?;
+                dir.open_file_read(fname)
+            }
+            Self::SavePair { sram_base, sram_base_id, sram_rel, sram_dir_id, .. } => {
+                let parent = sram_rel.parent().unwrap_or_else(|| Path::new(""));
+                let fname = sram_rel
+                    .file_name()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing SRAM filename"))?;
+                let dir = DirFd::open_verified_subdir(sram_base, *sram_base_id, parent, *sram_dir_id, true)?;
+                dir.open_file_read(fname)
+            }
+            Self::PspDir { .. } => Err(io::Error::new(io::ErrorKind::InvalidInput, "PSP unit has no SRAM")),
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_rtc_verified(&self) -> Option<io::Result<(File, FileId)>> {
+        match self {
+            Self::SavePair { rtc_base, rtc_base_id, rtc_rel, rtc_dir_id, .. } => {
+                let res = (|| {
+                    let parent = rtc_rel.parent().unwrap_or_else(|| Path::new(""));
+                    let fname = rtc_rel
+                        .file_name()
+                        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing RTC filename"))?;
+                    let dir = DirFd::open_verified_subdir(rtc_base, *rtc_base_id, parent, *rtc_dir_id, true)?;
+                    dir.open_file_read(fname)
+                })();
+                Some(res)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What a scan of separate save folders on the card found.
@@ -137,7 +232,7 @@ const MAX_PSP_DEPTH: usize = 6;
 /// Maximum size of a pair journal file read during recovery.
 const MAX_JOURNAL_BYTES: u64 = 16 << 10;
 /// Folder names under a saves/roms root that are pocket-ui backups or sync copies, never import sources.
-const SKIP_DIRS: &[&str] = &["backup", "backups", "sync-backups", "savestates", "states"];
+pub(crate) const SKIP_DIRS: &[&str] = &["backup", "backups", "sync-backups", "savestates", "states"];
 
 /// Known ROM extensions that other setups may keep inside a double-extension save name
 /// (e.g. `Pokemon Emerald.gba.sav` or `Mario Kart DS.nds.sav`).
@@ -317,7 +412,7 @@ pub(crate) fn target_for_save(game: &ShelfGame, src_ext: &str) -> Option<(PathBu
 }
 
 /// Priority when two different source saves map to the same destination (higher wins).
-fn source_priority(src_ext: &str, ds: bool) -> u8 {
+pub(crate) fn source_priority(src_ext: &str, ds: bool) -> u8 {
     if ds {
         match src_ext {
             "sav" => 3,
@@ -337,21 +432,21 @@ fn source_priority(src_ext: &str, ds: bool) -> u8 {
     }
 }
 
-enum MatchResult<'a> {
+pub(crate) enum MatchResult<'a> {
     Unique(&'a ShelfGame),
     Ambiguous,
     None,
 }
 
 /// Indexed game lookup per system for unambiguous stem/filename matching.
-struct GameIndex<'a> {
+pub(crate) struct GameIndex<'a> {
     by_filename: HashMap<(String, String), Vec<&'a ShelfGame>>,
     by_stem: HashMap<(String, String), Vec<&'a ShelfGame>>,
     psp_dir: Option<PathBuf>,
 }
 
 impl<'a> GameIndex<'a> {
-    fn build(roms_root: &Path, games: &'a [ShelfGame]) -> Self {
+    pub(crate) fn build(roms_root: &Path, games: &'a [ShelfGame]) -> Self {
         let mut by_filename: HashMap<(String, String), Vec<&'a ShelfGame>> = HashMap::new();
         let mut by_stem: HashMap<(String, String), Vec<&'a ShelfGame>> = HashMap::new();
         let mut psp_dir: Option<PathBuf> = None;
@@ -402,7 +497,7 @@ impl<'a> GameIndex<'a> {
         }
     }
 
-    fn find_game(&self, systems: &[String], save_base: &str) -> MatchResult<'a> {
+    pub(crate) fn find_game(&self, systems: &[String], save_base: &str) -> MatchResult<'a> {
         let base_lower = save_base.to_ascii_lowercase();
 
         // 1. Exact filename match (e.g. `Pokemon Emerald.gba` from `Pokemon Emerald.gba.sav`).
@@ -949,7 +1044,7 @@ fn valid_journal_entry(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
-/// Outcome of recovering a pending SRAM+RTC import pair journal before game start or scan.
+/// Outcome of recovering a pending SRAM+RTC import pair journal before game start or apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairRecovery {
     None,
@@ -958,6 +1053,23 @@ pub enum PairRecovery {
     RolledBack,
     CleanedUp,
     LeftPlayerFile,
+}
+
+/// Read-only preview of a pending SRAM+RTC pair journal in a destination directory.
+/// Never creates, renames, unlinks, or syncs any file.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairJournalPreview {
+    None,
+    /// One half-published file exists (matching journal SHA-256) and its staged partner temp is
+    /// missing or mismatched, so `apply` will roll back this exact filename before copying.
+    WillRollBack(String),
+    /// One half-published file exists (matching journal SHA-256) and its staged partner temp is
+    /// intact (matching SHA-256), so `apply` (or game launch) will recover the pair forward.
+    WillRecoverForward(String),
+    /// Both halves exist, an unowned player file exists, neither half exists, or the journal is
+    /// corrupt/unreadable.
+    Other,
 }
 
 #[cfg(unix)]
@@ -979,8 +1091,68 @@ fn file_matches_sha256(dir: &DirFd, name: &OsStr, expected_bytes: u64, expected_
     }
 }
 
+/// Strictly read-only inspection of any pending SRAM+RTC pair journal in `dir` for `stem`.
+/// Used during preview/scan so zero files are ever renamed or deleted before user confirmation.
+#[cfg(unix)]
+pub(crate) fn inspect_pair_journal_in_dir(dir: &DirFd, stem: &str) -> PairJournalPreview {
+    let jname = pair_journal_name(stem);
+    let (mut jf, jid) = match dir.open_file_read(OsStr::new(&jname)) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return PairJournalPreview::None,
+        Err(_) => return PairJournalPreview::Other,
+    };
+    if jid.size == 0 || jid.size > MAX_JOURNAL_BYTES {
+        return PairJournalPreview::Other;
+    }
+    let mut text = String::new();
+    if io::Read::take(&mut jf, MAX_JOURNAL_BYTES).read_to_string(&mut text).is_err() {
+        return PairJournalPreview::Other;
+    }
+    let Ok(j) = serde_json::from_str::<PairJournal>(&text) else {
+        return PairJournalPreview::Other;
+    };
+    if j.version != 1
+        || !valid_journal_entry(&j.sram_name)
+        || !valid_journal_entry(&j.sram_tmp)
+        || !valid_journal_entry(&j.rtc_name)
+        || !valid_journal_entry(&j.rtc_tmp)
+    {
+        return PairJournalPreview::Other;
+    }
+
+    let sram_os = OsStr::new(&j.sram_name);
+    let rtc_os = OsStr::new(&j.rtc_name);
+    let sram_tmp_os = OsStr::new(&j.sram_tmp);
+    let rtc_tmp_os = OsStr::new(&j.rtc_tmp);
+
+    let sram_present = dir.stat_entry(sram_os).is_ok();
+    let rtc_present = dir.stat_entry(rtc_os).is_ok();
+
+    if sram_present && !rtc_present {
+        let Ok(Some(_)) = file_matches_sha256(dir, sram_os, j.sram_bytes, &j.sram_sha256) else {
+            return PairJournalPreview::Other;
+        };
+        if matches!(file_matches_sha256(dir, rtc_tmp_os, j.rtc_bytes, &j.rtc_sha256), Ok(Some(_))) {
+            return PairJournalPreview::WillRecoverForward(j.sram_name);
+        }
+        return PairJournalPreview::WillRollBack(j.sram_name);
+    }
+
+    if rtc_present && !sram_present {
+        let Ok(Some(_)) = file_matches_sha256(dir, rtc_os, j.rtc_bytes, &j.rtc_sha256) else {
+            return PairJournalPreview::Other;
+        };
+        if matches!(file_matches_sha256(dir, sram_tmp_os, j.sram_bytes, &j.sram_sha256), Ok(Some(_))) {
+            return PairJournalPreview::WillRecoverForward(j.rtc_name);
+        }
+        return PairJournalPreview::WillRollBack(j.rtc_name);
+    }
+
+    PairJournalPreview::Other
+}
+
 /// Recovers an interrupted SRAM+RTC pair import in `save_dir` for `stem` before any game reads
-/// SRAM/RTC or another import scans the directory.
+/// SRAM/RTC or an import writes to the directory.
 #[cfg(unix)]
 pub(crate) fn recover_pair_journal_in_dir(dir: &DirFd, stem: &str) -> io::Result<PairRecovery> {
     let jname = pair_journal_name(stem);
@@ -1385,6 +1557,74 @@ pub(crate) enum PspDirCopyOutcome {
 }
 
 /// Stages an entire PSP `SAVEDATA/<ID>` folder into an exclusive temp directory, fsyncs and
+/// Verifies that the PSP save slot on disk currently contains the exact planned file set
+/// (exact paths, sizes, and — when `copied_ids` is supplied — unchanged `FileId` metadata for every copied file,
+/// with no added, missing, unreadable, symlinked, or oversized entries since scanning).
+#[cfg(unix)]
+fn verify_psp_slot_complete(
+    src_save_dir: &DirFd,
+    expected: &[(PathBuf, u64)],
+    copied_ids: Option<&[(PathBuf, FileId)]>,
+) -> io::Result<()> {
+    fn walk(
+        dir: &DirFd,
+        rel: &Path,
+        depth: usize,
+        visited: &mut HashSet<(u64, u64)>,
+        found: &mut std::collections::BTreeMap<PathBuf, (u64, FileId)>,
+    ) -> io::Result<()> {
+        if depth > MAX_PSP_DEPTH {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "PSP save slot too deep"));
+        }
+        for entry in dir.read_all_entries()? {
+            let Some(name) = entry.name.to_str() else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 entry in PSP save slot"));
+            };
+            if crate::library::computer_litter(name) || name.starts_with('.') {
+                continue;
+            }
+            let child_rel = rel.join(&entry.name);
+            if entry.kind == EntryKind::Dir {
+                let sub_fd = dir.open_subdir(&entry.name)?;
+                if let Some(id) = dir_dev_ino(&sub_fd) {
+                    if !visited.insert(id) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "PSP save slot directory loop"));
+                    }
+                }
+                walk(&sub_fd, &child_rel, depth + 1, visited, found)?;
+            } else if entry.kind == EntryKind::File && entry.size <= MAX_SAVE_BYTES {
+                let (_, id) = dir.open_file_read(&entry.name)?;
+                if id.size > MAX_SAVE_BYTES {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported entry in PSP save slot"));
+                }
+                found.insert(child_rel, (id.size, id));
+            } else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported entry in PSP save slot"));
+            }
+        }
+        Ok(())
+    }
+
+    let mut visited = HashSet::new();
+    if let Some(id) = dir_dev_ino(src_save_dir) {
+        visited.insert(id);
+    }
+    let mut found = std::collections::BTreeMap::new();
+    walk(src_save_dir, Path::new(""), 0, &mut visited, &mut found)?;
+    let want: std::collections::BTreeMap<PathBuf, u64> = expected.iter().map(|(p, sz)| (p.clone(), *sz)).collect();
+    if found.len() != want.len() || found.iter().any(|(p, (sz, _))| want.get(p) != Some(sz)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "PSP save slot changed since scan"));
+    }
+    if let Some(ids) = copied_ids {
+        for (p, src_id) in ids {
+            if found.get(p).map(|(_, id)| id) != Some(src_id) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "PSP save slot changed since scan"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// verifies every file on disk, and publishes the whole Save-ID directory atomically via
 /// `RENAME_NOREPLACE`. Never merges files into an existing Save-ID directory.
 #[cfg(unix)]
@@ -1408,6 +1648,7 @@ pub(crate) fn copy_psp_savedir_in_dir(
     };
 
     let staged = (|| -> io::Result<Vec<(PathBuf, FileId, u64, u32, String, Option<String>)>> {
+        verify_psp_slot_complete(src_save_dir, rel_files, None)?;
         let mut out = Vec::with_capacity(rel_files.len());
         let mut subdirs_to_sync: Vec<DirFd> = Vec::new();
         for (rel, expected_bytes) in rel_files {
@@ -1434,6 +1675,8 @@ pub(crate) fn copy_psp_savedir_in_dir(
             out.push((rel.clone(), src_id, *expected_bytes, crc, sha, edge));
         }
         sync_dirs_checked(&stage_dir, &subdirs_to_sync)?;
+        let copied_ids: Vec<(PathBuf, FileId)> = out.iter().map(|(rel, id, ..)| (rel.clone(), *id)).collect();
+        verify_psp_slot_complete(src_save_dir, rel_files, Some(&copied_ids))?;
         Ok(out)
     })();
 
@@ -1507,7 +1750,7 @@ pub(crate) fn psp_dirs_identical(src_dir: &DirFd, dst_dir: &DirFd) -> bool {
         if depth > MAX_PSP_DEPTH {
             return false;
         }
-        let Ok(entries) = dir.read_entries() else { return false };
+        let Ok(entries) = dir.read_all_entries() else { return false };
         for e in entries {
             let Some(name) = e.name.to_str() else { return false };
             if crate::library::computer_litter(name) || name.starts_with('.') {
@@ -1553,7 +1796,9 @@ struct CandidateSave {
     prio: u8,
     copy: PlannedCopy,
     src_base: PathBuf,
+    src_base_id: DirId,
     src_rel: PathBuf,
+    src_dir_id: DirId,
 }
 
 #[cfg(unix)]
@@ -1576,10 +1821,29 @@ struct SaveUnitBucket {
 
 #[cfg(unix)]
 fn same_candidate_files(a: &CandidateSave, b: &CandidateSave) -> bool {
-    let Ok(base_a) = DirFd::open_root_no_follow(&a.src_base) else { return false };
-    let Ok(base_b) = DirFd::open_root_no_follow(&b.src_base) else { return false };
-    let Ok((fa, ida)) = base_a.open_rel_file_read(&a.src_rel) else { return false };
-    let Ok((fb, idb)) = base_b.open_rel_file_read(&b.src_rel) else { return false };
+    let (Some(fa_name), Some(fb_name)) = (a.src_rel.file_name(), b.src_rel.file_name()) else {
+        return false;
+    };
+    let Ok(dir_a) = DirFd::open_verified_subdir(
+        &a.src_base,
+        a.src_base_id,
+        a.src_rel.parent().unwrap_or_else(|| Path::new("")),
+        a.src_dir_id,
+        true,
+    ) else {
+        return false;
+    };
+    let Ok(dir_b) = DirFd::open_verified_subdir(
+        &b.src_base,
+        b.src_base_id,
+        b.src_rel.parent().unwrap_or_else(|| Path::new("")),
+        b.src_dir_id,
+        true,
+    ) else {
+        return false;
+    };
+    let Ok((fa, ida)) = dir_a.open_file_read(fa_name) else { return false };
+    let Ok((fb, idb)) = dir_b.open_file_read(fb_name) else { return false };
     same_open_files(fa, ida, fb, idb)
 }
 
@@ -1649,21 +1913,28 @@ fn resolve_source_unit(
         return Ok((None, None));
     }
     if resolved_units.len() > 1 {
-        let (ref first_sram, ref first_rtc) = resolved_units[0];
-        for (other_sram, other_rtc) in &resolved_units[1..] {
-            let sram_matches = match (first_sram, other_sram) {
-                (Some(a), Some(b)) => same_dst_name(&a.copy.dst, &b.copy.dst) && same_candidate_files(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            let rtc_matches = match (first_rtc, other_rtc) {
-                (Some(a), Some(b)) => same_candidate_files(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            if !sram_matches || !rtc_matches {
-                return Err(all_copies);
+        let any_sram = resolved_units.iter().any(|(s, _)| s.is_some());
+        if any_sram && resolved_units.iter().any(|(s, r)| s.is_none() && r.is_some()) {
+            // Never pair an orphan RTC from one folder with an SRAM from another folder.
+            return Err(all_copies);
+        }
+        let sram_ref = resolved_units.iter().find_map(|(s, _)| s.as_ref());
+        let rtc_ref = resolved_units.iter().find_map(|(_, r)| r.as_ref());
+        for (other_sram, other_rtc) in &resolved_units {
+            if let (Some(a), Some(b)) = (sram_ref, other_sram.as_ref()) {
+                if !same_dst_name(&a.copy.dst, &b.copy.dst) || !same_candidate_files(a, b) {
+                    return Err(all_copies);
+                }
             }
+            if let (Some(a), Some(b)) = (rtc_ref, other_rtc.as_ref()) {
+                if !same_candidate_files(a, b) {
+                    return Err(all_copies);
+                }
+            }
+        }
+        // Prefer a folder that holds the complete SRAM+RTC pair over a lone identical SRAM.
+        if let Some(pos) = resolved_units.iter().position(|(s, r)| s.is_some() && r.is_some()) {
+            return Ok(resolved_units.remove(pos));
         }
     }
     Ok(resolved_units.remove(0))
@@ -1672,8 +1943,10 @@ fn resolve_source_unit(
 /// Scan separate save folders on the card and build a non-destructive copy plan.
 pub fn scan(roms_root: &Path, card_root: Option<&Path>, games: &[ShelfGame]) -> ScanResult {
     let mut bases: Vec<PathBuf> = Vec::new();
+    let mut extra_dst_roots: Vec<PathBuf> = Vec::new();
     if let Some(card) = card_root {
         bases.push(card.to_path_buf());
+        extra_dst_roots.push(card.to_path_buf());
     }
     if let Some(parent) = roms_root.parent() {
         if !bases.contains(&parent.to_path_buf()) {
@@ -1683,47 +1956,31 @@ pub fn scan(roms_root: &Path, card_root: Option<&Path>, games: &[ShelfGame]) -> 
     if !bases.contains(&roms_root.to_path_buf()) {
         bases.push(roms_root.to_path_buf());
     }
-    scan_in(&bases, roms_root, games)
+    scan_in_with_dst_roots(&bases, &extra_dst_roots, roms_root, games)
 }
 
 /// [`scan`] with the folders whose `saves` and `PSP` folders are read named by the caller (`sd_import`: only the other
 /// card's own folders, never what sits beside it). `roms_root` is where a PSP save folder goes when no PSP game names one.
 pub fn scan_in(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> ScanResult {
+    scan_in_with_dst_roots(bases, &[], roms_root, games)
+}
+
+/// [`scan_in`] with additional verified library destination roots (such as a mounted second-slot
+/// games card) anchored alongside `library::library_roots(roms_root)`.
+pub(crate) fn scan_in_with_dst_roots(
+    bases: &[PathBuf],
+    extra_dst_roots: &[PathBuf],
+    roms_root: &Path,
+    games: &[ShelfGame],
+) -> ScanResult {
     #[cfg(not(unix))]
     {
-        let _ = (bases, roms_root, games);
+        let _ = (bases, extra_dst_roots, roms_root, games);
         ScanResult::default()
     }
     #[cfg(unix)]
     {
-        scan_in_unix(bases, roms_root, games)
-    }
-}
-
-#[cfg(unix)]
-fn resolve_dst_anchor(dst_dir: &Path, roms_root: &Path) -> Option<(PathBuf, PathBuf)> {
-    if let Ok(rel) = dst_dir.strip_prefix(roms_root) {
-        if rel.as_os_str().is_empty() || is_plain_relative(rel) {
-            return Some((roms_root.to_path_buf(), rel.to_path_buf()));
-        }
-    }
-    Some((dst_dir.to_path_buf(), PathBuf::new()))
-}
-
-#[cfg(unix)]
-fn open_dst_dir_if_present(dst_root: &Path, rel: &Path) -> io::Result<Option<DirFd>> {
-    let root_fd = match DirFd::open_root_allow_mount(dst_root) {
-        Ok(d) => d,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if rel.as_os_str().is_empty() {
-        return Ok(Some(root_fd));
-    }
-    match root_fd.open_rel_dir(rel) {
-        Ok(d) => Ok(Some(d)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+        scan_in_unix(bases, extra_dst_roots, roms_root, games)
     }
 }
 
@@ -1733,27 +1990,65 @@ fn dir_dev_ino(dir: &DirFd) -> Option<(u64, u64)> {
 }
 
 #[cfg(unix)]
-fn same_dir_path(src_dir: &DirFd, dst_dir_path: &Path, roms_root: &Path) -> bool {
-    let Some((dst_root, dst_rel)) = resolve_dst_anchor(dst_dir_path, roms_root) else { return false };
-    let Ok(Some(dst_fd)) = open_dst_dir_if_present(&dst_root, &dst_rel) else { return false };
-    match (dir_dev_ino(src_dir), dir_dev_ino(&dst_fd)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
+fn same_dir_path(
+    src_dir: &DirFd,
+    dst_dir_path: &Path,
+    known_dst_roots: &[(PathBuf, DirFd, DirId)],
+) -> bool {
+    let Some(anchored) = anchor_dst_dir(dst_dir_path, known_dst_roots) else { return false };
+    let Some(dst_id) = anchored.dir_id else { return false };
+    src_dir.dir_id().ok().is_some_and(|src_id| src_id == dst_id)
+}
+
+/// Every `SAVEDATA` folder of a `psp` folder, by its path below it. The folder is a memory stick's `PSP` itself
+/// (`PSP/SAVEDATA`), or the system's games folder with the stick in it: `psp/PSP/SAVEDATA` (standalone PPSSPP and pocket-core,
+/// `hostsys::psp_memory_stick`), or a whole stick in `psp/ppsspp` (dArkOS; only on another card: in this device's own games
+/// folder it is the stick in use). Names in any case.
+#[cfg(unix)]
+fn psp_savedata_dirs(psp: &DirFd, other_card: bool) -> Vec<(PathBuf, DirFd)> {
+    fn subdirs(dir: &DirFd, wanted: &str) -> Vec<(PathBuf, DirFd)> {
+        let entries = dir.read_entries().unwrap_or_default();
+        let named = entries.into_iter().filter(|e| e.kind == EntryKind::Dir && e.name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(wanted)));
+        named.filter_map(|e| Some((PathBuf::from(&e.name), dir.open_subdir(&e.name).ok()?))).collect()
     }
+    let mut out = Vec::new();
+    let places = [&["savedata"][..], &["psp", "savedata"], &["ppsspp", "psp", "savedata"]];
+    for path in &places[..if other_card { 3 } else { 2 }] {
+        let mut dirs: Vec<(PathBuf, DirFd)> = subdirs(psp, path[0]);
+        for name in &path[1..] {
+            dirs = dirs.iter().flat_map(|(rel, fd)| subdirs(fd, name).into_iter().map(|(n, sub)| (rel.join(n), sub))).collect();
+        }
+        out.extend(dirs);
+    }
+    out
 }
 
 #[cfg(unix)]
-fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> ScanResult {
+fn scan_in_unix(
+    bases: &[PathBuf],
+    extra_dst_roots: &[PathBuf],
+    roms_root: &Path,
+    games: &[ShelfGame],
+) -> ScanResult {
+    let mut dst_root_paths = crate::library::library_roots(roms_root);
+    for p in extra_dst_roots {
+        if !dst_root_paths.contains(p) {
+            dst_root_paths.push(p.clone());
+        }
+    }
+    let known_dst_roots = open_verified_roots(&dst_root_paths);
+
     let index = GameIndex::build(roms_root, games);
     let mut visited_dirs: HashSet<(u64, u64)> = HashSet::new();
     let mut seen_save_roots: HashSet<(u64, u64)> = HashSet::new();
     let mut seen_psp_roots: HashSet<(u64, u64)> = HashSet::new();
 
-    let mut save_roots: Vec<(PathBuf, PathBuf, DirFd)> = Vec::new();
-    let mut direct_psp_dirs: Vec<(PathBuf, PathBuf, DirFd)> = Vec::new();
+    let mut save_roots: Vec<(PathBuf, DirId, PathBuf, DirFd)> = Vec::new();
+    let mut direct_psp_dirs: Vec<(PathBuf, DirId, PathBuf, DirFd)> = Vec::new();
 
     for base in bases {
         let Ok(base_fd) = DirFd::open_root_no_follow(base) else { continue };
+        let Ok(base_id) = base_fd.dir_id() else { continue };
         let Ok(entries) = base_fd.read_entries() else { continue };
         for entry in entries {
             if entry.kind != EntryKind::Dir {
@@ -1763,21 +2058,14 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
             if name.eq_ignore_ascii_case("saves") {
                 if let Ok(sub) = base_fd.open_subdir(&entry.name) {
                     if dir_dev_ino(&sub).is_none_or(|id| seen_save_roots.insert(id)) {
-                        save_roots.push((base.clone(), PathBuf::from(&entry.name), sub));
+                        save_roots.push((base.clone(), base_id, PathBuf::from(&entry.name), sub));
                     }
                 }
             } else if name.eq_ignore_ascii_case("psp") {
                 if let Ok(psp_fd) = base_fd.open_subdir(&entry.name) {
-                    if let Ok(psp_entries) = psp_fd.read_entries() {
-                        for pe in psp_entries {
-                            if pe.kind == EntryKind::Dir && pe.name.to_str().is_some_and(|n| n.eq_ignore_ascii_case("savedata")) {
-                                if let Ok(sd_fd) = psp_fd.open_subdir(&pe.name) {
-                                    if dir_dev_ino(&sd_fd).is_none_or(|id| seen_psp_roots.insert(id)) {
-                                        let rel = PathBuf::from(&entry.name).join(&pe.name);
-                                        direct_psp_dirs.push((base.clone(), rel, sd_fd));
-                                    }
-                                }
-                            }
+                    for (rel, fd) in psp_savedata_dirs(&psp_fd, base != roms_root) {
+                        if dir_dev_ino(&fd).is_none_or(|id| seen_psp_roots.insert(id)) {
+                            direct_psp_dirs.push((base.clone(), base_id, Path::new(&entry.name).join(rel), fd));
                         }
                     }
                 }
@@ -1787,16 +2075,17 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
 
     let mut buckets: BTreeMap<(PathBuf, String), SaveUnitBucket> = BTreeMap::new();
     let mut ambiguous: Vec<PlannedCopy> = Vec::new();
-    let mut psp_units_map: BTreeMap<String, (PathBuf, PathBuf, PspSaveUnit)> = BTreeMap::new();
+    let mut psp_units_map: BTreeMap<String, (PathBuf, DirId, PathBuf, DirId, PspSaveUnit)> = BTreeMap::new();
     let mut psp_conflicts: HashSet<String> = HashSet::new();
 
-    for (base, rel, fd) in &save_roots {
+    for (base, base_id, rel, fd) in &save_roots {
         walk_save_tree_fd(
             base,
+            *base_id,
             rel,
             fd,
             0,
-            roms_root,
+            &known_dst_roots,
             &index,
             &mut visited_dirs,
             &mut buckets,
@@ -1806,15 +2095,16 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
         );
     }
 
-    for (base, rel, fd) in &direct_psp_dirs {
+    for (base, base_id, rel, fd) in &direct_psp_dirs {
         if dir_dev_ino(fd).is_some_and(|id| !visited_dirs.insert(id)) {
             continue;
         }
         collect_psp_savedata_fd(
             base,
+            *base_id,
             rel,
             fd,
-            roms_root,
+            &known_dst_roots,
             &index,
             &mut visited_dirs,
             &mut psp_units_map,
@@ -1827,7 +2117,7 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
 
     // Finalize battery save units (SRAM / DS / SRAM+RTC atomically).
     for bucket in buckets.into_values() {
-        let Some((dst_root, dst_dir_rel)) = resolve_dst_anchor(&bucket.dst_dir, roms_root) else { continue };
+        let Some(anchored) = anchor_dst_dir(&bucket.dst_dir, &known_dst_roots) else { continue };
         let siblings = sibling_save_names(&bucket.game);
 
         let (resolved_sram, resolved_rtc) = match resolve_source_unit(bucket.folders) {
@@ -1838,17 +2128,26 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
             }
         };
 
-        // Recover any leftover pair journal in destination directory before checking occupancy.
-        let dst_dir_res = open_dst_dir_if_present(&dst_root, &dst_dir_rel);
-        let occupied_or_unclear = match &dst_dir_res {
-            Ok(Some(dfd)) => {
-                let _ = recover_pair_journal_in_dir(dfd, &bucket.stem);
+        // Strictly read-only inspection of any pending pair journal: never rename or delete during scan!
+        let occupied_or_unclear = match anchored.dir_fd.as_ref() {
+            Some(dfd) => {
+                let pending_half = match inspect_pair_journal_in_dir(dfd, &bucket.stem) {
+                    PairJournalPreview::WillRollBack(name)
+                    | PairJournalPreview::WillRecoverForward(name) => Some(name),
+                    PairJournalPreview::None | PairJournalPreview::Other => None,
+                };
                 let mut hit = None;
                 let mut unclear = false;
                 for sib in &siblings {
                     match dfd.find_entry_ci(OsStr::new(sib)) {
                         Ok(Some(found)) => {
-                            if hit.is_none() {
+                            let is_pending_half = pending_half.as_deref().is_some_and(|half| {
+                                found
+                                    .name
+                                    .to_str()
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(half))
+                            });
+                            if !is_pending_half && hit.is_none() {
                                 hit = Some(bucket.dst_dir.join(found.name));
                             }
                         }
@@ -1865,9 +2164,7 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
                     hit.map(Some)
                 }
             }
-            Ok(None) => None,
-            // Destination ancestor is a symlink or unreadable: never plan a copy into it!
-            Err(_) => Some(None),
+            None => None,
         };
 
         if let Some(existing_path) = occupied_or_unclear {
@@ -1892,25 +2189,38 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
                 result.units.push(PlannedUnit::SavePair {
                     sram: sram.copy,
                     sram_base: sram.src_base,
+                    sram_base_id: sram.src_base_id,
                     sram_rel: sram.src_rel,
+                    sram_dir_id: sram.src_dir_id,
                     rtc: rtc.copy,
                     rtc_base: rtc.src_base,
+                    rtc_base_id: rtc.src_base_id,
                     rtc_rel: rtc.src_rel,
-                    dst_root,
-                    dst_dir_rel,
+                    rtc_dir_id: rtc.src_dir_id,
+                    dst_root: anchored.root,
+                    dst_root_id: anchored.root_id,
+                    dst_dir_rel: anchored.rel,
+                    dst_dir_id: anchored.dir_id,
+                    dst_existing_ancestor: anchored.existing_ancestor,
                     stem: bucket.stem,
                     siblings,
                 });
             }
             (Some(sram), None) => {
-                let dst_rel = dst_dir_rel.join(sram.copy.dst.file_name().unwrap_or_default());
+                let dst_rel = anchored.rel.join(sram.copy.dst.file_name().unwrap_or_default());
                 result.to_copy.push(sram.copy.clone());
                 result.units.push(PlannedUnit::Single {
                     copy: sram.copy,
                     src_base: sram.src_base,
+                    src_base_id: sram.src_base_id,
                     src_rel: sram.src_rel,
-                    dst_root,
+                    src_dir_id: sram.src_dir_id,
+                    dst_root: anchored.root,
+                    dst_root_id: anchored.root_id,
                     dst_rel,
+                    dst_dir_id: anchored.dir_id,
+                    dst_existing_ancestor: anchored.existing_ancestor,
+                    stem: bucket.stem,
                     siblings,
                 });
             }
@@ -1924,7 +2234,7 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
     }
 
     // Finalize PSP Save-ID directory units atomically.
-    for (_, (src_base, src_dir_rel, unit)) in psp_units_map {
+    for (_, (src_base, src_base_id, src_dir_rel, src_dir_id, unit)) in psp_units_map {
         if unit.occupied {
             for f in &unit.files {
                 result.present.push(f.clone());
@@ -1933,7 +2243,7 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
             result.psp_units.push(unit);
             continue;
         }
-        let Some((dst_root, dst_savedata_rel)) = resolve_dst_anchor(&unit.dst_savedata, roms_root) else { continue };
+        let Some(anchored) = anchor_dst_dir(&unit.dst_savedata, &known_dst_roots) else { continue };
         let mut rel_files = Vec::new();
         for f in &unit.files {
             if let Ok(rel) = f.src.strip_prefix(&unit.src_dir) {
@@ -1947,9 +2257,14 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
             result.units.push(PlannedUnit::PspDir {
                 save_id: unit.save_id.clone(),
                 src_base,
+                src_base_id,
                 src_dir_rel,
-                dst_root,
-                dst_savedata_rel,
+                src_dir_id,
+                dst_root: anchored.root,
+                dst_root_id: anchored.root_id,
+                dst_savedata_rel: anchored.rel,
+                dst_savedata_id: anchored.dir_id,
+                dst_existing_ancestor: anchored.existing_ancestor,
                 files: rel_files,
             });
             result.psp_units.push(unit);
@@ -1963,15 +2278,16 @@ fn scan_in_unix(bases: &[PathBuf], roms_root: &Path, games: &[ShelfGame]) -> Sca
 #[allow(clippy::too_many_arguments)]
 fn walk_save_tree_fd(
     base: &Path,
+    base_id: DirId,
     rel: &Path,
     dir: &DirFd,
     depth: usize,
-    roms_root: &Path,
+    known_dst_roots: &[(PathBuf, DirFd, DirId)],
     index: &GameIndex<'_>,
     visited_dirs: &mut HashSet<(u64, u64)>,
     buckets: &mut BTreeMap<(PathBuf, String), SaveUnitBucket>,
     ambiguous: &mut Vec<PlannedCopy>,
-    psp_units: &mut BTreeMap<String, (PathBuf, PathBuf, PspSaveUnit)>,
+    psp_units: &mut BTreeMap<String, (PathBuf, DirId, PathBuf, DirId, PspSaveUnit)>,
     psp_conflicts: &mut HashSet<String>,
 ) {
     if depth > MAX_SAVE_ROOT_DEPTH {
@@ -1987,7 +2303,7 @@ fn walk_save_tree_fd(
     let parent_name = rel.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
 
     if dir_name.eq_ignore_ascii_case("savedata") && parent_name.eq_ignore_ascii_case("psp") {
-        collect_psp_savedata_fd(base, rel, dir, roms_root, index, visited_dirs, psp_units, psp_conflicts, ambiguous);
+        collect_psp_savedata_fd(base, base_id, rel, dir, known_dst_roots, index, visited_dirs, psp_units, psp_conflicts, ambiguous);
         return;
     }
 
@@ -2017,14 +2333,14 @@ fn walk_save_tree_fd(
         let systems = systems_for_folder(dir_name);
         if !systems.is_empty() {
             for (fname, size) in &files {
-                match_save_file_fd(base, rel, dir, fname, *size, &systems, roms_root, index, buckets, ambiguous);
+                match_save_file_fd(base, base_id, rel, dir, fname, *size, &systems, known_dst_roots, index, buckets, ambiguous);
             }
         }
     }
 
     for sub in subdirs {
         if let Ok(sub_fd) = dir.open_subdir(&sub) {
-            walk_save_tree_fd(base, &rel.join(&sub), &sub_fd, depth + 1, roms_root, index, visited_dirs, buckets, ambiguous, psp_units, psp_conflicts);
+            walk_save_tree_fd(base, base_id, &rel.join(&sub), &sub_fd, depth + 1, known_dst_roots, index, visited_dirs, buckets, ambiguous, psp_units, psp_conflicts);
         }
     }
 }
@@ -2033,12 +2349,13 @@ fn walk_save_tree_fd(
 #[allow(clippy::too_many_arguments)]
 fn match_save_file_fd(
     base: &Path,
+    base_id: DirId,
     dir_rel: &Path,
     src_dir_fd: &DirFd,
     fname: &OsStr,
     size: u64,
     systems: &[String],
-    roms_root: &Path,
+    known_dst_roots: &[(PathBuf, DirFd, DirId)],
     index: &GameIndex<'_>,
     buckets: &mut BTreeMap<(PathBuf, String), SaveUnitBucket>,
     ambiguous: &mut Vec<PlannedCopy>,
@@ -2046,6 +2363,7 @@ fn match_save_file_fd(
     if size == 0 || size > MAX_SAVE_BYTES {
         return;
     }
+    let Ok(src_dir_id) = src_dir_fd.dir_id() else { return };
     let src_rel = dir_rel.join(fname);
     if !is_plain_relative(&src_rel) {
         return;
@@ -2073,7 +2391,7 @@ fn match_save_file_fd(
     let Some(dst_dir) = dst.parent() else { return };
 
     // Invariant 4: never self-match files that already live beside the ROM.
-    if same_dir_path(src_dir_fd, dst_dir, roms_root) {
+    if same_dir_path(src_dir_fd, dst_dir, known_dst_roots) {
         return;
     }
 
@@ -2091,7 +2409,9 @@ fn match_save_file_fd(
         prio,
         copy: PlannedCopy { src: src_path, dst, system: game.system.clone() },
         src_base: base.to_path_buf(),
+        src_base_id: base_id,
         src_rel,
+        src_dir_id,
     };
     let folder = bucket.folders.entry((base.to_path_buf(), dir_rel.to_path_buf())).or_default();
     if ext_lower == "rtc" {
@@ -2105,24 +2425,24 @@ fn match_save_file_fd(
 #[allow(clippy::too_many_arguments)]
 fn collect_psp_savedata_fd(
     base: &Path,
+    base_id: DirId,
     rel: &Path,
     src_savedata_fd: &DirFd,
-    roms_root: &Path,
+    known_dst_roots: &[(PathBuf, DirFd, DirId)],
     index: &GameIndex<'_>,
     visited_dirs: &mut HashSet<(u64, u64)>,
-    psp_units: &mut BTreeMap<String, (PathBuf, PathBuf, PspSaveUnit)>,
+    psp_units: &mut BTreeMap<String, (PathBuf, DirId, PathBuf, DirId, PspSaveUnit)>,
     psp_conflicts: &mut HashSet<String>,
     ambiguous: &mut Vec<PlannedCopy>,
 ) {
     let Some(psp_dir) = &index.psp_dir else { return };
     let dst_savedata = psp_dir.join("PSP").join("SAVEDATA");
 
-    if same_dir_path(src_savedata_fd, &dst_savedata, roms_root) {
+    if same_dir_path(src_savedata_fd, &dst_savedata, known_dst_roots) {
         return;
     }
 
-    let dst_savedata_fd = resolve_dst_anchor(&dst_savedata, roms_root)
-        .map(|(r, rel_d)| open_dst_dir_if_present(&r, &rel_d));
+    let dst_savedata_anchored = anchor_dst_dir(&dst_savedata, known_dst_roots);
 
     let Ok(entries) = src_savedata_fd.read_entries() else { return };
     for entry in entries {
@@ -2134,10 +2454,9 @@ fn collect_psp_savedata_fd(
             continue;
         }
         let Ok(slot_fd) = src_savedata_fd.open_subdir(&entry.name) else { continue };
-        if let Some(id) = dir_dev_ino(&slot_fd) {
-            if !visited_dirs.insert(id) {
-                continue;
-            }
+        let Ok(slot_dir_id) = slot_fd.dir_id() else { continue };
+        if !visited_dirs.insert((slot_dir_id.dev, slot_dir_id.ino)) {
+            continue;
         }
         let save_id_key = save_id.to_ascii_lowercase();
 
@@ -2146,8 +2465,15 @@ fn collect_psp_savedata_fd(
         let dst_slot_path = dst_savedata.join(save_id);
 
         let mut files = Vec::new();
-        collect_psp_slot_files(&slot_fd, Path::new(""), &src_slot_path, &dst_slot_path, 1, visited_dirs, &mut files);
+        let whole = collect_psp_slot_files(&slot_fd, Path::new(""), &src_slot_path, &dst_slot_path, 1, visited_dirs, &mut files);
         if files.is_empty() {
+            continue;
+        }
+        // A slot that can't be read whole is left where it is: half of one here would be a broken save, and the slot would
+        // count as taken for every later import.
+        if !whole {
+            eprintln!("save import: {} can't be read whole, left out", src_slot_path.display());
+            ambiguous.extend(files);
             continue;
         }
 
@@ -2155,14 +2481,13 @@ fn collect_psp_savedata_fd(
             ambiguous.extend(files);
             continue;
         }
-        if let Some((prev_base, prev_rel, _)) = psp_units.get(&save_id_key) {
-            let identical = DirFd::open_root_no_follow(prev_base)
+        if let Some((prev_base, prev_base_id, prev_rel, prev_dir_id, _)) = psp_units.get(&save_id_key) {
+            let identical = DirFd::open_verified_subdir(prev_base, *prev_base_id, prev_rel, *prev_dir_id, true)
                 .ok()
-                .and_then(|b| b.open_rel_dir(prev_rel).ok())
                 .is_some_and(|prev_fd| psp_dirs_identical(&prev_fd, &slot_fd));
             if !identical {
                 psp_conflicts.insert(save_id_key.clone());
-                if let Some((_, _, prev_unit)) = psp_units.remove(&save_id_key) {
+                if let Some((_, _, _, _, prev_unit)) = psp_units.remove(&save_id_key) {
                     ambiguous.extend(prev_unit.files);
                 }
                 ambiguous.extend(files);
@@ -2170,22 +2495,26 @@ fn collect_psp_savedata_fd(
             continue;
         }
 
-        let occupied = match &dst_savedata_fd {
-            Some(Ok(Some(dfd))) => match dfd.find_entry_ci(&entry.name) {
-                Ok(Some(_)) => true,
-                Ok(None) => false,
-                Err(_) => true,
+        let occupied = match &dst_savedata_anchored {
+            Some(a) => match a.dir_fd.as_ref() {
+                Some(dfd) => match dfd.find_entry_ci(&entry.name) {
+                    Ok(Some(_)) => true,
+                    Ok(None) => false,
+                    Err(_) => true,
+                },
+                None => false,
             },
-            Some(Ok(None)) => false,
             // Destination ancestor is a symlink or unreadable -> treat as occupied/blocked!
-            Some(Err(_)) | None => true,
+            None => true,
         };
 
         psp_units.insert(
             save_id_key,
             (
                 base.to_path_buf(),
+                base_id,
                 src_slot_rel,
+                slot_dir_id,
                 PspSaveUnit {
                     save_id: save_id.to_string(),
                     src_dir: src_slot_path,
@@ -2198,6 +2527,8 @@ fn collect_psp_savedata_fd(
     }
 }
 
+/// The files of a PSP save's slot folder. False when one of them can't be taken along (unreadable, a link, too large, too
+/// deep): then the slot is not whole. What a computer leaves in a folder is no part of the save.
 #[cfg(unix)]
 fn collect_psp_slot_files(
     dir: &DirFd,
@@ -2207,37 +2538,37 @@ fn collect_psp_slot_files(
     depth: usize,
     visited_dirs: &mut HashSet<(u64, u64)>,
     out: &mut Vec<PlannedCopy>,
-) {
+) -> bool {
     if depth > MAX_PSP_DEPTH {
-        return;
+        return false;
     }
-    let Ok(entries) = dir.read_entries() else { return };
+    let Ok(entries) = dir.read_all_entries() else { return false };
+    let mut whole = true;
     for entry in entries {
-        if entry.kind == EntryKind::Symlink || entry.kind == EntryKind::Other {
+        let Some(name) = entry.name.to_str() else {
+            whole = false;
             continue;
-        }
-        let Some(name) = entry.name.to_str() else { continue };
+        };
         if crate::library::computer_litter(name) || name.starts_with('.') {
             continue;
         }
         let child_rel = rel.join(&entry.name);
-        if !child_rel.components().all(|c| matches!(c, Component::Normal(_))) {
-            continue;
-        }
         if entry.kind == EntryKind::Dir {
-            if let Ok(sub_fd) = dir.open_subdir(&entry.name) {
-                if dir_dev_ino(&sub_fd).is_none_or(|id| visited_dirs.insert(id)) {
-                    collect_psp_slot_files(&sub_fd, &child_rel, src_slot_root, dst_slot_root, depth + 1, visited_dirs, out);
-                }
-            }
-        } else if entry.kind == EntryKind::File && entry.size > 0 && entry.size <= MAX_SAVE_BYTES {
+            whole &= dir.open_subdir(&entry.name).is_ok_and(|sub_fd| {
+                dir_dev_ino(&sub_fd).is_none_or(|id| visited_dirs.insert(id))
+                    && collect_psp_slot_files(&sub_fd, &child_rel, src_slot_root, dst_slot_root, depth + 1, visited_dirs, out)
+            });
+        } else if entry.kind == EntryKind::File && entry.size <= MAX_SAVE_BYTES && dir.open_file_read(&entry.name).is_ok() {
             out.push(PlannedCopy {
                 src: src_slot_root.join(&child_rel),
                 dst: dst_slot_root.join(&child_rel),
                 system: "psp".to_string(),
             });
+        } else {
+            whole = false;
         }
     }
+    whole
 }
 
 /// Apply a copy plan safely: strictly copy (never move/delete originals), handle-relative without
@@ -2265,12 +2596,32 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
 
     for unit in &plan.units {
         match unit {
-            PlannedUnit::Single { copy, src_base, src_rel, dst_root, dst_rel, siblings } => {
-                let Ok(src_root_fd) = DirFd::open_root_no_follow(src_base) else {
+            PlannedUnit::Single {
+                copy,
+                src_base,
+                src_base_id,
+                src_rel,
+                src_dir_id,
+                dst_root,
+                dst_root_id,
+                dst_rel,
+                dst_dir_id,
+                dst_existing_ancestor,
+                stem,
+                siblings,
+            } => {
+                let src_parent_rel = src_rel.parent().unwrap_or_else(|| Path::new(""));
+                let Some(src_fname) = src_rel.file_name() else {
                     report.failed += 1;
                     continue;
                 };
-                let Ok(dst_root_fd) = DirFd::open_root_allow_mount(dst_root) else {
+                let Ok(src_dir_fd) = DirFd::open_verified_subdir(
+                    src_base,
+                    *src_base_id,
+                    src_parent_rel,
+                    *src_dir_id,
+                    true,
+                ) else {
                     report.failed += 1;
                     continue;
                 };
@@ -2279,11 +2630,21 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
                     continue;
                 };
                 let dst_parent_rel = dst_rel.parent().unwrap_or_else(|| Path::new(""));
-                let Ok((dst_dir_fd, created)) = dst_root_fd.ensure_rel_dir(dst_parent_rel) else {
+                let Ok((dst_dir_fd, created)) = DirFd::open_or_ensure_verified_dst(
+                    dst_root,
+                    *dst_root_id,
+                    dst_parent_rel,
+                    *dst_dir_id,
+                    dst_existing_ancestor.as_ref(),
+                ) else {
                     report.failed += 1;
                     continue;
                 };
-                let Ok((_, src_id)) = src_root_fd.open_rel_file_read(src_rel) else {
+                if dst_dir_fd.dir_id().ok().is_some_and(|did| did == *src_dir_id) {
+                    report.already_present += 1;
+                    continue;
+                }
+                let Ok((_, src_id)) = src_dir_fd.open_file_read(src_fname) else {
                     report.failed += 1;
                     continue;
                 };
@@ -2291,9 +2652,11 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
                     report.failed += 1;
                     continue;
                 }
+                // Journal recovery runs only during confirmed apply, never during read-only scan.
+                let _ = recover_pair_journal_in_dir(&dst_dir_fd, stem);
                 match copy_single_file_in_dir(
-                    &src_root_fd,
-                    src_rel,
+                    &src_dir_fd,
+                    Path::new(src_fname),
                     src_id.size,
                     &dst_dir_fd,
                     &created,
@@ -2309,22 +2672,56 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
                 }
                 let _ = copy;
             }
-            PlannedUnit::SavePair { sram, sram_base, sram_rel, rtc, rtc_base, rtc_rel, dst_root, dst_dir_rel, stem, siblings } => {
-                let (Ok(sram_root_fd), Ok(rtc_root_fd), Ok(dst_root_fd)) = (
-                    DirFd::open_root_no_follow(sram_base),
-                    DirFd::open_root_no_follow(rtc_base),
-                    DirFd::open_root_allow_mount(dst_root),
+            PlannedUnit::SavePair {
+                sram,
+                sram_base,
+                sram_base_id,
+                sram_rel,
+                sram_dir_id,
+                rtc,
+                rtc_base,
+                rtc_base_id,
+                rtc_rel,
+                rtc_dir_id,
+                dst_root,
+                dst_root_id,
+                dst_dir_rel,
+                dst_dir_id,
+                dst_existing_ancestor,
+                stem,
+                siblings,
+            } => {
+                let sram_parent_rel = sram_rel.parent().unwrap_or_else(|| Path::new(""));
+                let rtc_parent_rel = rtc_rel.parent().unwrap_or_else(|| Path::new(""));
+                let (Some(sram_fname), Some(rtc_fname)) = (sram_rel.file_name(), rtc_rel.file_name()) else {
+                    report.failed += 2;
+                    continue;
+                };
+                let (Ok(sram_dir_fd), Ok(rtc_dir_fd), Ok((dst_dir_fd, created))) = (
+                    DirFd::open_verified_subdir(sram_base, *sram_base_id, sram_parent_rel, *sram_dir_id, true),
+                    DirFd::open_verified_subdir(rtc_base, *rtc_base_id, rtc_parent_rel, *rtc_dir_id, true),
+                    DirFd::open_or_ensure_verified_dst(
+                        dst_root,
+                        *dst_root_id,
+                        dst_dir_rel,
+                        *dst_dir_id,
+                        dst_existing_ancestor.as_ref(),
+                    ),
                 ) else {
                     report.failed += 2;
                     continue;
                 };
-                let Ok((dst_dir_fd, created)) = dst_root_fd.ensure_rel_dir(dst_dir_rel) else {
-                    report.failed += 2;
+                if dst_dir_fd
+                    .dir_id()
+                    .ok()
+                    .is_some_and(|did| did == *sram_dir_id || did == *rtc_dir_id)
+                {
+                    report.already_present += 2;
                     continue;
-                };
+                }
                 let (Ok((_, sram_id)), Ok((_, rtc_id))) = (
-                    sram_root_fd.open_rel_file_read(sram_rel),
-                    rtc_root_fd.open_rel_file_read(rtc_rel),
+                    sram_dir_fd.open_file_read(sram_fname),
+                    rtc_dir_fd.open_file_read(rtc_fname),
                 ) else {
                     report.failed += 2;
                     continue;
@@ -2338,11 +2735,11 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
                     continue;
                 };
                 match copy_save_pair_in_dir(
-                    &sram_root_fd,
-                    sram_rel,
+                    &sram_dir_fd,
+                    Path::new(sram_fname),
                     sram_id.size,
-                    &rtc_root_fd,
-                    rtc_rel,
+                    &rtc_dir_fd,
+                    Path::new(rtc_fname),
                     rtc_id.size,
                     &dst_dir_fd,
                     &created,
@@ -2358,27 +2755,45 @@ fn apply_unix(plan: &ScanResult) -> ImportReport {
                     PairCopyOutcome::Failed(_) => report.failed += 2,
                 }
             }
-            PlannedUnit::PspDir { save_id, src_base, src_dir_rel, dst_root, dst_savedata_rel, files } => {
-                let (Ok(src_base_fd), Ok(dst_root_fd)) = (
-                    DirFd::open_root_no_follow(src_base),
-                    DirFd::open_root_allow_mount(dst_root),
+            PlannedUnit::PspDir {
+                save_id,
+                src_base,
+                src_base_id,
+                src_dir_rel,
+                src_dir_id,
+                dst_root,
+                dst_root_id,
+                dst_savedata_rel,
+                dst_savedata_id,
+                dst_existing_ancestor,
+                files,
+            } => {
+                let (Ok(src_slot_fd), Ok((dst_savedata_fd, created))) = (
+                    DirFd::open_verified_subdir(src_base, *src_base_id, src_dir_rel, *src_dir_id, true),
+                    DirFd::open_or_ensure_verified_dst(
+                        dst_root,
+                        *dst_root_id,
+                        dst_savedata_rel,
+                        *dst_savedata_id,
+                        dst_existing_ancestor.as_ref(),
+                    ),
                 ) else {
                     report.failed += files.len();
                     continue;
                 };
-                let Ok(src_slot_fd) = src_base_fd.open_rel_dir(src_dir_rel) else {
-                    report.failed += files.len();
+                if dst_savedata_fd.dir_id().ok().is_some_and(|did| did == *src_dir_id) {
+                    report.already_present += 1;
                     continue;
-                };
-                let Ok((dst_savedata_fd, created)) = dst_root_fd.ensure_rel_dir(dst_savedata_rel) else {
-                    report.failed += files.len();
-                    continue;
-                };
+                }
                 let mut rel_sizes = Vec::with_capacity(files.len());
-                let mut ok_sizes = true;
+                // The slot is still the one the scan saw: whole, and with the same files.
+                let mut now = Vec::new();
+                let mut ok_sizes = collect_psp_slot_files(&src_slot_fd, Path::new(""), Path::new(""), Path::new(""), 1, &mut HashSet::new(), &mut now)
+                    && now.len() == files.len()
+                    && now.iter().all(|f| files.iter().any(|(rel, _)| *rel == f.src));
                 for (rel, _) in files {
                     match src_slot_fd.open_rel_file_read(rel) {
-                        Ok((_, id)) if id.size > 0 && id.size <= MAX_SAVE_BYTES => rel_sizes.push((rel.clone(), id.size)),
+                        Ok((_, id)) if id.size <= MAX_SAVE_BYTES => rel_sizes.push((rel.clone(), id.size)),
                         _ => {
                             ok_sizes = false;
                             break;
@@ -2824,6 +3239,18 @@ mod tests {
         assert_eq!(report3, ImportReport { copied: 2, already_present: 0, failed: 0 });
         assert_eq!(fs::read(card3.root.join("roms/gbc/Silver.srm")).unwrap(), b"same-sram");
         assert_eq!(fs::read(card3.root.join("roms/gbc/Silver.rtc")).unwrap(), b"same-rtc");
+
+        // 4. Same SRAM alone in one folder + complete SRAM+RTC pair in another folder prefers the complete pair.
+        let card4 = TempCard::new("dup-src-complete-pair");
+        let rom4 = card4.put("roms/gbc/Emerald.gbc", b"rom");
+        card4.put("saves/gbc/Emerald.srm", b"same-sram");
+        card4.put("Saves/CurrentProfile/saves/Gambatte/Emerald.sav", b"same-sram");
+        card4.put("Saves/CurrentProfile/saves/Gambatte/Emerald.rtc", b"pair-rtc");
+        let games4 = vec![ShelfGame { system: "gbc".into(), path: rom4 }];
+        let report4 = import_from_card(&card4.roms(), Some(&card4.root), &games4);
+        assert_eq!(report4, ImportReport { copied: 2, already_present: 0, failed: 0 });
+        assert_eq!(fs::read(card4.root.join("roms/gbc/Emerald.srm")).unwrap(), b"same-sram");
+        assert_eq!(fs::read(card4.root.join("roms/gbc/Emerald.rtc")).unwrap(), b"pair-rtc");
     }
 
     #[cfg(unix)]
@@ -2845,5 +3272,58 @@ mod tests {
             let stream_hash = sampler.finish().unwrap();
             assert_eq!(stream_hash, seek_hash, "streaming edge hash must match seek hash for size {size}");
         }
+    }
+
+    /// A PSP slot of which a part can't be read or copied stays behind whole: half of one would hold its place, and the sound
+    /// save could never come in later.
+    #[test]
+    fn a_psp_slot_comes_whole_or_not_at_all() {
+        let card = TempCard::new("psp-whole");
+        let rom = card.put("roms/psp/Persona 3 Portable.cso", b"rom");
+        let (from, to) = ("saves/psp/PSP/SAVEDATA", card.root.join("roms/psp/PSP/SAVEDATA"));
+        for slot in ["LINKED", "DEEP", "SOUND"] {
+            card.put(&format!("{from}/{slot}/PARAM.SFO"), b"sfo");
+        }
+        let elsewhere = card.put("elsewhere", b"not the save's");
+        let link = card.root.join(from).join("LINKED/DATA.BIN");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        card.put(&format!("{from}/DEEP/{}DATA.BIN", "d/".repeat(MAX_PSP_DEPTH + 1)), b"deep");
+        card.put(&format!("{from}/SOUND/EMPTY.BIN"), b"");
+        card.put(&format!("{from}/SOUND/.DS_Store"), b"litter");
+
+        let games = vec![ShelfGame { system: "psp".into(), path: rom }];
+        let report = import_from_card(&card.roms(), Some(&card.root), &games);
+        assert_eq!((report.copied, report.failed), (2, 0), "{report:?}");
+        assert!(!to.join("LINKED").exists() && !to.join("DEEP").exists());
+        assert_eq!(fs::read(to.join("SOUND/EMPTY.BIN")).unwrap(), b"", "an empty file belongs to its save");
+
+        // An entry the card gives no answer for is not one that isn't there.
+        card.put(&format!("{from}/DAMAGED/PARAM.SFO"), b"sfo");
+        card.put(&format!("{from}/DAMAGED/LOST.BIN"), b"lost");
+        crate::fsutil::dirfd::stat_fails_for(Some("LOST.BIN"));
+        import_from_card(&card.roms(), Some(&card.root), &games);
+        crate::fsutil::dirfd::stat_fails_for(None);
+        assert!(!to.join("DAMAGED").exists());
+        fs::remove_dir_all(card.root.join(from).join("DAMAGED")).unwrap();
+
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, b"data").unwrap();
+        let report = import_from_card(&card.roms(), Some(&card.root), &games);
+        assert_eq!((report.copied, report.failed), (2, 0), "mended on the card, it comes: {report:?}");
+        assert_eq!(fs::read(to.join("LINKED/DATA.BIN")).unwrap(), b"data");
+    }
+
+    /// A slot that changes after it was planned is not copied in the parts that were planned.
+    #[test]
+    fn a_psp_slot_that_changed_since_the_scan_is_left_alone() {
+        let card = TempCard::new("psp-changed");
+        let rom = card.put("roms/psp/Persona 3 Portable.cso", b"rom");
+        card.put("saves/psp/PSP/SAVEDATA/ULUS10041/PARAM.SFO", b"sfo");
+        let plan = scan(&card.roms(), Some(&card.root), &[ShelfGame { system: "psp".into(), path: rom }]);
+        assert_eq!(plan.to_copy.len(), 1);
+        card.put("saves/psp/PSP/SAVEDATA/ULUS10041/DATA.BIN", b"new");
+        let report = apply(&plan);
+        assert_eq!((report.copied, report.failed), (0, 1), "{report:?}");
+        assert!(!card.root.join("roms/psp/PSP/SAVEDATA/ULUS10041").exists());
     }
 }

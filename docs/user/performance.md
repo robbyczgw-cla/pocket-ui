@@ -13,8 +13,10 @@ a game.
 | **Fan outside games** | **Auto**, Very quiet, Quiet, Cool |
 | **Smooth fan** | **On**, Off |
 
-On fanless handhelds (such as the experimental Anbernic H700 models), the fan rows are hidden: the page is called
-**Performance** and has only Games: performance. If a fanless handheld stays warm (checked quietly in the background
+On fanless handhelds (such as Anbernic H700 models), the fan rows are hidden: the page is called
+**Performance** and has only Games: performance. Built-in per-game performance profiles also tune known N64, PSP, Dreamcast
+and Linux PS2 titles automatically (**Tuned for this game** / **Reset to recommended** in Game options), while your own
+choices always win. If a fanless handheld stays warm (checked quietly in the background
 against a per-chip threshold, never during a game's first seconds), a brief gentle note suggests a short break once per
 session. On handhelds where ROCKNIX manages the fan directly (including the experimental Classic Rev Q),
 they show "ROCKNIX". Read-only rows omit change arrows and show only B Back.
@@ -101,6 +103,9 @@ The live readout at the bottom refreshes every second: peak temperature, fan spe
 controlling it ("smooth, Quiet" / "full speed, hot" from 78 °C / stock start temperature), live clocks for each CPU
 cluster (little, big, prime) and GPU, plus battery draw ("On the charger" when plugged in). Read-only status.
 
-On Anbernic H700 handhelds, **Battery** leaves normal game CPU clocks untouched; power saving applies to menus and idle
-only so games don't lose speed. In pocket-ui's own player, volume and brightness show in the same bar as on the shelf.
-In other emulators (RetroArch and the standalone ones) a small ROCKNIX box shows both instead.
+On Anbernic H700 handhelds running ROCKNIX stable, **Battery** leaves normal game CPU clocks untouched; power saving applies
+to menus and idle only so games don't lose speed. On **BaseOS H700 Edition (New in 1.0)**, a **Hybrid CPU Governor** keeps
+menus, GBA and light 2D systems cool (one tester measured about 7% battery use per hour in a GBA game) and switches
+automatically to full `performance` for PlayStation, 3D systems, arcade, native ports, PICO-8 and whenever Rewind, Run-Ahead
+or Fast-Forward is active, restoring dynamic scaling on exit. In pocket-ui's own player, volume and brightness show in the
+same bar as on the shelf. In other emulators (RetroArch and the standalone ones) a small ROCKNIX box shows both instead.

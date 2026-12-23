@@ -97,6 +97,7 @@ TARGETS = [
     ("brick", "brick", "A133P", "1 GB"),
     ("smartpro", "brick", "A133P", "1 GB"),
     ("brickpro", "brick", "A133P", "1 GB"),
+    ("smartpros", "brick", "A523", "1 GB"),
     # dArkOS port boards
     ("darkos-rg353m", "darkos", "RK3566", "2 GB"),
     ("darkos-rg353v", "darkos", "RK3566", "1-2 GB"),

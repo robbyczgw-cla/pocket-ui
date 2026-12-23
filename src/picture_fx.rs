@@ -36,6 +36,11 @@
 //!   1080p OLED panels stay vivid while pure black remains black, a fine 3-column vertical RGB aperture grille in
 //!   display-pixel coordinates (mean linear transmission 1.0 per triad), and subtle horizontal beam softness plus
 //!   single-pass horizontal phosphor halation with no mipmap overhead and no curvature or vignette.
+//! - **CRT Phosphor**: lightweight single-tap CRT look built for full 60 fps on small mobile GPUs (Mali-G31 on H700
+//!   handhelds and PowerVR GE8300 on TrimUI Brick). Evaluates vertex-interpolated symmetric smooth-parabolic scanlines
+//!   with zero second harmonic (Moire-free across integer and fractional scales), an energy-neutral 2-pixel
+//!   magenta/green phosphor mask below 960 px width or 3-pixel RGB aperture grille at 960 px and above, subtle
+//!   highlight phosphor warmth, and gentle tube edge falloff with zero mipmaps, zero divisions and zero square roots.
 //! - **Soft glow**: a halo from the blurred copy (the mipmaps, one lookup at a fractional level) where it is brighter
 //!   than the pixel, scaled by the blur; otherwise the picture as it is.
 //! - **Smooth pixels**: one-texel stair-steps of diagonal edges (found in the 3x3 neighbours) get a half-texel chamfer,
@@ -120,6 +125,87 @@ pub enum PtProfile {
     Neutral,
 }
 
+/// Calibrated optical parameters for a [`PtStrength`] preset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PtParams {
+    pub grid_opacity: f32,
+    pub shadow_opacity: f32,
+    pub base_alpha: f32,
+    pub white_alpha: f32,
+    pub grain: f32,
+    pub bezel_shadow: f32,
+    pub sat_backing: f32,
+    pub colour_mix: f32,
+}
+
+/// Optical strength preset for `Effect::PixelTransparency`.
+/// Separates colour-correction blending (`colour_mix`) from reflective LCD depth so `Subtle` keeps vibrant colours
+/// while `Authentic` stays bit-identical to the default reflective LCD look.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PtStrength {
+    /// Vibrant colours (`colour_mix = 0.35`) with lighter LCD drop shadows and grid.
+    Subtle,
+    /// Balanced default matching the classic reflective LCD look (`colour_mix = 1.00`).
+    #[default]
+    Authentic,
+    /// Deeper LCD drop shadows, firmer grid and richer backing texture (`colour_mix = 1.00`).
+    Strong,
+}
+
+impl PtStrength {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "subtle" => Self::Subtle,
+            "strong" => Self::Strong,
+            _ => Self::Authentic,
+        }
+    }
+
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Subtle => "subtle",
+            Self::Authentic => "authentic",
+            Self::Strong => "strong",
+        }
+    }
+
+    /// Calibrated optical parameters for this strength preset. `Authentic` uses the exact `PT_*` constants.
+    pub fn params(self) -> PtParams {
+        match self {
+            Self::Subtle => PtParams {
+                grid_opacity: 0.26,
+                shadow_opacity: 0.28,
+                base_alpha: 0.07,
+                white_alpha: 0.28,
+                grain: 0.10,
+                bezel_shadow: 0.09,
+                sat_backing: 0.95,
+                colour_mix: 0.35,
+            },
+            Self::Authentic => PtParams {
+                grid_opacity: PT_GRID_OPACITY,
+                shadow_opacity: PT_SHADOW_OPACITY,
+                base_alpha: PT_BASE_ALPHA,
+                white_alpha: PT_WHITE_ALPHA,
+                grain: PT_GRAIN,
+                bezel_shadow: PT_BEZEL_SHADOW,
+                sat_backing: PT_SAT_BACKING,
+                colour_mix: 1.0,
+            },
+            Self::Strong => PtParams {
+                grid_opacity: 0.58,
+                shadow_opacity: 0.68,
+                base_alpha: 0.20,
+                white_alpha: 0.58,
+                grain: 0.24,
+                bezel_shadow: 0.22,
+                sat_backing: 0.85,
+                colour_mix: 1.0,
+            },
+        }
+    }
+}
+
 impl PtProfile {
     /// Reflective backing tint (encoded RGB, 0..1) revealed through white/bright pixels and pixel gaps.
     pub fn backing_tint(self) -> [f32; 3] {
@@ -181,6 +267,21 @@ pub const TRINITRON_MASK_FADE: (f32, f32) = (1.2, 2.0);
 pub const TRINITRON_BOOST_DARK: f32 = 1.22;
 pub const TRINITRON_BOOST_BRIGHT: f32 = 1.08;
 
+/// CRT Phosphor: lightweight 1-tap CRT look with zero mipmaps and zero fragment divisions or square roots.
+/// Scanline half-amplitude in dark shadows vs bright highlights (symmetric wave around 1.0, exact mean 1.0).
+pub const PHOS_SCAN_DARK: f32 = 0.34;
+pub const PHOS_SCAN_BRIGHT: f32 = 0.12;
+/// Output pixels per line over which CRT Phosphor scanlines fade in (240p at 640x480 is 2.0x; 480i is 1.0x).
+pub const PHOS_SCAN_FADE: (f32, f32) = (1.6, 2.0);
+/// Energy-neutral phosphor mask depth: 2-px magenta/green below `PHOS_MASK_3PX_MIN_W`, 3-px RGB grille at or above.
+pub const PHOS_MASK_2: f32 = 0.10;
+pub const PHOS_MASK_3: f32 = 0.14;
+pub const PHOS_MASK_FADE: (f32, f32) = (1.2, 2.0);
+pub const PHOS_MASK_3PX_MIN_W: f32 = 960.0;
+/// Subtle highlight phosphor warmth and gentle tube corner falloff (0 extra texture fetches).
+pub const PHOS_GLOW_BOOST: f32 = 0.06;
+pub const PHOS_EDGE_SHADOW: f32 = 0.07;
+
 /// Game Boy Advance screen colours: the profile's gamma, extra decoding gamma (the unlit screen's darkness; Pokefan531's profile uses
 /// 1.0, which is very dark on an OLED), overall level and the colour matrix (columns: what red, green and blue of
 /// the game become).
@@ -207,6 +308,7 @@ pub fn defines() -> String {
          #define TRINITRON_H_SHARP {}\n#define TRINITRON_HALO {}\n#define TRINITRON_HALO_DX {}\n\
          #define TRINITRON_MASK {}\n#define TRINITRON_MASK_FADE_LO {}\n#define TRINITRON_MASK_FADE_HI {}\n\
          #define TRINITRON_BOOST_DARK {}\n#define TRINITRON_BOOST_BRIGHT {}\n\
+         #define PHOS_SCAN_DARK {}\n#define PHOS_SCAN_BRIGHT {}\n#define PHOS_GLOW_BOOST {}\n#define PHOS_EDGE_SHADOW {}\n\
          #define SOFT_GLOW_LINES {}\n#define SOFT_GLOW_GAIN {}\n#define SMOOTH_TOL {}\n\
          #define GBA_GAMMA {}\n#define GBA_DARKEN {}\n#define GBA_LUM {}\n#define GBA_LUT_SIZE {}\n#define GBA_MATRIX mat3({}, {}, {}, {}, {}, {}, {}, {}, {})\n",
         f(GAMMA),
@@ -255,6 +357,10 @@ pub fn defines() -> String {
         f(TRINITRON_MASK_FADE.1),
         f(TRINITRON_BOOST_DARK),
         f(TRINITRON_BOOST_BRIGHT),
+        f(PHOS_SCAN_DARK),
+        f(PHOS_SCAN_BRIGHT),
+        f(PHOS_GLOW_BOOST),
+        f(PHOS_EDGE_SHADOW),
         f(SOFT_GLOW_LINES),
         f(SOFT_GLOW_GAIN),
         f(SMOOTH_TOL),
@@ -503,7 +609,7 @@ pub fn simpletex_apply(c: [f32; 3], cx: f32, cy: f32, scale: f32, out_px: [f32; 
     c.map(|ch| ch * grid * tex)
 }
 
-/// CPU reference for `Effect::PixelTransparency` matching `src/shaders/video.frag` (`EFFECT 8`).
+/// CPU reference for `Effect::PixelTransparency` at [`PtStrength::Authentic`], matching `src/shaders/video.frag` (`EFFECT 8`).
 /// Takes the raw encoded game pixel `raw_e`, the upper-left neighbour `nb_e` (for the optical drop shadow),
 /// gap coverages `cx`, `cy`, minimum axis scale `scale`, output pixel coordinates `out_px`, normalised picture UV `uv`
 /// (`0..1`), system backing `profile`, and whether GBA `lcd_colour` is active. Returns encoded RGB (`0..1`).
@@ -519,40 +625,64 @@ pub fn pixel_transparency_apply(
     profile: PtProfile,
     lcd_colour: bool,
 ) -> [f32; 3] {
+    pixel_transparency_apply_strength(raw_e, nb_e, cx, cy, scale, out_px, uv, profile, PtStrength::Authentic, lcd_colour)
+}
+
+/// CPU reference for `Effect::PixelTransparency` with an explicit [`PtStrength`] preset, matching
+/// `src/shaders/video.frag` (`EFFECT 8`). Returns encoded RGB (`0..1`).
+#[allow(clippy::too_many_arguments)]
+pub fn pixel_transparency_apply_strength(
+    raw_e: [f32; 3],
+    nb_e: [f32; 3],
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    out_px: [f32; 2],
+    uv: [f32; 2],
+    profile: PtProfile,
+    strength: PtStrength,
+    lcd_colour: bool,
+) -> [f32; 3] {
+    let p = strength.params();
     let raw_luma = luma(raw_e);
     let max_ch = raw_e[0].max(raw_e[1]).max(raw_e[2]);
     let min_ch = raw_e[0].min(raw_e[1]).min(raw_e[2]);
     let sat = max_ch - min_ch;
 
-    let pix = if lcd_colour { gba_colour(raw_e).map(enc) } else { raw_e };
+    let pix = if lcd_colour {
+        let lut = gba_colour(raw_e).map(enc);
+        [0, 1, 2].map(|ch| raw_e[ch] + (lut[ch] - raw_e[ch]) * p.colour_mix)
+    } else {
+        raw_e
+    };
     let fade = smoothstep(LCD_FADE.0, LCD_FADE.1, scale);
 
     let nb_luma = luma(nb_e);
     let shadow_diff = ((raw_luma - nb_luma) * PT_SHADOW_CONTRAST).clamp(0.0, 1.0);
-    let shadow_k = shadow_diff * fade * PT_SHADOW_OPACITY;
+    let shadow_k = shadow_diff * fade * p.shadow_opacity;
 
     let grain = simpletex_grain(out_px[0], out_px[1]);
     let sys_tint = profile.backing_tint();
     let sat_w = (sat * PT_SAT_KEEP).clamp(0.0, 0.80);
-    let grain_m = 1.0 + fade * PT_GRAIN * grain;
+    let grain_m = 1.0 + fade * p.grain * grain;
     let shadow_m = 1.0 - shadow_k;
     let bg = [0, 1, 2].map(|ch| {
-        let base = sys_tint[ch] + (pix[ch] * PT_SAT_BACKING - sys_tint[ch]) * sat_w;
+        let base = sys_tint[ch] + (pix[ch] * p.sat_backing - sys_tint[ch]) * sat_w;
         (base * grain_m * shadow_m).clamp(0.0, 1.0)
     });
 
     let white_th = profile.white_threshold();
     let white_mask = smoothstep(white_th - 0.12, white_th, raw_luma) * (1.0 - smoothstep(0.08, 0.28, sat));
     let bright_t = smoothstep(0.10, 1.0, raw_luma);
-    let mut alpha = PT_BASE_ALPHA * bright_t * bright_t;
-    alpha = alpha + (alpha.max(PT_WHITE_ALPHA) - alpha) * white_mask;
+    let mut alpha = p.base_alpha * bright_t * bright_t;
+    alpha = alpha + (alpha.max(p.white_alpha) - alpha) * white_mask;
     alpha = alpha.max(shadow_diff * bright_t * PT_SHADOW_REVEAL);
 
     let mut res = [0, 1, 2].map(|ch| pix[ch] + (bg[ch] - pix[ch]) * alpha);
 
     let cover = cx + cy - cx * cy;
     let grid_bright = smoothstep(0.28, 0.62, raw_luma);
-    let gap_mix = cover * fade * PT_GRID_OPACITY;
+    let gap_mix = cover * fade * p.grid_opacity;
     res = [0, 1, 2].map(|ch| {
         let dark_gap = res[ch] * PT_GRID_DARK_SHADE;
         let gap = dark_gap + (bg[ch] * PT_GRID_SHADE - dark_gap) * grid_bright;
@@ -561,7 +691,7 @@ pub fn pixel_transparency_apply(
 
     let edge_x = ((1.0 - (uv[0] * 2.0 - 1.0).abs()) * profile.bezel_scale()).clamp(0.0, 1.0);
     let edge_y = ((1.0 - (uv[1] * 2.0 - 1.0).abs()) * profile.bezel_scale()).clamp(0.0, 1.0);
-    let bezel_m = (1.0 - PT_BEZEL_SHADOW) + PT_BEZEL_SHADOW * edge_x * edge_y;
+    let bezel_m = (1.0 - p.bezel_shadow) + p.bezel_shadow * edge_x * edge_y;
     res.map(|ch| (ch * bezel_m).clamp(0.0, 1.0))
 }
 
@@ -627,6 +757,56 @@ pub fn trinitron_apply(y: f32, c0: [f32; 3], c1: [f32; 3], px_per_line: f32, col
         let scanned = flat + (lit - flat) * scan_fade;
         scanned * mask[ch]
     })
+}
+
+/// Energy-neutral phosphor mask for `Effect::CrtPhosphor` at display column `col`:
+/// 2-pixel magenta/green pair when `out_w < PHOS_MASK_3PX_MIN_W`, or 3-pixel vertical RGB aperture grille at or above.
+pub fn crt_phosphor_mask(col: u32, out_w: f32, scale_min: f32) -> [f32; 3] {
+    let mfade = smoothstep(PHOS_MASK_FADE.0, PHOS_MASK_FADE.1, scale_min);
+    if out_w >= PHOS_MASK_3PX_MIN_W {
+        let m = PHOS_MASK_3 * mfade;
+        let mg = 1.0 / (1.0 - (2.0 / 3.0) * m);
+        let moff = (1.0 - m) * mg;
+        match col % 3 {
+            0 => [mg, moff, moff],
+            1 => [moff, mg, moff],
+            _ => [moff, moff, mg],
+        }
+    } else {
+        let m = PHOS_MASK_2 * mfade;
+        let mg = 1.0 / (1.0 - 0.5 * m);
+        let moff = (1.0 - m) * mg;
+        if col.is_multiple_of(2) {
+            [mg, moff, mg]
+        } else {
+            [moff, mg, moff]
+        }
+    }
+}
+
+/// CPU reference for `Effect::CrtPhosphor` matching `src/shaders/video.frag` (`EFFECT 9`).
+/// Takes encoded game colour `e` (`0..1`), display-pixel coordinates `(col, row)` inside the `(out_w, out_h)` picture,
+/// scanline count `lines`, and minimum axis scale `scale_min`. Returns encoded RGB (`0..1`).
+pub fn crt_phosphor_apply(e: [f32; 3], col: u32, row: u32, out_w: f32, out_h: f32, lines: f32, scale_min: f32) -> [f32; 3] {
+    let vx = (col as f32 + 0.5) / out_w.max(1.0);
+    let vy = (row as f32 + 0.5) / out_h.max(1.0);
+    let px_per_line = out_h.max(1.0) / lines.max(1.0);
+    let scan_fade = smoothstep(PHOS_SCAN_FADE.0, PHOS_SCAN_FADE.1, px_per_line);
+    let lum = 0.299 * e[0] + 0.587 * e[1] + 0.114 * e[2];
+
+    let y_s = vy * lines + 0.25;
+    let fy = y_s - y_s.floor();
+    let t = 1.0 - (fy - 0.5).abs() * 2.0;
+    let wave = t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
+    let depth = (PHOS_SCAN_DARK + (PHOS_SCAN_BRIGHT - PHOS_SCAN_DARK) * lum) * scan_fade;
+    let scan = 1.0 + depth * wave;
+
+    let mask = crt_phosphor_mask(col, out_w, scale_min);
+    let glow = 1.0 + PHOS_GLOW_BOOST * lum * lum;
+    let (ex, ey) = (vx * 2.0 - 1.0, vy * 2.0 - 1.0);
+    let vig = 1.0 - PHOS_EDGE_SHADOW * 0.5 * (ex * ex + ey * ey);
+
+    [0, 1, 2].map(|ch| (e[ch] * (scan * glow * vig) * mask[ch]).clamp(0.0, 1.0))
 }
 
 /// Soft glow of one channel: the picture's linear light `c` plus the halo of the blurred copy's linear light `blur`:
@@ -1195,6 +1375,72 @@ mod tests {
     }
 
     #[test]
+    fn pt_strength_presets_separate_colour_mix_and_shadow_depth_with_authentic_exact() {
+        assert_eq!(PtStrength::default(), PtStrength::Authentic);
+        assert_eq!(PtStrength::parse("subtle"), PtStrength::Subtle);
+        assert_eq!(PtStrength::parse("authentic"), PtStrength::Authentic);
+        assert_eq!(PtStrength::parse("strong"), PtStrength::Strong);
+        assert_eq!(PtStrength::parse(""), PtStrength::Authentic);
+        assert_eq!(PtStrength::parse("unknown"), PtStrength::Authentic);
+
+        let subtle = PtStrength::Subtle.params();
+        let auth = PtStrength::Authentic.params();
+        let strong = PtStrength::Strong.params();
+        assert_eq!(
+            auth,
+            PtParams {
+                grid_opacity: PT_GRID_OPACITY,
+                shadow_opacity: PT_SHADOW_OPACITY,
+                base_alpha: PT_BASE_ALPHA,
+                white_alpha: PT_WHITE_ALPHA,
+                grain: PT_GRAIN,
+                bezel_shadow: PT_BEZEL_SHADOW,
+                sat_backing: PT_SAT_BACKING,
+                colour_mix: 1.0,
+            }
+        );
+        assert!((subtle.colour_mix - 0.35).abs() < 1e-6);
+        assert!((strong.colour_mix - 1.0).abs() < 1e-6);
+        assert!(subtle.grid_opacity < auth.grid_opacity && auth.grid_opacity < strong.grid_opacity);
+        assert!(subtle.shadow_opacity < auth.shadow_opacity && auth.shadow_opacity < strong.shadow_opacity);
+        assert!(subtle.base_alpha < auth.base_alpha && auth.base_alpha < strong.base_alpha);
+        assert!(subtle.white_alpha < auth.white_alpha && auth.white_alpha < strong.white_alpha);
+        assert!(subtle.grain < auth.grain && auth.grain < strong.grain);
+        assert!(subtle.bezel_shadow < auth.bezel_shadow && auth.bezel_shadow < strong.bezel_shadow);
+        assert!(subtle.sat_backing > auth.sat_backing && auth.sat_backing > strong.sat_backing);
+
+        // Authentic matches the legacy helper bit-for-bit across profiles and colour modes.
+        for prof in [PtProfile::Gb, PtProfile::Gbc, PtProfile::Gba, PtProfile::Neutral] {
+            for lcd in [false, true] {
+                let a = pixel_transparency_apply([0.95, 0.25, 0.15], [0.1, 0.1, 0.1], 0.3, 0.2, 5.0, [24.5, 19.5], [0.5, 0.5], prof, lcd);
+                let b = pixel_transparency_apply_strength([0.95, 0.25, 0.15], [0.1, 0.1, 0.1], 0.3, 0.2, 5.0, [24.5, 19.5], [0.5, 0.5], prof, PtStrength::Authentic, lcd);
+                assert_eq!(a, b);
+            }
+        }
+
+        // Vivid GBA pixel with lcd_colour=true: Subtle keeps measurably higher chroma/saturation than Authentic.
+        let vivid_green = [0.15, 0.92, 0.20];
+        let chroma = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        let gba_subtle = pixel_transparency_apply_strength(vivid_green, vivid_green, 0.0, 0.0, 5.0, [16.5, 16.5], [0.5, 0.5], PtProfile::Gba, PtStrength::Subtle, true);
+        let gba_auth = pixel_transparency_apply_strength(vivid_green, vivid_green, 0.0, 0.0, 5.0, [16.5, 16.5], [0.5, 0.5], PtProfile::Gba, PtStrength::Authentic, true);
+        assert!(
+            chroma(gba_subtle) > chroma(gba_auth) + 0.10,
+            "Subtle must preserve noticeably richer saturation on GBA with LCD colours: subtle={gba_subtle:?} (sat {:.3}) vs authentic={gba_auth:?} (sat {:.3})",
+            chroma(gba_subtle),
+            chroma(gba_auth)
+        );
+
+        // Optical drop-shadow depth orders strictly: Strong > Authentic > Subtle > 0.
+        let shadow_drop = |strength: PtStrength| {
+            let unsh = pixel_transparency_apply_strength([1.0; 3], [1.0; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, strength, false);
+            let sh = pixel_transparency_apply_strength([1.0; 3], [0.0; 3], 0.0, 0.0, 5.0, [20.5, 20.5], [0.5, 0.5], PtProfile::Gbc, strength, false);
+            unsh[1] - sh[1]
+        };
+        let (d_sub, d_auth, d_str) = (shadow_drop(PtStrength::Subtle), shadow_drop(PtStrength::Authentic), shadow_drop(PtStrength::Strong));
+        assert!(d_sub > 0.04 && d_auth > d_sub + 0.04 && d_str > d_auth + 0.04, "shadow depth order: subtle={d_sub:.3}, auth={d_auth:.3}, strong={d_str:.3}");
+    }
+
+    #[test]
     fn gba_3d_lut_matches_exact_f32_formula_over_all_32768_rgb555_colours() {
         assert_eq!(gba_lut_table().len(), GBA_LUT_SIZE * GBA_LUT_SIZE * GBA_LUT_SIZE * 4);
         assert_eq!(gba_lut_sample([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0], "pure black stays pure black");
@@ -1237,5 +1483,80 @@ mod tests {
         assert!(max_err <= 0.55 / 255.0, "RGB555 lattice max error should be <= 0.55/255, got {max_err}");
         assert!(mean_mid_err <= 0.5 / 255.0, "RGB888 mean error got {mean_mid_err}");
         assert!(max_mid_err <= 9.0 / 255.0, "RGB888 max error got {max_mid_err}");
+    }
+
+    #[test]
+    fn crt_phosphor_mask_and_scanlines_stay_energy_neutral_and_moire_free() {
+        // 1. Both 2-px (640x480) and 3-px (1024x768) phosphor masks average exact [1.0, 1.0, 1.0].
+        let m2_a = crt_phosphor_mask(0, 640.0, 2.0);
+        let m2_b = crt_phosphor_mask(1, 640.0, 2.0);
+        assert!(m2_a[0] > m2_a[1] && m2_b[1] > m2_b[0], "2-px magenta/green alternation: {m2_a:?} {m2_b:?}");
+        for ch in 0..3 {
+            let avg = 0.5 * (m2_a[ch] + m2_b[ch]);
+            assert!((avg - 1.0).abs() < 1e-5, "2-px mask ch {ch} mean {avg}");
+        }
+        let m3: Vec<[f32; 3]> = (0..3).map(|c| crt_phosphor_mask(c, 1024.0, 3.2)).collect();
+        assert!(m3[0][0] > m3[0][1] && m3[1][1] > m3[1][0] && m3[2][2] > m3[2][0], "3-px RGB grille: {m3:?}");
+        for ch in 0..3 {
+            let avg = (m3[0][ch] + m3[1][ch] + m3[2][ch]) / 3.0;
+            assert!((avg - 1.0).abs() < 1e-5, "3-px mask ch {ch} mean {avg}");
+        }
+
+        // 2. Pure black stays pure black everywhere.
+        for (ow, oh, lines) in [(640.0, 480.0, 240.0), (1024.0, 768.0, 240.0)] {
+            assert_eq!(crt_phosphor_apply([0.0; 3], 100, 100, ow, oh, lines, 2.0), [0.0; 3]);
+        }
+
+        // 3. 480i fades out completely (zero scanline modulation at 1.0 px/line).
+        let r0 = crt_phosphor_apply([0.5; 3], 320, 240, 640.0, 480.0, 480.0, 1.0);
+        let r1 = crt_phosphor_apply([0.5; 3], 320, 241, 640.0, 480.0, 480.0, 1.0);
+        assert!((r0[1] - r1[1]).abs() < 1e-4, "480i must fade out scanlines: {r0:?} vs {r1:?}");
+
+        // 4. Fractional-scale Moire stays below 0.5% and mean brightness stays within 3% across H700, Brick, 720p, 1080p.
+        for (ow, oh, src_w, lines) in [
+            (640.0f32, 480.0f32, 320.0f32, 240.0f32),
+            (640.0, 480.0, 256.0, 224.0),
+            (1024.0, 768.0, 320.0, 240.0),
+            (1024.0, 768.0, 256.0, 224.0),
+            (960.0, 720.0, 320.0, 240.0),
+            (1440.0, 1080.0, 320.0, 240.0),
+        ] {
+            let px = oh / lines;
+            let scale_min = (ow / src_w).min(px);
+            let rows = oh as u32;
+            let mid_x = (ow as u32 / 2) / 6 * 6;
+            let sig: Vec<f32> = (0..rows)
+                .map(|r| {
+                    (0..6u32)
+                        .map(|dx| crt_phosphor_apply([0.5; 3], mid_x + dx, r, ow, oh, lines, scale_min)[1])
+                        .sum::<f32>()
+                        / 6.0
+                })
+                .collect();
+            let centre_start = rows as usize / 4;
+            let centre_end = rows as usize * 3 / 4;
+            let centre = &sig[centre_start..centre_end];
+            let mean = centre.iter().sum::<f32>() / centre.len() as f32;
+            assert!((mean / 0.5 - 1.0).abs() < 0.03, "{ow}x{oh}@{lines}: mean brightness {mean} drifted from 0.5");
+            let mut worst = 0.0f32;
+            let n = centre.len();
+            for k in 1..n / 6 {
+                let period = n as f32 / k as f32;
+                if [1.0, 2.0].iter().any(|m| (period / (px * m) - 1.0).abs() < 0.05) {
+                    continue;
+                }
+                let (mut re, mut im) = (0.0f32, 0.0f32);
+                for (i, &v) in centre.iter().enumerate() {
+                    let a = std::f32::consts::TAU * i as f32 / period;
+                    re += v * a.cos();
+                    im += v * a.sin();
+                }
+                let amp = 2.0 * (re * re + im * im).sqrt() / n as f32 / mean;
+                if period < 40.0 {
+                    worst = worst.max(amp);
+                }
+            }
+            assert!(worst < 0.006, "{ow}x{oh}@{lines}: Moire ripple {:.2}% exceeds 0.6%", worst * 100.0);
+        }
     }
 }

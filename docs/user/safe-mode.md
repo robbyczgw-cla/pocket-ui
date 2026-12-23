@@ -24,7 +24,7 @@ gets up to 5 minutes.
 
 After an unexpected restart, Settings → Help & tools shows a **Last restart** row with a six-character code, for example
 `D140AK`. It stays there for 30 days. Press A on it to read what it means, for example "Last restart D140AK: the device
-shut down unexpectedly on 2026-12-06 (version 0.9.0)". Share the code when you report a problem or ask in chat: it
+shut down unexpectedly on 2026-12-24 (version 1.0.0)". Share the code when you report a problem or ask in chat: it
 tells us at a glance what happened, on which version and on which day.
 
 The first letter says what happened: **A** pocket-ui stopped and started again, **D** the device shut down unexpectedly
@@ -46,7 +46,7 @@ that:
 | Choice | What it does |
 |---|---|
 | **Restart normally** | Launches pocket-ui normally. If it crashes again, safe mode returns. |
-| **Start with the standard look** | Appears when your layout is Easy. Switches the layout to Shelf, keeps everything else (settings, favourites, history), and starts normally. You can pick Easy again in Settings › Look › Layout. |
+| **Start with the standard look** | Appears when your layout is Easy. Switches the layout back to the standard shelf look, keeps everything else (settings, favourites, history), and starts normally. You can pick Easy again in Settings › Look › Layout. |
 | **Use previous version** | Appears when a prior working version exists (version number in brackets). Switches back to it and boots normally, keeping your settings and games. |
 | **Reset pocket-ui settings…** | Confirms first, then moves your settings, layout, Curator data, favourites, play history, covers and downloaded extras aside into `/storage/.config/pocket-ui.rescue-<date>`. Nothing is deleted. Games, saves, logs and File sharing / remote passwords stay intact (File sharing turns off). Pick Restart normally afterwards for a clean first-start setup. |
 | **Open ROCKNIX's menu…** | Opens ROCKNIX's built-in menu after the warning below. |
@@ -59,20 +59,20 @@ face buttons (A bottom / B right on Odin 2 Mini and Portal, A right / B bottom e
 If safe mode still appears even after resetting settings, grab the files listed under
 [What to send when something crashes](troubleshooting.md#what-to-send-when-something-crashes).
 
-## A ROCKNIX version pocket-ui doesn't support yet
+## An unsupported ROCKNIX version
 
-ROCKNIX releases after 20261202 use a new display system (KWin) that pocket-ui doesn't work with yet. If ROCKNIX gets
-updated on a card where you added pocket-ui yourself, pocket-ui shows a short page instead of the shelf: "This ROCKNIX
-version isn't supported yet. Your games and saves are safe."
+If you installed pocket-ui onto your own ROCKNIX card and later updated ROCKNIX to a release that pocket-ui cannot verify
+as compatible yet, pocket-ui shows a short safety page instead of the shelf: "This ROCKNIX version isn't supported yet.
+Your games and saves are safe."
 
 | Choice | What it does |
 |---|---|
 | **Open ROCKNIX's menu** | Opens ROCKNIX's own menu right away (no warning first), so you can keep playing. The page comes back at the next start. |
 | **Power off** | Shuts down your Pocket. |
 
-pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card ([Getting started](getting-started.md)). The pocket-ui
-OS SD card isn't affected: it never installs ROCKNIX's own updates. The installer refuses a ROCKNIX release with KWin and
-says so.
+The ready-to-flash **pocket-ui OS** SD card ([Getting started](getting-started.md)) is never affected because it does not
+install ROCKNIX's own online updates. If you manage your own ROCKNIX card, wait for a matching pocket-ui release before
+updating ROCKNIX.
 
 ## Opening ROCKNIX's own menu
 

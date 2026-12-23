@@ -31,6 +31,7 @@ pub(super) fn app(root: &Path) -> App {
         pacing: Default::default(),
         pacing_at: Instant::now(),
         last_frame: None,
+        rendered: false,
         album: None,
         album_ring: std::collections::VecDeque::new(),
         album_moment: false,
@@ -85,6 +86,9 @@ pub(super) fn app(root: &Path) -> App {
         prev_kept: false,
         headphones_disconnected: Arc::new(AtomicBool::new(false)),
         _disconnect_watch: None,
+        profile_summary: None,
+        #[cfg(feature = "brick")]
+        panel_refresh: None,
     }
 }
 
@@ -590,5 +594,76 @@ fn save_safety_freeze_guard_running_game_keeps_the_previous_quit() {
         assert_eq!(pocket_ui::freeze_guard::take_kept(&root.join("pocket-core.stuck-kept")), None);
         let set = pocket_ui::states::StateSet::pocket_core(&app.states);
         assert_eq!(set.load_targets()[..2], [pocket_ui::states::Target::Auto, pocket_ui::states::Target::Prev]);
+    });
+}
+
+#[cfg(feature = "brick")]
+#[test]
+fn baseos_panel_refresh_updates_pocket_core_period_pacer_and_reapplies_after_wake() {
+    child("baseos_panel_refresh_updates_pocket_core_period_pacer_and_reapplies_after_wake", |root| {
+        let mut app = app(root);
+        let panel = root.join("baseos_panel");
+        std::fs::create_dir_all(&panel).unwrap();
+        std::fs::write(panel.join("refresh_mhz"), "59569\n").unwrap();
+        std::fs::write(panel.join("safe_min_mhz"), "48000\n").unwrap();
+        std::fs::write(panel.join("safe_max_mhz"), "60500\n").unwrap();
+        std::fs::write(panel.join("stock_mhz"), "59569\n").unwrap();
+        std::fs::write(panel.join("allow_unsafe"), "0\n").unwrap();
+        std::fs::write(panel.join("reset"), "").unwrap();
+
+        app.panel_refresh = pocket_ui::baseos::PanelRefresh::open_under(root.to_path_buf(), panel.clone());
+        assert!(app.panel_refresh.is_some());
+
+        // Without readable disp/attr/sys, panel refresh stays conservative, never writes `refresh_mhz`,
+        // AND queues a bounded retry so subsequent frames catch up automatically via `flush_pending()`.
+        app.core.av.timing.fps = 59.7275;
+        app.apply_display_refresh(true);
+        assert_eq!(std::fs::read_to_string(panel.join("refresh_mhz")).unwrap().trim(), "59569");
+        assert!(app.panel_refresh.as_ref().unwrap().has_pending(), "transiently unreadable disp/attr/sys must queue retry");
+
+        // Confirm LCD ownership in disp/attr/sys: `flush_pending()` (run per frame in pocket-core) catches
+        // up cleanly without needing another AV event, applying 59.728 Hz + 1:1 VBlank lock!
+        let disp_sys = root.join(pocket_ui::baseos::DISP_SYS_REL);
+        std::fs::create_dir_all(disp_sys.parent().unwrap()).unwrap();
+        std::fs::write(&disp_sys, "screen 0:\nlcd output(640x480)\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(270));
+        let applied = app.panel_refresh.as_mut().unwrap().flush_pending();
+        assert_eq!(applied, Some(59_728), "flush_pending() must apply deferred target mHz once lcd output is readable");
+        app.set_display_mhz(applied.unwrap());
+        let hz = 1.0 / app.period.as_secs_f64();
+        assert!((hz - 59.728).abs() < 0.002, "expected 59.728 Hz, got {hz:.4} Hz");
+        assert_eq!(app.pacer.refreshes_per_frame(), Some(1), "1:1 VBlank pacing lock");
+        assert_eq!(std::fs::read_to_string(panel.join("refresh_mhz")).unwrap().trim(), "59728");
+
+        // PAL 50.000 fps: switches panel to 50000 mHz and locks 1:1 VBlank (zero 50->60 Hz pulldown).
+        app.core.av.timing.fps = 50.0;
+        app.apply_display_refresh(true);
+        let hz_pal = 1.0 / app.period.as_secs_f64();
+        assert!((hz_pal - 50.0).abs() < 0.002, "expected 50.000 Hz, got {hz_pal:.4} Hz");
+        assert_eq!(app.pacer.refreshes_per_frame(), Some(1));
+        assert_eq!(std::fs::read_to_string(panel.join("refresh_mhz")).unwrap().trim(), "50000");
+
+        // Simulate kernel suspend reset back to stock 59569 mHz -> Wake into pause -> Resume re-applies 50000 mHz.
+        std::fs::write(panel.join("refresh_mhz"), "59569\n").unwrap();
+        app.paused = true;
+        app.panel_refresh.as_mut().unwrap().mark_needs_reapply();
+        app.after_pause();
+        assert_eq!(
+            std::fs::read_to_string(panel.join("refresh_mhz")).unwrap().trim(),
+            "59569",
+            "staying paused waits until resume to re-apply"
+        );
+        app.paused = false;
+        app.after_pause();
+        assert_eq!(
+            std::fs::read_to_string(panel.join("refresh_mhz")).unwrap().trim(),
+            "50000",
+            "resuming after wake re-applies exact 50000 mHz"
+        );
+
+        // Clean teardown resets stock timings via reset node.
+        app.panel_refresh.as_mut().unwrap().reset();
+        assert_eq!(std::fs::read_to_string(panel.join("reset")).unwrap().trim(), "1");
+        assert_eq!(std::fs::read_to_string(panel.join("allow_unsafe")).unwrap().trim(), "0");
     });
 }

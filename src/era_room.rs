@@ -511,11 +511,18 @@ pub fn next_gen() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether a cached backdrop holds a built-in era room or a custom theme wallpaper (keyed by theme generation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackdropKind {
+    Era(Era),
+    Wallpaper(u32),
+}
+
 /// A painted wall and what it was painted for (`wall`'s arguments and the room light's key): kept until one changes.
 pub struct Backdrop {
     /// A number of its own (`next_gen`): what was made from this wall (the Shelf look's tiles) is kept for it.
     pub gen: u64,
-    pub key: (Era, bool, i32, i32, i32, Option<i32>, Option<i32>, i32, u64, u64),
+    pub key: (BackdropKind, bool, i32, i32, i32, Option<i32>, Option<i32>, i32, u64, u64),
     pub pic: std::rc::Rc<Pic>,
     /// The wall as the screen's buffer shows it (painted once through the canvas, which may halve it), with that
     /// buffer's length and stride: a frame then only copies it, as fast as the plain fill it replaces.

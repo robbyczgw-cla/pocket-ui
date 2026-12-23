@@ -1,7 +1,7 @@
 //! Part of the pocket-ui binary: the App's side of `pocket_ui::gamelist` and `pocket_ui::gamelist_page`. The player's
-//! EmulationStation gamelists are read on a thread after the first frame, and again when the library is read again
+//! existing game lists are read on a thread after the first frame, and again when the library is read again
 //! (`gamelist_refresh`); the App keeps the result in memory (`GamelistUi::index`) for the game card, for covers pocket-ui
-//! has none of, and for Settings → Games → From EmulationStation, the page that offers the favorites and the ratings.
+//! has none of, and for Settings → System → Advanced → Existing game lists, the page that offers the favorites and the ratings.
 //! The names a gamelist gives are in the list itself (`library::load_shown`). Nothing here runs on the UI thread but
 //! lookups in memory and, on the page, the writes the player asked for.
 
@@ -22,7 +22,7 @@ use pocket_ui::touch::Area;
 use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_SMALL};
 
 /// The name in the Settings list, to come back to.
-pub(crate) const SETTINGS_NAME: &str = "From EmulationStation";
+pub(crate) const SETTINGS_NAME: &str = "Existing game lists";
 /// Below the list: the details of the selected row.
 const DETAILS_H: i32 = 330;
 
@@ -137,7 +137,7 @@ impl App {
         self.gamelist.index = index;
         self.gamelist.read_once = true;
         self.gamelist_played();
-        // A fresh list starts from what EmulationStation last played (an ArkOS card's gamelists, `Recents::seed_from_es`).
+        // A fresh list starts from what existing game lists last played (`Recents::seed_from_es`).
         if self.recents.list.is_empty() {
             let index = &self.gamelist.index;
             let played: Vec<(String, String, std::path::PathBuf, u64)> = self.systems.iter()
@@ -179,7 +179,7 @@ impl App {
         true
     }
 
-    /// The cover a gamelist, ES-DE's picture folders or the folders beside the games (`layouts`) have for the game, for a game pocket-ui has no cover of its own
+    /// The cover a gamelist, downloaded media folders or the folders beside the games (`layouts`) have for the game, for a game pocket-ui has no cover of its own
     /// for. Looked for once per game (a few `stat`s and header reads); a picture over `gamelist::COVER_MAX_BYTES`, one
     /// with more pixels than the device decodes and one that can't be read are passed over for the next.
     pub(crate) fn gamelist_cover(&self, system: &str, rom: &Path) -> Option<PathBuf> {
@@ -286,7 +286,7 @@ impl App {
             .collect();
         let added = wanted.iter().filter(|(s, n, p)| self.favorites.set(s, n, p, true)).count();
         let saved = if added > 0 { self.favorites.save_now() } else { Ok(()) };
-        println!("gamelist: {added} favorites added from EmulationStation");
+        println!("gamelist: {added} favorites added from existing game lists");
         self.gamelist_done(saved, page_mod::favorites_added(added, before.favorites.saturating_sub(before.new_favorites)));
         if added > 0 {
             self.curator.touch();
@@ -299,7 +299,7 @@ impl App {
         let ratings: Vec<(PathBuf, u8)> = self.gamelist.index.ratings(games.into_iter()).into_iter().map(|(p, n)| (p.to_path_buf(), n)).collect();
         let result = self.library.set_ratings_if_none(&ratings);
         let given = *result.as_ref().unwrap_or(&0);
-        println!("gamelist: {given} ratings taken from EmulationStation");
+        println!("gamelist: {given} ratings taken from existing game lists");
         self.gamelist_done(result.map(|_| ()), page_mod::ratings_added(given));
         if given > 0 {
             // The Lens's My rating, the shelves' order and the taste profile follow.

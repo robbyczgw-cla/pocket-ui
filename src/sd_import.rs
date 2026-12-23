@@ -21,14 +21,14 @@ use sha2::Digest;
 
 use crate::card_save_import::{
     self, copy_psp_savedir_in_dir, copy_save_pair_in_dir, copy_single_file_in_dir,
-    edge_sha256_open_file, hash_open_file, hash_open_file_cancellable, psp_dirs_identical,
-    recover_all_pair_journals_in_dir, same_open_files, same_open_files_cancellable,
-    sibling_save_names, CompareOutcome, FileCopyOutcome, PairCopyOutcome, PspDirCopyOutcome,
-    ShelfGame, DIGEST_CACHE_MIN_BYTES,
+    edge_sha256_open_file, hash_open_file, hash_open_file_cancellable, hex_lower,
+    psp_dirs_identical, recover_all_pair_journals_in_dir, same_open_files,
+    same_open_files_cancellable, sibling_save_names, CompareOutcome, FileCopyOutcome,
+    PairCopyOutcome, PspDirCopyOutcome, PublishedFile, ShelfGame, DIGEST_CACHE_MIN_BYTES,
 };
 use crate::fsutil::dirfd::{
     is_plain_relative, round_to_cluster, sync_dirs_checked, DirFd, EntryKind, FileId, FsSpace,
-    MountIdentity,
+    MountIdentity, PublishNoReplace,
 };
 use crate::library_names::SysInfo;
 
@@ -924,7 +924,7 @@ fn bios_files_fd(source: &Path, dir_rel: &Path, dir_fd: &DirFd, links: &mut usiz
     out
 }
 
-fn bios_place(rel: &Path) -> PathBuf {
+pub(crate) fn bios_place(rel: &Path) -> PathBuf {
     let mut parts = rel.components();
     let (Some(first), rest) = (parts.next(), parts.as_path()) else { return rel.to_path_buf() };
     if rest.as_os_str().is_empty() {
@@ -1018,7 +1018,10 @@ impl SafeArtIndex {
                 continue;
             }
             let Some(fname) = entry.name.to_str() else { continue };
-            if !fname.to_ascii_lowercase().ends_with(".png") {
+            let lower = fname.to_ascii_lowercase();
+            let is_png = lower.ends_with(".png");
+            let is_jpeg = lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+            if !is_png && !is_jpeg {
                 continue;
             }
             let Some((game_key, kind)) = crate::layouts::listed_picture(folder_name, fname) else { continue };
@@ -1029,7 +1032,14 @@ impl SafeArtIndex {
             if !is_plain_relative(&pic_rel) {
                 continue;
             }
-            if by_stem.get(&game_key).is_none_or(|(_, _, prev_kind)| kind < *prev_kind) {
+            let replace = match by_stem.get(&game_key) {
+                None => true,
+                Some((prev_rel, _, prev_kind)) => {
+                    kind < *prev_kind
+                        || (kind == *prev_kind && is_png && is_jpeg_path(prev_rel))
+                }
+            };
+            if replace {
                 by_stem.insert(game_key, (pic_rel, entry.size, kind));
             }
         }
@@ -1037,6 +1047,150 @@ impl SafeArtIndex {
 
     fn find(&self, stem: &str) -> Option<&(PathBuf, u64, crate::layouts::Kind)> {
         self.by_stem.get(&stem.to_lowercase())
+    }
+}
+
+pub(crate) fn is_jpeg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+}
+
+/// Decodes a JPEG (or passes through a misnamed PNG) into a valid PNG byte stream,
+/// checking [`crate::image::size_ok`] before allocating decoded pixels.
+pub(crate) fn decode_jpeg_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // Validate PNG header & size bounds.
+        let _ = crate::image::png_reader(std::io::Cursor::new(bytes))?;
+        return Some(bytes.to_vec());
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    if !crate::image::size_ok(w, h) {
+        return None;
+    }
+    let px = decoder.decode().ok()?;
+    let rgb: Vec<u8> = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => px,
+        jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|&g| [g, g, g]).collect(),
+        jpeg_decoder::PixelFormat::CMYK32 => px
+            .chunks_exact(4)
+            .flat_map(|c| {
+                let k = c[3] as u32;
+                let r = (c[0] as u32 * k / 255) as u8;
+                let g = (c[1] as u32 * k / 255) as u8;
+                let b = (c[2] as u32 * k / 255) as u8;
+                [r, g, b]
+            })
+            .collect(),
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(&rgb).ok()?;
+    }
+    Some(out)
+}
+
+/// Safely reads a JPEG cover via `DirFd` (`O_NOFOLLOW`), converts it to PNG in memory, stages
+/// into an exclusive temp file, fsyncs, and publishes via `RENAME_NOREPLACE` without ever
+/// modifying the source or replacing an existing destination cover.
+pub(crate) fn copy_jpeg_cover_as_png_in_dir(
+    src_root: &DirFd,
+    src_rel: &Path,
+    expected_bytes: u64,
+    dst_dir: &DirFd,
+    created_ancestors: &[DirFd],
+    dst_name: &OsStr,
+    temp_prefix: &str,
+) -> FileCopyOutcome {
+    match dst_dir.find_entry_ci(dst_name) {
+        Ok(Some(_)) => return FileCopyOutcome::Kept,
+        Ok(None) => {}
+        Err(e) => return FileCopyOutcome::Failed(e),
+    }
+    let (mut reader, src_id) = match src_root.open_rel_file_read(src_rel) {
+        Ok(v) => v,
+        Err(e) => return FileCopyOutcome::Failed(e),
+    };
+    if src_id.size != expected_bytes || src_id.size == 0 || src_id.size > MAX_COVER_BYTES {
+        return FileCopyOutcome::Failed(io::Error::new(io::ErrorKind::InvalidData, "invalid cover size"));
+    }
+    let mut raw = Vec::with_capacity(src_id.size as usize);
+    if let Err(e) = io::Read::take(&mut reader, MAX_COVER_BYTES + 1).read_to_end(&mut raw) {
+        return FileCopyOutcome::Failed(e);
+    }
+    if raw.len() as u64 != expected_bytes {
+        return FileCopyOutcome::Failed(io::Error::new(io::ErrorKind::InvalidData, "source cover length changed"));
+    }
+    let Some(png_bytes) = decode_jpeg_to_png(&raw) else {
+        return FileCopyOutcome::Failed(io::Error::new(io::ErrorKind::InvalidData, "unreadable jpeg cover"));
+    };
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&png_bytes);
+    let crc = crc.finalize();
+    let mut sha = sha2::Sha256::new();
+    sha.update(&png_bytes);
+    let sha256 = hex_lower(&sha.finalize());
+
+    let (tmp_name, mut tmp_file, _) = match dst_dir.create_temp_file(temp_prefix, 0o644) {
+        Ok(v) => v,
+        Err(e) => return FileCopyOutcome::Failed(e),
+    };
+    let staged = (|| -> io::Result<FileId> {
+        tmp_file.write_all(&png_bytes)?;
+        tmp_file.sync_all()?;
+        FileId::from_file(&tmp_file)
+    })();
+    drop(tmp_file);
+    let tmp_id = match staged {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = dst_dir.unlink_file(OsStr::new(&tmp_name));
+            return FileCopyOutcome::Failed(e);
+        }
+    };
+    match dst_dir.rename_no_replace_within(OsStr::new(&tmp_name), dst_name) {
+        Ok(PublishNoReplace::Published) => {
+            let durable = sync_dirs_checked(dst_dir, created_ancestors).is_ok();
+            let file_id = dst_dir.stat_entry(dst_name).map(|s| FileId::from_stat(&s)).unwrap_or(tmp_id);
+            FileCopyOutcome::Copied(PublishedFile {
+                file_id,
+                src_file_id: src_id,
+                bytes: png_bytes.len() as u64,
+                crc,
+                sha256,
+                edge_sha256: None,
+                durable,
+            })
+        }
+        Ok(PublishNoReplace::PublishedTempLeftBehind(_)) => {
+            let _ = sync_dirs_checked(dst_dir, created_ancestors);
+            let file_id = dst_dir.stat_entry(dst_name).map(|s| FileId::from_stat(&s)).unwrap_or(tmp_id);
+            FileCopyOutcome::Copied(PublishedFile {
+                file_id,
+                src_file_id: src_id,
+                bytes: png_bytes.len() as u64,
+                crc,
+                sha256,
+                edge_sha256: None,
+                durable: false,
+            })
+        }
+        Ok(PublishNoReplace::AlreadyExists) => {
+            let _ = dst_dir.unlink_file(OsStr::new(&tmp_name));
+            FileCopyOutcome::Kept
+        }
+        Err(e) => {
+            let _ = dst_dir.unlink_file(OsStr::new(&tmp_name));
+            FileCopyOutcome::Failed(e)
+        }
     }
 }
 
@@ -2107,14 +2261,14 @@ pub(crate) fn plan_with_override_cancellable(
 
         let mut slot_files: Vec<(PathBuf, PlannedFile)> = Vec::new();
         for f in &unit.files {
-            let Ok(rel_in_slot) = f.src.strip_prefix(&unit.src_dir) else { continue };
-            let Ok(src_rel) = f.src.strip_prefix(source) else { continue };
+            let Ok(rel_in_slot) = f.src.strip_prefix(&unit.src_dir) else { break };
+            let Ok(src_rel) = f.src.strip_prefix(source) else { break };
             if !is_plain_relative(rel_in_slot) || !is_plain_relative(src_rel) {
-                continue;
+                break;
             }
-            let Ok((_, sid)) = source_fd.open_rel_file_read(src_rel) else { continue };
-            if sid.size == 0 || sid.size > card_save_import::MAX_SAVE_BYTES {
-                continue;
+            let Ok((_, sid)) = source_fd.open_rel_file_read(src_rel) else { break };
+            if sid.size > card_save_import::MAX_SAVE_BYTES {
+                break;
             }
             let dst_rel = dst_savedata_rel.join(&unit.save_id).join(rel_in_slot);
             slot_files.push((
@@ -2130,7 +2284,13 @@ pub(crate) fn plan_with_override_cancellable(
                 },
             ));
         }
-        if slot_files.is_empty() {
+        if unit.files.is_empty() {
+            continue;
+        }
+        // One file that can't be taken along leaves the whole slot where it is: without it here it would be a broken save.
+        if slot_files.len() != unit.files.len() {
+            eprintln!("card import: {} can't be read whole, left out", unit.src_dir.display());
+            plan.conflicts.extend(unit.files.iter().map(|f| Item { kind: Kind::Save, system: "psp".to_string(), src: f.src.clone(), dst: f.dst.clone(), bytes: 0 }));
             continue;
         }
 
@@ -2776,7 +2936,7 @@ pub fn apply(plan: &Plan, data_dir: &Path, mut progress: impl FnMut(usize, usize
             system: item.system.clone(),
             src: item.src.clone(),
             dst: item.dst.clone(),
-            bytes: item.bytes,
+            bytes: pub_info.map_or(item.bytes, |p| p.bytes),
             crc: pub_info.map(|p| p.crc),
             sha256: pub_info.map(|p| p.sha256.clone()),
             status: status.to_string(),
@@ -2869,17 +3029,29 @@ pub fn apply(plan: &Plan, data_dir: &Path, mut progress: impl FnMut(usize, usize
                     let fname = pf.dst_rel.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing name"))?;
                     let (dst_dir, created) = auth.ensure_dir(parent_rel, no_follow)?;
                     let dst_mnt_id = dst_dir.identity().ok().and_then(|i| i.mnt_id);
-                    let outcome = copy_single_file_in_dir(
-                        &source_fd,
-                        &pf.src_rel,
-                        pf.item.bytes,
-                        &dst_dir,
-                        &created,
-                        fname,
-                        ".pocket-card-import",
-                        pf.item.kind.verified(),
-                        &pf.siblings,
-                    );
+                    let outcome = if pf.item.kind == Kind::Cover && is_jpeg_path(&pf.src_rel) {
+                        copy_jpeg_cover_as_png_in_dir(
+                            &source_fd,
+                            &pf.src_rel,
+                            pf.item.bytes,
+                            &dst_dir,
+                            &created,
+                            fname,
+                            ".pocket-card-import",
+                        )
+                    } else {
+                        copy_single_file_in_dir(
+                            &source_fd,
+                            &pf.src_rel,
+                            pf.item.bytes,
+                            &dst_dir,
+                            &created,
+                            fname,
+                            ".pocket-card-import",
+                            pf.item.kind.verified(),
+                            &pf.siblings,
+                        )
+                    };
                     Ok((dst_mnt_id, outcome))
                 })();
 
@@ -3376,7 +3548,7 @@ fn identity_no_follow(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Where another card or USB drive can be: the games card in the second slot (`library::games_card_root`, ROCKNIX's
-/// `/storage/games-external`) and drives mounted under `/var/media`, `/media` and `/run/media/<user>`.
+/// `/storage/games-external`), a ROCKNIX card in the second slot ([`ROCKNIX_SECOND_SLOT`]) and drives mounted under `/var/media`, `/media` and `/run/media/<user>`.
 /// `POCKETUI_CARD_IMPORT_SOURCES` (folders split by `:`) stands in for them (tests, the virtual device).
 pub fn candidates() -> Vec<PathBuf> {
     if let Ok(named) = std::env::var("POCKETUI_CARD_IMPORT_SOURCES") {
@@ -3385,6 +3557,7 @@ pub fn candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     out.extend(crate::library::games_card_root());
     out.push(PathBuf::from(SECOND_SLOT));
+    out.extend(crate::migration::rocknix_tf2_root());
     let children = |dir: &str| -> Vec<PathBuf> {
         let Ok(dfd) = DirFd::open_root_allow_mount(Path::new(dir)) else { return Vec::new() };
         let Ok(entries) = dfd.read_entries() else { return Vec::new() };
@@ -3406,9 +3579,26 @@ pub fn candidates() -> Vec<PathBuf> {
 /// The second card slot's mount on the image (ROCKNIX's automount), where another handheld's card usually is.
 pub const SECOND_SLOT: &str = "/storage/games-external";
 
-/// Is `path` the card in the second slot (its mount, or the games card's top `library::games_card_root` names)?
+/// Where pocket-ui OS shows the storage of a ROCKNIX card in the second slot: mounted read-only (deploy/baseos/start.sh), so
+/// copying from it can't change that card.
+pub const ROCKNIX_SECOND_SLOT: &str = crate::migration::ROCKNIX_TF2_ROOT;
+
+/// A ROCKNIX card with a games folder is in the second slot: the first start offers to copy from it
+/// (`setup::Setup::with_rocknix_card`).
+pub fn rocknix_card() -> bool {
+    crate::migration::rocknix_tf2_root().is_some_and(|top| rocknix_games(&top))
+}
+
+/// Whether the ROCKNIX storage at `top` has a folder of a system in `roms`.
+fn rocknix_games(top: &Path) -> bool {
+    let Ok(fd) = DirFd::open_root_allow_mount(top) else { return false };
+    child_dirs_ci_fd(&fd, "roms").iter().any(|(_, roms)| roms.read_entries().is_ok_and(|all| all.iter().any(|e| e.kind == EntryKind::Dir)))
+}
+
+/// Is `path` the card in the second slot (its mount, ROCKNIX's own storage there, or the games card's top
+/// `library::games_card_root` names)?
 pub fn second_slot(path: &Path) -> bool {
-    path == Path::new(SECOND_SLOT) || crate::library::games_card_root().is_some_and(|top| top == path)
+    path == Path::new(SECOND_SLOT) || path == Path::new(ROCKNIX_SECOND_SLOT) || crate::library::games_card_root().is_some_and(|top| top == path)
 }
 
 /// [`plan`] for each of [`candidates`], keeping those with anything on them (and a card refused as this handheld's own).

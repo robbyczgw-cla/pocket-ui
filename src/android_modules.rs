@@ -7,6 +7,7 @@ pub mod pad;
 pub mod players;
 pub mod android_pads;
 pub mod palette;
+pub mod custom_theme;
 pub mod proc;
 pub mod shelf;
 pub mod system_art;
@@ -21,6 +22,9 @@ pub mod game_pictures;
 pub mod rom_id;
 /// "The case knows where you are" (`case_knows`, `case_knows_read`): the box's back paints the line here too.
 pub mod case_knows;
+pub mod case_knows_card;
+pub mod case_knows_card_paint;
+pub mod case_knows_ps1;
 pub mod case_knows_read;
 pub mod case_knows_art;
 /// Photos of big moments in the game's case (`album`): the player takes them, the handheld view shows them.
@@ -72,6 +76,9 @@ pub mod pause_options;
 /// Fast-forward and rewind as pocket-core runs them (`play_speed`), its history (`rewind`) and HOME + R2 / L2 (`hotkeys`).
 pub mod play_speed;
 pub mod rewind;
+/// When rewind takes a state (`rewind_pace`), and who takes it on which thread (`rewind_recorder`): both players'.
+pub mod rewind_pace;
+pub mod rewind_recorder;
 pub mod hotkeys;
 pub mod motion;
 pub mod keyboard;

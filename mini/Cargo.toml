@@ -1,0 +1,88 @@
+# pocket-ui mini (mini/README.md): the shelf for the Miyoo Mini family (Mini Flip, Mini Plus, Mini v4),
+# a small app that shares pocket-ui's library (../src/lib.rs) and starts the device's own emulators. A manifest of its
+# own, as web/ and android/: the root Cargo.toml, its Cargo.lock and every existing binary stay exactly as they are.
+# Device build: cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.28 (mini/build.sh).
+[package]
+name = "pocket-ui-mini"
+version = "0.12.1"
+edition = "2021"
+authors = ["Robby Czesany"]
+license = "GPL-2.0-or-later"
+publish = false
+
+[[bin]]
+name = "pocket-mini"
+path = "src/main.rs"
+
+[features]
+# Shelf space and the crate use pocket-ui's shelf_space and crate_scene modules. Build with --no-default-features to
+# omit them.
+default = ["shelf-space"]
+shelf-space = []
+
+[dependencies]
+# The faces cut down to the Latin letters (the mini offers en, de, es, fr, it and pt): 1.9 MiB less heap. The insert
+# scene's rigs cut down to the pixel-art ones of the mini's systems (mini-rigs): no photo rig in the binary.
+pocket-ui = { path = "..", features = ["latin-fonts", "mini-rigs"] }
+png = "0.17"
+crc32fast = "1"
+# Covers read small (coverload.rs): the DCT scaling of the decoder pocket-ui already uses.
+jpeg-decoder = { version = "0.3", default-features = false }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Allium's consoles.toml and cores.toml (which core starts a game, `launch`).
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+# Own updates (update.rs) and box art (boxart.rs): HTTPS without curl (the Miyoo has none), rustls with ring and
+# Mozilla's roots, as Allium's own OTA does; the list's signature with the lib's key and code (pocket_ui::signed_data);
+# streamed checksums. Answers gzipped: the GitHub listing of a system's box art is 2 MB plain, 450 KB gzipped.
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+sha2 = "0.10"
+# Allium's index written as Allium writes it (alliumdb.rs): SQLite built in, as Allium bundles it.
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[dev-dependencies]
+ed25519-dalek = "2"
+# The Latin fonts' test (words.rs): which letters a face has, read as the library reads it.
+fontdue = "0.9"
+base64 = "0.22"
+# A deflated zip whose entry claims less than it unpacks to (core/tests.rs: the unpacking limit).
+miniz_oxide = "0.8"
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Keep cold dependencies (SQLite, TLS, HTTP, TOML, serde) compact in RAM on the 128 MB handheld,
+# while pocket-ui and pocket-ui-mini run at opt-level = 2 (full vectorization without opt-level = 3 code bloat)
+# and image decoders / font rasterizer stay at opt-level = 3.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.pocket-ui]
+opt-level = 2
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.jpeg-decoder]
+opt-level = 3
+
+[profile.release.package.fontdue]
+opt-level = 3
+
+# Quick builds while developing (device and host): the same code generation, no LTO.
+[profile.quick-mini]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

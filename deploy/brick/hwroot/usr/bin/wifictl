@@ -2,9 +2,16 @@
 # Stand-in for ROCKNIX's `wifictl enable|disable`: the radio's soft block, and the interface up or down. wpa_supplicant and udhcpc
 # are the firmware's own; TrimUI's start script stops them at boot when its Wi-Fi setting is off, so enable starts them again.
 SYSFS=${BRICK_RFKILL:-/sys/class/rfkill}
+if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+  . "$(dirname "$0")/brick-limit"
+  brick_limit_script 25 "${1:-}"
+fi
 STATE=${BRICK_STATE:-/tmp}
 WPA_INIT=${BRICK_WPA_INIT:-/etc/init.d/wpa_supplicant}
+WPA_BIN=${BRICK_WPA_SUPPLICANT:-wpa_supplicant}
+WPA_CONF=${BRICK_WPA_CONF:-/etc/wifi/wpa_supplicant.conf}
 UDHCPC=${BRICK_UDHCPC:-udhcpc}
+MODPROBE=${BRICK_MODPROBE:-modprobe}
 # Serialize the deferred boot request with Settings. Never pass the lock to a daemon.
 mkdir -p "$STATE" || exit 1
 exec 9>"$STATE/brick-wifi.lock"
@@ -19,9 +26,26 @@ case "${1:-}" in
     else
       rm -f "$STATE/wifi-off"
     fi
+    # Smart Pro S (TG5050 / AIC8800D80): ensure Wi-Fi driver modules are loaded on Buildroot if wlan0 is missing.
+    if [ "${POCKETUI_DEVICE:-}" = smartpros ] && [ ! -d "${BRICK_NET_WLAN:-/sys/class/net/wlan0}" ]; then
+      "$MODPROBE" aic8800_bsp >/dev/null 2>&1 || :
+      "$MODPROBE" aic8800_fdrv >/dev/null 2>&1 || :
+      sleep 0.5
+    fi
     for r in "$SYSFS"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 0 >"$r/soft"; done
     ${BRICK_IFCONFIG:-ifconfig} wlan0 up 2>/dev/null
-    "${BRICK_PIDOF:-pidof}" wpa_supplicant >/dev/null 2>&1 || { [ -x "$WPA_INIT" ] && "$WPA_INIT" start 9>&-; }   # TrimUI's own start stopped it when its Wi-Fi setting was off
+    if ! "${BRICK_PIDOF:-pidof}" wpa_supplicant >/dev/null 2>&1; then
+      if [ -x "$WPA_INIT" ]; then
+        "$WPA_INIT" start 9>&-   # TrimUI's own start stopped it when its Wi-Fi setting was off
+      elif [ "${POCKETUI_DEVICE:-}" = smartpros ] && command -v "$WPA_BIN" >/dev/null 2>&1; then
+        # Buildroot: the firmware's configuration (or one of our own) and its control socket folder, nl80211 driver.
+        . "$(dirname "$0")/brick-buildroot-wifi"
+        brick_wpa_conf "$STATE"
+        [ ! -r "$WPA_CONF" ] || "$WPA_BIN" -B -i wlan0 -c "$WPA_CONF" -O "$WPA_SOCKETS" -D nl80211 9>&- >/dev/null 2>&1
+      elif command -v "$WPA_BIN" >/dev/null 2>&1 && [ -r "$WPA_CONF" ]; then
+        "$WPA_BIN" -B -i wlan0 -c "$WPA_CONF" 9>&- >/dev/null 2>&1
+      fi
+    fi
     # A udhcpc that kept running through a restarted wpa_supplicant renews its lease (else the default route can stay gone).
     if pids=$("${BRICK_PIDOF:-pidof}" udhcpc 2>/dev/null); then
       [ "$1" = boot ] || kill -USR1 $pids 2>/dev/null
@@ -31,7 +55,11 @@ case "${1:-}" in
     ;;
   disable)
     : >"$STATE/wifi-off"
-    [ -x "$WPA_INIT" ] && "$WPA_INIT" stop 9>&-
+    if [ -x "$WPA_INIT" ]; then
+      "$WPA_INIT" stop 9>&-
+    else
+      ${BRICK_KILLALL:-killall} wpa_supplicant 2>/dev/null
+    fi
     ${BRICK_KILLALL:-killall} udhcpc 2>/dev/null
     for r in "$SYSFS"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 1 >"$r/soft"; done
     ${BRICK_IFCONFIG:-ifconfig} wlan0 down 2>/dev/null

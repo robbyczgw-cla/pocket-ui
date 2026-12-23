@@ -44,10 +44,10 @@ pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Outp
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(cmd)?;
     let (stdout, stderr) = (Pipe::drain(child.stdout.take()), Pipe::drain(child.stderr.take()));
-    let status = wait(&mut child, Instant::now() + timeout, None)?;
+    let group = child.id() as i32;
+    let status = wait(child, timeout, None)?;
     // The child is gone. A grandchild it left behind may still hold the pipes open; whatever was written
     // before the child exited is already in them, so they get a moment, not the grandchild's lifetime.
-    let group = child.id() as i32;
     Ok(Output {
         status,
         stdout: stdout.take(GRACE, group),
@@ -61,8 +61,7 @@ pub fn status_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<E
         return Err(timed_out());
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = spawn(cmd)?;
-    wait(&mut child, Instant::now() + timeout, None)
+    wait(spawn(cmd)?, timeout, None)
 }
 
 /// Like `status_with_timeout`, and also ends the child (with its group) as soon as `stop` is set; that ends with an
@@ -75,8 +74,7 @@ pub fn status_until(cmd: &mut Command, timeout: Duration, stop: &AtomicBool) -> 
         return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = spawn(cmd)?;
-    wait(&mut child, Instant::now() + timeout, Some(stop))
+    wait(spawn(cmd)?, timeout, Some(stop))
 }
 
 /// Like `run_with_timeout`, and also ends the child (with its group) as soon as `stop` is set; that ends with an
@@ -91,8 +89,8 @@ pub fn run_until(cmd: &mut Command, timeout: Duration, stop: &AtomicBool) -> io:
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(cmd)?;
     let (stdout, stderr) = (Pipe::drain(child.stdout.take()), Pipe::drain(child.stderr.take()));
-    let status = wait(&mut child, Instant::now() + timeout, Some(stop))?;
     let group = child.id() as i32;
+    let status = wait(child, timeout, Some(stop))?;
     Ok(Output {
         status,
         stdout: stdout.take(GRACE, group),
@@ -113,28 +111,89 @@ fn timed_out() -> io::Error {
 
 fn spawn(cmd: &mut Command) -> io::Result<Child> {
     refuse_in_mock(cmd)?;
+    collect_left();
     // Its own process group: a timeout kills the shell's children with it, and nothing else.
     cmd.process_group(0).spawn()
 }
 
-/// Polls for the child's exit; at the deadline (or when `stop` is set) kills its group and reports `TimedOut`
-/// (or `Interrupted`).
-fn wait(child: &mut Child, deadline: Instant, stop: Option<&AtomicBool>) -> io::Result<ExitStatus> {
+/// Time that passed with the system awake. Some kernels let the monotonic clock run on through a suspend: whoever counts looks
+/// at least once a second, so a longer gap between two looks is a sleep (or a stall) and counts as that one second.
+pub struct AwakeTime {
+    last: Instant,
+    spent: Duration,
+}
+
+impl AwakeTime {
+    const GAP: Duration = Duration::from_secs(1);
+
+    pub fn new(now: Instant) -> AwakeTime {
+        AwakeTime { last: now, spent: Duration::ZERO }
+    }
+
+    /// The awake time until `now`.
+    pub fn look(&mut self, now: Instant) -> Duration {
+        self.spent += now.saturating_duration_since(self.last).min(Self::GAP);
+        self.last = self.last.max(now);
+        self.spent
+    }
+}
+
+/// What `wait` needs of a child (`Child`; a stand-in in the tests, for one the kernel doesn't let die).
+trait Running {
+    fn poll(&mut self) -> io::Result<Option<ExitStatus>>;
+    /// SIGKILL for it and everything it started.
+    fn kill_all(&mut self);
+}
+
+impl Running for Child {
+    fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.try_wait()
+    }
+    fn kill_all(&mut self) {
+        // SAFETY: kill(2) with a negative pid signals only the group `spawn` created for this child.
+        unsafe { libc::kill(-(self.id() as i32), libc::SIGKILL) };
+        let _ = self.kill();
+    }
+}
+
+/// Killed children the kernel hasn't let go yet (waiting for a card or a bus that hangs): collected by a later helper's start.
+static LEFT: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+
+fn collect_left() {
+    LEFT.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+}
+
+/// How long a killed child gets to be gone. It dies within milliseconds, unless it hangs in the kernel; nobody waits for that.
+const KILLED: Duration = Duration::from_millis(200);
+
+/// Waits for the child's exit; after `timeout` awake (or when `stop` is set) kills its group and reports `TimedOut` (or
+/// `Interrupted`).
+fn wait(mut child: Child, timeout: Duration, stop: Option<&AtomicBool>) -> io::Result<ExitStatus> {
+    let ended = wait_for(&mut child, timeout, stop);
+    if ended.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+        LEFT.lock().unwrap_or_else(|e| e.into_inner()).push(child);
+    }
+    ended
+}
+
+fn wait_for(child: &mut impl Running, timeout: Duration, stop: Option<&AtomicBool>) -> io::Result<ExitStatus> {
     let mut nap = Duration::from_millis(1);
+    let mut awake = AwakeTime::new(Instant::now());
     loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child.poll()? {
             return Ok(status);
         }
-        let now = Instant::now();
+        let left = timeout.saturating_sub(awake.look(Instant::now()));
         let stopped = stop.is_some_and(|s| s.load(Ordering::Relaxed));
-        if now >= deadline || stopped {
-            // SAFETY: kill(2) with a negative pid signals only the group `spawn` created for this child.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-            let _ = child.kill();
-            let _ = child.wait();
+        if left.is_zero() || stopped {
+            child.kill_all();
+            let end = Instant::now() + KILLED;
+            while matches!(child.poll(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             return Err(if stopped { io::Error::new(io::ErrorKind::Interrupted, "stopped") } else { timed_out() });
         }
-        std::thread::sleep(nap.min(deadline - now));
+        std::thread::sleep(nap.min(left));
         nap = (nap * 2).min(Duration::from_millis(10));
     }
 }
@@ -297,6 +356,36 @@ mod tests {
         assert_eq!(out.stdout, b"found\n");
         let err = run_until(&mut sh("sleep 5"), Duration::from_millis(150), &AtomicBool::new(false)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// SIGKILL doesn't end a program that hangs in the kernel (a card or a bus that stopped answering). The caller goes on all the
+    /// same: what brings the screen back after a suspend waits behind this.
+    #[test]
+    fn a_child_that_even_sigkill_does_not_end_holds_nobody() {
+        struct Stuck { killed: bool }
+        impl Running for Stuck {
+            fn poll(&mut self) -> io::Result<Option<ExitStatus>> { Ok(None) }
+            fn kill_all(&mut self) { self.killed = true; }
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut child = Stuck { killed: false };
+            let err = wait_for(&mut child, Duration::from_millis(50), None).unwrap_err();
+            let _ = tx.send((err.kind(), child.killed));
+        });
+        let ended = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(5)));
+        assert_eq!(ended, Ok((io::ErrorKind::TimedOut, true)));
+    }
+
+    /// A kernel whose monotonic clock runs on through a suspend: the hours asleep are not the command's time.
+    #[test]
+    fn hours_asleep_count_as_a_moment() {
+        let start = Instant::now();
+        let mut t = AwakeTime::new(start);
+        assert_eq!(t.look(start + Duration::from_millis(400)), Duration::from_millis(400));
+        let woke = start + Duration::from_secs(8 * 3600);
+        assert_eq!(t.look(woke), Duration::from_millis(1400));
+        assert_eq!(t.look(woke + Duration::from_millis(100)), Duration::from_millis(1500));
     }
 
     #[test]

@@ -175,6 +175,8 @@ fn android_shared_gles_picture_holds_across_pause_rotation_continue_and_core_swi
             (Sharpness::Crisp, Effect::SimpleTex, true),
             (Sharpness::Crisp, Effect::PixelTransparency, false),
             (Sharpness::Crisp, Effect::PixelTransparency, true),
+            (Sharpness::Sharp, Effect::CrtPhosphor, false),
+            (Sharpness::Crisp, Effect::CrtPhosphor, false),
             (Sharpness::Crisp, Effect::Crt, false),
             (Sharpness::Crisp, Effect::Trinitron, false),
         ] {
@@ -365,7 +367,7 @@ fn a_real_core_continue_presents_a_visible_frame_and_earlier() {
     cold_continue(&library, &rom, &dir, 180, 0, None);
 }
 
-const LOOKS: [&str; 10] = ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "scanlines", "oldtv", "trinitron"];
+const LOOKS: [&str; 11] = ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "phosphor", "scanlines", "oldtv", "trinitron"];
 fn linux_variant(i: usize) -> crate::video_program::Variant {
     let (sharpness, effect) = crate::look::Look::from_value(LOOKS[i]).and_then(|l| l.canonical()).unwrap();
     (crate::video::Sharpness::parse(sharpness), crate::video::Effect::parse(effect), false)
@@ -401,21 +403,30 @@ fn every_android_look_draws_linux_s_pixels() {
             })
             .collect(),
     };
-    let pt_cases = [("gb", false), ("gbc", false), ("gba", false), ("gba", true)];
+    let pt_cases = [
+        ("gb", false, crate::picture_fx::PtStrength::Authentic),
+        ("gbc", false, crate::picture_fx::PtStrength::Authentic),
+        ("gba", false, crate::picture_fx::PtStrength::Authentic),
+        ("gba", true, crate::picture_fx::PtStrength::Authentic),
+        ("gba", true, crate::picture_fx::PtStrength::Subtle),
+        ("gba", true, crate::picture_fx::PtStrength::Strong),
+    ];
     let mut android = Vec::new();
     let mut android_pt: Vec<Vec<u8>> = Vec::new();
     {
         let Some((mut gfx, context, _fbo)) = compositor() else { return };
         for look in 0..LOOKS.len() {
             gfx.variant = linux_variant(look);
+            gfx.pt_strength = crate::picture_fx::PtStrength::Authentic;
             gfx.present(&overlay, (32, 32), (0, 0, 32, 32), Some((&image, Area::new(0, 0, 32, 32))), true, &[], None, ((32, 32), (0, 0, 32, 32)));
             // GL's rows run bottom to top; Linux's offscreen read gives them top to bottom.
             let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
             android.push(rows);
         }
-        for &(system, lcd_colour) in &pt_cases {
+        for &(system, lcd_colour, pt_strength) in &pt_cases {
             gfx.system = system.to_string();
             gfx.variant = (crate::video::Sharpness::Crisp, crate::video::Effect::PixelTransparency, lcd_colour);
+            gfx.pt_strength = pt_strength;
             gfx.present(&overlay, (32, 32), (0, 0, 32, 32), Some((&white_dark, Area::new(0, 0, 32, 32))), true, &[], None, ((32, 32), (0, 0, 32, 32)));
             let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
             android_pt.push(rows);
@@ -440,22 +451,26 @@ fn every_android_look_draws_linux_s_pixels() {
     }
     let wd_data: Vec<u8> = white_dark.px.iter().flat_map(|p| p.to_le_bytes()).collect();
     linux.upload(&crate::libretro::Frame { width: w, height: h, pitch: (w * 4) as usize, format: crate::libretro::PIXEL_XRGB8888, data: wd_data });
-    for (&(system, lcd_colour), android_shot) in pt_cases.iter().zip(&android_pt) {
+    for (&(system, lcd_colour, pt_strength), android_shot) in pt_cases.iter().zip(&android_pt) {
         linux.set_frame_source(system, &[]);
         let settings = crate::video::VideoSettings {
             scaling: crate::video::Scaling::Fullscreen,
             sharpness: crate::video::Sharpness::Crisp,
             effect: crate::video::Effect::PixelTransparency,
+            pt_strength,
             lcd_colour,
             ..Default::default()
         };
         let want = linux.render_offscreen(32, 32, 0.0, &settings);
         let worst = android_shot.chunks_exact(4).zip(want.chunks_exact(4)).map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()).max().unwrap();
-        assert!(worst <= 2, "Pixel Transparency {system} (lcd_colour={lcd_colour}): Android differs from Linux by {worst}");
+        assert!(worst <= 2, "Pixel Transparency {system} (lcd_colour={lcd_colour}, pt_strength={pt_strength:?}): Android differs from Linux by {worst}");
     }
     assert_ne!(android_pt[0], android_pt[1], "GB and GBC backing tints must differ on Android too");
     assert_ne!(android_pt[1], android_pt[2], "GBC and GBA backing tints must differ on Android too");
     assert_ne!(android_pt[2], android_pt[3], "GBA LCD colours must visibly change Pixel Transparency on Android too");
+    assert_ne!(android_pt[3], android_pt[4], "Subtle and Authentic Pixel Transparency must differ on Android");
+    assert_ne!(android_pt[3], android_pt[5], "Strong and Authentic Pixel Transparency must differ on Android");
+    assert_ne!(android_pt[4], android_pt[5], "Subtle and Strong Pixel Transparency must differ on Android");
 }
 
 /// The player has no picture shader of its own any more: the picture pass is `video_program`'s.
@@ -1224,9 +1239,10 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("last_game", "Tour card for Linux on_start"),
         ("controllers", "Linux controller mapping list; Android uses InputDevice roster"),
         ("kids", "Kids mode has no exit lock in Android player"),
-        ("import_saves", "Linux SD-card separate saves folder importer (Android uses Save backup ZIP)"),
+        ("import_saves", "Linux SD-card Games row; Android exposes unified battery-save migration via First-start and Settings › System › Advanced › Import existing library"),
         ("card_import", "Linux copy from another mounted card or drive (Android reads picked folders in place, Save backup for saves)"),
         ("tv_plays_game", "Cabinet TV live demo runs a second Linux pocket-core process; Android player is a separate Activity"),
+        ("pocket_tv_live", "Pocket TV live gameplay demos run pocket-core --showcase; Android uses the CRT slideshow"),
         ("game_table", "In-game Manual & notes reader is Linux pocket-core only"),
         ("clock_format", "The status corner follows Android's own 12/24-hour setting (phone_corner)"),
     ];
@@ -1762,6 +1778,89 @@ fn android_trinitron_parity_adaptive_scanlines_grille_halation_and_brightness() 
     assert_ne!(android_shots[3].1, android_shots[0].1, "Trinitron must differ from Clean");
     assert_ne!(android_shots[3].1, android_shots[1].1, "Trinitron must differ from Scanlines");
     assert_ne!(android_shots[3].1, android_shots[2].1, "Trinitron must differ from Old TV");
+}
+
+/// Structural parity guard for the lightweight 60-fps CRT Phosphor look across Android and Linux:
+/// - Offered on TV, home and arcade consoles, omitted on handheld consoles, and kept outside `HEAVY_EFFECTS`.
+/// - Loads/saves `("crisp", "phosphor")` and `("sharp", "phosphor")` in Android `picture::Settings` and passes
+///   `Effect::CrtPhosphor` into the shared GLES shader with 0 mipmaps.
+/// - Renders identical pixels through Android's `Graphics::render_preview` and Linux's `video::Renderer::render_offscreen`
+///   at both 640x480 (2-px magenta/green mask) and 1024x768 (3-px RGB aperture grille).
+#[test]
+fn android_crt_phosphor_parity_640x480_and_1024x768() {
+    use crate::{look, option_table, pause_options, video::{Effect, Scaling, Sharpness, VideoSettings}};
+
+    // 1. Option table, small-GPU availability & pause_options parity on TV consoles vs handhelds.
+    let android_looks = option_table::ANDROID_VALUES.iter().find(|(k, _)| *k == option_table::LOOK).unwrap().1;
+    assert!(android_looks.contains(&"phosphor"), "ANDROID_VALUES must offer phosphor");
+    assert!(!look::HEAVY_EFFECTS.contains(&"phosphor"), "CRT Phosphor must stay outside HEAVY_EFFECTS");
+    assert!(look::effect_full_speed("phosphor", true), "CRT Phosphor must be full-speed on small GPUs");
+    for sys in ["nes", "snes", "megadrive", "mastersystem", "psx", "n64", "pcengine", "saturn", "dreamcast", "arcade", "neogeo"] {
+        assert!(look::offered_for(look::Look::CrtPhosphor, Some(sys), true), "{sys}: CRT Phosphor must be offered on small GPUs");
+        let vals: Vec<_> = pause_options::setting_choices(option_table::LOOK, sys, None).iter().map(|c| c.value).collect();
+        assert!(vals.contains(&"phosphor"), "{sys}: TV console must offer CRT Phosphor: {vals:?}");
+    }
+    for sys in ["gb", "gbc", "gba", "gamegear", "ngpc", "wonderswan", "atarilynx", "pokemini", "nds", "3ds", "psp", "psvita"] {
+        assert!(!look::offered_for(look::Look::CrtPhosphor, Some(sys), true), "{sys}: handheld must not offer CRT Phosphor");
+        let vals: Vec<_> = pause_options::setting_choices(option_table::LOOK, sys, None).iter().map(|c| c.value).collect();
+        assert!(!vals.contains(&"phosphor"), "{sys}: handheld must not offer CRT Phosphor: {vals:?}");
+    }
+
+    // 2. picture::Settings persistence & variant selection for both Crisp and Sharp canonical pairs.
+    let dir = crate::testutil::TestDir::new("android-crt-phosphor-parity");
+    let mut s_snes = picture::Settings::load(&dir, "snes", std::path::Path::new("SuperMetroid.sfc"), Default::default());
+    s_snes.set_values(&[("sharpness", "crisp".into()), ("effect", "phosphor".into())]).unwrap();
+    assert_eq!(s_snes.variant("snes"), (Sharpness::Crisp, Effect::CrtPhosphor, false));
+    assert_eq!(pause_options::setting_value_of(option_table::LOOK, "snes", None, &s_snes.values()), "phosphor");
+    s_snes.set_values(&[("sharpness", "sharp".into()), ("effect", "phosphor".into())]).unwrap();
+    assert_eq!(s_snes.variant("snes"), (Sharpness::Sharp, Effect::CrtPhosphor, false));
+    assert_eq!(pause_options::setting_value_of(option_table::LOOK, "snes", None, &s_snes.values()), "phosphor");
+
+    // 3. Real GLES pixel-output parity at both 640x480 (2-px mask, Sharp) and 1024x768 (3-px mask, Crisp).
+    let _lock = crate::hw_render::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (320u32, 240u32);
+    let px: Vec<u32> = (0..w * h).map(|i| {
+        let (x, y) = (i % w, i / w);
+        if x < 64 && y < 60 {
+            0x000000
+        } else if y < 120 {
+            0x343434
+        } else if x < 160 {
+            0x808080
+        } else {
+            0xe0e0e0
+        }
+    }).collect();
+    let img = Image { w, h, px: px.clone() };
+    let cases = [
+        ("640x480-sharp", 640i32, 480i32, Sharpness::Sharp),
+        ("1024x768-crisp", 1024i32, 768i32, Sharpness::Crisp),
+    ];
+    let mut android_shots: Vec<(&str, i32, i32, Sharpness, Vec<u8>)> = Vec::new();
+    {
+        let Some((mut gfx, context, _fbo)) = compositor() else { return };
+        for (label, vw, vh, sharpness) in cases {
+            let view = (0, 0, vw, vh);
+            let rect = Area::new(0, 0, vw, vh);
+            gfx.variant = (sharpness, Effect::CrtPhosphor, false);
+            let (rgba, _) = gfx.render_preview((vw, vh), view, (&img, rect), None, ((vw, vh), view), None).expect("android preview");
+            android_shots.push((label, vw, vh, sharpness, rgba));
+        }
+        drop(gfx);
+        drop(context);
+    }
+    let (gl, _headless) = crate::headless_gl::context().unwrap();
+    let mut linux = crate::video::Renderer::new(gl).unwrap();
+    let data: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+    linux.set_frame_source("snes", &[]);
+    linux.upload(&crate::libretro::Frame { width: w, height: h, pitch: (w * 4) as usize, format: crate::libretro::PIXEL_XRGB8888, data });
+    for (label, vw, vh, sharpness, android_rgba) in android_shots {
+        let vs = VideoSettings { scaling: Scaling::Fullscreen, sharpness, effect: Effect::CrtPhosphor, ..Default::default() };
+        let linux_rgba = linux.render_offscreen(vw as u32, vh as u32, 4.0 / 3.0, &vs);
+        let worst = android_rgba.chunks_exact(4).zip(linux_rgba.chunks_exact(4))
+            .map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()).max().unwrap();
+        assert!(worst <= 2, "CRT Phosphor {label}: Android GLES pixels drifted from Linux pocket-core by {worst}");
+    }
 }
 
 #[test]

@@ -1,10 +1,30 @@
 #!/bin/sh
 # Stand-in for the few `pactl` questions pocket-ui asks (there is no PulseAudio or PipeWire on the Brick). Volume and mute only.
 AMIXER=${BRICK_AMIXER:-amixer}
+if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+  . "$(dirname "$0")/brick-limit"
+  brick_limit_script 4 "${1:-}"
+fi
 STATE=${BRICK_STATE:-/tmp}
 . "$(dirname "$0")/brick-volume-profile"
 case "${1:-}" in
   get-sink-volume)
+    if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+      # A523 codec: 'DAC Volume' 0..63 (63 = 0 dB, 1.16 dB a step); `volume` maps 1..100 % onto 24..63.
+      now=$("$AMIXER" -c 0 cget "name=DAC Volume" 2>/dev/null | sed -n 's/.*: values=\([0-9]*\).*/\1/p' | head -1)
+      [ -n "$now" ] || exit 1
+      saved=$(volume_curve_saved) || saved=
+      a523() { if [ "$1" -le 0 ]; then echo 0; elif [ "$1" -ge 100 ]; then echo 63; else echo $((24 + ($1 * 39 + 50) / 100)); fi; }
+      if [ -e "$STATE/brick-muted" ]; then pct=$(volume_saved)
+      elif [ "$now" -le 0 ]; then pct=0
+      elif [ -n "$saved" ] && [ "$(a523 "$(volume_percent "$saved")")" -eq "$now" ]; then pct=$(volume_percent "$saved")
+      elif [ "$now" -le 24 ]; then pct=1
+      else pct=$(( (($now - 24) * 100 + 19) / 39 )); [ "$pct" -le 100 ] || pct=100; fi
+      if [ -e "$STATE/brick-muted" ] || [ "$pct" -eq 0 ]; then db=-inf
+      else attenuation=$(( (63 - now) * 116 )); db=$(printf -- '-%d.%02d' "$((attenuation / 100))" "$((attenuation % 100))"); fi
+      echo "Volume: front-left: $((pct * 655)) / ${pct}% / $db dB,   front-right: $((pct * 655)) / ${pct}% / $db dB"
+      exit 0
+    fi
     now=$("$AMIXER" -c 0 cget name='digital volume' 2>/dev/null | sed -n 's/.*: values=\([0-9]*\).*/\1/p' | head -1)
     [ -n "$now" ] || exit 1
     saved=$(volume_curve_saved) || saved=

@@ -101,7 +101,8 @@ fn dir_identity(_path: &std::path::Path) -> Option<(u64, u64)> {
 
 /// Which Android system `(id, default_folder, fullname)` a folder named `dir_name` belongs to.
 /// Exact case-insensitive id or default folder wins first, then normalized id/folder or full name,
-/// then the first system id `layouts::system_ids` returns that Android lists.
+/// then the first system id `layouts::system_ids` returns that Android lists, then the system Android's library and first
+/// start know the folder as (`famicom`, `superfamicom`): what they count is never a folder without a system here.
 fn system_for_dir<'a>(dir_name: &str, systems: &[(&'a str, &'a str, String)]) -> Option<&'a str> {
     if dir_name.starts_with(['.', '_']) {
         return None;
@@ -125,6 +126,7 @@ fn system_for_dir<'a>(dir_name: &str, systems: &[(&'a str, &'a str, String)]) ->
     }
     crate::layouts::system_ids(dir_name)
         .into_iter()
+        .chain(crate::document_library::system(dir_name).map(|s| s.0))
         .find_map(|cand| systems.iter().find(|(id, ..)| *id == cand).map(|(id, ..)| *id))
 }
 
@@ -254,6 +256,15 @@ const EXTRA_SYSTEMS: &[(&str, &str, &str)] = &[
     ("3ds", "Nintendo 3DS", ".3ds .3DS .cci .CCI .cxi .CXI .3dsx .3DSX"),
     ("xbox", "Xbox", ".iso .ISO .xiso .XISO"),
     ("wiiu", "Wii U", ".wua .WUA .wud .WUD .wux .WUX .wuhb .WUHB"),
+    // Arcade sets stay zips (`document_library::takes`). RetroArch plays them with the core the catalog names: MAME for
+    // `arcade` and `mame`, FinalBurn Neo for the others.
+    ("neogeo", "Neo Geo", ".zip .ZIP"),
+    ("arcade", "Arcade", ".zip .ZIP"),
+    ("mame", "MAME", ".zip .ZIP"),
+    ("fbneo", "FinalBurn Neo", ".zip .ZIP"),
+    ("cps1", "Capcom Play System", ".zip .ZIP"),
+    ("cps2", "Capcom Play System II", ".zip .ZIP"),
+    ("cps3", "Capcom Play System III", ".zip .ZIP"),
 ];
 
 #[cfg(test)]
@@ -631,8 +642,11 @@ mod tests {
         assert_eq!(at("ps2"), Some(format!("{root}/ps2").as_str()));
         assert_eq!(at("gamecube"), Some(format!("{root}/gc").as_str()));
         assert!(at("wii").is_some() && at("3ds").is_some() && at("xbox").is_some() && at("wiiu").is_some(), "Wii U in Cemu (05.12.2026)");
-        // Nothing of ROCKNIX's that no player of ours or app has a way for (ports, arcade boards), and no Switch, ever.
-        for none in ["ports", "cps2", "scummvm", "switch"] {
+        for id in ["arcade", "fbneo", "mame", "neogeo", "cps1", "cps2", "cps3"] {
+            assert_eq!(at(id), Some(format!("{root}/{id}").as_str()), "arcade sets play in RetroArch");
+        }
+        // Nothing of ROCKNIX's that no player of ours or app has a way for (ports, ScummVM), and no Switch, ever.
+        for none in ["ports", "scummvm", "switch"] {
             assert!(at(none).is_none(), "{none}");
         }
         assert!(!cfg.contains("/storage/roms"));
@@ -710,6 +724,13 @@ mod tests {
             ("snes", &[("Super Nintendo", "Chrono.sfc")]),
             ("megadrive", &[("Sega Genesis", "Sonic.md")]),
             ("nds", &[("Nintendo DS", "KartDS.nds")]),
+            ("neogeo", &[("neogeo", "mslug.zip"), ("NEOGEO", "kof98.ZIP"), ("SNK Neo Geo", "garou.zip")]),
+            ("arcade", &[("arcade", "sf2.zip"), ("ARCADE", "pacman.zip"), ("Arcade (FBN)", "dkong.zip")]),
+            ("mame", &[("mame", "pacman.zip"), ("MAME", "galaga.zip"), ("mame2003", "dkong.zip")]),
+            ("fbneo", &[("fbneo", "sf2ce.zip"), ("FBNEO", "1942.zip"), ("FinalBurn Neo", "1943.zip")]),
+            ("cps1", &[("cps1", "ffight.zip"), ("CPS1", "ghouls.zip")]),
+            ("cps2", &[("cps2", "ssf2t.zip"), ("CPS2", "avsp.zip")]),
+            ("cps3", &[("cps3", "sfiii3.zip"), ("CPS3", "jojo.zip")]),
         ];
         // Structural guard: every EXTRA_SYSTEMS entry is covered.
         for (id, _, _) in super::EXTRA_SYSTEMS {
@@ -737,6 +758,105 @@ mod tests {
                 let entry = shelf.iter().find(|s| s.name == *system).unwrap_or_else(|| panic!("{system} with SD folder '{folder}' missing from shelf"));
                 assert_eq!(entry.games.len(), 1, "{system} with SD folder '{folder}': {:?}", entry.games);
             }
+        }
+    }
+
+    /// The first start counted the games of `neogeo`, `arcade`, `fbneo` and `mame` and offered RetroArch for them, but the
+    /// shelf's system list had none of them: the games were missing and Add games said "Folder without a system: neogeo".
+    /// The class: every folder name Android's library knows (`document_library::system`) with a game the first start counts
+    /// is on the shelf with that game, as the same system with the same launcher, and never a folder without a system.
+    /// Where our player has no core and no app is there, Play names the app that is missing.
+    #[test]
+    fn every_folder_the_first_start_counts_is_on_the_shelf_as_the_same_system() {
+        use crate::{android_first_start as first, document_library as docs, play_route};
+        // Known to the library, left off the shelf on purpose.
+        const LEFT_OUT: &[(&str, &str)] = &[("psvita", "no Vita app takes a game from another app, so nothing could start it")];
+        // On the shelf under another name than the library's: `ngc` is GameCube there and the type of Neo Geo Pocket Color
+        // files for the library, `WSC` is WonderSwan Color there and WonderSwan, with the same core, for the library.
+        const APART: &[&str] = &["ngc", "NGC", "WSC"];
+        let mut names: Vec<String> = docs::SYSTEM_IDS.iter().map(|s| s.to_string()).collect();
+        names.extend(["arcade", "fbneo", "mame", "neogeo", "cps1", "cps2", "cps3"].map(String::from));
+        names.extend(crate::systems::SYSTEMS.iter().filter_map(|s| s.catalog).flat_map(|c| c.lookup).filter(|n| !docs::shelf_type(n)).map(|n| n.to_string()));
+        names.extend(crate::layouts::ALIASES.iter().map(|(a, _)| a.to_string()));
+        names.extend(crate::layouts::TAGS.iter().map(|(t, _)| t.to_string()));
+        names.sort();
+        names.dedup();
+        let base = crate::testutil::TestDir::new("first-start-shelf");
+        let (mut wrong, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
+        for (i, name) in names.iter().enumerate() {
+            let Some(known) = docs::system(name) else {
+                if ["arcade", "fbneo", "mame", "neogeo", "cps1", "cps2", "cps3"].contains(&name.as_str()) {
+                    wrong.push(format!("{name}: Android's library doesn't know it"));
+                }
+                continue;
+            };
+            if LEFT_OUT.iter().any(|(id, _)| *id == known.0) || APART.contains(&name.as_str()) {
+                continue;
+            }
+            // A game of one file: a zip where the system takes one, and no sheet, which would need its tracks.
+            let takes = docs::takes(known.0);
+            let ext = takes.iter().find(|e| **e == "zip").or_else(|| takes.iter().find(|e| !matches!(**e, "cue" | "m3u" | "gdi" | "ccd"))).unwrap();
+            let storage = base.join(format!("s{i}"));
+            let roms = storage.join("emulated/0/ROMs");
+            std::fs::create_dir_all(roms.join(name)).unwrap();
+            std::fs::write(roms.join(name).join(format!("mslug.{ext}")), b"game").unwrap();
+            let found = first::find_game_folders(&first::RealDisk, &storage, true);
+            assert_eq!(first::systems_found(&found), [known.0], "{name}: the first start counts it");
+            assert_eq!(found[0].games, Some(1), "{name}");
+
+            let cfg = storage.join("es_systems.cfg");
+            std::fs::write(&cfg, es_systems(&[roms.clone()])).unwrap();
+            let catalog = crate::library::all_systems(&cfg).unwrap();
+            let strays = crate::library::stray_folders(&roms, &catalog);
+            if !strays.is_empty() {
+                wrong.push(format!("{name}: Folder without a system"));
+            }
+            let shelf = crate::library::load(&cfg).unwrap();
+            let Some(system) = shelf.iter().find(|s| !s.games.is_empty()) else {
+                wrong.push(format!("{name}/mslug.{ext}: {} for the first start, not on the shelf", known.0));
+                continue;
+            };
+            assert_eq!(system.games.len(), 1, "{name}: {:?}", system.games);
+            if docs::system(&system.name).map(|s| (s.0, s.2)) != Some((known.0, known.2)) {
+                wrong.push(format!("{name}: {} for the first start, {} on the shelf", known.0, system.name));
+            }
+            if play_route::bundled_core(&system.name).is_none() {
+                let play_route::Way::NoApp { profile } = play_route::Phone::default().way(&system.name, None, None) else {
+                    panic!("{name}: no app is installed");
+                };
+                assert_eq!(profile, known.2, "{name}: the app Play asks for is the one the first start offers");
+                assert!(crate::document_check::app_missing(&profile).is_some(), "{name}: Play says nothing about the missing app ({profile})");
+            }
+            seen.insert(known.0);
+        }
+        assert!(wrong.is_empty(), "the first start and the shelf disagree:\n{}", wrong.join("\n"));
+        for id in docs::SYSTEM_IDS {
+            assert!(seen.contains(id) != LEFT_OUT.iter().any(|(out, _)| *out == id), "{id}: on the shelf, or left out with a reason");
+        }
+    }
+
+    /// Each arcade folder starts the RetroArch core its sets are made for: MAME's in MAME, FinalBurn Neo's (Neo Geo and
+    /// Capcom's boards as on the Linux handhelds) in FinalBurn Neo. Both cores are in RetroArch's own Android downloads.
+    #[test]
+    fn arcade_folders_start_the_core_their_sets_are_made_for() {
+        use crate::play_route::{Phone, PhoneApp, Way};
+        let ra = PhoneApp { package: "com.retroarch.aarch64".into(), label: "RetroArch".into() };
+        for (system, profile) in [
+            ("arcade", "retroarch:mame"),
+            ("mame", "retroarch:mame"),
+            ("fbneo", "retroarch:fbneo"),
+            ("neogeo", "retroarch:fbneo"),
+            ("cps1", "retroarch:fbneo"),
+            ("cps2", "retroarch:fbneo"),
+            ("cps3", "retroarch:fbneo"),
+        ] {
+            assert_eq!(crate::play_route::profile_of(system), Some(profile), "{system}");
+            assert_eq!(crate::play_route::choice_key(system), system, "a choice for one arcade folder is not another's");
+            assert!(crate::play_route::all_profiles().split(',').any(|p| p == profile), "{profile}: the phone is asked for it");
+            let mut phone = Phone::default();
+            phone.apps.insert(profile.into(), vec![ra.clone()]);
+            assert_eq!(phone.way(system, None, None), Way::App(ra.clone()), "{system}");
+            assert_eq!(Phone::default().way(system, None, None), Way::NoApp { profile: profile.into() }, "{system}");
         }
     }
 

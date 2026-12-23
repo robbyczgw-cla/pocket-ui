@@ -56,6 +56,35 @@ pub fn dat_name(system: &str) -> Option<&'static str> {
     CARTRIDGE.contains(&system).then(|| crate::covers::playlist(system)).flatten()
 }
 
+/// Non-archive ROM extensions for a cartridge system, passed as `wanted` to `archive::rom_crc` so a single-ROM `.zip`
+/// or `.7z` with extra helper files (cheats, patches, notes) still picks the game while multi-ROM archives stay refused.
+pub fn archive_extensions(system: &str) -> &'static [&'static str] {
+    match crate::covers::art_system(system) {
+        "gb" => &["gb", "gbc", "sgb"],
+        "gbc" => &["gbc", "gb"],
+        "gba" => &["gba"],
+        "nes" | "famicom" => &["nes", "unf", "unif"],
+        "fds" => &["fds"],
+        "snes" | "sfc" => &["sfc", "smc", "fig", "swc", "bs"],
+        "n64" => &["z64", "n64", "v64"],
+        "nds" => &["nds", "dsi", "ids"],
+        "virtualboy" => &["vb", "vboy"],
+        "megadrive" | "genesis" => &["md", "gen", "smd", "bin", "68k"],
+        "mastersystem" => &["sms", "bin"],
+        "gamegear" => &["gg", "bin"],
+        "sega32x" => &["32x", "bin", "smd", "md"],
+        "pcengine" | "tg16" => &["pce", "sgx"],
+        "ngp" => &["ngp"],
+        "ngpc" => &["ngc", "ngpc", "ngp"],
+        "atarilynx" => &["lnx", "o"],
+        "atari2600" => &["a26", "bin"],
+        "wonderswan" => &["ws"],
+        "wonderswancolor" => &["wsc", "ws"],
+        "sg-1000" | "sg1000" => &["sg", "bin"],
+        _ => &[],
+    }
+}
+
 /// Where libretro-database keeps that list.
 pub fn dat_url(dat: &str) -> String {
     format!("{SOURCE}/{}.dat", crate::covers::percent_encode(dat))
@@ -109,7 +138,7 @@ fn checksums_until(system: &str, rom: &Path, stop: impl Fn() -> bool) -> io::Res
     }
     let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match ext.as_str() {
-        "zip" | "7z" => return Ok(crate::archive::rom_crc_until(rom, &[], stop).map(|(crc, _)| Sums { crc, alt: None })),
+        "zip" | "7z" => return Ok(crate::archive::rom_crc_until(rom, archive_extensions(system), stop).map(|(crc, _)| Sums { crc, alt: None })),
         "rar" => return Ok(None),
         _ => {}
     }

@@ -351,5 +351,34 @@ else: control(sys.argv[1:])
         self.assertEqual(self.mixer_values()['BT Volume'], '125', 'exact pre-mute headphone level restored')
         self.assertTrue(log.read_text().splitlines()[-1].endswith('BT Volume 125'), 'unmuted: the exact pre-mute level, with hidden changes ignored')
 
+    def test_stale_start_lock_is_recovered_and_term_releases_start_lock(self):
+        import signal
+        lock = self.d / 'run/bluetooth/start.lock'
+        lock.mkdir(parents=True)
+        (lock / 'pid').write_text('999999\n')
+        self.call('start')
+        self.call('status')
+        self.assertFalse(lock.exists())
+        self.call('stop')
+
+        # Interrupting `start` mid-boot must remove start.lock so a later start succeeds.
+        self.stub('BRICK_BT_DAEMON', 'bluetoothd', 'import time\ntime.sleep(30)\n')
+        self.stub('BRICK_BT_CTL', 'bluetoothctl', 'import time\ntime.sleep(30)\n')
+        proc = subprocess.Popen([str(BIN / 'brick-bluetooth'), 'start'], env=self.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while not lock.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(lock.exists(), 'start.lock should be held during startup')
+            proc.send_signal(signal.SIGTERM)
+            self.assertNotEqual(proc.wait(timeout=5), 0)
+            self.assertFalse(lock.exists(), 'SIGTERM must release start.lock instead of stranding Bluetooth')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            self.call('stop', check=False)
+
 if __name__ == '__main__':
     unittest.main()

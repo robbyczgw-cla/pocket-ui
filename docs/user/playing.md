@@ -13,8 +13,8 @@ Home lays everything out along one shelf from left to right (or top to bottom as
    one tap away, Search is one press up, and Curator two. In Cabinet, press Up from the top shelf to open Search.
    **Just Play** sits right above Continue (or one box left of your last game in Cabinet, where Up or Down onto the
    Continue shelf always lands on your last game): hit A to jump straight into a
-   picked game, or X to see what it chose and why ([Just Play](curator.md#just-play)). Toggle it in Settings → Games →
-   Curator (hidden in Kids Mode).
+   picked game, **X** to see what it chose and why, or **Y** to start a 5-minute **Mystery Box** surprise from your
+   unplayed shelf ([Just Play](curator.md#just-play)). Toggle it in Settings → Games → Curator (hidden in Kids Mode).
 3. **Your recent games**, up to six. The first is your last-played game, labelled **Continue** on the Shelf so you can
    press A immediately.
 4. **Favourites**, every game you starred with Y, sorted alphabetically. Appears once you star a game and hides when
@@ -69,7 +69,7 @@ R2 from recent games jumps straight to your first console.
 
 **Search.** Press **SELECT** on any shelf, in every layout, to open live search with the keyboard. (Up from Continue and
 **A** opens it too, and so does Up from the top shelf in Cabinet.) It opens with what you typed last time and its games:
-type a letter to start a new search, or press **B** once to clear it. With a big library this is the fastest way to a game.
+type a letter to start a new search, or press **B** once to clear it. **SELECT** closes it again at any time. With a big library this is the fastest way to a game.
 
 - Case and accents don't matter: "pokemon" matches Pokémon.
 - Partial words work: "mar ka" matches Mario Kart.
@@ -78,8 +78,8 @@ type a letter to start a new search, or press **B** once to clear it. With a big
 - Region tags ("(USA)", "[!]") and leading list numbers ("0902 - ") are ignored.
 - Prefix matches rank first.
 - Empty searches show your last five queries so you can rerun one with A. Hidden systems stay excluded.
-- With [RomM](romm.md) on **Show games: Downloaded**, search finds the games on this Pocket first. Press **SELECT**
-  (**All RomM**) to search every game on your RomM server too, and **SELECT** again to go back. A starts a RomM game
+- With [RomM](romm.md) on **Show games: Downloaded**, search finds the games on this Pocket first. Press **R2**
+  (**All RomM**) to search every game on your RomM server too, and **R2** again to go back. A starts a RomM game
   that isn't here yet: it downloads first, just as from a shelf that shows every RomM game.
 
 Press **START** (or **Results**) to jump into the result list: **A** plays, **Y** stars, **X** opens the game card, and
@@ -92,10 +92,10 @@ supports Dark, Light or Automatic [Appearance](settings.md#appearance) and adjus
 
 | Look | What it shows |
 |---|---|
+| **Cabinet** | Wooden shelving with a lamp, console and little TV; pull a box out to see its cover. |
 | **Shelf** | Games lined up spine to spine; your picked game rises up to show its cover. |
 | **Easy** | One big game box at a time with simple menus. See [Easy](easy.md). |
 | **Split** | Clean game list on the left, big box art and details on the right. |
-| **Cabinet** | Wooden shelving with a lamp, console and little TV; pull a box out to see its cover. |
 
 Minimal and Cards were retired in 0.4; if you used either, pocket-ui switches you to Split once with a short notice.
 
@@ -105,23 +105,24 @@ In Split, pausing on a game gently cycles between its box art, gameplay screensh
 ([Pictures](extras.md#pictures)); with Motion set to Off, it stays on the box art. Split also displays covers for Curator,
 Favourites and pinned shelves.
 
-**Shelf** is the default layout. Your games line up spine to spine on a single shelf in their real cases, with each spine
-tinted to match its cover. Long titles shrink slightly or wrap to a second line before getting trimmed with "…". Consoles,
-Curator, Favourites and Search appear as colour-coded boxes (each console with its short label, like "SNES"). Move along the
-shelf with Left/Right (or Up/Down), or jump five items at a time with L1/R1. The selected game rises out of the row to show
-its front cover above the shelf alongside its title, last-played info, console facts, or previews for Curator and Favourites.
-Games without box art get a handmade cover instead. When a shelf has spare room, a bookend holds the boxes upright beside
-a plant or lamp and the milestones you've earned (the growing plant, trophy, framed "100 %" and console figurine), with
-lighting that follows the time of day.
+**Cabinet** is the default layout. Use **Up/Down** to switch shelves and **Left/Right** to browse games. Only full shelves
+that fit beneath the preview area are shown. The counter beside the game details (for example **2 / 6**) counts all shelves,
+including Continue, Favourites and Curator; small arrows indicate shelves above or below.
 
-In **Cabinet**, use **Up/Down** to switch shelves and **Left/Right** to browse games. Only full shelves that fit beneath
-the preview area are shown. The counter beside the game details (for example **2 / 6**) counts all shelves, including
-Continue, Favourites and Curator; small arrows indicate shelves above or below.
+In **Shelf**, your games line up spine to spine on a single shelf in their real cases, with each spine tinted to match its
+cover. Long titles shrink slightly or wrap to a second line before getting trimmed with "…". Consoles, Curator, Favourites
+and Search appear as colour-coded boxes (each console with its short label, like "SNES"). Move along the shelf with
+Left/Right (or Up/Down), or jump five items at a time with L1/R1. The selected game rises out of the row to show its front
+cover above the shelf alongside its title, last-played info, console facts, or previews for Curator and Favourites. Games
+without box art get a handmade cover instead. When a shelf has spare room, a bookend holds the boxes upright beside a plant
+or lamp and the milestones you've earned (the growing plant, trophy, framed "100 %" and console figurine), with lighting
+that follows the time of day.
 
 In Cabinet, every game sits in its authentic case, scaled to true proportions: cardboard boxes for SNES, N64, NES, Game Boy
-and GBA; clamshells for Mega Drive; white-grid cases for Master System and Game Gear; thin jewel cases for PlayStation;
-light cases for Dreamcast and Saturn; tall black cases for PS2; plus dedicated cases for GameCube, Wii, PSP, DS, 3DS, Xbox
-and Vita. Other systems use pocket-ui's own colour-coded case. Inside each box sits the cartridge or printed disc (complete
+and GBA; clamshells for Mega Drive; white-grid cases for Master System and Game Gear; clear acrylic jewel cases with a
+smoked-acrylic ribbed translucent hinge for PlayStation (with covers up to 19% larger and no double black bar on NTSC
+ScreenScraper art); light cases for Dreamcast and Saturn; tall black cases for PS2; plus dedicated cases for GameCube, Wii,
+PSP, DS, 3DS, Xbox and Vita. Other systems use pocket-ui's own colour-coded case. Inside each box sits the cartridge or printed disc (complete
 with cover art, rim title and authentic styling like PlayStation's black disc, GameCube's mini-disc, Dreamcast's silver ring,
 Wii's white disc or a PSP UMD shell). Games with no box art look handmade, using masking tape and marker on a plain box or a
 hand-labelled CD-R until artwork arrives.
@@ -188,10 +189,11 @@ Handheld games (Game Boy, GBA, Game Gear, Neo Geo Pocket, Lynx, WonderSwan, DS, 
 handheld display in place of the TV.
 
 To the left of the TV sits the matching home console in the colour you picked on its [console page](console-pages.md),
-swapping automatically as you move between shelves like a real living-room setup. Handheld, computer and arcade shelves leave
-that spot clear. The TV, console and top shelf stay anchored while the game shelves scroll underneath. On smaller screens,
-the TV scales down (or hides if there isn't enough room to see it clearly). When the highlighted game case needs the extra
-space, the console picture hides too.
+swapping automatically as you move between shelves like a real living-room setup. Arcade shelves (Arcade,
+FBNeo, MAME and CPS 1 to 3, plus NAOMI, Atomiswave, Model 2, Model 3 and Daphne on Linux handhelds) show a **retro
+bartop Arcade Cabinet** in place of the living-room TV. Handheld and computer shelves leave the console spot clear. The preview display, console and top
+shelf stay anchored while the game shelves scroll underneath. On smaller screens, the display scales down (or hides if there
+isn't enough room to see it clearly). When the highlighted game case needs the extra space, the console picture hides too.
 
 Turn on Settings → Look → [Cozy extras](settings.md#cozy-extras) → **TV plays the game** (off by default) to run silent
 live attract-mode demos (up to 25 seconds) on the cabinet TV after pausing 2 seconds on an unplayed game. Press A to expand
@@ -348,8 +350,11 @@ Anbernic handhelds with a mini HDMI port (the RG35XX Plus, H, SP and 2024, the R
 siblings) connect with a plain HDMI cable. The Retroid Pocket Mini V2 has no HDMI port: it needs a USB-C to HDMI adapter
 or dock that supports DisplayPort Alt Mode (plain charging cables and hubs without video support show nothing).
 
-- **Plug it in:** the picture moves to the TV and your handheld's screen goes dark. Home briefly shows "Showing on the
-  TV", and a running game keeps playing.
+- **Plug it in (Auto-Dock TV mode):** the picture moves to the TV and your handheld's screen goes dark. With **Settings →
+  Screen & sound → TV dock mode** active (Linux HDMI/USB-C handhelds and Android external displays), pocket-ui switches
+  automatically to a non-destructive TV profile with larger couch text, TV shelf layout, optional overscan safe area, external
+  wireless or USB controller as Player 1 (with built-in fallback) and PipeWire HDMI audio routing where supported. Unplugging
+  restores your handheld settings untouched. Home briefly shows "Showing on the TV", and a running game keeps playing.
 - **The whole TV:** Home and its shelf use the full 16:9 picture, with no black bars at the sides.
 - **Resolution:** Anbernic handhelds ask the TV for 1280 x 720 at 60 Hz (nearly every TV offers it), which keeps menus
   as quick as on the handheld's own screen. Games get crisp integer scaling: NES and PlayStation fill the full height at

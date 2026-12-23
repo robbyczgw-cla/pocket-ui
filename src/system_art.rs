@@ -129,6 +129,7 @@ static GBA_SP_COLOURS: [Colour; 2] = [
     colour!("cobalt", "Cobalt Blue", "gba-sp", pixel),
 ];
 static GBC_COLOURS: [Colour; 2] = [colour!("dandelion", "Dandelion", "gbc"), colour!("teal", "Teal", "gbc")];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static N64_COLOURS: [Colour; 5] = [
     colour!("iceblue", "Ice Blue", "n64", over),
     colour!("jungle", "Jungle Green", "n64", over),
@@ -136,31 +137,49 @@ static N64_COLOURS: [Colour; 5] = [
     colour!("watermelon", "Watermelon Red", "n64", over),
     colour!("grape", "Grape Purple", "n64", over),
 ];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static GAMECUBE_COLOURS: [Colour; 4] = [
     colour!("jetblack", "Jet Black", "gamecube", top, under),
     colour!("spice", "Spice Orange", "gamecube", top, under),
     colour!("platinum", "Platinum", "gamecube", top, under),
     colour!("pearl", "Pearl White", "gamecube", top, under),
 ];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static DREAMCAST_COLOURS: [Colour; 1] = [colour!("black", "Sega Sports Black", "dreamcast", over, top, under)];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static NDS_COLOURS: [Colour; 2] = [colour!("red", "Red", "nds"), colour!("black", "Jet Black", "nds")];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static N3DS_COLOURS: [Colour; 2] = [colour!("aqua", "Aqua Blue", "3ds"), colour!("black", "Cosmo Black", "3ds")];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static PSP_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "psp", front, top, under)];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static PS2_COLOURS: [Colour; 1] = [colour!("silver", "Satin Silver", "ps2", pixel, led)];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static PS3_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "ps3", over)];
+#[cfg_attr(feature = "mini-rigs", allow(dead_code))]
 static WIIU_COLOURS: [Colour; 1] = [colour!("white", "Basic White", "wiiu", over)];
+/// pocket-ui mini (`mini-rigs`): only the colours of the consoles it runs (the Game Boys), the rest not in its binary.
 static COLOURS: &[(&str, &[Colour])] = &[
     ("gba", &GBA_COLOURS),
     ("gba-sp", &GBA_SP_COLOURS),
     ("gbc", &GBC_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("n64", &N64_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("gamecube", &GAMECUBE_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("dreamcast", &DREAMCAST_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("nds", &NDS_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("3ds", &N3DS_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("psp", &PSP_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("ps2", &PS2_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("ps3", &PS3_COLOURS),
+    #[cfg(not(feature = "mini-rigs"))]
     ("wiiu", &WIIU_COLOURS),
 ];
 
@@ -214,7 +233,12 @@ fn set_colour(system: &str, id: Option<&str>) {
 /// The saved choices (picture id → colour id), only the ones that name a colour that exists, in a fixed order.
 pub fn colours_chosen() -> std::collections::BTreeMap<String, String> {
     let chosen = CHOSEN.lock().map(|c| c.clone()).unwrap_or_default();
-    chosen.into_iter().filter(|(s, id)| COLOURS.iter().any(|(sys, list)| sys == s && list.iter().any(|c| c.id == *id))).collect()
+    chosen.into_iter().filter(|(s, id)| is_colour(s, id)).collect()
+}
+
+/// Whether `id` is a colour the console picture `system` comes in.
+pub fn is_colour(system: &str, id: &str) -> bool {
+    COLOURS.iter().any(|(sys, list)| *sys == system && list.iter().any(|c| c.id == id))
 }
 
 /// Takes the saved choices at the start (an unknown system or colour is dropped, the console stays as it was).
@@ -412,6 +436,11 @@ pub fn colour_rig(system: &str) -> Option<(&'static [u8], RigLayers)> {
 }
 
 impl Colour {
+    /// Its console picture PNG bytes (`assets/systems/colours/`).
+    pub fn art_png(&self) -> &'static [u8] {
+        self.art
+    }
+
     /// Its insert scene's base picture and the layers of its own plastic.
     pub fn rig(&self) -> (&'static [u8], RigLayers) {
         (self.rig_base, RigLayers { front: self.rig_front, over: self.rig_over, top: self.rig_top, under: self.rig_under, pixel: self.rig_pixel, pixel_led: self.rig_pixel_led })

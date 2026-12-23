@@ -132,7 +132,7 @@ pub fn sound_now() -> Sound {
     {
         let note = |from_pactl: bool| {
             #[cfg(feature = "brick")]
-            if crate::device::brick() || crate::darkos::host() {
+            if native_alsa_host() {
                 return;
             }
             note_pipewire_healthy_for(if from_pactl { PipeWireHealth::Pulse } else { PipeWireHealth::Graph });
@@ -212,6 +212,197 @@ pub trait System: Send + 'static {
 /// The real system: sysfs, `pw-metadata`, `audio::force_quantum` and `audio::restore_quantum`.
 pub struct Real;
 
+/// The card runs its own BlueZ service, which names the connected headset in `$BRICK_RUN/bt-audio` (the route file), and
+/// has no PipeWire: the standalone Brick and BaseOS on the H700 (`deploy/baseos/hwroot/usr/bin/brick-bluetooth`).
+#[cfg(feature = "brick")]
+pub fn route_file_host() -> bool {
+    crate::device::brick() || crate::baseos::host()
+}
+
+/// No PipeWire and no systemd sound service at all: the sound goes straight to ALSA (the route-file hosts and dArkOS).
+/// PipeWire recovery, quantum and `pw-metadata` work is skipped there; a stream to ALSA's "pipewire" name is the chip.
+#[cfg(feature = "brick")]
+pub fn native_alsa_host() -> bool {
+    route_file_host() || crate::darkos::host()
+}
+
+/// Cache for [`digital_route_gain_for`]: keyed by the concrete route / USB connection key plus
+/// live mute, volume percentage, and softvol marker state so external `volume mute` / `volume 0`
+/// takes effect on the very next PCM block even while the cache is warm and positive.
+#[cfg(feature = "brick")]
+static DIGITAL_GAIN_CACHE: std::sync::Mutex<Option<(std::time::Instant, String, bool, Option<u8>, bool, f32)>> =
+    std::sync::Mutex::new(None);
+
+/// Drops any cached BaseOS digital route gain immediately (called on route transitions, stream opens,
+/// and when `volume restore` starts/completes).
+#[cfg(feature = "brick")]
+pub fn invalidate_digital_route_gain_cache() {
+    if let Ok(mut guard) = DIGITAL_GAIN_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+/// The TV's sound on BaseOS goes straight to the HDMI PCM (`hw:ahubhdmi,0`), which has no mixer: the volume shim only
+/// switches the speaker's codec off there. So the samples themselves carry the volume and mute while the route note
+/// (`$BASEOS_RUN/audio-route`, written by baseos-hdmi) says `ahubhdmi`: the same curve as the speaker's (0 dB at 100 %,
+/// 1.5 dB a lineout step down to -22.5 dB at 50 %, 0.74 dB a percent below), true zeros when muted or at 0 %.
+/// On USB-C audio, mute/0 % are ALWAYS digital zeros (even for hardware-mixer DACs), and every new USB attachment
+/// stays silent (0.0) until `volume` confirms mixer initialization for that exact connection in `$RUN/usb-mixer`.
+/// 1.0 on the speaker, on Bluetooth (BlueALSA has its own control), and on every other host.
+#[cfg(feature = "brick")]
+pub fn digital_route_gain() -> f32 {
+    digital_route_gain_for(None)
+}
+
+/// Same as [`digital_route_gain`], bound to the stream's actually opened BaseOS target when known.
+#[cfg(feature = "brick")]
+pub fn digital_route_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+    if !crate::baseos::host() {
+        return 1.0;
+    }
+    let env = |k: &str, d: &str| std::path::PathBuf::from(std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.into()));
+    let run = env("BASEOS_RUN", "/tmp/pocket-ui-baseos");
+    let state = env("BASEOS_STATE", "/tmp");
+    let live_usb = crate::baseos::usb_audio_card();
+    let cache_key = match opened {
+        Some(crate::baseos::BaseosAudioTarget::Codec) => return 1.0,
+        Some(crate::baseos::BaseosAudioTarget::Bluetooth(_)) => return 1.0,
+        Some(crate::baseos::BaseosAudioTarget::Hdmi) => "hdmi".to_string(),
+        Some(crate::baseos::BaseosAudioTarget::Usb { card, device }) => match &live_usb {
+            Some(u) if u.card == *card && u.device == *device => format!("usb:{}", u.conn_key),
+            // Stream is opened on a USB card that is already gone: silence immediately.
+            _ => return 0.0,
+        },
+        None => match &live_usb {
+            Some(u) => format!("live:usb:{}", u.conn_key),
+            None => "live:non-usb".to_string(),
+        },
+    };
+    // Always check mute flag and volume level fresh BEFORE returning any cached positive gain so an
+    // external `volume mute` or `volume 0` silences the very next PCM block immediately.
+    let muted = state.join("baseos-muted").exists();
+    let pct = read_baseos_volume(&state);
+    let has_softvol = live_usb.is_some() && run.join("usb-softvol").exists();
+    if muted || pct == Some(0) {
+        let mut cache = DIGITAL_GAIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some((std::time::Instant::now(), cache_key, muted, pct, has_softvol, 0.0));
+        return 0.0;
+    }
+    let mut cache = DIGITAL_GAIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, ref key, cached_muted, cached_pct, cached_softvol, g)) = *cache {
+        // Never cache 0.0 on USB for 100 ms so confirmed mixer init unmutes promptly; keep short 100 ms
+        // cache only while route key, live mute, volume level, and softvol marker all still match.
+        let ttl = if key.contains("usb:") && g == 0.0 {
+            std::time::Duration::from_millis(5)
+        } else {
+            std::time::Duration::from_millis(100)
+        };
+        if *key == cache_key
+            && cached_muted == muted
+            && cached_pct == pct
+            && cached_softvol == has_softvol
+            && at.elapsed() < ttl
+        {
+            return g;
+        }
+    }
+    let g = match opened {
+        Some(crate::baseos::BaseosAudioTarget::Hdmi) => hdmi_gain(pct, muted),
+        Some(crate::baseos::BaseosAudioTarget::Usb { .. }) => usb_route_gain_in(&run, &state, live_usb.as_ref()),
+        _ => route_gain_in_with(&run, &state, live_usb.as_ref()),
+    };
+    *cache = Some((std::time::Instant::now(), cache_key, muted, pct, has_softvol, g));
+    g
+}
+
+#[cfg(feature = "brick")]
+fn read_baseos_volume(state: &std::path::Path) -> Option<u8> {
+    std::fs::read_to_string(state.join("baseos-volume"))
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|p| p.min(100) as u8)
+}
+
+/// Evaluates USB-C gain strictly bound to `usb.conn_key`:
+/// 1. Mute or 0 % ALWAYS produces digital 0.0 (before any hardware-mixer exception).
+/// 2. Confirmed `hw <conn_key>` in `$RUN/usb-mixer` (without `$RUN/usb-softvol`) returns 1.0.
+/// 3. Confirmed `softvol <conn_key>` in `$RUN/usb-mixer` scales by the logarithmic volume curve.
+/// 4. Missing, unreadable, or mismatched `$RUN/usb-mixer` (uninitialized or different USB DAC)
+///    returns 0.0 so new USB streams stay silent until mixer initialization completes.
+#[cfg(feature = "brick")]
+pub(crate) fn usb_route_gain_in(run: &std::path::Path, state: &std::path::Path, usb: Option<&crate::baseos::UsbAudioCard>) -> f32 {
+    let Some(usb) = usb else {
+        return 0.0;
+    };
+    let muted = state.join("baseos-muted").exists();
+    let pct = read_baseos_volume(state);
+    if muted || pct == Some(0) {
+        return 0.0;
+    }
+    let Ok(raw) = std::fs::read_to_string(run.join("usb-mixer")) else {
+        return 0.0;
+    };
+    let line = raw.trim();
+    let Some((mode, key)) = line.split_once(' ') else {
+        return 0.0;
+    };
+    if key != usb.conn_key {
+        return 0.0;
+    }
+    match mode {
+        "hw" if !run.join("usb-softvol").exists() => 1.0,
+        "hw" | "softvol" => hdmi_gain(pct, muted),
+        _ => 0.0,
+    }
+}
+
+/// [`digital_route_gain`] for the route note in `run` and the volume files in `state`.
+/// Scales samples for HDMI (`ahubhdmi`) and enforces mute/0%/mixer-init protection on USB-C DACs.
+#[cfg(feature = "brick")]
+fn route_gain_in(run: &std::path::Path, state: &std::path::Path) -> f32 {
+    let usb = crate::baseos::usb_audio_card();
+    route_gain_in_with(run, state, usb.as_ref())
+}
+
+#[cfg(feature = "brick")]
+fn route_gain_in_with(run: &std::path::Path, state: &std::path::Path, usb: Option<&crate::baseos::UsbAudioCard>) -> f32 {
+    if brick_route_in(run).is_some() {
+        return 1.0;
+    }
+    let route = std::fs::read_to_string(run.join("audio-route")).unwrap_or_default();
+    if route.trim() == "ahubhdmi" {
+        return hdmi_gain(read_baseos_volume(state), state.join("baseos-muted").exists());
+    }
+    if let Some(card) = usb {
+        return usb_route_gain_in(run, state, Some(card));
+    }
+    1.0
+}
+
+/// The speaker's curve (deploy/baseos/hwroot/usr/bin/volume) as a linear factor; no saved level yet: the shim's 60 %.
+#[cfg(feature = "brick")]
+fn hdmi_gain(pct: Option<u8>, muted: bool) -> f32 {
+    let pct = u32::from(pct.unwrap_or(60));
+    if muted || pct == 0 {
+        return 0.0;
+    }
+    let db = if pct >= 50 {
+        let lo = (pct * 31 + 50) / 100;
+        -1.5 * (31.0 - lo as f32)
+    } else {
+        -22.5 - 0.74 * (50 - pct) as f32
+    };
+    10f32.powf(db / 20.0)
+}
+
+/// One open stream holds the sound chip: BaseOS's ALSA has no dmix (its kernel has no System V IPC, deploy/baseos/asoundrc),
+/// so the pause menu's sounds can only play once the game's stream is closed, and a game only opens once the menu's is.
+/// The Brick mixes through dmix and keeps its stream open across a pause.
+#[cfg(feature = "brick")]
+pub fn exclusive_pcm_host() -> bool {
+    crate::baseos::host()
+}
+
 /// The Brick has no PipeWire: its Bluetooth service writes the headset's address to `$BRICK_RUN/bt-audio` while the sound goes
 /// to it (BlueALSA behind ALSA's "pipewire" name, `deploy/brick/hwroot/usr/bin/brick-bluetooth`). That file is the "link" and the
 /// "default sink" here, so the keeper follows a headset as it does PipeWire's.
@@ -224,7 +415,7 @@ pub fn brick_route() -> Option<String> {
 fn brick_route_in(run: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(run.join("bt-audio")).ok()?;
     let address = text.trim();
-    (!address.is_empty()).then(|| address.to_string())
+    crate::baseos::valid_bt_mac(address).then(|| address.to_string())
 }
 
 /// The sink name `output_of` reads as Bluetooth, for the Brick's route file's address.
@@ -236,7 +427,7 @@ pub fn brick_sink(address: &str) -> String {
 impl System for Real {
     fn connections(&self) -> Option<Vec<String>> {
         #[cfg(feature = "brick")]
-        if crate::device::brick() {
+        if route_file_host() {
             return Some(brick_route().into_iter().collect());
         }
         let dir = std::fs::read_dir("/sys/class/bluetooth").ok()?;
@@ -261,7 +452,17 @@ impl Real {
     /// when it could not be asked (`pw-metadata` missing, failed or timed out).
     pub fn sink_answer(&self) -> Option<Option<String>> {
         #[cfg(feature = "brick")]
-        if crate::device::brick() {
+        if crate::baseos::host() {
+            let sink = match crate::baseos::active_audio_target() {
+                crate::baseos::BaseosAudioTarget::Bluetooth(mac) => brick_sink(&mac),
+                crate::baseos::BaseosAudioTarget::Hdmi => "alsa_output.ahubhdmi".into(),
+                crate::baseos::BaseosAudioTarget::Usb { card, .. } => format!("alsa_output.usb-baseos.card{card}"),
+                crate::baseos::BaseosAudioTarget::Codec => "alsa_output.audiocodec".into(),
+            };
+            return Some(Some(sink));
+        }
+        #[cfg(feature = "brick")]
+        if route_file_host() {
             return Some(brick_route().map(|a| brick_sink(&a)));
         }
         let out = crate::proc::run_with_timeout(
@@ -741,11 +942,26 @@ fn linux_evdev_jack_now() -> Option<bool> {
     found
 }
 
+#[cfg(feature = "brick")]
+fn baseos_route_kind(target: &crate::baseos::BaseosAudioTarget) -> RouteKind {
+    match target {
+        crate::baseos::BaseosAudioTarget::Bluetooth(_) => RouteKind::BluetoothHeadphones,
+        crate::baseos::BaseosAudioTarget::Hdmi => RouteKind::ExternalDisplay,
+        crate::baseos::BaseosAudioTarget::Usb { .. } => RouteKind::UsbHeadphones,
+        crate::baseos::BaseosAudioTarget::Codec => RouteKind::Speaker,
+    }
+}
+
 /// Current live audio route kind on Linux/Brick (called from watcher threads, never the UI thread).
 pub fn current_route_kind() -> RouteKind {
     let jack = wired_jack_in(std::path::Path::new("/"));
     #[cfg(feature = "brick")]
-    if crate::device::brick() {
+    if crate::baseos::host() {
+        let sink = baseos_route_kind(&crate::baseos::active_audio_target());
+        return effective_route(sink, jack);
+    }
+    #[cfg(feature = "brick")]
+    if route_file_host() {
         let sink = if brick_route().is_some() { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker };
         return effective_route(sink, jack);
     }
@@ -788,7 +1004,7 @@ impl DisconnectWatch {
         #[cfg(target_os = "linux")]
         {
             #[cfg(feature = "brick")]
-            let use_pw = !crate::device::brick();
+            let use_pw = !route_file_host();
             #[cfg(not(feature = "brick"))]
             let use_pw = true;
             if use_pw {
@@ -848,6 +1064,8 @@ impl DisconnectWatch {
         if let Ok(h) = std::thread::Builder::new().name("audio-disconnect-jack".into()).spawn(move || {
             #[cfg(test)]
             let _test_gain = crate::audio::bind_test_gain_state(test_gain_poll);
+            #[cfg(feature = "brick")]
+            let mut last_baseos = crate::baseos::host().then(crate::baseos::active_audio_target);
             while !stop_poll.load(Ordering::Acquire) {
                 match rx.recv_timeout(DISCONNECT_POLL) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
@@ -858,7 +1076,18 @@ impl DisconnectWatch {
                 }
                 let jack = wired_jack_in(std::path::Path::new("/"));
                 #[cfg(feature = "brick")]
-                let sink = if crate::device::brick() {
+                let sink = if let Some(prev) = last_baseos.as_mut() {
+                    let now = crate::baseos::active_audio_target();
+                    if now != *prev {
+                        if matches!(*prev, crate::baseos::BaseosAudioTarget::Usb { .. })
+                            || matches!(now, crate::baseos::BaseosAudioTarget::Usb { .. })
+                        {
+                            crate::baseos::sync_volume_async();
+                        }
+                        *prev = now;
+                    }
+                    baseos_route_kind(prev)
+                } else if route_file_host() {
                     if brick_route().is_some() { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker }
                 } else {
                     *sink_poll.lock().unwrap_or_else(|e| e.into_inner())
@@ -1367,7 +1596,7 @@ pub fn recover_pipewire_if_dead_within(reason: &str, budget: Duration, stop: Opt
     #[cfg(all(target_os = "linux", not(test)))]
     {
         #[cfg(feature = "brick")]
-        if crate::device::brick() || crate::darkos::host() {
+        if native_alsa_host() {
             return false;
         }
         let gate = RecoveryGate::new(
@@ -2022,6 +2251,224 @@ pub fn repair_stuck_headphones_route(reason: &str) -> RouteRepairResult {
     repair_stuck_headphones_route_with_jack(reason, None, None)
 }
 
+/// Planned PipeWire HDMI dock audio action (`plan_hdmi_route`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HdmiRouteAction {
+    /// Default sink already plays on HDMI or DisplayPort.
+    AlreadyOnHdmi,
+    /// Sound stays on the handheld (headphones, Bluetooth audio, DeviceOnly setting, or H700 without HDMI audio).
+    KeptOnDevice,
+    /// Switch default sink directly to an existing HDMI / DisplayPort sink.
+    SetDefaultSink { sink: String },
+    /// Switch the sound card profile to an HDMI / DisplayPort profile (then select its HDMI sink).
+    SetCardProfile { card: String, profile: String },
+}
+
+/// Result of running HDMI dock audio routing (`route_hdmi_on_dock`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdmiRouteResult {
+    Switched,
+    AlreadyOnHdmi,
+    KeptOnDevice,
+    Unreachable,
+}
+
+fn find_hdmi_sink(sinks_json: &str) -> Option<String> {
+    let sinks = serde_json::from_str::<serde_json::Value>(sinks_json).ok()?;
+    let arr = sinks.as_array()?;
+    let mut best: Option<((bool, bool), String)> = None;
+    for s in arr {
+        let Some(name) = s["name"].as_str() else { continue };
+        if sound_of(Some(name)) != Sound::Hdmi {
+            continue;
+        }
+        if sink_active_port_obj(s).is_some_and(|(_, p)| port_availability(p) == Some(false)) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let score = (lower.contains("hdmi"), lower.contains("displayport"));
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, name.to_string()));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+fn find_hdmi_card_profile(cards_json: &str) -> Option<(String, String)> {
+    let cards = serde_json::from_str::<serde_json::Value>(cards_json).ok()?;
+    let arr = cards.as_array()?;
+    let mut best: Option<((bool, i64), String, String)> = None;
+    for card in arr {
+        let Some(card_name) = card["name"].as_str() else { continue };
+        let active = card["active_profile"].as_str();
+        let Some(profiles) = card["profiles"].as_object() else { continue };
+        for (prof_name, prof_val) in profiles {
+            if prof_val.get("available").and_then(parse_available_value) == Some(false) {
+                continue;
+            }
+            let lower = prof_name.to_ascii_lowercase();
+            let is_hdmi = prof_name == crate::display_out::profile_for(crate::display_out::Sound::Tv)
+                || lower.contains("hdmi")
+                || lower.contains("displayport");
+            if !is_hdmi {
+                continue;
+            }
+            // Prefer exact `"HDMI"` profile (ROCKNIX UCM verb), otherwise highest-priority available HDMI/DP profile.
+            let exact = crate::display_out::profile_change(active, crate::display_out::Sound::Tv)
+                .is_some_and(|want| want == prof_name);
+            let prio = prof_val.get("priority").and_then(|v| v.as_i64()).unwrap_or(0);
+            let score = (exact, prio);
+            if best.as_ref().is_none_or(|(b, _, _)| score > *b) {
+                best = Some((score, card_name.to_string(), prof_name.clone()));
+            }
+        }
+    }
+    best.map(|(_, c, p)| (c, p))
+}
+
+/// Pure PipeWire HDMI routing planner wired directly to [`crate::display_out::sound_route`].
+///
+/// Hard priority invariants:
+/// - Wired headphones (`wired_jack == Some(true)` or active headphone sink/USB headset) ALWAYS keep audio.
+/// - Bluetooth headphones/speakers (`bluez_output.*`) ALWAYS keep audio.
+/// - `tv_sound == false` (Allwinner H700 without HDMI audio driver) NEVER touches PipeWire profiles.
+/// - `dock_audio_auto == false` (`DockAudio::DeviceOnly`) NEVER switches to HDMI.
+pub fn plan_hdmi_route(
+    tv_sound: bool,
+    dock_audio_auto: bool,
+    default_sink: &str,
+    sinks_json: &str,
+    cards_json: &str,
+    wired_jack: Option<bool>,
+) -> HdmiRouteAction {
+    let default_sink = default_sink.trim();
+    let cur = sound_of(if default_sink.is_empty() { None } else { Some(default_sink) });
+    let headphones = wired_jack == Some(true) || matches!(cur, Sound::Headphones | Sound::Usb);
+    let bluetooth = matches!(cur, Sound::Bluetooth(_));
+    let route = crate::display_out::sound_route(crate::display_out::SoundInputs {
+        tv: dock_audio_auto,
+        tv_speakers: Some(tv_sound),
+        headphones,
+        bluetooth,
+    });
+    if route == crate::display_out::Sound::Device {
+        return HdmiRouteAction::KeptOnDevice;
+    }
+    if cur == Sound::Hdmi {
+        return HdmiRouteAction::AlreadyOnHdmi;
+    }
+    if let Some(sink) = find_hdmi_sink(sinks_json) {
+        return HdmiRouteAction::SetDefaultSink { sink };
+    }
+    if let Some((card, profile)) = find_hdmi_card_profile(cards_json) {
+        return HdmiRouteAction::SetCardProfile { card, profile };
+    }
+    HdmiRouteAction::KeptOnDevice
+}
+
+/// Executes [`plan_hdmi_route`] against `ctl`, re-checking headphone and Bluetooth priority before every change.
+#[cfg(target_os = "linux")]
+pub(crate) fn route_hdmi_with(
+    ctl: &impl SpeakerRouteControl,
+    tv_sound: bool,
+    dock_audio_auto: bool,
+    reason: &str,
+    settle_polls: usize,
+    settle_wait: Duration,
+    stop: Option<&AtomicBool>,
+) -> HdmiRouteResult {
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::Acquire));
+    if !tv_sound || !dock_audio_auto || stopped() {
+        return HdmiRouteResult::KeptOnDevice;
+    }
+    let Some(default_sink) = ctl.default_sink() else {
+        return HdmiRouteResult::Unreachable;
+    };
+    let sinks_json = ctl.list_sinks().unwrap_or_default();
+    let cards_json = ctl.list_cards().unwrap_or_default();
+    let jack = ctl.wired_jack();
+    let action = plan_hdmi_route(tv_sound, dock_audio_auto, &default_sink, &sinks_json, &cards_json, jack);
+    let private_audio_active = || {
+        ctl.wired_jack() == Some(true)
+            || ctl
+                .default_sink()
+                .is_some_and(|cur| matches!(sound_of(Some(cur.trim())), Sound::Headphones | Sound::Usb | Sound::Bluetooth(_)))
+    };
+    match action {
+        HdmiRouteAction::AlreadyOnHdmi => HdmiRouteResult::AlreadyOnHdmi,
+        HdmiRouteAction::KeptOnDevice => HdmiRouteResult::KeptOnDevice,
+        HdmiRouteAction::SetDefaultSink { sink } => {
+            if stopped() || private_audio_active() {
+                return HdmiRouteResult::KeptOnDevice;
+            }
+            if ctl.set_default_sink(&sink) {
+                println!("audio route: switched default sink to HDMI {sink} ({reason})");
+                HdmiRouteResult::Switched
+            } else {
+                HdmiRouteResult::KeptOnDevice
+            }
+        }
+        HdmiRouteAction::SetCardProfile { card, profile } => {
+            if stopped() || private_audio_active() {
+                return HdmiRouteResult::KeptOnDevice;
+            }
+            if !ctl.set_card_profile(&card, &profile) {
+                return HdmiRouteResult::KeptOnDevice;
+            }
+            println!("audio route: switched {card} profile to {profile} for TV ({reason})");
+            let tries = settle_polls.max(1);
+            for attempt in 0..tries {
+                if stopped() || private_audio_active() {
+                    break;
+                }
+                if let Some(after_sinks) = ctl.list_sinks() {
+                    if let Some(hdmi_sink) = find_hdmi_sink(&after_sinks) {
+                        if !stopped() && !private_audio_active() {
+                            let _ = ctl.set_default_sink(&hdmi_sink);
+                        }
+                        break;
+                    }
+                }
+                if attempt + 1 < tries && !settle_wait.is_zero() {
+                    std::thread::sleep(settle_wait);
+                }
+            }
+            HdmiRouteResult::Switched
+        }
+    }
+}
+
+/// Switches PipeWire audio to HDMI/DisplayPort on dock when `tv_sound && dock_audio_auto` and neither
+/// wired headphones nor Bluetooth audio is active. Never call on the UI thread.
+pub fn route_hdmi_on_dock(tv_sound: bool, dock_audio_auto: bool, reason: &str) -> HdmiRouteResult {
+    if !tv_sound || !dock_audio_auto {
+        return HdmiRouteResult::KeptOnDevice;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = reason;
+        HdmiRouteResult::KeptOnDevice
+    }
+    #[cfg(all(target_os = "linux", test))]
+    {
+        let _ = reason;
+        HdmiRouteResult::KeptOnDevice
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        #[cfg(feature = "brick")]
+        if crate::device::brick() || crate::darkos::host() {
+            return HdmiRouteResult::KeptOnDevice;
+        }
+        let ctl = PactlRouteControl::system(None, None);
+        let result = route_hdmi_with(&ctl, tv_sound, dock_audio_auto, reason, 6, Duration::from_millis(120), None);
+        if result != HdmiRouteResult::Unreachable {
+            note_pipewire_healthy_for(PipeWireHealth::Pulse);
+        }
+        result
+    }
+}
+
 /// Like [`repair_stuck_headphones_route`], with an optional live hardware jack probe (for example H700's native ALSA
 /// `Headphone Jack` readback) and an interruptible `stop` flag.
 pub(crate) fn repair_stuck_headphones_route_with_jack(
@@ -2042,7 +2489,7 @@ pub(crate) fn repair_stuck_headphones_route_with_jack(
     #[cfg(all(target_os = "linux", not(test)))]
     {
         #[cfg(feature = "brick")]
-        if crate::device::brick() || crate::darkos::host() {
+        if native_alsa_host() {
             return RouteRepairResult::Healthy;
         }
         let ctl = PactlRouteControl::system(jack_probe, stop);
@@ -2056,6 +2503,40 @@ pub(crate) fn repair_stuck_headphones_route_with_jack(
 
 #[cfg(test)]
 mod tests {
+
+    /// BaseOS's TV output has no mixer: the volume and mute are the samples' own while the route note says HDMI, the
+    /// speaker's chain keeps its own (1.0), and a Bluetooth headset keeps BlueALSA's control.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_tv_route_carries_volume_and_mute_in_the_samples() {
+        let dir = crate::testutil::TestDir::new("hdmi-gain");
+        let (run, state) = (dir.join("run"), dir.join("state"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let at = |route: &str, pct: &str, muted: bool| {
+            std::fs::write(run.join("audio-route"), format!("{route}\n")).unwrap();
+            std::fs::write(state.join("baseos-volume"), format!("{pct}\n")).unwrap();
+            if muted { std::fs::write(state.join("baseos-muted"), "").unwrap(); } else { let _ = std::fs::remove_file(state.join("baseos-muted")); }
+            route_gain_in(&run, &state)
+        };
+        assert_eq!(at("ahubhdmi", "100", false), 1.0);
+        let half = at("ahubhdmi", "50", false);
+        assert!((half - 10f32.powf(-22.5 / 20.0)).abs() < 1e-4, "{half}");
+        let five = at("ahubhdmi", "5", false);
+        assert!(five > 0.0 && five < half / 10.0, "{five}");
+        assert_eq!(at("ahubhdmi", "0", false), 0.0, "0 % is silence");
+        assert_eq!(at("ahubhdmi", "80", true), 0.0, "mute is silence");
+        assert_eq!(at("audiocodec", "50", false), 1.0, "back on the panel: the speaker's own chain");
+        assert_eq!(at("audiocodec", "80", true), 1.0);
+        std::fs::write(run.join("bt-audio"), "AA:BB:CC:DD:EE:FF\n").unwrap();
+        assert_eq!(at("ahubhdmi", "50", false), 1.0, "a headset keeps its own control");
+        let mut last = 0.0;
+        for p in 1..=100u8 {
+            let g = hdmi_gain(Some(p), false);
+            assert!(g >= last, "{p} % is quieter than the step below");
+            last = g;
+        }
+    }
     use super::*;
     use std::sync::Mutex;
 
@@ -3143,5 +3624,290 @@ mod tests {
         assert_eq!(ctl_probe.wired_jack(), Some(false));
         live_jack.store(true, Ordering::Release);
         assert_eq!(ctl_probe.wired_jack(), Some(true), "probe must observe live jack insertion without sticky jack_out");
+    }
+
+    #[test]
+    fn dock_hdmi_audio_routing_respects_headphones_bt_and_h700_quiet_tv() {
+        use std::cell::{Cell, RefCell};
+
+        struct MockHdmiCtl {
+            default_sink: RefCell<String>,
+            sinks_before: String,
+            sinks_after: String,
+            cards: String,
+            jack: Option<bool>,
+            switched_profile: Cell<bool>,
+            calls: RefCell<Vec<String>>,
+        }
+
+        impl SpeakerRouteControl for MockHdmiCtl {
+            fn default_sink(&self) -> Option<String> {
+                Some(self.default_sink.borrow().clone())
+            }
+            fn list_sinks(&self) -> Option<String> {
+                Some(if self.switched_profile.get() { self.sinks_after.clone() } else { self.sinks_before.clone() })
+            }
+            fn list_cards(&self) -> Option<String> {
+                Some(self.cards.clone())
+            }
+            fn wired_jack(&self) -> Option<bool> {
+                self.jack
+            }
+            fn set_card_profile(&self, card: &str, profile: &str) -> bool {
+                self.calls.borrow_mut().push(format!("set-card-profile {card} {profile}"));
+                self.switched_profile.set(true);
+                true
+            }
+            fn set_default_sink(&self, sink: &str) -> bool {
+                self.calls.borrow_mut().push(format!("set-default-sink {sink}"));
+                *self.default_sink.borrow_mut() = sink.to_string();
+                true
+            }
+            fn set_sink_port(&self, sink: &str, port: &str) -> bool {
+                self.calls.borrow_mut().push(format!("set-sink-port {sink} {port}"));
+                true
+            }
+        }
+
+        let spk = "alsa_output._sys_devices_platform_sound.HiFi__Speaker__sink";
+        let hdmi = "alsa_output._sys_devices_platform_sound.HDMI__HDMI__sink";
+        let bt = "bluez_output.AC_80_0A_12_34_56.1";
+        let hp = "alsa_output._sys_devices_platform_sound.HiFi__Headphones__sink";
+        let sinks_spk = format!(r#"[{{"name":"{spk}","ports":[]}}]"#);
+        let sinks_hdmi = format!(r#"[{{"name":"{hdmi}","ports":[]}}]"#);
+        let cards_with_hdmi = r#"[{"name":"alsa_card.platform-sound","active_profile":"HiFi","profiles":{"HiFi":{"available":true,"priority":8000},"HDMI":{"available":true,"priority":6000}}}]"#;
+
+        // 1. TV plugged in, no headphones, no BT -> switches card profile to HDMI and sets HDMI default sink!
+        let ctl = MockHdmiCtl {
+            default_sink: RefCell::new(spk.into()),
+            sinks_before: sinks_spk.clone(),
+            sinks_after: sinks_hdmi.clone(),
+            cards: cards_with_hdmi.into(),
+            jack: Some(false),
+            switched_profile: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert_eq!(route_hdmi_with(&ctl, true, true, "test-dock", 2, Duration::ZERO, None), HdmiRouteResult::Switched);
+        assert_eq!(
+            *ctl.calls.borrow(),
+            vec![
+                "set-card-profile alsa_card.platform-sound HDMI".to_string(),
+                format!("set-default-sink {hdmi}"),
+            ]
+        );
+
+        // 2. Bluetooth headphones active -> MUST stay on Bluetooth (0 pactl mutations!).
+        let ctl_bt = MockHdmiCtl {
+            default_sink: RefCell::new(bt.into()),
+            sinks_before: sinks_hdmi.clone(),
+            sinks_after: sinks_hdmi.clone(),
+            cards: cards_with_hdmi.into(),
+            jack: Some(false),
+            switched_profile: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert_eq!(route_hdmi_with(&ctl_bt, true, true, "test-bt", 2, Duration::ZERO, None), HdmiRouteResult::KeptOnDevice);
+        assert!(ctl_bt.calls.borrow().is_empty(), "Bluetooth headphones MUST keep audio when docked");
+
+        // 3. Wired headphones plugged in -> MUST stay on headphones (0 pactl mutations!).
+        let ctl_hp = MockHdmiCtl {
+            default_sink: RefCell::new(hp.into()),
+            sinks_before: sinks_hdmi.clone(),
+            sinks_after: sinks_hdmi.clone(),
+            cards: cards_with_hdmi.into(),
+            jack: Some(true),
+            switched_profile: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert_eq!(route_hdmi_with(&ctl_hp, true, true, "test-hp", 2, Duration::ZERO, None), HdmiRouteResult::KeptOnDevice);
+        assert!(ctl_hp.calls.borrow().is_empty(), "Wired headphones MUST keep audio when docked");
+
+        // 4. H700 without HDMI audio (`tv_sound == false`) -> MUST NOT touch PipeWire, preserving QUIET_TV!
+        let ctl_h700 = MockHdmiCtl {
+            default_sink: RefCell::new(spk.into()),
+            sinks_before: sinks_spk.clone(),
+            sinks_after: sinks_hdmi.clone(),
+            cards: cards_with_hdmi.into(),
+            jack: Some(false),
+            switched_profile: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert_eq!(route_hdmi_with(&ctl_h700, false, true, "test-h700", 2, Duration::ZERO, None), HdmiRouteResult::KeptOnDevice);
+        assert!(ctl_h700.calls.borrow().is_empty(), "H700 without HDMI audio must leave PipeWire alone");
+
+        // 5. DockAudio::DeviceOnly (`dock_audio_auto == false`) -> stays on handheld.
+        assert_eq!(route_hdmi_with(&ctl_h700, true, false, "test-device-only", 2, Duration::ZERO, None), HdmiRouteResult::KeptOnDevice);
+        assert!(ctl_h700.calls.borrow().is_empty());
+
+        // 6. Already on HDMI -> idempotent (0 pactl mutations).
+        let ctl_done = MockHdmiCtl {
+            default_sink: RefCell::new(hdmi.into()),
+            sinks_before: sinks_hdmi.clone(),
+            sinks_after: sinks_hdmi,
+            cards: cards_with_hdmi.into(),
+            jack: Some(false),
+            switched_profile: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert_eq!(route_hdmi_with(&ctl_done, true, true, "test-already", 2, Duration::ZERO, None), HdmiRouteResult::AlreadyOnHdmi);
+        assert!(ctl_done.calls.borrow().is_empty());
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn digital_route_gain_guards_uninitialized_muted_zero_and_connection_bound_usb() {
+        let dir = crate::testutil::TestDir::new("usb-softvol-gain");
+        let (run, state) = (dir.join("run"), dir.join("state"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(run.join("audio-route"), "audiocodec\n").unwrap();
+        std::fs::write(state.join("baseos-volume"), "50\n").unwrap();
+
+        let dac_a = crate::baseos::UsbAudioCard {
+            card: 3,
+            device: 0,
+            id: "DAC-A".into(),
+            conn_key: "3|0|DAC-A|0bda:4b11|5".into(),
+        };
+        let dac_b = crate::baseos::UsbAudioCard {
+            card: 3,
+            device: 0,
+            id: "DAC-A".into(),
+            conn_key: "3|0|DAC-A|0bda:4b11|6".into(),
+        };
+
+        // 1. Newly plugged USB DAC before `volume` confirms mixer init -> MUST be silent (0.0), NEVER 1.0!
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 0.0, "uninitialized USB must stay muted");
+
+        // 2. Confirmed hardware-mixer USB DAC for dac_a -> 1.0 at 50% (no double attenuation).
+        std::fs::write(run.join("usb-mixer"), format!("hw {}\n", dac_a.conn_key)).unwrap();
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 1.0);
+
+        // 3. Mute and 0% ALWAYS force digital 0.0 BEFORE any hardware-mixer exception!
+        std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 0.0, "muted HW-mixer USB must still emit digital zero");
+        std::fs::remove_file(state.join("baseos-muted")).unwrap();
+        std::fs::write(state.join("baseos-volume"), "0\n").unwrap();
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 0.0, "0% HW-mixer USB must still emit digital zero");
+        std::fs::write(state.join("baseos-volume"), "50\n").unwrap();
+
+        // 4. Replugged / different USB connection (devnum 5 -> 6) with stale dac_a hw state -> MUST be silent (0.0)!
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_b)), 0.0, "stale hw state from prior USB attachment must stay silent");
+
+        // 5. Mixerless / HW-write-failed USB DAC (`softvol <conn_key>` + `usb-softvol`): exact log curve (~0.075 at 50%, ~0.0016 at 5%).
+        std::fs::write(run.join("usb-mixer"), format!("softvol {}\n", dac_a.conn_key)).unwrap();
+        std::fs::write(run.join("usb-softvol"), format!("{}\n", dac_a.conn_key)).unwrap();
+        let half = route_gain_in_with(&run, &state, Some(&dac_a));
+        assert!((half - 0.075).abs() < 0.01, "expected ~0.075 (-22.5 dB) at 50%, got {half}");
+        std::fs::write(state.join("baseos-volume"), "5\n").unwrap();
+        let low = route_gain_in_with(&run, &state, Some(&dac_a));
+        assert!(low > 0.0 && low < 0.005, "expected ~0.0016 (-56 dB) at 5%, got {low}");
+        std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 0.0);
+        std::fs::remove_file(state.join("baseos-muted")).unwrap();
+
+        // 6. Stale usb-softvol/usb-mixer after USB unplug -> gain returns to 1.0 immediately.
+        assert_eq!(route_gain_in_with(&run, &state, None), 1.0);
+
+        // 7. Valid Bluetooth MAC takes priority over USB; corrupt bt-audio marker does NOT!
+        std::fs::write(run.join("bt-audio"), "corrupt-not-mac\n").unwrap();
+        assert!(route_gain_in_with(&run, &state, Some(&dac_a)) < 0.01, "corrupt bt-audio must not bypass USB gain");
+        std::fs::write(run.join("bt-audio"), "AA:BB:CC:DD:EE:FF\n").unwrap();
+        assert_eq!(route_gain_in_with(&run, &state, Some(&dac_a)), 1.0);
+    }
+
+    #[test]
+    fn disconnect_tracker_pauses_on_usb_unplug_to_speaker() {
+        let mut t = DisconnectTracker::new(RouteKind::UsbHeadphones);
+        assert!(t.observe(RouteKind::Speaker), "USB DAC unplug falling back to speaker must trigger headphone pause");
+        let mut t2 = DisconnectTracker::new(RouteKind::UsbHeadphones);
+        assert!(!t2.observe(RouteKind::BluetoothHeadphones), "switching USB -> Bluetooth must not pause");
+        let mut t3 = DisconnectTracker::new(RouteKind::UsbHeadphones);
+        assert!(!t3.observe(RouteKind::ExternalDisplay), "switching USB -> HDMI must not pause");
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn warm_positive_gain_cache_silences_next_pcm_block_immediately_on_external_mute_and_zero() {
+        const CHILD: &str = "POCKETUI_TEST_WARM_CACHE_MUTE";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            let (run, state, sys, proc) = (dir.join("run"), dir.join("state"), dir.join("sys"), dir.join("proc"));
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(sys.join("card3")).unwrap();
+            std::fs::create_dir_all(proc.join("card3")).unwrap();
+            std::fs::write(sys.join("card3/id"), "DAC\n").unwrap();
+            std::fs::write(sys.join("card3/pcmC3D0p"), "").unwrap();
+            std::fs::write(proc.join("card3/usbid"), "0bda:4b11\n").unwrap();
+            let conn_key = crate::baseos::usb_audio_card().unwrap().conn_key;
+            let usb_target = crate::baseos::BaseosAudioTarget::Usb { card: 3, device: 0 };
+
+            // 1. Mixerless USB DAC: warm positive cache at 50%, then external mute WITHOUT invalidating cache.
+            std::fs::write(state.join("baseos-volume"), "50\n").unwrap();
+            std::fs::write(run.join("usb-mixer"), format!("softvol {conn_key}\n")).unwrap();
+            std::fs::write(run.join("usb-softvol"), format!("{conn_key}\n")).unwrap();
+            invalidate_digital_route_gain_cache();
+            let mut current_gain = digital_route_gain_for(Some(&usb_target));
+            assert!(current_gain > 0.05 && current_gain < 0.1, "warm positive softvol cache: {current_gain}");
+
+            // External `volume mute` while cache is warm (<1 ms elapsed): next PCM block MUST be 100% zero!
+            std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
+            let target_after_mute = digital_route_gain_for(Some(&usb_target));
+            assert_eq!(target_after_mute, 0.0, "external mute must bypass warm positive gain cache immediately");
+            let mut block = vec![10_000i16; 128];
+            crate::audio::apply_block_gain(&mut block, &mut current_gain, target_after_mute);
+            assert!(block.iter().all(|&s| s == 0), "first PCM block after mute must contain zero positive samples");
+
+            // Re-warm positive cache at 50%, then external `volume 0` WITHOUT invalidating cache.
+            std::fs::remove_file(state.join("baseos-muted")).unwrap();
+            current_gain = digital_route_gain_for(Some(&usb_target));
+            assert!(current_gain > 0.05, "unmuted warm positive cache: {current_gain}");
+            std::fs::write(state.join("baseos-volume"), "0\n").unwrap();
+            let target_after_zero = digital_route_gain_for(Some(&usb_target));
+            assert_eq!(target_after_zero, 0.0, "external 0% must bypass warm positive gain cache immediately");
+            let mut block_zero = vec![10_000i16; 128];
+            crate::audio::apply_block_gain(&mut block_zero, &mut current_gain, target_after_zero);
+            assert!(block_zero.iter().all(|&s| s == 0), "first PCM block after 0% must contain zero positive samples");
+
+            // 2. HW-mixer USB DAC (gain = 1.0): external mute & 0% while cache is warm -> immediate 0.0!
+            std::fs::remove_file(run.join("usb-softvol")).unwrap();
+            std::fs::write(run.join("usb-mixer"), format!("hw {conn_key}\n")).unwrap();
+            std::fs::write(state.join("baseos-volume"), "60\n").unwrap();
+            current_gain = digital_route_gain_for(Some(&usb_target));
+            assert_eq!(current_gain, 1.0);
+            std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
+            assert_eq!(digital_route_gain_for(Some(&usb_target)), 0.0, "HW-mixer USB external mute");
+            std::fs::remove_file(state.join("baseos-muted")).unwrap();
+            assert_eq!(digital_route_gain_for(Some(&usb_target)), 1.0);
+            std::fs::write(state.join("baseos-volume"), "0\n").unwrap();
+            assert_eq!(digital_route_gain_for(Some(&usb_target)), 0.0, "HW-mixer USB external 0%");
+
+            // 3. HDMI route: warm positive cache -> external mute & 0% -> immediate 0.0!
+            std::fs::write(state.join("baseos-volume"), "80\n").unwrap();
+            let hdmi_target = crate::baseos::BaseosAudioTarget::Hdmi;
+            let hdmi_warm = digital_route_gain_for(Some(&hdmi_target));
+            assert!(hdmi_warm > 0.2, "warm HDMI cache: {hdmi_warm}");
+            std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
+            assert_eq!(digital_route_gain_for(Some(&hdmi_target)), 0.0, "HDMI external mute");
+            std::fs::remove_file(state.join("baseos-muted")).unwrap();
+            assert!(digital_route_gain_for(Some(&hdmi_target)) > 0.2);
+            std::fs::write(state.join("baseos-volume"), "0\n").unwrap();
+            assert_eq!(digital_route_gain_for(Some(&hdmi_target)), 0.0, "HDMI external 0%");
+            return;
+        }
+        let dir = crate::testutil::TestDir::new("warm-cache-mute");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["audio_route::tests::warm_positive_gain_cache_silences_next_pcm_block_immediately_on_external_mute_and_zero", "--exact"])
+            .env(CHILD, &*dir)
+            .env("POCKETUI_HOST", "baseos")
+            .env("BASEOS_RUN", dir.join("run"))
+            .env("BASEOS_STATE", dir.join("state"))
+            .env("BASEOS_SYS_SOUND", dir.join("sys"))
+            .env("BASEOS_PROC_ASOUND", dir.join("proc"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
     }
 }

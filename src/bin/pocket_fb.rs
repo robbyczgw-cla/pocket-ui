@@ -2,7 +2,7 @@
 //! docs/TRIMUI-BRICK.md). pocket-ui and pocket-core stay what they are on ROCKNIX, Wayland clients that talk to sway; this
 //! answers both in sway's place and copies the focused window's wl_shm buffer to /dev/fb0.
 //!
-//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null] [--turn cw|ccw]
+//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null|gbm] [--gl-trust] [--turn cw|ccw]
 //!   pocket-fb --picture <file.png> [--hold 5] [--fb /dev/fb0] [--mode ...] [--bgr]   one picture, nothing else (the first
 //!   test of a screen: format, colours, copy time), then the screen as it was
 //!
@@ -11,6 +11,8 @@
 //! sway's fullscreen. There is no seat: pocket-ui and pocket-core read their buttons from evdev themselves.
 //! `--gl`: the focused window's picture goes through the GPU and a real page flip (`brick_gl`, docs/TRIMUI-BRICK.md "The GPU") instead of
 //! the copy. If that can't start, or the visible page doesn't hold what was drawn, or a swap fails later: a line in the log and the copy.
+//! `--gl-window gbm` (the Smart Pro S): the GPU's picture goes to the panel through DRM/KMS page flips (`brick_gbm`), not fb0, so it
+//! comes with `--gl-trust`; a native port gets the display's master role while it runs (`pocket_port begin`/`end`).
 //! `--turn cw|ccw`: a portrait panel used lying down (dArkOS's MiniLoong Pocket 1, 720x960): the clients see the landscape
 //! screen (960x720) and every picture goes onto the panel turned a quarter clockwise (`cw`) or anticlockwise (`ccw`), as
 //! fbcon's `rotate:1` / `rotate:3` turn the console. The CPU copy only: `--gl` is left off with it.
@@ -26,14 +28,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pocket_ui::brick_gl::{Look, Presenter};
 use pocket_ui::brick_picture;
-use pocket_ui::motion::Transition;
 use pocket_ui::damage::Rows;
+use pocket_ui::motion::Transition;
+pub use pocket_ui::sway_ipc_server::{parse_command, split_commands};
+use pocket_ui::sway_ipc_server::{listen_atomic, peer_pid, serve_conn, ConnState, Criteria, IpcConn, IpcHandler};
+use pocket_ui::wm_contract::{
+    outputs_json, parse_pocket_grab, tree_json_with_default_output, version_json, workspaces_json, ModeRecord,
+    OutputRecord, RectRecord, VersionRecord, WindowRecord, WorkspaceRecord,
+};
 
 const GLOBALS: [(u32, &str, u32); 3] = [(1, "wl_compositor", 4), (2, "wl_shm", 1), (3, "xdg_wm_base", 2)];
 const WL_SHM_ARGB8888: u32 = 0;
 const WL_SHM_XRGB8888: u32 = 1;
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// `--sockets-first`: seconds the GPU's start may take before pocket-fb ends (SIGALRM) and the start script uses the CPU copy.
+const GL_START_LIMIT_SECS: libc::c_uint = 10;
 
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
@@ -315,8 +325,44 @@ struct Fb {
     found: Option<VarInfo>,
 }
 
+/// Bytes a row and where the visible page starts, as the CPU copy writes the kernel's framebuffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scanout {
+    stride: usize,
+    visible: usize,
+}
+
+/// The framebuffer's real geometry from what the kernel reports, or why the CPU copy cannot use it. The sunxi driver of
+/// BaseOS (Linux 4.9, H700) has no `fb_set_par`: after fb0 is resized from the panel (640x480) to HDMI (1280x720) its
+/// `line_length` stays the panel's 2560 bytes, while the memory (two 1280x720 pages) and the display engine's layer use
+/// 1280 pixels a row. A line length shorter than one visible row is that stale value: the row is then the virtual width.
+/// Every page must lie inside `smem_len`, so a write never leaves the mapping (no panic on a row past its end).
+fn scanout(var: &VarInfo, line_length: u32, smem_len: u32, bytes: usize) -> Result<Scanout, String> {
+    let (xres, yres) = (var.xres as usize, var.yres as usize);
+    if xres == 0 || yres == 0 {
+        return Err(format!("the screen is {xres}x{yres}"));
+    }
+    if var.bits_per_pixel as usize != bytes * 8 {
+        return Err(format!("{} bits per pixel, the copy writes {}", var.bits_per_pixel, bytes * 8));
+    }
+    let row = xres * bytes;
+    let mem = smem_len as usize;
+    let place = |stride: usize| -> Option<Scanout> {
+        let visible = (var.yoffset as usize).checked_mul(stride)?.checked_add((var.xoffset as usize).checked_mul(bytes)?)?;
+        let end = visible.checked_add(stride.checked_mul(yres)?)?;
+        (end <= mem && var.xoffset as usize * bytes + row <= stride).then_some(Scanout { stride, visible })
+    };
+    let kernel = line_length as usize;
+    if kernel >= row {
+        return place(kernel).ok_or_else(|| format!("{yres} rows of {kernel} bytes at offset {}x{} do not fit {mem} bytes", var.xoffset, var.yoffset));
+    }
+    let real = (var.xres_virtual as usize).max(xres) * bytes;
+    place(real).ok_or_else(|| format!("line length {kernel} is shorter than a row ({row}), and {yres} rows of {real} bytes at offset {}x{} do not fit {mem} bytes", var.xoffset, var.yoffset))
+}
+
 impl Fb {
-    fn open(path: &str, mode: Option<(u32, u32, u32)>, vsync: bool, bgr: bool, trace_startup: bool, positioned: bool, turn: Turn) -> Result<Fb, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn open(path: &str, mode: Option<(u32, u32, u32)>, vsync: bool, bgr: bool, trace_startup: bool, positioned: bool, turn: Turn, save_fb: bool) -> Result<Fb, String> {
         if trace_startup { startup_step("opening framebuffer"); }
         let file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{path}: {e}"))?;
         let fd = file.as_raw_fd();
@@ -341,12 +387,15 @@ impl Fb {
                 }
                 if trace_startup { startup_step("FBIOGET_FSCREENINFO returned"); }
                 let format = Format::from_var(&var).ok_or_else(|| format!("{path}: {} bits per pixel", var.bits_per_pixel))?;
-                let stride = fix.line_length as usize;
                 eprintln!(
                     "pocket-fb: {}x{} virtual {}x{} offset {} {} bits r{} g{} b{} a{}/{} line {} mem {}",
-                    var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.yoffset, var.bits_per_pixel, var.red.offset, var.green.offset, var.blue.offset, var.transp.offset, var.transp.length, stride, fix.smem_len
+                    var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.yoffset, var.bits_per_pixel, var.red.offset, var.green.offset, var.blue.offset, var.transp.offset, var.transp.length, fix.line_length, fix.smem_len
                 );
-                (var.xres, var.yres, stride, var.yoffset as usize * stride + var.xoffset as usize * format.bytes(), format, fix.smem_len as usize, vsync)
+                let scan = scanout(&var, fix.line_length, fix.smem_len, format.bytes()).map_err(|e| format!("{path}: unusable screen geometry: {e}"))?;
+                if scan.stride != fix.line_length as usize {
+                    eprintln!("pocket-fb: the kernel's line length {} is shorter than a {}-pixel row: using the scanout stride {} ({}x{} pages in {} bytes)", fix.line_length, var.xres, scan.stride, var.xres_virtual.max(var.xres), var.yres_virtual.max(var.yres), fix.smem_len);
+                }
+                (var.xres, var.yres, scan.stride, scan.visible, format, fix.smem_len as usize, vsync)
             }
         };
         let format = match (bgr, format) {
@@ -379,9 +428,14 @@ impl Fb {
         }
         let map = map.cast::<u8>();
         if trace_startup { startup_step("framebuffer mmap returned"); }
-        if trace_startup { startup_step("copying framebuffer contents"); }
-        // SAFETY: `need <= map_len`, checked above.
-        let saved = unsafe { std::slice::from_raw_parts(map.add(visible), need - visible) }.to_vec();
+        // `--no-save-fb` (BaseOS: nothing to hand the screen back to): no read of uncached framebuffer memory, nothing put back.
+        let saved = if save_fb {
+            if trace_startup { startup_step("copying framebuffer contents"); }
+            // SAFETY: `need <= map_len`, checked above.
+            unsafe { std::slice::from_raw_parts(map.add(visible), need - visible) }.to_vec()
+        } else {
+            Vec::new()
+        };
         if trace_startup { startup_step("framebuffer snapshot ready"); }
         let found = if mode.is_some() {
             None
@@ -430,6 +484,58 @@ impl Fb {
         }
     }
 
+    /// Captures the currently visible framebuffer page (`(byte_offset, bytes)`) so a native port's
+    /// swapchain page overwritten by a CPU-copied overlay (such as the pause menu) can be restored verbatim.
+    fn snapshot_visible(&self) -> Option<(usize, Vec<u8>)> {
+        let page_len = self.stride.checked_mul(self.rows as usize)?;
+        if page_len == 0 {
+            return None;
+        }
+        let end = self.visible.checked_add(page_len)?;
+        if end > self.map_len {
+            return None;
+        }
+        if let Some(buf) = self.write_buffer.as_ref() {
+            let mut snap = vec![0u8; page_len];
+            if self.file.read_exact_at(&mut snap, self.visible as u64).is_ok() {
+                return Some((self.visible, snap));
+            }
+            return (buf.len() == page_len).then(|| (self.visible, buf.clone()));
+        }
+        if self.map.is_null() {
+            return None;
+        }
+        let mut snap = vec![0u8; page_len];
+        // SAFETY: `visible + page_len <= map_len` and `!self.map.is_null()` were checked above.
+        unsafe { std::ptr::copy_nonoverlapping(self.map.add(self.visible), snap.as_mut_ptr(), page_len) };
+        Some((self.visible, snap))
+    }
+
+    /// Writes a previously snapshotted page back to its exact framebuffer byte offset.
+    fn restore_page(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        let Some(page_len) = self.stride.checked_mul(self.rows as usize) else {
+            return false;
+        };
+        if page_len == 0 || bytes.len() != page_len {
+            return false;
+        }
+        if offset.checked_add(bytes.len()).is_none_or(|end| end > self.map_len) {
+            return false;
+        }
+        if let Some(buf) = self.write_buffer.as_mut() {
+            if buf.len() == bytes.len() {
+                buf.copy_from_slice(bytes);
+            }
+            return self.file.write_all_at(bytes, offset as u64).is_ok();
+        }
+        if self.map.is_null() {
+            return false;
+        }
+        // SAFETY: `offset + bytes.len() <= map_len` and `!self.map.is_null()` were checked above.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.map.add(offset), bytes.len()) };
+        true
+    }
+
     /// The pixel in the middle of the visible page as (r, g, b); None for a format this doesn't read.
     fn middle_pixel(&mut self) -> Option<(u8, u8, u8)> {
         self.follow_pan();
@@ -461,6 +567,10 @@ impl Fb {
         let rows = height.min(self.height) as usize;
         let columns = width.min(self.width) as usize;
         let row_bytes = columns * self.format.bytes();
+        // `scanout` keeps a row inside the stride; a geometry that slipped past it drops the frame, never the bridge.
+        if self.turn == Turn::None && row_bytes > self.stride {
+            return;
+        }
         let out = match self.write_buffer.as_mut() {
             Some(buffer) => &mut buffer[..],
             // SAFETY: Fb::open and set_visible_pan keep the complete visible page within the mapping.
@@ -538,9 +648,11 @@ impl Drop for Fb {
         if self.blanked {
             self.blank(false);
         }
-        // SAFETY: `saved` was read from this very range; the mapping lives until the munmap below.
+        // SAFETY: `saved` was read from this very range (or is empty: `--no-save-fb`); the mapping lives until the munmap below.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.saved.as_ptr(), self.map.add(self.visible), self.saved.len());
+            if !self.saved.is_empty() && self.visible + self.saved.len() <= self.map_len {
+                std::ptr::copy_nonoverlapping(self.saved.as_ptr(), self.map.add(self.visible), self.saved.len());
+            }
             libc::munmap(self.map.cast(), self.map_len);
         }
     }
@@ -789,6 +901,10 @@ struct Server {
     slow_paint: Duration,
     /// The GPU's way to the screen (`--gl`); without it, the copy.
     gl: Option<Presenter>,
+    /// Parameters (`window`, `gl_trust`) to re-open GL after a native port finishes (`suspend_gl`/`resume_gl`).
+    gl_config: Option<(String, bool)>,
+    /// GL was torn down for a native port (`pocket_port begin`) and must be re-opened on `pocket_port end` / `drop_dead`.
+    gl_suspended: bool,
     /// `--gl-window pbuffer` on a computer: what was drawn also goes to the file, so a test can see it.
     gl_to_file: bool,
     pace: Pace,
@@ -801,6 +917,9 @@ struct Server {
     /// Shaders and screen frames (`brick_picture`): the renderer of pocket-core, on the GPU's context. None without `--gl` or when it
     /// didn't compile; then `pocket_shaders` and `pocket_picture` answer no and games keep the CPU copy.
     picture: Option<brick_picture::Layer>,
+    /// `picture` is still to be made (after the first frame or at the first `pocket_shaders`/`pocket_picture`): the GPU is
+    /// up and nothing tried to compile the renderer yet.
+    picture_pending: bool,
     /// The process that sent `pocket_picture`: its window is drawn by `picture`, the others by the plain presenter.
     picture_pid: Option<i32>,
     /// The picture on show was drawn by `picture`: a change of window then cuts instead of crossfading from a stale texture.
@@ -812,10 +931,42 @@ struct Server {
     hud: Option<(glow::Context, pocket_ui::overlay::Overlay, pocket_ui::overlay::Hud)>,
     /// SDL on stock TrimUI draws directly to the display, outside Wayland.
     native_port: Option<(i32, u64, i64)>,
+    /// Visible `/dev/fb0` page captured once before CPU-copying the pause menu over a native port,
+    /// restored on `raise(NATIVE_PORT)` so swapchain flips never strobe back to stale menu pixels.
+    native_port_saved: Option<(usize, Vec<u8>)>,
     /// `pocket_tint`: the Soft look (`Look::multipliers`) of the sender's windows, drawn here instead of on its CPU.
     tint: Option<(i32, [u32; 3])>,
     /// The CPU copy's buffers, kept from picture to picture (`CpuCopy`).
     cpu: CpuCopy,
+    /// `pocket_quiet on`: the system goes to sleep and switches the panel off under us. Nothing is drawn or flipped until
+    /// `pocket_quiet off`, or until `quiet_over` says that nobody will send it any more.
+    quiet: Option<Quiet>,
+}
+
+struct Quiet {
+    /// Who asked (process id and start time, so that a reused id doesn't count).
+    asker: Option<(i32, u64)>,
+    /// How long it has been quiet with the system awake. Not a time on the clock: on some H700 kernels that runs on through the
+    /// sleep, and a quiet that is over at the first look after the wake would draw on a panel that is still off.
+    awake: pocket_ui::proc::AwakeTime,
+    /// What came meanwhile and uses the GPU or the panel (`waits_for_the_wake`), with who sent it: done at its end, in order.
+    later: Vec<(Option<i32>, Option<Criteria>, String)>,
+}
+
+/// The longest quiet with the system awake: longer than pocket-ui gives its suspend command and the recovery after it
+/// (`sleep`: 60 s and 10 s), so it only ends one whose `off` got lost.
+const QUIET_LIMIT: Duration = Duration::from_secs(90);
+/// As much as a quiet keeps for later; what comes after that is refused.
+const QUIET_KEEPS: usize = 64;
+
+/// In the quiet: `Some(true)` for what is kept for its end, `Some(false)` for what is refused (its sender wants the picture now),
+/// None for what neither draws nor touches the GPU or the panel.
+fn waits_for_the_wake(verb: &str) -> Option<bool> {
+    match verb {
+        "pocket_port" | "pocket_overlay" | "pocket_picture" | "output" | "focus" => Some(true),
+        "pocket_shaders" | "pocket_picture_shot" | "pocket_picture_preview" | "pocket_transition" | "pocket_grab" => Some(false),
+        _ => None,
+    }
 }
 
 const NATIVE_PORT: (u64, u32) = (u64::MAX, 0);
@@ -959,6 +1110,9 @@ impl Server {
     /// Puts a window on the screen: its last picture, and the frame callbacks it was kept waiting for.
     fn raise(&mut self, key: u64, surface: u32) {
         if (key, surface) == NATIVE_PORT {
+            if let Some((offset, bytes)) = self.native_port_saved.take() {
+                self.fb.restore_page(offset, &bytes);
+            }
             self.focus = Some(NATIVE_PORT);
             self.anim = None;
             self.next_page = None;
@@ -993,7 +1147,45 @@ impl Server {
         c.flush();
     }
 
+    /// Nothing reaches the screen after this returns: the GPU has finished what it was given and its last flip is through.
+    fn quiet_on(&mut self) {
+        self.anim = None;
+        self.next_page = None;
+        self.cross_next = false;
+        if let Some(gl) = &self.gl {
+            use glow::HasContext as _;
+            // SAFETY: the context is current on this thread, the only one that draws.
+            unsafe { gl.egl.gl.finish() };
+            self.fb.wait_vsync();
+        }
+        let asker = self.ipc_pid.and_then(|pid| Some((pid, live_start(pid)?)));
+        // Asked again while it is quiet: what waits goes on waiting.
+        let later = self.quiet.take().map_or_else(Vec::new, |q| q.later);
+        self.quiet = Some(Quiet { asker, awake: pocket_ui::proc::AwakeTime::new(Instant::now()), later });
+    }
+
+    /// Draws again: what waited, then the picture of now (what the windows changed meanwhile is still marked as changed).
+    fn quiet_off(&mut self) {
+        let Some(quiet) = self.quiet.take() else { return };
+        let asked_by = self.ipc_pid;
+        for (pid, criteria, action) in quiet.later {
+            self.ipc_pid = pid;
+            self.run_action(criteria.as_ref(), &action);
+        }
+        self.ipc_pid = asked_by;
+        self.paint();
+    }
+
+    /// A quiet whose asker ended, or whose `off` never came: a pocket-ui that starts again must not find a frozen screen.
+    /// Asked at every turn of the loop, at least once a second.
+    fn quiet_over(&mut self, now: Instant) -> bool {
+        self.quiet.as_mut().is_some_and(|q| q.awake.look(now) >= QUIET_LIMIT || q.asker.is_some_and(|(pid, start)| live_start(pid) != Some(start)))
+    }
+
     fn paint(&mut self) {
+        if self.quiet.is_some() {
+            return;
+        }
         let Some((key, surface)) = self.focus else { return };
         // The rows this window changed since its picture last went into the texture: taken now, put back when it didn't.
         let Some((whose, changed)) = self.clients.get_mut(&key).and_then(|c| c.surfaces.get_mut(&surface)).map(|s| (s.id, std::mem::take(&mut s.changed))) else { return };
@@ -1071,12 +1263,23 @@ impl Server {
                 }
             }
             Some(_) => {}
-            None => self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain),
+            None => {
+                if self.native_port.is_some() {
+                    self.fb.follow_pan();
+                    if self.native_port_saved.is_none() && !self.fb.blanked {
+                        self.native_port_saved = self.fb.snapshot_visible();
+                    }
+                }
+                self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain);
+            }
         }
         if let Some(e) = lost {
             // As `lose_gl`, field by field: the picture is still borrowed from its client.
             eprintln!("pocket-fb: GL failed: {e}; back to the CPU copy");
             (self.gl, self.anim, self.picture, self.picture_pid) = (None, None, None, None);
+            self.gl_config = None;
+            self.gl_suspended = false;
+            self.picture_pending = false;
             self.fb.restore_pan();
             self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain);
         }
@@ -1087,14 +1290,94 @@ impl Server {
         self.pace.frame();
     }
 
+    /// Compiles the renderer for shaders and frames once, on the GPU's context (`picture_pending`).
+    fn ensure_picture(&mut self) {
+        if self.quiet.is_some() || !std::mem::take(&mut self.picture_pending) {
+            return;
+        }
+        let Some(gl) = self.gl.as_ref() else { return };
+        self.picture = match brick_picture::Layer::new(gl.egl.another_gl()) {
+            Ok(layer) => Some(layer),
+            Err(e) => {
+                eprintln!("pocket-fb: shaders and frames off, the renderer didn't compile: {e}");
+                None
+            }
+        };
+    }
+
     /// A GPU that failed: the copy from here on, on the page we found.
     fn lose_gl(&mut self, why: &str) {
         eprintln!("pocket-fb: GL failed: {why}; back to the CPU copy");
         self.gl = None;
+        self.gl_config = None;
+        self.gl_suspended = false;
         self.anim = None;
+        self.picture_pending = false;
         self.picture = None;
         self.picture_pid = None;
         self.fb.restore_pan();
+    }
+
+    /// Tears down the EGL window surface and GPU state before a native port takes over `/dev/fb0` and `/dev/mali0`.
+    /// While suspended, any UI surface (such as the pause menu) paints via CPU copy following the port's fbdev pan.
+    fn suspend_gl(&mut self) {
+        if self.gl.is_none() {
+            return;
+        }
+        self.suspend_gl_state();
+        self.gl = None;
+        self.fb.restore_pan();
+        eprintln!("pocket-fb: GL suspended for native port");
+    }
+
+    fn suspend_gl_state(&mut self) {
+        self.anim = None;
+        self.next_page = None;
+        self.cross_next = false;
+        self.picture_pending = false;
+        self.picture = None;
+        self.picture_pid = None;
+        self.shown_by_picture = false;
+        self.hud = None;
+        self.gl_to_file = false;
+        self.gl_suspended = true;
+    }
+
+    /// Restores fbdev pan and re-opens the EGL context after a native port exits or crashes.
+    /// Falls back cleanly to CPU copy if GL fails to re-initialise.
+    fn resume_gl(&mut self) {
+        if !std::mem::take(&mut self.gl_suspended) {
+            return;
+        }
+        self.fb.restore_pan();
+        let Some((window, trust)) = self.gl_config.clone() else {
+            return;
+        };
+        self.gl = start_gl(&mut self.fb, &window, trust);
+        self.gl_to_file = self.fb.plain_file && self.gl.is_some();
+        self.picture_pending = self.gl.is_some();
+        if self.gl.is_some() {
+            eprintln!("pocket-fb: GL resumed after native port");
+        } else {
+            eprintln!("pocket-fb: GL resume failed after native port; staying on CPU copy");
+        }
+    }
+
+    fn end_native_port(&mut self) {
+        self.native_port = None;
+        self.native_port_saved = None;
+        let was_focused = self.focus == Some(NATIVE_PORT);
+        if self.gl_suspended {
+            self.resume_gl();
+        } else if let Some(gl) = &self.gl {
+            gl.egl.reclaim_display();
+        }
+        if was_focused {
+            self.focus = None;
+            self.fall_back();
+        } else if self.focus.is_some() {
+            self.paint();
+        }
     }
 
     /// Whether the currently focused surface belongs to the game owning `pocket_picture`.
@@ -1113,7 +1396,7 @@ impl Server {
             self.anim = None;
             return;
         };
-        if self.fb.blanked {
+        if self.fb.blanked || self.quiet.is_some() {
             self.anim = None;
             return;
         }
@@ -1153,9 +1436,13 @@ impl Server {
     }
 
     fn drop_dead(&mut self) {
-        if self.native_port.is_some_and(|(pid, start, _)| live_start(pid) != Some(start)) {
-            self.native_port = None;
-            if self.focus == Some(NATIVE_PORT) { self.focus = None; self.fall_back(); }
+        if self.quiet_over(Instant::now()) {
+            eprintln!("pocket-fb: the sleep that asked for quiet is over without a word; drawing again");
+            self.quiet_off();
+        }
+        // Not in the quiet: what follows a port that ended opens the GPU again.
+        if self.quiet.is_none() && self.native_port.is_some_and(|(pid, start, _)| live_start(pid) != Some(start)) {
+            self.end_native_port();
         }
         let dead: Vec<u64> = self.clients.iter().filter(|(_, c)| c.dead).map(|(k, _)| *k).collect();
         for key in dead {
@@ -1185,20 +1472,48 @@ impl Server {
         all
     }
 
-    /// sway's GET_TREE, as much of it as `control::focused_in` and `standalone` read.
-    fn tree(&self) -> String {
-        let nodes: Vec<_> = self.windows().into_iter().map(|(k, s, con, app)| {
-            let pid = if (k, s) == NATIVE_PORT { self.native_port.map(|p| p.0) } else { self.clients.get(&k).and_then(|c| c.pid) };
-            serde_json::json!({"type": "con", "id": con, "app_id": app, "pid": pid, "focused": self.focus == Some((k, s)), "visible": self.focus == Some((k, s)), "nodes": [], "floating_nodes": []})
-        }).collect();
-        serde_json::json!({"type": "root", "id": 1, "nodes": [{"type": "output", "name": "FB-0", "nodes": [{"type": "workspace", "name": "1", "nodes": nodes, "floating_nodes": []}], "floating_nodes": []}], "floating_nodes": []}).to_string()
+    fn window_pid(&self, k: u64, s: u32) -> Option<i32> {
+        if (k, s) == NATIVE_PORT {
+            self.native_port.map(|p| p.0)
+        } else {
+            self.clients.get(&k).and_then(|c| c.pid)
+        }
     }
 
-    fn outputs(&self) -> String {
-        serde_json::json!([{"name": "FB-0", "active": !self.fb.blanked, "power": !self.fb.blanked, "dpms": !self.fb.blanked, "transform": "normal", "scale": 1.0,
-            "rect": {"x": 0, "y": 0, "width": self.fb.width, "height": self.fb.height},
-            "current_mode": {"width": self.fb.width, "height": self.fb.height, "refresh": 60000}, "modes": []}])
-        .to_string()
+    /// sway's GET_TREE, as much of it as `control::focused_in` and `standalone` read.
+    fn tree_value(&self) -> serde_json::Value {
+        let records: Vec<WindowRecord> = self
+            .windows()
+            .into_iter()
+            .map(|(k, s, con, app)| WindowRecord {
+                id: con,
+                app_id: Some(app.clone()),
+                class: None,
+                name: app,
+                pid: self.window_pid(k, s),
+                focused: self.focus == Some((k, s)),
+                visible: self.focus == Some((k, s)),
+                floating: false,
+                output: Some("FB-0".into()),
+            })
+            .collect();
+        tree_json_with_default_output("FB-0", &records)
+    }
+
+    fn outputs_value(&self) -> serde_json::Value {
+        let refresh = pocket_ui::baseos::read_live_panel_mhz().unwrap_or(60000);
+        outputs_json(&[OutputRecord {
+            name: "FB-0".into(),
+            make: String::new(),
+            model: String::new(),
+            active: !self.fb.blanked,
+            power: !self.fb.blanked,
+            transform: "normal".into(),
+            scale: 1.0,
+            rect: RectRecord { x: 0, y: 0, width: self.fb.width, height: self.fb.height },
+            current_mode: Some(ModeRecord { width: self.fb.width, height: self.fb.height, refresh }),
+            modes: Vec::new(),
+        }])
     }
 
     /// One line of sway commands: `;` between commands, `,` between actions on the same windows. What only arranges windows
@@ -1225,23 +1540,32 @@ impl Server {
         !path.is_empty() && pocket_ui::fsutil::write_atomic(std::path::Path::new(path), &png).is_ok()
     }
 
-    fn run_command(&mut self, line: &str) -> String {
-        let mut results = Vec::new();
-        for command in split_commands(line) {
-            let (criteria, actions) = parse_command(&command);
-            for action in actions.split(',').map(str::trim) {
-                let ok = self.run_action(criteria.as_deref(), action);
-                results.push(if ok { serde_json::json!({"success": true}) } else { serde_json::json!({"success": false, "error": "No matching node."}) });
-            }
-        }
-        serde_json::Value::Array(results).to_string()
-    }
-
-    fn run_action(&mut self, criteria: Option<&str>, action: &str) -> bool {
+    fn run_action(&mut self, criteria: Option<&Criteria>, action: &str) -> bool {
         let verb = action.split_whitespace().next().unwrap_or("");
+        if let (Some(quiet), Some(keep)) = (self.quiet.as_mut(), waits_for_the_wake(verb)) {
+            let keep = keep && quiet.later.len() < QUIET_KEEPS;
+            if keep {
+                quiet.later.push((self.ipc_pid, criteria.cloned(), action.to_string()));
+            }
+            return keep;
+        }
+        if verb == "pocket_shaders" || verb.starts_with("pocket_picture") {
+            self.ensure_picture();
+        }
         match (verb, criteria) {
             // The GPU's own animations (`brick_gpu` in pocket-ui): only with `--gl`, so a "no" keeps pocket-ui on the CPU.
             ("pocket_gpu", None) => self.gl.is_some(),
+            ("pocket_quiet", None) => match action.split_whitespace().nth(1) {
+                Some("on") => {
+                    self.quiet_on();
+                    true
+                }
+                Some("off") => {
+                    self.quiet_off();
+                    true
+                }
+                _ => false,
+            },
             ("pocket_port", None) => self.native_command(action.trim_start_matches("pocket_port").trim()),
             // Shaders and screen frames (`brick_picture`): yes only with a GPU and a renderer that compiled.
             ("pocket_shaders", None) => self.gl.is_some() && self.picture.is_some(),
@@ -1270,8 +1594,11 @@ impl Server {
                 }
                 _ => false,
             },
-            // The screen as a PNG for the `grim` stand-in (docs/TRIMUI-BRICK-MORE.md): `pocket_grab <file>`.
-            ("pocket_grab", None) => self.grab(action.trim_start_matches("pocket_grab").trim()),
+            // The screen as a PNG for the `grim` stand-in (docs/TRIMUI-BRICK-MORE.md): `pocket_grab [-o <OUT>] <file>`.
+            ("pocket_grab", None) => {
+                let rest = action.trim_start_matches("pocket_grab").trim();
+                parse_pocket_grab(rest).is_some_and(|(_, path)| self.grab(&path))
+            }
             ("output", _) => {
                 if action.ends_with("power off") {
                     self.fb.blank(true);
@@ -1310,7 +1637,7 @@ impl Server {
                 }
                 !found.is_empty()
             }
-            _ => criteria.is_none_or(|c| !self.matching(c).is_empty() || c.starts_with("class")),
+            _ => criteria.is_none_or(|c| !self.matching(c).is_empty() || matches!(c, Criteria::ClassAny | Criteria::ClassExact(_))),
         }
     }
 
@@ -1411,8 +1738,11 @@ impl Server {
         true
     }
 
-    fn matching(&self, criteria: &str) -> Vec<(u64, u32, i64, String)> {
-        self.windows().into_iter().filter(|(_, _, con, app)| criteria_match(criteria, *con, app)).collect()
+    fn matching(&self, criteria: &Criteria) -> Vec<(u64, u32, i64, String)> {
+        self.windows()
+            .into_iter()
+            .filter(|(k, s, con, app)| criteria.matches(*con, self.window_pid(*k, *s), Some(app.as_str()), None))
+            .collect()
     }
 
     fn native_command(&mut self, command: &str) -> bool {
@@ -1424,12 +1754,20 @@ impl Server {
                 let Some(start) = live_start(pid) else { return false };
                 self.next_con += 1;
                 self.native_port = Some((pid, start, self.next_con));
+                self.native_port_saved = None;
+                if self.gl_config.as_ref().is_some_and(|(w, _)| w == "gbm") {
+                    // Through DRM (`--gl-window gbm`) the port needs the display's master role: ours goes until the port ends.
+                    if let Some(gl) = &self.gl {
+                        gl.egl.release_display();
+                    }
+                } else {
+                    self.suspend_gl();
+                }
                 self.raise(NATIVE_PORT.0, NATIVE_PORT.1);
                 true
             }
             "end" if self.native_port.is_some_and(|p| p.0 == pid) => {
-                self.native_port = None;
-                if self.focus == Some(NATIVE_PORT) { self.focus = None; self.fall_back(); }
+                self.end_native_port();
                 true
             }
             _ => false,
@@ -1437,48 +1775,45 @@ impl Server {
     }
 }
 
+impl IpcHandler for Server {
+    fn version(&self) -> serde_json::Value {
+        version_json(&VersionRecord {
+            major: 1,
+            minor: 0,
+            patch: 0,
+            human_readable: ["pocket-fb", env!("CARGO_PKG_VERSION")].join(" "),
+        })
+    }
+
+    fn workspaces(&self) -> serde_json::Value {
+        workspaces_json(&[WorkspaceRecord {
+            name: "1".into(),
+            focused: true,
+            output: "FB-0".into(),
+        }])
+    }
+
+    fn outputs(&self) -> serde_json::Value {
+        self.outputs_value()
+    }
+
+    fn tree(&self) -> serde_json::Value {
+        self.tree_value()
+    }
+
+    fn run_action(&mut self, criteria: Option<&Criteria>, action: &str, peer_pid: Option<i32>) -> bool {
+        self.ipc_pid = peer_pid;
+        Server::run_action(self, criteria, action)
+    }
+}
+
 fn poll_timeout_ms(animating: bool, blanked: bool) -> libc::c_int {
     if animating && !blanked { 0 } else { 1000 }
 }
 
-/// The three kinds of criteria control.rs uses: `con_id=N`, `app_id="name"`, `app_id="^(?!name$).*"`. `class` never matches, there is no X here.
+/// Evaluates Sway window criteria against a Wayland surface (`class` never matches without XWayland).
 pub fn criteria_match(criteria: &str, con: i64, app: &str) -> bool {
-    if let Some(id) = criteria.strip_prefix("con_id=") {
-        return id.parse() == Ok(con);
-    }
-    let Some(want) = criteria.strip_prefix("app_id=") else { return false };
-    let want = want.trim_matches('"');
-    match want.strip_prefix("^(?!").and_then(|w| w.strip_suffix("$).*")) {
-        Some(not) => app != not,
-        None => app == want,
-    }
-}
-
-/// A command line split at the `;` outside of brackets and quotes.
-pub fn split_commands(line: &str) -> Vec<String> {
-    let (mut out, mut now, mut quote) = (Vec::new(), String::new(), false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quote = !quote;
-                now.push(c);
-            }
-            ';' if !quote => out.push(std::mem::take(&mut now)),
-            _ => now.push(c),
-        }
-    }
-    out.push(now);
-    out.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()
-}
-
-/// `[criteria] actions` to its two parts. `for_window [...] ...` has no leading bracket, so it reads as one action.
-pub fn parse_command(command: &str) -> (Option<String>, String) {
-    if let Some(rest) = command.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return (Some(rest[..end].to_string()), rest[end + 1..].trim().to_string());
-        }
-    }
-    (None, command.to_string())
+    Criteria::parse(criteria).is_some_and(|c| c.matches(con, None, Some(app), None))
 }
 
 /// The CPU copy (dArkOS, a Brick without the GPU path), with its buffers kept from picture to picture: the screen-sized
@@ -1528,14 +1863,6 @@ fn tinted<'a>(pixels: &'a [u8], gain: [u32; 3], buf: &'a mut Vec<u8>) -> &'a [u8
     buf.clear();
     buf.extend(pixels.chunks_exact(4).flat_map(|p| [ch(p[0], gain[2]), ch(p[1], gain[1]), ch(p[2], gain[0]), p[3]]));
     buf
-}
-
-fn peer_pid(stream: &UnixStream) -> Option<i32> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt writes at most `len` bytes into `cred`.
-    let r = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
-    (r == 0).then_some(cred.pid)
 }
 
 fn monotonic_ms() -> u32 {
@@ -1739,71 +2066,10 @@ fn push_string(p: &mut Vec<u8>, s: &str) {
     p.resize(p.len() + (4 - n % 4) % 4, 0);
 }
 
-// ---- The sway IPC side ----
-
-const MAGIC: &[u8; 6] = b"i3-ipc";
-
-/// Answers every whole message on this connection. False when it's gone.
-fn serve_ipc(server: &mut Server, stream: &mut UnixStream, input: &mut Vec<u8>) -> bool {
-    let mut buf = [0u8; 4096];
-    let alive = match stream.read(&mut buf) {
-        Ok(0) => false,
-        Ok(n) => {
-            input.extend_from_slice(&buf[..n]);
-            true
-        }
-        Err(e) => matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
-    };
-    while input.len() >= 14 {
-        if &input[..6] != MAGIC {
-            return false;
-        }
-        let len = u32::from_ne_bytes(input[6..10].try_into().unwrap()) as usize;
-        let kind = u32::from_ne_bytes(input[10..14].try_into().unwrap());
-        if input.len() < 14 + len {
-            break;
-        }
-        let payload = String::from_utf8_lossy(&input[14..14 + len]).into_owned();
-        input.drain(..14 + len);
-        let answer = match kind {
-            0 => {
-                server.ipc_pid = peer_pid(stream);
-                server.run_command(&payload)
-            }
-            2 => r#"{"success":true}"#.to_string(),
-            3 => server.outputs(),
-            4 => server.tree(),
-            _ => "[]".to_string(),
-        };
-        let mut msg = MAGIC.to_vec();
-        msg.extend_from_slice(&(answer.len() as u32).to_ne_bytes());
-        msg.extend_from_slice(&kind.to_ne_bytes());
-        msg.extend_from_slice(answer.as_bytes());
-        stream.set_nonblocking(false).ok();
-        stream.set_write_timeout(Some(Duration::from_millis(200))).ok();
-        let sent = stream.write_all(&msg).is_ok();
-        stream.set_nonblocking(true).ok();
-        if !sent {
-            return false;
-        }
-    }
-    alive
-}
-
 // ---- The loop ----
 
 fn listen(path: &str) -> Result<UnixListener, String> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{path}: {e}")),
-        _ => {}
-    }
-    // Bound under another name and renamed, so the path appearing means that connect() works (as in wayland-stub.py).
-    let temp = format!("{path}.bind");
-    let _ = std::fs::remove_file(&temp);
-    let l = UnixListener::bind(&temp).map_err(|e| format!("{temp}: {e}"))?;
-    l.set_nonblocking(true).ok();
-    std::fs::rename(&temp, path).map_err(|e| format!("{path}: {e}"))?;
-    Ok(l)
+    listen_atomic(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))
 }
 
 struct Args {
@@ -1830,10 +2096,17 @@ struct Args {
     /// a picture is turned onto it. start.sh passes it with `--turn`: a mode list can be empty, and a screen's virtual size
     /// holds more pages than one, so start.sh's own check can't tell 720x480 from 720x960.
     panel: Option<(u32, u32)>,
+    /// `--no-save-fb`: no snapshot of the screen at the start, nothing put back at the end (BaseOS: 1.2 to 3.7 MB of uncached
+    /// framebuffer memory read on every start for a hand-back nobody needs).
+    no_save_fb: bool,
+    /// `--sockets-first`: the Wayland and IPC sockets are bound before the GPU starts, so pocket-ui loads beside the GPU's
+    /// start (BaseOS: libmali and EGL take hundreds of milliseconds). A GPU start that hangs ends pocket-fb after
+    /// `GL_START_LIMIT_SECS` (SIGALRM), and the start script goes on with the CPU copy.
+    sockets_first: bool,
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, take: false, turn: Turn::None, panel: None };
+    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, take: false, turn: Turn::None, panel: None, no_save_fb: false, sockets_first: false };
     let mut it = args;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1845,6 +2118,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--gl" => out.gl = true,
             "--gl-trust" => out.gl_trust = true,
             "--take" => out.take = true,
+            "--no-save-fb" => out.no_save_fb = true,
+            "--sockets-first" => out.sockets_first = true,
             "--panel" => {
                 let v = it.next().ok_or("--panel <w>x<h>")?;
                 let p: Vec<u32> = v.split('x').filter_map(|n| n.parse().ok()).collect();
@@ -1855,7 +2130,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--turn <cw|ccw>")?;
                 out.turn = Turn::parse(&v).ok_or_else(|| format!("--turn {v}: cw or ccw"))?;
             }
-            "--gl-window" => out.gl_window = it.next().ok_or("--gl-window <null|pbuffer>")?,
+            "--gl-window" => out.gl_window = it.next().ok_or("--gl-window <null|pbuffer|gbm>")?,
             "--picture" => out.picture = Some(it.next().ok_or("--picture <file.png>")?),
             "--message" => out.message = Some(it.next().ok_or("--message <text, | starts a new line>")?),
             "--ipc-send" => {
@@ -1873,7 +2148,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     if out.picture.is_none() && out.message.is_none() && out.ipc_send.is_none() && (out.wayland.is_empty() || out.ipc.is_empty()) {
-        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take] [--turn cw|ccw] [--panel WxH]".into());
+        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]".into());
     }
     Ok(out)
 }
@@ -2086,7 +2361,7 @@ fn run() -> Result<(), String> {
     let positioned = args.take && std::env::var_os("POCKET_FB_POSITIONED_WRITE").is_some_and(|v| v == "1");
     // The GPU path draws the panel as it is: a turned panel takes the CPU copy.
     let use_gl = args.gl && !positioned && args.turn == Turn::None;
-    let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned, args.turn)?;
+    let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned, args.turn, !args.no_save_fb)?;
     panel_is(&fb, args.panel)?;
     if args.take {
         fb.take();
@@ -2098,13 +2373,41 @@ fn run() -> Result<(), String> {
         return show_message(&mut fb, text, args.hold, use_gl.then_some(args.gl_window.as_str()));
     }
     let _ = SCREEN.set((fb.width, fb.height));
-    let gl = if use_gl { start_gl(&mut fb, &args.gl_window, args.gl_trust) } else { None };
+    // `--sockets-first`: pocket-ui connects (and waits in the socket's queue) while the GPU starts.
+    let early = if args.sockets_first { Some((listen(&args.wayland)?, listen(&args.ipc)?)) } else { None };
+    let gl = if use_gl {
+        let t0 = Instant::now();
+        // A GPU start that never returns ends pocket-fb (SIGALRM's default) instead of keeping the screen dark.
+        if args.sockets_first {
+            // SAFETY: alarm only arms the process's timer.
+            unsafe { libc::alarm(GL_START_LIMIT_SECS) };
+        }
+        let gl = start_gl(&mut fb, &args.gl_window, args.gl_trust);
+        if args.sockets_first {
+            // SAFETY: as above, 0 disarms it.
+            unsafe { libc::alarm(0) };
+        }
+        if gl.is_some() {
+            let up = pocket_ui::startup::uptime_secs().map_or_else(|| "?".to_string(), |u| format!("{u:.3}"));
+            eprintln!("pocket-fb: GL ready in {:.1} ms (uptime {up} s)", t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        gl
+    } else {
+        None
+    };
+    let gl_config = gl.is_some().then(|| (args.gl_window.clone(), args.gl_trust));
     let gl_to_file = fb.plain_file && gl.is_some();
-    if args.take { startup_step("binding Wayland socket"); }
-    let wayland = listen(&args.wayland)?;
-    if args.take { startup_step("binding IPC socket"); }
-    let ipc = listen(&args.ipc)?;
-    if args.take { startup_step("both sockets ready"); }
+    let (wayland, ipc) = match early {
+        Some(both) => both,
+        None => {
+            if args.take { startup_step("binding Wayland socket"); }
+            let wayland = listen(&args.wayland)?;
+            if args.take { startup_step("binding IPC socket"); }
+            let ipc = listen(&args.ipc)?;
+            if args.take { startup_step("both sockets ready"); }
+            (wayland, ipc)
+        }
+    };
     // SAFETY: the handler only stores into an atomic.
     unsafe {
         for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -2112,16 +2415,12 @@ fn run() -> Result<(), String> {
         }
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
-    let picture = gl.as_ref().and_then(|gl| match brick_picture::Layer::new(gl.egl.another_gl()) {
-        Ok(layer) => Some(layer),
-        Err(e) => {
-            eprintln!("pocket-fb: shaders and frames off, the renderer didn't compile: {e}");
-            None
-        }
-    });
+    // The renderer for shaders and frames compiles after the first picture is on the screen, or at the first question
+    // about it (`Server::ensure_picture`): nothing at the start needs it.
+    let picture_pending = gl.is_some();
     let slow_paint = Duration::from_millis(std::env::var("POCKET_FB_SLOW_PAINT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, tint: None, cpu: CpuCopy::default() };
-    let mut ipcs: Vec<(UnixStream, Vec<u8>)> = Vec::new();
+    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tint: None, cpu: CpuCopy::default(), quiet: None };
+    let mut ipcs: Vec<IpcConn> = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let mut polls = vec![libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: ipc.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         let keys: Vec<u64> = server.clients.keys().copied().collect();
@@ -2130,8 +2429,8 @@ fn run() -> Result<(), String> {
             let events = libc::POLLIN | if c.output.is_empty() { 0 } else { libc::POLLOUT };
             polls.push(libc::pollfd { fd: c.stream.as_raw_fd(), events, revents: 0 });
         }
-        for (s, _) in &ipcs {
-            polls.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        for conn in &ipcs {
+            polls.push(libc::pollfd { fd: conn.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         }
         // SAFETY: `polls` is a live array of that length.
         // While the GPU animates on a lit screen the loop doesn't wait: the swap in `animate` paces it.
@@ -2152,8 +2451,7 @@ fn run() -> Result<(), String> {
         let polled_ipcs = ipcs.len();
         if polls[1].revents != 0 {
             while let Ok((s, _)) = ipc.accept() {
-                s.set_nonblocking(true).ok();
-                ipcs.push((s, Vec::new()));
+                ipcs.push(IpcConn::new(s));
             }
         }
         for (i, k) in keys.iter().enumerate() {
@@ -2172,8 +2470,7 @@ fn run() -> Result<(), String> {
         let mut gone = Vec::new();
         for i in 0..polled_ipcs {
             if polls[first_ipc + i].revents != 0 {
-                let (stream, input) = &mut ipcs[i];
-                if !serve_ipc(&mut server, stream, input) {
+                if serve_conn(&mut server, &mut ipcs[i]) == ConnState::Closed {
                     gone.push(i);
                 }
             }
@@ -2183,6 +2480,9 @@ fn run() -> Result<(), String> {
         }
         server.drop_dead();
         server.animate();
+        if server.frames > 0 {
+            server.ensure_picture();
+        }
     }
     if server.frames > 0 {
         let way = if server.gl.is_some() { "gl" } else { "copy" };
@@ -2200,7 +2500,7 @@ fn run() -> Result<(), String> {
         }
     }
     // The page we found shows again, with the picture as we found it (`Fb`'s drop).
-    if server.gl.take().is_some() {
+    if server.gl.take().is_some() || server.gl_suspended {
         server.fb.restore_pan();
     }
     let _ = std::fs::remove_file(&args.wayland);
@@ -2266,7 +2566,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("pocket-fb-cpu-copy-").tempdir().unwrap();
         let path = dir.path().join("fb");
         std::fs::write(&path, vec![0u8; (sw * sh * 4) as usize]).unwrap();
-        let mut fb = Fb::open(path.to_str().unwrap(), Some((sw, sh, 32)), false, false, false, false, Turn::None).unwrap();
+        let mut fb = Fb::open(path.to_str().unwrap(), Some((sw, sh, 32)), false, false, false, false, Turn::None, true).unwrap();
         let mut cpu = CpuCopy::default();
         let warm = [0xffff, 0xe000, 0xc000];
         // The screen a fresh copy of each picture makes (the old way: a Frame, a zeroed screen, `blit`).
@@ -2338,7 +2638,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("pocket-fb-turn-").tempdir().unwrap();
         let path = dir.path().join("fb");
         std::fs::write(&path, vec![0u8; 720 * 960 * 4]).unwrap();
-        let mut fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw).unwrap();
+        let mut fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw, true).unwrap();
         assert_eq!((fb.width, fb.height, fb.cols, fb.rows), (960, 720, 720, 960));
         let mut pic = vec![0u8; 960 * 720 * 4];
         let mut put = |x: usize, y: usize, bgr: [u8; 3]| pic[(y * 960 + x) * 4..(y * 960 + x) * 4 + 3].copy_from_slice(&bgr);
@@ -2355,11 +2655,20 @@ mod tests {
         assert_eq!(untwist(Turn::Ccw, &[1, 2, 3, 4, 5, 6], (2, 1), 1), [4, 5, 6, 1, 2, 3], "a native port's screenshot comes back the right way up");
         assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "ccw"].map(String::from).into_iter()).map(|a| a.turn), Ok(Turn::Ccw));
         assert!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "sideways"].map(String::from).into_iter()).is_err());
+        // The Smart Pro S: the screen through DRM/GBM, trusted without fb0's read-back (its scan-out is not fb0).
+        let gbm = parse_args(["--wayland", "w", "--ipc", "i", "--gl", "--gl-window", "gbm", "--gl-trust"].map(String::from).into_iter()).unwrap();
+        assert!(gbm.gl && gbm.gl_trust);
+        assert_eq!(gbm.gl_window, "gbm");
+        let still = parse_args(["--picture", "p.png", "--gl", "--gl-window", "gbm"].map(String::from).into_iter()).unwrap();
+        assert_eq!((still.gl_window.as_str(), still.gl_trust), ("gbm", false));
+        // The A133P boards keep PowerVR's Null WSI when nothing is named.
+        assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--gl"].map(String::from).into_iter()).unwrap().gl_window, "null");
+        assert!(parse_args(["--wayland", "w", "--ipc", "i", "--gl-window"].map(String::from).into_iter()).err().is_some_and(|e| e.contains("gbm")));
         // A 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
         // reads fbdev's own xres and yres and refuses it.
         let args = parse_args(["--wayland", "w", "--ipc", "i", "--panel", "720x960"].map(String::from).into_iter()).unwrap();
         assert_eq!(args.panel, Some((720, 960)));
-        let fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw).unwrap();
+        let fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw, true).unwrap();
         assert!(panel_is(&fb, args.panel).is_ok() && panel_is(&fb, None).is_ok());
         assert_eq!(panel_is(&fb, Some((720, 480))), Err("the screen is 720x960, this board's panel is 720x480".to_string()));
     }
@@ -2404,6 +2713,75 @@ mod tests {
         assert_eq!(Format::from_var(&v), Some(Format::Bits32 { r: 16, g: 8, b: 0, alpha: 0 }));
     }
 
+    /// fbdev's report: `w`x`h` on a double-height virtual screen at 32 bits, showing page `page` (0 or 1).
+    fn var32(w: u32, h: u32, page: u32) -> VarInfo {
+        VarInfo { xres: w, yres: h, xres_virtual: w, yres_virtual: h * 2, yoffset: h * page, bits_per_pixel: 32, ..VarInfo::default() }
+    }
+
+    /// BaseOS's sunxi fb0 after `brick-hw fb-resize 1280 720` from the 640x480 panel (Slice 3 audit P0): two 1280x720x32 pages
+    /// (0x708000 bytes), but the panel's 2560-byte line length kept.
+    const HDMI_MEM: u32 = 0x708000;
+
+    #[test]
+    fn the_panels_own_line_length_is_kept() {
+        assert_eq!(scanout(&var32(640, 480, 0), 2560, 640 * 960 * 4, 4), Ok(Scanout { stride: 2560, visible: 0 }));
+        assert_eq!(scanout(&var32(640, 480, 1), 2560, 640 * 960 * 4, 4), Ok(Scanout { stride: 2560, visible: 480 * 2560 }));
+        // A padded line (wider than the visible row) is the kernel's to choose.
+        assert_eq!(scanout(&var32(640, 480, 0), 2816, 2816 * 960, 4), Ok(Scanout { stride: 2816, visible: 0 }));
+    }
+
+    #[test]
+    fn a_stale_panel_line_length_on_hdmi_takes_the_real_1280_pixel_row() {
+        assert_eq!(scanout(&var32(1280, 720, 0), 2560, HDMI_MEM, 4), Ok(Scanout { stride: 5120, visible: 0 }));
+        let second = scanout(&var32(1280, 720, 1), 2560, HDMI_MEM, 4).unwrap();
+        assert_eq!(second, Scanout { stride: 5120, visible: 720 * 5120 });
+        assert_eq!(second.visible + second.stride * 720, HDMI_MEM as usize, "the second page ends exactly at the end of the memory");
+        // The RG28XX's (480x640 panel, 1920 bytes) and the CubeXX's (720x720, 2880 bytes) stale lines alike.
+        assert_eq!(scanout(&var32(1280, 720, 0), 1920, HDMI_MEM, 4).map(|s| s.stride), Ok(5120));
+        assert_eq!(scanout(&var32(1280, 720, 1), 2880, HDMI_MEM, 4).map(|s| s.stride), Ok(5120));
+    }
+
+    #[test]
+    fn a_geometry_the_copy_cannot_use_is_an_error_not_a_panic() {
+        // One page of memory, the second page on show.
+        assert!(scanout(&var32(1280, 720, 1), 2560, 1280 * 720 * 4, 4).is_err());
+        // The stale line length alone would fit, the real rows don't.
+        assert!(scanout(&var32(1280, 720, 0), 2560, 3_000_000, 4).is_err());
+        // A kernel line length that fits the row but not the memory.
+        assert!(scanout(&var32(640, 480, 1), 2560, 2560 * 480, 4).is_err());
+        assert!(scanout(&VarInfo { bits_per_pixel: 24, ..var32(1280, 720, 0) }, 3840, HDMI_MEM, 4).is_err());
+        assert!(scanout(&VarInfo { xres: 0, ..var32(1280, 720, 0) }, 5120, HDMI_MEM, 4).is_err());
+        assert!(scanout(&VarInfo { yoffset: u32::MAX, ..var32(1280, 720, 0) }, 2560, HDMI_MEM, 4).is_err(), "no overflow either");
+    }
+
+    /// The CPU copy of a whole frame on both screens, on the page the kernel shows, through `Fb::show` with the geometry
+    /// `scanout` gives: every row lands inside the memory, on its own row, and the other page stays untouched.
+    #[test]
+    fn a_full_cpu_frame_lands_inside_the_memory_on_the_panel_and_on_hdmi() {
+        for (w, h, line, mem) in [(640usize, 480usize, 2560u32, 640 * 960 * 4u32), (1280, 720, 2560, HDMI_MEM)] {
+            let scan = scanout(&var32(w as u32, h as u32, 1), line, mem, 4).unwrap();
+            let dir = tempfile::Builder::new().prefix("pocket-fb-scanout-").tempdir().unwrap();
+            let path = dir.path().join("fb0");
+            std::fs::write(&path, vec![0xeeu8; mem as usize]).unwrap();
+            {
+                // The file is the kernel's memory: both pages, mapped whole; then the kernel's geometry.
+                let mut fb = Fb::open(path.to_str().unwrap(), Some((w as u32, h as u32 * 2, 32)), false, false, false, false, Turn::None, false).unwrap();
+                assert_eq!(fb.map_len, mem as usize);
+                (fb.height, fb.rows, fb.stride, fb.visible) = (h as u32, h as u32, scan.stride, scan.visible);
+                let pixels: Vec<u8> = (0..w * h).flat_map(|i| (0x0011_2233u32 + (i as u32 % 7)).to_le_bytes()).collect();
+                fb.show(&pixels, w as u32, h as u32, w * 4);
+            }
+            let out = std::fs::read(&path).unwrap();
+            assert_eq!(out.len(), mem as usize);
+            assert!(out[..scan.visible].iter().all(|&b| b == 0xee), "{w}x{h}: the page not on show stays as it was");
+            for (y, x) in [(0, 0), (h / 2, w / 2), (h - 1, 0), (h - 1, w - 1)] {
+                let at = scan.visible + y * scan.stride + x * 4;
+                let i = (y * w + x) as u32 % 7;
+                assert_eq!(out[at..at + 4], (0xff11_2233u32 + i).to_le_bytes(), "{w}x{h}: pixel ({x}, {y})");
+            }
+        }
+    }
+
     #[test]
     fn the_kernel_structs_have_the_kernels_sizes() {
         assert_eq!(std::mem::size_of::<VarInfo>(), 160);
@@ -2430,6 +2808,10 @@ mod tests {
         assert!(criteria_match("con_id=7", 7, "x"));
         assert!(!criteria_match("con_id=8", 7, "x"));
         assert!(!criteria_match(r#"class=".*""#, 7, "x"));
+        assert!(criteria_match(r#"app_id="^(?!pocket-ui(-second)?$).*""#, 7, "pocket-core"));
+        assert!(!criteria_match(r#"app_id="^(?!pocket-ui(-second)?$).*""#, 7, "pocket-ui-second"));
+        assert!(!criteria_match(r#"app_id="^(?!(pocket-ui|pocket-ui-second|drastic)$).*""#, 7, "drastic"));
+        assert!(criteria_match(r#"app_id="^(?!(pocket-ui|pocket-ui-second|drastic)$).*""#, 7, "mgba"));
     }
 }
 
@@ -2501,7 +2883,7 @@ mod compositor_tests {
     fn test_server(dir: &std::path::Path) -> Server {
         let fb_path = dir.join("fb0");
         std::fs::write(&fb_path, vec![0u8; 16 * 16 * 4]).unwrap();
-        let fb = Fb::open(fb_path.to_str().unwrap(), Some((16, 16, 32)), false, false, false, false, Turn::None).unwrap();
+        let fb = Fb::open(fb_path.to_str().unwrap(), Some((16, 16, 32)), false, false, false, false, Turn::None, true).unwrap();
         Server {
             fb,
             clients: HashMap::new(),
@@ -2517,19 +2899,24 @@ mod compositor_tests {
             uploaded_rows: 0,
             slow_paint: Duration::ZERO,
             gl: None,
+            gl_config: None,
+            gl_suspended: false,
             gl_to_file: false,
             pace: Pace::default(),
             anim: None,
             next_page: None,
             cross_next: false,
             picture: None,
+            picture_pending: false,
             picture_pid: None,
             shown_by_picture: false,
             ipc_pid: None,
             hud: None,
             native_port: None,
+            native_port_saved: None,
             tint: None,
             cpu: CpuCopy::default(),
+            quiet: None,
         }
     }
 
@@ -2541,7 +2928,7 @@ mod compositor_tests {
         server.cross_next = true;
         assert_eq!(poll_timeout_ms(server.anim.is_some(), server.fb.blanked), 0);
 
-        assert!(server.run_action(None, "output * power off"));
+        assert!(IpcHandler::run_action(&mut server, None, "output * power off", None));
         assert!(server.fb.blanked);
         assert!(server.anim.is_none(), "power off must stop active GPU animation");
         assert!(server.next_page.is_none());
@@ -2588,5 +2975,295 @@ mod compositor_tests {
         server.drop_dead();
         assert_eq!(server.picture_pid, None, "dead picture game must clear picture_pid");
         assert_eq!(server.focus, Some((1, 10)), "focus falls back to pocket-ui");
+    }
+
+    #[test]
+    fn pid_criteria_matches_client_surface_in_pocket_fb() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+
+        let (ui_srv, _ui_peer) = UnixStream::pair().unwrap();
+        let mut ui = Client::new(ui_srv);
+        ui.pid = Some(1001);
+        ui.surfaces.insert(10, Surface { app_id: "pocket-ui".into(), configured: true, current: Some(1), toplevel: Some(11), con: 101, ..Surface::default() });
+        server.clients.insert(1, ui);
+
+        let (game_srv, _game_peer) = UnixStream::pair().unwrap();
+        let mut game = Client::new(game_srv);
+        game.pid = Some(2002);
+        game.surfaces.insert(20, Surface { app_id: "azahar".into(), configured: true, current: Some(2), toplevel: Some(21), con: 102, ..Surface::default() });
+        server.clients.insert(2, game);
+
+        server.focus = Some((1, 10));
+        assert!(IpcHandler::run_action(&mut server, Some(&Criteria::Pid(2002)), "focus", None));
+        assert_eq!(server.focus, Some((2, 20)));
+        assert!(!IpcHandler::run_action(&mut server, Some(&Criteria::Pid(9999)), "focus", None));
+    }
+
+    fn attach_ui_buffer(dir: &std::path::Path, server: &mut Server, key: u64, surface_id: u32, bgrx: [u8; 4]) {
+        let shm = dir.join(format!("shm-{key}-{surface_id}"));
+        let pixels: Vec<u8> = std::iter::repeat(bgrx).take(16 * 16).flatten().collect();
+        std::fs::write(&shm, &pixels).unwrap();
+        let file = std::fs::File::open(&shm).unwrap();
+        let fd: std::os::fd::OwnedFd = file.into();
+        let map = Pool::map(&fd, pixels.len()).unwrap();
+        let (srv, _peer) = UnixStream::pair().unwrap();
+        let mut client = Client::new(srv);
+        client.pools.push(Some(Pool { fd, map, len: pixels.len() }));
+        client.objects.insert(1, Obj::Buffer(Buffer { pool: 0, offset: 0, width: 16, height: 16, stride: 16 * 4 }));
+        client.surfaces.insert(
+            surface_id,
+            Surface { app_id: "pocket-ui".into(), configured: true, current: Some(1), toplevel: Some(11), con: 101, ..Surface::default() },
+        );
+        server.clients.insert(key, client);
+        server.focus = Some((key, surface_id));
+    }
+
+    /// The client draws the next picture into the buffer it shares with the bridge.
+    fn ui_draws(dir: &std::path::Path, bgrx: [u8; 4]) {
+        use std::os::unix::fs::FileExt as _;
+        let shm = std::fs::File::options().write(true).open(dir.join("shm-1-10")).unwrap();
+        shm.write_all_at(&bgrx.repeat(16 * 16), 0).unwrap();
+    }
+
+    /// The suspend script switches the panel off (fb0/blank): a late redraw of the pause menu must not reach the screen between the
+    /// answer to `pocket_quiet on` and `off`, and the wake shows the newest picture, not the one from before.
+    #[test]
+    fn a_redraw_while_the_system_goes_to_sleep_waits_for_the_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x22, 0x44, 0x88, 0x00]);
+        let first = || std::fs::read(dir.path().join("fb0")).unwrap()[..4].to_vec();
+        server.paint();
+        assert_eq!(first(), [0x22, 0x44, 0x88, 0xff]);
+        server.anim = Some(Anim::new(Moving::Cross(Instant::now())));
+
+        let me = std::process::id() as i32;
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet on", Some(me)));
+        assert!(server.anim.is_none(), "an animation under way stops");
+        ui_draws(dir.path(), [0x10, 0x20, 0x30, 0x00]);
+        server.paint();
+        IpcHandler::run_action(&mut server, Some(&Criteria::AppIdExact("pocket-ui".into())), "focus", Some(me));
+        assert!(!IpcHandler::run_action(&mut server, None, "pocket_picture_shot 1 16 16", Some(me)), "no menu shot either");
+        server.drop_dead();
+        server.animate();
+        assert_eq!(first(), [0x22, 0x44, 0x88, 0xff], "nothing reached the screen in the quiet");
+
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet off", Some(me)));
+        assert_eq!(first(), [0x10, 0x20, 0x30, 0xff], "the wake shows what was drawn meanwhile");
+    }
+
+    #[test]
+    fn a_quiet_nobody_ends_is_over_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x22, 0x44, 0x88, 0x00]);
+        let shown = || std::fs::read(dir.path().join("fb0")).unwrap()[..4] == [0x22, 0x44, 0x88, 0xff];
+        // The pocket-ui that asked ended (a crash while asleep).
+        let mut asker = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet on", Some(asker.id() as i32)));
+        server.drop_dead();
+        server.paint();
+        assert!(!shown(), "still quiet while the asker lives");
+        asker.kill().unwrap();
+        asker.wait().unwrap();
+        server.drop_dead();
+        assert!(shown(), "drawn again once the asker is gone");
+        // The `off` got lost: the time limit, not before a suspend and its recovery had theirs (70 s).
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet on", Some(std::process::id() as i32)));
+        let now = Instant::now();
+        assert!((1..=75).all(|s| !server.quiet_over(now + Duration::from_secs(s))));
+        assert!((76..=120).any(|s| server.quiet_over(now + Duration::from_secs(s))));
+    }
+
+    /// Eight hours asleep on a kernel whose monotonic clock runs on: the first look after the wake comes before the suspend script
+    /// has switched the panel on, and nothing may be drawn then.
+    #[test]
+    fn a_long_sleep_does_not_end_the_quiet_before_the_panel_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet on", Some(std::process::id() as i32)));
+        let now = Instant::now();
+        assert!(!server.quiet_over(now + Duration::from_secs(1)));
+        assert!(!server.quiet_over(now + Duration::from_secs(8 * 3600)));
+        assert!(!server.quiet_over(now + Duration::from_secs(8 * 3600 + 1)));
+    }
+
+    /// Whatever opens, compiles or draws on the GPU, or switches the panel, waits for the wake (or is refused at once), whoever asks:
+    /// a port that ends, a game's settings and texts, a lit panel, the loop's own compile.
+    #[test]
+    fn nothing_touches_the_gpu_or_the_panel_in_the_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x22, 0x44, 0x88, 0x00]);
+        let me = std::process::id() as i32;
+        let begin = format!("pocket_port begin {me}");
+        assert!(IpcHandler::run_action(&mut server, None, &begin, Some(me)));
+        server.gl_suspended = true;
+        server.fb.blanked = true;
+        server.picture_pending = true;
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet on", Some(me)));
+
+        let end = format!("pocket_port end {me}");
+        for action in [end.as_str(), "output * power on", "pocket_overlay fps=3630", "pocket_picture off"] {
+            assert!(IpcHandler::run_action(&mut server, None, action, Some(me)), "{action}: taken, for later");
+        }
+        for action in ["pocket_shaders", "pocket_picture_shot 1 16 16", "pocket_grab /nowhere.png"] {
+            assert!(!IpcHandler::run_action(&mut server, None, action, Some(me)), "{action}: no picture now");
+        }
+        server.ensure_picture();
+        server.drop_dead();
+        assert!(server.native_port.is_some() && server.gl_suspended, "the port's end would open the GPU again");
+        assert!(server.fb.blanked, "the panel stays off");
+        assert!(server.picture_pending, "no shader is compiled");
+
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet off", Some(me)));
+        assert!(server.native_port.is_none() && !server.gl_suspended && !server.fb.blanked, "done at the wake");
+        assert_eq!(std::fs::read(dir.path().join("fb0")).unwrap()[..4], [0x22, 0x44, 0x88, 0xff], "and pocket-ui is on the screen");
+    }
+
+    #[test]
+    fn native_port_suspends_gl_paints_pause_menu_via_cpu_and_resumes_on_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x22, 0x44, 0x88, 0x00]);
+        let fb_path = dir.path().join("fb0");
+
+        // Register native port for the current live PID.
+        let pid = std::process::id();
+        assert!(IpcHandler::run_action(&mut server, None, &format!("pocket_port begin {pid}"), None));
+        assert!(server.native_port.is_some());
+        assert_eq!(server.focus, Some(NATIVE_PORT));
+
+        // Simulate suspended GL state (as when started with --gl) and verify GPU queries stay off during the port.
+        server.gl_config = Some(("fbdev".into(), true));
+        server.anim = Some(Anim::new(Moving::Cross(Instant::now())));
+        server.cross_next = true;
+        server.picture_pending = true;
+        server.picture_pid = Some(999);
+        server.shown_by_picture = true;
+        server.suspend_gl_state();
+        assert!(server.gl_suspended);
+        assert!(server.anim.is_none() && !server.cross_next && !server.picture_pending && server.picture_pid.is_none() && !server.shown_by_picture);
+        assert!(!IpcHandler::run_action(&mut server, None, "pocket_gpu", None));
+        assert!(!IpcHandler::run_action(&mut server, None, "pocket_shaders", None));
+
+        // While the native port owns the GPU, focusing pocket-ui (the pause menu) must still paint via CPU copy into fb0.
+        assert!(IpcHandler::run_action(&mut server, Some(&Criteria::AppIdExact("pocket-ui".into())), "focus", None));
+        assert_eq!(server.focus, Some((1, 10)));
+        let fb_bytes = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&fb_bytes[0..4], &[0x22, 0x44, 0x88, 0xff], "pause menu must paint onto fb0 via CPU copy while native port runs");
+
+        // Ending the native port clears gl_suspended (re-opening or falling back to CPU copy cleanly without panic) and repaints.
+        // Force EGL library failure to prove CPU-copy fallback when resume_gl cannot re-open EGL.
+        server.gl_config = None;
+        assert!(IpcHandler::run_action(&mut server, None, &format!("pocket_port end {pid}"), None));
+        assert!(server.native_port.is_none());
+        assert!(!server.gl_suspended);
+        assert_eq!(server.focus, Some((1, 10)));
+    }
+
+    #[test]
+    fn crashed_native_port_triggers_resume_and_fallback_in_drop_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x10, 0x60, 0x90, 0x00]);
+        let fb_path = dir.path().join("fb0");
+
+        // Spawn a short-lived child, register it while alive, then let it exit before drop_dead().
+        let mut child = std::process::Command::new("sh").args(["-c", "sleep 0.2"]).spawn().unwrap();
+        let cpid = child.id();
+        assert!(IpcHandler::run_action(&mut server, None, &format!("pocket_port begin {cpid}"), None));
+        server.gl_suspended = true;
+        assert_eq!(server.focus, Some(NATIVE_PORT));
+
+        let _ = child.kill();
+        let _ = child.wait();
+        server.drop_dead();
+
+        assert!(server.native_port.is_none(), "dead native port must be cleared");
+        assert!(!server.gl_suspended, "dead native port must clear gl_suspended via resume_gl");
+        assert_eq!(server.focus, Some((1, 10)), "focus must return to pocket-ui");
+        let fb_bytes = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&fb_bytes[0..4], &[0x10, 0x60, 0x90, 0xff], "pocket-ui must repaint after native port crash");
+    }
+
+    #[test]
+    fn native_port_pause_menu_snapshots_and_restores_fb0_page_without_strobing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fb_path = dir.path().join("fb0-multi");
+        let page_len = 16 * 16 * 4;
+
+        // Two-page framebuffer simulating a Mali-fbdev double-buffered swapchain (page 0 + page 1).
+        let page0_orig: Vec<u8> = (0..page_len).map(|i| ((i * 3 + 7) & 0xff) as u8).collect();
+        let page1_orig: Vec<u8> = (0..page_len).map(|i| ((i * 5 + 19) & 0xff) as u8).collect();
+        let mut initial = Vec::with_capacity(page_len * 2);
+        initial.extend_from_slice(&page0_orig);
+        initial.extend_from_slice(&page1_orig);
+        std::fs::write(&fb_path, &initial).unwrap();
+
+        // Map a 16x32 virtual framebuffer (two 16x16 pages), then view it as a 16x16 display panned to page 1.
+        let mut fb = Fb::open(fb_path.to_str().unwrap(), Some((16, 32, 32)), false, false, false, false, Turn::None, true).unwrap();
+        fb.height = 16;
+        fb.rows = 16;
+        fb.visible = page_len;
+        let mut server = test_server(dir.path());
+        server.fb = fb;
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x11, 0x22, 0x33, 0x00]);
+
+        let pid = std::process::id();
+        assert!(IpcHandler::run_action(&mut server, None, &format!("pocket_port begin {pid}"), None));
+        let port_con = server.native_port.expect("native port registered").2;
+        assert!(server.native_port_saved.is_none());
+
+        // 1. Open pause menu -> CPU copy paints menu pixels onto page 1 after snapshotting original port pixels.
+        assert!(IpcHandler::run_action(&mut server, Some(&Criteria::AppIdExact("pocket-ui".into())), "focus", None));
+        assert_eq!(server.focus, Some((1, 10)));
+        assert_eq!(server.native_port_saved.as_ref().map(|(o, _)| *o), Some(page_len));
+        let after_menu1 = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&after_menu1[0..page_len], &page0_orig[..], "untouched swapchain page 0 must stay intact");
+        assert_eq!(&after_menu1[page_len..page_len + 4], &[0x11, 0x22, 0x33, 0xff], "menu must be painted onto visible page 1");
+
+        // 2. Navigate inside pause menu (Options / Quick Settings -> second CPU paint):
+        //    fb0 updates with the new menu frame, while native_port_saved preserves the ORIGINAL port page!
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x44, 0x55, 0x66, 0x00]);
+        server.paint();
+        let after_menu2 = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&after_menu2[page_len..page_len + 4], &[0x44, 0x55, 0x66, 0xff]);
+        assert_eq!(server.native_port_saved.as_ref().map(|(_, b)| b.as_slice()), Some(page1_orig.as_slice()));
+
+        // 3. Continue -> focus returns to NATIVE_PORT -> original page 1 pixels are restored byte-for-byte!
+        assert!(IpcHandler::run_action(&mut server, Some(&Criteria::ConId(port_con)), "focus", None));
+        assert_eq!(server.focus, Some(NATIVE_PORT));
+        assert!(server.native_port_saved.is_none(), "snapshot must be consumed on restore");
+        let after_continue = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&after_continue[0..page_len], &page0_orig[..], "page 0 must remain untouched");
+        assert_eq!(&after_continue[page_len..page_len * 2], &page1_orig[..], "page 1 must match original port pixels byte-for-byte");
+
+        // 4. Second pause/continue on page 0 followed by Quit (end_native_port):
+        //    end_native_port discards the snapshot so stale port pixels NEVER overwrite the shelf!
+        server.fb.visible = 0;
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0x77, 0x88, 0x99, 0x00]);
+        assert!(IpcHandler::run_action(&mut server, Some(&Criteria::AppIdExact("pocket-ui".into())), "focus", None));
+        assert_eq!(server.native_port_saved.as_ref().map(|(o, _)| *o), Some(0));
+        assert!(IpcHandler::run_action(&mut server, None, &format!("pocket_port end {pid}"), None));
+        assert!(server.native_port.is_none());
+        assert!(server.native_port_saved.is_none(), "end_native_port must discard saved port snapshot");
+        let after_quit = std::fs::read(&fb_path).unwrap();
+        assert_eq!(&after_quit[0..4], &[0x77, 0x88, 0x99, 0xff], "shelf pixels must remain on screen after port exit");
+
+        // 5. Also verify snapshot_visible / restore_page on the positioned write_buffer backend.
+        let pos_path = dir.path().join("fb0-pos");
+        std::fs::write(&pos_path, &page0_orig).unwrap();
+        let mut pos_fb = Fb::open(pos_path.to_str().unwrap(), Some((16, 16, 32)), false, false, false, true, Turn::None, true).unwrap();
+        assert!(pos_fb.write_buffer.is_some());
+        let (off, snap) = pos_fb.snapshot_visible().expect("write_buffer snapshot must succeed");
+        assert_eq!((off, snap.as_slice()), (0, page0_orig.as_slice()));
+        let menu_pixels = vec![0xaa; page_len];
+        pos_fb.show(&menu_pixels, 16, 16, 16 * 4);
+        assert_ne!(std::fs::read(&pos_path).unwrap(), page0_orig);
+        assert!(pos_fb.restore_page(off, &snap));
+        assert_eq!(std::fs::read(&pos_path).unwrap(), page0_orig, "positioned backend must restore exact page bytes");
+        assert!(!pos_fb.restore_page(page_len, &snap), "out-of-bounds offset must be rejected");
     }
 }

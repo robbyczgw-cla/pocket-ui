@@ -161,7 +161,7 @@ H700_DDR3_EXTLINUX_MD5=56f3b5ff7f6fd26d8a3a915fa68a0570
 # The panel variants (rg35xx-plus-r6, rg35xx-sp-v2, rg40xx-v-v2: image names, the trees are ...-rev6-panel and ...-v2-panel) are newer screen revisions with their own tree, and
 # their model string is the plain model's (rg34xx-sp-v2: the RG34XX-SP's v2 panel tree, same "Anbernic RG34XX-SP"). The other
 # models are untested expectations (same image, same U-Boot, their own tree); the md5s are those of ROCKNIX 20261001's
-# device_trees/. The remaining panel trees (rg35xx-2024-rev6-panel, rg35xx-h-rev6-panel, rg40xx-h-v2-panel)
+# device_trees/. The remaining panel trees (rg35xx-2024-rev6-panel, rg40xx-h-v2-panel)
 # are not built yet. ROCKNIX's config.xml lists every tree under both DDR4 and DDR3 and names no model; its only DDR3 file is an
 # overlay named for the RG35XX 2024 (it only sets reg_dcdc3, the RAM rail, to 1.2 V, so it fits every H700 tree). A line with
 # "ddr3" as its fifth field is the same model on the DDR3 image: rg40xx-h-ddr3 (the 0.2.0 download for RG40XX H units that stay
@@ -169,7 +169,8 @@ H700_DDR3_EXTLINUX_MD5=56f3b5ff7f6fd26d8a3a915fa68a0570
 # report of 2026-11-14); rg-sp-ddr3, because a measured RG-SP is LPDDR3 (vdd-dram 1.2 V, stock boot0 dram_type 7);
 # rg35xx-sp-ddr3 for RG35XX SP units that stay dark on the plain card (no picture at all); rg35xx-sp-v2-ddr3 for the August 2026
 # RG35XX SP batch (DDR3 and the v2 screen, a player's report of 2026-12-09); rgcubexx-ddr3 for RG CubeXX units that stay dark
-# on the plain card (no picture at all). See docs/SD-IMAGE.md "RAM type".
+# on the plain card (no picture at all); rg35xx-h-ddr3 for RG35XX H units that stay dark on the plain card (no picture at all);
+# rg35xx-h-r6 and rg35xx-h-r6-ddr3 for the RG35XX H rev6 panel revision (DDR4 and DDR3). See docs/SD-IMAGE.md "RAM type".
 H700_MODELS="
 rg35xx-plus sun50i-h700-anbernic-rg35xx-plus 7772960532233e284871ede57ba50426 Anbernic_RG35XX_Plus
 rg35xx-sp sun50i-h700-anbernic-rg35xx-sp 954098e16c57c69095a5db14822e4720 Anbernic_RG35XX_SP
@@ -193,6 +194,9 @@ rg35xx-sp-ddr3 sun50i-h700-anbernic-rg35xx-sp 954098e16c57c69095a5db14822e4720 A
 rg40xx-v-v2 sun50i-h700-anbernic-rg40xx-v-v2-panel f6e157be6461e879bd766a69227d7c67 Anbernic_RG40XX_V
 rg35xx-sp-v2-ddr3 sun50i-h700-anbernic-rg35xx-sp-v2-panel aa22183a17906b56545d0f0127118198 Anbernic_RG35XX_SP ddr3
 rgcubexx-ddr3 sun50i-h700-anbernic-rgcubexx 7487cada10ee1c8516d9391386d25522 Anbernic_RG_CubeXX ddr3
+rg35xx-h-ddr3 sun50i-h700-anbernic-rg35xx-h a0b9663ed1a14b36d9b65cd95f3b94ae Anbernic_RG35XX_H ddr3
+rg35xx-h-r6 sun50i-h700-anbernic-rg35xx-h-rev6-panel fc09fdd9cc4aa310e62efb4d1b64fd42 Anbernic_RG35XX_H
+rg35xx-h-r6-ddr3 sun50i-h700-anbernic-rg35xx-h-rev6-panel fc09fdd9cc4aa310e62efb4d1b64fd42 Anbernic_RG35XX_H ddr3
 "
 # SYSTEM on an H700 card: ROCKNIX's, repacked without the files below (same reasons as the SM8250 list above; the
 # AYN/Mangmi firmware and rocknix_abl do not exist in the H700 SYSTEM). Everything else is unchanged.

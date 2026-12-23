@@ -66,7 +66,7 @@ const DARK: [&str; 7] = ["0"; 7];
 /// In pocket-ui's data folder once `restore_power_light_once` has had its turn.
 const POWER_LIGHT_DONE: &str = "leds-power-light.done";
 
-/// How ROCKNIX drives the lights on this image.
+/// How ROCKNIX or BaseOS drives the lights on this image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// `ledcontrol off|rgb|battery` drives the stick lights (SM8250 and the like; the Brick has its own path).
@@ -77,11 +77,18 @@ pub enum Kind {
     /// The RK3576 image (the RG Vita Pro): `ledcontrol rgb|off` drives the stick rings as on `Scripts`, but it has no
     /// battery colours.
     Rk3576,
+    /// BaseOS on Anbernic H700: UART5 serial MCU (`/dev/ttyS5` + `mcu_pwr`) on RG40XX H/V and RG CubeXX.
+    #[cfg(feature = "brick")]
+    BaseOs { sticks: bool },
 }
 
 impl Kind {
     /// What the image below `root` is.
     pub fn detect(root: &Path) -> Kind {
+        #[cfg(feature = "brick")]
+        if root == Path::new("/") && crate::baseos::host() {
+            return Kind::BaseOs { sticks: crate::baseos::has_stick_leds() };
+        }
         let os = std::fs::read_to_string(root.join(OS_RELEASE)).unwrap_or_default();
         let device = |name: &str| os.lines().any(|l| l.starts_with("HW_DEVICE=") && l.contains(name));
         if device("RK3576") {
@@ -100,6 +107,8 @@ impl Kind {
         match self {
             Kind::Scripts => &Mode::ALL,
             Kind::H700 { .. } | Kind::Rk3576 => &[Mode::Off, Mode::Colour],
+            #[cfg(feature = "brick")]
+            Kind::BaseOs { .. } => &[Mode::Off, Mode::Colour],
         }
     }
 }
@@ -164,6 +173,47 @@ impl Mode {
     }
 }
 
+/// What the lights do while Desk charge mode is active (ignored when `Mode::Off`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeskLight {
+    /// Warm slow candlelight glow at bedtime brightness.
+    #[default]
+    Candlelight,
+    /// Keep the current LED colour or effect unchanged.
+    Keep,
+    /// Turn the lights off while Desk charge mode is active.
+    Off,
+}
+
+impl DeskLight {
+    pub const ALL: [DeskLight; 3] = [DeskLight::Candlelight, DeskLight::Keep, DeskLight::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeskLight::Candlelight => "Candlelight",
+            DeskLight::Keep => "Keep as is",
+            DeskLight::Off => "Off",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        #[cfg(feature = "brick")]
+        if crate::device::brick() {
+            return match self {
+                DeskLight::Candlelight => "Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.",
+                DeskLight::Keep => "Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.",
+                DeskLight::Off => "Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.",
+            };
+        }
+        match self {
+            DeskLight::Candlelight => "Warm slow candlelight glow while Desk charge mode is on.",
+            DeskLight::Keep => "Keeps your chosen stick light while Desk charge mode is on.",
+            DeskLight::Off => "Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.",
+        }
+    }
+}
+
 /// The colours on offer: calm ones, and the game's own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -175,7 +225,7 @@ pub enum Hue {
     Green,
     Violet,
     Rose,
-    /// Warm in the menus; while a game runs, the colour of its system's stripe.
+    /// Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.
     Game,
 }
 
@@ -190,7 +240,7 @@ impl Hue {
             Hue::Green => "Green",
             Hue::Violet => "Violet",
             Hue::Rose => "Rose",
-            Hue::Game => "The game's",
+            Hue::Game => "Cover & console",
         }
     }
 
@@ -211,15 +261,49 @@ impl Hue {
         #[cfg(feature = "brick")]
         if crate::device::brick() {
             return match self {
-                Hue::Game => "Warm light in the menus. While a game runs, the main colour of its cover.",
+                Hue::Game => "Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.",
                 _ => "The colour of the Brick's lights.",
             };
         }
         match self {
-            Hue::Game => "Warm light in the menus. While a game runs, the colour of its system.",
+            Hue::Game => "Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.",
             _ => "The colour of both sticks.",
         }
     }
+}
+
+/// Normalises a cover or console RGB colour for ambient LED hardware (shared across Brick, H700, SM8250, and RK3576):
+/// - Very dark covers (`max < 28`) fall back to a gentle warm amber instead of dead/dull grey.
+/// - Pale/greyscale covers (`sat < 0.14`) blend 35% of `console_hint` when present, avoiding harsh clinical white.
+/// - Normalises the strongest channel to full scale while gently boosting saturation and softening harsh white.
+pub fn calm_ambient(rgb: (u8, u8, u8), console_hint: Option<(u8, u8, u8)>) -> (u8, u8, u8) {
+    let hi_raw = rgb.0.max(rgb.1).max(rgb.2);
+    if hi_raw < 28 {
+        return (210, 155, 95);
+    }
+    let lo_raw = rgb.0.min(rgb.1).min(rgb.2);
+    let sat = (hi_raw - lo_raw) as f32 / hi_raw as f32;
+    let (mut r, mut g, mut b) = (rgb.0 as f32, rgb.1 as f32, rgb.2 as f32);
+    if sat < 0.14 {
+        if let Some((cr, cg, cb)) = console_hint {
+            r = r * 0.65 + cr as f32 * 0.35;
+            g = g * 0.65 + cg as f32 * 0.35;
+            b = b * 0.65 + cb as f32 * 0.35;
+        }
+    }
+    let hi = r.max(g).max(b).max(1.0);
+    let k = 255.0 / hi;
+    let (nr, ng, nb) = (r * k, g * k, b * k);
+    let avg = (nr + ng + nb) / 3.0;
+    // Moderate saturation lift (1.15x) counteracts LED white-wash while keeping pastels soft.
+    let sat_lift = |v: f32| (avg + (v - avg) * 1.15).clamp(0.0, 255.0);
+    let (sr, sg, sb) = (sat_lift(nr), sat_lift(ng), sat_lift(nb));
+    // Soften harsh pure white slightly toward warm cozy amber so LEDs never glare.
+    let min_ch = sr.min(sg).min(sb);
+    if min_ch > 210.0 {
+        return (255, 224, 185);
+    }
+    (sr.round() as u8, sg.round() as u8, sb.round() as u8)
 }
 
 /// Brightness steps in percent. The LED's own scale is 0..255.
@@ -231,9 +315,11 @@ pub fn raw_brightness(level: usize) -> u8 {
     (LEVELS[level.min(LEVELS.len() - 1)] as u32 * 255 / 100) as u8
 }
 
-/// Current `leds.json` schema version: v2 separates `Mode::Custom` from `Mode::Colour` on the Brick so an explicit
-/// `Colour` choice survives restarts even while custom per-LED zones remain saved in `brick-lights.json`.
-pub const VERSION: u8 = 2;
+/// Current `leds.json` schema version: v2 separated `Mode::Custom` from `Mode::Colour` on the Brick;
+/// v3 adds `desk_light` (`Candlelight` by default, ignored when `mode == Mode::Off`).
+pub const VERSION: u8 = 3;
+/// Schema version that introduced explicit `Mode::Custom` separation.
+const CUSTOM_MODE_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Config {
@@ -244,6 +330,9 @@ pub struct Config {
     /// Index into `LEVELS`.
     #[serde(default = "default_level", deserialize_with = "lenient_level")]
     pub level: usize,
+    /// What the LEDs do while Desk charge mode is on (ignored when `mode == Mode::Off`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub desk_light: DeskLight,
     /// Config schema version (`0` for pre-Custom files).
     #[serde(default, deserialize_with = "lenient_version")]
     pub version: u8,
@@ -269,6 +358,7 @@ impl Default for Config {
             mode: Mode::Off,
             hue: Hue::default(),
             level: DEFAULT_LEVEL,
+            desk_light: DeskLight::default(),
             version: VERSION,
         }
     }
@@ -308,12 +398,14 @@ impl Config {
             self.version = self.version.max(VERSION);
             return false;
         }
-        if self.version < VERSION {
+        if self.version < CUSTOM_MODE_VERSION {
             self.version = VERSION;
             if self.mode == Mode::Colour && has_custom_zones {
                 self.mode = Mode::Custom;
                 return true;
             }
+        } else {
+            self.version = self.version.max(VERSION);
         }
         false
     }
@@ -356,6 +448,10 @@ impl Config {
         self.level = (self.level as i32 + delta.signum()).clamp(0, LEVELS.len() as i32 - 1) as usize;
     }
 
+    pub fn step_desk_light(&mut self, delta: i32) {
+        self.desk_light = cycle(&DeskLight::ALL, self.desk_light, delta);
+    }
+
     /// The value of the Settings row: "Off", "Battery", "Custom", or the colour.
     pub fn summary(&self) -> &'static str {
         match self.mode {
@@ -376,8 +472,12 @@ impl Config {
     }
 }
 
-fn sticks_args(level: usize, (r, g, b): (u8, u8, u8)) -> Vec<String> {
-    [raw_brightness(level), r, g, b, r, g, b].iter().map(|n| n.to_string()).collect()
+fn raw_sticks_args(brightness: u8, (r, g, b): (u8, u8, u8)) -> Vec<String> {
+    [brightness, r, g, b, r, g, b].iter().map(|n| n.to_string()).collect()
+}
+
+fn sticks_args(level: usize, rgb: (u8, u8, u8)) -> Vec<String> {
+    raw_sticks_args(raw_brightness(level), rgb)
 }
 
 /// `0xRRGGBB` of a stripe colour.
@@ -398,6 +498,9 @@ pub enum Step {
     /// The Brick's battery look at this brightness (percent), decided from the battery as it is when the step runs.
     #[cfg(feature = "brick")]
     BrickBattery { percent: u8 },
+    /// BaseOS H700 UART5 stick LED rings (`/dev/ttyS5` + `mcu_pwr`): solid colour or off (`brightness == 0`).
+    #[cfg(feature = "brick")]
+    BaseOsSticks { brightness: u8, right: (u8, u8, u8), left: (u8, u8, u8) },
 }
 
 fn run(program: &'static str, args: &[&str]) -> Step {
@@ -477,6 +580,95 @@ pub fn plan_for(kind: Kind, c: &Config) -> Vec<Step> {
                 },
             ]
         }
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: false } => Vec::new(),
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => {
+            let (brightness, rgb) = match c.mode {
+                Mode::Colour | Mode::Custom => (raw_brightness(c.level), c.hue.rgb()),
+                Mode::Off | Mode::Battery => (0, (0, 0, 0)),
+            };
+            vec![Step::BaseOsSticks { brightness, right: rgb, left: rgb }]
+        }
+    }
+}
+
+/// Ephemeral ambient colour plan (never writes `system.cfg`, never calls `ledcontrol`).
+pub fn ambient_plan_for(kind: Kind, level: usize, rgb: (u8, u8, u8), custom: bool) -> Vec<Step> {
+    #[cfg(feature = "brick")]
+    if crate::device::brick() {
+        let percent = LEVELS[level.min(LEVELS.len() - 1)];
+        let look = crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(rgb), percent);
+        return vec![Step::Look(if custom { look.with_lights() } else { look })];
+    }
+    let _ = custom;
+    match kind {
+        Kind::H700 { sticks: false } => Vec::new(),
+        Kind::H700 { sticks: true } | Kind::Scripts | Kind::Rk3576 => vec![Step::Run {
+            program: STICKS,
+            args: sticks_args(level, rgb),
+            needed: true,
+        }],
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: false } => Vec::new(),
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => vec![Step::BaseOsSticks {
+            brightness: raw_brightness(level),
+            right: rgb,
+            left: rgb,
+        }],
+    }
+}
+
+/// Ephemeral Desk charge candlelight plan (native kernel `Effect::Breath` on Brick; direct stick step on Linux;
+/// never writes `system.cfg`, never calls `ledcontrol`).
+pub fn candlelight_plan_for(kind: Kind, step: usize) -> Vec<Step> {
+    #[cfg(feature = "brick")]
+    if crate::device::brick() {
+        let _ = step;
+        return vec![Step::Look(crate::brick_hw::candlelight_look())];
+    }
+    match kind {
+        Kind::H700 { sticks: false } => Vec::new(),
+        Kind::H700 { sticks: true } | Kind::Scripts | Kind::Rk3576 => {
+            let (raw_b, rgb) = crate::led_ambient::candle_step(step);
+            vec![Step::Run {
+                program: STICKS,
+                args: raw_sticks_args(raw_b, rgb),
+                needed: true,
+            }]
+        }
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: false } => Vec::new(),
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => {
+            let (raw_b, rgb) = crate::led_ambient::candle_step(step);
+            vec![Step::BaseOsSticks { brightness: raw_b, right: rgb, left: rgb }]
+        }
+    }
+}
+
+/// Ephemeral dark plan without touching `system.cfg` or calling `ledcontrol` (used for Desk charge `Off`).
+pub fn dark_plan_for(kind: Kind) -> Vec<Step> {
+    #[cfg(feature = "brick")]
+    if crate::device::brick() {
+        return vec![Step::Look(crate::brick_hw::Look::OFF)];
+    }
+    match kind {
+        Kind::H700 { sticks: false } => Vec::new(),
+        Kind::H700 { sticks: true } | Kind::Scripts | Kind::Rk3576 => vec![Step::Run {
+            program: STICKS,
+            args: DARK.iter().map(|s| s.to_string()).collect(),
+            needed: true,
+        }],
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: false } => Vec::new(),
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => vec![Step::BaseOsSticks {
+            brightness: 0,
+            right: (0, 0, 0),
+            left: (0, 0, 0),
+        }],
     }
 }
 
@@ -487,6 +679,14 @@ pub fn lights_plan(level: usize, rgb: (u8, u8, u8)) -> Vec<Step> {
     if crate::device::brick() {
         let percent = LEVELS[level.min(LEVELS.len() - 1)];
         return vec![Step::Look(crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(crate::brick_hw::calm(rgb)), percent))];
+    }
+    #[cfg(feature = "brick")]
+    if crate::baseos::host() {
+        return if crate::baseos::has_stick_leds() {
+            vec![Step::BaseOsSticks { brightness: raw_brightness(level), right: rgb, left: rgb }]
+        } else {
+            Vec::new()
+        };
     }
     vec![Step::Run {
         program: STICKS,
@@ -553,6 +753,8 @@ impl Leds {
             Kind::Scripts | Kind::Rk3576 => self.root.join(LEDCONTROL).exists(),
             // Nothing to run on a model without stick lights: the first start only saves Off.
             Kind::H700 { sticks } => !sticks || self.root.join(STICKS).exists(),
+            #[cfg(feature = "brick")]
+            Kind::BaseOs { sticks } => !sticks || self.root.join(crate::baseos::LED_TTY_REL).exists(),
         }
     }
 
@@ -567,6 +769,8 @@ impl Leds {
             Kind::H700 { sticks } => sticks,
             Kind::Rk3576 => std::fs::read_dir(self.root.join(LED_CLASS))
                 .is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().ends_with(RING_SUFFIX))),
+            #[cfg(feature = "brick")]
+            Kind::BaseOs { sticks } => sticks && self.root.join(crate::baseos::LED_TTY_REL).exists(),
         }
     }
 
@@ -583,6 +787,10 @@ impl Leds {
                     let dir = self.battery.clone().unwrap_or_else(crate::battery::dir);
                     let sample = crate::battery::read(&dir, 0);
                     (crate::brick_hw::apply_look(&self.root, crate::brick_hw::battery_look(sample.as_ref(), *percent)), true)
+                }
+                #[cfg(feature = "brick")]
+                Step::BaseOsSticks { brightness, right, left } => {
+                    (crate::baseos::write_stick_leds_under(&self.root, *brightness, *right, *left), true)
                 }
             };
             if !ok && needed {
@@ -724,7 +932,13 @@ pub fn restore_power_light_once(leds: &Leds, data_dir: &Path) -> PowerLight {
 /// choice the rings don't. The steps of the choice in `data_dir` as it is when they are planned; nothing elsewhere or
 /// without a saved choice. Run through the worker as `Job::Saved`, so a choice made on the page meanwhile is never undone.
 pub fn saved_plan(kind: Kind, data_dir: &Path) -> Vec<Step> {
-    if kind != (Kind::H700 { sticks: true }) {
+    let reapplies = match kind {
+        Kind::H700 { sticks: true } => true,
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => true,
+        _ => false,
+    };
+    if !reapplies {
         return Vec::new();
     }
     let Some(mut c) = Config::load(data_dir) else { return Vec::new() };
@@ -741,7 +955,13 @@ pub fn first_start(data_dir: &Path) {
     let leds = Leds::system();
     let p = restore_power_light_once(&leds, data_dir);
     let r = default_off_if_unset(&leds, data_dir);
-    let rings = r == FirstStart::Configured && leds.kind() == (Kind::H700 { sticks: true });
+    let has_rings = match leds.kind() {
+        Kind::H700 { sticks: true } => true,
+        #[cfg(feature = "brick")]
+        Kind::BaseOs { sticks: true } => true,
+        _ => false,
+    };
+    let rings = r == FirstStart::Configured && has_rings;
     if rings {
         let _ = SAVED_IN.set(data_dir.to_path_buf());
         apply_in_background(Job::Saved);
@@ -759,6 +979,12 @@ pub enum Job {
     Choice(Config),
     /// Colours straight to the sticks, nothing stored: a game's own colour when it starts, the menu colour when it ends.
     Direct(usize, (u8, u8, u8)),
+    /// Live shelf or in-game ambient cover/console colour (ephemeral, never touches `system.cfg` or `ledcontrol`).
+    Ambient { level: usize, rgb: (u8, u8, u8), custom: bool, glide: bool },
+    /// Warm Desk charge candlelight (native kernel `Effect::Breath` on Brick; ultra-low-overhead 4 s step on H700/Linux).
+    Candlelight { step: usize },
+    /// Ephemeral dark (Desk charge `Off` or temporary blackout without mutating saved config).
+    Dark,
     /// The choice saved in pocket-ui's data folder as it is when the job runs (`saved_plan`): the start's re-apply on an
     /// H700. A choice made on the page meanwhile was saved before its own job was queued, so the rings always end on it.
     Saved,
@@ -777,7 +1003,16 @@ impl Job {
         match self {
             Job::Choice(c) => plan_for(kind, &c),
             Job::Saved => SAVED_IN.get().map_or_else(Vec::new, |d| saved_plan(kind, d)),
-            Job::Direct(level, rgb) => lights_plan(level, rgb),
+            Job::Direct(level, rgb) => {
+                if kind == (Kind::H700 { sticks: false }) {
+                    Vec::new()
+                } else {
+                    lights_plan(level, rgb)
+                }
+            }
+            Job::Ambient { level, rgb, custom, .. } => ambient_plan_for(kind, level, rgb, custom),
+            Job::Candlelight { step } => candlelight_plan_for(kind, step),
+            Job::Dark => dark_plan_for(kind),
             #[cfg(feature = "brick")]
             Job::DirectCustom(level, rgb) => lights_plan_custom(level, rgb),
         }
@@ -799,6 +1034,11 @@ impl Queue {
         !std::mem::replace(&mut self.running, true)
     }
 
+    /// True when a newer job is already waiting to overtake the current work.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The worker's next job; `None` (and the worker ends) when nothing waits.
     pub fn next(&mut self) -> Option<Job> {
         let job = self.pending.take();
@@ -810,6 +1050,9 @@ impl Queue {
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue { pending: None, running: false });
+static LAST_AMBIENT_RGB: Mutex<Option<(u8, u8, u8)>> = Mutex::new(None);
+/// Minimum interval between direct H700 serial stick-ring writes so `/dev/ttyS2` never stutters.
+const H700_MIN_DIRECT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// Applies `job` on a thread of its own.
 pub fn apply_in_background(job: Job) {
@@ -819,9 +1062,89 @@ pub fn apply_in_background(job: Job) {
     }
     std::thread::spawn(|| {
         let leds = Leds::system();
+        let kind = leds.kind();
+        let mut last_direct_at: Option<std::time::Instant> = None;
         while let Some(job) = QUEUE.lock().ok().and_then(|mut q| q.next()) {
-            if !leds.run(&job.steps_for(leds.kind())) {
-                eprintln!("leds: {job:?} failed");
+            match job {
+                Job::Ambient { level, rgb, custom, glide } => {
+                    // Brick sysfs glide: 6 small 30 ms steps on the worker thread, aborting at once on
+                    // any newer queued job or FN switch LED blackout (`LED_OVERRIDE_OFF`).
+                    #[cfg(feature = "brick")]
+                    if crate::device::brick() {
+                        let prev = LAST_AMBIENT_RGB.lock().ok().and_then(|g| *g);
+                        if glide {
+                            if let Some(from) = prev.filter(|&p| p != rgb) {
+                                let percent = LEVELS[level.min(LEVELS.len() - 1)];
+                                const STEPS: u32 = 6;
+                                let mut aborted = false;
+                                for s in 1..=STEPS {
+                                    if QUEUE.lock().is_ok_and(|q| q.has_pending()) {
+                                        aborted = true;
+                                        break;
+                                    }
+                                    if crate::brick_hw::led_override_off() {
+                                        let _ = leds.run(&[Step::Look(crate::brick_hw::Look::OFF)]);
+                                        aborted = true;
+                                        break;
+                                    }
+                                    let lerp = |a: u8, b: u8| {
+                                        ((a as i32) + ((b as i32 - a as i32) * s as i32) / STEPS as i32) as u8
+                                    };
+                                    let cur = (lerp(from.0, rgb.0), lerp(from.1, rgb.1), lerp(from.2, rgb.2));
+                                    let look = crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(cur), percent);
+                                    let look = if custom { look.with_lights() } else { look };
+                                    if !leds.run(&[Step::Look(look)]) {
+                                        eprintln!("leds: ambient glide step {s} failed");
+                                        break;
+                                    }
+                                    if let Ok(mut g) = LAST_AMBIENT_RGB.lock() {
+                                        *g = Some(cur);
+                                    }
+                                    if s < STEPS {
+                                        std::thread::sleep(std::time::Duration::from_millis(30));
+                                    }
+                                }
+                                if aborted {
+                                    continue;
+                                }
+                                continue;
+                            }
+                        }
+                        if !leds.run(&job.steps_for(kind)) {
+                            eprintln!("leds: {job:?} failed");
+                        } else if let Ok(mut g) = LAST_AMBIENT_RGB.lock() {
+                            *g = Some(rgb);
+                        }
+                        continue;
+                    }
+                    let _ = (level, custom, glide);
+                    // H700 stick rings use `/dev/ttyS2`: single rate-limited write, never multi-step fork storms.
+                    if matches!(kind, Kind::H700 { sticks: true }) {
+                        if let Some(prev_at) = last_direct_at {
+                            let elapsed = prev_at.elapsed();
+                            if elapsed < H700_MIN_DIRECT_INTERVAL {
+                                std::thread::sleep(H700_MIN_DIRECT_INTERVAL - elapsed);
+                                if QUEUE.lock().is_ok_and(|q| q.has_pending()) {
+                                    continue;
+                                }
+                            }
+                        }
+                        last_direct_at = Some(std::time::Instant::now());
+                    }
+                    if !leds.run(&job.steps_for(kind)) {
+                        eprintln!("leds: {job:?} failed");
+                    } else if let Ok(mut g) = LAST_AMBIENT_RGB.lock() {
+                        *g = Some(rgb);
+                    }
+                }
+                other => {
+                    if let Ok(mut g) = LAST_AMBIENT_RGB.lock() {
+                        *g = None;
+                    }
+                    if !leds.run(&other.steps_for(kind)) {
+                        eprintln!("leds: {other:?} failed");
+                    }
+                }
             }
         }
     });
@@ -1081,6 +1404,7 @@ mod tests {
                 mode: Mode::Colour,
                 hue: Hue::Blue,
                 level: 3,
+                desk_light: DeskLight::Candlelight,
                 version: 0,
             })
         );
@@ -1497,5 +1821,171 @@ mod tests {
         assert_eq!(q.next(), Some(Job::Choice(c)), "b was overtaken");
         assert_eq!(q.next(), None);
         assert!(q.push(Job::Direct(1, (0, 0, 0))), "the worker ended: the next push starts a new one");
+    }
+
+    #[cfg(all(unix, feature = "brick"))]
+    #[test]
+    fn baseos_stick_led_backend_plans_and_writes_uart_frames_and_skips_non_led_models() {
+        let root = dir("baseos-rings");
+        let tty = root.join(crate::baseos::LED_TTY_REL);
+        let mcu = root.join(crate::baseos::LED_MCU_PWR_REL);
+        std::fs::create_dir_all(tty.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(mcu.parent().unwrap()).unwrap();
+        std::fs::write(&tty, b"").unwrap();
+        std::fs::write(&mcu, "0\n").unwrap();
+
+        let leds = Leds::with_root(&root);
+        let with_rings = Kind::BaseOs { sticks: true };
+        let without_rings = Kind::BaseOs { sticks: false };
+
+        assert_eq!(with_rings.modes(), [Mode::Off, Mode::Colour]);
+        assert!(plan_for(without_rings, &colour(Hue::Blue, 1)).is_empty());
+
+        let steps = plan_for(with_rings, &colour(Hue::Teal, 2));
+        assert_eq!(
+            steps,
+            vec![Step::BaseOsSticks {
+                brightness: raw_brightness(2),
+                right: Hue::Teal.rgb(),
+                left: Hue::Teal.rgb(),
+            }]
+        );
+        assert!(leds.run(&steps));
+        assert_eq!(std::fs::read_to_string(&mcu).unwrap().trim(), "1");
+        assert_eq!(
+            std::fs::read(&tty).unwrap(),
+            crate::baseos::stick_led_solid_frame(raw_brightness(2), Hue::Teal.rgb(), Hue::Teal.rgb())
+        );
+
+        // Off or unsupported Battery mode turns off the rings and drops mcu_pwr
+        std::fs::write(&tty, b"").unwrap();
+        let off_steps = plan_for(with_rings, &Config { mode: Mode::Battery, ..Config::default() });
+        assert!(leds.run(&off_steps));
+        assert_eq!(std::fs::read_to_string(&mcu).unwrap().trim(), "0");
+        assert_eq!(
+            std::fs::read(&tty).unwrap(),
+            crate::baseos::stick_led_solid_frame(0, (0, 0, 0), (0, 0, 0))
+        );
+
+        // saved_plan reapplies stored choice on RG40XX/CubeXX and skips non-LED models
+        let data = dir("baseos-rings-data");
+        colour(Hue::Violet, 3).save(&data);
+        assert_eq!(
+            saved_plan(with_rings, &data),
+            vec![Step::BaseOsSticks {
+                brightness: raw_brightness(3),
+                right: Hue::Violet.rgb(),
+                left: Hue::Violet.rgb(),
+            }]
+        );
+        assert!(saved_plan(without_rings, &data).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn h700_ambient_and_candlelight_never_call_ledcontrol_and_never_touch_system_cfg() {
+        let root = fake_h700("h700-ambient-candle", true);
+        let leds = Leds::with_root(&root);
+        let kind = leds.kind();
+        assert_eq!(kind, Kind::H700 { sticks: true });
+
+        // Pre-seed system.cfg so we prove ambient, candlelight, and ephemeral dark leave it untouched.
+        let initial_cfg = "analogsticks.led=127 255 150 60 255 150 60\n";
+        std::fs::write(
+            root.join(crate::system_cfg::PATH.trim_start_matches('/')),
+            initial_cfg,
+        )
+        .unwrap();
+
+        assert!(leds.run(
+            &Job::Ambient {
+                level: 2,
+                rgb: (80, 210, 255),
+                custom: false,
+                glide: true,
+            }
+            .steps_for(kind)
+        ));
+        for step in 0..4 {
+            assert!(leds.run(&Job::Candlelight { step }.steps_for(kind)));
+        }
+        assert!(leds.run(&Job::Dark.steps_for(kind)));
+
+        let logged = calls(&root);
+        assert_eq!(logged.len(), 6, "1 ambient + 4 candlelight + 1 dark: {logged:?}");
+        assert!(
+            logged.iter().all(|c| c.split_whitespace().next() == Some("analog_sticks_ledcontrol")),
+            "H700 must ONLY invoke analog_sticks_ledcontrol, never ledcontrol: {logged:?}"
+        );
+        assert!(
+            logged.iter().all(|c| c.split_whitespace().next() != Some("ledcontrol")),
+            "H700 must NEVER invoke ledcontrol: {logged:?}"
+        );
+        assert_eq!(
+            system_cfg(&root),
+            initial_cfg,
+            "ephemeral ambient/candlelight/dark writes must never mutate system.cfg"
+        );
+        assert_eq!(logged[0], "analog_sticks_ledcontrol 191 80 210 255 80 210 255");
+        assert_eq!(logged[1], "analog_sticks_ledcontrol 45 255 110 22 255 110 22");
+        assert_eq!(logged[2], "analog_sticks_ledcontrol 58 255 128 30 255 128 30");
+        assert_eq!(logged[5], "analog_sticks_ledcontrol 0 0 0 0 0 0 0");
+
+        // An H700 without stick rings executes ZERO commands for ambient, candlelight, and dark.
+        let plain = fake_h700("h700-no-rings-ambient", false);
+        let plain_leds = Leds::with_root(&plain);
+        let pk = plain_leds.kind();
+        assert!(plain_leds.run(&Job::Ambient { level: 1, rgb: (255, 120, 40), custom: false, glide: false }.steps_for(pk)));
+        assert!(plain_leds.run(&Job::Candlelight { step: 0 }.steps_for(pk)));
+        assert!(plain_leds.run(&Job::Dark.steps_for(pk)));
+        assert!(calls(&plain).is_empty());
+    }
+
+    #[test]
+    fn desk_light_persists_and_migrates_leniently_from_v2() {
+        let data = dir("desk-light-persist");
+        // Existing v2 file without `desk_light` loads cleanly with default Candlelight and preserves explicit Colour.
+        std::fs::write(data.join(FILE), r#"{"mode":"colour","hue":"game","level":2,"version":2}"#).unwrap();
+        let mut loaded = Config::load(&data).unwrap();
+        assert_eq!(loaded.mode, Mode::Colour);
+        assert_eq!(loaded.hue, Hue::Game);
+        assert_eq!(loaded.desk_light, DeskLight::Candlelight);
+        assert!(!loaded.normalize_for_board(true, true), "v2 explicit Colour must not be re-promoted to Custom");
+        assert_eq!(loaded.mode, Mode::Colour);
+        assert_eq!(loaded.version, VERSION);
+
+        // Stepping through DeskLight visits Candlelight -> Keep -> Off -> Candlelight.
+        loaded.step_desk_light(1);
+        assert_eq!(loaded.desk_light, DeskLight::Keep);
+        loaded.step_desk_light(1);
+        assert_eq!(loaded.desk_light, DeskLight::Off);
+        loaded.step_desk_light(1);
+        assert_eq!(loaded.desk_light, DeskLight::Candlelight);
+
+        loaded.desk_light = DeskLight::Off;
+        loaded.save(&data);
+        assert_eq!(Config::load(&data).unwrap().desk_light, DeskLight::Off);
+
+        // Unknown future desk_light falls back leniently to Candlelight without losing mode/hue.
+        std::fs::write(data.join(FILE), r#"{"mode":"colour","hue":"rose","level":3,"desk_light":"lava"}"#).unwrap();
+        let future = Config::load(&data).unwrap();
+        assert_eq!(future.mode, Mode::Colour);
+        assert_eq!(future.hue, Hue::Rose);
+        assert_eq!(future.desk_light, DeskLight::Candlelight);
+    }
+
+    #[test]
+    fn calm_ambient_handles_dark_pale_and_vivid_covers() {
+        // Dark cover falls back to cozy warm amber.
+        assert_eq!(calm_ambient((10, 12, 15), None), (210, 155, 95));
+        // Pale monochrome cover blends in 35% of the console stripe (e.g. Game Boy green).
+        let tinted = calm_ambient((180, 180, 180), Some((40, 200, 90)));
+        assert!(tinted.1 > tinted.0 + 15 && tinted.1 > tinted.2 + 10, "expected green console tint, got {tinted:?}");
+        // Vivid red cover stays clearly red.
+        let red = calm_ambient((210, 35, 30), Some((30, 90, 255)));
+        assert!(red.0 > red.1 + 120 && red.0 > red.2 + 120, "expected vivid red, got {red:?}");
+        // Pure harsh white softens toward warm amber.
+        let white = calm_ambient((255, 255, 255), None);
+        assert!(white.0 >= white.1 && white.1 > white.2, "expected softened warm white, got {white:?}");
     }
 }

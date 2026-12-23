@@ -68,7 +68,7 @@ impl Sensors {
         Sensors {
             hottest: hottest_zone(root).filter(|t| *t > 0),
             fan_rpm: fan.as_ref().and_then(|d| read_i64(&d.join("fan1_input"))).filter(|v| *v >= 0),
-            fan_pwm: fan.as_ref().and_then(|d| read_i64(&d.join("pwm1"))).filter(|v| *v >= 0),
+            fan_pwm: crate::perf_fan::fan_pwm_at(root).filter(|v| *v >= 0),
             #[cfg(feature = "brick")]
             percent: if shows_charge() { battery::read(battery_dir, 0).map(|b| b.capacity) } else { None },
             power: battery::read(battery_dir, 0).and_then(|b| {

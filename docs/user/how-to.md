@@ -66,6 +66,8 @@ Always do this before reflashing an SD card, since flashing erases everything on
 
 Restoring never overwrites a newer save; both versions are kept. More: [Backup & reset](settings-system.md#backup--reset).
 
+Switching to a fresh SD card? Use the **Migration bundle** in the [Web companion](web-companion.md) to carry over the in-game saves, favourites, play history, and supported settings included in the bundle on a single card (keep a separate backup of your original SD card data and ROMs before flashing), or insert your old card in slot 2 (2-SD, offered automatically during first start when an existing library is found). See [1-click migration walkthrough](coming-from.md#1-click-migration-walkthrough).
+
 On pocket-ui for Android it is Settings → System → **Save backup**: **Export saves**, then **Import saves** on the new handheld. More: [Save backup](android-mvp.md#save-backup).
 
 ![Backup & reset](pictures/backup.webp)

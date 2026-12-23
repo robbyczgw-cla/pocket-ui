@@ -833,6 +833,15 @@ ram = "1 GB"
 screen = [1024, 768]
 inches = 3.95
 
+[[device]]
+key = "smartpros"
+name = "TrimUI Smart Pro S"
+family = "brick"
+chip = "A523"
+ram = "1 GB"
+screen = [1280, 720]
+inches = 4.96
+
 # The dArkOS port
 
 [[device]]

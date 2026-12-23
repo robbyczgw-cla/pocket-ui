@@ -155,8 +155,8 @@ density is known (`type_scale::second_ppi`), with the line of what is typed and 
 where the finger is then; a touch Android takes back (`ACTION_CANCEL`, `Note::TouchCancel`) types nothing and leaves no
 key pressed. What a key types goes through `SearchPage::edit`, the same rules as the keys above (the last time's query
 goes with the first letter, Done to the list as START, refused while it is empty, Delete never closes). The gamepad types
-on: its key is lit below, and moving onto the digit row shows the `123` layer. Done (to the list), B (closing the search)
-or a game started take the keys away; `lower_keys_tick` paints the lower screen's own view again at once and the board
+on: its key is lit below, and moving onto the digit row shows the `123` layer. Done (to the list), B or SELECT (closing the
+search) or a game started take the keys away; `lower_keys_tick` paints the lower screen's own view again at once and the board
 opens as letters next time. `--snapshot second:keys[:<system>:<name>][:<moves>]` plays taps, slides, cancels and gamepad
 buttons through the touch path, `search:<state>:below` paints the screen above with the keys below
 (tests/second_screen_keys.rs).
@@ -190,3 +190,24 @@ repaints at most, `AGAIN_MS`) no lower-window frame deadline remains.
 
 The lower window keeps its own image dependencies: a decoded cover requests a frame only on the window using it.
 `POCKETUI_TRACE` records successful lower presentations as `second-frame` for idle measurements; see IDLE.md.
+
+## Compositor-agnostic contract (Sway and KWin / KDE Plasma 6)
+
+`second_screen.rs`, `display_out.rs`, `sleep.rs`, `control.rs`, and `standalone.rs` speak one shared Sway IPC wire
+protocol over `$SWAYSOCK`. On Sway handhelds (`20261001` through `20261202`), Sway serves `$SWAYSOCK` directly and
+nothing in the Sway path changes. On KDE Plasma 6 Desktop Mode and ROCKNIX `kwin-env`, the `pocket-kwin` bridge serves
+the exact same `$SWAYSOCK` contract using `src/sway_ipc_server.rs` and `src/wm_contract.rs`:
+
+- **Placement and focus:** `for_window [app_id="pocket-ui-second"] move container to output <bottom>`,
+  `fullscreen enable`, and `no_focus [app_id="pocket-ui-second"]` are deduplicated per rule, move `pocket-ui-second`
+  onto `<bottom>` fullscreen, and keep active focus on `pocket-ui` on `<top>`.
+- **Emulator handover (`Power::Emulator`):** `move scratchpad` hides `pocket-ui-second` idempotently (repeated hide
+  commands never toggle it back visible) and `scratchpad show, floating disable, fullscreen enable` restores it on
+  `<bottom>` without stealing focus from `<top>`.
+- **Outputs, hotplug, DPMS, and screenshots:** `GET_OUTPUTS`, `GET_WORKSPACES`, `SUBSCRIBE ["output"]` with
+  `EVENT_OUTPUT`, `output <name|*> power on|off`, mode/transform changes, and `pocket_grab [-o <OUT>] <file>` work
+  identically across Sway and `pocket-kwin`.
+
+`tests/wm_dual_contract.rs` verifies all eight contract areas identically against both a reference Sway IPC server and
+the compiled `pocket-kwin` binary. For KDE Plasma 6 Desktop Mode (including Steam Deck Desktop Mode), isolated launcher
+and unprivileged user installer scripts live under `deploy/kwin/`.

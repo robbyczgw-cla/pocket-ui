@@ -45,3 +45,15 @@ gpsp|or-later|5819380|COPYING and source file headers: GPL-2.0-or-later; corresp
 dsperate|v3|27b9d76+286f721|src/libretro.cpp and DSperate/src/core/nds.cpp: SPDX-License-Identifier GPL-3.0-or-later; libretro API MIT, FreeBIOS BSD, fonts retain their notices
 
 armgba|or-later|a70182a|README.md "License": "GNU General Public License, version 2 or later", src/gb/*.c SPDX GPL-2.0-or-later; other src/ MPL-2.0 (mGBA-derived, LICENSES/MPL-2.0.txt), SameBoy-derived parts MIT (LICENSES/SameBoy.txt), libretro/megaduck Expat; zlib 1.3.1 linked in (zlib licence); corresponding source accompanies the bundled core
+
+np2kai|permissive|1ea561c|LICENSE: "MIT License" (https://github.com/libretro/NP2kai)
+puae|v2-only|cf9ae8b|COPYING is GNU GPL v2; puae_libretro.info declares "GPL-2.0-only" (https://github.com/libretro/libretro-uae)
+vice_x64|or-later|cd72607|vice/src/main.c: "either version 2 of the License, or (at your option) any later version"; COPYING is GPLv2 (https://github.com/libretro/vice-libretro)
+bluemsx|or-later|75de53a|license.txt: BSD-style for blueMSX files + GPL-2.0-or-later for openMSX-derived parts (https://github.com/libretro/blueMSX-libretro)
+fuse|v3|17dc553|LICENSE is GNU GPL v3; fuse_libretro.info declares "GPLv3" (https://github.com/libretro/fuse-libretro)
+cap32|or-later|53ad3c3|cap32/cap32.c: "either version 2 of the License, or (at your option) any later version" (https://github.com/libretro/libretro-cap32)
+hatari|or-later|97182f7|src/main.c: "GNU General Public License, version 2 or at your option any later version"; gpl.txt is GPLv2 (https://github.com/libretro/hatari)
+mame2003_plus|non-commercial|d4b3697|LICENSE.md (MAME 0.78 Usage and Distribution License): "MAME is free. Its source code is free. Selling either is not allowed." (https://github.com/libretro/mame2003-plus-libretro)
+opera|non-commercial|ad9d717|LICENSE (Modified GNU LGPL / FreeDO): "Any commercial uses of FreeDO sources ... is strictly forbidden without owners approval." (https://github.com/libretro/opera-libretro)
+parallel_n64|mixed-v2|df52ac4|mupen64plus-core/LICENSES: "Mupen64Plus-Core is licensed under the GNU General Public License version 2"; mupen64plus-video-gln64/src/COPYING is GPLv2; BSD/zlib/MIT subcomponents (https://github.com/libretro/parallel-n64)
+swanstation|v3|c79458a|LICENSE: "GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007" (https://github.com/libretro/swanstation)

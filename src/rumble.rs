@@ -284,10 +284,10 @@ fn tick_params() -> (u16, u16) {
     })
 }
 
-/// The dArkOS port (`darkos::host`; that module is the `brick` build's).
+/// ERM motor hosts (dArkOS and BaseOS H700 PWM rumble).
 fn dark_os() -> bool {
     #[cfg(feature = "brick")]
-    return crate::darkos::host();
+    return crate::darkos::host() || crate::baseos::host();
     #[cfg(not(feature = "brick"))]
     false
 }
@@ -621,10 +621,10 @@ mod dev {
         Some((fd, kind, name))
     }
 
-    /// Rank of a device name: the haptics motor first, then pads.
-    fn rank(name: &str) -> u8 {
+    /// Rank of a device name: built-in haptics motor first (including H700 ANBERNIC-keys), then pads.
+    pub(super) fn rank(name: &str) -> u8 {
         let n = name.to_ascii_lowercase();
-        if n.contains("haptic") || n.contains("vibra") {
+        if n.contains("haptic") || n.contains("vibra") || n == "anbernic-keys" {
             0
         } else if n.contains("pad") || n.contains("controller") || n.contains("dualsense") || n.contains("gamepad") {
             1
@@ -1164,5 +1164,17 @@ mod tests {
         assert!(load_menu_haptics(&dir));
         std::fs::write(haptics_file(&dir), "junk").unwrap();
         assert!(!load_menu_haptics(&dir));
+    }
+
+    #[test]
+    fn baseos_rumble_tick_uses_erm_pulse_and_ranks_anbernic_keys_ahead_of_bt_pads() {
+        assert_eq!(tick_default(true), (30, u16::MAX));
+        assert_eq!(tick_default(false), (22, 36000));
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(dev::rank("ANBERNIC-keys"), 0);
+            assert!(dev::rank("ANBERNIC-keys") < dev::rank("DualSense Wireless Controller"));
+            assert!(dev::rank("ANBERNIC-keys") < dev::rank("Xbox Wireless Controller"));
+        }
     }
 }

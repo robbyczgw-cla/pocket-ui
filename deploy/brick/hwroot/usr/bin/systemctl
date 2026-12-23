@@ -2,7 +2,7 @@
 # Stand-in for the `systemctl` calls pocket-ui makes for power. There is no systemd on the Brick.
 #   poweroff / reboot   sync, then the firmware's own poweroff / reboot (BusyBox)
 #   suspend             brick-suspend: radios stopped, the kernel's "mem", back awake with the radios as they were (Wi-Fi and
-#                       Bluetooth come back in the background); pocket-ui calls it only with Power button: Sleep
+#                       Bluetooth come back in the background); pocket-ui calls it for the power key's Sleep and for Sleep after
 #   start|stop|is-active tailscaled   the card's Tailscale (brick-tailscale), started at boot when Settings > Tailscale is on
 #   start|stop|is-active sshd         Remote access (brick-ssh): dropbear with the device's password
 #   start|stop|restart|is-active syncthing   save sync (brick-syncthing), started at boot when Settings > Sync is on
@@ -31,22 +31,30 @@ case "${verb:-}" in
   poweroff)
     # The lights go out with the Brick (the driver keeps its last effect on while the board powers down otherwise).
     LA=${BRICK_LED_ANIM:-/sys/class/led_anim}
-    zones="l r lr m f1 f2"
-    if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
-      # Its zones as start.sh puts them out (the single sticks l and r too), only the files its driver has.
-      for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
-      zones=
+    if [ "${POCKETUI_DEVICE:-brick}" = smartpros ]; then
+      # Smart Pro S: avoid effect=0 freeze quirk; zero RGB hex, max_scale and enable.
+      for z in l r m; do [ ! -e "$LA/effect_rgb_hex_$z" ] || echo 000000 >"$LA/effect_rgb_hex_$z" 2>/dev/null; done
+      [ ! -e "$LA/max_scale" ] || echo 0 >"$LA/max_scale" 2>/dev/null
+      [ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
+      [ ! -e "$LA/enable" ] || echo 0 >"$LA/enable" 2>/dev/null
+    else
+      zones="l r lr m f1 f2"
+      if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
+        # Its zones as start.sh puts them out (the single sticks l and r too), only the files its driver has.
+        for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
+        zones=
+      fi
+      for z in $zones; do echo 0 >"$LA/effect_$z" 2>/dev/null; done
+      echo 0 >"$LA/effect_enable" 2>/dev/null
+      echo 0 >"$LA/max_scale" 2>/dev/null
+      # The Brick Pro's other brightness files (stick rings, F keys, shoulders: docs/TRIMUI-BRICK-PRO.md).
+      if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
+        for s in max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$s" ] || echo 0 >"$LA/$s" 2>/dev/null; done
+      fi
+      # and the driver's raw picture, which glows on past the effects (23 LEDs; 03.11.)
+      echo 0 >"$LA/anim_frames_enable" 2>/dev/null
+      [ "${POCKETUI_DEVICE:-brick}" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
     fi
-    for z in $zones; do echo 0 >"$LA/effect_$z" 2>/dev/null; done
-    echo 0 >"$LA/effect_enable" 2>/dev/null
-    echo 0 >"$LA/max_scale" 2>/dev/null
-    # The Brick Pro's other brightness files (stick rings, F keys, shoulders: docs/TRIMUI-BRICK-PRO.md).
-    if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
-      for s in max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$s" ] || echo 0 >"$LA/$s" 2>/dev/null; done
-    fi
-    # and the driver's raw picture, which glows on past the effects (23 LEDs; 03.11.)
-    echo 0 >"$LA/anim_frames_enable" 2>/dev/null
-    [ "${POCKETUI_DEVICE:-brick}" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
     ${BRICK_SYNC:-sync}; ${BRICK_POWEROFF:-poweroff} ;;
   reboot) ${BRICK_SYNC:-sync}; ${BRICK_REBOOT:-reboot} ;;
   suspend)

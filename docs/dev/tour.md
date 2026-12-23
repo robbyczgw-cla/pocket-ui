@@ -64,7 +64,7 @@ three pages (`src/update_tour.rs`, one consistent tour instead of a card per fea
    the page leaves), its values as pills, the line of the chosen value (`update_tour::VALUE_LINES`) and the way to the
    setting. When the selection differs from the static picture, the badge names the value shown
    (`Values::preview_value`, or On for a switch). The lower screen picture shows Game info. A choice in
-   `update_tour::LIVE` (0.9.0: `seasons`) shows the player's own Home instead, with the value chosen, painted by the
+   `update_tour::LIVE` (0.9.0: `seasons`, 1.0.0: `look_100`) shows the player's own Home instead, with the value chosen, painted by the
    shelf's own code at the screen's size in the frame the value changes (`App::tour_live_preview`, `UpdateTour::wants_live`
    / `give_live`), so it shows exactly what Home will (no badge then); in a look Seasons doesn't decorate (Split, Easy)
    the registry's picture stays. `tests/seasons_calm.rs` checks its pieces against Home's.
@@ -87,6 +87,11 @@ Dev builds report Cargo's version; to see the tour, build with `POCKETUI_VERSION
 0.9 stay reachable as `--snapshot tour-card:<ids>` (the text-fit test of their ScreenScraper picker); `try_it` is not used
 by the tour.
 For an update with more than six notes and no choices, the tour uses up to three pages of three notes each. The 0.11.0 tour shows Room companion large (Off, Cat, Jack Russell, Maltese; its picture follows the value, `update_tour::BY_VALUE`), Firefly theme and Desk charge mode as rows, and six notes. Firefly's "Keep current" gives back the theme the tour started on (`Switches::colours_before`); the row is left out while Firefly is on already.
+The 1.0.0 tour shows Your look large (`look_100`: Home in all four looks from `App::render_look_previews`, painted once and
+kept; left out while the Cabinet is on, `App::tour_offers`), Pocket TV as the row under it, and at most six notes. The last
+note is the platform's own: `features::in_this_build_for` gives `trimui_leds` handhelds the lights, Android TV dock mode and
+every other Linux handheld the library import. An entry whose id is not its Settings row's key names that row in
+`features::row_key`, so it is hidden wherever the row is.
 
 **Writing an entry for the tour:** a title a beginner understands, a `line` of one sentence that says what it does (no
 feature names, no emulator names), the place in Settings; a hint-only feature puts its place into `line` if it matters.

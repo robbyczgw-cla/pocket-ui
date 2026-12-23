@@ -51,7 +51,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameMeta {
     #[serde(default)]
     pub status: Status,
@@ -95,7 +95,7 @@ fn is_zero(n: &u8) -> bool {
 }
 
 /// A label the player made ("Couch co-op", "Before bed"). The list's order is the order they are shown in.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sticker {
     pub id: u32,
     pub name: String,
@@ -121,6 +121,7 @@ struct File {
     preferred: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Default)]
 pub struct LibraryMeta {
     file: PathBuf,
     games: BTreeMap<String, GameMeta>,
@@ -128,6 +129,36 @@ pub struct LibraryMeta {
     preferred: BTreeMap<String, String>,
     /// In-memory artwork revision. A fresh load gets a fresh token too, even if the previous instance had edits.
     case_generation: u64,
+}
+
+/// What a migration takes from another card's `library.json` ([`LibraryMeta::read_foreign`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Foreign {
+    pub games: Vec<(PathBuf, GameMeta)>,
+    /// The stickers the games' ids mean.
+    pub stickers: Vec<Sticker>,
+    /// Work key -> path, as [`LibraryMeta::preferred`].
+    pub preferred: BTreeMap<String, String>,
+}
+
+impl Foreign {
+    /// Whether it adds nothing. Stickers alone, on no game, are nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many games and preferred versions it has something for.
+    pub fn len(&self) -> usize {
+        self.games.len() + self.preferred.len()
+    }
+
+    /// The part of it that would change `own` ([`LibraryMeta::add_foreign`]).
+    pub fn new_to(mut self, own: &LibraryMeta) -> Foreign {
+        let (games, preferred) = own.clone().take_in(&self);
+        self.games = games.into_iter().map(|i| self.games[i].clone()).collect();
+        self.preferred.retain(|work, _| preferred.contains(work));
+        self
+    }
 }
 
 fn next_case_generation() -> u64 {
@@ -139,7 +170,106 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Whether an entry of `preferred` is one: a work's key (gamedb's QID, `Q761815`) and the path of a game's file.
+fn is_preferred(work: &str, path: &str) -> bool {
+    let qid = work.strip_prefix('Q').is_some_and(|n| (1..=12).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    qid && path.starts_with('/') && path.len() <= 4096 && !path.contains("//") && !path.contains('@') && !path.contains(char::is_control)
+}
+
 impl LibraryMeta {
+    /// A `library.json` as this version would write it: every field it knows, none it doesn't (`migration_data::clean`).
+    pub fn known_json(raw: &serde_json::Value) -> Result<serde_json::Value, serde_json::Error> {
+        let mut file = File::deserialize(raw)?;
+        file.preferred.retain(|work, path| is_preferred(work, path));
+        // A game's key is its file's path; anything else in its place is no game.
+        file.games.retain(|path, _| path.contains('/'));
+        serde_json::to_value(file)
+    }
+
+    /// The parts of another card's `library.json` a migration takes over; None when it is no such file. An entry that can't
+    /// be read whole (a value of another version) still gives its rating and whether the game is hidden.
+    pub fn read_foreign(text: &str) -> Option<Foreign> {
+        let raw: serde_json::Value = serde_json::from_str(text).ok()?;
+        let games = raw.get("games").and_then(|v| v.as_object()).or_else(|| raw.as_object())?;
+        let games = games.iter().filter(|(_, v)| v.is_object()).map(|(path, v)| {
+            let meta = GameMeta::deserialize(v).unwrap_or_else(|_| GameMeta {
+                rating: v["rating"].as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
+                hidden: v["hidden"].as_bool().unwrap_or(false),
+                ..Default::default()
+            });
+            (PathBuf::from(path), meta)
+        });
+        let games = games.collect();
+        let part = |key: &str| raw.get(key).cloned().unwrap_or_default();
+        let mut preferred: BTreeMap<String, String> = serde_json::from_value(part("preferred")).unwrap_or_default();
+        preferred.retain(|work, path| is_preferred(work, path));
+        Some(Foreign { games, stickers: serde_json::from_value(part("stickers")).unwrap_or_default(), preferred })
+    }
+
+    /// Adds what another card's library knew (its games already at their paths here), in memory: only what is still open here
+    /// is filled in, so the player's own words stay, and doing it twice changes nothing more. A sticker is the one of the
+    /// same name. Returns how many games and preferred versions changed.
+    pub fn add_foreign(&mut self, from: &Foreign) -> usize {
+        let (games, preferred) = self.take_in(from);
+        games.len() + preferred.len()
+    }
+
+    /// [`Self::add_foreign`]: which of `from.games` changed something, and the works that got a preferred version.
+    fn take_in(&mut self, from: &Foreign) -> (Vec<usize>, Vec<String>) {
+        let (mut games, mut preferred) = (Vec::new(), Vec::new());
+        let mut ids: BTreeMap<u32, u32> = BTreeMap::new();
+        for (i, (path, meta)) in from.games.iter().enumerate() {
+            let mut meta = meta.clone();
+            meta.stickers = meta.stickers.iter().filter_map(|id| self.sticker_here(*id, from, &mut ids)).collect();
+            let before = self.get(path);
+            let mut after = before.clone();
+            // The larger of the two totals: they may count the same play.
+            let (sessions, secs) = (before.sessions.max(meta.sessions), before.secs.max(meta.secs));
+            merge_meta(&mut after, meta);
+            (after.sessions, after.secs) = (sessions, secs);
+            after.rating = after.rating.min(RATING_MAX);
+            if after != before {
+                self.games.insert(key(path), after);
+                games.push(i);
+            }
+        }
+        for (work, path) in &from.preferred {
+            if !self.preferred.contains_key(work) {
+                self.preferred.insert(work.clone(), path.clone());
+                preferred.push(work.clone());
+            }
+        }
+        if !games.is_empty() || !preferred.is_empty() {
+            self.case_generation = next_case_generation();
+        }
+        (games, preferred)
+    }
+
+    /// This library as another one takes it over ([`Self::add_foreign`]).
+    pub fn as_foreign(&self) -> Foreign {
+        let games = self.games.iter().map(|(path, meta)| (PathBuf::from(path), meta.clone())).collect();
+        Foreign { games, stickers: self.stickers.clone(), preferred: self.preferred.clone() }
+    }
+
+    /// This library's id of the sticker `id` of `from`, made when no sticker here has its name. None: `from` has no such one.
+    fn sticker_here(&mut self, id: u32, from: &Foreign, ids: &mut BTreeMap<u32, u32>) -> Option<u32> {
+        if let Some(here) = ids.get(&id) {
+            return Some(*here);
+        }
+        let theirs = from.stickers.iter().find(|s| s.id == id)?;
+        let name = clean_name(&theirs.name);
+        let here = match self.stickers.iter().find(|s| s.name.eq_ignore_ascii_case(&name)) {
+            Some(s) => s.id,
+            None => {
+                let new = self.stickers.iter().map(|s| s.id + 1).max().unwrap_or(1);
+                self.stickers.push(Sticker { id: new, name, pinned: theirs.pinned });
+                new
+            }
+        };
+        ids.insert(id, here);
+        Some(here)
+    }
+
     pub fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("library.json");
         let f = crate::fsutil::read_json_or_backup::<File>(&file).unwrap_or_default();
@@ -463,6 +593,57 @@ impl LibraryMeta {
         self.save()
     }
 
+    /// Rewrites matching ROM path keys in `games` and `preferred` atomically (for example when an Android folder upgrades
+    /// from document placeholders to direct paths), merging non-destructively if the destination key already has metadata.
+    /// Restores the in-memory state on write failure.
+    pub fn remap_paths(&mut self, remap: &std::collections::HashMap<PathBuf, PathBuf>) -> io::Result<bool> {
+        if remap.is_empty() {
+            return Ok(false);
+        }
+        let str_remap: std::collections::HashMap<String, String> = remap
+            .iter()
+            .filter_map(|(old, new)| {
+                let (ok, nk) = (key(old), key(new));
+                (ok != nk).then_some((ok, nk))
+            })
+            .collect();
+        if str_remap.is_empty() {
+            return Ok(false);
+        }
+        let touches_games = self.games.keys().any(|k| str_remap.contains_key(k));
+        let touches_preferred = self.preferred.values().any(|v| str_remap.contains_key(v));
+        if !touches_games && !touches_preferred {
+            return Ok(false);
+        }
+        let before_games = self.games.clone();
+        let before_preferred = self.preferred.clone();
+        for (old_k, new_k) in &str_remap {
+            let Some(old_meta) = self.games.remove(old_k) else { continue };
+            match self.games.entry(new_k.clone()) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(old_meta);
+                }
+                std::collections::btree_map::Entry::Occupied(mut o) => {
+                    merge_meta(o.get_mut(), old_meta);
+                }
+            }
+        }
+        for val in self.preferred.values_mut() {
+            if let Some(new_k) = str_remap.get(val.as_str()) {
+                *val = new_k.clone();
+            }
+        }
+        self.case_generation = next_case_generation();
+        match self.save() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.games = before_games;
+                self.preferred = before_preferred;
+                Err(e)
+            }
+        }
+    }
+
     /// `save_sessions` on the card writer (`fsutil::write_json_soon`): a game's end doesn't wait for the card.
     pub fn save_sessions_soon(&self) {
         crate::fsutil::write_json_soon(&self.file, &self.contents());
@@ -478,6 +659,37 @@ impl LibraryMeta {
             .collect();
         File { version: VERSION, games, stickers: self.stickers.clone(), preferred: self.preferred.clone() }
     }
+}
+
+/// Merges `src` into `dst` without discarding existing player edits on `dst`.
+fn merge_meta(dst: &mut GameMeta, src: GameMeta) {
+    if !dst.status_set && (src.status_set || src.status != Status::NotStarted) {
+        dst.status = src.status;
+        dst.status_set = src.status_set;
+    }
+    if dst.note.is_empty() && !src.note.is_empty() {
+        dst.note = src.note;
+    }
+    dst.sessions = dst.sessions.saturating_add(src.sessions);
+    dst.secs = dst.secs.saturating_add(src.secs);
+    if dst.choice.is_none() {
+        dst.choice = src.choice;
+    }
+    for id in src.stickers {
+        if !dst.stickers.contains(&id) {
+            dst.stickers.push(id);
+        }
+    }
+    if dst.rating == 0 {
+        dst.rating = src.rating;
+    }
+    dst.hidden |= src.hidden;
+    dst.case.completed |= src.case.completed;
+    dst.case.hundred |= src.case.hundred;
+    dst.case.favourite |= src.case.favourite;
+    dst.case.playing |= src.case.playing;
+    dst.case.goty = dst.case.goty.or(src.case.goty);
+    dst.unwrapped |= src.unwrapped;
 }
 
 /// The hidden games of `data_dir`'s library.json, for a thread that reads the game list (`library_cache`, the web
@@ -847,5 +1059,53 @@ mod tests {
         let m = LibraryMeta::load(&d);
         assert_eq!(m.status(Path::new(TETRIS)), Status::Completed);
         assert_eq!(m.get(Path::new(TETRIS)).sessions, 0);
+    }
+
+    /// Another card's library: what is open here is filled in, the player's own words here stay, and twice is once.
+    #[test]
+    fn another_cards_library_fills_what_is_open_here() {
+        let d = dir("foreign");
+        let mut m = LibraryMeta::load(&d);
+        m.set_note(Path::new(TETRIS), "mine").unwrap();
+        let theirs = serde_json::json!({
+            "version": 9, "future": {"x": 1},
+            "games": {
+                TETRIS: {"note": "theirs", "hidden": true, "stickers": [7], "sessions": 3, "secs": 900, "rating": 200},
+                ZELDA: {"status": "completed", "status_set": true, "unwrapped": true, "note": 5, "rating": 4, "hidden": true},
+                "/r/new.gb": {"favourite_colour": "red"},
+            },
+            "stickers": [{"id": 7, "name": "Couch", "pinned": true}, {"id": 8, "name": "Unused"}],
+            "preferred": {"Q1": TETRIS},
+        });
+        let from = LibraryMeta::read_foreign(&theirs.to_string()).unwrap();
+        let new = from.clone().new_to(&m);
+        assert_eq!((new.games.len(), new.preferred.len()), (2, 1), "a game with nothing known is not counted: {new:?}");
+        assert_eq!(m.add_foreign(&new), 3);
+        m.save_now().unwrap();
+        let m = LibraryMeta::load(&d);
+        let t = m.get(Path::new(TETRIS));
+        assert_eq!((t.note.as_str(), t.hidden, t.sessions, t.secs, t.rating), ("mine", true, 3, 900, RATING_MAX));
+        assert_eq!(m.stickers().iter().map(|s| (s.name.as_str(), s.pinned)).collect::<Vec<_>>(), [("Couch", true)]);
+        assert_eq!(t.stickers, [m.stickers()[0].id]);
+        // An entry with a value of another kind still says these two.
+        let z = m.get(Path::new(ZELDA));
+        assert_eq!((z.hidden, z.rating), (true, 4));
+        assert!(from.new_to(&m).is_empty(), "the same card has nothing new");
+        assert!(LibraryMeta::read_foreign("[]").is_none());
+    }
+
+    /// `preferred` maps a work to a game's file. Anything else under it, a token or an address, neither leaves nor arrives.
+    #[test]
+    fn only_real_preferred_versions_move() {
+        let long = format!("/{}", "x".repeat(5000));
+        let raw = serde_json::json!({"version": 2, "games": {}, "preferred": {
+            "Q761815": "/storage/roms/gb/A.gb", "romm_token": "/CANARY", "Q1": "CANARY", "Q2": "https://CANARY@example.com/",
+            "Q3": "/x://CANARY", "Q6": "//user:CANARY@host/rom", "Q7": "/roms//CANARY", "Q8": "/me@CANARY", "Qx": "/CANARY", "Q": "/CANARY", "Q1234567890123": "/CANARY", "Q4": "/a\nCANARY", "Q5": long,
+        }});
+        let want: BTreeMap<String, String> = [("Q761815".to_string(), "/storage/roms/gb/A.gb".to_string())].into();
+        assert_eq!(LibraryMeta::read_foreign(&raw.to_string()).unwrap().preferred, want);
+        let known = LibraryMeta::known_json(&raw).unwrap();
+        assert_eq!(known["preferred"], serde_json::json!(want));
+        assert!(!known.to_string().contains("CANARY"));
     }
 }

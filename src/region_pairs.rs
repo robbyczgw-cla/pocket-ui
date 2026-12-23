@@ -223,9 +223,14 @@ pub fn set_american(on: bool) {
     AMERICAN.store(on, Ordering::Relaxed);
 }
 
+/// Whether `name` is a name the pair `key` can be given.
+pub fn is_choice(key: &str, name: &str) -> bool {
+    pair(key).is_some_and(|p| p.follows.is_none() && p.names.iter().any(|n| n.id == name))
+}
+
 /// The choices saved in settings.json (an unknown pair or name is left out, the start's name stays).
 pub fn set_chosen(saved: &BTreeMap<String, String>) {
-    let clean: BTreeMap<String, String> = saved.iter().filter(|(k, v)| pair(k).is_some_and(|p| p.follows.is_none() && p.names.iter().any(|n| n.id == *v))).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let clean: BTreeMap<String, String> = saved.iter().filter(|(k, v)| is_choice(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let own = THREAD.with(|t| t.borrow_mut().as_mut().map(|(c, _)| *c = clean.clone()).is_some());
     if !own {
         if let Ok(mut c) = CHOSEN.lock() {

@@ -77,8 +77,7 @@ has no page for.
 | 🎮 | **TrimUI Brick** | 1024 × 768 | no | Played on a real Brick, 2026-11-06 |
 | 🧪 | TrimUI Smart Pro | 1280 × 720 | 2 | The Brick's card and chip (A133P); experimental, feedback welcome ([TRIMUI-SMART-PRO.md](TRIMUI-SMART-PRO.md)) |
 | 🧪 | TrimUI Brick Pro | 1024 × 768 | 2 | The Brick's card and chip (A133P); experimental, feedback welcome ([TRIMUI-BRICK-PRO.md](TRIMUI-BRICK-PRO.md)) |
-
-The Smart Pro S (TG5050, an Allwinner A523 with a Mali GPU) is not supported: the same card says so there and changes nothing.
+| 🧪 | TrimUI Smart Pro S | 1280 × 720 | 2 | Same TrimUI card on Allwinner A523 with Mali-G57 and an active fan; experimental bring-up profile |
 
 ### Rockchip RK3568: ROCKNIX RK3566 image (parked)
 

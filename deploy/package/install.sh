@@ -114,9 +114,9 @@ elif [ $ANY_ROCKNIX = 1 ]; then
 else
   die "this ROCKNIX ($ver) is older than the one pocket-ui was tested with ($TESTED_ROCKNIX). Please update ROCKNIX first (its own updater, or a fresh image from rocknix.org), then run this again"
 fi
-# ROCKNIX after 20261202 draws with KWin instead of sway, and pocket-ui needs sway (src/os_compat.rs KWIN_FINDING): said
-# plainly here, before anything is copied.
-if [ ! -e "$R/usr/bin/sway" ] && [ -e "$R/usr/bin/kwin_wayland" ]; then
+# ROCKNIX after 20261202 draws with KWin instead of sway, and pocket-ui needs sway unless the package carries
+# pocket-kwin (src/os_compat.rs KWIN_FINDING): said plainly here, before anything is copied.
+if [ ! -e "$R/usr/bin/sway" ] && [ -e "$R/usr/bin/kwin_wayland" ] && [ ! -f "$F/pocket-kwin" ]; then
   die "This ROCKNIX release ($ver) uses a new display system that pocket-ui doesn't support yet. Please use ROCKNIX 20261202, or flash the pocket-ui OS SD card from https://pocketui.xyz/install."
 fi
 model=$(tr -d '\000' <"$MODEL_FILE" 2>/dev/null)
@@ -223,6 +223,11 @@ mkdir -p "$STAGE" || die "cannot create $STAGE"
 for f in pocket-ui pocket-core pocket-splash portmaster-setup.sh; do
   cp "$F/$f" "$STAGE/$f" && chmod 755 "$STAGE/$f" || die "cannot copy $f to $STAGE"
 done
+HAS_KWIN_BRIDGE=0
+if [ -f "$F/pocket-kwin" ]; then
+  cp "$F/pocket-kwin" "$STAGE/pocket-kwin" && chmod 755 "$STAGE/pocket-kwin" || die "cannot copy pocket-kwin to $STAGE"
+  HAS_KWIN_BRIDGE=1
+fi
 [ ! -d "$F/cores" ] || cp -r "$F/cores" "$STAGE/cores" || die "cannot copy bundled cores"
 # Pass the hakuX bundle only on Xbox-capable hardware (SM8250, SM8550). Fail closed if it is
 # missing or damaged on capable hardware; weak boards skip it. The first start seeds
@@ -239,6 +244,10 @@ for b in pocket-ui pocket-core pocket-splash; do
   got=$("$STAGE/$b" --version 2>&1)
   [ "$got" = "$b $VERSION" ] || die "$b does not run here (it said: '$(printf '%s' "$got" | head -c 200)'); this system lacks what it needs"
 done
+if [ "$HAS_KWIN_BRIDGE" = 1 ]; then
+  got=$("$STAGE/pocket-kwin" --version 2>&1)
+  [ "$got" = "pocket-kwin $VERSION" ] || die "pocket-kwin does not run here (it said: '$(printf '%s' "$got" | head -c 200)'); this system lacks what it needs"
+fi
 ok "pocket-ui, pocket-core and pocket-splash $VERSION run on this system"
 
 # pocket-ui's own check of the running system: the libraries and symbol versions both programs link to, the programs
@@ -280,6 +289,9 @@ same_release() {
   for f in pocket-ui pocket-core pocket-splash portmaster-setup.sh; do
     [ -x "$REL/$f" ] && cmp -s "$STAGE/$f" "$REL/$f" || return 1
   done
+  if [ "$HAS_KWIN_BRIDGE" = 1 ]; then
+    [ -x "$REL/pocket-kwin" ] && cmp -s "$STAGE/pocket-kwin" "$REL/pocket-kwin" || return 1
+  fi
 }
 same_install() {
   [ ! -e "$APP/update-pending" ] || return 1
@@ -287,6 +299,9 @@ same_install() {
   for f in pocket-ui pocket-core portmaster-setup.sh; do
     [ "$(readlink "$APP/$f" 2>/dev/null)" = "current/$f" ] || return 1
   done
+  if [ "$HAS_KWIN_BRIDGE" = 1 ]; then
+    [ "$(readlink "$APP/pocket-kwin" 2>/dev/null)" = "current/pocket-kwin" ] || return 1
+  fi
   [ -x "$APP/run-pocket-ui.sh" ] && cmp -s "$F/run-pocket-ui.sh" "$APP/run-pocket-ui.sh" &&
     [ -x "$APP/uninstall.sh" ] && cmp -s "$HERE/uninstall.sh" "$APP/uninstall.sh" &&
     cmp -s "$F/10-pocket-ui.conf" "$DROPIN" && cmp -s "$F/pocket-splash.service" "$SPLASH" &&
@@ -348,6 +363,9 @@ fi
 for f in pocket-ui pocket-core portmaster-setup.sh; do
   atomic_link "current/$f" "$APP/$f" || die "cannot link $f"
 done
+if [ "$HAS_KWIN_BRIDGE" = 1 ]; then
+  atomic_link "current/pocket-kwin" "$APP/pocket-kwin" || die "cannot link pocket-kwin"
+fi
 # A version left half-installed by the updater would be rolled back by the launcher; this one was checked above.
 rm -f "$APP/update-pending"
 printf 'version=%s\ninstalled=%s\n' "$VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$APP/installed-by-package"

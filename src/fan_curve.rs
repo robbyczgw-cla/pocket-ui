@@ -371,11 +371,17 @@ pub struct Note {
     pub pwm: PathBuf,
     pub trips: Vec<(PathBuf, i64)>,
     pub zone_temp: PathBuf,
+    /// Direct cooling-device restore (`cur_state` path, initial state): used when there are no thermal trips.
+    pub cooling: Option<(PathBuf, i64)>,
 }
 
 impl Note {
     pub fn text(&self) -> String {
         let mut s = String::from("# pocket-ui smooth fan: what to put back (src/fan_curve.rs, deploy/run-pocket-ui.sh)\n");
+        if let Some((p, state)) = &self.cooling {
+            s.push_str(&format!("cooling {} {state}\n", p.display()));
+            return s;
+        }
         s.push_str(&format!("park {} {PARK_PWM}\n", self.pwm.display()));
         for (p, t) in &self.trips {
             s.push_str(&format!("trip {} {t}\n", p.display()));
@@ -396,13 +402,14 @@ impl Note {
         for line in text.lines() {
             let w: Vec<&str> = line.split_whitespace().collect();
             match w.as_slice() {
+                ["cooling", p, v] => n.cooling = Some((ok(p)?, v.parse().ok()?)),
                 ["park", p, _] => n.pwm = ok(p)?,
                 ["trip", p, t] => n.trips.push((ok(p)?, t.parse().ok()?)),
                 ["off-below", z, _, _] => n.zone_temp = ok(z)?,
                 _ => {}
             }
         }
-        (!n.trips.is_empty()).then_some(n)
+        (!n.trips.is_empty() || n.cooling.is_some()).then_some(n)
     }
 }
 
@@ -426,15 +433,19 @@ pub fn hand_back(note_file: &Path, root: &Path) -> bool {
     }
     let Some(text) = std::fs::read_to_string(note_file).ok() else { return false };
     if let Some(n) = Note::parse(&text, root) {
-        if read_i64(&n.pwm).is_some_and(|v| v > PARK_PWM as i64) {
-            write(&n.pwm, PARK_PWM);
-        }
-        for (p, t) in &n.trips {
-            write(p, t);
-        }
-        let lowest = n.trips.iter().map(|(_, t)| *t).min().unwrap_or(i64::MIN);
-        if read_i64(&n.zone_temp).is_some_and(|t| t < lowest) {
-            write(&n.pwm, 0);
+        if let Some((p, state)) = &n.cooling {
+            write(p, state);
+        } else {
+            if read_i64(&n.pwm).is_some_and(|v| v > PARK_PWM as i64) {
+                write(&n.pwm, PARK_PWM);
+            }
+            for (p, t) in &n.trips {
+                write(p, t);
+            }
+            let lowest = n.trips.iter().map(|(_, t)| *t).min().unwrap_or(i64::MIN);
+            if read_i64(&n.zone_temp).is_some_and(|t| t < lowest) {
+                write(&n.pwm, 0);
+            }
         }
     }
     let _ = std::fs::remove_file(note_file);
@@ -443,53 +454,131 @@ pub fn hand_back(note_file: &Path, root: &Path) -> bool {
 
 // ---- the hardware -------------------------------------------------------------------------------------------
 
+/// Re-export PWM ↔ cooling_device level conversion helpers for fan curve callers and tests.
+pub use crate::perf_fan::{cooling_state_to_pwm, pwm_to_cooling_state};
+
+/// How the fan is actuated below a sysfs root.
+#[derive(Clone, Debug)]
+enum Backend {
+    /// ROCKNIX / SM8250: hwmon `pwmfan/pwm1` (0..=255) with thermal-zone active trip backstops.
+    PwmTrips {
+        pwm: PathBuf,
+        zone: PathBuf,
+        trips: Vec<PathBuf>,
+    },
+    /// Direct thermal cooling device (e.g. TrimUI Smart Pro S `cooling_device0/cur_state`, 0..=31).
+    CoolingDevice {
+        cur_state: PathBuf,
+        max_state: u32,
+    },
+}
+
 /// The fan and the sensors below a root, found once per take-over.
 #[derive(Clone, Debug)]
 struct Hw {
-    pwm: PathBuf,
+    backend: Backend,
     rpm: Option<PathBuf>,
-    zone: PathBuf,
-    trips: Vec<PathBuf>,
-    /// `temp` of every CPU, GPU and cluster zone (and the fan's zone).
+    /// `temp` of every CPU, GPU and cluster zone (and the fan's zone, or `thermal_zone0`/`thermal_zone5` on TG5050).
     sensors: Vec<PathBuf>,
 }
 
-fn discover(root: &Path) -> Result<Hw, &'static str> {
-    let hwmon = root.join("sys/class/hwmon");
-    let fan = dir_names(&hwmon, "hwmon")
-        .into_iter()
-        .map(|h| hwmon.join(h))
-        .find(|d| read_trim(&d.join("name")).as_deref() == Some("pwmfan") && d.join("pwm1").exists())
-        .ok_or("no PWM fan")?;
-    if read_trim(&fan.join("pwm1_enable")).as_deref() == Some("0") {
-        return Err("the fan is switched off (pwm1_enable 0)");
+fn is_soc_sensor_type(ty: &str) -> bool {
+    let low = ty.trim().to_ascii_lowercase();
+    const NON_SOC: [&str; 6] = ["camera", "battery", "charger", "wifi", "usb", "pmic"];
+    if NON_SOC.iter().any(|bad| low.contains(bad)) {
+        return false;
     }
-    let zone = crate::power::fan_zone(root).ok_or("no thermal zone drives the fan")?;
-    if read_trim(&zone.join("mode")).as_deref() == Some("disabled") {
-        return Err("ROCKNIX's own fan loop runs (its zone is disabled)");
-    }
-    let trips: Vec<PathBuf> = crate::power::Power::active_trips(&zone).into_iter().map(|(f, _)| zone.join(f)).collect();
-    if trips.is_empty() {
-        return Err("the fan's zone has no active trips");
-    }
+    low.contains("cpu") || low.contains("gpu") || low.contains("cluster") || low.contains("mali")
+}
+
+fn is_non_soc_sensor_type(ty: &str) -> bool {
+    let low = ty.trim().to_ascii_lowercase();
+    ["camera", "battery", "charger", "wifi", "usb", "pmic"].iter().any(|bad| low.contains(bad))
+}
+
+fn collect_sensors(root: &Path, extra_zone: Option<&Path>, include_cooling_zones: bool) -> Vec<PathBuf> {
     let thermal = root.join("sys/class/thermal");
     let mut sensors: Vec<PathBuf> = dir_names(&thermal, "thermal_zone")
         .into_iter()
         .map(|z| thermal.join(z))
-        .filter(|z| read_trim(&z.join("type")).is_some_and(|t| t.starts_with("cpu") || t.starts_with("gpu") || t.starts_with("cluster")))
+        .filter(|z| read_trim(&z.join("type")).is_some_and(|t| is_soc_sensor_type(&t)))
         .map(|z| z.join("temp"))
         .collect();
-    if !sensors.contains(&zone.join("temp")) {
-        sensors.push(zone.join("temp"));
+    if let Some(z) = extra_zone {
+        let p = z.join("temp");
+        if !sensors.contains(&p) {
+            sensors.push(p);
+        }
     }
-    let rpm = Some(fan.join("fan1_input")).filter(|p| p.exists());
-    Ok(Hw {
-        pwm: fan.join("pwm1"),
-        rpm,
-        zone,
-        trips,
-        sensors,
-    })
+    // On direct cooling-device boards (Allwinner A523 / Smart Pro S), always monitor both CPU
+    // (thermal_zone0) and GPU (thermal_zone5) even when a vendor kernel omits or renames one type file.
+    if include_cooling_zones || sensors.is_empty() {
+        for z in ["thermal_zone0", "thermal_zone5"] {
+            let dir = thermal.join(z);
+            let p = dir.join("temp");
+            if p.exists()
+                && !sensors.contains(&p)
+                && !read_trim(&dir.join("type")).is_some_and(|t| is_non_soc_sensor_type(&t))
+            {
+                sensors.push(p);
+            }
+        }
+    }
+    if sensors.is_empty() {
+        sensors = dir_names(&thermal, "thermal_zone")
+            .into_iter()
+            .map(|z| thermal.join(z).join("temp"))
+            .filter(|p| p.exists())
+            .collect();
+    }
+    sensors
+}
+
+fn discover(root: &Path) -> Result<Hw, &'static str> {
+    let hwmon = root.join("sys/class/hwmon");
+    if let Some(fan) = dir_names(&hwmon, "hwmon")
+        .into_iter()
+        .map(|h| hwmon.join(h))
+        .find(|d| read_trim(&d.join("name")).as_deref() == Some("pwmfan") && d.join("pwm1").exists())
+    {
+        if read_trim(&fan.join("pwm1_enable")).as_deref() == Some("0") {
+            return Err("the fan is switched off (pwm1_enable 0)");
+        }
+        let zone = crate::power::fan_zone(root).ok_or("no thermal zone drives the fan")?;
+        if read_trim(&zone.join("mode")).as_deref() == Some("disabled") {
+            return Err("ROCKNIX's own fan loop runs (its zone is disabled)");
+        }
+        let trips: Vec<PathBuf> = crate::power::Power::active_trips(&zone).into_iter().map(|(f, _)| zone.join(f)).collect();
+        if trips.is_empty() {
+            return Err("the fan's zone has no active trips");
+        }
+        let sensors = collect_sensors(root, Some(&zone), false);
+        let rpm = Some(fan.join("fan1_input")).filter(|p| p.exists());
+        return Ok(Hw {
+            backend: Backend::PwmTrips {
+                pwm: fan.join("pwm1"),
+                zone,
+                trips,
+            },
+            rpm,
+            sensors,
+        });
+    }
+    if let Some((cdir, max_state)) = crate::perf_fan::cooling_fan_dir(root) {
+        let sensors = collect_sensors(root, None, true);
+        if sensors.is_empty() {
+            return Err("no thermal sensors for the fan");
+        }
+        return Ok(Hw {
+            backend: Backend::CoolingDevice {
+                cur_state: cdir.join("cur_state"),
+                max_state,
+            },
+            rpm: None,
+            sensors,
+        });
+    }
+    Err("no PWM fan")
 }
 
 /// ROCKNIX's trips for its profiles (bin/fancontrol), for a take-over that finds our own backstop there without a note
@@ -590,8 +679,10 @@ pub struct Engine {
     hw: Option<Hw>,
     ctl: Option<Controller>,
     note: Note,
-    /// What we wrote last; None right after a trip write (the kernel may have reacted to it).
+    /// What we wrote last (0..=255); None right after a trip write (the kernel may have reacted to it).
     written: Option<u8>,
+    /// Last cooling_device `cur_state` written (for `Backend::CoolingDevice`).
+    written_state: Option<u32>,
     interventions: VecDeque<f64>,
     /// Trips someone else wrote while we drove the fan, seen once: noted when they read the same twice.
     foreign: Option<Vec<i64>>,
@@ -620,6 +711,7 @@ impl Engine {
             ctl: None,
             note: Note::default(),
             written: None,
+            written_state: None,
             interventions: VecDeque::new(),
             foreign: None,
             retry_at: f64::NEG_INFINITY,
@@ -736,14 +828,29 @@ impl Engine {
             return idle;
         };
         let rpm = hw.rpm.as_ref().and_then(|p| read_i64(p));
-        // Someone else set the PWM since our last write (the kernel stepping its cooling device).
-        if let (Some(w), Some(now_pwm)) = (self.written, read_i64(&hw.pwm)) {
-            if (now_pwm - w as i64).abs() > 2 {
-                self.interventions.push_back(now);
-                println!(
-                    "fan curve: the PWM was {now_pwm}, not {w}: the kernel set the fan ({} in the last minute)",
-                    self.interventions.len()
-                );
+        // Someone else set the fan since our last write (the kernel stepping its cooling device).
+        match &hw.backend {
+            Backend::PwmTrips { pwm, .. } => {
+                if let (Some(w), Some(now_pwm)) = (self.written, read_i64(pwm)) {
+                    if (now_pwm - w as i64).abs() > 2 {
+                        self.interventions.push_back(now);
+                        println!(
+                            "fan curve: the PWM was {now_pwm}, not {w}: the kernel set the fan ({} in the last minute)",
+                            self.interventions.len()
+                        );
+                    }
+                }
+            }
+            Backend::CoolingDevice { cur_state, .. } => {
+                if let (Some(w), Some(now_state)) = (self.written_state, read_i64(cur_state)) {
+                    if (now_state - w as i64).abs() > 1 {
+                        self.interventions.push_back(now);
+                        println!(
+                            "fan curve: cooling state was {now_state}, not {w}: the kernel set the fan ({} in the last minute)",
+                            self.interventions.len()
+                        );
+                    }
+                }
             }
         }
         while self.interventions.front().is_some_and(|t| now - t > INTERVENTION_WINDOW) {
@@ -759,9 +866,21 @@ impl Engine {
         let out = ctl.step(dt, hottest as f32 / 1000.0, rpm, shape);
         let ema = ctl.ema.unwrap_or(0.0);
         let stalls = ctl.stalls;
-        if self.written != Some(out.pwm) {
-            write(&hw.pwm, out.pwm);
-            self.written = Some(out.pwm);
+        match &hw.backend {
+            Backend::PwmTrips { pwm, .. } => {
+                if self.written != Some(out.pwm) {
+                    write(pwm, out.pwm);
+                    self.written = Some(out.pwm);
+                }
+            }
+            Backend::CoolingDevice { cur_state, max_state } => {
+                let state = pwm_to_cooling_state(out.pwm, *max_state);
+                if self.written_state != Some(state) {
+                    write(cur_state, state);
+                    self.written_state = Some(state);
+                }
+                self.written = Some(out.pwm);
+            }
         }
         let was = std::mem::replace(
             &mut self.status,
@@ -796,60 +915,94 @@ impl Engine {
         self.retry_at = now + again;
     }
 
-    /// Notes the trips and moves them to the backstop. The beat is written first, so the watchdog sees life before
+    /// Notes the trips (or cooling_device state) and takes control. The beat is written first, so the watchdog sees life before
     /// the note appears.
     fn take_over(&mut self) -> Result<(), &'static str> {
         let hw = discover(&self.paths.root)?;
-        let found: Vec<i64> = hw
-            .trips
-            .iter()
-            .map(|p| read_i64(p))
-            .collect::<Option<_>>()
-            .ok_or("the fan's trips can't be read")?;
-        let profile = self.cooling_profile();
-        let rocknix = rocknix_trips(&profile);
-        let trips: Vec<(PathBuf, i64)> = hw
-            .trips
-            .iter()
-            .zip(&found)
-            .enumerate()
-            .map(|(i, (p, t))| {
-                (
-                    p.clone(),
-                    if *t == BACKSTOP_TRIP {
-                        rocknix.get(i).copied().unwrap_or(rocknix[5])
-                    } else {
-                        *t
-                    },
-                )
-            })
-            .collect();
-        let start = read_i64(&hw.pwm).unwrap_or(0).clamp(0, 255) as u8;
-        self.note = Note {
-            pwm: hw.pwm.clone(),
-            trips,
-            zone_temp: hw.zone.join("temp"),
+        let start = match &hw.backend {
+            Backend::PwmTrips { pwm, zone, trips: trip_paths } => {
+                let found: Vec<i64> = trip_paths
+                    .iter()
+                    .map(|p| read_i64(p))
+                    .collect::<Option<_>>()
+                    .ok_or("the fan's trips can't be read")?;
+                let profile = self.cooling_profile();
+                let rocknix = rocknix_trips(&profile);
+                let trips: Vec<(PathBuf, i64)> = trip_paths
+                    .iter()
+                    .zip(&found)
+                    .enumerate()
+                    .map(|(i, (p, t))| {
+                        (
+                            p.clone(),
+                            if *t == BACKSTOP_TRIP {
+                                rocknix.get(i).copied().unwrap_or(rocknix[5])
+                            } else {
+                                *t
+                            },
+                        )
+                    })
+                    .collect();
+                let start = read_i64(pwm).unwrap_or(0).clamp(0, 255) as u8;
+                self.note = Note {
+                    pwm: pwm.clone(),
+                    trips,
+                    zone_temp: zone.join("temp"),
+                    cooling: None,
+                };
+                self.seq += 1;
+                self.beat();
+                if let Some(d) = self.paths.note.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                if !replace(&self.paths.note, &self.note.text()) {
+                    return Err("can't write the note in /tmp");
+                }
+                if !self.raise(pwm, trip_paths, start) {
+                    hand_back(&self.paths.note, &self.paths.root);
+                    return Err("the fan's trips can't be changed");
+                }
+                println!(
+                    "fan curve: driving the fan ({} trips of {} at {} °C, were {:?}; running minimum PWM {})",
+                    trip_paths.len(),
+                    zone.file_name().unwrap_or_default().to_string_lossy(),
+                    BACKSTOP_TRIP as f64 / 1000.0,
+                    self.note.trips.iter().map(|(_, t)| t / 1000).collect::<Vec<_>>(),
+                    if hw.rpm.is_some() { self.min_run } else { self.min_run.max(START_PWM) }
+                );
+                start
+            }
+            Backend::CoolingDevice { cur_state, max_state } => {
+                let initial = read_i64(cur_state).unwrap_or(0).clamp(0, *max_state as i64);
+                let start = cooling_state_to_pwm(initial, *max_state);
+                self.note = Note {
+                    cooling: Some((cur_state.clone(), initial)),
+                    ..Note::default()
+                };
+                self.seq += 1;
+                self.beat();
+                if let Some(d) = self.paths.note.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                if !replace(&self.paths.note, &self.note.text()) {
+                    return Err("can't write the note in /tmp");
+                }
+                if !write(cur_state, initial) {
+                    hand_back(&self.paths.note, &self.paths.root);
+                    return Err("the cooling device can't be written");
+                }
+                self.written_state = None;
+                self.written = None;
+                println!(
+                    "fan curve: driving cooling device {} (0..={}, initial {initial}; running minimum PWM {})",
+                    cur_state.display(),
+                    max_state,
+                    self.min_run.max(START_PWM)
+                );
+                start
+            }
         };
-        self.seq += 1;
-        self.beat();
-        if let Some(d) = self.paths.note.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        if !replace(&self.paths.note, &self.note.text()) {
-            return Err("can't write the note in /tmp");
-        }
-        if !self.raise(&hw, start) {
-            hand_back(&self.paths.note, &self.paths.root);
-            return Err("the fan's trips can't be changed");
-        }
         let min_run = if hw.rpm.is_some() { self.min_run } else { self.min_run.max(START_PWM) };
-        println!(
-            "fan curve: driving the fan ({} trips of {} at {} °C, were {:?}; running minimum PWM {min_run})",
-            hw.trips.len(),
-            hw.zone.file_name().unwrap_or_default().to_string_lossy(),
-            BACKSTOP_TRIP as f64 / 1000.0,
-            self.note.trips.iter().map(|(_, t)| t / 1000).collect::<Vec<_>>()
-        );
         self.ctl = Some(Controller::new(start, min_run));
         self.hw = Some(hw);
         self.foreign = None;
@@ -858,13 +1011,13 @@ impl Engine {
     }
 
     /// Parks the PWM, moves every active trip to the backstop, and puts the PWM back. True when all read back.
-    fn raise(&mut self, hw: &Hw, pwm: u8) -> bool {
-        write(&hw.pwm, pwm.min(PARK_PWM));
+    fn raise(&mut self, pwm_path: &Path, trips: &[PathBuf], pwm: u8) -> bool {
+        write(pwm_path, pwm.min(PARK_PWM));
         let mut ok = true;
-        for p in &hw.trips {
+        for p in trips {
             ok &= write(p, BACKSTOP_TRIP) && read_i64(p) == Some(BACKSTOP_TRIP);
         }
-        write(&hw.pwm, pwm);
+        write(pwm_path, pwm);
         // The kernel's own reaction to the trips can't be told from a step of ours on the next tick.
         self.written = None;
         ok
@@ -874,7 +1027,10 @@ impl Engine {
     /// or end of a game), its values are the system's now: noted once they read the same twice, and ours again.
     fn trips_still_ours(&mut self) -> bool {
         let hw = self.hw.clone().expect("taken over");
-        let now: Vec<i64> = hw.trips.iter().map(|p| read_i64(p).unwrap_or(BACKSTOP_TRIP)).collect();
+        let Backend::PwmTrips { pwm: pwm_path, trips, .. } = &hw.backend else {
+            return true;
+        };
+        let now: Vec<i64> = trips.iter().map(|p| read_i64(p).unwrap_or(BACKSTOP_TRIP)).collect();
         if now.iter().all(|t| *t == BACKSTOP_TRIP) {
             self.foreign = None;
             return true;
@@ -891,7 +1047,7 @@ impl Engine {
         }
         let pwm = self.ctl.as_ref().map_or(0, |c| c.pwm.round() as u8);
         let noted = replace(&self.paths.note, &self.note.text());
-        if !noted || !self.raise(&hw, pwm) {
+        if !noted || !self.raise(pwm_path, trips, pwm) {
             self.release("the fan's trips can't be changed");
             return false;
         }
@@ -911,6 +1067,7 @@ impl Engine {
         }
         self.hw = None;
         self.written = None;
+        self.written_state = None;
         self.foreign = None;
         self.status = Status::System(why);
     }
@@ -2044,5 +2201,174 @@ mod tests {
         assert!(old.max_step_per_s >= START_PWM, "{old:?}");
         assert!(new.max_pwm < old.max_pwm.max(77), "never louder than the old top step: {new:?} vs {old:?}");
         assert!(new.max_hottest < GUARD_ON, "{new:?}");
+    }
+
+    #[test]
+    fn cooling_device0_maps_0_to_31_and_drives_all_presets_with_handback() {
+        // Pure 0..255 <-> 0..31 conversion bounds.
+        assert_eq!(pwm_to_cooling_state(0, 31), 0);
+        assert_eq!(pwm_to_cooling_state(1, 31), 1, "non-zero PWM must never round down to 0");
+        assert_eq!(pwm_to_cooling_state(START_PWM, 31), 6);
+        assert_eq!(pwm_to_cooling_state(128, 31), 16);
+        assert_eq!(pwm_to_cooling_state(255, 31), 31);
+        assert_eq!(cooling_state_to_pwm(0, 31), 0);
+        assert_eq!(cooling_state_to_pwm(31, 31), 255);
+
+        let d = crate::testutil::TestDir::new("fan-curve-cooling0");
+        let put = |rel: &str, v: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        put("sys/class/thermal/cooling_device0/type", "pwm-fan\n");
+        put("sys/class/thermal/cooling_device0/cur_state", "2\n");
+        put("sys/class/thermal/cooling_device0/max_state", "31\n");
+        put("sys/class/thermal/thermal_zone0/type", "cpul_thermal\n");
+        put("sys/class/thermal/thermal_zone0/temp", "62000\n");
+        put("sys/class/thermal/thermal_zone5/type", "gpu_thermal\n");
+        put("sys/class/thermal/thermal_zone5/temp", "58000\n");
+
+        // Exercise every fan preset (VeryQuiet, Quiet, Auto/Balanced, Cool) at 62 °C.
+        let mut states = Vec::new();
+        for fan in [Fan::VeryQuiet, Fan::Quiet, Fan::Auto, Fan::Cool] {
+            put("sys/class/thermal/cooling_device0/cur_state", "2\n");
+            let mut e = Engine::with_min_run(Paths::under(&d), MIN_RUN_PWM);
+            let plan = on(fan);
+            for step in 0..40 {
+                e.tick(step as f64 * 0.5, &plan);
+            }
+            assert!(e.driving(), "{fan:?} should drive cooling_device0");
+            let st = read_i64(&d.join("sys/class/thermal/cooling_device0/cur_state")).unwrap();
+            assert!((1..=31).contains(&st), "{fan:?}: expected active cooling state 1..=31, got {st}");
+            states.push((fan, st));
+            // Thermal guard (>= 78 °C) forces full speed (31) immediately.
+            put("sys/class/thermal/thermal_zone5/temp", "79000\n");
+            e.tick(25.0, &plan);
+            assert_eq!(read_i64(&d.join("sys/class/thermal/cooling_device0/cur_state")), Some(31), "{fan:?}: guard must reach 31");
+            put("sys/class/thermal/thermal_zone5/temp", "58000\n");
+            // Hand-back restores initial state (2) and deletes note.
+            e.release("done");
+            assert_eq!(read_i64(&d.join("sys/class/thermal/cooling_device0/cur_state")), Some(2), "{fan:?}: hand-back restores initial state");
+            assert!(!Paths::under(&d).note.exists());
+        }
+        // Cool must command a strictly higher cooling level than VeryQuiet at 62 °C.
+        assert!(states[3].1 > states[0].1, "Cool should run faster than VeryQuiet at 62 °C: {states:?}");
+    }
+
+    #[test]
+    fn cooling_device_discovery_rejects_cpufreq_and_devfreq() {
+        let d = crate::testutil::TestDir::new("fan-curve-reject-cpufreq");
+        let put = |rel: &str, v: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        put("sys/class/thermal/cooling_device0/type", "cpufreq-cpu0\n");
+        put("sys/class/thermal/cooling_device0/cur_state", "0\n");
+        put("sys/class/thermal/cooling_device0/max_state", "16\n");
+        put("sys/class/thermal/cooling_device1/type", "devfreq-1800000.gpu\n");
+        put("sys/class/thermal/cooling_device1/cur_state", "0\n");
+        put("sys/class/thermal/cooling_device1/max_state", "31\n");
+        put("sys/class/thermal/thermal_zone0/temp", "55000\n");
+        assert!(discover(&d).is_err(), "cpufreq/devfreq cooling devices must never be mistaken for a fan");
+    }
+
+    #[test]
+    fn cooling_device0_enforces_stiction_floor_hysteresis_idle_spindown_and_cpu_gpu_zones() {
+        let d = crate::testutil::TestDir::new("fan-curve-cooling0-polish");
+        let put = |rel: &str, v: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        let state_now = || read_i64(&d.join("sys/class/thermal/cooling_device0/cur_state")).unwrap();
+
+        put("sys/class/thermal/cooling_device0/cur_state", "0\n");
+        put("sys/class/thermal/cooling_device0/max_state", "31\n");
+        // Vendor kernel labels thermal_zone0 as CPU but omits or custom-names thermal_zone5 (GPU):
+        // both CPU and GPU zones must still be monitored.
+        put("sys/class/thermal/thermal_zone0/type", "cpul_thermal\n");
+        put("sys/class/thermal/thermal_zone0/temp", "42000\n");
+        put("sys/class/thermal/thermal_zone5/temp", "42000\n");
+        // A hot non-SoC zone must never drive the fan.
+        put("sys/class/thermal/thermal_zone9/type", "camera-thermal\n");
+        put("sys/class/thermal/thermal_zone9/temp", "92000\n");
+
+        let hw = discover(&d).expect("cooling_device0 with max_state=31 should be discovered");
+        assert!(hw.sensors.iter().any(|p| p.ends_with("thermal_zone0/temp")), "CPU zone monitored: {:?}", hw.sensors);
+        assert!(hw.sensors.iter().any(|p| p.ends_with("thermal_zone5/temp")), "GPU zone5 monitored even without type file: {:?}", hw.sensors);
+        assert!(!hw.sensors.iter().any(|p| p.ends_with("thermal_zone9/temp")), "non-SoC zone ignored: {:?}", hw.sensors);
+
+        let floor = pwm_to_cooling_state(START_PWM, 31) as i64;
+        assert_eq!(floor, 6, "stiction floor for 0..31 fan without tachometer");
+
+        // 1. Cold idle stays off (0) on Quiet/Auto/VeryQuiet even with a hot camera zone.
+        let mut e = Engine::with_min_run(Paths::under(&d), MIN_RUN_PWM);
+        let mut t = 0.0;
+        for _ in 0..20 {
+            e.tick(t, &on(Fan::Quiet));
+            t += 0.5;
+        }
+        assert_eq!(state_now(), 0, "cold idle stays off");
+
+        // 2. GPU zone (thermal_zone5) warms while CPU stays cool -> starts at stiction floor (>= 6), never 1..5.
+        put("sys/class/thermal/thermal_zone5/temp", "64000\n");
+        for _ in 0..80 {
+            e.tick(t, &on(Fan::Auto));
+            let s = state_now();
+            assert!(s == 0 || s >= floor, "cooling_device0 must never stall in 1..{floor}, got {s}");
+            t += 0.5;
+        }
+        let steady = state_now();
+        assert!(steady >= floor && steady < 31, "GPU heat drives Auto curve smoothly: {steady}");
+
+        // 3. Hysteresis: +/- 1.5 °C wobble around 64 °C must not cause audible fan hunting on 0..31.
+        let mut transitions = 0u32;
+        let mut prev = steady;
+        for i in 0..160 {
+            let temp = if i % 10 < 5 { 65_500 } else { 62_500 };
+            put("sys/class/thermal/thermal_zone5/temp", &format!("{temp}\n"));
+            e.tick(t, &on(Fan::Auto));
+            let s = state_now();
+            if s != prev {
+                transitions += 1;
+                prev = s;
+            }
+            t += 0.5;
+        }
+        assert!(transitions <= 1, "expected no rapid fan hunting under +/- 1.5 °C wobble, saw {transitions} transitions");
+
+        // 4. GPU thermal spike (>= 78 °C) triggers full speed (31) immediately via thermal_zone5.
+        put("sys/class/thermal/thermal_zone5/temp", "79000\n");
+        e.tick(t, &on(Fan::VeryQuiet));
+        t += 0.5;
+        assert_eq!(state_now(), 31, "thermal_zone5 GPU spike must trigger full-speed guard (31)");
+
+        // 5. Clean spin-down on idle: cooling below Quiet stop (46 °C) holds STOP_HOLD (45 s), slews down
+        // to the stiction floor, then turns cleanly off (0) without lingering in 1..5.
+        put("sys/class/thermal/thermal_zone5/temp", "38000\n");
+        let mut stopped = false;
+        for _ in 0..400 {
+            e.tick(t, &on(Fan::Quiet));
+            let s = state_now();
+            assert!(s == 0 || s >= floor, "idle spin-down must never linger below stiction floor {floor}, got {s}");
+            if s == 0 {
+                stopped = true;
+                break;
+            }
+            t += 0.5;
+        }
+        assert!(stopped, "fan must spin down cleanly to 0 on cool idle");
+
+        // 6. Clean spin-down on sleep (`plan.on = false`): immediately returns cooling_device0 to 0.
+        put("sys/class/thermal/thermal_zone0/temp", "68000\n");
+        for _ in 0..40 {
+            e.tick(t, &on(Fan::Cool));
+            t += 0.5;
+        }
+        assert!(state_now() >= floor, "fan active before sleep");
+        e.tick(t, &Plan::default());
+        assert!(!e.driving());
+        assert_eq!(state_now(), 0, "sleep hands back to initial 0 immediately");
     }
 }

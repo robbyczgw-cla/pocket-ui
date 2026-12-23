@@ -299,7 +299,7 @@ pub const SYSTEMS: &[HostSystem] = &[
     // Real game (Crash Bandicoot 2, PAL). DualShock pad.
     system(&["psx"], "pcsx_rearmed", NO_BIOS, true, true),
     system(&["neogeo"], "fbneo", NEOGEO_BIOS, false, false),
-    system(&["cps1", "cps2", "cps3", "fbn"], "fbneo", NO_BIOS, false, false),
+    system(&["cps1", "cps2", "cps3", "fbn", "fbneo"], "fbneo", NO_BIOS, false, false),
     // 3D and dual-screen systems, measured against ROCKNIX's default emulator (docs/HOST.md).
     // N64 (default RetroArch): Mario Kart 64, less CPU and steadier frames than RetroArch.
     system(&["n64"], "mupen64plus_next", NO_BIOS, true, true),
@@ -359,6 +359,12 @@ pub const SYSTEMS: &[HostSystem] = &[
         options: TIC80_OPTS,
         no_states: Some("No save states for TIC-80: games keep their own saves"),
         ..system(&["tic-80"], "tic80", NO_BIOS, false, true)
+    },
+    // NEC PC-98 (Neko Project II Kai): games keep their own disk/HDD saves; no save-state menu or resume states.
+    // Kept unverified on ROCKNIX so ROCKNIX routing stays unchanged; Brick and BaseOS route via brick_profile.
+    HostSystem {
+        no_states: Some(crate::state_policy::NP2KAI_NO_STATES),
+        ..system(&["pc-9800", "pc98"], "np2kai", NO_BIOS, false, false)
     },
     // ROCKNIX's second folders for the consoles of main.rs `HOST_CORES` (Famicom, the "hacks" folders, Super Famicom,
     // GBA Video): the same default core, so the same setup as roms/nes, roms/snes, roms/gb and roms/gba.
@@ -421,12 +427,17 @@ const TIC80_OPTS: &[(&str, &str)] = &[("tic80_pointer_device", "touchscreen")];
 /// away before the start, so start_pico8.sh finds the program (25.11.2026: the empty folder hid it, carts quietly went
 /// to FAKE-08). A folder with files but without the program keeps start_pico8.sh's reading: not installed.
 fn pico8_installed(roms: &Path) -> bool {
-    let dir = roms.join("pico-8");
-    let arch = dir.join("aarch64");
-    if arch.join("pico8_64").is_file() {
-        return true;
+    for folder in ["pico-8", "pico8"] {
+        let dir = roms.join(folder);
+        let arch = dir.join("aarch64");
+        if arch.join("pico8_64").is_file() {
+            return true;
+        }
+        if (!arch.is_dir() || dir_is_empty(&arch)) && dir.join("pico8_64").is_file() {
+            return true;
+        }
     }
-    (!arch.is_dir() || dir_is_empty(&arch)) && dir.join("pico8_64").is_file()
+    false
 }
 
 fn dir_is_empty(dir: &Path) -> bool {
@@ -510,6 +521,12 @@ pub fn route(system: &str, bios_dir: &Path) -> Option<&'static str> {
 
 /// `route` on `model`.
 pub fn route_for(system: &str, bios_dir: &Path, model: Option<crate::device::Model>) -> Option<&'static str> {
+    route_for_host(system, bios_dir, model, crate::device::baseos_host())
+}
+
+/// `route_for` with explicit BaseOS host flag (pure for tests). BaseOS runs all bundled ARM64
+/// cores through `pocket-core` rather than delegating N64 and Dreamcast to ROCKNIX standalones.
+pub fn route_for_host(system: &str, bios_dir: &Path, model: Option<crate::device::Model>, baseos: bool) -> Option<&'static str> {
     if two_screens_rocknix_first(system, model) {
         return None;
     }
@@ -518,7 +535,7 @@ pub fn route_for(system: &str, bios_dir: &Path, model: Option<crate::device::Mod
     if system == "nds" {
         return Some(crate::ds::default_for_model(model));
     }
-    route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()))
+    route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()) && !baseos)
 }
 
 /// Systems a two-screen handheld (`Model::two_screens`, the RG DS Plus) starts with ROCKNIX's own emulator: DS, whose
@@ -916,7 +933,15 @@ pub fn not_a_game(system: &str, path: &Path) -> bool {
     match system {
         "pc" => name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".pure.zip")),
         "scummvm" => name.is_some_and(|n| n.eq_ignore_ascii_case("Scan_for_new_games.scummvm")),
-        "pico-8" => is_splore(path) && !pico8_roms_dir(path).is_some_and(pico8_installed),
+        "pico-8" => {
+            if crate::device::baseos_host() {
+                is_splore(path)
+                    && !pico8_roms_dir(path)
+                        .is_some_and(|roms| crate::pico8_splore::find_baseos_install(roms).is_some())
+            } else {
+                is_splore(path) && !pico8_roms_dir(path).is_some_and(pico8_installed)
+            }
+        }
         "ports" => is_portmaster_launcher(path) || crate::device::darkos_port() && is_own_port(path),
         _ => false,
     }
@@ -933,14 +958,15 @@ fn is_own_port(path: &Path) -> bool {
     path.starts_with("/storage/roms/ports/pocket-ui") || path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pocket-ui.sh"))
 }
 
-/// The `<roms>` root holding `pico-8` for a file in `roms/pico-8` or one subfolder below it (such as `roms/pico-8/carts`).
+/// The `<roms>` root holding `pico-8` or `pico8` for a file in that folder or one subfolder below it (such as `roms/pico-8/carts`).
 fn pico8_roms_dir(path: &Path) -> Option<&Path> {
+    let is_pico8 = |d: &std::ffi::OsStr| d.eq_ignore_ascii_case("pico-8") || d.eq_ignore_ascii_case("pico8");
     let parent = path.parent()?;
-    if parent.file_name().is_some_and(|d| d == "pico-8") {
+    if parent.file_name().is_some_and(is_pico8) {
         return parent.parent();
     }
     let grand = parent.parent()?;
-    grand.file_name().is_some_and(|d| d == "pico-8").then(|| grand.parent()).flatten()
+    grand.file_name().is_some_and(is_pico8).then(|| grand.parent()).flatten()
 }
 
 /// Whether `path` lives inside a `pico-8` ROM folder (or one subfolder below it).
@@ -959,9 +985,16 @@ pub fn is_splore(path: &Path) -> bool {
 }
 
 /// Whether `path` is a Splore launcher inside `roms/pico-8` with official PICO-8 (`pico8_64`) installed,
-/// so a 0-byte trigger file is intentional and starts Splore through `start_pico8.sh`.
+/// so a 0-byte or read-only synthesized trigger starts Splore cleanly.
 pub fn is_installed_splore(path: &Path) -> bool {
-    is_splore(path) && pico8_roms_dir(path).is_some_and(pico8_installed)
+    if !is_splore(path) {
+        return false;
+    }
+    if crate::device::baseos_host() {
+        return pico8_roms_dir(path)
+            .is_some_and(crate::pico8_splore::baseos_native_ready);
+    }
+    pico8_roms_dir(path).is_some_and(pico8_installed)
 }
 
 /// Whether the folders of this system are games that pocket-core starts (`folder_games`), so the shelf must not also
@@ -1089,6 +1122,21 @@ mod tests {
         }
         for light in ["gb", "gba", "snes", "nes", "megadrive"] {
             assert_eq!(route_on(light, bios, true), route_on(light, bios, false), "{light}");
+        }
+    }
+
+    #[test]
+    fn baseos_routes_h700_heavy_systems_through_pocket_core() {
+        let bios = Path::new("/nonexistent/bios");
+        let plus = crate::device::from_override("rg35xx-plus").model;
+        let rg40v = crate::device::from_override("rg40xx-v").model;
+        for model in [plus, rg40v] {
+            assert_eq!(route_for_host("n64", bios, model, false), None, "ROCKNIX H700 keeps N64 standalone");
+            assert_eq!(route_for_host("dreamcast", bios, model, false), None, "ROCKNIX H700 keeps Dreamcast standalone");
+            assert_eq!(route_for_host("n64", bios, model, true), Some("mupen64plus_next"), "BaseOS routes N64 to pocket-core");
+            assert_eq!(route_for_host("dreamcast", bios, model, true), Some("flycast"), "BaseOS routes Dreamcast to pocket-core");
+            assert_eq!(route_for_host("psp", bios, model, true), Some("ppsspp"), "BaseOS routes PSP to pocket-core");
+            assert_eq!(route_for_host("nds", bios, model, true), Some("dsperate"), "BaseOS keeps DSperate for NDS on H700");
         }
     }
 

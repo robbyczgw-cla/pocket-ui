@@ -41,6 +41,17 @@ pub struct Folder {
     /// Through Android: a disc sheet's files (`document_library::Part`: URI, name beside the sheet), by the sheet's placeholder.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, Vec<(String, String)>>,
+    /// Through Android: battery save documents (`.srm`, `.sav`, `.rtc`, `.dsv`, `.mcr`) seen in the same SAF listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saves: Vec<SaveDoc>,
+}
+
+/// A battery save document discovered inside a folder read through Android (SAF).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveDoc {
+    pub relative: String,
+    #[serde(default = "unknown_size")]
+    pub size: i64,
 }
 
 /// A document of a folder read through Android.
@@ -271,7 +282,38 @@ pub fn placeholder_size(path: &Path) -> Option<u64> {
     placeholder_doc(path).and_then(|(_, size)| u64::try_from(size).ok())
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub struct TestDataGuard {
+    prev: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl Drop for TestDataGuard {
+    fn drop(&mut self) {
+        TEST_DATA.with(|cell| *cell.borrow_mut() = self.prev.take());
+    }
+}
+
+/// Scopes `is_placeholder` and `placeholder_size` to `data` on the current thread for isolated tests.
+#[cfg(test)]
+pub fn with_test_data(data: &Path) -> TestDataGuard {
+    let prev = TEST_DATA.with(|cell| cell.borrow_mut().replace(data.to_path_buf()));
+    TestDataGuard { prev }
+}
+
 fn placeholder_doc(path: &Path) -> Option<(String, i64)> {
+    #[cfg(test)]
+    if let Some(data) = TEST_DATA.with(|cell| cell.borrow().clone()) {
+        if !path.starts_with(data.join(DIR)) {
+            return None;
+        }
+        return ids_of(&data, &Index::load(&data)).get(path).cloned();
+    }
     let data = DATA.get()?;
     if !path.starts_with(data.join(DIR)) {
         return None;
@@ -291,6 +333,10 @@ fn placeholder_doc(path: &Path) -> Option<(String, i64)> {
 
 /// Whether `path` is a placeholder of a folder read through Android (its bytes are not the game's).
 pub fn is_placeholder(path: &Path) -> bool {
+    #[cfg(test)]
+    if let Some(data) = TEST_DATA.with(|cell| cell.borrow().clone()) {
+        return path.starts_with(data.join(DIR));
+    }
     DATA.get().is_some_and(|d| path.starts_with(d.join(DIR)))
 }
 
@@ -491,12 +537,48 @@ pub fn sync(data: &Path, index: &mut Index, tree: &str, documents: &[crate::docu
         .filter(|g| !g.parts.is_empty())
         .filter_map(|g| Some((placed_of.get(g.relative.as_str())?.clone(), g.parts.iter().map(|p| (p.uri.clone(), p.name.clone())).collect())))
         .collect();
-    let folder = Folder { tree: tree.to_string(), id, documents: true, files, parts };
+    let saves = collect_save_docs(documents);
+    let folder = Folder { tree: tree.to_string(), id, documents: true, files, parts, saves };
     match index.folders.iter_mut().find(|f| f.tree == tree) {
         Some(f) => *f = folder,
         None => index.folders.push(folder),
     }
     Ok(changed)
+}
+
+/// Collects battery save documents from a SAF listing so migration and save import can plan
+/// strictly read-only SAF transfers without re-scanning every time.
+fn collect_save_docs(documents: &[crate::document_library::Document]) -> Vec<SaveDoc> {
+    let mut out = Vec::new();
+    for d in documents {
+        if d.size == 0 {
+            continue;
+        }
+        let norm = d.relative.replace('\\', "/");
+        let parts: Vec<&str> = norm.split('/').collect();
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty() || p.starts_with('.') || matches!(*p, "." | "..")) {
+            continue;
+        }
+        let Some(fname) = parts.last() else { continue };
+        let Some((_, ext_raw)) = fname.rsplit_once('.') else { continue };
+        let ext = ext_raw.to_ascii_lowercase();
+        if !matches!(ext.as_str(), "srm" | "sav" | "rtc" | "dsv" | "mcr") {
+            continue;
+        }
+        if parts[..parts.len() - 1].iter().any(|dir| {
+            matches!(
+                dir.to_ascii_lowercase().as_str(),
+                "states" | "savestates" | "savestate" | "ppsspp_state" | "backup" | "backups"
+            )
+        }) {
+            continue;
+        }
+        out.push(SaveDoc {
+            relative: norm,
+            size: d.size,
+        });
+    }
+    out
 }
 
 /// Removes the placeholders under `dir` that `files` no longer has, and folders left empty. Whether any went.
@@ -533,6 +615,135 @@ pub fn keep_by_path(data: &Path, index: &mut Index, tree: &str) {
         }
         None => index.folders.push(Folder { tree: tree.to_string(), id, ..Default::default() }),
     }
+}
+
+/// Safe relative path inside a picked root (no leading slash, no `.` or `..` segments).
+fn safe_relative(rel: &str) -> Option<&Path> {
+    let p = Path::new(rel);
+    (!rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))).then_some(p)
+}
+
+/// Builds the placeholder-to-real path remap for a document-backed folder. Returns `None` if any non-BIOS placeholder
+/// lacks a safe relative path, so callers keep the folder in document mode instead of risking key loss.
+fn upgrade_remap(data: &Path, folder: &Folder, real: &Path) -> Option<HashMap<PathBuf, PathBuf>> {
+    let mirror = mirror_root(data, &folder.id);
+    let mut remap = HashMap::with_capacity(folder.files.len());
+    for (at, doc) in &folder.files {
+        if at.starts_with("bios/") {
+            continue;
+        }
+        let rel = safe_relative(&doc.relative)?;
+        remap.insert(mirror.join(at), real.join(rel));
+    }
+    Some(remap)
+}
+
+/// Whether a single document-backed folder entry can be safely upgraded to direct path mode.
+pub fn is_folder_upgradeable(folder: &Folder, can_read: bool, readable_root: impl Fn(&Path) -> bool) -> bool {
+    is_folder_upgradeable_with(folder, can_read, real_path, readable_root)
+}
+
+fn is_folder_upgradeable_with(
+    folder: &Folder,
+    can_read: bool,
+    real_of: impl Fn(&str) -> Option<PathBuf>,
+    readable_root: impl Fn(&Path) -> bool,
+) -> bool {
+    if !can_read || !folder.documents {
+        return false;
+    }
+    let Some((authority, id)) = tree_id(&folder.tree) else { return false };
+    if authority != super::STORAGE_AUTHORITY {
+        return false;
+    }
+    let Some(real) = real_of(&id) else { return false };
+    if !readable_root(&real) {
+        return false;
+    }
+    folder.files.iter().filter(|(at, _)| !at.starts_with("bios/")).all(|(_, doc)| safe_relative(&doc.relative).is_some())
+}
+
+/// Read-only check (safe off the UI thread) for document-backed folders that can now be read directly by path once All
+/// files access is granted. Folders that are not a direct ROMs root (loose files, single system folder, deep trees) stay
+/// in document mode.
+pub fn upgradeable_folders(index: &Index, can_read: bool, readable_root: impl Fn(&Path) -> bool) -> Vec<String> {
+    upgradeable_folders_with(index, can_read, real_path, readable_root)
+}
+
+pub fn upgradeable_folders_with(
+    index: &Index,
+    can_read: bool,
+    real_of: impl Fn(&str) -> Option<PathBuf>,
+    readable_root: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    if !can_read {
+        return Vec::new();
+    }
+    index
+        .folders
+        .iter()
+        .filter(|f| is_folder_upgradeable_with(f, can_read, &real_of, &readable_root))
+        .map(|f| f.tree.clone())
+        .collect()
+}
+
+/// Upgrades eligible document-backed folders to direct path mode once All files access is granted, migrating matching
+/// keys in `favorites.json`, `recents.json`, and `library.json` atomically before flipping `picked.json` and removing
+/// placeholders. Any I/O error leaves the folder in document mode so no player data is silently lost.
+pub fn upgrade_folders(data: &Path, trees: &[String]) -> bool {
+    upgrade_folders_with(data, trees, real_path, games_root)
+}
+
+pub fn upgrade_folders_with(
+    data: &Path,
+    trees: &[String],
+    real_of: impl Fn(&str) -> Option<PathBuf>,
+    readable_root: impl Fn(&Path) -> bool,
+) -> bool {
+    if trees.is_empty() {
+        return false;
+    }
+    let mut index = Index::load(data);
+    let mut any_upgraded = false;
+    for tree in trees {
+        let Some(pos) = index.folders.iter().position(|f| f.tree == *tree && f.documents) else { continue };
+        let Some((authority, id)) = tree_id(tree) else { continue };
+        if authority != super::STORAGE_AUTHORITY {
+            continue;
+        }
+        let Some(real) = real_of(&id) else { continue };
+        if !readable_root(&real) {
+            continue;
+        }
+        let Some(remap) = upgrade_remap(data, &index.folders[pos], &real) else { continue };
+        if !remap.is_empty() {
+            let mut favs = crate::favorites::Favorites::load(data);
+            if let Err(e) = favs.remap_paths(&remap) {
+                eprintln!("picked upgrade: favorites not migrated: {e}");
+                continue;
+            }
+            let mut recents = crate::recents::Recents::load(data);
+            if let Err(e) = recents.remap_paths(&remap) {
+                eprintln!("picked upgrade: recents not migrated: {e}");
+                continue;
+            }
+            let mut meta = crate::library_meta::LibraryMeta::load(data);
+            if let Err(e) = meta.remap_paths(&remap) {
+                eprintln!("picked upgrade: library not migrated: {e}");
+                continue;
+            }
+        }
+        let previous = index.folders[pos].clone();
+        index.folders[pos] = Folder { tree: tree.clone(), id: id.clone(), ..Default::default() };
+        if let Err(e) = index.save(data) {
+            eprintln!("picked upgrade: picked.json not saved: {e}");
+            index.folders[pos] = previous;
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(mirror_root(data, &id));
+        any_upgraded = true;
+    }
+    any_upgraded
 }
 
 /// Forgets folders Android no longer lists (`trees`): their placeholders go, nothing on the device is touched.
@@ -799,19 +1010,18 @@ mod tests {
     #[test]
     fn a_placeholder_is_no_empty_game() {
         let data = TestDir::new("picked-not-empty");
-        set_data(&data);
-        let Some(set) = DATA.get().filter(|d| **d == *data) else { return }; // another test set the folder first
+        let _guard = with_test_data(&data);
         let mut index = Index::default();
         let empty_doc = Document { size: 0, ..doc("gba/Cut Off.gba", "") };
-        sync(set, &mut index, TREE, &[doc("gba/Golden Sun.gba", ""), empty_doc]).unwrap();
-        index.save(set).unwrap();
-        let placeholder = mirror_root(set, "primary:ROMs").join("gba/Golden Sun.gba");
+        sync(&data, &mut index, TREE, &[doc("gba/Golden Sun.gba", ""), empty_doc]).unwrap();
+        index.save(&data).unwrap();
+        let placeholder = mirror_root(&data, "primary:ROMs").join("gba/Golden Sun.gba");
         assert!(is_placeholder(&placeholder) && std::fs::metadata(&placeholder).unwrap().len() == 0);
         assert_eq!(placeholder_size(&placeholder), Some(1000), "the size Android listed");
         assert!(!crate::fsutil::is_empty_file(&placeholder), "a placeholder starts");
         assert!(crate::library_cache::empty_game("Golden Sun", &placeholder).is_none());
         // A document Android lists with no bytes is an empty game, as a file would be.
-        let cut_off = mirror_root(set, "primary:ROMs").join("gba/Cut Off.gba");
+        let cut_off = mirror_root(&data, "primary:ROMs").join("gba/Cut Off.gba");
         assert!(crate::fsutil::is_empty_file(&cut_off), "Android said 0 bytes");
         let empty = data.join("empty.gba");
         std::fs::write(&empty, "").unwrap();
@@ -885,5 +1095,118 @@ mod tests {
         assert!(forget_others(&data, &mut index, &[]));
         index.save(&data).unwrap();
         assert_eq!(count(&data), (0, 0), "forgotten folders return count to zero");
+    }
+
+    #[test]
+    fn upgrade_folders_migrates_saf_roms_root_and_preserves_user_keys_atomically() {
+        let data = TestDir::new("picked-upgrade-data");
+        let real = TestDir::new("picked-upgrade-roms");
+        for rel in ["gba/Golden Sun.gba", "snes/Chrono Trigger.sfc", "bios/scph5501.bin"] {
+            let p = real.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"rom-bytes").unwrap();
+        }
+        let mut index = Index::default();
+        sync(
+            &data,
+            &mut index,
+            TREE,
+            &[doc("gba/Golden Sun.gba", ""), doc("snes/Chrono Trigger.sfc", ""), doc("bios/scph5501.bin", "")],
+        )
+        .unwrap();
+        index.save(&data).unwrap();
+
+        let mirror = mirror_root(&data, "primary:ROMs");
+        let old_gba = mirror.join("gba/Golden Sun.gba");
+        let old_snes = mirror.join("snes/Chrono Trigger.sfc");
+        let new_gba = real.join("gba/Golden Sun.gba");
+        let new_snes = real.join("snes/Chrono Trigger.sfc");
+
+        // Populate favorites, recents, and library metadata (status, note, rating, curator stickers, case stickers, preferred)
+        // under the placeholder paths.
+        let mut favs = crate::favorites::Favorites::load(&data);
+        assert!(favs.toggle("gba", "Golden Sun", &old_gba));
+        let mut recents = crate::recents::Recents::load(&data);
+        recents.record("gba", "Golden Sun", &old_gba, 420);
+        recents.record("snes", "Chrono Trigger", &old_snes, 180);
+        let mut meta = crate::library_meta::LibraryMeta::load(&data);
+        meta.set_status(&old_gba, crate::library_meta::Status::Playing).unwrap();
+        meta.set_note(&old_gba, "Lighthouse dungeon").unwrap();
+        meta.set_rating(&old_gba, 5).unwrap();
+        let sticker_id = meta.add_sticker("RPGs").unwrap();
+        meta.toggle_sticker(&old_gba, sticker_id).unwrap();
+        meta.set_case_stickers(
+            &old_gba,
+            crate::case_stickers::CaseStickers { completed: true, favourite: true, goty: Some(2001), ..Default::default() },
+        )
+        .unwrap();
+        meta.set_preferred("Q12345", &old_gba).unwrap();
+
+        let real_of = |id: &str| (id == "primary:ROMs").then(|| real.to_path_buf());
+
+        // While All files access is denied, nothing is eligible to upgrade.
+        assert!(upgradeable_folders_with(&index, false, real_of, games_root).is_empty());
+
+        // Once All files access is granted, the ROMs root upgrades cleanly and migrates every key.
+        let eligible = upgradeable_folders_with(&index, true, real_of, games_root);
+        assert_eq!(eligible, vec![TREE.to_string()]);
+        assert!(upgrade_folders_with(&data, &eligible, real_of, games_root));
+
+        let upgraded = Index::load(&data);
+        assert_eq!(upgraded.folder(TREE).map(|f| f.documents), Some(false), "upgraded folder leaves document mode");
+        assert!(!mirror.exists(), "old placeholder directory is removed after upgrade");
+
+        let favs_after = crate::favorites::Favorites::load(&data);
+        assert!(favs_after.contains(&new_gba) && !favs_after.contains(&old_gba), "{:?}", favs_after.list);
+
+        let recents_after = crate::recents::Recents::load(&data);
+        let r_gba = recents_after.list.iter().find(|r| r.path == new_gba).expect("gba recent migrated");
+        assert_eq!(r_gba.play_secs, 420);
+        let r_snes = recents_after.list.iter().find(|r| r.path == new_snes).expect("snes recent migrated");
+        assert_eq!(r_snes.play_secs, 180);
+        assert!(recents_after.list.iter().all(|r| r.path != old_gba && r.path != old_snes));
+
+        let meta_after = crate::library_meta::LibraryMeta::load(&data);
+        let g = meta_after.get(&new_gba);
+        assert_eq!(g.status, crate::library_meta::Status::Playing);
+        assert_eq!(g.note, "Lighthouse dungeon");
+        assert_eq!(g.rating, 5);
+        assert_eq!(g.stickers, vec![sticker_id]);
+        assert!(g.case.completed && g.case.favourite && g.case.goty == Some(2001));
+        assert_eq!(meta_after.preferred().get("Q12345").map(String::as_str), Some(new_gba.to_string_lossy().as_ref()));
+        assert_eq!(meta_after.get(&old_gba), crate::library_meta::GameMeta::default(), "old placeholder key removed");
+
+        // Second run is an idempotent no-op.
+        assert!(!upgrade_folders_with(&data, &eligible, real_of, games_root));
+    }
+
+    #[test]
+    fn upgrade_folders_keeps_non_roms_roots_and_unsafe_relatives_in_document_mode() {
+        let data = TestDir::new("picked-upgrade-stay-data");
+        let loose = TestDir::new("picked-upgrade-loose");
+        std::fs::write(loose.join("Tetris.gb"), b"gb").unwrap();
+        let download_tree = "content://com.android.externalstorage.documents/tree/primary%3ADownload";
+        let mut index = Index::default();
+        sync(&data, &mut index, download_tree, &[doc_in("primary:Download", "Tetris.gb", "")]).unwrap();
+        index.save(&data).unwrap();
+
+        let mirror = mirror_root(&data, "primary:Download");
+        let old_gb = mirror.join("gb/Tetris.gb");
+        let mut favs = crate::favorites::Favorites::load(&data);
+        favs.toggle("gb", "Tetris", &old_gb);
+
+        let real_of = |id: &str| (id == "primary:Download").then(|| loose.to_path_buf());
+        // Loose games fail games_root and must remain safely in document mode with keys untouched.
+        assert!(upgradeable_folders_with(&index, true, real_of, games_root).is_empty());
+        assert!(!upgrade_folders_with(&data, &[download_tree.to_string()], real_of, games_root));
+        assert_eq!(Index::load(&data).folder(download_tree).map(|f| f.documents), Some(true));
+        assert!(crate::favorites::Favorites::load(&data).contains(&old_gb));
+
+        // Unsafe relative paths are also refused.
+        let mut bad = Index::default();
+        let mut files = BTreeMap::new();
+        files.insert("gba/x.gba".into(), Doc { uri: "u".into(), id: "primary:ROMs/x.gba".into(), relative: "../escape.gba".into(), size: 1 });
+        bad.folders.push(Folder { tree: TREE.into(), id: "primary:ROMs".into(), documents: true, files, parts: BTreeMap::new(), saves: Vec::new() });
+        assert!(upgradeable_folders_with(&bad, true, |_| Some(loose.to_path_buf()), |_| true).is_empty());
     }
 }

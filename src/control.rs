@@ -85,6 +85,27 @@ pub fn sway_command(cmd: &str) -> bool {
     swaymsg(cmd)
 }
 
+/// What our own screen bridge (`pocket-fb`) said to `bridge_quiet`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bridge {
+    Done,
+    /// Nobody listens on its socket: no bridge runs that could draw.
+    Gone,
+    /// It is there and didn't say that it does (busy, hanging, or a refusal).
+    Silent,
+}
+
+/// Asks our own screen bridge (`pocket-fb`, `socket`) to finish the frame it is on and leave the screen alone (`quiet`), or
+/// to draw again. A bridge that doesn't answer costs `timeout`, wherever it hangs.
+pub fn bridge_quiet(socket: &std::path::Path, quiet: bool, timeout: Duration) -> Bridge {
+    let cmd = if quiet { "pocket_quiet on" } else { "pocket_quiet off" };
+    match ipc::request_at(socket, ipc::RUN_COMMAND, cmd, timeout) {
+        Ok(r) if ipc::all_succeeded(&r) => Bridge::Done,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => Bridge::Gone,
+        _ => Bridge::Silent,
+    }
+}
+
 fn swaymsg_within(cmd: &str, timeout: Duration) -> bool {
     match ipc::request(ipc::RUN_COMMAND, cmd, timeout) {
         Ok(reply) => ipc::all_succeeded(&reply),
@@ -110,9 +131,23 @@ pub mod ipc {
     pub const SUBSCRIBE: u32 = 2;
     pub const GET_OUTPUTS: u32 = 3;
     pub const GET_TREE: u32 = 4;
+    pub const GET_VERSION: u32 = 7;
     /// An event's type has this bit set; `EVENT_OUTPUT` is an output appearing, going or changing.
     pub const EVENT_OUTPUT: u32 = 0x8000_0001;
     pub const MAGIC: &[u8; 6] = b"i3-ipc";
+
+    /// `GET_TREE`'s JSON over sway's IPC socket, falling back to `swaymsg -t get_tree` only when there is no socket
+    /// (`unreachable`). A slow socket returns `None` without a second try so the caller's timeout budget holds.
+    pub fn tree_json(timeout: Duration) -> Option<String> {
+        match request(GET_TREE, "", timeout) {
+            Ok(tree) => Some(String::from_utf8_lossy(&tree).into_owned()),
+            Err(e) if unreachable(&e) => {
+                let out = crate::proc::run_with_timeout(std::process::Command::new("swaymsg").args(["-t", "get_tree"]), timeout).ok()?;
+                out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            Err(_) => None,
+        }
+    }
 
     /// Sends one message and returns the answer's payload, all within `timeout`.
     pub fn request(kind: u32, payload: &str, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -132,7 +167,7 @@ pub mod ipc {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "no time left"));
         }
         let deadline = Instant::now() + timeout;
-        let mut s = UnixStream::connect(path)?;
+        let mut s = connect_within(path, timeout)?;
         let left = || {
             let d = deadline.saturating_duration_since(Instant::now());
             if d.is_zero() {
@@ -178,6 +213,53 @@ pub mod ipc {
         let mut body = vec![0u8; len];
         read_exact(&mut body)?;
         Ok(body)
+    }
+
+    /// `UnixStream::connect`, given up after `timeout`: with the other side's queue full (a screen bridge that hangs and accepts
+    /// nobody) a plain connect waits for as long as that lasts. The kernel applies the send timeout to it.
+    fn connect_within(path: &std::path::Path, timeout: Duration) -> io::Result<UnixStream> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let name = path.as_os_str().as_bytes();
+        // SAFETY: all-zero is a valid sockaddr_un.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if name.is_empty() || name.len() >= addr.sun_path.len() || name.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a socket's path"));
+        }
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in addr.sun_path.iter_mut().zip(name) {
+            *to = *from as libc::c_char;
+        }
+        // SAFETY: socket(2) hands out a new descriptor, owned here from its first moment.
+        let fd = unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedFd::from_raw_fd(fd)
+        };
+        // SAFETY: fcntl(2) on our own descriptor.
+        unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        let s = UnixStream::from(fd);
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "nobody took the connection in time"));
+            }
+            s.set_write_timeout(Some(left))?;
+            // SAFETY: `addr` is a filled-in sockaddr_un of that size.
+            let rc = unsafe { libc::connect(s.as_raw_fd(), (&raw const addr).cast(), std::mem::size_of_val(&addr) as libc::socklen_t) };
+            if rc == 0 {
+                return Ok(s);
+            }
+            let e = io::Error::last_os_error();
+            match e.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => std::thread::sleep(Duration::from_millis(1)),
+                _ => return Err(e),
+            }
+        }
     }
 
     /// The socket isn't there to talk to (as opposed to sway being slow): worth trying `swaymsg` instead.
@@ -592,6 +674,25 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let e = ipc::request_at(&path, ipc::RUN_COMMAND, "focus", Duration::from_millis(150)).unwrap_err();
         assert!(ipc::unreachable(&e), "{e:?}");
+    }
+
+    /// A screen bridge that hangs takes no connection: once its queue is full, a plain connect waits for as long as it hangs.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_socket_nobody_accepts_on_costs_the_timeout_too() {
+        let dir = crate::testutil::TestDir::new("full-queue");
+        let path = dir.join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: listen(2) again on our own socket, with the shortest queue.
+        assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&listener), 0) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _first = std::os::unix::net::UnixStream::connect(&path).unwrap();
+            let _ = tx.send(bridge_quiet(&path, true, Duration::from_millis(150)));
+        });
+        assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(5))), Ok(Bridge::Silent));
+        drop(listener);
+        assert_eq!(bridge_quiet(&dir.join("s"), true, Duration::from_secs(5)), Bridge::Gone);
     }
 
     #[test]

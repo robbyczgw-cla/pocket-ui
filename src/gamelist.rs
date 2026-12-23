@@ -559,7 +559,6 @@ pub fn flush(data_dir: &Path) {
         return;
     }
     let dir = data_dir.to_path_buf();
-    #[cfg(test)]
     WRITERS.fetch_add(1, Ordering::SeqCst);
     let spawned = std::thread::Builder::new().name("gamelist-cache".into()).spawn(move || {
         match crate::background_io::job(|| write_disk(&dir)) {
@@ -567,33 +566,30 @@ pub fn flush(data_dir: &Path) {
             Some(Err(e)) => eprintln!("gamelist: cache not written: {e}"),
             None => DIRTY.store(true, Ordering::SeqCst),
         }
-        #[cfg(test)]
         WRITERS.fetch_sub(1, Ordering::SeqCst);
     });
     if spawned.is_err() {
-        #[cfg(test)]
         WRITERS.fetch_sub(1, Ordering::SeqCst);
         DIRTY.store(true, Ordering::SeqCst);
     }
 }
 
-/// How many cache writers `flush` has started and not finished, for the tests to wait for.
-#[cfg(test)]
+/// How many cache writers `flush` has started and not finished, for tests to wait for.
 static WRITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Waits for the cache writers (any test's: they are short). `TestDir` does it before it removes its folder, so a late
 /// writer doesn't make the folder again.
-#[cfg(test)]
-pub(crate) fn join_writers() {
+pub fn join_writers() {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while WRITERS.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// The games of one gamelist file: from the memo when its content is the one seen before, else read and parsed. None
-/// when the file isn't there, is too large or can't be read.
-fn read_file(file: &Path, rom_dir: &Path) -> Option<Parsed> {
+/// The games of one gamelist file: from the memo when its content is the one seen before, else read and parsed.
+/// When `update_cache` is false, freshly parsed files are neither inserted into the memo nor marked `DIRTY`.
+/// None when the file isn't there, is too large or can't be read.
+fn read_file(file: &Path, rom_dir: &Path, update_cache: bool) -> Option<Parsed> {
     let sig = Sig::of(file, rom_dir)?;
     if let Some(hit) = memo().get(file).filter(|p| p.sig == sig) {
         return Some(hit.clone());
@@ -614,8 +610,10 @@ fn read_file(file: &Path, rom_dir: &Path) -> Option<Parsed> {
     let entries: Arc<[Arc<Entry>]> = parse(&decode(&bytes), rom_dir).into_iter().map(Arc::new).collect();
     println!("gamelist: {}: {} games in {:?}", file.display(), entries.len(), t0.elapsed());
     let parsed = Parsed { sig, entries };
-    memo().insert(file.to_path_buf(), parsed.clone());
-    DIRTY.store(true, Ordering::SeqCst);
+    if update_cache {
+        memo().insert(file.to_path_buf(), parsed.clone());
+        DIRTY.store(true, Ordering::SeqCst);
+    }
     Some(parsed)
 }
 
@@ -706,12 +704,16 @@ impl SystemData {
     }
 }
 
-/// The gamelists of `system`, whose games are in `rom_dir`. Reads from the memo or the cache where it can.
-pub fn system(data_dir: &Path, loc: &Locations, system: &str, rom_dir: &Path) -> SystemData {
-    load_disk(data_dir);
+fn system_inner(data_dir: Option<&Path>, loc: &Locations, system: &str, rom_dir: &Path) -> SystemData {
+    let update_cache = if let Some(dir) = data_dir {
+        load_disk(dir);
+        true
+    } else {
+        false
+    };
     let mut data = SystemData { media: loc.media(system), ..Default::default() };
     for file in loc.files(system, rom_dir) {
-        if let Some(p) = read_file(&file, rom_dir) {
+        if let Some(p) = read_file(&file, rom_dir, update_cache) {
             data.files += 1;
             for e in p.entries.iter() {
                 data.by_path.entry(e.path.clone()).or_insert_with(|| e.clone());
@@ -734,6 +736,11 @@ pub fn system(data_dir: &Path, loc: &Locations, system: &str, rom_dir: &Path) ->
     data
 }
 
+/// The gamelists of `system`, whose games are in `rom_dir`. Reads from the memo or the cache where it can.
+pub fn system(data_dir: &Path, loc: &Locations, system: &str, rom_dir: &Path) -> SystemData {
+    system_inner(Some(data_dir), loc, system, rom_dir)
+}
+
 /// Every system's gamelist data, what the App keeps.
 #[derive(Clone, Default)]
 pub struct Index {
@@ -747,13 +754,11 @@ impl std::fmt::Debug for Index {
 }
 
 impl Index {
-    /// Reads the gamelists of every `(system, ROM folder)`. On the scan's thread; writes the cache when something
-    /// was parsed.
-    pub fn load(data_dir: &Path, loc: &Locations, sources: &[(String, PathBuf)]) -> Index {
+    fn load_inner(data_dir: Option<&Path>, loc: &Locations, sources: &[(String, PathBuf)]) -> Index {
         let mut systems: BTreeMap<String, SystemData> = BTreeMap::new();
         for (id, dir) in sources {
             if crate::background_io::check().is_err() { break; }
-            let d = system(data_dir, loc, id, dir);
+            let d = system_inner(data_dir, loc, id, dir);
             if d.is_empty() {
                 continue;
             }
@@ -765,8 +770,22 @@ impl Index {
                 }
             }
         }
-        if crate::background_io::check().is_ok() { flush(data_dir); }
+        if let Some(dir) = data_dir {
+            if crate::background_io::check().is_ok() { flush(dir); }
+        }
         Index { systems }
+    }
+
+    /// Reads the gamelists of every `(system, ROM folder)`. On the scan's thread; writes the cache when something
+    /// was parsed.
+    pub fn load(data_dir: &Path, loc: &Locations, sources: &[(String, PathBuf)]) -> Index {
+        Self::load_inner(Some(data_dir), loc, sources)
+    }
+
+    /// Reads the gamelists of every `(system, ROM folder)` strictly read-only: does not load or mutate the cache,
+    /// does not mark it dirty, and never writes `gamelist-cache.json`.
+    pub fn load_read_only(loc: &Locations, sources: &[(String, PathBuf)]) -> Index {
+        Self::load_inner(None, loc, sources)
     }
 
     pub fn get(&self, system: &str, rom: &Path) -> Option<&Arc<Entry>> {

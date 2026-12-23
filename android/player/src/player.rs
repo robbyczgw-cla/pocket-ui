@@ -37,6 +37,9 @@ thread_local! {static PLAYER:RefCell<Option<Player>>=const{RefCell::new(None)};}
 #[path = "player_live.rs"]
 mod player_live;
 use player_live::LiveFlag;
+use pocket_ui::rewind::{Captured, Rewind};
+use pocket_ui::rewind_pace::{frame_ms, Load};
+use pocket_ui::rewind_recorder::{frame_hash, Back, Machine, Played};
 #[path = "player_graphics.rs"]
 mod player_graphics;
 use player_graphics::{GamePicture, Graphics};
@@ -148,6 +151,22 @@ impl CoreSession {
         }
     }
 }
+/// Rewind only touches the core's context in the refreshes that take a state or step back, and leaves the window's current
+/// after a state: the picture is swapped next.
+impl Machine for CoreSession {
+    type Out = <Core as Machine>::Out;
+    fn capture(&self, history: &mut Rewind, buf: &mut Vec<u8>, limit: usize) -> Captured {
+        let got = self.capture_rewind(history, buf, limit);
+        self.frontend_current();
+        got
+    }
+    fn remember(&self, history: &mut Rewind, state: &[u8], buf: &mut Vec<u8>, limit: usize) -> Captured {
+        self.core.remember_frame(history, state, buf, limit)
+    }
+    fn step(&mut self, history: &mut Rewind) -> Option<Self::Out> {
+        self.rewind_frame(history)
+    }
+}
 impl std::ops::Deref for CoreSession {
     type Target = Core;
     fn deref(&self) -> &Core {
@@ -237,6 +256,10 @@ struct Player {
     /// Lines over the game's first moments about its start (`frozen_phone`), where they are and until when.
     note: Vec<String>,
     note_until: Option<Instant>,
+    /// Mystery Box gentle one-time 5-minute reminder (seconds until nudge, start instant, sent flag).
+    mystery_trial_secs: Option<u32>,
+    mystery_started: Instant,
+    mystery_nudged: bool,
     /// pocket-ui's level bar after a volume key (`nativeVolumeKey`), and until when: Android's panel stays away, as on Linux.
     level_bar: Option<(pocket_ui::osd::Data, Instant)>,
     /// The battery is empty (`player_battery`): the pill says so this frame, the next one saves and closes.
@@ -411,6 +434,8 @@ struct Player {
     restore_armed: bool,
     /// The core's categories of options (`Core::options_snapshot`), for the Emulator page.
     option_categories: Vec<pocket_ui::core_options::FileCategory>,
+    /// Player-friendly summary of the active per-game profile (`game_profiles`), when one applies.
+    profile_summary: Option<String>,
     /// A game of several discs: the Disc row of the main page, on the disc it shows (`pocket_ui::disc`).
     disc_row: Option<pocket_ui::disc::DiscRow>,
     /// The last action of the sheet (`activate`) worked: Save and Load go back to the game, as Linux's.
@@ -569,6 +594,10 @@ impl Player {
         }
         let mut recommended = resolved_profile.tier_owned_pairs();
         let game_profile = resolved_profile.game_owned_pairs();
+        let profile_summary = resolved_profile
+            .profile
+            .filter(|_| !game_profile.is_empty())
+            .map(|p| p.summary.to_string());
         // External PSP memory stick bridge: mirror plugins and HD textures from the ROM folder's `PSP/` tree into
         // app-private saves, offer `ppsspp_texture_replacement=enabled` in `recommended` when real textures exist,
         // and import missing or newer `PSP/SAVEDATA` files before PPSSPP boots.
@@ -841,6 +870,9 @@ impl Player {
             _document: document,
             note,
             note_until: None,
+            mystery_trial_secs: launch["mystery_trial_secs"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0),
+            mystery_started: Instant::now(),
+            mystery_nudged: false,
             level_bar: None,
             battery_close: false,
             note_area: Area::new(0, 0, 0, 0),
@@ -948,6 +980,7 @@ impl Player {
             from_options: false,
             nav: Default::default(),
             option_categories: Vec::new(),
+            profile_summary,
             disc_row: None,
             last_ok: false,
             live: Default::default(),
@@ -1839,7 +1872,15 @@ impl Player {
             let sel = self.nav.sel.min(rows.len().saturating_sub(1));
             // What the last change said (Restore defaults' question and answer, a screenshot, a setting that couldn't be
             // kept) stands in place of the row's line, as Linux's note on its Options page.
-            let footer = (!self.message.is_empty()).then(|| self.message.clone());
+            let footer = if !self.message.is_empty() {
+                Some(self.message.clone())
+            } else if self.nav.page == Some(pause_options::Entry::Emulator) {
+                self.profile_summary.as_ref().map(|summary| {
+                    format!("{}: {}", pocket_ui::i18n::tr("Tuned for this game"), pocket_ui::i18n::tr(summary))
+                })
+            } else {
+                None
+            };
             let explanation = self.nav.page == Some(pause_options::Entry::Cheats) && self.cheats.as_ref().is_some_and(|c| !c.actionable(sel));
             let heading = match (self.nav.page, self.nav.cat) {
                 (None, _) => "Options".to_string(),
@@ -2112,6 +2153,7 @@ impl Player {
             None
         };
         self.gfx.variant = self.picture.variant(&self.system);
+        self.gfx.pt_strength = self.picture.video.pt_strength;
         self.core.frontend_current();
         // The whole screen, as Linux's preview reads the whole panel.
         let screen = (0, 0, window.0.max(1), window.1.max(1));
@@ -2644,7 +2686,12 @@ impl Player {
                     e if e.opens() => ">".to_string(),
                     _ => String::new(),
                 };
-                rows.push(OptRow::new(entry.label(), value, entry.desc(keep_game)));
+                let (label, desc) = if entry == pause_options::Entry::Restore && self.profile_summary.is_some() {
+                    ("Reset to recommended", "Clears your changes and restores the recommended settings for this game.")
+                } else {
+                    (entry.label(), entry.desc(keep_game))
+                };
+                rows.push(OptRow::new(label, value, desc));
                 targets.push(OptTarget::Top(entry));
             }
             return (rows, targets);
@@ -2798,7 +2845,7 @@ impl Player {
                 let on = !self.picture.rewind;
                 if let Err(error) = self.picture.set_rewind(on) { self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED); }
                 // Off: the history goes (as pocket-core's `apply_settings`); on: it starts from this moment.
-                self.speed.forget();
+                self.speed.rewind.switch(self.picture.rewind);
             }
             Some(OptTarget::Top(pause_options::Entry::RewindButton)) => {
                 let trigger = self.picture.hotkeys.rw_trigger.step(delta);
@@ -3136,6 +3183,9 @@ impl Player {
         let value = option.values[i].value.clone();
         let key = option.key.clone();
         if self.core.set_option(&key, &value) {
+            if pocket_ui::render_scale::CORE_KEYS.contains(&key.as_str()) {
+                self.speed.rewind.rearm();
+            }
             let prev = std::mem::replace(&mut option.current, value.clone());
             let kept = self.picture.keep_core_option(option, &value);
             if let Err(e) = kept {
@@ -3613,6 +3663,29 @@ impl Player {
         let y = (y - self.input_top()) * self.logical.1 as f32 / self.view.3.max(1) as f32;
         (x, y)
     }
+    /// The game ran `ticks` frames in this refresh, which took `work`: rewind takes its state if one is due and fits
+    /// (`rewind_recorder`), and says it when it has to stop for this game.
+    fn rewind_played(&mut self, work: Duration, ticks: u32, fast_forward: bool) {
+        // The GPU starts on the picture now instead of after the state (a hardware core's change of context does the same).
+        // Once rewind has stopped for this game no state follows.
+        if self.core.hw.is_none() && self.speed.rewind.active() {
+            self.gfx.flush();
+        }
+        let load = Load {
+            work_ms: work.as_secs_f32() * 1000.0,
+            period_ms: frame_ms(&self.pacer, (1000.0 / self.display_hz) as f32),
+            fast_forward,
+        };
+        let played = Played { ran: ticks, load, rendered: self.video_frames > 0, ahead: None };
+        let picture = &self.cpu_frame;
+        self.speed.rewind.played(&self.core, played, || picture.as_ref().map(|f| frame_hash(&f.data)));
+        if let Some(line) = self.speed.rewind.take_notice() {
+            log::info!("player rewind off: {line}");
+            self.note = vec![line.to_string()];
+            self.note_until = None;
+            self.overlay_size = None;
+        }
+    }
     fn timeline_play(&mut self) {
         use pocket_ui::timeline::Moment;
         if !self.picture.earlier_on(&self.system) || self.hardcore() { self.timeline.stop(); return; }
@@ -3642,8 +3715,22 @@ impl Player {
             self.timeline_capture(pocket_ui::timeline::Moment::Quiet);
         }
     }
+    fn mystery_tick(&mut self) {
+        if self.paused || self.mystery_nudged {
+            return;
+        }
+        let Some(secs) = self.mystery_trial_secs else { return };
+        if self.mystery_started.elapsed() >= Duration::from_secs(secs as u64) {
+            self.mystery_nudged = true;
+            self.note = vec![pocket_ui::i18n::tr(pocket_ui::mystery_box::NUDGE_TEXT)];
+            self.note_until = Some(Instant::now() + Duration::from_secs(7));
+            self.overlay_size = None;
+        }
+    }
+
     fn frame(&mut self, w: i32, h: i32, density: f32, insets: [i32; 4], hole: [i32; 4], font_scale: f32) -> i32 {
         self.battery();
+        self.mystery_tick();
         if self.quit {
             self.timeline.wait();
             return 2;
@@ -3724,8 +3811,12 @@ impl Player {
         // HOME + R2 runs several frames in one, the sound muted meanwhile. The pacer is untouched: it still says when a
         // refresh is due; only what runs in it changes.
         let rewind_held = due > 0 && self.speed.rewind_held();
+        self.speed.rewind.switch(self.picture.rewind);
         let turn = if due > 0 {
-            self.speed.hold.turn_with(rewind_held, self.picture.rewind, rewind_held && self.hardcore(), self.no_states)
+            let hardcore = rewind_held && self.hardcore();
+            // Rewind stopped for this game (too slow here, too much memory): the shortcut says so, the game goes on.
+            let no_rewind = self.no_states.or_else(|| self.speed.rewind.off_notice().filter(|_| !hardcore));
+            self.speed.hold.turn_with(rewind_held, self.picture.rewind, hardcore, no_rewind)
         } else {
             Default::default()
         };
@@ -3735,7 +3826,7 @@ impl Player {
             self.overlay_size = None;
         }
         if let Some(rewound) = turn.ended {
-            log::info!("player rewound {rewound} frames, {} left in the history", self.speed.history.len());
+            log::info!("player rewound {rewound} states, {} left in the history", self.speed.rewind.len());
             // The moment rewound to can't unlock anything by itself.
             if let Some(ra) = &mut self.ra { ra.reset(); }
         }
@@ -3743,8 +3834,9 @@ impl Player {
         let ff = if back || due == 0 { None } else { self.speed.fast_forward(self.picture.ff_speed) };
         let runs = if back { due.min(1) } else { pocket_ui::play_speed::runs(ff, due) };
         if back {
-            // One state back per refresh; at the oldest the picture holds.
-            if let Some((frame, _, av, geometry)) = self.core.rewind_frame(&mut self.speed.history) {
+            // Real-time reverse: a state back stands for the refreshes it was away from the next one; at the oldest the
+            // picture holds.
+            if let Back::Step((frame, _, av, geometry)) = self.speed.rewind.back(&mut self.core) {
                 self.accept_picture(frame);
                 self.apply_av_geometry(av, geometry);
                 if let Some(ra) = &mut self.ra { ra.idle(); }
@@ -3911,6 +4003,11 @@ impl Player {
                     self.pacing.line(self.pacer.refreshes_per_frame(), self.core.av.timing.fps, self.display_hz, cpu, mhz, &fast),
                     self.hint.label()
                 );
+                if self.picture.rewind {
+                    for line in self.speed.rewind.report() {
+                        log::info!("player {line}");
+                    }
+                }
                 let hz = display_refresh_hz();
                 if (hz - self.display_hz).abs() > 0.01 {
                     self.display_hz = hz;
@@ -3957,10 +4054,6 @@ impl Player {
                 self.silence.resize(len, 0);
                 audio.push(&self.silence);
             }
-        }
-        // Rewind on: the refresh's state goes into the history (one per refresh, as pocket-core keeps it).
-        if self.no_states.is_none() && self.picture.rewind && !back && ticks > 0 {
-            self.core.capture_rewind(&mut self.speed.history, &mut self.speed.scratch);
         }
         if due > 0 {
             let badge = pocket_ui::play_speed::badge(back, ff);
@@ -4029,8 +4122,13 @@ impl Player {
         // Subtract idle sleep inside `glClear` (Mali deferred `dequeueBuffer` vsync wait) so the pacer, ADPF, and
         // `paint_ms_p50` reflect real work rather than swapchain waiting.
         let clear_idle = self.gfx.last_clear_idle();
-        let work_wall = call.elapsed().saturating_sub(clear_idle);
         let paint_active = paint_wall.saturating_sub(clear_idle);
+        // Rewind's state of this refresh, as pocket-core takes it: after the picture is drawn, before the pacer and the
+        // performance hint hear what the turn cost.
+        if self.no_states.is_none() && self.picture.rewind && !back && ticks > 0 && !self.paused {
+            self.rewind_played(call.elapsed().saturating_sub(clear_idle), ticks, ff.is_some());
+        }
+        let work_wall = call.elapsed().saturating_sub(clear_idle);
         // Include the picture handoff and painting before GLSurfaceView waits for the next refresh.
         if !back && ff.is_none() && ticks > 0 {
             self.pacer.took(work_wall / ticks);
@@ -4288,6 +4386,7 @@ impl Player {
         let game_rect = space.map(|s| s.game);
         let (pic_size, pic_view) = space.map_or(((w, h), self.view), |s| (s.size, s.view));
         self.gfx.variant = self.picture.variant(&self.system);
+        self.gfx.pt_strength = self.picture.video.pt_strength;
         // Linux's frame around the picture, in the room the touch pad leaves (`picture::Settings::frame_plan_for`).
         // When split across two displays, draws the console's Top-Lid frame without a stacked hinge.
         let frame_plan = match game_rect {
@@ -5202,6 +5301,7 @@ fn present_lower(gfx: &mut Graphics, system: &str, dual: &mut player_dual::Dual,
         picture_gen,
         half: dual.lower,
         variant: gfx.variant,
+        pt_strength: gfx.pt_strength,
         upscaled_3d: gfx.upscaled_3d,
         has_last: gfx.has_last(),
         surface,
@@ -5329,6 +5429,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                     player.kids_mode = prefs["kids_mode"].as_bool().unwrap_or(false);
                     // Settings › Controls › Buttons › Game buttons (the Handheld view's settings.json): where the pads' A sits.
                     player.pads.set_game_buttons(pref!(pocket_ui::pad::android::GameButtons, "game_buttons"));
+                    // Auto-Dock mode: promote connected external BT/USB controller to Player 1 (Zero-Lockout fallback).
+                    player.pads.set_dock_external_p1(prefs["dock_external_p1"].as_bool().unwrap_or(false));
                     // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`), now with its
                     // defaults; Game rumble (off wins over it) was set before the core started, above.
                     pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(player.picture.value(pause_options::RUMBLE_KEY).unwrap_or("medium")));

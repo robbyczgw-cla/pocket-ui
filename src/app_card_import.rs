@@ -316,11 +316,20 @@ impl App {
         Some(SettingsPage::CardImport)
     }
 
+    /// The page stands over the first start's Your games, which offered it.
+    pub(crate) fn card_import_over_setup(&self) -> bool {
+        self.setup.is_some() && self.settings_page == Some(SettingsPage::CardImport)
+    }
+
     pub(crate) fn card_import_input(&mut self, b: pocket_ui::pad::Button) -> Option<SettingsPage> {
         match self.card_import.press(b, CONFIRM, CANCEL) {
             Press::Nothing => {}
             Press::Close => {
                 self.card_import.look_stop.store(true, Ordering::SeqCst);
+                // Opened from the first start: back to its Your games.
+                if self.setup.is_some() {
+                    return None;
+                }
                 return Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
             }
             Press::Refuse => pocket_ui::ui_sound::refuse(),
@@ -389,6 +398,9 @@ impl App {
                 if outcome.copied > 0 || outcome.unconfirmed > 0 {
                     // New games, saves and covers: read the folders again, the cases show the saves.
                     self.library_rescan("card import");
+                    if let Some(setup) = self.setup.as_mut() {
+                        setup.games_copied();
+                    }
                     self.cases_look_changed();
                 }
             }

@@ -34,6 +34,7 @@ fn list(version: &str, app: &[u8], target: Target) -> Vec<u8> {
         Target::Rocknix => (format!("pocket-ui-{version}-aarch64.tar.gz"), ""),
         Target::Brick => (format!("pocket-ui-brick-{version}.tar.gz"), ""),
         Target::Darkos => (format!("pocket-ui-darkos-{version}.tar.gz"), r#""target":"darkos-port","#),
+        Target::Baseos => (format!("pocket-ui-baseos-{version}.tar.gz"), r#""target":"baseos-h700","#),
     };
     format!(r#"{{"format":1,{extra}"app":{{"version":"{version}","url":"https://github.com/o/pocket-ui/releases/download/v{version}/{name}","sha256":"{}","size":{},"notes":"n"}},"os":null}}"#,
         crate::store::sha256_hex(app), app.len()).into_bytes()
@@ -290,13 +291,17 @@ fn a_file_not_ours_not_newer_or_for_another_card_is_explained_and_never_offered(
     }
     assert_eq!(refused(look_in(&places, "9.0.0", false, &public(), Target::Rocknix)), super::super::DEVELOPMENT_BUILD);
 
-    for (theirs, ours) in [(Target::Brick, Target::Rocknix), (Target::Darkos, Target::Rocknix), (Target::Rocknix, Target::Brick), (Target::Darkos, Target::Brick), (Target::Brick, Target::Darkos)] {
+    for (theirs, ours) in [
+        (Target::Brick, Target::Rocknix), (Target::Darkos, Target::Rocknix), (Target::Rocknix, Target::Brick), (Target::Darkos, Target::Brick),
+        (Target::Brick, Target::Darkos), (Target::Baseos, Target::Brick), (Target::Brick, Target::Baseos), (Target::Baseos, Target::Rocknix),
+        (Target::Darkos, Target::Baseos),
+    ] {
         let json = list("9.1.0", &app, theirs);
         std::fs::write(&at, zip(&[("update.json", &json), ("update.json.sig", &sign(&json, &key())), ("a.tar.gz", &app)])).unwrap();
         assert_eq!(refused(look_in(&places, "9.0.0", true, &public(), ours)), OTHER_TARGET, "{theirs:?} on {ours:?}");
     }
     let mine = |t: Target| { let json = list("9.1.0", &app, t); std::fs::write(&at, zip(&[("update.json", &json), ("update.json.sig", &sign(&json, &key())), ("a.tar.gz", &app)])).unwrap(); };
-    for t in [Target::Brick, Target::Darkos] {
+    for t in [Target::Brick, Target::Darkos, Target::Baseos] {
         mine(t);
         assert!(matches!(look_in(&places, "9.0.0", true, &public(), t), Look::Offer(_)), "{t:?} takes its own");
     }
@@ -468,7 +473,25 @@ fn the_places_are_the_parts_of_the_card_a_computer_shows() {
     assert!(!r36s.has_wifi() && r36s.has_second_card_slot());
     assert!(super::super::NO_WIFI_HERE.contains("pocketui.xyz/install"));
     assert_eq!(Target::here(), Target::Rocknix);
-    assert_eq!([Target::Rocknix, Target::Brick, Target::Darkos].map(Target::file_part), ["rocknix", "trimui", "darkos"]);
+    assert_eq!([Target::Rocknix, Target::Brick, Target::Darkos, Target::Baseos].map(Target::file_part), ["rocknix", "trimui", "darkos", "baseos"]);
+
+    // BaseOS: TF1's Roms first, then the games card (TF2) as pocket-ui sees it, then the Brick's own places.
+    let baseos = places_for(Target::Baseos, Some(Path::new("/mnt/sdcard/pocket-ui")));
+    assert_unique(&baseos);
+    assert_eq!(
+        baseos,
+        [
+            PathBuf::from("/mnt/sdcard/Roms/pocket-ui/updates"),
+            PathBuf::from("/mnt/sdcard/Roms/pocket-ui"),
+            PathBuf::from("/storage/roms/pocket-ui/updates"),
+            PathBuf::from("/storage/roms/pocket-ui"),
+            PathBuf::from("/mnt/sdcard/pocket-ui/updates"),
+            PathBuf::from("/storage/pocket-ui/updates"),
+            PathBuf::from("/storage/pocket-ui"),
+            PathBuf::from("/mnt/sdcard"),
+            PathBuf::from("/mnt/sdcard/pocket-ui"),
+        ]
+    );
 }
 
 /// Offline update zips are found in `roms/pocket-ui/updates/`, directly in `roms/pocket-ui/`, in the Linux SSH
@@ -764,4 +787,56 @@ fn a_file_that_lacks_a_part_names_no_wifi_where_there_is_none() {
                 include_str!("../../assets/i18n/it.tsv"), include_str!("../../assets/i18n/pt.tsv")] {
         assert!(tsv.lines().any(|l| l.split('\t').next() == Some(NEEDS_MORE_NO_WIFI)), "translated");
     }
+}
+
+/// The RG28XX and RG35XX 2024 under BaseOS have no Wi-Fi: the update file on the card is their only way to a new pocket-ui.
+/// BaseOS names its card folder like the Brick (POCKETUI_BRICK_CARD), and its signed list names `baseos-h700`: this host
+/// takes that file and no other card's. Red before: `Target::here()` was the Brick and every BaseOS list was "for another
+/// kind of handheld".
+#[cfg(feature = "brick")]
+#[test]
+fn a_baseos_card_takes_its_own_update_file_and_no_other() {
+    const CHILD: &str = "POCKETUI_TEST_BASEOS_CARD_UPDATE";
+    if let Ok(dir) = std::env::var(CHILD) {
+        let dir = Path::new(&dir);
+        assert_eq!(Target::here(), Target::Baseos);
+        let places = vec![dir.join("Roms/pocket-ui/updates")];
+        match look_in(&places, "9.0.0", true, &public(), Target::here()) {
+            Look::Offer(found) => assert_eq!(found.version(), "9.1.0"),
+            other => panic!("not offered: {other:?}"),
+        }
+        let brick = dir.join("brick/Roms/pocket-ui/updates");
+        match look_in(&[brick], "9.0.0", true, &public(), Target::here()) {
+            Look::Refused { why, .. } => assert_eq!(why, OTHER_TARGET),
+            other => panic!("the Brick's file was not refused: {other:?}"),
+        }
+        return;
+    }
+    let dir = TestDir::new("card-update-baseos");
+    let updates = dir.join("Roms/pocket-ui/updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let app = tarball(&dir, "9.1.0");
+    let json = list("9.1.0", &app, Target::Baseos);
+    std::fs::write(
+        updates.join("pocket-ui-update-9.1.0-baseos.zip"),
+        zip(&[("update.json", &json), ("update.json.sig", &sign(&json, &key())), ("pocket-ui-baseos-9.1.0.tar.gz", &app)]),
+    )
+    .unwrap();
+    let brick = dir.join("brick/Roms/pocket-ui/updates");
+    std::fs::create_dir_all(&brick).unwrap();
+    let json = list("9.1.0", &app, Target::Brick);
+    std::fs::write(
+        brick.join("pocket-ui-update-9.1.0-trimui.zip"),
+        zip(&[("update.json", &json), ("update.json.sig", &sign(&json, &key())), ("pocket-ui-brick-9.1.0.tar.gz", &app)]),
+    )
+    .unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["update::card::tests::a_baseos_card_takes_its_own_update_file_and_no_other", "--exact", "--nocapture"])
+        .env(CHILD, &*dir)
+        .env("POCKETUI_HOST", "baseos")
+        .env("POCKETUI_BRICK_CARD", dir.join("pocket-ui"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
 }

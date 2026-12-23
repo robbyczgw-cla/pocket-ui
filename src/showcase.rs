@@ -65,6 +65,28 @@ pub fn frame_file(ui_pid: u32) -> PathBuf {
     std::env::temp_dir().join(format!("pocket-showcase-{ui_pid}.frame"))
 }
 
+static NEXT_RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Unique frame file for a single showcase run of `ui_pid` (in /tmp).
+/// Because [`hand_state`] and [`hand_frame`] derive from this path, every demo run gets its own
+/// isolated frame and handover files that never collide across rapid channel switches.
+pub fn next_frame_file(ui_pid: u32) -> PathBuf {
+    let run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("pocket-showcase-{ui_pid}-{run_id}.frame"))
+}
+
+/// Sends `SIGUSR1` to a live showcase child to request state/frame handover.
+/// Returns `false` if the child has already exited or `kill(SIGUSR1)` fails, so callers fall back
+/// cleanly to a normal game start instead of hanging on a dead process.
+pub fn signal_handover(child: &mut std::process::Child) -> bool {
+    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+        return false;
+    }
+    // SAFETY: `child` is an unreaped child owned by this process; checking `try_wait()` above avoids
+    // signaling a reaped PID, and a non-zero return (e.g. ESRCH) triggers fallback to normal launch.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGUSR1) == 0 }
+}
+
 /// The name the TV's player runs under: not `pocket-core`, so `pidof pocket-core` (BusyBox and procps match the name,
 /// the first argument and the program file) and pocket-ui's own look at running games never take it for a game.
 pub const PROCESS: &str = "pocket-showcase";
@@ -637,6 +659,20 @@ mod tests {
             assert!(!enabled());
         }
         assert!(!crate::cozy_extras::Extras::default().get(crate::cozy_extras::Extra::TvPlaysGame));
+    }
+
+    #[test]
+    fn unique_run_frame_and_handover_paths_and_dead_child_handover_rejected() {
+        let f1 = next_frame_file(std::process::id());
+        let f2 = next_frame_file(std::process::id());
+        assert_ne!(f1, f2, "consecutive showcase runs must use distinct frame paths");
+        assert_ne!(hand_state(&f1), hand_state(&f2), "handover state paths must be unique per run");
+        assert_ne!(hand_frame(&f1), hand_frame(&f2), "handover frame paths must be unique per run");
+
+        // An already-exited child must fail signal_handover so callers fall back to a normal game launch.
+        let mut dead = std::process::Command::new("/bin/true").spawn().expect("spawn true");
+        let _ = dead.wait();
+        assert!(!signal_handover(&mut dead), "dead showcase child must not accept SIGUSR1 handover");
     }
 
     #[test]

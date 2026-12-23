@@ -18,6 +18,8 @@
 //! repeated, at most [`TRIES`] checks in all. A version that does not start does not hide another version of the same work
 //! that does (the preferred one is tried first, then any other the player may be offered); a work is still one chance.
 
+use std::path::PathBuf;
+
 use crate::library_meta::Status;
 
 use super::index::Index;
@@ -42,6 +44,8 @@ pub enum Why {
 pub enum Miss {
     /// No game the player may be offered (an empty library, or every game hidden).
     NoGames,
+    /// Mystery Box: the library has games, but every allowed game has already been played (or seen in this chain).
+    NoUnplayed,
     /// There are games, but the ones drawn would not start (file gone, no route).
     NothingStarts,
 }
@@ -129,5 +133,114 @@ impl Index {
             }
         }
         Err(Miss::NothingStarts)
+    }
+
+    /// Strict unplayed-only Mystery Box pick: draws exclusively from games with `Status::NotStarted && !ever_played()`
+    /// (never Playing, Paused, Completed, Dropped, or any game with play evidence), excludes works whose paths are in
+    /// `skip_paths`, applies the `HEAVY` weight against slow systems, and returns `Err(Miss::NoUnplayed)` cleanly when
+    /// no unplayed games remain.
+    pub fn mystery_box_pick(
+        &self,
+        rng: &mut Rng,
+        offer: &Offer,
+        skip_paths: &[PathBuf],
+        startable: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<usize, Miss> {
+        let works = &self.catalog.works;
+        let mut any_allowed = false;
+        let skip_works: Vec<u32> = self
+            .catalog
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| skip_paths.iter().any(|p| p == &f.path))
+            .filter_map(|(g, _)| self.catalog.work_of.get(g).copied())
+            .collect();
+
+        let mut pool: Vec<(usize, f64, u32)> = Vec::new();
+        for (w, members) in works.iter().enumerate() {
+            let pref = self.preferred_game[w] as usize;
+            let Some(g) = std::iter::once(pref).chain(members.iter().map(|&m| m as usize)).find(|&m| (offer.allowed)(m)) else {
+                continue;
+            };
+            any_allowed = true;
+            // Strict unplayed check across every member of this work so a played sibling version never sneaks in.
+            let work_played = members.iter().any(|&m| {
+                let u = &self.user.games[m as usize];
+                u.status != Status::NotStarted || u.ever_played()
+            });
+            if work_played || skip_works.contains(&(w as u32)) {
+                continue;
+            }
+            let mut chance = self.surprise_weight(g);
+            if (offer.heavy)(g) {
+                chance *= HEAVY;
+            }
+            if chance > 0.0 {
+                pool.push((g, chance, w as u32));
+            }
+        }
+
+        if !any_allowed {
+            return Err(Miss::NoGames);
+        }
+        if pool.is_empty() {
+            return Err(Miss::NoUnplayed);
+        }
+
+        let mut tries = 0;
+        let mut bad: Vec<usize> = Vec::new();
+        while !pool.is_empty() && tries < TRIES {
+            let total: f64 = pool.iter().map(|(_, c, _)| c).sum();
+            let mut at = rng.unit() * total;
+            let i = pool
+                .iter()
+                .position(|(_, c, _)| {
+                    at -= c;
+                    at < 0.0
+                })
+                .unwrap_or(pool.len() - 1);
+            let (g, _, w) = pool[i];
+            tries += 1;
+            if startable(g) {
+                return Ok(g);
+            }
+            bad.push(g);
+            let pref = self.preferred_game[w as usize] as usize;
+            let others: Vec<usize> = std::iter::once(pref).chain(works[w as usize].iter().map(|&m| m as usize)).collect();
+            for alt in others {
+                if tries >= TRIES {
+                    break;
+                }
+                if bad.contains(&alt) || !(offer.allowed)(alt) {
+                    continue;
+                }
+                tries += 1;
+                if startable(alt) {
+                    return Ok(alt);
+                }
+                bad.push(alt);
+            }
+            pool.swap_remove(i);
+        }
+        Err(Miss::NothingStarts)
+    }
+
+    /// Count of distinct unplayed works currently eligible for Mystery Box (for Curator row subtitle).
+    pub fn mystery_box_unplayed_count(&self, offer: &Offer) -> usize {
+        self.catalog
+            .works
+            .iter()
+            .enumerate()
+            .filter(|&(w, members)| {
+                let pref = self.preferred_game[w] as usize;
+                let has_allowed = std::iter::once(pref).chain(members.iter().map(|&m| m as usize)).any(|m| (offer.allowed)(m));
+                has_allowed
+                    && members.iter().all(|&m| {
+                        let u = &self.user.games[m as usize];
+                        u.status == Status::NotStarted && !u.ever_played()
+                    })
+            })
+            .count()
     }
 }

@@ -1,0 +1,482 @@
+#!/bin/sh
+# Bluetooth on BaseOS (Anbernic H700): controllers and A2DP headphones for pocket-ui, with BaseOS's own parts.
+#   start   the chip (BaseOS's /mnt/vendor/ctrl/setBluetooth.sh: rtk_hciattach on ttyS1), the system D-Bus, bluetoothd,
+#           our pairing agent, BlueALSA as A2DP source, and a loop that names the connected headset
+#   stop    all of that down again (Settings off), the chip powered off
+#   sleep   like stop, but Settings' "on" stays and the headset connected now is asked back after the sleep
+#   halt    before a power off or a restart: whatever of it runs or is starting ends within a few seconds, for good
+#   status  running and ready; `available`: this board and this BaseOS have Bluetooth at all
+#   save    nothing to do: BaseOS keeps BlueZ's pairings on its own ext4 /data (/var/lib/bluetooth -> /data/bluetooth)
+#   audio   the connected headset's address, while the sound goes to it
+# While a headset is connected its address is in $RUN/bt-audio: pocket-ui and pocket-core then open ALSA's
+# "pocket_bt:DEV=<address>" (the card's asoundrc: BlueALSA behind a software volume) instead of the chip.
+# Boards without a radio (RG28XX, RG35XX 2024) never get this file linked into pocket-ui's hardware root (start.sh), so
+# pocket-ui shows no Bluetooth row there instead of a pretend one.
+# Every step and every failure goes to the card's logs/bluetooth.log (BASEOS_BT_LOG), with the last lines of the step's own
+# output; a failed start also leaves one line in boot.log (BASEOS_LOG). pocket-ui drops this program's output, and the
+# step logs in $RUN are gone after a restart, so the card's log is the one that tells what happened.
+# bluetoothd runs in the foreground (-n) with its messages in that log: BaseOS's systemctl stand-in starts it with them
+# thrown away, and there is no syslog to catch them.
+# Plain sh (BusyBox 1.36.1 ash and dash). Test hooks: BASEOS_BT_* variables move every path and command.
+set -u
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+STATE=${BASEOS_STATE:-/tmp}
+BT=$RUN/bluetooth
+ROUTE=$RUN/bt-audio
+HCI=${BASEOS_BT_HCI:-/sys/class/bluetooth/hci0}
+CTRL=${BASEOS_BT_CTRL:-/mnt/vendor/ctrl/setBluetooth.sh}
+HOST_SYSTEMCTL=${BASEOS_SYSTEMCTL:-/usr/sbin/systemctl}
+CTL=${BASEOS_BT_CTL:-/usr/bin/bluetoothctl}
+DAEMON=${BASEOS_BT_DAEMON:-/usr/libexec/bluetooth/bluetoothd}
+DBUS_DAEMON=${BASEOS_DBUS_DAEMON:-dbus-daemon}
+DBUS_PIDFILE=${BASEOS_DBUS_PIDFILE:-/run/dbus/pid}
+BLUEALSA=${BASEOS_BLUEALSA:-/usr/bin/bluealsa}
+HCICONFIG=${BASEOS_HCICONFIG:-hciconfig}
+RFKILL=${BASEOS_RFKILL:-rfkill}
+BUS=${BASEOS_BT_BUS:-/run/dbus/system_bus_socket}
+PROC=${BASEOS_PROC:-/proc}
+PIDOF=${BASEOS_PIDOF:-pidof}
+VOLUME=${BASEOS_VOLUME_CMD:-$(dirname "$0")/volume}
+HCI_WAIT=${BASEOS_BT_HCI_WAIT:-20}
+# BaseOS's attach helper marks the chip as attached with this file before it starts rtk_hciattach, and never attaches again
+# while it is there (it lives in /tmp until the next boot).
+INIT_MARK=${BASEOS_BT_INIT_MARK:-/tmp/.init_bt}
+ATTACH_LOCK=${BASEOS_BT_ATTACH_LOCK:-$RUN/bt-attach.lock}
+FLOCK=${BASEOS_FLOCK:-flock}
+# A power off or restart is under way (systemctl sets it, in RAM): from then on nothing here starts, and nothing is written to
+# the cards that are being let go. A start looks at it and leaves the service's pid while it holds GATE, `halt` takes GATE
+# after the mark is set: it finds every start that came before it, and every later one finds the mark.
+POWER_OFF=$RUN/power-off
+GATE=$RUN/bt-gate.lock
+HALT_WAIT=${BASEOS_BT_HALT_WAIT:-30}     # x 0.1 s for the service's own way down before it is killed
+halting=0
+BUS_WAIT=${BASEOS_BT_BUS_WAIT:-50}       # x 0.1 s for the system bus socket
+LOGF=${BASEOS_BT_LOG:-}
+BOOTLOG=${BASEOS_LOG:-}
+LOG_MAX=${BASEOS_BT_LOG_MAX:-262144}
+SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
+running_here=0
+
+# A line in the card's Bluetooth log with the kernel's uptime (no fork).
+log_line() {
+  [ -n "$LOGF" ] || return 0
+  [ "$halting" = 1 ] || [ ! -e "$POWER_OFF" ] || return 0
+  _u=?
+  IFS=' ' read -r _u _ </proc/uptime 2>/dev/null || :
+  printf '[+%ss] %s\n' "$_u" "$*" >>"$LOGF" 2>/dev/null || :
+}
+say() { echo "brick-bluetooth: $*"; log_line "$*"; }
+# The last lines of every step's own output, into the card's log: what the chip attach, D-Bus, bluetoothd, the agent and the
+# last bluetoothctl answer said before the failure.
+tails() {
+  [ -n "$LOGF" ] && [ ! -e "$POWER_OFF" ] || return 0
+  for f in attach.log dbus.log daemon.log agent.log bluealsa.log reply; do
+    [ -s "$BT/$f" ] || continue
+    { echo "  --- last lines of $f ---"; tail -n 15 "$BT/$f" 2>/dev/null | sed 's/^/  | /'; } >>"$LOGF" 2>/dev/null || :
+  done
+}
+# A step failed: the reason and the step logs on the card, one line in boot.log, the service down (EXIT trap).
+fail() {
+  say "FAILED: $*"
+  tails
+  [ -z "$BOOTLOG" ] || [ -e "$POWER_OFF" ] || printf 'brick-bluetooth: Bluetooth did not start: %s (details in logs/bluetooth.log)\n' "$*" >>"$BOOTLOG" 2>/dev/null || :
+  exit 1
+}
+
+# This board and this BaseOS have Bluetooth: BaseOS says so (BASEOS_BLUETOOTH, 0 on the RG28XX), the model has a radio
+# (the RG35XX 2024 shares the Plus image but has none), and the chip's helpers are there.
+available() {
+  [ "${BASEOS_BLUETOOTH:-1}" != 0 ] || return 1
+  case "${POCKETUI_DEVICE:-}" in rg28xx|rg35xx-2024) return 1 ;; esac
+  [ -x "$CTRL" ] && [ -x "$CTL" ] && [ -x "$DAEMON" ]
+}
+
+alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+# A tenth of a second of a loop that counts tenths in $n; a whole one where `sleep` takes no fraction.
+nap() { sleep 0.1 2>/dev/null || { sleep 1; n=$((n + 9)); }; n=$((n + 1)); }
+# The gate between a start and a power off (POWER_OFF above), on fd 7; false when it stays taken for $1 tenths of a second.
+take_gate() {
+  command -v "$FLOCK" >/dev/null 2>&1 && exec 7>>"$GATE" || return 0
+  n=0
+  until "$FLOCK" -n 7 2>/dev/null; do
+    [ "$n" -lt "$1" ] || { exec 7>&-; return 1; }
+    nap
+  done
+}
+leave_gate() { "$FLOCK" -u 7 2>/dev/null; exec 7>&-; }
+# Between the steps of a start: a power off ends it here (the EXIT trap takes down what is up).
+unless_off() { [ ! -e "$POWER_OFF" ] || exit 1; }
+# Ends a process group for good, or the one process where it leads none.
+kill_group() { # pid
+  [ -n "$1" ] || return 0
+  g=$1
+  kill -0 "-$1" 2>/dev/null && g=-$1
+  kill -KILL "$g" 2>/dev/null || return 0
+  n=0
+  while kill -0 "$g" 2>/dev/null && [ "$n" -lt 5 ]; do nap; done
+}
+# Only signal PIDs saved by us and still running the expected program.
+owned() { # name program
+  _op=
+  [ -s "$BT/$1.pid" ] || return 1
+  IFS= read -r _op <"$BT/$1.pid" 2>/dev/null || { _op=; return 1; }
+  case "$_op" in ''|*[!0-9]*) _op=; return 1 ;; esac
+  kill -0 "$_op" 2>/dev/null || { _op=; return 1; }
+  if tr '\000' '\n' <"$PROC/$_op/cmdline" 2>/dev/null | grep -Fxq "$2"; then
+    return 0
+  fi
+  _op=
+  return 1
+}
+# The start that is waiting for the service it made: its pid in $s (it runs by whatever link it was called).
+starter() {
+  s=
+  IFS= read -r s <"$BT/start.lock/pid" 2>/dev/null
+  case "$s" in ''|*[!0-9]*) s=; return 1 ;; esac
+  kill -0 "$s" 2>/dev/null && tr '\000' '\n' <"$PROC/$s/cmdline" 2>/dev/null | grep -q 'brick-bluetooth$' || { s=; return 1; }
+}
+stop_child() { # name program
+  if owned "$1" "$2"; then
+    IFS= read -r p <"$BT/$1.pid"
+    kill "$p" 2>/dev/null
+    n=0
+    while owned "$1" "$2" && [ "$n" -lt 50 ]; do nap; done
+    owned "$1" "$2" && kill -KILL "$p" 2>/dev/null
+  fi
+  rm -f "$BT/$1.pid"
+}
+# One-shot bluetoothctl with a watchdog (BaseOS has `timeout`, but the watchdog keeps both shells alike). The watchdog's
+# sleep must not hold the caller's pipe: `ctl power on | grep -q succeeded` would wait out the whole watchdog on every
+# answer without "succeeded". It ends with KILL: while the service goes down TERM is ignored, by the watchdog too, and every
+# stop would wait out its four seconds.
+ctl() {
+  "$CTL" "$@" >"$BT/reply" 2>&1 &
+  q=$!
+  ( sleep "${CTL_WAIT:-4}"; kill -KILL "$q" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
+  timer=$!
+  wait "$q"; rc=$?
+  kill -KILL "$timer" 2>/dev/null; wait "$timer" 2>/dev/null
+  cat "$BT/reply"
+  return "$rc"
+}
+daemon_up() { "$PIDOF" bluetoothd >/dev/null 2>&1; }
+# The system D-Bus: BaseOS starts it only on demand. A pid file left by a bus that is gone would stop a new one.
+ensure_bus() {
+  if "$PIDOF" dbus-daemon >/dev/null 2>&1 && [ -S "$BUS" ]; then
+    say 'system D-Bus already running'
+    return 0
+  fi
+  if ! "$PIDOF" dbus-daemon >/dev/null 2>&1; then
+    if [ -e "$DBUS_PIDFILE" ]; then
+      say "removing the pid file of a D-Bus that is gone ($DBUS_PIDFILE)"
+      rm -f "$DBUS_PIDFILE"
+    fi
+    mkdir -p "${BUS%/*}" 2>/dev/null
+    "$DBUS_DAEMON" --system >>"$BT/dbus.log" 2>&1 || say "dbus-daemon --system exited with $?"
+  fi
+  n=0
+  while [ ! -S "$BUS" ] && [ "$n" -lt "$BUS_WAIT" ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
+  [ -S "$BUS" ] || return 1
+  say 'system D-Bus started'
+}
+# The connected device that takes A2DP sound (its address); nothing when there is none.
+audio_sink() {
+  ls -d "$HCI":* >/dev/null 2>&1 || return 0
+  ctl devices Connected 2>/dev/null | while read -r word mac _; do
+    [ "$word" = Device ] || continue
+    info=$(ctl info "$mac")
+    case "$info" in *'Connected: yes'*) ;; *) continue ;; esac
+    case "$info" in *'UUID: Audio Sink'*) echo "$mac"; break ;; esac
+  done
+}
+route_to() { # address | ''
+  cur=
+  [ -r "$ROUTE" ] && IFS= read -r cur <"$ROUTE"
+  [ "$1" = "$cur" ] && return 0
+  if [ -n "$1" ]; then
+    printf '%s\n' "$1" >"$ROUTE.new" && mv -f "$ROUTE.new" "$ROUTE" || return 1
+    : >"$BT/volume-pending"
+    say "sound to the headphones $1"
+  else
+    rm -f "$ROUTE" "$BT/volume-pending"
+    if [ ! -e "$BT/reconnect" ] && [ -x "$VOLUME" ]; then
+      "$VOLUME" restore >/dev/null 2>&1 || :
+    fi
+    say 'sound to the speaker'
+  fi
+}
+# The chip's UART attach, one at a time (an exclusive flock on fd 8; BusyBox flock has no -w, so it is asked every 0.1 s). An
+# attach still loading the firmware is waited for. When there is no hci0 and no rtk_hciattach is running, BaseOS's mark is
+# left over from an attach that died: it goes, and the chip is attached once more.
+attacher_running() { "$PIDOF" rtk_hciattach >/dev/null 2>&1; }
+# Waits up to $1 s for hci0; after the first second it stops early once no rtk_hciattach is running (an attach that died
+# never brings it).
+wait_hci() { # seconds
+  _n=0
+  while [ ! -d "$HCI" ] && [ "$_n" -lt "$(($1 * 10))" ]; do
+    [ "$_n" -ge 10 ] && ! attacher_running && break
+    sleep 0.1 2>/dev/null || sleep 1
+    _n=$((_n + 1))
+  done
+  [ -d "$HCI" ]
+}
+attach_chip() {
+  if command -v "$FLOCK" >/dev/null 2>&1 && exec 8>>"$ATTACH_LOCK"; then
+    _n=0
+    until "$FLOCK" -n 8 2>/dev/null; do
+      [ "$_n" -ge "$((HCI_WAIT * 10))" ] && { exec 8>&-; say "another attach of the chip did not finish"; return 1; }
+      sleep 0.1 2>/dev/null || sleep 1
+      _n=$((_n + 1))
+    done
+  fi
+  _rc=0
+  if [ -d "$HCI" ]; then
+    say "chip already attached (${HCI##*/})"
+  else
+    if attacher_running; then
+      say "an attach of the chip is still loading its firmware; waiting for it"
+      wait_hci "$HCI_WAIT" && say "chip attached (${HCI##*/}) by the attach that was running"
+    fi
+    _try=1
+    while [ ! -d "$HCI" ] && [ "$_try" -le 2 ]; do
+      if [ -e "$INIT_MARK" ] && ! attacher_running; then
+        say "no ${HCI##*/} and no rtk_hciattach running: removing the attach mark $INIT_MARK left by an attach that ended"
+        rm -f "$INIT_MARK"
+      fi
+      say "attaching the chip ($CTRL all)"
+      "$CTRL" all >>"$BT/attach.log" 2>&1 8>&- || say "$CTRL all exited with $?"
+      if wait_hci "$HCI_WAIT"; then
+        say "chip attached (${HCI##*/})"
+        break
+      fi
+      _try=$((_try + 1))
+    done
+    [ -d "$HCI" ] || _rc=1
+  fi
+  "$FLOCK" -u 8 2>/dev/null; exec 8>&-
+  return "$_rc"
+}
+
+cleanup() {
+  trap '' TERM INT
+  trap - EXIT
+  rm -f "$BT/ready"
+  if [ "$running_here" = 1 ]; then
+    [ ! -e "$ROUTE" ] || route_to ''
+    stop_child bluealsa "$BLUEALSA"
+    daemon_up && ctl power off >/dev/null 2>&1
+    stop_child agent "$CTL"
+    stop_child daemon "$DAEMON"
+    # A bluetoothd this service did not start (BaseOS's own, from an earlier frontend): BaseOS's stand-in stops it.
+    if daemon_up; then "$HOST_SYSTEMCTL" stop bluetooth >/dev/null 2>&1 || :; fi
+    say 'stopped'
+  fi
+  rm -f "$BT/service.pid" "$BT/agent.in" "$BT/stopping"
+  exit 0
+}
+
+case "${1:-}" in
+  available)
+    available ;;
+  start)
+    available || { say "no Bluetooth on ${POCKETUI_DEVICE:-this board}"; exit 1; }
+    mkdir -p "$BT" "$STATE" || exit 1
+    # Asked to stop and not through yet (a wake right after the sleep, or a sleep that was killed while it waited): this start
+    # comes after it, or it would take the service that is ending for one that runs.
+    n=0
+    while [ -e "$BT/stopping" ] && owned service "$SELF" && [ "$n" -lt 250 ]; do nap; done
+    rm -f "$BT/stopping"
+    take_gate 50 || { say "a power off or another start holds Bluetooth; not starting"; exit 1; }
+    unless_off
+    spawned=
+    if ! owned service "$SELF"; then
+      if ! mkdir "$BT/start.lock" 2>/dev/null; then
+        # A start that was killed (pocket-ui's own timeout ends the whole group) leaves its lock: without this every
+        # later start would end at once, without a word, until the next reboot.
+        lp=
+        IFS= read -r lp <"$BT/start.lock/pid" 2>/dev/null || :
+        if alive "$lp"; then
+          say "another start (pid $lp) is running"
+          exit 1
+        fi
+        say "a start that ended without cleaning up left its lock (pid ${lp:-unknown}); taking it over"
+        rm -rf "$BT/start.lock"
+        mkdir "$BT/start.lock" 2>/dev/null || { say "could not take the start lock"; exit 1; }
+      fi
+      echo $$ >"$BT/start.lock/pid"
+      trap 'rm -rf "$BT/start.lock"' EXIT
+      trap 'exit 1' TERM INT
+      rm -f "$BT/ready"
+      # A process group of its own: `halt` ends the service with everything it started, wherever it is.
+      if command -v setsid >/dev/null 2>&1; then
+        setsid "$SELF" run >>"$BT/service.log" 2>&1 </dev/null 7>&- &
+      else
+        "$SELF" run >>"$BT/service.log" 2>&1 </dev/null 7>&- &
+      fi
+      spawned=$!
+      echo "$spawned" >"$BT/service.pid"
+    fi
+    leave_gate
+    n=0
+    while [ "$n" -lt 50 ]; do
+      unless_off
+      # The child just started may not have become the service yet (its command line is still this shell's until it
+      # runs): the process this start made counts as the service while it lives.
+      [ -f "$BT/ready" ] && { owned service "$SELF" || alive "$spawned"; } && { : >"$STATE/bluetooth-on"; exit 0; }
+      owned service "$SELF" || alive "$spawned" || break
+      sleep 1; n=$((n + 1))
+    done
+    say "start failed; see $BT/service.log" >&2
+    tail -n 12 "$BT/service.log" 2>/dev/null | sed 's/^/  /' >&2
+    exit 1 ;;
+  run)
+    trap cleanup TERM INT EXIT
+    rm -f "$BT/ready"
+    unless_off
+    available || fail "no Bluetooth on ${POCKETUI_DEVICE:-this board}"
+    running_here=1
+    if [ -n "$LOGF" ] && [ "$(wc -c <"$LOGF" 2>/dev/null || echo 0)" -gt "$LOG_MAX" ]; then mv -f "$LOGF" "$LOGF.old" 2>/dev/null; fi
+    : >"$BT/attach.log"; : >"$BT/dbus.log"; : >"$BT/daemon.log"; rm -f "$BT/reply"
+    say "=== start on ${POCKETUI_DEVICE:-?} (BaseOS ${BASEOS_VERSION:-?}) ==="
+    # The radio's switch: a blocked Bluetooth rfkill keeps the chip from powering on (bluetoothd then refuses "power on").
+    if "$RFKILL" unblock bluetooth >>"$BT/attach.log" 2>&1; then
+      say 'rfkill: bluetooth unblocked'
+    else
+      say 'rfkill: could not unblock bluetooth (continuing)'
+    fi
+    unless_off
+    # The chip: BaseOS's own attach (rtk_hciattach, once per boot; it takes a few seconds to load the firmware).
+    attach_chip || fail "the chip did not attach (no ${HCI##*/} $HCI_WAIT s after $CTRL all, tried twice)"
+    # setBluetooth.sh brings hci0 up only when it is there 5 s after the attach began; a slower one stays down.
+    if "$HCICONFIG" "${HCI##*/}" up >>"$BT/attach.log" 2>&1; then
+      say "${HCI##*/} up"
+    else
+      say "hciconfig ${HCI##*/} up failed (bluetoothd tries itself)"
+    fi
+    unless_off
+    ensure_bus || fail "no system D-Bus ($BUS) after starting $DBUS_DAEMON"
+    unless_off
+    if daemon_up; then
+      say 'bluetoothd already running (not started by pocket-ui)'
+    else
+      "$DAEMON" -n >>"$BT/daemon.log" 2>&1 &
+      echo $! >"$BT/daemon.pid"
+      n=0
+      while ! daemon_up && [ "$n" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
+      owned daemon "$DAEMON" || fail 'bluetoothd ended right after its start'
+      say "bluetoothd started (pid $(cat "$BT/daemon.pid"))"
+    fi
+    # Interactive bluetoothctl keeps its agent registered; one-shot calls would unregister on exit.
+    rm -f "$BT/agent.in"
+    mkfifo "$BT/agent.in" || fail "could not make the agent's pipe $BT/agent.in"
+    exec 3<>"$BT/agent.in"
+    : >"$BT/agent.log"
+    "$CTL" --agent NoInputNoOutput <"$BT/agent.in" >>"$BT/agent.log" 2>&1 &
+    echo $! >"$BT/agent.pid"
+    n=0
+    powered=0
+    while [ "$n" -lt 10 ]; do
+      unless_off
+      if ctl power on | grep -q succeeded; then powered=1; break; fi
+      daemon_up || fail 'bluetoothd ended while the adapter was powering on'
+      sleep 1; n=$((n + 1))
+    done
+    [ "$powered" = 1 ] || say "power on: no success after $n tries; last answer: $(tail -n 1 "$BT/reply" 2>/dev/null)"
+    ctl show | grep -q 'Powered: yes' || fail 'the adapter did not power on'
+    say 'adapter powered on'
+    printf 'default-agent\npairable on\ndiscoverable off\n' >&3
+    n=0
+    while [ "$n" -lt 5 ]; do
+      grep -q 'Default agent request successful' "$BT/agent.log" && break
+      owned agent "$CTL" || fail 'bluetoothctl (the pairing agent) ended'
+      sleep 1; n=$((n + 1))
+    done
+    grep -q 'Default agent request successful' "$BT/agent.log" || fail 'the pairing agent did not register'
+    # A2DP source for headphones; without BlueALSA the sound stays on the speaker and controllers still work.
+    [ ! -e "$ROUTE" ] || route_to ''
+    if [ -x "$BLUEALSA" ]; then
+      "$BLUEALSA" -p a2dp-source >>"$BT/bluealsa.log" 2>&1 &
+      echo $! >"$BT/bluealsa.pid"
+    else
+      say "no BlueALSA ($BLUEALSA): controllers only, the sound stays on the speaker"
+    fi
+    : >"$BT/ready"
+    say 'ready'
+    if [ -s "$BT/reconnect" ]; then
+      IFS= read -r mac <"$BT/reconnect"; rm -f "$BT/reconnect"
+      CTL_WAIT=12
+      if ctl connect "$mac" | grep -q 'Connection successful'; then say "$mac connected again after sleep"
+      else say "$mac did not connect again after sleep"; fi
+      CTL_WAIT=
+    fi
+    n=0
+    while daemon_up && owned agent "$CTL"; do
+      # In the background: a stop that comes meanwhile is taken at once, not at the end of the second.
+      sleep 1 & wait "$!" 2>/dev/null
+      n=$((n + 1))
+      if [ $((n % 3)) = 0 ]; then
+        if owned bluealsa "$BLUEALSA"; then route_to "$(audio_sink)"; else route_to ''; fi
+        if [ -e "$BT/volume-pending" ] && "$VOLUME" bt >/dev/null 2>&1; then rm -f "$BT/volume-pending"; fi
+      fi
+    done
+    daemon_up || fail 'bluetoothd ended'
+    fail 'bluetoothctl (the pairing agent) ended' ;;
+  stop|sleep)
+    if [ "$1" = sleep ]; then
+      a=
+      [ -r "$ROUTE" ] && IFS= read -r a <"$ROUTE"
+      if [ -n "$a" ]; then printf '%s\n' "$a" >"$BT/reconnect"; else rm -f "$BT/reconnect"; fi
+    else
+      rm -f "$STATE/bluetooth-on" "$BT/reconnect"
+    fi
+    if owned service "$SELF"; then
+      log_line "$1 requested"
+      IFS= read -r p <"$BT/service.pid"
+      : >"$BT/stopping"
+      kill "$p" 2>/dev/null
+      n=0; while owned service "$SELF" && [ "$n" -lt 250 ]; do nap; done
+      owned service "$SELF" && { say "the service did not stop in 25 s"; exit 1; }
+    fi
+    exit 0 ;;
+  halt)
+    halting=1
+    mkdir -p "$BT" 2>/dev/null || exit 0
+    # Wait for the start gate; if a starter hangs while holding it, stop that starter's process group and retry.
+    gated=0
+    if take_gate 10; then
+      gated=1
+    else
+      starter && kill_group "$s"
+      take_gate 10 && gated=1
+    fi
+    p=
+    if owned service "$SELF"; then
+      p=$_op
+      : >"$BT/stopping"
+      kill "$p" 2>/dev/null
+      n=0; while owned service "$SELF" && [ "$n" -lt "$HALT_WAIT" ]; do nap; done
+      if owned service "$SELF" && [ "$_op" = "$p" ]; then
+        kill_group "$p"
+      elif kill -0 "-$p" 2>/dev/null; then
+        kill -KILL "-$p" 2>/dev/null || :
+        n=0; while kill -0 "-$p" 2>/dev/null && [ "$n" -lt 5 ]; do nap; done
+      fi
+    fi
+    # The start that waits for it, unless it saw that itself.
+    starter && kill_group "$s"
+    rm -rf "$BT/start.lock"
+    rm -f "$BT/ready" "$BT/stopping" "$BT/service.pid"
+    [ "$gated" = 1 ] && leave_gate
+    # Last: a card that hangs keeps only this line waiting, with nothing of Bluetooth left.
+    [ -z "$p" ] || log_line "stopped: the Pocket is switching off"
+    exit 0 ;;
+  status)
+    [ -f "$BT/ready" ] && owned service "$SELF" && owned agent "$CTL" && daemon_up ;;
+  audio)
+    cat "$ROUTE" 2>/dev/null ;;
+  save)
+    exit 0 ;;
+  *)
+    echo 'usage: brick-bluetooth available|start|stop|sleep|halt|status|save|audio' >&2
+    exit 2 ;;
+esac

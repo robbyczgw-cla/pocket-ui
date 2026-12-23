@@ -5,6 +5,64 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+### Highlights
+
+- **Living Box Backs for 70+ games** · Turn a box around (**SELECT** in Game details, **L1**/**R1**, **Y** for Full back) to read your party, progress and play time straight from your in-game save completely offline.
+- **16 new Living Box Backs classics** · Adds 9 PS1 memory card classics (*Final Fantasy VII*, *VIII*, *IX*, *Tactics*, *Crash Bandicoot 2*, *Spyro*, *Metal Gear Solid*, *Symphony of the Night*, *Resident Evil 2*) plus 7 cartridge classics including *Sonic 3 & Knuckles*, *The Legend of Zelda* (NES), *Aria of Sorrow*, *Yoshi's Island* and *Advance Wars*.
+- **PlayStation 1 clear jewel cases** · PS1 games sit in clear acrylic jewel cases with a smoked-acrylic ribbed hinge on the left, covers up to 19% larger and no double black bar on NTSC ScreenScraper art.
+- **Arcade Cabinet view** · Arcade shelves (`arcade`, `fbneo`, `mame`, `cps1-3`, plus `naomi`, `atomiswave`, `model2`, `model3` and `daphne` on Linux) now appear on a retro bartop Arcade Cabinet in Cabinet view.
+- **CRT Phosphor & Pixel Transparency (designed for 60 fps)** · Pick **CRT Phosphor** or **Pixel Transparency** under **Pause menu → Options → Picture → Look** (set strength to **Subtle**, **Authentic** or **Strong** on the separate **Pixel Transparency** row; **MENU → Look** in pocket-ui mini 1.0).
+- **Custom JSON themes & community PNG bezels** · Upload custom colour themes (`themes/<slug>/theme.json`, optional wood/wallpaper PNGs, automatic contrast check) and transparent PNG bezels (`frames/`) via **Web companion → Themes & bezels** on Linux, TrimUI Brick and Android.
+- **Dual-Screen Live Map & Strategy Guide Reader** · Set **Settings → Screen & sound → While playing → Manual & notes** (or Console desk tabs) on dual-screen Linux and Android handhelds for multi-map sets, guides, chapter jumps, touch zoom, Screen off and bookmarks.
+- **Auto-Dock TV mode** · Under **Settings → Screen & sound → TV dock mode** (supported outputs), plugging in applies couch text, TV layout, optional frame and safe area, external Player 1 when connected, and detected HDMI audio (ROCKNIX H700 stays on the handheld). Unplugging restores your settings.
+- **Pocket TV idle showcase** · Enable **Settings → Look → Cozy extras → Pocket TV** to turn an idle shelf into a muted CRT showcase (live classic demos on Linux and TrimUI Brick; CRT artwork on Android and heavier consoles) with battery and auto-sleep guards.
+- **Library import & BaseOS card move** · On BaseOS H700, put an old ROCKNIX system card in Slot 2 (read-only) and use **Move from another card**, then **Import existing library** for favourites and play history. Regular TF2 games cards stay writable for saves; Android imports from granted folders. Back up first.
+- **Migration bundle & Android Save backup** · On ROCKNIX, BaseOS H700 and TrimUI Brick, export and restore a **Migration bundle** ZIP in **Web companion → Saves** (saves, favourites, history, supported settings; copy games separately). Existing saves that would be replaced are backed up first. Android uses **Save backup**.
+
+### New features
+
+- **BaseOS H700 Edition (New in 1.0)** · Covers 12 Anbernic H700 models with 11 images (RG35XX 2024 and Plus share one), booting from power on to the shelf in about 5 seconds (timed on our RG35XX SP) with Deep Sleep, HDMI, TF2 support and a spare microSD setup.
+- **BaseOS H700 power, display & extras** · Hybrid CPU Governor keeps light games cool (one tester measured ~7%/h in a GBA game) and raises the CPU speed for demanding games, plus panel refresh matching, 44 cores, PortMaster, PICO-8 Splore and Wi-Fi or offline SD updates (USB-C audio still in testing).
+- **Arcade and Neo Geo folders on Android** · Games in `arcade`, `mame`, `fbneo`, `neogeo`, `cps1`, `cps2` and `cps3` open in the installed RetroArch app with its matching MAME or FinalBurn Neo core; `Roms/fbneo`, `Roms/arcade`, `famicom` and `superfamicom` are supported too.
+- **Mystery Box 5-minute discovery mode** · Under **Curator → Mystery Box** (or **Y** on **Just Play**), try an unplayed game for 5 minutes with a gentle reminder and **Favourite** / **Keep playing** / **Next Mystery Box** exit sheet (hidden in Kids Mode).
+- **Per-game performance profiles** · Tuned defaults for Dreamcast (Flycast), N64 and PSP on Linux, TrimUI and Android, plus PS2 (ARMSX2 on Linux), with **Tuned for this game** notes and **Reset to recommended**. Your own choices always win.
+- **Ambient LEDs & Desk charge candlelight (Linux and TrimUI)** · Under **Settings → Controls → LEDs** (or **Lights & buttons** on Brick), set **Cover & console** for cover-matched lights. Enable **Desk charge mode** and LEDs, then set **Desk charge light** to **Candlelight** (the FN switch overrides it).
+- **pocket-ui mini 1.0 & open-source export** · Adds Pixel Transparency presets (**Subtle**, **Authentic**, **Strong**) and horizontal Home shelf scrolling for 15+ systems on the Miyoo Mini family, with the full `mini/` source tree in the public repo.
+- **44 SD card images including RG Vita Pro pre-alpha** · Permanently added `rg35xx-h-ddr3`, `rg35xx-h-r6` and `rg35xx-h-r6-ddr3` for Anbernic H700. RG Vita Pro is a pre-alpha test build (use a spare microSD at your own risk, no warranty).
+
+### Pre-alpha and experimental builds
+
+- **TrimUI Smart Pro S (TG5050, pre-alpha)** · Early TG5050 / Allwinner A523 profile with DRM/GBM scan-out and framebuffer fallback, PWM fan curve, Mali-G57 defaults, audio and LEDs. Pre-alpha test build: use at your own risk, no warranty, spare microSD card only.
+- **TrimUI Brick Pro (experimental)** · Enabled the physical side FN switch and default Direct-3D scanout on TrimUI Brick Pro while keeping Smart Pro cleanly separated.
+
+### Changed
+
+- **Game details clarity** · Renamed the **Info** rows to clearer **Overview** and **Full details** labels, and surfaced **Hide** and **Delete** right on the **Cozy extras** tile preview (**Delete** remains hidden on Android).
+- **Android first-start storage setup order** · First-start setup and **Add games** now offer **Allow all files access** before **Pick a folder** and safely upgrade eligible picked folders to direct file access while migrating metadata atomically.
+- **Cabinet look default** · Fresh setups now default to the **Cabinet** look.
+- **Existing game lists label** · The game list importer is now called **Existing game lists** under **Settings → System → Advanced** alongside **Import existing library**.
+
+### Fixes & polish
+
+- **Safer save backups and moves** · Backups and the Migration bundle now keep every PSP save folder intact and preserve settings and pictures for titles like *Donkey Kong Country* and *Monkey Island*.
+- **Android Save backup protection** · Save backup now moves an earlier save into `pocket-ui/earlier-saves/` before replacing it, and restores missing saves after reinstall even if file access is granted later.
+- **Android ScreenScraper lookups on picked folders & archives** · Fixed spine and art lookups on Android SAF folders and single-ROM `.zip`/`.7z` archives, improved accent and `&`/`and` matching, and queued follow-up runs when sign-in or spine toggles change.
+- **Rewind does most work in the background** · Rewind now does most of its work in the background to reduce slowdowns. It turns off with a notice if a game is too demanding for your handheld.
+- **Layout and controllers** · Large text fits better on 3D box backs, and hints stay clear of lists on small screens. Unplugging your TV quickly now restores the right controller order. Controller detection on Android 8 and 9 is fixed.
+- **TrimUI handhelds sleep by themselves** · On battery, a TrimUI on pocket-ui's card now enters real sleep 2 minutes after the dark screen (configurable under **Sleep & power → Sleep after**), waits while charging or transferring, and retries if briefly busy.
+- **Pocket TV keeps its name on TrimUI** · Settings no longer calls it "Brick TV" or "Smart Pro TV".
+- **TrimUI sleep, audio, Wi-Fi and Bluetooth reliability** · Added click-free volume suspend/resume hooks, watchdog timeouts around slow Wi-Fi and suspend helpers, immediate battery LED refresh on wake, and cleaner stale-lock cleanup.
+- **Bezels, Pocket TV, guides and folder matching** · Failed bezel uploads keep the previous one, Pocket TV falls back to artwork if a demo can't start, large Android guides open reliably, and Sega Pico no longer aliases to `pico-8`.
+- **SELECT closes search** · **SELECT** now closes search from both keyboard and results even with typed text. With RomM set to **Show games: Downloaded**, **R2** switches to **All RomM** and back.
+- **No old picture when a game starts anew** · Games without save states (such as PC-98 and ports) and fresh starts no longer flash a picture from your last session; you only see it when resuming.
+- **Safer sleep and audio startup on BaseOS H700** · If sleep stalls, screen, lights, sound, Wi-Fi and Bluetooth recover automatically. Audio startup no longer stalls waiting on the audio device, sleep starts sooner with Bluetooth on, and quick power off after waking is cleaner.
+- **Clearer sleep and crash reports** · Report a problem records each step into sleep, dates unexpected BaseOS shutdowns accurately, and keeps the exact 1.0 build hash readable.
+- **pocket-ui mini Home shelf scrolling** · Systems beyond 14 on the Home shelf now scroll smoothly horizontally with edge arrows instead of clipping off screen.
+
+**Thank you** to thaBadfish, kubrick89, Raznovv, ChocolateBear, suburbanidiot, controlaltnerd, Sunraku and everyone who tested games, shared logs and helped bring pocket-ui to 1.0.
+
 ## [0.12.1] - 2026-12-20
 
 ### Added

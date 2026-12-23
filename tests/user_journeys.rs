@@ -1143,7 +1143,7 @@ mod fifo {
             // An onboarded card has seen this version's "New in" cards (9.9.9: never newer than the build), so a version
             // bump does not put them over every journey.
             if onboarded {
-                std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off"}"#).unwrap();
+                std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off"}"#).unwrap();
             }
             executable(
                 &card.tmp.join("run-game"),
@@ -1428,6 +1428,63 @@ sleep 30
         }
     }
 
+    /// The picture of an earlier session never comes up for a game that starts anew: a system without save states (a
+    /// leftover state file or not), one whose moment is gone, and one whose moment belongs to another file. The same
+    /// kept picture does come up where the game goes back to its moment.
+    #[test]
+    fn a_game_that_starts_anew_never_shows_its_last_session_s_picture() {
+        for (system, moment, other_file, shown) in [
+            ("pc98", false, false, false), ("pc98", true, false, false), ("tic-80", true, false, false),
+            ("gb", false, false, false), ("gb", true, true, false), ("gb", true, false, true),
+        ] {
+            let at = format!("{system}, a moment: {moment}, of another file: {other_file}");
+            let mut ui = Driver::start("fresh-launch-picture", true, |tmp, cmd| {
+                let rom = tmp.join("Game.rom");
+                std::fs::write(&rom, b"game").unwrap();
+                std::fs::write(tmp.join("es_systems.cfg"), format!("<systemList><system><name>{system}</name><fullname>Fixture console</fullname><path>{}</path><extension>.rom</extension><command>true</command></system></systemList>", tmp.display())).unwrap();
+                std::fs::write(tmp.join("host"), b"").unwrap();
+                std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off"}"#).unwrap();
+                // The frame kept at the last Quit, in a colour the shelf doesn't have.
+                let kept = pocket_ui::lastframe::frame_path(&tmp.join("data"), system, &rom);
+                std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+                let mut enc = png::Encoder::new(std::fs::File::create(kept).unwrap(), 8, 8);
+                enc.set_color(png::ColorType::Rgb);
+                enc.write_header().unwrap().write_image_data(&[0xff, 0x00, 0xff].repeat(64)).unwrap();
+                if moment {
+                    let states = tmp.join("states").join(system);
+                    std::fs::create_dir_all(&states).unwrap();
+                    std::fs::write(states.join("Game.pstate.auto"), b"moment").unwrap();
+                }
+                let mut recent = serde_json::json!({"system":system,"name":"Game","path":rom,
+                    "last_played":pocket_ui::recents::now_secs() - 60,"play_secs":7200});
+                if other_file {
+                    recent["frozen"] = serde_json::json!({"emulator":"pocket-core","core":"other","rom_bytes":1,"rom_mtime":1,"rom_hash":1});
+                }
+                std::fs::write(tmp.join("data/recents.json"), serde_json::json!([recent]).to_string()).unwrap();
+                cmd.env("POCKETUI_HOST_BIN", tmp.join("host")).env("POCKETUI_STATES", tmp.join("states"));
+                executable(&tmp.join("run-game"), "#!/bin/sh\nprintf 'started\\n' > \"$0.started\"\nsleep 30\n");
+            });
+            // Continue on Home.
+            ui.sees("Game");
+            ui.send("a");
+            ui.wait(|d| d.card.tmp.join("run-game.started").exists());
+            let magenta = |ui: &mut Driver| {
+                ui.frame();
+                let image = pocket_ui::image::load_png(&ui.card.tmp.join("frame.png")).unwrap();
+                (image.px.iter().filter(|&&p| p & 0xffffff == 0xff00ff).count(), image.px.len())
+            };
+            if shown {
+                ui.wait(|d| { let (seen, all) = magenta(d); seen > all / 4 });
+            } else {
+                // The whole time the picture could come up and stay (the stand-in game shows nothing).
+                for _ in 0..8 {
+                    assert_eq!(magenta(&mut ui).0, 0, "{at}: the last session's picture\n{}", ui.log());
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
+
     /// A picture asked for through the FIFO and the status file agree at once: whoever reads the status right after the
     /// frame (a helper deciding what its next press means, `docs/DEVICE-TESTS.md`) never sees the page before the press.
     /// Was a flake of the launch-picture journey: HOME, frame, then `game=playing` for a menu already painted.
@@ -1463,7 +1520,7 @@ sleep 30
         // machine paints, and the press written down with the frame it happened in.
         let mut d = Driver::start("frame-dump", true, |tmp, cmd| {
             // With its animations, as a player has them (the driver turns them off for still pictures).
-            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"full","art":"off"}"#).unwrap();
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"full","art":"off"}"#).unwrap();
             std::fs::write(tmp.join("take.txt"), "# one step right, then the glide settles\n90 right\nend 150\n").unwrap();
             cmd.env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
                 .env("POCKETUI_FRAME_DUMP", tmp.join("dump"))
@@ -1648,6 +1705,39 @@ sleep 30
         index.save(&data).unwrap();
         d.send("folders-read");
         assert!(d.frame().contains("Read your games"), "losing the last SAF folder brings the sheet back");
+    }
+
+    /// All files access given only after games were played (the app installed again, the sheet closed by a picked folder): what
+    /// the mirror has and this device lacks comes back at the first look with the access, and the game played meanwhile keeps
+    /// its save. Only a fresh install was looked after before, and only when the sheet itself went away.
+    #[test]
+    fn android_saves_missing_here_come_back_when_the_access_is_given_later() {
+        let (zelda, mario) = ("saves/00000000000000aa/Zelda.srm", "saves/00000000000000bb/Mario.srm");
+        let env = |tmp: &Path, cmd: &mut Command, denied: &str| {
+            cmd.env("POCKETUI_ANDROID_PROFILE", "1")
+                .env("POCKETUI_ANDROID_FILES", tmp.join("app"))
+                .env("POCKETUI_ANDROID_STORAGE", tmp.join("volumes"))
+                .env("POCKETUI_ANDROID_FILES_DENIED", denied);
+        };
+        let mut d = Driver::start("android-late-access", true, |tmp, cmd| {
+            for (at, text) in [(format!("app/{zelda}"), "one minute"), (format!("volumes/emulated/0/pocket-ui/{zelda}"), "40 hours"), (format!("volumes/emulated/0/pocket-ui/{mario}"), "all stars")] {
+                let p = tmp.join(at);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            env(tmp, cmd, "1");
+        });
+        d.sees("Read your games");
+        let app = d.card.tmp.join("app");
+        assert!(!app.join(mario).exists(), "nothing is read without the access");
+
+        let tmp = d.card.tmp.clone();
+        d.restart(|_, cmd| env(&tmp, cmd, "0"));
+        d.wait(|_| app.join(mario).exists());
+        assert_eq!(std::fs::read_to_string(app.join(mario)).unwrap(), "all stars");
+        assert_eq!(std::fs::read_to_string(app.join(zelda)).unwrap(), "one minute");
+        let earlier = tmp.join("volumes/emulated/0/pocket-ui/earlier-saves");
+        d.wait(|_| earlier.read_dir().is_ok_and(|mut r| r.any(|e| std::fs::read_to_string(e.unwrap().path().join(zelda)).is_ok_and(|t| t == "40 hours"))));
     }
 
     /// Found in the 0.9 hint-bar check: "Read your games" was painted over the quick settings HOME opens (HOME is one of the keys
@@ -2418,6 +2508,105 @@ sleep 30
         assert_eq!(dual_saved["lower_play"], "desk");
     }
 
+    /// 0.12.1 to 1.0.0: a player on the Shelf sees it chosen, A through the tour keeps the Shelf and Pocket TV off, and the
+    /// tour never comes back, not after a beta either. Left and Right change the look and Pocket TV at once.
+    #[test]
+    fn upgrade_to_1_0_0_keeps_the_shelf_and_asks_once() {
+        let start = |name: &str, settings: &str, version: &'static str, android: bool| {
+            let settings = settings.to_string();
+            Driver::start(name, true, move |tmp, cmd| {
+                std::fs::write(tmp.join("data/settings.json"), &settings).unwrap();
+                cmd.env("POCKETUI_NEW_IN", version);
+                if android {
+                    cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                }
+            })
+        };
+        let shelf = r#"{"onboarded":true,"seen_version":"0.12.1","theme":"shelf","motion":"off","art":"off"}"#;
+        let mut d = start("tour-100-beta", shelf, "1.0.0-beta.1", false);
+        let look = d.sees("Your look");
+        assert!(look.contains("1 of 3") && look.contains("showing the selected game's box art"), "the Shelf is chosen: {look}");
+        d.send("a");
+        let tv = d.sees("Pocket TV");
+        assert!(tv.contains("While charging") && tv.contains("Your handheld sleeps as usual."), "Off is chosen: {tv}");
+        d.send("a");
+        let also = d.sees("Also new");
+        assert!(also.contains("Import existing library") && !also.contains("TV dock mode") && !also.contains("Lights that match"), "{also}");
+        d.send("a");
+        d.wait(|d| !d.frame().contains("New in pocket-ui"));
+        let kept = settings_json(&d);
+        assert_eq!(kept["theme"], "shelf", "A alone changed the look");
+        assert_eq!(kept["seen_version"], "1.0.0-beta.1");
+        d.restart(|_, cmd| {
+            cmd.env("POCKETUI_NEW_IN", "1.0.0");
+        });
+        d.sees("Game Boy");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!d.frame().contains("New in pocket-ui"), "the release repeats the beta's tour: {}", d.frame());
+        drop(d);
+
+        // Choosing: the Cabinet with Left, Pocket TV on the charger with Right.
+        let mut d = start("tour-100-choose", shelf, "1.0.0", true);
+        d.sees("Your look");
+        d.send("left");
+        d.sees("Pull any case out");
+        d.send("a");
+        d.sees("Pocket TV");
+        d.send("right");
+        d.sees("Starts when idle on the charger.");
+        d.wait(|d| settings_json(d)["pocket_tv"]["mode"] == "charging");
+        // The Cabinet is the start look: settings.json may leave it out, but never says Shelf any more.
+        assert_ne!(settings_json(&d)["theme"], "shelf");
+        d.send("a");
+        let also = d.sees("Also new");
+        assert!(also.contains("TV dock mode") && also.contains("Arcade cabinet") && !also.contains("Import existing library"), "{also}");
+        drop(d);
+
+        // Already on the Cabinet: nothing to ask about the look, Pocket TV leads.
+        let mut d = start("tour-100-cabinet", r#"{"onboarded":true,"seen_version":"0.12.1","theme":"cabinet","motion":"off","art":"off"}"#, "1.0.0", false);
+        let first = d.sees("New in pocket-ui 1.0.0");
+        assert!(first.contains("Pocket TV") && first.contains("1 of 2") && !first.contains("Your look"), "{first}");
+    }
+
+    /// A new card without games in a handheld with a ROCKNIX card in slot 2: the first start names it, copies its games and
+    /// saves on Move from another card, comes back to Your games with them, and the old card stays as it was.
+    #[test]
+    fn the_first_start_copies_the_games_from_a_rocknix_card_in_slot_2() {
+        let old = tempfile::tempdir().unwrap();
+        let put = |rel: &str, bytes: &[u8]| {
+            let path = old.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        put("roms/gb/Old Friend.gb", b"game");
+        put("roms/gb/Old Friend.srm", b"save");
+        let tf2 = old.path().to_path_buf();
+        let mut d = Driver::start("first-start-rocknix-tf2", false, move |tmp, cmd| {
+            std::fs::remove_file(tmp.join("gb/Tobu Tobu Girl (World).gb")).unwrap();
+            std::fs::remove_file(tmp.join("segacd/Pocket CD Demo (USA).cue")).unwrap();
+            cmd.env("POCKETUI_ROCKNIX_TF2_ROOT", tf2);
+        });
+        d.sees("Welcome to your Pocket");
+        d.first_start_to_games("Add your games");
+        let page = d.sees("Your ROCKNIX card is in slot 2.");
+        let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("Move from another card") && flat.contains("favourites and play time"), "{page}");
+        d.send("a");
+        d.sees("Copy to this handheld");
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("gb/Old Friend.gb").exists() && d.card.tmp.join("gb/Old Friend.srm").exists());
+        d.sees("The other card stayed untouched.");
+        d.send("b");
+        let back = d.sees("Found 1 game");
+        assert!(!back.contains("ROCKNIX"), "{back}");
+        d.send("a");
+        d.wait(|d| !d.frame().contains("Found 1 game"));
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Old Friend.srm")).unwrap(), b"save");
+        assert_eq!(std::fs::read(old.path().join("roms/gb/Old Friend.gb")).unwrap(), b"game");
+        assert_eq!(std::fs::read(old.path().join("roms/gb/Old Friend.srm")).unwrap(), b"save");
+        assert_eq!(std::fs::read_dir(old.path().join("roms/gb")).unwrap().count(), 2, "nothing was written to the old card");
+    }
+
     /// 0.8.3 to 0.9.0 (`POCKETUI_NEW_IN`, mock only): the update tour opens on Seasons (the showpiece, Off as set; A
     /// changes nothing), then Text size and Trophies as rows: Right makes Text size Large at once and leaves Trophies
     /// Off, A goes to "Also new", A closes; the next start with the same settings shows no tour.
@@ -2459,9 +2648,9 @@ sleep 30
         assert!(!d.frame().contains("New in pocket-ui"), "the tour comes once: {}", d.frame());
         assert!(!d.log().contains("new in 0.9.0"), "not even counted again");
         drop(d);
-        // The Shelf look (the default): Seasons would show the same string of lights for Lights only and On, so the tour
+        // The Shelf look: Seasons would show the same string of lights for Lights only and On, so the tour
         // leaves it out and opens on the next choices.
-        let mut d = first("tour-09-shelf", r#"{"onboarded":true,"seen_version":"0.8.3","motion":"off","art":"off"}"#);
+        let mut d = first("tour-09-shelf", r#"{"onboarded":true,"seen_version":"0.8.3","theme":"shelf","motion":"off","art":"off"}"#);
         let page = d.sees("New in pocket-ui 0.9.0");
         assert!(!page.contains("Seasons in your room") && !page.contains("Lights only"), "{page}");
     }
@@ -2920,7 +3109,6 @@ exit 0
             std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","first_game_tip":"details"}"#).unwrap();
         });
         d.sees("Game Boy");
-        d.send("a");
         d.sees("Skip tips");
         d.send("a");
         d.wait(|d| d.card.tmp.join("run-game.started").exists());
@@ -3363,7 +3551,7 @@ exit 7
         open_search(&mut d);
         d.send("start\na");
         d.sees("1 game");
-        d.send("select");
+        d.send("r2");
         d.sees("2 games");
         d.send("down\na");
         d.sees("Getting the game from RomM, once");
@@ -3378,19 +3566,19 @@ exit 7
         assert_eq!(std::fs::read(d.card.tmp.join("gb/Tobu Tobu Racer.gb")).unwrap(), b"RACER-ROM");
     }
 
-    /// Show games: Downloaded. Search finds the card's games, and SELECT ("All RomM") finds the RomM game that isn't
+    /// Show games: Downloaded. Search finds the card's games, and R2 ("All RomM") finds the RomM game that isn't
     /// downloaded too: X opens its card, A downloads and starts it, as on a shelf that shows every RomM game.
     #[test]
-    fn romm_search_finds_the_games_not_downloaded_after_select() {
+    fn romm_search_finds_the_games_not_downloaded_after_r2() {
         let mut d = romm_downloaded_only("romm-search-all", true);
         assert!(!game_boy_shelf(&mut d).contains("Tobu Tobu Racer"), "Downloaded: not on the shelf");
         let page = open_search(&mut d);
-        assert!(page.contains("All RomM"), "SELECT's hint: {page}");
+        assert!(page.contains("All RomM"), "R2's hint: {page}");
         d.send("start");
         d.send("a");
         let found = d.sees("1 game");
         assert!(found.contains("Tobu Tobu Girl") && !found.contains("Tobu Tobu Racer"), "only the card's games first: {found}");
-        d.send("select");
+        d.send("r2");
         let all = d.sees("2 games");
         assert!(all.contains("Tobu Tobu Racer") && all.contains("Search all RomM games") && all.contains("Downloaded"), "{all}");
         // The RomM game is the second result: its card, then back to the results.
@@ -3442,7 +3630,7 @@ exit 7
         }
     }
 
-    /// Not paired: Quick settings has no RomM row, and Search no SELECT hint (SELECT there changes nothing), whatever
+    /// Not paired: Quick settings has no RomM row, and Search no R2 hint (R2 there changes nothing), whatever
     /// list or choices an old pairing left on the card.
     #[test]
     fn without_a_romm_pairing_quick_settings_and_search_stay_as_they_were() {
@@ -3457,7 +3645,7 @@ exit 7
         d.send("start");
         d.send("a");
         let found = d.sees("1 game");
-        d.send("select");
+        d.send("r2");
         std::thread::sleep(Duration::from_millis(300));
         let after = d.frame();
         assert!(!after.contains("Tobu Tobu Racer") && after.contains("Tobu Tobu Girl") && !after.contains("Search all RomM games"), "{found}\n{after}");
@@ -4425,10 +4613,11 @@ raise SystemExit(1)
         let buttons = ui.sees("Your 4 buttons");
         assert!(["A", "B", "START", "HOME"].iter().all(|k| buttons.lines().any(|x| x.trim() == *k)), "{buttons}");
         ui.send("a");
-        ui.sees("Game Boy");
-        ui.send("a");
+        // First start now defaults to Cabinet, which opens directly onto the Game Boy shelf with its game selected.
         let text = ui.sees("Tobu Tobu Girl");
+        assert!(text.contains("Game Boy"), "{text}");
         assert!(!text.contains("Ghost") && !text.contains("README"), "{text}");
+        assert_eq!(settings_json(&ui)["theme"], "cabinet");
         ui.sees("Skip tips");
         ui.send("x");
         ui.sees("Set status and stars");
@@ -4679,6 +4868,28 @@ raise SystemExit(1)
             ui.sees("Any game, by its name");
             ui.send("b");
             ui.wait(on_shelf);
+            // SELECT closes it as it opened it: at once with a query typed, on the keyboard and in the results, and the
+            // letting go of that press opens nothing on the shelf.
+            for results in [false, true] {
+                ui.send("select");
+                let page = ui.sees("Any game, by its name");
+                assert!(page.lines().any(|l| l == "SELECT"), "{look}: the bar names the way out: {page}");
+                ui.send("right\nright\nright\nright\na");
+                ui.sees("Tobu Tobu Girl");
+                if results {
+                    ui.send("start");
+                    ui.sees("Keyboard");
+                }
+                ui.send("select");
+                ui.wait(on_shelf);
+                std::thread::sleep(pocket_ui::select_key::HOLD + Duration::from_millis(100));
+                assert!(on_shelf(&mut ui), "{look}: the search stays closed");
+                // The query typed comes back marked; B clears it for the next round.
+                ui.send("select");
+                ui.sees("Clear");
+                ui.send("b\nb");
+                ui.wait(on_shelf);
+            }
             ui.send("selecthold");
             if look == "big" {
                 ui.sees("Any game, by its name");
@@ -6806,12 +7017,12 @@ raise SystemExit(1)
         assert!(!page.contains("Turn over"), "the info page, not the box: {page}");
         ui.send("select");
         ui.sees("3D Box");
-        // Info › About the game: the record, without the actions that live on the section pages.
+        // Info › Full details: the record, without the actions that live on the section pages.
         ui.send("a\ndown\na");
         let record = ui.sees("Your game");
         assert!(!record.contains("Artwork & match") && !record.contains("Hide from the shelf"), "{record}");
         ui.send("b");
-        ui.sees("About the game");
+        ui.sees("Full details");
         // R1 turns to Manual & media, where Artwork & match is, then to Cozy extras with Hide from the shelf.
         ui.send("r1");
         ui.sees("Artwork & match");
@@ -8176,6 +8387,111 @@ raise SystemExit(1)
         assert_eq!(rc, 0, "{err}");
         let (rc, out, err) = ui_status(&d, &["expect", "settings:List Look", "5"]);
         assert_eq!((rc, out.trim()), (0, "settings:List Look"), "wake pressed nothing: still on the page it woke on ({err})");
+    }
+
+    /// The lines of the journey's trace (`POCKETUI_TRACE`): the event of each, in order.
+    fn traced(d: &Driver) -> Vec<String> {
+        let text = std::fs::read_to_string(d.card.tmp.join("trace.txt")).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_whitespace().nth(3)).map(str::to_string).collect()
+    }
+
+    fn traced_count(d: &Driver, event: &str) -> usize {
+        traced(d).iter().filter(|e| *e == event).count()
+    }
+
+    /// Home with Continue on `file` of `system`, signed in to RetroAchievements and on Wi-Fi, the server never answering
+    /// (`curl` fails and leaves a line for each call).
+    fn signed_in_without_a_server(name: &str, system: &'static str, file: &'static str) -> Driver {
+        Driver::start(name, true, |tmp, cmd| {
+            let data = tmp.join("data");
+            pocket_ui::achievements::account::Account { username: "RetroFan".into(), token: "Tk".into(), ..Default::default() }.save(&data).unwrap();
+            let recent = serde_json::json!([{"system": system, "name": "Played Before", "path": tmp.join(system).join(file), "last_played": pocket_ui::recents::now_secs(), "play_secs": 50}]);
+            std::fs::write(data.join("recents.json"), recent.to_string()).unwrap();
+            std::fs::create_dir_all(tmp.join("net/wlan0")).unwrap();
+            std::fs::write(tmp.join("net/wlan0/operstate"), "up\n").unwrap();
+            let bin = tmp.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            executable(&bin.join("curl"), "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\nexit 7\n");
+            cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_NET_CLASS", tmp.join("net"))
+                .env("POCKETUI_WIFI_IFACE", "wlan0")
+                .env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"))
+                .env("POCKETUI_TRACE", tmp.join("trace.txt"));
+        })
+    }
+
+    /// A handheld left on a game whose achievements can't be looked up (a disc image without a hash; a server that
+    /// doesn't answer) used all of a CPU and its fan until the battery was empty: painting the shelf asked about the game,
+    /// the empty answer asked for a frame, and that frame asked again. Now a look that brought nothing rests, and its
+    /// answer brings no frame.
+    #[test]
+    fn a_lookup_that_brings_nothing_is_not_asked_again_with_every_frame() {
+        for (name, system, file) in [
+            ("ra-no-hash", "segacd", "Pocket CD Demo (USA).cue"),
+            ("ra-no-server", "gb", "Tobu Tobu Girl (World).gb"),
+        ] {
+            let mut ui = signed_in_without_a_server(name, system, file);
+            ui.wait(|d| {
+                d.frame();
+                traced_count(d, "ra-answer") > 0
+            });
+            for _ in 0..20 {
+                ui.frame();
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!((traced_count(&ui, "ra-ask"), traced_count(&ui, "ra-answer")), (1, 1), "{name}: one question for all frames");
+            let trace = traced(&ui);
+            let at = trace.iter().position(|e| e == "ra-answer").unwrap();
+            let after: Vec<&String> = trace[at + 1..].iter().take_while(|e| *e != "event").collect();
+            assert!(!after.iter().any(|e| *e == "redraw"), "{name}: the empty answer asks for no frame: {after:?}");
+            let calls = std::fs::read_to_string(ui.card.tmp.join("bin/curl.calls")).unwrap_or_default();
+            assert_eq!(calls.lines().filter(|l| l.contains("dorequest")).count(), usize::from(system == "gb"), "{name}: {calls}");
+        }
+    }
+
+    /// The dark screen of light sleep: no question goes out and no frame is asked for, whatever comes meanwhile; the wake
+    /// brings the frame, and that one asks.
+    #[test]
+    fn a_dark_screen_asks_nothing_and_gets_no_frame_until_the_wake() {
+        let mut ui = signed_in_without_a_server("ra-dark", "gb", "Tobu Tobu Girl (World).gb");
+        let sleeps = |d: &Driver, state: &str| std::fs::read_to_string(d.card.tmp.join("ui.status")).is_ok_and(|l| l.contains(&format!("\tsleep={state}")));
+        ui.send("dark");
+        ui.wait(|d| sleeps(d, "light"));
+        let before = traced_count(&ui, "redraw");
+        for _ in 0..10 {
+            ui.frame();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(sleeps(&ui, "light"), "{}", ui.log());
+        assert_eq!(traced_count(&ui, "ra-ask"), 0, "nothing is looked up in the dark");
+        assert_eq!(traced_count(&ui, "redraw"), before, "no frame is asked for in the dark");
+        ui.send("wake");
+        ui.wait(|d| traced_count(d, "redraw") > before);
+        ui.wait(|d| {
+            d.frame();
+            traced_count(d, "ra-ask") == 1
+        });
+    }
+
+    /// Whatever moves (here a start being prepared, which asks for a frame at every refresh) stands still in the dark, on
+    /// every device: a compositor goes on showing frames to a panel whose backlight is off.
+    #[test]
+    fn nothing_moves_behind_a_dark_screen() {
+        let mut ui = Driver::start("dark-moves", true, |tmp, cmd| {
+            cmd.env("POCKETUI_BACKLIGHT", tmp.join("no-backlight")).env("POCKETUI_TEST_PREPARE_MS", "2000").env("POCKETUI_TRACE", tmp.join("trace.txt"));
+        });
+        ui.sees("Game Boy");
+        ui.send("a\na");
+        ui.wait(|d| std::fs::read_to_string(d.card.tmp.join("trace.txt")).unwrap_or_default().contains("launch preparation begin"));
+        let moving = traced_count(&ui, "redraw");
+        ui.wait(|d| traced_count(d, "redraw") > moving + 5);
+        ui.send("dark");
+        ui.wait(|d| std::fs::read_to_string(d.card.tmp.join("ui.status")).is_ok_and(|l| l.contains("\tsleep=light")));
+        let dark = traced_count(&ui, "redraw");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(traced_count(&ui, "redraw"), dark, "no frame in the dark");
+        ui.send("wake");
+        ui.wait(|d| traced_count(d, "redraw") > dark);
     }
 
     #[test]

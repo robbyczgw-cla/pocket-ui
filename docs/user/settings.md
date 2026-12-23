@@ -21,7 +21,7 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 |---|---|
 | **Connections** | Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing, PC streaming. See [Connections](settings-system.md#connections) |
 | **Look** | Layout, Appearance, Style, Theme, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
-| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), While playing (two-screen Android handhelds), Menu sounds, Case sounds, Mono audio, Clock, Headphone pause. See [Screen & sound](settings-sound.md#screen--sound) |
+| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), While playing (two-screen handhelds), Menu sounds, Case sounds, Mono audio, Clock, Headphone pause, TV dock mode (handhelds with TV output). See [Screen & sound](settings-sound.md#screen--sound) |
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Move from another card, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
@@ -56,10 +56,10 @@ press **L2** during first start.
 
 | Entry | What it holds |
 |---|---|
-| **Layout** | Pick Shelf, Easy, Split or Cabinet with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
+| **Layout** | Pick Cabinet, Shelf, Easy or Split with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
 | **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, pixel selection bars and blip sounds; **Retro Pixelify** uses rounder pixel letters). Keeping your Theme intact when switching. See [Theme and style](theme.md#style) |
-| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, Rose, Berry, Lagoon, Honey, plus four full rooms (80s, 90s, 2000s and Firefly). See [Theme and style](theme.md) |
+| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, Rose, Berry, Lagoon, Honey, four full rooms (80s, 90s, 2000s and Firefly), plus custom JSON themes uploaded in Web companion. See [Theme and style](theme.md) |
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
@@ -183,7 +183,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
-| **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. Press a button to return | Off |
+| **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. On Linux and TrimUI handhelds with LEDs, pair it with **Settings → Controls → LEDs → Desk charge light → Candlelight** for a gentle pulsing glow while charging. Press a button to return | Off |
 | **Letter tabs** | Places record-store letter dividers between alphabetical groups on large shelves with 40 or more games. Off hides them on every shelf (Shelf layout only) | On |
 | **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |
@@ -193,6 +193,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **PC Engine / TurboGrafx-16** | **PC Engine** or **TurboGrafx-16**. The games of `pcengine`, `tg16` and dArkOS's `turbografx` share one shelf, and the CD follows the name (**PC Engine CD** or **TurboGrafx-CD**) | PC Engine (TurboGrafx-16 in English with an American time zone) |
 | **Played games on TV** | Choose what the cabinet TV shows for games you already played: **Where you left off** (your saved screenshot) or **Playing** (the same screenshot and live view as unplayed games; Cabinet only) | Where you left off |
 | **Companion** | Pick **Off**, a **Cat**, **Jack Russell** or **Maltese** with Left or Right. Your pet naps on Firefly shelves with room, by the record player in Desk charge mode and on the lower desk, and in your year in review. **Off** hides only the pet: plants, lamps and candles stay. Turn off **Decorations** to hide every decoration and keep your choice. | Cat |
+| **Pocket TV** | Opens the Pocket TV screensaver page (**Off**, **While charging** or **Always**, idle delay, **All games** or **Only unplayed**, battery runtime limit, **Live gameplay demos** on Linux and TrimUI Brick, plus **Start Pocket TV now**). Plays muted demos or a CRT slideshow with a capped wake budget so auto-sleep keeps working. | Off |
 
 #### Sealed new games
 

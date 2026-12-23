@@ -233,6 +233,16 @@ fn the_keys_below_delete_clear_and_go_and_a_cancel_types_nothing() {
     let closed = shot(tmp.path(), stub.as_ref(), "second:keys:snes:chrono:type=ma,pad=b,pad=b,pad=b", size, &e);
     assert!(closed.state().contains("open false") && closed.state().contains("below false"), "{}", closed.state());
     assert!(closed.seen.contains("Chrono Trigger") && !closed.seen.contains("Space"), "B: the lower screen's own view\n{}", closed.seen);
+    // SELECT closes it at once with a query typed, from the keys below and from the list above.
+    for moves in ["type=ma,pad=select", "type=ma,pad=start,pad=select"] {
+        let closed = shot(tmp.path(), stub.as_ref(), &format!("second:keys:snes:chrono:{moves}"), size, &e);
+        assert!(closed.state().contains("open false") && closed.state().contains("below false"), "{moves}: {}", closed.state());
+        assert!(closed.seen.contains("Chrono Trigger") && !closed.seen.contains("Space"), "{moves}: the lower screen's own view\n{}", closed.seen);
+    }
+    // R2, the scope of a paired RomM, does nothing without one: the query and the keys stay.
+    let scope = shot(tmp.path(), stub.as_ref(), "second:keys:snes:chrono:type=ma,pad=r2", size, &e);
+    assert_eq!(scope.text(), "ma");
+    assert!(scope.state().contains("open true") && scope.state().contains("below true"), "{}", scope.state());
     // The gamepad types on: its cursor is lit below, and up on the digit row shows the digits.
     let pad = shot(tmp.path(), stub.as_ref(), "second:keys:snes:chrono:type=ma,pad=up,pad=a", size, &e);
     assert_eq!(pad.text(), "ma1", "the gamepad's A types the key its cursor is on");

@@ -13,6 +13,7 @@ use super::ui::{
     gfx::Canvas,
     lower_deck::slot_fingerprint,
     palette,
+    picture_fx::PtStrength,
     scaled_layout,
     text::Text,
     type_scale::{self, TextSize},
@@ -634,6 +635,8 @@ pub struct LowerPresentKey {
     pub half: Option<Half>,
     /// Active picture shader/scaling variant.
     pub variant: Variant,
+    /// Active Pixel Transparency strength preset.
+    pub pt_strength: PtStrength,
     /// Whether upscaled 3D scanline geometry is active.
     pub upscaled_3d: bool,
     /// Whether `Graphics` currently holds a drawn game picture.

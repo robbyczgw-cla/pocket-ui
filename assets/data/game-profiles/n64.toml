@@ -388,3 +388,143 @@ source = "GLideN64.custom.ini"
 core = "mupen64plus_next"
 tiers = ["low", "mid", "high", "ultra"]
 options = { "mupen64plus-EnableFBEmulation" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Async" }
+
+[[profile]]
+id = "f-zero-x"
+title = "F-Zero X"
+codes = ["CFZ"]
+internal_names = ["F-ZERO X"]
+titles = ["f zero x", "fzero x"]
+summary = "Keeps high-speed 60 fps racing smooth on compact handhelds."
+why = "Disabling unneeded framebuffer emulation and RDRAM copies keeps F-Zero X locked at full speed on Low-tier handhelds."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableFBEmulation" = "False", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
+
+[[profile]]
+id = "wave-race-64"
+title = "Wave Race 64"
+codes = ["NWR"]
+internal_names = ["WAVE RACE 64"]
+titles = ["wave race 64"]
+summary = "Keeps water physics and wave reflections smooth on compact handhelds."
+why = "Skipping expensive RDRAM readbacks keeps Wave Race 64 fluid on Low-tier handhelds while preserving wave geometry."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableLODEmulation" = "False" }
+
+[[profile]]
+id = "mario-kart-64"
+title = "Mario Kart 64"
+codes = ["NKT"]
+internal_names = ["MARIOKART64"]
+titles = ["mario kart 64"]
+summary = "Keeps split-screen and course racing smooth on compact handhelds."
+why = "Jumbotron monitor readbacks slow down Low-tier chips; keeping color and depth copies off maintains steady speed."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableLODEmulation" = "False" }
+
+[[profile]]
+id = "diddy-kong-racing"
+title = "Diddy Kong Racing"
+codes = ["NDY"]
+internal_names = ["DIDDY KONG RACING"]
+titles = ["diddy kong racing"]
+summary = "Steadies island hub and race frame pacing on compact handhelds."
+why = "CountPerOp=1 with disabled depth copies reduces frame drops on Low-tier hardware."
+source = "mupen64plus.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-CountPerOp" = "1", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
+
+[[profile]]
+id = "star-fox-64"
+title = "Star Fox 64"
+codes = ["NFX"]
+internal_names = ["STARFOX64", "LYLATWARS"]
+titles = ["star fox 64", "starfox 64", "lylat wars"]
+summary = "Keeps space battles smooth and audio clean on compact handhelds."
+why = "Keeping RDRAM color and depth copies disabled avoids stalls during explosions on Low-tier chips."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableLODEmulation" = "False" }
+
+[[profile]]
+id = "donkey-kong-64"
+title = "Donkey Kong 64"
+codes = ["NDO"]
+internal_names = ["DONKEY KONG 64"]
+titles = ["donkey kong 64"]
+summary = "Fixes camera flicker and keeps large worlds steady."
+why = "CountPerOp=1 fixes DK64's infamous camera jitter while avoiding heavy RDRAM copies on Low-tier devices."
+source = "mupen64plus.ini + GLideN64.custom.ini"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-CountPerOp" = "1", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["mid", "high", "ultra"]
+options = { "mupen64plus-CountPerOp" = "1" }
+
+[[profile]]
+id = "super-smash-bros"
+title = "Super Smash Bros."
+codes = ["NAL"]
+internal_names = ["SMASH BROTHERS"]
+titles = ["super smash bros", "super smash brothers"]
+summary = "Keeps four-player fights responsive on compact handhelds."
+why = "Disabling RDRAM color and depth copies keeps frame pacing tight during busy matches on Low-tier hardware."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableLODEmulation" = "False" }
+
+[[profile]]
+id = "banjo-kazooie"
+title = "Banjo-Kazooie"
+codes = ["NBK"]
+internal_names = ["BANJO-KAZOOIE"]
+titles = ["banjo kazooie"]
+summary = "Keeps transitions clean and worlds smooth on compact handhelds."
+why = "Async color copies preserve the jigsaw puzzle transition without blocking Low-tier GPUs."
+source = "GLideN64.custom.ini"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableFBEmulation" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Async", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
+
+[[profile]]
+id = "pilotwings-64"
+title = "Pilotwings 64"
+codes = ["NPW"]
+internal_names = ["PILOT WINGS64"]
+titles = ["pilotwings 64"]
+summary = "Reduces shadow flicker and keeps flight smooth on compact handhelds."
+why = "Skipping expensive depth copies and LOD emulation keeps islands steady on Low-tier handhelds."
+source = "GLideN64.custom.ini + Low-tier testing"
+
+[[profile.rule]]
+core = "mupen64plus_next"
+tiers = ["low"]
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableLODEmulation" = "False" }

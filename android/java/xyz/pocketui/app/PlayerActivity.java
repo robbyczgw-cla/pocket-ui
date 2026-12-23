@@ -68,9 +68,9 @@ public final class PlayerActivity extends Activity {
         final boolean noTouch=connected||Tv.isTelevision(this);
         queuePlayer(()->nativeControllers(noTouch,interrupted));surface.requestRender();
     }
-    /** One line a gamepad (`id, descriptor, name, vendor, product, vibrator`, tab-separated): who is which player is Rust's business (`android_pads`). */
+    /** One line a gamepad (`id, descriptor, name, vendor, product, vibrator[, external]`, tab-separated): who is which player is Rust's business (`android_pads`). */
     static String rosterLine(android.view.InputDevice d){
-        return d.getId()+"\t"+d.getDescriptor().replace('\t',' ').replace('\n',' ')+"\t"+d.getName().replace('\t',' ').replace('\n',' ')+"\t"+d.getVendorId()+"\t"+d.getProductId()+"\t"+vibrator(d);
+        return InputRoster.line(d,vibrator(d));
     }
     /** The pad's own vibrator, "1" or "0": a handheld's built-in pad has none (its motor is the handheld's,
      *  `android_pads::rumble_targets`); "?" when Android wouldn't say (no guess that shakes the handheld). */

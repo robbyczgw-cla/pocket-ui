@@ -1,0 +1,126 @@
+#!/bin/sh
+# BaseOS Wi-Fi shim for pocket-ui (waits asynchronously for BaseOS's late wlan0 bring-up
+# and recovers wpa_supplicant cleanly if BaseOS resets the 8821cs driver after boot).
+set -u
+STATE=${BASEOS_STATE:-/tmp}
+CONF="$STATE/wpa_supplicant.conf"
+SOCK=${BRICK_WPA_SOCKETS:-/run/wpa_supplicant}
+IFACE=${BRICK_WIFI_IFACE:-wlan0}
+NET_CLASS=${BASEOS_NET_CLASS:-/sys/class/net}
+RFKILL=${BRICK_RFKILL:-/sys/class/rfkill}
+HOST_SYSTEMCTL=${BASEOS_SYSTEMCTL:-/usr/sbin/systemctl}
+WPA_CLI=${BRICK_WPA_CLI:-wpa_cli}
+WPA_SUPPLICANT=${BASEOS_WPA_SUPPLICANT:-wpa_supplicant}
+UDHCPC=${BASEOS_UDHCPC:-udhcpc}
+PIDOF=${BASEOS_PIDOF:-pidof}
+KILLALL=${BASEOS_KILLALL:-killall}
+IFCONFIG=${BASEOS_IFCONFIG:-/sbin/ifconfig}
+MDNS=${BASEOS_MDNS:-/usr/sbin/baseos-mdns}
+WPA_WAIT=${BASEOS_WPA_WAIT:-20}
+WPA_POLL=${BASEOS_WPA_POLL:-0.2}
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+FLOCK=${BASEOS_FLOCK:-flock}
+mkdir -p "$STATE" "$SOCK" "$RUN" 2>/dev/null || :
+
+# On, off and recovery one at a time (an exclusive flock on fd 7), so a late `boot` reads the player's choice only after an
+# `off` that came meanwhile is through. Programs that stay running (wpa_supplicant, udhcpc, mDNS) get fd 7 closed.
+lock() {
+  command -v "$FLOCK" >/dev/null 2>&1 || return 0
+  exec 7>>"$RUN/wifi.lock" || return 0
+  "$FLOCK" -x 7 2>/dev/null || :
+}
+
+ensure_conf() {
+  [ -f "$CONF" ] && return 0
+  printf 'ctrl_interface=%s\nupdate_config=1\n' "$SOCK" >"$CONF"
+}
+
+wpa_alive() {
+  "$WPA_CLI" -p "$SOCK" -i "$IFACE" status >/dev/null 2>&1
+}
+
+kick_dhcp() {
+  _pids=$("$PIDOF" udhcpc 2>/dev/null || true)
+  if [ -n "$_pids" ]; then
+    # shellcheck disable=SC2086
+    kill -USR1 $_pids 2>/dev/null || :
+  else
+    "$UDHCPC" -i "$IFACE" -b >/dev/null 2>&1 7>&- || :
+  fi
+}
+
+# Start wpa_supplicant or restart a stale one wedged on a reset 8821cs interface (rmmod/insmod).
+ensure_wpa() {
+  ensure_conf
+  wpa_alive && return 0
+  "$HOST_SYSTEMCTL" stop wpa_supplicant >/dev/null 2>&1 || :
+  "$KILLALL" wpa_supplicant 2>/dev/null || :
+  rm -f "$SOCK/$IFACE" 2>/dev/null || :
+  "$IFCONFIG" "$IFACE" up 2>/dev/null || :
+  "$WPA_SUPPLICANT" -B -i "$IFACE" -c "$CONF" -C "$SOCK" >/dev/null 2>&1 7>&- || return 1
+  n=0
+  while ! wpa_alive && [ "$n" -lt "$WPA_WAIT" ]; do
+    sleep "$WPA_POLL"
+    n=$((n + 1))
+  done
+  wpa_alive
+}
+
+# Waits up to $1 half-seconds for the interface. `boot` runs in the background and waits long (BaseOS can take 20 s and more
+# to bring the 8821cs up after a slow first try); `enable` answers within 15 s, before pocket-ui's own 20 s limit, and says
+# so when there is no radio (an RG35XX 2024 or RG28XX has none).
+WAIT_BOOT=${BASEOS_WIFI_WAIT_BOOT:-120}
+WAIT_ENABLE=${BASEOS_WIFI_WAIT_ENABLE:-30}
+wait_wlan0() {
+  n=0
+  while [ ! -d "$NET_CLASS/$IFACE" ] && [ "$n" -lt "$1" ]; do
+    sleep 0.5
+    n=$((n + 1))
+  done
+  [ -d "$NET_CLASS/$IFACE" ]
+}
+
+# Wi-Fi off, done: the radio blocked, the supplicant, DHCP and mDNS stopped, the interface down.
+radio_off() {
+  [ -x "$MDNS" ] && "$MDNS" stop "$IFACE" >/dev/null 2>&1 7>&- &
+  "$HOST_SYSTEMCTL" stop wpa_supplicant >/dev/null 2>&1 7>&- || :
+  "$KILLALL" udhcpc 2>/dev/null || :
+  for r in "$RFKILL"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 1 >"$r/soft" 2>/dev/null; done
+  "$IFCONFIG" "$IFACE" down 2>/dev/null || :
+}
+
+case "${1:-}" in
+  boot|enable)
+    [ "$1" = enable ] && { lock; rm -f "$STATE/wifi-off"; exec 7>&-; }
+    if [ "$1" = boot ]; then
+      wait_wlan0 "$WAIT_BOOT" || { echo "wifictl: no $IFACE after $((WAIT_BOOT / 2)) s: no Wi-Fi radio here" >&2; exit 0; }
+    else
+      wait_wlan0 "$WAIT_ENABLE" || { echo "wifictl: no $IFACE: this handheld has no Wi-Fi radio, or it did not start" >&2; exit 1; }
+    fi
+    lock
+    # The player's choice, read again now that the radio is there: BaseOS's own start can bring the radio up after a boot
+    # with Wi-Fi off, and an `off` can come while this waited. Off is then made so, not only left alone.
+    if [ "$1" = boot ] && [ -e "$STATE/wifi-off" ]; then
+      radio_off
+      echo "wifictl: Wi-Fi is off: $IFACE kept down" >&2
+      exit 0
+    fi
+    for r in "$RFKILL"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 0 >"$r/soft" 2>/dev/null; done
+    "$IFCONFIG" "$IFACE" up 2>/dev/null || :
+    ensure_wpa || :
+    kick_dhcp
+    ;;
+  recover)
+    lock
+    [ -e "$STATE/wifi-off" ] && exit 1
+    [ -d "$NET_CLASS/$IFACE" ] || exit 1
+    for r in "$RFKILL"/rfkill*; do [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 0 >"$r/soft" 2>/dev/null; done
+    ensure_wpa
+    ;;
+  disable)
+    lock
+    : >"$STATE/wifi-off"
+    radio_off
+    ;;
+  *) echo "usage: wifictl boot|enable|recover|disable" >&2; exit 2 ;;
+esac

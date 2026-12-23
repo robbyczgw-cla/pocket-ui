@@ -196,7 +196,7 @@ impl App {
         })?;
         self.covers.clear();
         self.pictures_changed();
-        self.cabinet.cover_replaced(rom);
+        self.cabinet.cover_replaced(rom, &custom::path(&self.data_dir, system, rom));
         self.search_covers_changed();
         self.look_previews = None;
         if png.is_none() {

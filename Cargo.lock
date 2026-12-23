@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-ui"
-version = "0.12.1"
+version = "1.0.0"
 dependencies = [
  "base64",
  "cc",
@@ -1353,6 +1353,7 @@ dependencies = [
  "tempfile",
  "ttf-parser",
  "wayland-client",
+ "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "winit",
 ]

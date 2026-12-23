@@ -4,6 +4,7 @@
 //! and reports back through `notify`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +84,15 @@ pub enum SetupEvent {
     /// An install from the card is at file `done` of `total`, `title`.
     CardPortsProgress { done: usize, total: usize, title: String },
     CardPortsDone(Vec<crate::ports_card::Outcome>),
+    /// Background zero-risk library migration scan finished (`B-022`).
+    MigrationScanned {
+        summary: crate::migration::MigrationSummary,
+        android: Option<crate::android_save_import::AndroidMigrationPlan>,
+    },
+    /// Non-destructive migration import progress.
+    MigrationProgress { done: usize, total: usize },
+    /// Non-destructive migration import finished.
+    MigrationDone(crate::migration::MigrationReport),
     /// `name`: the catalog name of the port, to open its "Copy your game files" page after an install.
     PortDone { name: String, title: String, result: Result<(), String>, installing: bool, updated: bool },
     /// The phone page's server saw something: a phone, a file's bytes, a file in place, it closed by itself.
@@ -319,6 +329,10 @@ enum Step {
     /// The first start's "Your games": how many were found, Continue, Add more…, and the Box art switch. Add more… opens
     /// `Games`, the systems grid and the ways.
     Found { sel: usize },
+    /// Zero-risk library migration (`B-022`): shown right after "Your games" only when existing
+    /// library items (saves, covers in place, favourites, ratings, play history, BIOS files,
+    /// existing pocket-ui data, or untouched legacy save states) were discovered.
+    Migrate(Box<MigrateStep>),
     Games,
     /// "Send from your phone" (Y on Add games): its upload server runs while this step is shown (`phone_upload`).
     Phone(Box<crate::phone_upload_page::PhonePage>),
@@ -653,6 +667,16 @@ pub struct Setup {
     android_extras: bool,
     /// `--snapshot setup:first-handheld` outside Android's profile (the translation suites): the page as Android shows it.
     handheld_demo: bool,
+    /// Background read-only migration summary (`B-022`) used to decide whether `Step::Migrate` appears.
+    migration_summary: Option<crate::migration::MigrationSummary>,
+    /// Android-only battery-save migration plan (All-Files + SAF into app-private + `pocket-ui/` mirror).
+    migration_android: Option<crate::android_save_import::AndroidMigrationPlan>,
+    /// Optional custom SAF reader override for behavioral host tests; `None` uses the live JNI reader.
+    migration_saf_reader: Option<Arc<dyn crate::android_save_import::SafSaveReader>>,
+    /// True once the player imported or skipped `Step::Migrate` during this setup session.
+    migration_handled: bool,
+    /// Finished migration report handed back to `App` once (`take_migration_done`).
+    migration_done: Option<crate::migration::MigrationReport>,
     open_starter: bool,
     covers_cancel: crate::update::Cancel,
     /// The time zone step was left without a pick and with nothing to go on: the clock is on UTC (the Done page says so).
@@ -743,6 +767,14 @@ pub struct Setup {
     android_folder: Option<PathBuf>,
     /// "Pick a folder…" was pressed: the App opens Android's folder picker, once (`take_android_pick`).
     android_pick: bool,
+    /// A ROCKNIX card with games is in the second slot (`with_rocknix_card`), and "Move from another card" was pressed
+    /// (`take_copy_card`).
+    rocknix_card: bool,
+    copy_card: bool,
+    /// Android All files access state from the host (`with_android_files_access`), None when unset (falls back to `android_first_start::facts`).
+    android_files_access: Option<bool>,
+    /// "Allow all files access" was pressed: the App opens Android's All files access page, once (`take_android_files_ask`).
+    android_files_ask: bool,
     android_folders_taken: Vec<PathBuf>,
     /// An app's official page A asked for (`take_android_page`).
     android_page: Option<&'static str>,
@@ -1318,8 +1350,9 @@ impl Setup {
             crate::kit::shelf_row(c, x, y, tile_w, WAY_H, selected);
             let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
             let (title, state, on) = self.way_state(*way, dots);
-            let title = text.fit(Face::Title, 30, title, tile_w - 32 - 40);
-            text.draw(c, Face::Title, 30, x + 16, y + 38, fg, &title);
+            let title_room = tile_w - 32 - if on { 40 } else { 0 };
+            let (tpx, title) = text.fit_sizes(Face::Title, &[30, 26, 23], title, title_room);
+            text.draw(c, Face::Title, tpx, x + 16, y + 38, fg, &title);
             let state = text.fit(Face::Body, 21, &state, tile_w - 32);
             text.draw(c, Face::Body, 21, x + 16, y + 68, dim, &state);
             if on {
@@ -1338,6 +1371,7 @@ impl Setup {
             Way::Sharing => ("File sharing", "Off".to_string(), false),
             Way::Phone if self.ip.is_none() => ("From your phone", "Connect to Wi-Fi first".to_string(), false),
             Way::Phone => ("From your phone", "Or a computer's browser, same Wi-Fi".to_string(), false),
+            Way::AllowFiles => (ALLOW_FILES_LABEL, ALLOW_FILES_STATE.to_string(), false),
             Way::Pick => ("Pick a folder…", PICK_STATE.to_string(), false),
         }
     }
@@ -1350,6 +1384,7 @@ impl Setup {
             Way::Sharing => "Turn on file sharing",
             Way::Phone if self.ip.is_none() => "Connect to Wi-Fi",
             Way::Phone => "From your phone",
+            Way::AllowFiles => "Allow access",
             Way::Pick => "Pick a folder",
         }
     }
@@ -1516,12 +1551,20 @@ impl Setup {
         let title = text.fit(Face::Title, 37, "Your games", w);
         text.draw(c, Face::Title, 37, x, top + 50, pal().chalk, &title);
         // Two paragraphs, 12 apart, as many lines as there is room for above the hint bar; the second only whole.
-        let step = 32;
+        let step = crate::type_scale::line(24, 8);
         let bottom = crate::kit::hint_bar_top(c.h) - 8;
-        let first = text.wrap_prose(Face::Body, 24, ANDROID_WAY, w);
-        let second = text.wrap_prose(Face::Body, 24, PICK_NOTE, w);
+        let (first_text, second_text) = if self.needs_android_files_access() {
+            (ALLOW_FILES_NOTE, ANDROID_WAY)
+        } else {
+            (ANDROID_WAY, PICK_NOTE)
+        };
+        let first = text.wrap_prose(Face::Body, 24, first_text, w);
+        let second = text.wrap_prose(Face::Body, 24, second_text, w);
         let mut y = top + 92;
         for l in &first {
+            if y > bottom {
+                break;
+            }
             text.draw(c, Face::Body, 24, x, y, pal().dust, l);
             y += step;
         }
@@ -1647,6 +1690,8 @@ const WAY_H: i32 = 84;
 enum Way {
     Sharing,
     Phone,
+    /// Android: request All files access before picking a folder, so games are read directly.
+    AllowFiles,
     /// Android: Android's folder picker, for a games folder the view doesn't find or can't read itself (`picked`).
     Pick,
 }
@@ -1655,9 +1700,13 @@ enum Way {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FoundRow {
     Continue,
+    /// No games here yet and a ROCKNIX card in slot 2 (`Setup::with_rocknix_card`): Settings › Games › Move from another card.
+    CopyCard,
     More,
     Later,
     BoxArt,
+    /// Android: request All files access before the folder picker when direct storage access is not granted yet.
+    AllowFiles,
     /// Android: a games folder found where another app keeps them, not read yet (`Setup::android_new_folders`).
     Folder(u8),
     /// Android: Android's folder picker, for a games folder pocket-ui doesn't find or can't read itself (`picked`).
@@ -1669,6 +1718,129 @@ enum FoundRow {
     /// Box art & downloads → ScreenScraper as a switch, under Box art, where the row is (`screenscraper_row`); signing in
     /// stays in Settings.
     ScreenScraper,
+}
+
+/// Rows offered on `Step::Migrate` (only categories with > 0 discovered items appear).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MigrateRow {
+    Saves,
+    Favorites,
+    PlayLog,
+    Bios,
+    PocketUiCard,
+    Continue,
+}
+
+struct MigrateStep {
+    summary: crate::migration::MigrationSummary,
+    android: Option<crate::android_save_import::AndroidMigrationPlan>,
+    selection: crate::migration::MigrationSelection,
+    sel: usize,
+    running: bool,
+    done: usize,
+    total: usize,
+    stop: Arc<AtomicBool>,
+}
+
+impl MigrateStep {
+    fn new(
+        summary: crate::migration::MigrationSummary,
+        android: Option<crate::android_save_import::AndroidMigrationPlan>,
+    ) -> Self {
+        let mut step = Self {
+            summary,
+            android,
+            selection: crate::migration::MigrationSelection::default(),
+            sel: 0,
+            running: false,
+            done: 0,
+            total: 0,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let rows = step.rows();
+        step.sel = rows.len().saturating_sub(1);
+        step
+    }
+
+    fn saves_count(&self) -> usize {
+        if self.summary.android_save_mode || self.android.is_some() {
+            self.android.as_ref().map_or(0, |a| a.scan.to_copy.len())
+        } else {
+            self.summary.saves_to_import.to_copy.len()
+                + self
+                    .summary
+                    .pocket_ui_card
+                    .as_ref()
+                    .map_or(0, |c| c.saves.len())
+        }
+    }
+
+    fn selected_work_units(&self) -> usize {
+        self.summary.selected_work_units(&self.selection)
+            + if self.selection.saves {
+                self.android.as_ref().map_or(0, |a| a.scan.to_copy.len())
+            } else {
+                0
+            }
+    }
+
+    fn rows(&self) -> Vec<MigrateRow> {
+        let mut out = Vec::new();
+        if self.saves_count() > 0 {
+            out.push(MigrateRow::Saves);
+        }
+        if self.summary.has_favorites_or_details() {
+            out.push(MigrateRow::Favorites);
+        }
+        if self.summary.played_games() > 0 {
+            out.push(MigrateRow::PlayLog);
+        }
+        if !self.summary.bios_to_import.is_empty() {
+            out.push(MigrateRow::Bios);
+        }
+        if self
+            .summary
+            .pocket_ui_card
+            .as_ref()
+            .is_some_and(|c| !c.artwork.is_empty() || !c.settings_files.is_empty())
+        {
+            out.push(MigrateRow::PocketUiCard);
+        }
+        out.push(MigrateRow::Continue);
+        out
+    }
+
+    fn toggle(&mut self, row: MigrateRow) {
+        match row {
+            MigrateRow::Saves => self.selection.saves = !self.selection.saves,
+            MigrateRow::Favorites => {
+                self.selection.favorites_and_ratings = !self.selection.favorites_and_ratings;
+            }
+            MigrateRow::PlayLog => {
+                self.selection.pocket_ui_play_log = !self.selection.pocket_ui_play_log;
+            }
+            MigrateRow::Bios => self.selection.bios = !self.selection.bios,
+            MigrateRow::PocketUiCard => {
+                let next = !(self.selection.pocket_ui_artwork || self.selection.pocket_ui_settings);
+                self.selection.pocket_ui_artwork = next;
+                self.selection.pocket_ui_settings = next;
+            }
+            MigrateRow::Continue => {}
+        }
+    }
+
+    fn row_on(&self, row: MigrateRow) -> bool {
+        match row {
+            MigrateRow::Saves => self.selection.saves,
+            MigrateRow::Favorites => self.selection.favorites_and_ratings,
+            MigrateRow::PlayLog => self.selection.pocket_ui_play_log,
+            MigrateRow::Bios => self.selection.bios,
+            MigrateRow::PocketUiCard => {
+                self.selection.pocket_ui_artwork || self.selection.pocket_ui_settings
+            }
+            MigrateRow::Continue => true,
+        }
+    }
 }
 
 /// The rows of Android's "Your handheld" (`Setup::handheld_rows`), each there only with the feature behind it.
@@ -1684,6 +1856,17 @@ enum HandheldRow {
 enum Touch {
     Way(usize),
     Hint(Button),
+}
+
+/// The ways on a `brick` build: as everywhere, without file sharing on a card that has no SMB server (the Brick's without
+/// one, BaseOS: `brick_profile::sharing_missing`).
+#[cfg(feature = "brick")]
+fn card_ways() -> Vec<Way> {
+    let mut ways = ways_for(crate::device::current().has_wifi());
+    if crate::brick_profile::sharing_missing() {
+        ways.retain(|w| *w != Way::Sharing);
+    }
+    ways
 }
 
 /// The ways this device offers: file sharing where there is Wi-Fi (connected or not: unconnected, it leads to the Wi-Fi
@@ -1746,6 +1929,10 @@ fn android_way(cards_seen: usize) -> &'static str {
         ANDROID_WAY
     }
 }
+/// No games yet and a ROCKNIX card in slot 2 (`Setup::with_rocknix_card`): the card that has them, and that it stays as it is.
+const ROCKNIX_CARD_WAY: &str = "Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.";
+/// The line about "Move from another card" there: what comes after the games.
+const COPY_CARD_NOTE: &str = "Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.";
 /// The same on a handheld with Wi-Fi and one slot.
 const FOUND_WIFI_WAY: &str = "Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.";
 
@@ -1770,6 +1957,10 @@ fn no_games_way(image_card: bool, games_card: bool, games_drive: bool, card_in_c
 
 /// Android: the line over a found games folder's row on "Your games".
 const FOLDER_NOTE: &str = "Another app stores games here. Press A to add it to your shelf; your files stay put.";
+/// Android: All files access row label and note, shown before Pick a folder while direct storage access is not granted.
+pub const ALLOW_FILES_LABEL: &str = "Allow all files access";
+pub const ALLOW_FILES_STATE: &str = "Recommended for direct files";
+pub const ALLOW_FILES_NOTE: &str = "Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.";
 /// Android: Add games' way to Android's folder picker, under its name.
 const PICK_STATE: &str = "Choose any folder on this device";
 /// Android: the line over "Pick a folder…" on "Your games".
@@ -1845,7 +2036,7 @@ fn stage(step: &Step) -> Option<Only> {
         Step::Look | Step::ShelfSystems { .. } => Some(Only::Look),
         Step::Wifi | Step::Portal(_) | Step::Password { .. } | Step::Connecting { .. } | Step::HiddenName { .. } | Step::Country { .. } => Some(Only::Wifi),
         Step::Extras { .. } | Step::ScreenScraperLogin { .. } | Step::Ports | Step::PortFiles(_) | Step::PortsCard => Some(Only::Extras),
-        Step::Games | Step::Phone(_) | Step::Found { .. } | Step::Handheld { .. } => Some(Only::Games),
+        Step::Games | Step::Phone(_) | Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } => Some(Only::Games),
         Step::Remote => Some(Only::Remote),
         // Settings > Time is the way to this one on its own.
         // The profiles and the cards are first-start steps; Settings → Tour shows the cards on its own.
@@ -1876,8 +2067,8 @@ fn stage_of(step: &Step) -> Option<usize> {
         Step::Welcome => Some(0),
         Step::Wifi => Some(1),
         Step::Zone(z) if matches!(z.view, ZoneView::Card | ZoneView::List { from: ListFrom::Country, .. }) => Some(1),
-        // "Your handheld" is the second page of the games' stage: the first start has no more dots for it.
-        Step::Found { .. } | Step::Handheld { .. } => Some(games),
+        // "Your handheld" and migration are inside the games stage: the first start has no more dots for them.
+        Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } => Some(games),
         Step::Look => Some(games + 1),
         Step::Cozy { .. } => Some(games + 2),
         Step::Buttons { .. } => Some(games + 3),
@@ -1898,8 +2089,8 @@ fn resume_name(step: &Step) -> Option<&'static str> {
         Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => Some("shelf-look"),
         Step::Wifi | Step::Portal(_) | Step::Password { .. } | Step::Connecting { .. } | Step::HiddenName { .. } | Step::Country { .. } => Some("wifi"),
         Step::Zone(_) => Some("zone"),
-        // "Your handheld" comes back as your games, one press on.
-        Step::Found { .. } | Step::Games | Step::Phone(_) | Step::Handheld { .. } => Some("games"),
+        // "Your handheld" and migration come back as your games, one press on.
+        Step::Found { .. } | Step::Migrate(_) | Step::Games | Step::Phone(_) | Step::Handheld { .. } => Some("games"),
         Step::Cards(c) if c.mode == features::Mode::Pictures => Some("games"),
         Step::Welcome | Step::Play { .. } | Step::Cards(_) | Step::Extras { .. } | Step::ScreenScraperLogin { .. } | Step::Ports | Step::PortFiles(_) | Step::PortsCard | Step::ShelfSystems { .. } | Step::Remote | Step::Done => None,
     }
@@ -2200,6 +2391,10 @@ impl Setup {
             android_apps_taken: None,
             android_folder: None,
             android_pick: false,
+            rocknix_card: false,
+            copy_card: false,
+            android_files_access: None,
+            android_files_ask: false,
             android_folders_taken: Vec::new(),
             android_page: None,
             cozy_chosen: None,
@@ -2238,6 +2433,11 @@ impl Setup {
             home_app_ask: false,
             android_extras: false,
             handheld_demo: false,
+            migration_summary: None,
+            migration_android: None,
+            migration_saf_reader: None,
+            migration_handled: false,
+            migration_done: None,
             open_starter: false,
             covers_cancel: Default::default(),
             zone_utc: false,
@@ -2379,6 +2579,13 @@ impl Setup {
                 self.guess_zone();
             }
             "games" => self.enter_found(),
+            "migrate" => {
+                let summary = self
+                    .migration_summary
+                    .clone()
+                    .unwrap_or_else(crate::migration::MigrationSummary::demo);
+                self.step = Step::Migrate(Box::new(MigrateStep::new(summary, self.migration_android.clone())));
+            }
             "look" => self.enter_look(),
             "cozy" => self.enter_cozy(),
             "buttons" => {
@@ -2432,7 +2639,7 @@ impl Setup {
             Only::Wifi => self.enter_wifi(),
             Only::Extras => {
                 self.step = Step::Extras { sel: 0 };
-                if ports::trimui_standalone() { self.check_portmaster(); }
+                if ports::card_standalone() { self.check_portmaster(); }
                 self.ip = wifi::ip();
                 if extras_cheats() && crate::device::android_profile() {
                     let mut page = crate::cheat_data::Page::new(crate::cheat_data::Source::for_android(&self.data_dir));
@@ -2591,6 +2798,12 @@ impl Setup {
     /// The Order the page changed to, once: the app uses and keeps it at once, as the layouts.
     pub fn take_order(&mut self) -> Option<ShelfOrder> {
         std::mem::take(&mut self.order_changed).then_some(self.order)
+    }
+
+    /// The look the look step shows as the one in use.
+    pub fn with_theme(mut self, theme: usize) -> Self {
+        self.theme = theme;
+        self
     }
 
     pub fn with_appearance(mut self, a: Appearance) -> Self {
@@ -3494,6 +3707,23 @@ impl Setup {
                 // What is left on the card, and the shelf's ports, read again.
                 self.look_on_card();
             }
+            SetupEvent::MigrationScanned { summary, android } => {
+                self.migration_summary = Some(summary);
+                self.migration_android = android;
+            }
+            SetupEvent::MigrationProgress { done, total } => {
+                if let Step::Migrate(m) = &mut self.step {
+                    m.done = done;
+                    m.total = total;
+                }
+            }
+            SetupEvent::MigrationDone(report) => {
+                self.migration_done = Some(report);
+                self.migration_handled = true;
+                if matches!(self.step, Step::Migrate(_)) {
+                    self.leave_games_after_migration();
+                }
+            }
             SetupEvent::PortDone { name, title, result, installing, updated } => {
                 self.port_download_cancel = None;
                 self.port_busy = None;
@@ -3529,26 +3759,31 @@ impl Setup {
         if self.covers_running {
             return;
         }
+        // The automatic download or ScreenScraper is already running: leave the claim to it.
+        let Some(claim) = covers::claim() else { return };
         self.covers_running = true;
         self.covers_unreachable = false;
         self.covers = Some((0, 0, 0));
         self.covers_cancel = Default::default();
         let cancel = self.covers_cancel.clone();
-        // The automatic download is already on it: the app passes its progress on to this page.
-        let Some(claim) = covers::claim() else { return };
         let (notify, data_dir, games, pictures) = (self.notify.clone(), self.data_dir.clone(), self.games.clone(), self.art == Art::Pictures);
         std::thread::spawn(move || {
-            let _claim = claim;
             crate::web::lower_priority();
-            let report = |done, total, found| notify(SetupEvent::Covers { done, total, found });
+            let last_total = std::cell::Cell::new(0usize);
+            let report = |done: usize, total: usize, found: usize| {
+                last_total.set(total);
+                if done < total {
+                    notify(SetupEvent::Covers { done, total, found });
+                }
+            };
             // Box art, then (unless Box art only) the games' screenshots and title screens.
             // A game started from the shelf while this first start's run goes on stops it (`covers::game_on`).
             let run = game_pictures::run_manual(&game_pictures::Libretro, &data_dir, &games, pictures, report,
                 || cancel.is_cancelled() || covers::game_on());
-            // Nothing to do still has to end the run.
-            if games.is_empty() || run.found == 0 || run.unreachable {
-                report(1, 1, run.found);
-            }
+            // Release the artwork claim before reporting completion so ScreenScraper can follow immediately.
+            drop(claim);
+            let total = last_total.get().max(1);
+            notify(SetupEvent::Covers { done: total, total, found: run.found });
             if run.unreachable {
                 notify(SetupEvent::CoversUnreachable);
             }
@@ -3565,7 +3800,7 @@ impl Setup {
     }
 
     fn portmaster_can_remove(&self) -> bool {
-        ports::trimui_standalone() && self.port_download_cancel.is_none()
+        ports::card_standalone() && self.port_download_cancel.is_none()
             && matches!(self.portmaster, Some(PortMasterState::Ready | PortMasterState::Offer(ports::RuntimeStatus::Outdated)))
     }
 
@@ -3628,7 +3863,7 @@ impl Setup {
 
     fn enter_ports(&mut self) {
         self.step = Step::Ports;
-        if ports::trimui_standalone() && self.portmaster.is_none() { self.check_portmaster(); }
+        if ports::card_standalone() && self.portmaster.is_none() { self.check_portmaster(); }
         if self.portmaster_ready() { self.load_catalog(); }
     }
 
@@ -3848,20 +4083,18 @@ impl Setup {
         // Android's handheld view: no file sharing or phone page of ours (Android has its own ways in; the games are
         // read where they are), and Android's folder picker for a folder it doesn't find or can't read.
         if crate::device::android_profile() {
-            return vec![Way::Pick];
+            return if self.needs_android_files_access() {
+                vec![Way::AllowFiles, Way::Pick]
+            } else {
+                vec![Way::Pick]
+            };
         }
         ways_for(d.has_wifi())
     }
 
     #[cfg(feature = "brick")]
     fn ways(&self) -> Vec<Way> {
-        let d = crate::device::current();
-        let mut ways = ways_for(d.has_wifi());
-        #[cfg(feature = "brick")]
-        if matches!(d.model, Some(crate::device::Model::Brick(_))) && !crate::brick_profile::file_sharing() {
-            ways.retain(|w| *w != Way::Sharing);
-        }
-        ways
+        card_ways()
     }
 
 
@@ -3908,6 +4141,7 @@ impl Setup {
             }
             Some(Way::Phone) => self.open_phone(),
             Some(Way::Sharing) => self.switch_sharing(),
+            Some(Way::AllowFiles) => self.android_files_ask = true,
             Some(Way::Pick) => self.android_pick = true,
             None => {}
         }
@@ -3987,6 +4221,11 @@ impl Setup {
             if let Step::Found { sel } | Step::Handheld { sel } | Step::Cozy { sel } = &mut self.step {
                 *sel = (*sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
             }
+            if let Step::Migrate(m) = &mut self.step {
+                if !m.running {
+                    m.sel = (m.sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
+                }
+            }
             if let Step::Cards(cards) = &mut self.step {
                 cards.select((cards.choice() as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize);
             }
@@ -4007,7 +4246,7 @@ impl Setup {
     /// The first start's pages whose rows a finger picks (`stage_touch`, on Android with the hint pills): "Your games" and
     /// "Your handheld", the Real box pictures page and "How cozy should it be?".
     fn row_taps(&self) -> bool {
-        self.only.is_none() && (matches!(self.step, Step::Found { .. } | Step::Handheld { .. } | Step::Cozy { .. }) || self.on_pictures_page())
+        self.only.is_none() && (matches!(self.step, Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } | Step::Cozy { .. }) || self.on_pictures_page())
     }
 
     /// Your games › Real box pictures (`Mode::Pictures`) is open.
@@ -4229,8 +4468,22 @@ impl Setup {
             Step::Ports => (6u8, self.port_tab).hash(&mut h),
             Step::PortFiles(page) => (12u8, page.scroll()).hash(&mut h),
             Step::PortsCard => (20u8, self.card_sel).hash(&mut h),
-            Step::Games => 7u8.hash(&mut h),
-            Step::Found { sel } => (19u8, sel, self.art == Art::Off, self.games_counted, self.screenscraper.on).hash(&mut h),
+            Step::Games => (7u8, self.needs_android_files_access()).hash(&mut h),
+            Step::Found { sel } => (19u8, sel, self.art == Art::Off, self.games_counted, self.screenscraper.on, self.needs_android_files_access()).hash(&mut h),
+            Step::Migrate(m) => (
+                22u8,
+                m.sel,
+                m.running,
+                m.done,
+                m.total,
+                m.selection.saves,
+                m.selection.favorites_and_ratings,
+                m.selection.bios,
+                m.selection.pocket_ui_artwork,
+                m.selection.pocket_ui_settings,
+                m.selection.pocket_ui_play_log,
+            )
+                .hash(&mut h),
             Step::Phone(_) => 18u8.hash(&mut h),
             Step::Remote => 8u8.hash(&mut h),
             Step::Done => 9u8.hash(&mut h),
@@ -4280,6 +4533,7 @@ impl Setup {
             Step::PortsCard => "ports: from the card",
             Step::Games => "games",
             Step::Found { .. } => "your games",
+            Step::Migrate(_) => "existing library",
             Step::Phone(_) => "phone",
             Step::Remote => "remote",
             Step::Done => "done",
@@ -4465,9 +4719,64 @@ impl Setup {
         self.step = Step::Found { sel: 0 };
     }
 
-    /// Your games is left with Continue (or skipped): Kids Mode's steps where a child was named and there are games,
-    /// otherwise the look.
+    /// Sets a pre-scanned migration summary (for tests and `--snapshot setup:first-migrate`).
+    pub fn with_migration_summary(mut self, summary: crate::migration::MigrationSummary) -> Self {
+        self.migration_summary = Some(summary);
+        self
+    }
+
+    /// Sets an Android battery-save migration plan (All-Files + SAF) for `Step::Migrate`.
+    pub fn with_android_migration(
+        mut self,
+        plan: crate::android_save_import::AndroidMigrationPlan,
+    ) -> Self {
+        self.migration_android = Some(plan);
+        self
+    }
+
+    /// Overrides the SAF save reader used by `Step::Migrate` (for host behavioral tests).
+    pub fn with_migration_saf_reader(
+        mut self,
+        reader: Arc<dyn crate::android_save_import::SafSaveReader>,
+    ) -> Self {
+        self.migration_saf_reader = Some(reader);
+        self
+    }
+
+    /// Updates the migration summary from a background scan while first start is open.
+    pub fn set_migration_summary(&mut self, summary: crate::migration::MigrationSummary) {
+        self.migration_summary = Some(summary);
+    }
+
+    /// Finished migration report, once, so the app can reload favourites, ratings, play log and covers.
+    pub fn take_migration_done(&mut self) -> Option<crate::migration::MigrationReport> {
+        self.migration_done.take()
+    }
+
+    /// Your games is left with Continue (or skipped): shows `Step::Migrate` ONLY when genuine
+    /// migration items were found (zero extra steps on a fresh card), then Kids Mode or the look.
     fn leave_games(&mut self) {
+        if self.only.is_none() && !self.migration_handled {
+            let has_android_saves = self
+                .migration_android
+                .as_ref()
+                .is_some_and(|a| !a.scan.to_copy.is_empty());
+            if let Some(summary) = self
+                .migration_summary
+                .clone()
+                .filter(|s| s.has_migration_items() || has_android_saves)
+            {
+                self.step = Step::Migrate(Box::new(MigrateStep::new(
+                    summary,
+                    self.migration_android.clone(),
+                )));
+                return;
+            }
+        }
+        self.leave_games_after_migration();
+    }
+
+    fn leave_games_after_migration(&mut self) {
         let offers = self.android_offers();
         if self.android_apps && !offers.is_empty() {
             self.android_apps_taken = Some(offers);
@@ -5026,6 +5335,14 @@ impl Setup {
                 self.back_from_games();
                 true
             }
+            Step::Migrate(m) => {
+                if m.running {
+                    m.stop.store(true, Ordering::SeqCst);
+                } else {
+                    self.enter_found();
+                }
+                true
+            }
             Step::Look if !self.handheld_rows().is_empty() => {
                 self.step = Step::Handheld { sel: self.handheld_first_row() };
                 true
@@ -5055,7 +5372,7 @@ impl Setup {
         }
         match &self.step {
             Step::Zone(z) => matches!(z.view, ZoneView::Card),
-            Step::Wifi | Step::Found { .. } | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => true,
+            Step::Wifi | Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => true,
             _ => false,
         }
     }
@@ -5233,10 +5550,95 @@ impl Setup {
                             self.android_folder = Some(f.path.clone());
                         }
                     }
+                    (Button::East, Some(FoundRow::CopyCard)) => self.copy_card = true,
+                    (Button::East, Some(FoundRow::AllowFiles)) => self.android_files_ask = true,
                     (Button::East, Some(FoundRow::Pick)) => self.android_pick = true,
                     (Button::East, Some(FoundRow::More)) => self.step = Step::Games,
                     (Button::East, Some(FoundRow::Continue | FoundRow::Later)) => self.leave_games(),
                     _ => {}
+                }
+            }
+            Step::Migrate(m) => {
+                if m.running {
+                    if b == Button::South {
+                        m.stop.store(true, Ordering::SeqCst);
+                    }
+                } else {
+                    let rows = m.rows();
+                    m.sel = m.sel.min(rows.len().saturating_sub(1));
+                    match b {
+                        Button::Up => m.sel = m.sel.saturating_sub(1),
+                        Button::Down => m.sel = (m.sel + 1).min(rows.len().saturating_sub(1)),
+                        Button::Left | Button::Right => {
+                            if let Some(&r) = rows.get(m.sel) {
+                                m.toggle(r);
+                            }
+                        }
+                        Button::West => {
+                            self.migration_handled = true;
+                            self.leave_games_after_migration();
+                        }
+                        Button::East => {
+                            if let Some(&r) = rows.get(m.sel) {
+                                if r == MigrateRow::Continue {
+                                    let work = m.selected_work_units();
+                                    if work == 0 {
+                                        self.migration_handled = true;
+                                        self.leave_games_after_migration();
+                                    } else {
+                                        m.running = true;
+                                        m.done = 0;
+                                        m.total = work;
+                                        let mut summary = m.summary.clone();
+                                        let android = m.android.clone();
+                                        if android.is_some() {
+                                            summary.android_save_mode = true;
+                                        }
+                                        let saf_reader = self.migration_saf_reader.clone();
+                                        let sel = m.selection;
+                                        let stop = m.stop.clone();
+                                        let data_dir = self.data_dir.clone();
+                                        let bios_dir = crate::hostsys::bios_dir();
+                                        let notify = self.notify.clone();
+                                        let _ = std::thread::Builder::new().name("setup-migrate".into()).spawn(move || {
+                                            let base_work = summary.selected_work_units(&sel);
+                                            let mut report = crate::migration::apply(
+                                                &summary,
+                                                &sel,
+                                                &data_dir,
+                                                &bios_dir,
+                                                |done, _| {
+                                                    notify(SetupEvent::MigrationProgress { done, total: work });
+                                                },
+                                                &stop,
+                                            );
+                                            if sel.saves && !stop.load(Ordering::Relaxed) {
+                                                if let Some(ap) = android {
+                                                    let arep = crate::android_save_import::apply_all(
+                                                        &ap.scan,
+                                                        &ap.target,
+                                                        &ap.games,
+                                                        saf_reader.as_deref(),
+                                                    );
+                                                    report.saves_copied += arep.copied;
+                                                    report.saves_kept += arep.already_present + arep.mirror_priority_kept;
+                                                    report.saves_failed += arep.failed;
+                                                    notify(SetupEvent::MigrationProgress {
+                                                        done: (base_work + ap.scan.to_copy.len()).min(work),
+                                                        total: work,
+                                                    });
+                                                }
+                                            }
+                                            notify(SetupEvent::MigrationDone(report));
+                                        });
+                                    }
+                                } else {
+                                    m.toggle(r);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             // "Your handheld": Up/Down, A or Left/Right on the Home app asks Android (nothing is set without its question),
@@ -5459,7 +5861,7 @@ impl Setup {
                 Button::North if extras_cheats() && l == extras_cheats_row() => {
                     if let Some(page) = &mut self.cheat_data { page.confirm_remove(); }
                 }
-                Button::East if l == 2 && (ports::trimui_standalone() || self.portmaster.is_some()) => self.enter_ports(),
+                Button::East if l == 2 && (ports::card_standalone() || self.portmaster.is_some()) => self.enter_ports(),
                 Button::East if l == 2 && crate::ports_card::offered() && !self.extras_demo_online.unwrap_or_else(|| self.ip.is_some() || wifi::ip().is_some()) => self.enter_ports_card(),
                 Button::East if self.ip.is_some() || wifi::ip().is_some() => {
                     if l == 0 {
@@ -5960,6 +6362,9 @@ impl Setup {
                 let sel = *sel;
                 self.paint_found(c, text, sel, &dots);
             }
+            Step::Migrate(_) => {
+                self.paint_migrate(c, text, &dots);
+            }
             Step::Phone(page) => {
                 page.paint(c, text);
                 hints(c, text, &page.hints());
@@ -6093,22 +6498,77 @@ impl Setup {
         Some((n + 1, stage_count()))
     }
 
+    /// Whether Android's All files access is currently missing and should be offered before picking a folder.
+    fn needs_android_files_access(&self) -> bool {
+        if !crate::device::android_profile() {
+            return false;
+        }
+        match self.android_files_access {
+            Some(has) => !has,
+            None => crate::android_first_start::facts().is_some_and(|f| !f.can_read),
+        }
+    }
+
+    /// A ROCKNIX card with games is in the second slot (`sd_import::rocknix_card`): "Your games" offers to copy from it while
+    /// this card has none.
+    pub fn with_rocknix_card(mut self, there: bool) -> Self {
+        self.rocknix_card = there;
+        self
+    }
+
+    /// "Move from another card" was pressed on "Your games" since the last look: the App opens that page over the setup.
+    pub fn take_copy_card(&mut self) -> bool {
+        std::mem::take(&mut self.copy_card)
+    }
+
+    /// Games were copied while the setup is open: "Your games" counts them again.
+    pub fn games_copied(&mut self) {
+        self.count_games();
+    }
+
+    /// Whether "Your games" offers the ROCKNIX card in slot 2: only while no game is here yet.
+    fn offers_rocknix_card(&self) -> bool {
+        self.rocknix_card && self.games_known() == 0
+    }
+
+    /// Android All files access state from the host (`app_android_files::has_files_access`); `None` falls back to
+    /// `android_first_start::facts`.
+    pub fn with_android_files_access(mut self, has: Option<bool>) -> Self {
+        self.android_files_access = has;
+        self
+    }
+
+    /// Updates Android All files access state when returning from Android settings.
+    pub fn set_android_files_access(&mut self, has: bool) {
+        if crate::device::android_profile() {
+            self.android_files_access = Some(has);
+        }
+    }
+
+    /// "Allow all files access" was pressed since the last check.
+    pub fn take_android_files_ask(&mut self) -> bool {
+        std::mem::take(&mut self.android_files_ask)
+    }
+
     /// The rows of "Your games": Continue and Add more… with games, Add games… and I'll add games later without; the Box
     /// art switch where pictures can be downloaded (not on a handheld without Wi-Fi).
     fn found_rows(&self) -> Vec<FoundRow> {
         let folders = (0..self.android_new_folders().len() as u8).map(FoundRow::Folder);
+        let allow_files = self.needs_android_files_access().then_some(FoundRow::AllowFiles);
         // Android, no games yet: any other folder, with Android's folder picker (also without All files access). With games
         // the page keeps its room for what was found (a BIOS line); the picker stays on Add games.
         let pick = (crate::device::android_profile() && self.games_known() == 0).then_some(FoundRow::Pick);
         let mut rows = if self.games_known() > 0 {
             let mut r = vec![FoundRow::Continue];
+            r.extend(allow_files);
             r.extend(folders);
             r.push(FoundRow::More);
             r.extend(pick);
             r
         } else {
-            // No games yet but a folder of them found: taking it is the first row.
-            let mut r: Vec<FoundRow> = folders.collect();
+            // No games yet: offer All files access first on Android while missing, then any spotted folder and Pick a folder.
+            let mut r: Vec<FoundRow> = self.offers_rocknix_card().then_some(FoundRow::CopyCard).into_iter().chain(allow_files).collect();
+            r.extend(folders);
             r.extend(pick);
             r.extend([FoundRow::More, FoundRow::Later]);
             r
@@ -6252,6 +6712,9 @@ impl Setup {
         if crate::device::android_profile() {
             return android_way(crate::android_first_start::facts().map_or(0, |f| f.cards));
         }
+        if self.offers_rocknix_card() {
+            return ROCKNIX_CARD_WAY;
+        }
         let d = crate::device::current();
         no_games_way(crate::card_health::image_card(), crate::games_card::in_use(), crate::card_health::games_drive(),
             d.card_reads_in_computer(), d.has_wifi(), d.has_second_card_slot())
@@ -6273,9 +6736,11 @@ impl Setup {
         let rows = self.found_rows();
         let apps_note = crate::android_first_start::apps_note(&self.android_offers());
         let note_of = |r: Option<&FoundRow>| match r {
+            Some(FoundRow::CopyCard) => Some(COPY_CARD_NOTE),
             Some(FoundRow::BoxArt) => Some(BOX_ART_NOTE),
             Some(FoundRow::ScreenScraper) => Some(SCREENSCRAPER_FIRST_NOTE),
             Some(FoundRow::Apps) => Some(apps_note.as_str()),
+            Some(FoundRow::AllowFiles) => Some(ALLOW_FILES_NOTE),
             Some(FoundRow::Folder(_)) => Some(FOLDER_NOTE),
             Some(FoundRow::Pick) => Some(PICK_NOTE),
             Some(FoundRow::Get(_)) => Some(crate::android_first_start::GET_NOTE),
@@ -6490,9 +6955,11 @@ impl Setup {
             let name = match r {
                 // A step of the first start: "Next", not a game's "Continue" (Reprendre, 続きから).
                 FoundRow::Continue => "Next",
+                FoundRow::CopyCard => "Move from another card",
                 FoundRow::More if games > 0 => "Add more…",
                 FoundRow::More => "Add games…",
                 FoundRow::Later => "I'll add games later",
+                FoundRow::AllowFiles => ALLOW_FILES_LABEL,
                 FoundRow::Pick => "Pick a folder…",
                 FoundRow::BoxArt => "Box art",
                 // Named by what it brings (26.11.); "ScreenScraper" whole, never shortened.
@@ -6521,10 +6988,228 @@ impl Setup {
             Some(FoundRow::BoxArt | FoundRow::Apps | FoundRow::ScreenScraper) => "Switch",
             Some(FoundRow::Folder(_)) => "Add",
             Some(FoundRow::Get(_)) => "Open",
-            Some(FoundRow::More | FoundRow::Pick) => "Open",
+            Some(FoundRow::CopyCard | FoundRow::More | FoundRow::Pick | FoundRow::AllowFiles) => "Open",
             _ => "Next",
         };
         hints(c, text, &[("A", action), ("B", "Back"), ("START", "Skip the rest")]);
+    }
+
+    /// Zero-risk library migration step (`Step::Migrate`, `B-022`): calm summary of what is
+    /// already ready in place, safe toggles for importable categories, and a reassuring read-only
+    /// note for incompatible legacy save states.
+    fn paint_migrate(&self, c: &mut Canvas, text: &mut Text, dots: &str) {
+        let Step::Migrate(m) = &self.step else { return };
+        let width = c.w - 2 * MARGIN;
+        let title_y = if c.h <= 768 { 126 } else { 140 };
+        let (tpx, title) = text.fit_sizes(Face::Title, &[67, 54, 44, 36], crate::migration::TITLE, width);
+        text.draw(c, Face::Title, tpx, MARGIN, title_y, pal().chalk, &title);
+
+        let sub_px = if c.h <= 768 {
+            [24, 21, 18]
+                .into_iter()
+                .find(|px| text.wrap_prose_at_most(Face::Body, *px, crate::migration::REASSURANCE, width, 4).len() <= 1)
+                .unwrap_or(21)
+        } else {
+            28
+        };
+        let sub_step = crate::type_scale::line(sub_px, if c.h <= 768 { 6 } else { 10 });
+        let sub_top = title_y + if c.h <= 768 { 44 } else { 52 };
+        let sub_lines = text.wrap_prose_at_most(Face::Body, sub_px, crate::migration::REASSURANCE, width, 2);
+
+        if m.running {
+            let mut y = sub_top;
+            for l in &sub_lines {
+                text.draw(c, Face::Body, sub_px, MARGIN, y, pal().dust, l);
+                y += sub_step;
+            }
+            y += 36;
+            let status = format!("Importing {} of {} items{dots}", m.done, m.total.max(1));
+            let (spx, status_fit) = text.fit_sizes(Face::Title, &[44, 36, 28], &status, width);
+            text.draw(c, Face::Title, spx, MARGIN, y + 20, pal().chalk, &status_fit);
+            y += 56;
+            let bar_h = 14;
+            c.round_rect(MARGIN, y, width, bar_h, 7, pal().spine);
+            let frac = if m.total > 0 { (m.done.min(m.total) as f32 / m.total as f32).clamp(0.05, 1.0) } else { 0.15 };
+            let fill_w = ((width as f32 * frac) as i32).clamp(bar_h, width);
+            c.round_rect(MARGIN, y, fill_w, bar_h, 7, pal().chalk);
+            hints(c, text, &[("B", "Stop")]);
+            return;
+        }
+
+        let s = &m.summary;
+        let in_place_line = s.in_place_line();
+        let rows = m.rows();
+        let sel = m.sel.min(rows.len().saturating_sub(1));
+
+        let legacy_text = (s.legacy_states.count > 0).then(|| {
+            let head = crate::i18n::tr(&format!(
+                "{} old save states found, left untouched.",
+                s.legacy_states.count
+            ));
+            format!("{head} {}", crate::i18n::tr(crate::migration::LEGACY_STATES_NOTE))
+        });
+        let note_px = legacy_text.as_deref().map_or(24, |n| {
+            [24, 21, 18]
+                .into_iter()
+                .find(|px| text.wrap_prose_at_most(Face::Body, *px, n, width, 9).len() <= 3)
+                .unwrap_or(18)
+        });
+        let note_step = crate::type_scale::line(note_px, 6);
+        let note_lines: Vec<String> = legacy_text
+            .as_deref()
+            .map(|n| text.wrap_prose_at_most(Face::Body, note_px, n, width, 3))
+            .unwrap_or_default();
+        let note_h = if note_lines.is_empty() { 0 } else { note_lines.len() as i32 * note_step + 14 };
+
+        let info_px = [24, 21, 18]
+            .into_iter()
+            .find(|px| text.wrap_prose_at_most(Face::Body, *px, &in_place_line, width, 5).len() <= 2)
+            .unwrap_or(18);
+        let info_step = crate::type_scale::line(info_px, 6);
+        let info_lines = text.wrap_prose_at_most(Face::Body, info_px, &in_place_line, width, 2);
+
+        let below = crate::kit::hint_bar_top(c.h) - 12;
+        let rows_bottom = below - note_h;
+        let mut row = found_row(c.h);
+        let shown_sub = sub_lines.len();
+        let header_bottom = |subs: usize| -> i32 {
+            let base = if subs == 0 {
+                title_y + 28
+            } else {
+                sub_top + subs as i32 * sub_step + 2
+            };
+            base + info_lines.len() as i32 * info_step + 10
+        };
+
+        let mut rows_top = rows_bottom - rows.len() as i32 * row;
+        if header_bottom(shown_sub) > rows_top {
+            row = found_row(c.h.min(899));
+            rows_top = rows_bottom - rows.len() as i32 * row;
+        }
+
+        let mut first = 0usize;
+        let mut visible = rows.len();
+        let head_end = header_bottom(shown_sub);
+        if head_end > rows_top && rows.len() > 2 {
+            visible = (((rows_bottom - head_end) / row.max(1)).max(2) as usize).min(rows.len());
+            first = sel.saturating_sub(visible / 2).min(rows.len() - visible);
+            rows_top = rows_bottom - visible as i32 * row;
+        }
+
+        let mut y = sub_top;
+        for l in sub_lines.iter().take(shown_sub) {
+            text.draw(c, Face::Body, sub_px, MARGIN, y, pal().dust, l);
+            y += sub_step;
+        }
+        if shown_sub == 0 {
+            y = title_y + 34;
+        } else {
+            y += 2;
+        }
+        for l in &info_lines {
+            text.draw(c, Face::Body, info_px, MARGIN, y, pal().text, l);
+            y += info_step;
+        }
+
+        {
+            let mut touch = self.stage_touch.borrow_mut();
+            for i in first..first + visible {
+                touch.row(crate::touch::Area::new(MARGIN, rows_top + (i - first) as i32 * row, width, row - 8), i);
+            }
+            touch.list(sel, rows.len(), 0.0, 0.0);
+        }
+        crate::kit::scrollbar(c, rows_top, visible as i32 * row - 8, first, visible, rows.len());
+
+        let row_val_px = 24u32;
+        for (i, r) in rows.iter().enumerate().skip(first).take(visible) {
+            let ry = rows_top + (i - first) as i32 * row;
+            let selected = i == sel;
+            crate::kit::shelf_row(c, MARGIN, ry, width, row - 8, selected);
+            let fg = if selected { pal().ink } else { pal().chalk };
+            let (name, detail) = match r {
+                MigrateRow::Saves => (
+                    crate::i18n::tr("In-game saves"),
+                    crate::i18n::tr(&format!("{} ready", m.saves_count())),
+                ),
+                MigrateRow::Favorites => {
+                    let f = s.favorites_to_add.len();
+                    let rt = s.ratings_to_add.len();
+                    let det = match (f, rt) {
+                        // Only what else is known of the games: hidden, a note, a status.
+                        (0, 0) => crate::i18n::tr(&format!("{} games", s.library_to_add.len())),
+                        (0, rt) => crate::i18n::tr(&format!("{rt} ratings")),
+                        (f, 0) => crate::i18n::tr(&format!("{f} favourites")),
+                        (f, rt) => crate::i18n::tr(&format!("{f} favs, {rt} ratings")),
+                    };
+                    (crate::i18n::tr("Favourites & ratings"), det)
+                }
+                MigrateRow::PlayLog => (
+                    crate::i18n::tr("Play history"),
+                    crate::i18n::tr(&format!("{} games", s.played_games())),
+                ),
+                MigrateRow::Bios => (
+                    crate::i18n::tr("Missing BIOS files"),
+                    crate::i18n::tr(&format!("{} ready", s.bios_to_import.len())),
+                ),
+                MigrateRow::PocketUiCard => (
+                    crate::i18n::tr("Existing pocket-ui data"),
+                    crate::i18n::tr("Ready"),
+                ),
+                MigrateRow::Continue => {
+                    let label = if m.selected_work_units() > 0 {
+                        crate::i18n::tr(crate::migration::IMPORT_BUTTON)
+                    } else {
+                        crate::i18n::tr("Next")
+                    };
+                    (label, String::new())
+                }
+            };
+            let right_text = if *r == MigrateRow::Continue {
+                String::new()
+            } else {
+                let state = if m.row_on(*r) { crate::i18n::tr("On") } else { crate::i18n::tr("Off") };
+                let combined = format!("{detail} · {state}");
+                if selected { format!("‹ {combined} ›") } else { combined }
+            };
+            let right_w = if right_text.is_empty() {
+                0
+            } else {
+                text.width(Face::Body, row_val_px, &right_text) + 32
+            };
+            let base = ry + (row - 8) / 2 + crate::type_scale::base(13, 34);
+            let max_name_w = (width - 56 - right_w).max(160);
+            let (npx, name_fit) = text.fit_sizes(Face::Title, &[34, 28, 24], &name, max_name_w);
+            text.draw(c, Face::Title, npx, MARGIN + 28, base, fg, &name_fit);
+            if !right_text.is_empty() {
+                crate::kit::row_value(
+                    c,
+                    text,
+                    row_val_px,
+                    MARGIN + width - 28,
+                    ry + (row - 8) / 2 + crate::type_scale::base(10, row_val_px),
+                    &right_text,
+                    selected,
+                );
+            }
+        }
+
+        if !note_lines.is_empty() {
+            let mut ny = rows_bottom + 14 + crate::type_scale::base(10, note_px);
+            for l in &note_lines {
+                if ny > below + 4 {
+                    break;
+                }
+                text.draw(c, Face::Body, note_px, MARGIN, ny, pal().dust, l);
+                ny += note_step;
+            }
+        }
+
+        let action = if rows.get(sel) == Some(&MigrateRow::Continue) {
+            if s.selected_work_units(&m.selection) > 0 { "Import" } else { "Next" }
+        } else {
+            "Switch"
+        };
+        hints(c, text, &[("A", action), ("Y", "Skip"), ("B", "Back")]);
     }
 
     /// Android's "Your handheld" (`Step::Handheld`): a line on what it is for, the rows from the bottom up as on "Your
@@ -6607,7 +7292,7 @@ impl Setup {
         // `no_wifi_chip`: dArkOS's own Wi-Fi counts (`darkos::wifi_here`); the box art downloads there when it is online.
         let has_wifi = !crate::device::no_wifi_chip();
         let offline = extras_sub(false, has_wifi, crate::ports_card::offered());
-        let about = format!("{}\n{}", "Real box art for your games, fetched free online.", PICTURES_NOTE);
+        let about = "Real box art for your games, fetched free online. No account, only game titles sent.".to_string();
         let covers_error = self.covers_unreachable && !self.covers_running;
         // No Wi-Fi chip: the way without one, pictures from a computer (`COVERS_FROM_COMPUTER`).
         let no_chip = !online && !has_wifi;
@@ -6631,7 +7316,7 @@ impl Setup {
         rows.push(crate::emu_menu::Row { name: "Starter pack".into(), value: if online { "Browse" } else { crate::cheat_data::offline_value() }.into(),
             desc: "Free games to jump right in. Grab one or take them all.".into() });
         let cheat = extras_cheats() && sel == extras_cheats_row();
-        let runtime = ports::trimui_standalone() && sel == 2;
+        let runtime = ports::card_standalone() && sel == 2;
         let action = if cheat { self.cheat_data.as_ref().filter(|p| p.can_activate(online)).map(|p| p.action(online)) }
             else if runtime && (self.portmaster_removing || matches!(self.portmaster, Some(PortMasterState::Downloading(_) | PortMasterState::Checking))) { None }
             else if runtime && self.portmaster_confirm_remove { Some("Remove") }
@@ -8388,6 +9073,37 @@ fn untested_line(m: crate::device::Model, report_row: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// BaseOS ships no SMB server: Add games offers no file sharing tile on a Wi-Fi handheld there (it could only fail),
+    /// and does once a card brings one. Red before: only the Brick looked for the server.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_offers_file_sharing_only_with_an_smb_server() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_SMB";
+        if let Ok(want) = std::env::var(CHILD) {
+            assert!(crate::device::current().has_wifi(), "a Wi-Fi board");
+            assert_eq!(card_ways().contains(&Way::Sharing), want == "yes", "{:?}", card_ways());
+            assert_eq!(crate::brick_profile::sharing_missing(), want != "yes");
+            return;
+        }
+        for (smbd, want) in [(false, "no"), (true, "yes")] {
+            let dir = crate::testutil::TestDir::new(&format!("baseos-smb-{want}"));
+            std::fs::create_dir_all(dir.join("usr/bin")).unwrap();
+            if smbd {
+                std::fs::write(dir.join("usr/bin/smbd"), "#!/bin/sh\n").unwrap();
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["setup::tests::baseos_offers_file_sharing_only_with_an_smb_server", "--exact"])
+                .env(CHILD, want)
+                .env("POCKETUI_HOST", "baseos")
+                .env("POCKETUI_DEVICE", "rg35xx-plus")
+                .env("POCKETUI_HW_ROOT", &*dir)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{want}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
     /// Android's "Your games" with a card in and no games folder found says the card was seen and where the games go on it,
     /// never only the line about the device's own ROMs folder (Discord #testers 05.12.2026).
     #[test]
@@ -8777,6 +9493,37 @@ mod tests {
         s.on_event(SetupEvent::Connected { ssid: "Home".into(), result: Ok(()) });
         s.settle();
         assert_eq!(hw.timezone(), Some(chosen), "the chosen zone stays");
+    }
+
+    /// A new card without games and a ROCKNIX card in slot 2: Your games says so, and its first row opens Move from another
+    /// card. Without that card, or with a game here, the page is as always.
+    #[test]
+    fn an_empty_card_with_a_rocknix_card_in_slot_2_offers_to_copy_from_it() {
+        let (_dir, empty) = roms("rocknix-empty", &[("gba", 0)]);
+        let found = |s: Setup| {
+            let mut s = s.at_stage("games");
+            s.counting = false;
+            s.games_counted = Some(count_catalog(&s.catalog).games.values().sum());
+            s
+        };
+        let mut s = found(setup("rocknix-slot2", "UTC", None).0.with_catalog(empty.clone()).with_rocknix_card(true));
+        assert_eq!(s.found_rows()[..3], [FoundRow::CopyCard, FoundRow::More, FoundRow::Later]);
+        assert_eq!(s.found_way(), ROCKNIX_CARD_WAY);
+        for word in ["ROCKNIX", "slot 2", "games", "BIOS", "covers", "saves", "untouched"] {
+            assert!(ROCKNIX_CARD_WAY.contains(word), "{word}");
+        }
+        assert!(COPY_CARD_NOTE.contains("favourites") && COPY_CARD_NOTE.contains("play time"));
+        assert!(!s.take_copy_card());
+        press(&mut s, &[Button::East]);
+        assert_eq!((s.take_copy_card(), s.take_copy_card()), (true, false), "A asks for the page once");
+        assert_eq!(s.at(), "your games", "the setup waits where it is");
+
+        let s = found(setup("rocknix-none", "UTC", None).0.with_catalog(empty));
+        assert!(!s.found_rows().contains(&FoundRow::CopyCard) && s.found_way() != ROCKNIX_CARD_WAY, "no ROCKNIX card, no offer");
+        let (_dir, one) = roms("rocknix-one", &[("gba", 1)]);
+        let s = found(setup("rocknix-one", "UTC", None).0.with_catalog(one).with_rocknix_card(true));
+        assert_eq!(s.found_rows()[0], FoundRow::Continue, "with a game here Next comes first");
+        assert!(!s.found_rows().contains(&FoundRow::CopyCard));
     }
 
     /// Wi-Fi opened from the phone page ("Connect to Wi-Fi first", A) and left offline with B: back to Add games, not on
@@ -9498,6 +10245,77 @@ mod tests {
         check(&mut s);
     }
 
+    #[test]
+    fn android_setup_offers_all_files_access_before_folder_picker_without_blocking() {
+        use crate::android_first_start::{self as afs, Facts};
+        if !crate::device::android_profile() {
+            // Non-Android never offers the Android All files access row or way.
+            fresh("linux-no-android-files-row");
+            let (s, _hw) = setup("linux-no-android-files-row", "UTC", None);
+            let mut s = s.with_android_files_access(Some(false));
+            s.enter_found();
+            assert!(!s.found_rows().contains(&FoundRow::AllowFiles), "Linux never offers AllowFiles: {:?}", s.found_rows());
+            assert!(!s.ways().contains(&Way::AllowFiles), "Linux never offers AllowFiles way: {:?}", s.ways());
+
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_setup_offers_all_files_access_before_folder_picker_without_blocking", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        afs::set_facts(Some(Facts { folders: Some(vec![]), can_read: false, bios: vec![], cards: 0 }));
+        crate::play_route::set_phone(crate::play_route::Phone::default());
+
+        // 1. No games yet & All files access missing: AllowFiles stands before Pick, More, Later.
+        fresh("android-order-empty");
+        let (s, _hw) = setup("android-order-empty", "UTC", None);
+        let mut s = s.with_android_files_access(Some(false));
+        press(&mut s, &[Button::East]);
+        assert_eq!(s.at(), "your games");
+        assert_eq!(
+            s.found_rows()[..4],
+            [FoundRow::AllowFiles, FoundRow::Pick, FoundRow::More, FoundRow::Later],
+            "All files access comes before Pick a folder: {:?}",
+            s.found_rows()
+        );
+        // A on row 0 asks Android for All files access (once) without opening the folder picker.
+        press(&mut s, &[Button::East]);
+        assert!(s.take_android_files_ask());
+        assert!(!s.take_android_files_ask());
+        assert!(!s.take_android_pick());
+        // Folder picker stays reachable right below without blocking.
+        press(&mut s, &[Button::Down, Button::East]);
+        assert!(s.take_android_pick());
+        assert!(!s.take_android_files_ask());
+        // Add games step also offers AllowFiles before Pick.
+        press(&mut s, &[Button::Down, Button::East]);
+        assert_eq!(s.at(), "games");
+        assert_eq!(s.ways(), vec![Way::AllowFiles, Way::Pick]);
+        s.ways_focus = true;
+        s.ways_sel = 0;
+        press(&mut s, &[Button::East]);
+        assert!(s.take_android_files_ask());
+        press(&mut s, &[Button::Right, Button::East]);
+        assert!(s.take_android_pick());
+
+        // 2. Once All files access is granted, AllowFiles disappears from both screens.
+        s.set_android_files_access(true);
+        assert_eq!(s.ways(), vec![Way::Pick]);
+        press(&mut s, &[Button::South]);
+        assert_eq!(s.at(), "your games");
+        assert!(!s.found_rows().contains(&FoundRow::AllowFiles), "{:?}", s.found_rows());
+        assert_eq!(s.found_rows()[..3], [FoundRow::Pick, FoundRow::More, FoundRow::Later]);
+
+        // 3. With games already counted (for example via SAF), Next stays row 0 and AllowFiles stands right below it.
+        s.set_android_files_access(false);
+        s.games_counted = Some(4);
+        s.counted_at = Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(s.found_rows()[..2], [FoundRow::Continue, FoundRow::AllowFiles], "{:?}", s.found_rows());
+    }
+
     /// On Android a finger alone gets through the first start. Before, only Add games took touch:
     /// a phone or a handheld without a pad stood on the welcome for good. Every step's A pill is a target there; on the
     /// Linux handhelds (pad first) the steps stay buttons only.
@@ -10184,8 +11002,8 @@ mod tests {
         let (s, _hw) = setup("just-play-row", "UTC", Some(IW_AT));
         let mut s = s.with_switches(Switches::default(), Vec::new()).only(Only::Play);
         press(&mut s, &[Button::Down, Button::East]);
-        assert_eq!(s.take_profile_look(), Some(1), "Easy's place among the looks");
-        assert_eq!(crate::settings::Theme::ALL[1], crate::settings::Theme::Big);
+        assert_eq!(s.take_profile_look(), Some(2), "Easy's place among the looks");
+        assert_eq!(crate::settings::Theme::ALL[2], crate::settings::Theme::Big);
         assert_eq!(s.take_tour().expect("taken").0, Switches::default(), "the start settings otherwise");
         // The first row alone changes no look.
         let (s, _hw) = setup("shelf-row", "UTC", Some(IW_AT));
@@ -12236,6 +13054,16 @@ mod tests {
         assert_eq!(s.at(), "ports", "an update never opens the copy page");
         s.on_event(SetupEvent::PortDone { name: "2048.zip".into(), title: "2048".into(), result: Err("No space left".into()), installing: true, updated: true });
         assert_eq!(s.port_note.as_ref().unwrap(), &("2048: No space left".to_string(), true), "a failed update says so");
+    }
+
+    /// Settings that came from another card while the setup runs: the look step shows theirs, not the one it was opened with.
+    #[test]
+    fn the_look_step_follows_imported_settings() {
+        let (mut s, _hw) = setup("imported-look", "UTC", None);
+        s.step = Step::Look;
+        assert_eq!(s.previewing(), Some(0));
+        let s = s.with_theme(1).with_appearance(Appearance::Light);
+        assert_eq!((s.previewing(), s.appearance()), (Some(1), Appearance::Light));
     }
 }
 

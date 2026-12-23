@@ -410,6 +410,8 @@ pub enum Effect {
     Trinitron,
     /// Reflective handheld LCD with paper-LCD backing transparency, subtle drop shadows and backing-filled pixel grid (EFFECT 8).
     PixelTransparency,
+    /// Lightweight single-tap CRT look with parabolic scanlines and energy-neutral phosphor mask (EFFECT 9).
+    CrtPhosphor,
 }
 
 impl Sharpness {
@@ -433,6 +435,7 @@ impl Effect {
             "simpletex" => Self::SimpleTex,
             "trinitron" => Self::Trinitron,
             "pixeltrans" => Self::PixelTransparency,
+            "phosphor" => Self::CrtPhosphor,
             _ => Self::None,
         }
     }
@@ -459,12 +462,12 @@ pub(crate) fn with_defines(src: &str, defines: &str) -> String {
 
 /// Effective sharpness for a draw at `(sx, sy)` output pixels per source texel.
 /// At exact whole-number scales >= 1x, `Crisp` sharp-bilinear produces the same texels as `Sharp` (`GL_NEAREST`) for
-/// effects that only sample `tex` at the current texel (`None`, `Grid`, `SimpleTex`, `Smooth`), avoiding per-fragment
-/// `floor`/`clamp` coordinate maths and enabling non-dependent reads. Effects with fractional secondary taps on `tex`
-/// (`SoftGlow` blur when `lod == 0`, `PixelTransparency` optical drop-shadow offset) stay `Crisp` (`GL_LINEAR`).
+/// effects that only sample `tex` at the current texel (`None`, `Grid`, `SimpleTex`, `Smooth`, `CrtPhosphor`), avoiding
+/// per-fragment `floor`/`clamp` coordinate maths and enabling non-dependent reads. Effects with fractional secondary
+/// taps on `tex` (`SoftGlow` blur when `lod == 0`, `PixelTransparency` optical drop-shadow offset) stay `Crisp` (`GL_LINEAR`).
 pub fn effective_sharpness(sharpness: Sharpness, effect: Effect, sx: f32, sy: f32) -> Sharpness {
     if sharpness == Sharpness::Crisp
-        && matches!(effect, Effect::None | Effect::Grid | Effect::SimpleTex | Effect::Smooth)
+        && matches!(effect, Effect::None | Effect::Grid | Effect::SimpleTex | Effect::Smooth | Effect::CrtPhosphor)
         && sx >= 1.0
         && sy >= 1.0
         && (sx - sx.round()).abs() < 1e-3
@@ -484,7 +487,7 @@ pub const PLAIN: Variant = (Sharpness::Sharp, Effect::None, false);
 pub fn all_variants() -> Vec<Variant> {
     let mut v = Vec::new();
     for sharpness in [Sharpness::Sharp, Sharpness::Crisp, Sharpness::Soft] {
-        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth, Effect::SimpleTex, Effect::Trinitron, Effect::PixelTransparency] {
+        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth, Effect::SimpleTex, Effect::Trinitron, Effect::PixelTransparency, Effect::CrtPhosphor] {
             v.push((sharpness, effect, false));
             if effect.supports_lcd_colour() {
                 v.push((sharpness, effect, true));
@@ -540,6 +543,7 @@ struct UniformState {
     tint: [u32; 3],
     fx_a: [u32; 4],
     fx_b: [u32; 4],
+    fx_c: [u32; 4],
 }
 
 /// Bitmask of uniforms that changed relative to the previous draw on the same [`Program`].
@@ -560,6 +564,7 @@ struct UniformDirty {
     tint: bool,
     fx_a: bool,
     fx_b: bool,
+    fx_c: bool,
 }
 
 impl UniformDirty {
@@ -580,11 +585,12 @@ impl UniformDirty {
             + usize::from(self.tint)
             + usize::from(self.fx_a)
             + usize::from(self.fx_b)
+            + usize::from(self.fx_c)
     }
 }
 
 impl UniformState {
-    fn diff(&self, next: &Self, has_fx_a: bool, has_fx_b: bool) -> UniformDirty {
+    fn diff(&self, next: &Self, has_fx_a: bool, has_fx_b: bool, has_fx_c: bool) -> UniformDirty {
         let first = !self.initialized;
         let src = first || self.src != next.src;
         let scale = first || self.scale != next.scale;
@@ -604,6 +610,7 @@ impl UniformState {
             tint: first || self.tint != next.tint,
             fx_a: has_fx_a && (first || self.fx_a != next.fx_a),
             fx_b: has_fx_b && (first || self.fx_b != next.fx_b),
+            fx_c: has_fx_c && (first || self.fx_c != next.fx_c),
         }
     }
 }
@@ -628,6 +635,7 @@ pub struct Program {
     lines: Option<glow::UniformLocation>,
     fx_a: Option<glow::UniformLocation>,
     fx_b: Option<glow::UniformLocation>,
+    fx_c: Option<glow::UniformLocation>,
     u_tint: Option<glow::UniformLocation>,
     /// SimpleTex's paper grain tile and its sampler, read from texture unit `GRAIN_UNIT`.
     grain: Option<(glow::Texture, Option<glow::UniformLocation>)>,
@@ -639,7 +647,7 @@ pub struct Program {
 
 /// What one picture pass draws: where (NDC, `rect` = x0, y0, x1, y1), the texture's size, output pixels per texel
 /// along the texture's own x and y, the quarter turns, whether the texture holds XRGB8888 as RGBA (B, G, R bytes),
-/// the scanlines' count (`picture_fx::crt_lines`), Pixel Transparency profile, and RGB tint multiplier (`[1.0; 3]` neutral).
+/// the scanlines' count (`picture_fx::crt_lines`), Pixel Transparency profile and strength, and RGB tint multiplier (`[1.0; 3]` neutral).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pass {
     pub rect: [f32; 4],
@@ -649,6 +657,7 @@ pub struct Pass {
     pub bgr: bool,
     pub lines: f32,
     pub pt: crate::picture_fx::PtProfile,
+    pub pt_strength: crate::picture_fx::PtStrength,
     pub tint: [f32; 3],
 }
 
@@ -779,6 +788,7 @@ impl Program {
                 lines: loc("lines"),
                 fx_a: loc("fx_a"),
                 fx_b: loc("fx_b"),
+                fx_c: loc("fx_c"),
                 u_tint: loc("u_tint"),
                 grain,
                 gba_lut,
@@ -796,8 +806,9 @@ impl Program {
     /// Draw the visible region of a texture, which can have extra rows or
     /// columns and can be stored with its first row at the bottom.
     pub fn draw_region(&self, gl: &glow::Context, p: &Pass, flip_y: bool, active_uv: (f32, f32)) {
-        let (next, fx_a_val, fx_b_val, has_fx_a, has_fx_b) = compute_uniforms(self.effect, p, flip_y, active_uv);
-        let dirty = self.uniforms.get().diff(&next, has_fx_a, has_fx_b);
+        let cu = compute_uniforms(self.effect, p, flip_y, active_uv);
+        let next = cu.state;
+        let dirty = self.uniforms.get().diff(&next, cu.has_fx_a, cu.has_fx_b, cu.has_fx_c);
         let (sw, sh) = (p.src.0.max(1.0), p.src.1.max(1.0));
         let (sx, sy) = (p.scale.0.max(1e-4), p.scale.1.max(1e-4));
         let lines = p.lines.max(1.0);
@@ -858,10 +869,13 @@ impl Program {
                 gl.uniform_3_f32(self.u_tint.as_ref(), p.tint[0], p.tint[1], p.tint[2]);
             }
             if dirty.fx_a {
-                gl.uniform_4_f32(self.fx_a.as_ref(), fx_a_val[0], fx_a_val[1], fx_a_val[2], fx_a_val[3]);
+                gl.uniform_4_f32(self.fx_a.as_ref(), cu.fx_a[0], cu.fx_a[1], cu.fx_a[2], cu.fx_a[3]);
             }
             if dirty.fx_b {
-                gl.uniform_4_f32(self.fx_b.as_ref(), fx_b_val[0], fx_b_val[1], fx_b_val[2], fx_b_val[3]);
+                gl.uniform_4_f32(self.fx_b.as_ref(), cu.fx_b[0], cu.fx_b[1], cu.fx_b[2], cu.fx_b[3]);
+            }
+            if dirty.fx_c {
+                gl.uniform_4_f32(self.fx_c.as_ref(), cu.fx_c[0], cu.fx_c[1], cu.fx_c[2], cu.fx_c[3]);
             }
             self.uniforms.set(next);
             if let Some((grain, _)) = &self.grain {
@@ -880,7 +894,17 @@ impl Program {
     }
 }
 
-fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32)) -> (UniformState, [f32; 4], [f32; 4], bool, bool) {
+struct ComputedUniforms {
+    state: UniformState,
+    fx_a: [f32; 4],
+    fx_b: [f32; 4],
+    fx_c: [f32; 4],
+    has_fx_a: bool,
+    has_fx_b: bool,
+    has_fx_c: bool,
+}
+
+fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32)) -> ComputedUniforms {
     use crate::picture_fx as fx;
     let smoothstep = |e0: f32, e1: f32, x: f32| {
         let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -896,13 +920,13 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
     let (y_lo, y_hi) = (y_a.min(y_b), y_a.max(y_b));
     let y_step = uv_my / lines;
     let y_base = 0.5 * y_step + uv_ay;
-    let (fx_a, fx_b, has_fx_a, has_fx_b) = match effect {
-        Effect::None => ([0.0; 4], [0.0; 4], false, false),
+    let (fx_a, fx_b, fx_c, has_fx_a, has_fx_b, has_fx_c) = match effect {
+        Effect::None => ([0.0; 4], [0.0; 4], [0.0; 4], false, false, false),
         Effect::Grid => {
             let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
             let a_gain = 1.0 + fade * (fx::LCD_GAIN - 1.0);
             let b_dark = fade * fx::LCD_DARK * fx::LCD_GAIN;
-            ([a_gain, b_dark, 0.0, 0.0], [0.0; 4], true, false)
+            ([a_gain, b_dark, 0.0, 0.0], [0.0; 4], [0.0; 4], true, false, false)
         }
         Effect::SimpleTex => {
             let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
@@ -911,7 +935,7 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
             let a_gain = 1.0 + fade * (gain - 1.0);
             let b_dark = fade * gain * fx::SIMPLETEX_DARK;
             let c_paper = fade * fx::SIMPLETEX_PAPER;
-            ([a_gain, b_dark, c_paper, 0.0], [0.0; 4], true, false)
+            ([a_gain, b_dark, c_paper, 0.0], [0.0; 4], [0.0; 4], true, false, false)
         }
         Effect::Scanlines | Effect::Crt => {
             let px = p.scale.1 * sh / lines;
@@ -919,15 +943,15 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
             let scan_fade = smoothstep(fx::SCAN_FADE.0, fx::SCAN_FADE.1, px);
             let scan_k = (0.5 * px_c * scan_fade) / (2.0 * fx::BEAM_EDGE);
             let halo_lod = (sh / fx::HALO_LINES).log2().max(0.0);
-            ([0.5 / px_c, scan_k, scan_fade, halo_lod], [0.0; 4], true, false)
+            ([0.5 / px_c, scan_k, scan_fade, halo_lod], [0.0; 4], [0.0; 4], true, false, false)
         }
         Effect::SoftGlow => {
             let lod = (sh / fx::SOFT_GLOW_LINES).log2().max(0.0);
-            ([lod, 0.0, 0.0, 0.0], [0.0; 4], true, false)
+            ([lod, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], true, false, false)
         }
         Effect::Smooth => {
             let len = (1.0 / (sx * sx) + 1.0 / (sy * sy)).sqrt().max(1e-6);
-            ([1.0 / len, 0.0, 0.0, 0.0], [0.0; 4], true, false)
+            ([1.0 / len, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], true, false, false)
         }
         Effect::Trinitron => {
             let px = p.scale.1 * sh / lines;
@@ -942,19 +966,41 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
             (
                 [0.5 / px_c, scan_k, scan_fade, h_sharp],
                 [mg, moff, fx::TRINITRON_HALO_DX / sw * active_uv.0, 0.0],
+                [0.0; 4],
                 true,
                 true,
+                false,
             )
         }
         Effect::PixelTransparency => {
             let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
             let tint = p.pt.backing_tint();
+            let pr = p.pt_strength.params();
             (
-                [tint[0], tint[1], tint[2], fade * fx::PT_GRID_OPACITY],
-                [p.pt.white_threshold(), p.pt.bezel_scale(), fade * fx::PT_GRAIN, fade * fx::PT_SHADOW_OPACITY],
+                [tint[0], tint[1], tint[2], fade * pr.grid_opacity],
+                [p.pt.white_threshold(), p.pt.bezel_scale(), fade * pr.grain, fade * pr.shadow_opacity],
+                [pr.base_alpha, pr.white_alpha, pr.bezel_shadow, pr.colour_mix],
+                true,
                 true,
                 true,
             )
+        }
+        Effect::CrtPhosphor => {
+            let out_w = sw * p.scale.0;
+            let px = p.scale.1 * sh / lines;
+            let scan_fade = smoothstep(fx::PHOS_SCAN_FADE.0, fx::PHOS_SCAN_FADE.1, px);
+            let mfade = smoothstep(fx::PHOS_MASK_FADE.0, fx::PHOS_MASK_FADE.1, p.scale.0.min(p.scale.1));
+            let three_px = out_w >= fx::PHOS_MASK_3PX_MIN_W;
+            let (mg, moff) = if three_px {
+                let m = fx::PHOS_MASK_3 * mfade;
+                let g = 1.0 / (1.0 - (2.0 / 3.0) * m);
+                (g, (1.0 - m) * g)
+            } else {
+                let m = fx::PHOS_MASK_2 * mfade;
+                let g = 1.0 / (1.0 - 0.5 * m);
+                (g, (1.0 - m) * g)
+            };
+            ([scan_fade, mg, moff, if three_px { 1.0 } else { 0.0 }], [0.0; 4], [0.0; 4], true, false, false)
         }
     };
     let state = UniformState {
@@ -972,8 +1018,9 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
         tint: p.tint.map(f32::to_bits),
         fx_a: fx_a.map(f32::to_bits),
         fx_b: fx_b.map(f32::to_bits),
+        fx_c: fx_c.map(f32::to_bits),
     };
-    (state, fx_a, fx_b, has_fx_a, has_fx_b)
+    ComputedUniforms { state, fx_a, fx_b, fx_c, has_fx_a, has_fx_b, has_fx_c }
 }
 
 /// The variants compiled so far: compiled on first use (when the menu applies a change, not per frame); one the driver
@@ -1092,9 +1139,15 @@ mod tests {
     #[test]
     fn every_variant_is_listed_once() {
         let v = all_variants();
-        assert_eq!(v.len(), 3 * 9 + 3 * 3);
+        assert_eq!(v.len(), 3 * 10 + 3 * 3);
         assert!(v.contains(&PLAIN));
         assert!(v.iter().filter(|x| x.2).all(|x| x.1.supports_lcd_colour()), "the GBA's colours with the handheld LCD effects only");
+        // CRT Phosphor never requests mipmaps under any sharpness.
+        for sharpness in [Sharpness::Sharp, Sharpness::Crisp, Sharpness::Soft] {
+            let (mag, min) = filters((sharpness, Effect::CrtPhosphor, false));
+            assert_eq!(mag, min, "CRT Phosphor must never request mipmaps");
+            assert!(!matches!(min, glow::LINEAR_MIPMAP_NEAREST | glow::LINEAR_MIPMAP_LINEAR));
+        }
     }
 
     #[test]
@@ -1103,6 +1156,8 @@ mod tests {
         assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::SimpleTex, 3.0, 4.0), Sharpness::Sharp);
         assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::Grid, 1.0, 1.0), Sharpness::Sharp);
         assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::Smooth, 4.0, 4.0), Sharpness::Sharp);
+        assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::CrtPhosphor, 2.0, 2.0), Sharpness::Sharp);
+        assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::CrtPhosphor, 3.2, 3.2), Sharpness::Crisp);
         // Effects with fractional secondary taps on `tex` keep Crisp (GL_LINEAR): SoftGlow blur & PixelTransparency shadow.
         assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::SoftGlow, 4.0, 4.0), Sharpness::Crisp);
         assert_eq!(effective_sharpness(Sharpness::Crisp, Effect::PixelTransparency, 5.0, 5.0), Sharpness::Crisp);
@@ -1267,24 +1322,35 @@ mod tests {
             bgr: false,
             lines: 160.0,
             pt: crate::picture_fx::pt_profile("gba"),
+            pt_strength: crate::picture_fx::PtStrength::Authentic,
             tint: [1.0, 1.0, 1.0],
         };
         let empty = UniformState::default();
-        let (s1, _, _, has_a, has_b) = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
-        let d1 = empty.diff(&s1, has_a, has_b);
-        assert!(d1.count() >= 15, "first draw must upload all uniforms, got {}", d1.count());
+        let c1 = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
+        let d1 = empty.diff(&c1.state, c1.has_fx_a, c1.has_fx_b, c1.has_fx_c);
+        assert!(d1.count() >= 16, "first draw must upload all uniforms including fx_c, got {}", d1.count());
+        assert!(c1.has_fx_c && d1.fx_c);
+        assert_eq!(c1.fx_c, [crate::picture_fx::PT_BASE_ALPHA, crate::picture_fx::PT_WHITE_ALPHA, crate::picture_fx::PT_BEZEL_SHADOW, 1.0]);
 
         // Identical frame uploads 0 uniforms.
-        let (s2, _, _, has_a2, has_b2) = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
-        let d2 = s1.diff(&s2, has_a2, has_b2);
+        let c2 = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
+        let d2 = c1.state.diff(&c2.state, c2.has_fx_a, c2.has_fx_b, c2.has_fx_c);
         assert_eq!(d2.count(), 0, "steady-state draw must upload 0 redundant uniforms");
 
         // Changing only u_tint uploads exactly 1 uniform.
         pass.tint = [0.95, 0.82, 0.65];
-        let (s3, _, _, has_a3, has_b3) = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
-        let d3 = s2.diff(&s3, has_a3, has_b3);
+        let c3 = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
+        let d3 = c2.state.diff(&c3.state, c3.has_fx_a, c3.has_fx_b, c3.has_fx_c);
         assert!(d3.tint);
         assert_eq!(d3.count(), 1, "changing only tint must upload only u_tint");
+
+        // Changing pt_strength updates fx_a, fx_b, and fx_c (colour_mix = 0.35 for Subtle).
+        pass.pt_strength = crate::picture_fx::PtStrength::Subtle;
+        let c4 = compute_uniforms(Effect::PixelTransparency, &pass, false, (1.0, 1.0));
+        let d4 = c3.state.diff(&c4.state, c4.has_fx_a, c4.has_fx_b, c4.has_fx_c);
+        assert!(d4.fx_a && d4.fx_b && d4.fx_c, "changing pt_strength must dirty fx_a, fx_b and fx_c");
+        assert_eq!(d4.count(), 3, "changing only pt_strength uploads exactly fx_a, fx_b and fx_c");
+        assert!((c4.fx_c[3] - 0.35).abs() < 1e-6, "Subtle colour_mix must be 0.35, got {}", c4.fx_c[3]);
     }
 
     #[test]

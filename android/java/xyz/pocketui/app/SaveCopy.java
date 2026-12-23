@@ -251,4 +251,57 @@ final class SaveCopy {
         } catch (Exception e) { return failure(e); }
         finally { if (part != null && part.exists() && !part.delete()) android.util.Log.w(TAG, "save copy: could not remove partial replacement"); }
     }
+
+    /**
+     * Reads one existing battery save strictly read-only from a SAF-picked tree into a new local
+     * file without ever modifying the source or overwriting an existing destination file.
+     * Answers "ok", "kept", "too-large", "no-access", "gone", or "error\n<why>".
+     */
+    String readPickedSave(String rel, String local, long maxBytes) {
+        File part = null;
+        try {
+            if (rel == null || rel.isEmpty()) return "gone";
+            String[] parts = rel.replace('\\', '/').split("/");
+            for (String p : parts) {
+                if (p.isEmpty() || p.equals(".") || p.equals("..")) throw new IOException("Bad relative path: " + rel);
+            }
+            File target = new File(local).getAbsoluteFile();
+            if (target.exists()) return "kept";
+            String[] dirParts = new String[parts.length - 1];
+            System.arraycopy(parts, 0, dirParts, 0, dirParts.length);
+            String parentId = dirParts.length == 0
+                    ? DocumentsContract.getTreeDocumentId(tree)
+                    : folder(dirParts, false);
+            String[] found = parentId == null ? null : child(parentId, parts[parts.length - 1]);
+            if (found == null || found[1].equals("dir")) return "gone";
+            byte[] block = new byte[1 << 16];
+            File parentDir = target.getParentFile();
+            if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+                throw new IOException("Could not create destination directory");
+            }
+            long total = 0;
+            try (InputStream in = resolver.openInputStream(doc(found[0]))) {
+                if (in == null) return "gone";
+                part = File.createTempFile(".pocket-ui-saf-import-", ".part", parentDir);
+                try (FileOutputStream out = new FileOutputStream(part)) {
+                    for (int n; (n = in.read(block)) > 0; ) {
+                        total += n;
+                        if (maxBytes > 0 && total > maxBytes) return "too-large";
+                        out.write(block, 0, n);
+                    }
+                    out.getFD().sync();
+                }
+            }
+            if (total == 0) return "gone";
+            if (target.exists()) return "kept";
+            try {
+                java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.FileAlreadyExistsException exists) {
+                return "kept";
+            }
+            part = null;
+            return "ok";
+        } catch (Exception e) { return failure(e); }
+        finally { if (part != null && part.exists() && !part.delete()) android.util.Log.w(TAG, "save copy: could not remove partial SAF import"); }
+    }
 }

@@ -121,10 +121,10 @@ pub fn dirs() -> Vec<PathBuf> {
     dirs_in(&crate::update::card::places(), &crate::ports::pm_dir())
 }
 
-/// Whether this handheld installs from the card: where pocket-ui runs PortMaster itself (ROCKNIX). The TrimUI card
-/// gets its PortMaster over Wi-Fi; on dArkOS PortMaster's own menu does this.
+/// Whether this handheld installs from the card: where pocket-ui runs PortMaster itself (ROCKNIX). The standalone
+/// TrimUI and BaseOS cards get their PortMaster over Wi-Fi; on dArkOS PortMaster's own menu does this.
 pub fn offered() -> bool {
-    crate::ports::offered() && !crate::ports::trimui_standalone() && !crate::device::darkos_port()
+    crate::ports::offered() && !crate::ports::card_standalone() && !crate::device::darkos_port()
 }
 
 fn lower_name(path: &Path) -> String {

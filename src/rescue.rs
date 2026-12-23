@@ -461,6 +461,13 @@ pub const ES_WARNING: [&str; 3] = [
 /// again whenever it ends. The dialog said "Back to NextUI?" and then came back to pocket-ui (settings walk 06.11.). Android's
 /// handheld view says the same (`DialogKind::AndroidLeave`).
 const BRICK_CARD_LEAVE: &str = "Restart pocket-ui?";
+
+/// pocket-ui is the card's own frontend, with no EmulationStation or other menu behind it: the Brick's own card and
+/// BaseOS. Its way out is a restart, and Safe mode offers no ROCKNIX menu.
+#[cfg(feature = "brick")]
+fn card_restarts_itself() -> bool {
+    (crate::device::brick() && crate::brick_profile::standalone()) || crate::baseos::host()
+}
 const BRICK_CARD_LEAVE_BODY: &str = "Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.";
 
 /// A dialog over the page: a title, what to know, and a short list of choices; Cancel first and selected, so A
@@ -483,11 +490,17 @@ pub enum DialogOut {
 }
 
 impl DialogKind {
-    /// The kind a device shows for this one: SELECT + START's `Leave` is `AndroidLeave` in Android's handheld view
-    /// (`device::android_profile`), whose ways out are no Linux handheld's.
+    /// The kind a device shows for this one: SELECT + START's `Leave` is `AndroidLeave` (Restart pocket-ui, Report a
+    /// problem) in Android's handheld view (`device::android_profile`), whose ways out are no Linux handheld's, and on
+    /// BaseOS (`baseos::host`), which has no EmulationStation and no other frontend to go back to.
     pub fn here(self, android: bool) -> DialogKind {
+        self.here_on(android, crate::device::baseos_host())
+    }
+
+    /// [`DialogKind::here`] for explicit hosts (tests).
+    pub fn here_on(self, android: bool, baseos: bool) -> DialogKind {
         match self {
-            DialogKind::Leave if android => DialogKind::AndroidLeave,
+            DialogKind::Leave if android || baseos => DialogKind::AndroidLeave,
             k => k,
         }
     }
@@ -500,7 +513,7 @@ impl Dialog {
 
     pub fn title(&self) -> &'static str {
         match self.kind {
-            #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => BRICK_CARD_LEAVE, #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => "Back to NextUI?", #[cfg(feature = "brick")] DialogKind::Leave | DialogKind::OpenEs if crate::darkos::host() => crate::darkos::LEAVE_TITLE,
+            #[cfg(feature = "brick")] DialogKind::Leave if card_restarts_itself() => BRICK_CARD_LEAVE, #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => "Back to NextUI?", #[cfg(feature = "brick")] DialogKind::Leave | DialogKind::OpenEs if crate::darkos::host() => crate::darkos::LEAVE_TITLE,
             DialogKind::Leave => "Leave pocket-ui?",
             DialogKind::AndroidLeave => BRICK_CARD_LEAVE,
             DialogKind::OpenEs => "Open EmulationStation?",
@@ -514,7 +527,7 @@ impl Dialog {
     pub fn body(&self) -> Vec<String> {
         match self.kind {
             #[cfg(feature = "brick")] DialogKind::Leave | DialogKind::OpenEs if crate::darkos::host() => vec![crate::darkos::LEAVE_BODY.to_string()], DialogKind::OpenEs => ES_WARNING.iter().map(|s| s.to_string()).collect(),
-            #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => vec![BRICK_CARD_LEAVE_BODY.to_string()], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => vec!["Back to NextUI. Your games, saves and settings stay as they are.".to_string()],
+            #[cfg(feature = "brick")] DialogKind::Leave if card_restarts_itself() => vec![BRICK_CARD_LEAVE_BODY.to_string()], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => vec!["Back to NextUI. Your games, saves and settings stay as they are.".to_string()],
             DialogKind::AndroidLeave => vec![BRICK_CARD_LEAVE_BODY.to_string()],
             DialogKind::Leave => std::iter::once(format!("Restart pocket-ui starts it afresh. {}", ES_WARNING[0])).chain(ES_WARNING[1..].iter().map(|s| s.to_string())).collect(),
             DialogKind::Reset => vec![
@@ -534,7 +547,7 @@ impl Dialog {
 
     pub fn choices(&self) -> &'static [Choice] {
         match self.kind {
-            #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => &[Choice::Cancel, Choice::RestartUi], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => &[Choice::Cancel, Choice::BackToNextui], #[cfg(feature = "brick")] DialogKind::Leave if crate::darkos::host() => &[Choice::Cancel, Choice::OpenEs],
+            #[cfg(feature = "brick")] DialogKind::Leave if card_restarts_itself() => &[Choice::Cancel, Choice::RestartUi], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => &[Choice::Cancel, Choice::BackToNextui], #[cfg(feature = "brick")] DialogKind::Leave if crate::darkos::host() => &[Choice::Cancel, Choice::OpenEs],
             DialogKind::Leave => &[Choice::Cancel, Choice::RestartUi, Choice::Report, Choice::OpenEs],
             DialogKind::AndroidLeave => &[Choice::Cancel, Choice::RestartUi, Choice::Report],
             DialogKind::OpenEs => &[Choice::Cancel, Choice::OpenEs],
@@ -661,7 +674,7 @@ impl RescuePage {
             rows.push(Row::ResetSettings);
         }
         #[cfg(feature = "brick")]
-        let standalone = crate::brick_profile::standalone();
+        let standalone = crate::brick_profile::standalone() || card_restarts_itself();
         #[cfg(not(feature = "brick"))]
         let standalone = false;
         if !standalone {
@@ -764,6 +777,35 @@ impl RescuePage {
 
 #[cfg(test)]
 mod tests {
+
+    /// BaseOS has no EmulationStation and no ROCKNIX menu: SELECT + START's dialog says "Restart pocket-ui", even where
+    /// it is opened as the plain Leave, and Safe mode offers no ROCKNIX menu. Red before: the plain Leave offered
+    /// EmulationStation there and Safe mode listed "Open ROCKNIX's menu".
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_restarts_pocket_ui_and_never_offers_rocknix_or_emulationstation() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_RESCUE";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["rescue::tests::baseos_restarts_pocket_ui_and_never_offers_rocknix_or_emulationstation", "--exact"])
+                .env(CHILD, "1")
+                .env("POCKETUI_HOST", "baseos")
+                .env("POCKETUI_DEVICE", "rg35xx-plus")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        for kind in [DialogKind::Leave, DialogKind::Leave.here(false)] {
+            let d = Dialog::new(kind);
+            assert_eq!(d.title(), BRICK_CARD_LEAVE, "{kind:?}");
+            assert!(d.choices().contains(&Choice::RestartUi) && !d.choices().contains(&Choice::OpenEs), "{kind:?}: {:?}", d.choices());
+            assert!(d.body().iter().all(|p| !p.contains("EmulationStation") && !p.contains("ROCKNIX")), "{kind:?}: {:?}", d.body());
+        }
+        let page = RescuePage::new(WhatHappened { reason: None, last_crash: None, launcher: Vec::new() }, Some("0.12.0".into()), String::new());
+        assert!(!page.rows().contains(&Row::OpenEs), "{:?}", page.rows());
+    }
     use super::*;
 
     /// A start that fails only in the Easy look (a big card at 0.9.0 stayed black until the launcher gave up) left the
@@ -1022,6 +1064,22 @@ mod tests {
         assert_eq!(d.press(Button::Down, A, B), DialogOut::Stay, "wraps around");
         assert_eq!(d.sel, 0);
         assert_eq!(d.press(B, A, B), DialogOut::Close);
+    }
+
+    /// BaseOS on the H700 has no EmulationStation and no frontend to go back to: SELECT + START offered "Open
+    /// EmulationStation" there (its exit only ended pocket-ui and BaseOS started it again) with ROCKNIX's warnings.
+    /// It asks to restart or report, as Android's view does; ROCKNIX keeps its dialog.
+    #[test]
+    fn select_start_on_baseos_never_offers_emulationstation() {
+        let d = Dialog::new(DialogKind::Leave.here_on(false, true));
+        assert_eq!(d.kind, DialogKind::AndroidLeave);
+        assert_eq!(d.choices(), [Choice::Cancel, Choice::RestartUi, Choice::Report]);
+        assert!(!d.choices().contains(&Choice::OpenEs));
+        let text = format!("{} {}", d.title(), d.body().join(" "));
+        assert!(!text.contains("EmulationStation") && !text.contains("ROCKNIX") && !text.contains("Pocket"), "{text}");
+        assert_eq!(exit_code(Choice::RestartUi), Some(0), "BaseOS's start script ends the session cleanly and BaseOS starts it again");
+        assert_eq!(DialogKind::Leave.here_on(false, false), DialogKind::Leave, "ROCKNIX keeps EmulationStation");
+        assert_eq!(DialogKind::OpenEs.here_on(false, true), DialogKind::OpenEs, "only SELECT + START's dialog changes");
     }
 
     #[test]

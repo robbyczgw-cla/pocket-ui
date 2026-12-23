@@ -48,9 +48,14 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     static final String DISPLAY = "lowerDisplay", MODE = "lowerMode", PICTURE = "lowerPicture";
     /** While playing's reading (src/lower_reading.rs `EXTRAS`, in its order): the manual (a folder of page pictures
      *  `001.jpg`... or a PDF), the box back, the player's note, the title, the description, the controls, the
-     *  achievements (`[x]`/`[ ]` lines) and the map. Empty where the game has none. */
-    static final String[] READING = {"lowerManual", "lowerBoxBack", "lowerNote", "lowerTitle", "lowerInfo", "lowerControls", "lowerAchievements", "lowerMap"};
-    private static final int R_MANUAL = 0, R_BOX = 1, R_NOTE = 2, R_TITLE = 3, R_INFO = 4, R_CONTROLS = 5, R_ACHIEVEMENTS = 6, R_MAP = 7;
+     *  achievements (`[x]`/`[ ]` lines), the primary map, multi-map paths, walkthrough file paths, initial Schema v2
+     *  bookmark JSON, and game identity key. Empty where the game has none. */
+    static final String[] READING = {
+        "lowerManual", "lowerBoxBack", "lowerNote", "lowerTitle", "lowerInfo", "lowerControls",
+        "lowerAchievements", "lowerMap", "lowerMaps", "lowerGuideFiles", "lowerBookmark", "lowerGameKey"
+    };
+    private static final int R_MANUAL = 0, R_BOX = 1, R_NOTE = 2, R_TITLE = 3, R_INFO = 4, R_CONTROLS = 5,
+        R_ACHIEVEMENTS = 6, R_MAP = 7, R_MAPS = 8, R_GUIDE_FILES = 9, R_BOOKMARK = 10, R_GAME_KEY = 11;
     /** The theme's page background, text and accent, opaque ARGB ints (`lower_reading::COLOUR_EXTRAS`). */
     static final String[] COLOURS = {"lowerBg", "lowerFg", "lowerAccent"};
     /** The words shown, translated, one per line (`lower_reading::LABELS`; LowerManualView.setLabels). */
@@ -88,6 +93,8 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     static native int nativeCompanionTap(long generation, float x, float y);
     static native int[] nativeCompanionPixels();
     static native void nativeCompanionClose();
+    /** Async Schema v2 reading bookmark save-back (player_lower.rs `guide-bookmark-io` thread; zero UI/GL I/O). */
+    static native void nativeSaveGuideBookmark(String gameKey, String bookmarkJson);
     /** Reads the companion deck's pictures off the GL and UI threads, one at a time. */
     private final java.util.concurrent.ExecutorService companionReader = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "lower-companion");
@@ -737,7 +744,16 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
         v.setLabels(labels);
         v.setGameExtras(reading[R_CONTROLS], reading[R_INFO]);
         v.setAchievementsText(reading[R_ACHIEVEMENTS]);
-        v.setMapPath(reading[R_MAP]);
+        v.setMapPaths(LowerManualPager.splitPaths(reading[R_MAPS], reading[R_MAP]));
+        v.setGuideFiles(LowerManualPager.splitPaths(reading[R_GUIDE_FILES], ""));
+        final String gameKey = reading[R_GAME_KEY];
+        v.setBookmark(reading[R_BOOKMARK], gameKey.isEmpty() ? null : json -> {
+            try {
+                nativeSaveGuideBookmark(gameKey, json);
+            } catch (Throwable e) {
+                android.util.Log.w(TAG, "lower display: guide bookmark not saved", e);
+            }
+        });
         final android.util.DisplayMetrics m = context.getResources().getDisplayMetrics();
         v.setCompanionDeck(new LowerManualView.CompanionDeck() {
             @Override public void place(int w, int h, int readingTab) {

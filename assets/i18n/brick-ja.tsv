@@ -120,3 +120,6 @@ Fast-forwards games while down; keeps your shortcut setting intact.	下げてい
 Turns Night light on while down; restores your mode and schedule when up.	下げている間はナイトライトをオンにし、戻すと元のモードとスケジュールに戻ります。
 Turns all Brick lights off while down; restores your colours and effects when up.	下げている間は Brick のライトをすべて消灯し、戻すと元の色とエフェクトに戻ります。
 Leaves the switch inactive.	スイッチを無効にします。
+Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	デスク充電モード中、暖かくゆったりとしたキャンドル色に光ります。FN スイッチですぐに消灯できます。
+Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	デスク充電モード中も選んだライトを保ちます。FN スイッチですぐに消灯できます。
+Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	デスク充電モード中はライトを消し、棚を起こすと元に戻します。

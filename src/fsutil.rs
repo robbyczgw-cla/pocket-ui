@@ -1053,6 +1053,13 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
     }
 }
 
+/// Verified `(st_dev, st_ino)` directory identity recorded during scan and re-checked before apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DirId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
 /// Handle-relative filesystem operations (`*at` syscalls) bound to verified directory descriptors.
 ///
 /// Every traversal resolves one normal component at a time with `O_NOFOLLOW`, so symlinks in any
@@ -1060,6 +1067,8 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
 /// outside an authorized root.
 #[cfg(unix)]
 pub mod dirfd {
+    pub use super::DirId;
+
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::File;
     use std::io::{self, Read, Write};
@@ -1077,6 +1086,24 @@ pub mod dirfd {
         static FORCE_HARDLINK_UNLINK_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static FORCE_DIR_FSYNC_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static FORCE_SYNCFS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FAIL_STAT_OF: std::cell::RefCell<Option<OsString>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Tests: the entry of this name can't be looked at on this thread (EIO), as on a damaged card.
+    #[cfg(test)]
+    pub(crate) fn stat_fails_for(name: Option<&str>) {
+        FAIL_STAT_OF.with(|f| *f.borrow_mut() = name.map(OsString::from));
+    }
+
+    /// Where this thread's errno is.
+    fn errno_ptr() -> *mut libc::c_int {
+        // SAFETY: no preconditions; the pointer is valid as long as the thread is.
+        #[cfg(target_os = "android")]
+        return unsafe { libc::__errno() };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        return unsafe { libc::__error() };
+        #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+        return unsafe { libc::__errno_location() };
     }
 
     #[cfg(test)]
@@ -1484,6 +1511,136 @@ pub mod dirfd {
             }
             // SAFETY: raw is a fresh, open descriptor owned exclusively by this DirFd.
             Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(raw) } })
+        }
+
+        /// Opens an absolute directory path by walking every component from `/` with `O_NOFOLLOW`.
+        /// Unlike `open_root_no_follow`, this rejects symlinks in every intermediate component as
+        /// well as the final component.
+        pub fn open_path_no_follow(path: &Path) -> io::Result<Self> {
+            if !path.is_absolute() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "path must be absolute"));
+            }
+            let mut cur = Self::open_root_allow_mount(Path::new("/"))?;
+            for comp in path.components() {
+                match comp {
+                    Component::RootDir => {}
+                    Component::Normal(name) => cur = cur.open_subdir(name)?,
+                    _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-normal path component")),
+                }
+            }
+            Ok(cur)
+        }
+
+        /// Returns this open directory descriptor's `(st_dev, st_ino)` identity.
+        pub fn dir_id(&self) -> io::Result<DirId> {
+            let st = self.stat()?;
+            Ok(DirId {
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+            })
+        }
+
+        /// Opens `root` (allowing configured mount aliases) and verifies its `(dev, ino)` identity.
+        pub fn open_verified_root(root: &Path, expected: DirId) -> io::Result<Self> {
+            let fd = Self::open_root_allow_mount(root)?;
+            if fd.dir_id()? != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "root directory identity changed",
+                ));
+            }
+            Ok(fd)
+        }
+
+        /// Opens `root` without following a symlink at its final component and verifies `(dev, ino)`.
+        pub fn open_verified_root_no_follow(root: &Path, expected: DirId) -> io::Result<Self> {
+            let fd = Self::open_root_no_follow(root)?;
+            if fd.dir_id()? != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "root directory identity changed",
+                ));
+            }
+            Ok(fd)
+        }
+
+        /// Opens `root` (re-checking `expected_root`), walks `rel` component-by-component with
+        /// `O_NOFOLLOW`, and verifies that the final directory identity still matches `expected_dir`.
+        pub fn open_verified_subdir(
+            root: &Path,
+            expected_root: DirId,
+            rel: &Path,
+            expected_dir: DirId,
+            root_no_follow: bool,
+        ) -> io::Result<Self> {
+            let root_fd = if root_no_follow {
+                Self::open_verified_root_no_follow(root, expected_root)?
+            } else {
+                Self::open_verified_root(root, expected_root)?
+            };
+            let dir_fd = if rel.as_os_str().is_empty() {
+                root_fd
+            } else {
+                root_fd.open_rel_dir(rel)?
+            };
+            if dir_fd.dir_id()? != expected_dir {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "subdirectory identity changed",
+                ));
+            }
+            Ok(dir_fd)
+        }
+
+        /// Opens or creates a destination directory anchored at verified `root`, walking every
+        /// component of `rel` with `O_NOFOLLOW` and verifying `expected_dir` (or `existing_ancestor`
+        /// when the leaf directory did not exist yet at scan time).
+        pub fn open_or_ensure_verified_dst(
+            root: &Path,
+            expected_root: DirId,
+            rel: &Path,
+            expected_dir: Option<DirId>,
+            existing_ancestor: Option<&(PathBuf, DirId)>,
+        ) -> io::Result<(Self, Vec<Self>)> {
+            let root_fd = Self::open_verified_root(root, expected_root)?;
+            if let Some(exp) = expected_dir {
+                let dir_fd = if rel.as_os_str().is_empty() {
+                    root_fd
+                } else {
+                    root_fd.open_rel_dir(rel)?
+                };
+                if dir_fd.dir_id()? != exp {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "destination directory identity changed",
+                    ));
+                }
+                Ok((dir_fd, Vec::new()))
+            } else if rel.as_os_str().is_empty() {
+                Ok((root_fd, Vec::new()))
+            } else if let Some((anc_rel, anc_id)) = existing_ancestor {
+                let anc_fd = if anc_rel.as_os_str().is_empty() {
+                    root_fd
+                } else {
+                    root_fd.open_rel_dir(anc_rel)?
+                };
+                if anc_fd.dir_id()? != *anc_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "destination ancestor identity changed",
+                    ));
+                }
+                let tail = rel.strip_prefix(anc_rel).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "ancestor prefix mismatch")
+                })?;
+                if tail.as_os_str().is_empty() {
+                    Ok((anc_fd, Vec::new()))
+                } else {
+                    anc_fd.ensure_rel_dir(tail)
+                }
+            } else {
+                root_fd.ensure_rel_dir(rel)
+            }
         }
 
         /// Opens an independent descriptor pointing to the same directory (fresh readdir cursor).
@@ -1908,8 +2065,22 @@ pub mod dirfd {
             }
         }
 
-        /// Lists direct entries in `self` with `AT_SYMLINK_NOFOLLOW`, sorted by name.
+        /// Lists direct entries in `self` with `AT_SYMLINK_NOFOLLOW`, sorted by name. An entry that can't be looked at is left
+        /// out; [`DirFd::read_all_entries`] is for a folder that only counts whole.
         pub fn read_entries(&self) -> io::Result<Vec<DirEntryInfo>> {
+            self.list_entries().map(|(entries, _)| entries)
+        }
+
+        /// [`DirFd::read_entries`], or the error when the folder can't be read to its end or an entry can't be looked at.
+        pub fn read_all_entries(&self) -> io::Result<Vec<DirEntryInfo>> {
+            match self.list_entries()? {
+                (entries, None) => Ok(entries),
+                (_, Some(e)) => Err(e),
+            }
+        }
+
+        /// The entries, and the first error met on the way.
+        fn list_entries(&self) -> io::Result<(Vec<DirEntryInfo>, Option<io::Error>)> {
             let dup = self.try_clone()?;
             let raw = std::os::fd::IntoRawFd::into_raw_fd(dup.fd);
             // SAFETY: raw is an owned directory fd; fdopendir takes ownership on success.
@@ -1929,10 +2100,18 @@ pub mod dirfd {
             }
             let _guard = DirGuard(dirp);
             let mut out = Vec::new();
+            let mut failed = None;
             loop {
+                // At the end and on an error alike readdir returns NULL; only an error sets errno.
+                // SAFETY: errno is this thread's own.
+                unsafe { *errno_ptr() = 0 };
                 // SAFETY: valid DIR* held by DirGuard; readdir returns next entry or NULL.
                 let ent = unsafe { libc::readdir(dirp) };
                 if ent.is_null() {
+                    let e = io::Error::last_os_error();
+                    if e.raw_os_error() != Some(0) {
+                        failed.get_or_insert(e);
+                    }
                     break;
                 }
                 // SAFETY: d_name is a NUL-terminated C string inside the returned dirent.
@@ -1942,7 +2121,20 @@ pub mod dirfd {
                     continue;
                 }
                 let name = OsString::from_vec(bytes.to_vec());
-                let Ok(st) = self.stat_entry(&name) else { continue };
+                let looked_at = self.stat_entry(&name);
+                #[cfg(test)]
+                let looked_at = if FAIL_STAT_OF.with(|f| f.borrow().as_deref() == Some(name.as_os_str())) {
+                    Err(io::Error::from_raw_os_error(libc::EIO))
+                } else {
+                    looked_at
+                };
+                let st = match looked_at {
+                    Ok(st) => st,
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                        continue;
+                    }
+                };
                 let kind = match st.st_mode as libc::mode_t & libc::S_IFMT {
                     libc::S_IFREG => EntryKind::File,
                     libc::S_IFDIR => EntryKind::Dir,
@@ -1958,7 +2150,7 @@ pub mod dirfd {
                 });
             }
             out.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(out)
+            Ok((out, failed))
         }
 
         /// Checks whether an entry matching `name` exists (exact first, then case-insensitive for
@@ -2076,6 +2268,119 @@ pub mod dirfd {
                 Err(e) => Err(e),
             }
         }
+    }
+
+    /// Verified destination anchor resolved at scan time.
+    pub struct AnchoredDst {
+        pub root: PathBuf,
+        pub root_id: DirId,
+        pub rel: PathBuf,
+        pub dir_id: Option<DirId>,
+        pub dir_fd: Option<DirFd>,
+        /// When `dir_id` is `None` (target dir does not exist yet, e.g. `PSP/SAVEDATA`), the
+        /// deepest existing ancestor beneath `root` and its verified `(dev, ino)` identity.
+        pub existing_ancestor: Option<(PathBuf, DirId)>,
+    }
+
+    /// Opens and deduplicates a list of known root directories for anchored destination walks.
+    pub fn open_verified_roots(roots: &[PathBuf]) -> Vec<(PathBuf, DirFd, DirId)> {
+        let mut out: Vec<(PathBuf, DirFd, DirId)> = Vec::new();
+        for p in roots {
+            if p.as_os_str().is_empty() || out.iter().any(|(existing, _, _)| existing == p) {
+                continue;
+            }
+            if let Ok(fd) = DirFd::open_root_allow_mount(p) {
+                if let Ok(id) = fd.dir_id() {
+                    out.push((p.clone(), fd, id));
+                }
+            }
+        }
+        out
+    }
+
+    fn anchor_under_root(root: &Path, root_fd: &DirFd, root_id: DirId, rel: &Path) -> io::Result<AnchoredDst> {
+        if rel.as_os_str().is_empty() {
+            let d = root_fd.try_clone()?;
+            return Ok(AnchoredDst {
+                root: root.to_path_buf(),
+                root_id,
+                rel: PathBuf::new(),
+                dir_id: Some(root_id),
+                dir_fd: Some(d),
+                existing_ancestor: None,
+            });
+        }
+        if !is_plain_relative(rel) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-plain relative destination"));
+        }
+        let mut cur = root_fd.try_clone()?;
+        let mut cur_rel = PathBuf::new();
+        for comp in rel.components() {
+            let Component::Normal(name) = comp else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-normal path component"));
+            };
+            match cur.open_subdir(name) {
+                Ok(next) => {
+                    cur_rel.push(name);
+                    cur = next;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let anc_id = cur.dir_id()?;
+                    return Ok(AnchoredDst {
+                        root: root.to_path_buf(),
+                        root_id,
+                        rel: rel.to_path_buf(),
+                        dir_id: None,
+                        dir_fd: None,
+                        existing_ancestor: Some((cur_rel, anc_id)),
+                    });
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let did = cur.dir_id()?;
+        Ok(AnchoredDst {
+            root: root.to_path_buf(),
+            root_id,
+            rel: rel.to_path_buf(),
+            dir_id: Some(did),
+            dir_fd: Some(cur),
+            existing_ancestor: None,
+        })
+    }
+
+    /// Anchors `dst_dir` at the longest matching verified root in `known_roots`, walking every
+    /// component beneath it with `O_NOFOLLOW`. When `dst_dir` lies outside all known roots,
+    /// anchors at `/` so every path component from `/` down to `dst_dir` is walked with
+    /// `O_NOFOLLOW` during both scan and apply (never promoting `dst_dir` itself into an
+    /// unchecked root).
+    pub fn anchor_dst_dir(dst_dir: &Path, known_roots: &[(PathBuf, DirFd, DirId)]) -> Option<AnchoredDst> {
+        let best = known_roots
+            .iter()
+            .filter_map(|(root, fd, id)| {
+                let rel = dst_dir.strip_prefix(root).ok()?;
+                if rel.as_os_str().is_empty() || is_plain_relative(rel) {
+                    Some((root.components().count(), root, fd, *id, rel))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(depth, _, _, _, _)| *depth);
+
+        if let Some((_, root, fd, id, rel)) = best {
+            return anchor_under_root(root, fd, id, rel).ok();
+        }
+
+        if !dst_dir.is_absolute() {
+            return None;
+        }
+        let rel = dst_dir.strip_prefix(Path::new("/")).ok()?;
+        if !is_plain_relative(rel) {
+            return None;
+        }
+        let slash_fd = DirFd::open_root_allow_mount(Path::new("/")).ok()?;
+        let slash_id = slash_fd.dir_id().ok()?;
+        anchor_under_root(Path::new("/"), &slash_fd, slash_id, rel).ok()
     }
 
     /// Syncs `target_dir` and all newly created ancestor directories (child-to-parent), returning any

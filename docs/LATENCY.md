@@ -1045,6 +1045,36 @@ Causes, all fixed (`game_box`, `power::quick_ondemand`):
   The idle clock stays where it was, also with the screen dark (`sleep=light`): 408 MHz in 12 to 14 of 20 readings 250 ms
   apart at 40 ms as at 2 s (the others at 600 to 1200 MHz, from the measuring itself over ssh).
 
+### The 3D box's first turn (2026-12-22)
+
+"Spin the box" on the TrimUI Brick at 1024x768, a Game Boy Advance game with its cover, in the app itself: 2.5 s of rest,
+Right held for 0.8 s, let go, run out. Sixteen presses each for the build before and the build after, in turns (before, after,
+before, after), from `POCKETUI_TRACE`; medians, the worst in brackets. The background answer came 8 and 6 times.
+
+| | before | after |
+|---|---|---|
+| Last, sharp frame of a turn, painted | 28.6 ms (29.5) | **21.9 ms** (31.6) |
+| the same, painted and handed to the screen | 33.3 ms (33.7) | **27.0 ms** (36.8) |
+| Frame asked for by a background answer while the box rests | 50.6 ms (56.8) | **4.1 ms** (7.1) |
+| First frame after the press | 21.4 ms (26.8) | 20.2 ms (27.9) |
+| Steady turn | 16.1 ms (19.4) | 16.1 ms (19.5) |
+
+The first frame and the steady turn are the same within their spread. At rest nothing is painted in either build: no frame
+and no wake-up of the UI thread in 5 s. Memory stays the same.
+
+- **A span inside its picture skips the checks at its edge.** The box is painted in spans of 16 pixels. Nearly every span lies
+  inside the picture and between its round corners; there no pixel is held to the picture's edge or asked for its cover
+  (`span_nearest`, `span_bilinear`). The same pixels (`the_quick_span_loops_read_what_the_samplers_read`). The box alone at
+  2 GHz, all the way round: sharp 12.4 to 8.4 ms (tall) and 17.5 to 11.7 ms (wide); while it turns, at half detail, 4.1 to
+  3.8 ms and 5.6 to 5.4 ms, too little to show in the app.
+- **A frame at rest finds the box it would paint** (`BoxSpin::shows`) and leaves it.
+- **Not worth it:** copying the page back only beside the box. Painting the box then takes
+  longer by most of what the copy saved: 0 to 0.5 ms of a 9 ms frame.
+- **What the first frame waits for is the CPU's clock.** After a rest the press finds it low, down to 408 MHz. With the clock held at 2 GHz the
+  same frame takes 11.2 ms instead of 22.2.
+
+`cargo run --example box_spin_bench` measures the parts of a frame (page, box, copy, row hashes) without the app.
+
 ### First box in the Shelf and Cabinet looks (2026-10-30)
 
 With the 0.1.4 art, the first X on a game cost ~50 ms more on the RG35XX Plus (H700, 2,000 games): the case front and the
@@ -1075,3 +1105,46 @@ AArch64 already handles the ordinary loop efficiently and keeps that path. On th
 The shelf benchmark freezes animation time: each measured image is the first refresh (16.7 ms) after a press, with continuous moves one refresh apart. Add `:settled` after the system (for example `bench-shelf:big:gbc:settled`) to paint at 100 ms, including Easy’s neighbour fronts after their 80 ms delay. Both moments are covered by the film regression guard. Faster hosts therefore paint the same turning cases as handhelds. Box timings report `boxed` and `sealed`; use a Shelf/Cabinet theme to measure a box (Split opens the information card).
 
 `bench-shelf:big[:system]` selects the actual Easy look and moves with Left/Right; older builds silently measured Split for this name. `look` and `changes` in the result confirm the view and that presses really selected games. The old 14 November Plus “Easy 2.8/9.5 ms” measurements therefore describe Split.
+
+### Browsing past the caches (2026-12-22)
+
+Holding Right in Shelf or Cabinet passes games faster than a handheld reads covers. The reader took its work in the
+order it was asked: the covers of games long passed came first, every spine's colours came after all covers, and a
+cover asked for by a frame while it was read ahead was read a second time. After the stop the box in front waited for
+all of it.
+
+Now a move takes back the covers no frame has wanted since, the newest ask is read first, the selected game's colours
+follow its own cover, and a read under way is joined instead of repeated. Cover cuts go oldest first, so the way back
+finds them. When a spine's colour or photo arrives, only its columns of the shelf's tile are painted again (about 0.3 ms
+instead of about 2 ms for the whole tile).
+
+`--snapshot bench-playful:gbc:browse:<look>:60:open` at 640x480: 60 games to the right, ten back, stop, the box opened
+at once. 200 sealed games with 900x900 covers, empty caches, `POCKETUI_BENCH_READ_SLOW=6`, five rounds before and after
+taking turns, median [lowest to highest]:
+
+| From the stop on | Shelf before | Shelf now | Cabinet before | Cabinet now |
+|---|---|---|---|---|
+| The box has its cover and colours | 1904 [688-2856] ms | 151 [120-204] ms | 105 [86-118] ms | 69 [67-97] ms |
+| The box has its cover | 153 [84-188] ms | 151 [84-170] ms | 105 [86-118] ms | 69 [67-97] ms |
+| The spines around have their colours | 2088 [855-3109] ms | 600 [2-913] ms | 2 [1-8] ms | 2 [2-5] ms |
+| The reader is idle | 2580 [1291-3637] ms | 874 [235-1317] ms | 238 [118-378] ms | 69 [67-97] ms |
+| Covers read / of games passed / twice | 52 / 13 / 5 | 38 / 0 / 0 | 63 / 0 / 16 | 47 / 0 / 0 |
+| Peak memory | 111.5 MB | 111.2 MB | 81.9 MB | 77.1 MB |
+
+How much is gained depends on how slow the reader is next to the hold (70 ms a step): only what it can't keep up with
+piles up. Repeated on an idle computer, five rounds each, the box has its cover and colours after:
+
+| A picture takes the Shelf's reader about | Shelf before | Shelf now | Cabinet before | Cabinet now |
+|---|---|---|---|---|
+| 60 ms (`POCKETUI_BENCH_READ_SLOW=6`) | 255 [203-321] ms | 51 [50-67] ms | 51 [51-84] ms | 51 [51-51] ms |
+| 75 ms (`7.5`, as in the table above) | 1263 [1145-1379] ms | 102 [85-202] ms | 51 [51-101] ms | 51 [51-68] ms |
+| 100 ms (`10`) | 3100 [3015-3134] ms | 186 [136-271] ms | 118 [84-119] ms | 68 [68-85] ms |
+
+Opened 1.5 s after the stop (six rounds), the box has its cover and colours in about 10 ms before and after, in both
+looks. The frames of the hold did not get faster: p50, p95 and the slowest frame stay within the spread of the rounds
+(Shelf p95 8.9 and 8.7 ms opened at once, 7.4 and 6.3 ms opened later; Cabinet 4.7 and 4.5 ms, 3.4 and 3.5 ms).
+
+These are x86-64 numbers with a reader made six times slower, not H700 numbers: they show the order of the work, not
+what a handheld takes for it. A run on the H700 is still open. `tests/shelf_moves.rs` guards the order at two reader
+speeds: no cover read twice, at most two of games passed, the box ready after a few reads, and the shelf left behind is
+the shelf painted new.

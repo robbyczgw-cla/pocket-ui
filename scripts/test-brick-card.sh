@@ -35,6 +35,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1: $2"; fi; }
 brickpro_suite() {
 if python3 "$ROOT/scripts/test-brickpro.py"; then ok "Brick Pro identity and inputd suspend handshake"; else bad "Brick Pro regression tests"; fi
 }
+smartpros_suite() {
+if python3 "$ROOT/scripts/test-smartpros.py"; then ok "Smart Pro S (TG5050) identity, GPIO guards, fan, audio, LEDs, and Buildroot suspend"; else bad "Smart Pro S regression tests"; fi
+}
 ssh_suite() {
 if python3 "$ROOT/scripts/test-brick-ssh.py"; then ok "Brick stock SSH detection, shutdown, handover, and boot guard"; else bad "Brick stock SSH regression tests"; fi
 }
@@ -397,6 +400,7 @@ X
   cat >"$p/bin/brick-hw" <<'X'
 #!/bin/sh
 echo "brick-hw $*" >>"$BRICK_TEST_LOG"
+if [ "$1" = limit ]; then shift 2; exec "$@"; fi
 if [ "$1" = slider-watch ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then
   echo "slider-config=$BRICK_SLIDER_CFG choice=$(cat "$BRICK_SLIDER_CFG" 2>/dev/null || echo missing)" >>"$BRICK_TEST_LOG"
 fi
@@ -597,11 +601,11 @@ case $2 in
   check "anything else stays a Brick" "grep -q '^POCKETUI_DEVICE=brick' $WORK/log"
   rm -f "$WORK/fw/bin/MainUI"
 
-  # Brick Pro shares the Brick's screen but must get sticks, separate F keys and no slider pin.
+  # Brick Pro shares the Brick's 1024-wide screen and gpio243 FN switch, plus sticks and separate F keys.
   printf 'xx Trimui Brick Pro xx' >"$WORK/fw/bin/MainUI"
   echo 1024,16384 >"$WORK/fbsys/virtual_size"
   rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 5)
-  check "Brick Pro: own profile despite 1024-wide screen, no slider read or follower" "grep -q '^POCKETUI_DEVICE=brickpro' $WORK/log && grep -q '^BRICK_NO_SLIDER=1' $WORK/log && ! grep -q 'brick-hw slider-watch' $WORK/log"
+  check "Brick Pro: own profile despite 1024-wide screen, gpio243 FN switch active" "grep -q '^POCKETUI_DEVICE=brickpro' $WORK/log && grep -q 'brick-hw slider-watch' $WORK/log && ! grep -q '^BRICK_NO_SLIDER=1' $WORK/log"
   rm -f "$WORK/fw/bin/MainUI" "$WORK/fbsys/virtual_size"
 
   ;;
@@ -612,14 +616,18 @@ case $2 in
   rc=$(BRICK_TEST_VERSION="pocket-ui: /lib/libc.so.6: version \`GLIBC_2.33' not found" run_updater "$SHBIN" "$C" 20)
   check "old firmware: ends with 1, pocket-ui never started, the file says to update" "[ $rc = 1 ] && ! grep -q '^ui start' $WORK/log && grep -q 'update TrimUI' $C/pocket-ui/logs/FIRMWARE-TOO-OLD.txt"
 
-  # 5u. A Smart Pro S (TG5050, an A523): the card is not for it. A note on the screen, nothing written to its hardware.
-  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
+  # 5u. A Smart Pro S (TG5050, Allwinner A523): starts with its own smartpros profile, gpio363 FN switch, and safe bring-up.
+  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; echo "dev=$POCKETUI_DEVICE slider_gpio=$BRICK_SLIDER_GPIO" >>"$BRICK_TEST_LOG"; sleep 2'
   echo TG5050 >"$WORK/etc-model"; echo 1280,1440 >"$WORK/fbsys/virtual_size"
-  rc=$(run_updater "$SHBIN" "$C" 20)
-  check "Smart Pro S: ends by itself with 1, pocket-ui never started" "[ $rc = 1 ] && ! grep -q '^ui start' $WORK/log"
-  check "Smart Pro S: no pad daemon, no hardware follower started" "! grep -q '^trimui_inputd' $WORK/log && ! grep -q 'brick-hw' $WORK/log"
-  check "Smart Pro S: the screen says it does not run there yet" "grep -q 'pocket-fb --message pocket-ui does not run' $WORK/log"
+  mkdir -p "$WORK/gpu"; echo 888000000 >"$WORK/gpu/max_freq"
+  rc=$(BRICK_BOARD=brick BRICK_SLIDER_GPIO=243 BRICK_GPU_DEVFREQ="$WORK/gpu" BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
+  check "Smart Pro S: selects smartpros profile and gpio363 slider" "grep -q '^dev=smartpros slider_gpio=363' $WORK/log && grep -q 'board: smartpros' $C/pocket-ui/logs/boot.log"
   rm -f "$WORK/etc-model" "$WORK/fbsys/virtual_size"
+
+  # 5u2. An explicitly unsupported chip still shows the note and stops before touching hardware.
+  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
+  rc=$(BRICK_UNSUPPORTED="an unknown chip" run_updater "$SHBIN" "$C" 20)
+  check "unsupported chip: ends with 1, pocket-ui never started, message shown" "[ $rc = 1 ] && ! grep -q '^ui start' $WORK/log && grep -q 'pocket-fb --message pocket-ui does not run' $WORK/log"
 
   ;;
  zones)
@@ -904,7 +912,7 @@ PY
   check "ScummVM engine data and themes are in the BIOS folder" "[ -s $U/Roms/bios/scummvm/extra/sky.cpt ] && [ -s $U/Roms/bios/scummvm/theme/scummmodern.zip ]"
   # Without them PPSSPP draws no system dialogs (20.11.2026); app/bios-data brings them with every update, Roms/bios is the system dir.
   check "PPSSPP's system files are in Roms/bios/PPSSPP and app/bios-data, without the web debugger" "( for d in $U/Roms/bios/PPSSPP $U/pocket-ui/app/bios-data/PPSSPP; do [ -s \$d/ppge_atlas.zim ] && [ -s \$d/flash0/font/ltn0.pgf ] && [ -s \$d/lang/en_US.ini ] && [ ! -e \$d/debugger ] || exit 1; done )"
-  for s in gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn bios; do
+  for s in gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn fbneo arcade neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn bios; do
     check "unpacked: Roms/$s is a folder with a README.txt" "[ -d $U/Roms/$s ] && [ -s $U/Roms/$s/README.txt ]"
   done
   # every system pocket-ui is told about has its folder
@@ -1018,6 +1026,8 @@ case $2 in
   C=$WORK/upd
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" 'echo "v2 crashed" >>"$BRICK_TEST_LOG"; exit 139'; fake_pocket_ui "$C" "$INSTALL_V2"
+  # An immediate exit straddling a wall-clock second still needs the CPU retry.
+  sed -i '2i date() { if [ "$1" != +%s ]; then command date "$@"; elif grep -q "^v2 crashed" "$BRICK_TEST_LOG"; then echo 101; else echo 100; fi; }' "$C/pocket-ui/app.new/start.sh"
   rc=$(BRICK_FAST_END=1 run_updater "$SH" "$C" 12)
   # Twice: with the GPU on (the default), the first quick end is the GPU's way back (CPU copy); the second is the version's.
   check "crashing update: 2 crashed (GPU, then CPU copy), then 1 runs again by itself" "[ \"\$(grep -c '^v2 crashed' $WORK/log)\" = 2 ] && grep -q '^v1 back' $WORK/log && [ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 1 ]"
@@ -1104,16 +1114,6 @@ done
 }
 
 crash_heading() { echo "== the crash window is longer than the known-good timer"; }
-# Source the real starter with a fake clock. This works even when ash resolves date as an applet before PATH.
-fake_clock() {
-cat >"$WORK/fake-clock.sh" <<'X'
-#!/bin/sh
-date() {
-  if [ "$1" = +%s ]; then cat "$BRICK_TEST_CLOCK"; else command date "$@"; fi
-}
-. "$(dirname "$0")/start.sh"
-X
-}
 CRASH_UI='
   n=$(($(cat "$BRICK_DATA/runs" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$BRICK_DATA/runs"
@@ -1121,7 +1121,8 @@ CRASH_UI='
   [ "${1:-}" = --safe ] && exit "$BRICK_TEST_SAFE_EXIT"
   for elapsed in $BRICK_TEST_RUNS; do
     if [ "$n" = 1 ]; then
-      echo "$(($(cat "$BRICK_TEST_CLOCK") + elapsed))" >"$BRICK_TEST_CLOCK"
+      read -r up rest <"$BRICK_TEST_CLOCK"
+      echo "$((${up%.*} + elapsed)).05 0.00" >"$BRICK_TEST_CLOCK"
       exit 139
     fi
     n=$((n - 1))
@@ -1130,16 +1131,16 @@ CRASH_UI='
 '
 crash_window() { # shell, runtimes of crashes, safe exit code [, crash reset override]
   make_card "$C"
-  echo 1000 >"$WORK/clock"
+  # The starter measures elapsed time using the first field of Linux uptime.
+  echo '1000.05 0.00' >"$WORK/clock"
+  sed -i 's|</proc/uptime|<"$BRICK_TEST_CLOCK"|' "$C/pocket-ui/app/start.sh"
   fake_pocket_ui "$C" "$CRASH_UI"
-  cp "$WORK/fake-clock.sh" "$C/pocket-ui/app/fake-clock.sh"
   BRICK_TEST_CLOCK="$WORK/clock" BRICK_TEST_RUNS="$2" BRICK_TEST_SAFE_EXIT="$3" \
-    POCKETUI_CRASH_RESET_SECS="${4:-}" POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/fake-clock.sh run_updater "$1" "$C" 15
+    POCKETUI_CRASH_RESET_SECS="${4:-}" POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/start.sh run_updater "$1" "$C" 15
 }
 crash_tests() { # shell
 after_cardzip_env
 [ "$1" != dash ] || crash_heading
-fake_clock
 for SH in "$1"; do
   C=$WORK/crash
   rc=$(crash_window "$SH" "180 240 300" 0)
@@ -1449,6 +1450,9 @@ check "no address on wlan0: nothing done" "! net route-none && [ ! -s $N/log ]"
 check "address but no default route: the running udhcpc renews (SIGUSR1), the log says so" "net route-lost && grep -q 'lease renewed (udhcpc $UD)' $N/log && kill -0 $UD"
 : >"$N/no-udhcpc"
 check "address, no default route and no udhcpc: one is started" "net route-lost && grep -q 'udhcpc -i wlan0 -b' $N/calls && grep -q 'started one' $N/log"
+mkdir -p "$N/suspend.lock"; : >"$N/calls"
+check "suspend in progress: brick-net skips check without spawning udhcpc" "! BRICK_SUSPEND_LOCK=$N/suspend.lock net route-lost && [ ! -s $N/calls ]"
+rmdir "$N/suspend.lock"
 kill $UD 2>/dev/null; wait $UD 2>/dev/null
 # Moved to another Wi-Fi (the real Brick, 06.11.): the old network's address and default route stayed, "Connected" showed the old
 # address. A new network name releases the lease (SIGUSR2) and asks for a new one (SIGUSR1), in that order; the log names no network.
@@ -1503,6 +1507,8 @@ check "the right password: joined, saved to the supplicant's file, kept" "$NM -w
 check "a name that is not in reach: exit 10" "$NM -w 2 device wifi connect Nowhere password x 2>$WORK/err; [ \$? = 10 ] && grep -q 'No network with SSID' $WORK/err"
 check "forget by uuid, and forgetting one that is gone says 'unknown connection'" "$NM connection delete uuid brick-net-0 >/dev/null && ! grep -q '	Cafe	' $W2/networks && ! $NM connection delete id Cafe 2>$WORK/err; grep -qi 'unknown connection' $WORK/err"
 check "connection modify is accepted" "$NM connection modify Home wifi-sec.psk-flags 0"
+printf '#!/bin/sh\nexec sleep 20\n' >"$W2/hang-wpa-cli"; chmod +x "$W2/hang-wpa-cli"
+check "hung wpa_cli is bounded by BRICK_WPA_TIMEOUT instead of hanging Wi-Fi queries" "t0=\$(date +%s); BRICK_WPA_CLI=$W2/hang-wpa-cli BRICK_WPA_TIMEOUT=1 $NM -g GENERAL.STATE device show wlan0 >/dev/null 2>&1; [ \$((\$(date +%s) - t0)) -lt 5 ]"
 echo
 
 echo "== brick-hw (host build, the display device replaced by a file)"
@@ -1610,6 +1616,7 @@ for n in starting missing crashed; do
   check "message $n-wide.png is 1280x720 (Smart Pro)" "[ \"\$(png_size $ROOT/deploy/brick/msg/$n-wide.png)\" = 1280x720 ]"
 done
 check "start picture starting-brickpro.png is 1024x768 (Brick Pro)" "[ \"\$(png_size $ROOT/deploy/brick/msg/starting-brickpro.png)\" = 1024x768 ]"
+check "start picture starting-smartpros.png is 1280x720 (Smart Pro S)" "[ \"\$(png_size $ROOT/deploy/brick/msg/starting-smartpros.png)\" = 1280x720 ]"
 check "missing.raw is one 1024x768 frame, missing-wide.raw one 1280x720 frame" "[ \$(wc -c <$ROOT/deploy/brick/msg/missing.raw) = 3145728 ] && [ \$(wc -c <$ROOT/deploy/brick/msg/missing-wide.raw) = 3686400 ]"
 if PYTHONPATH=${PILLOW_PATH:-} python3 -c 'import PIL' 2>/dev/null; then
   mkdir -p "$WORK/msgs"; PYTHONPATH=${PILLOW_PATH:-} python3 "$ROOT/scripts/brick-messages.py" "$WORK/msgs" >/dev/null
@@ -1631,6 +1638,7 @@ plan() {
     [ "${BRICK_CORE_TESTS_ONLY:-0}" != 1 ] || return 0
   fi
   echo '1||brickpro_suite'
+  echo '1||smartpros_suite'
   echo '25||ssh_suite'
   echo '15||portmaster_suite|runtime'; echo '1||portmaster_suite|launch'; echo '4||portmaster_suite|exec'
   echo '2||portmaster_suite|lifecycle'; echo '1||portmaster_suite|archive'

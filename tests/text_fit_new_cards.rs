@@ -591,3 +591,72 @@ fn game_details_section_pages_fit_in_every_language() {
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// The 1.0.0 tour on Linux, on a TrimUI handheld with lights and on Android: both choices with every value, and "Also new",
+/// whole in every language, type style and text size.
+#[test]
+fn the_1_0_tour_keeps_every_card_whole() {
+    use pocket_ui::features::{line_in, FEATURES};
+    let scene = Scene::new();
+    let shared = ["box_backs_100", "cabinet_art_100", "custom_themes_100", "mystery_box_100", "pixel_looks_100"];
+    // (Android's profile, the platform's own line). A snapshot leaves out what its build does not have.
+    let platforms: [(bool, &str); 3] = [(false, "migrate_100"), (false, "ambient_leds_100"), (true, "dock_mode_100")];
+    let there = |id: &str, android: bool| {
+        pocket_ui::features::available_in(true, false, android).any(|(_, f)| f.id == id)
+    };
+    let mut specs = Vec::new();
+    let mut meta: Vec<(String, Lang, &str, bool, Vec<&str>, Option<usize>)> = Vec::new();
+    for (android, own) in platforms {
+        let also: Vec<&str> = shared.into_iter().chain([own]).filter(|id| there(id, android)).collect();
+        let all = format!("look_100,pocket_tv_100,{}", also.join(","));
+        // Page 1 at each look, page 2 at each value of Pocket TV, page 3. The choices are the same on every platform.
+        let mut pages: Vec<(String, Vec<&str>, Option<usize>)> = vec![("aa".into(), also.clone(), None)];
+        if own != "ambient_leds_100" {
+            pages.extend((0..4).map(|v| ("r".repeat(v), vec!["look_100"], Some(v))));
+            pages.extend((0..3).map(|v| (format!("a{}", "r".repeat(v)), vec!["pocket_tv_100"], Some(v))));
+        }
+        for (keys, ids, value) in pages {
+            for lang in Lang::ALL {
+                for panel in ["640x480", "720x720", "1024x768", "1280x720", "1920x1080"] {
+                    for font in ["barlow", "retro", "pixelify"] {
+                        for size in ["normal", "large"] {
+                            specs.push(ShotSpec::on(format!("tour-new:{all}:{keys}"), panel, lang.code(), font, size, android));
+                            meta.push((format!("{panel} {lang:?} {font} {size} android={android} keys={keys:?}"), lang, size, android, ids.clone(), value));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((at, lang, size, android, ids, value), (shown, boxes)) in meta.into_iter().zip(outputs) {
+        if !boxes.trim().is_empty() { bad.push(format!("{at}: {}", boxes.trim())); }
+        if shown.contains('\u{2026}') { bad.push(format!("{at}: a line is cut")); }
+        let seen = squeezed(&shown);
+        let mut lines = (0, 0);
+        for id in &ids {
+            let f = FEATURES.iter().find(|f| f.id == *id).unwrap();
+            let title = i18n::tr_in(lang, f.title);
+            if !seen.contains(&squeezed(&title)) { bad.push(format!("{at}: missing {title}")); }
+            let line = i18n::tr_in(lang, line_in(f, android));
+            if seen.contains(&squeezed(&line)) { lines.0 += 1; } else { lines.1 += 1; }
+            if (value.is_some() || size == "normal") && !seen.contains(&squeezed(&line)) { bad.push(format!("{at}: missing {line}")); }
+            if let Some(v) = value {
+                for name in pocket_ui::update_tour::names(f) {
+                    if !seen.contains(&squeezed(&i18n::tr_in(lang, name))) { bad.push(format!("{at}: missing the value {name}")); }
+                }
+                // Your look has the page to itself: the chosen value's own line stands under the pills.
+                if *id == "look_100" {
+                    // The tour starts on the look in use and stops at the last one: every line belongs to a value.
+                    let told = pocket_ui::update_tour::VALUE_LINES.iter().find(|(i, _)| i == id).unwrap().1;
+                    if !told.iter().any(|l| seen.contains(&squeezed(&i18n::tr_in(lang, l)))) { bad.push(format!("{at}: no line for value {v}")); }
+                }
+            }
+        }
+        if value.is_none() && size == "large" && lines.0 > 0 && lines.1 > 0 {
+            bad.push(format!("{at}: {} lines shown, {} left out", lines.0, lines.1));
+        }
+    }
+    assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.into_iter().take(60).collect::<Vec<_>>().join("\n"));
+}

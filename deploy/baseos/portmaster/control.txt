@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by upstream PortMaster port launchers on BaseOS H700.
+. "$BRICK_APP/portmaster/device-env.sh" || return 1
+export controlfolder="$BRICK_PORTMASTER_HOME"
+export directory="${BRICK_PORTS_DIR:-/storage/roms/ports}"
+directory=${directory%/ports}; directory=${directory#/}; export directory
+export ESUDO= ESUDOKILL=-1 ESUDOKILL2=-1 CUR_TTY=/dev/null TASKSET=
+export ANALOGSTICKS=$ANALOG_STICKS HOTKEY=guide
+export XDG_CACHE_HOME=/data/cache
+export MESA_SHADER_CACHE_MAX_SIZE=32M
+export SDL_GAMECONTROLLERCONFIG_FILE="$controlfolder/pocket-gamecontrollerdb.txt"
+export GPTOKEYB="$controlfolder/gptokeyb -1"
+export GPTOKEYB2="env LD_PRELOAD=$controlfolder/libinterpose.aarch64.so $controlfolder/gptokeyb2 -1"
+get_controls() {
+  sdl_controllerconfig=$(cat "$SDL_GAMECONTROLLERCONFIG_FILE")
+  export sdl_controllerconfig SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+}
+. "$controlfolder/funcs.txt"

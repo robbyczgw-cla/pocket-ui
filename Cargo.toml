@@ -1,6 +1,6 @@
 [package]
 name = "pocket-ui"
-version = "0.12.1"
+version = "1.0.0"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
@@ -21,6 +21,11 @@ path = "src/bin/pocket_splash.rs"
 [[bin]]
 name = "store-tool"
 path = "src/bin/store_tool.rs"
+
+# KWin Sway-IPC bridge (Plasma Wayland + KDE Plasma 6 Desktop KWin scripting).
+[[bin]]
+name = "pocket-kwin"
+path = "src/bin/pocket_kwin/main.rs"
 
 # The TrimUI Brick under Knulli (docs/TRIMUI-BRICK.md): Wayland and sway's IPC on a bare framebuffer.
 [[bin]]
@@ -72,6 +77,12 @@ brick = []
 handheld = []
 # Android's player library (android/player/Cargo.toml): embed only the pause/shutter/CRT WAVs the player uses, not the shelf's.
 player-sounds = []
+# The Retro and Barlow faces cut down to the Latin letters (assets/fonts/latin/): less memory on a handheld that offers
+# only Latin-script languages. Never on in this manifest.
+latin-fonts = []
+# pocket-ui mini (mini/Cargo.toml): the insert scene's rigs cut down to the pixel-art ones of the systems it runs, no
+# photo rig and no photo colour layers in its binary. Never on in this manifest.
+mini-rigs = []
 
 [build-dependencies]
 # Builds src/log_shim.c (see build.rs); already in the tree through other crates.
@@ -96,6 +107,7 @@ evdev = "0.13"
 # wlr-gamma-control for the display look (src/gamma.rs); both are already in the tree through winit
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
+wayland-protocols-plasma = { version = "0.3", default-features = false, features = ["client"] }
 
 [profile.release]
 opt-level = 3

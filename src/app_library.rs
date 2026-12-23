@@ -62,7 +62,7 @@ pub(crate) struct LibraryUi {
     /// A rescan runs (on its thread).
     rescanning: Arc<AtomicBool>,
     /// A changed list that waits for a moment it can be swapped in (`library_apply_pending`).
-    pending: Option<Vec<System>>,
+    pub(crate) pending: Option<Vec<System>>,
     /// Unread things (disc games missing a file, folders no system reads) the last look counted; None until one ran.
     pub unread: Option<usize>,
     /// The same count as the rescan thread saw it last, plus one (0: not yet), to tell a rise from what was known.
@@ -118,7 +118,9 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Sync
         | SettingsPage::Leds(_)
         | SettingsPage::NightLight(_)
+        | SettingsPage::DockMode(_)
         | SettingsPage::CozyExtras(_)
+        | SettingsPage::PocketTv(_)
         | SettingsPage::Buttons(_)
         | SettingsPage::Controllers(_)
         | SettingsPage::Tailscale
@@ -144,6 +146,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::SaveBackup
         | SettingsPage::MediaPlace
         | SettingsPage::CardImport
+        | SettingsPage::Migrate
         | SettingsPage::SleepPower => false,
     }
 }
@@ -402,6 +405,9 @@ impl App {
         self.game_check_games_added(added);
         self.library_ui.pending = Some(fresh);
         self.game_check_list_changed();
+        if self.setup.is_some() {
+            self.start_first_start_migration_scan();
+        }
         self.library_apply_pending();
     }
 
@@ -571,7 +577,7 @@ mod tests {
 
     #[test]
     fn only_a_cached_start_rescans_and_only_a_scanned_one_writes() {
-        let key = Key { version: 1, app: "x".into(), es_systems: "/e".into(), mtime: 1, mtime_ns: 2, len: 3 };
+        let key = Key { version: 1, app: "x".into(), es_systems: "/e".into(), sha256: "abc".into(), len: 3 };
         let cached = LibraryUi::from_start(&Start::Cached { systems: vec![], key: key.clone() }, true);
         assert!(matches!(cached.after_start, AfterStart::Rescan));
         assert_eq!(cached.key.as_ref(), Some(&key), "a rescan that finds the same list writes nothing");

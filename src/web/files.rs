@@ -421,8 +421,9 @@ pub fn room(free: Option<u64>, reserved: u64, len: u64, max: u64) -> Result<(), 
 
 /// Whether `len` bytes may be written beside `target` now (the upload check).
 pub fn fits(target: &Path, len: u64, max: u64) -> Result<(), Refused> {
-    let reserved = *RESERVED.lock().unwrap_or_else(|e| e.into_inner());
-    room(free_space(target.parent().unwrap_or(Path::new("/"))), reserved, len, max)
+    let r = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
+    let free = free_space(target.parent().unwrap_or(Path::new("/")));
+    room(free, *r, len, max)
 }
 
 /// Room for one upload, held until it is dropped.
@@ -436,13 +437,38 @@ impl Drop for Reservation {
     }
 }
 
-/// Checks and reserves room for `len` bytes beside `target` in one step, so uploads at the same time can't all take
-/// the same free space.
-pub fn reserve(target: &Path, len: u64, max: u64) -> Result<Reservation, Refused> {
+/// Measures free space via `measure_free` and reserves room for `len` bytes under the same [`RESERVED`] lock.
+/// Keeping the measurement and reservation booking in one critical section guarantees a concurrent upload
+/// finishing between `fstatvfs` and booking cannot drop out of `*RESERVED` while its bytes were not yet
+/// reflected in the earlier free-space reading.
+pub fn reserve_measured<F>(measure_free: F, len: u64, max: u64) -> Result<Reservation, Refused>
+where
+    F: FnOnce() -> Option<u64>,
+{
     let mut r = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
-    room(free_space(target.parent().unwrap_or(Path::new("/"))), *r, len, max)?;
-    *r += len;
+    let free = measure_free();
+    room(free, *r, len, max)?;
+    *r = r.saturating_add(len);
     Ok(Reservation(len))
+}
+
+/// Checks and reserves room for `len` bytes given an already-queried `free` byte count (or `None` when unknown).
+/// Fails closed if `free` is `None` and counts against all concurrent uploads holding a [`Reservation`].
+pub fn reserve_with_free(free: Option<u64>, len: u64, max: u64) -> Result<Reservation, Refused> {
+    reserve_measured(|| free, len, max)
+}
+
+/// Checks and reserves room for `len` bytes on the filesystem of an open `DirFd`.
+/// Measures `fstatvfs` and books the reservation under the same [`RESERVED`] lock.
+pub fn reserve_dir(dir: &crate::fsutil::dirfd::DirFd, len: u64, max: u64) -> Result<Reservation, Refused> {
+    reserve_measured(|| dir.fs_space().ok().map(|s| s.free_bytes), len, max)
+}
+
+/// Checks and reserves room for `len` bytes beside `target` in one locked step, so uploads at the same time
+/// can't all take the same free space or race a finishing upload's drop.
+pub fn reserve(target: &Path, len: u64, max: u64) -> Result<Reservation, Refused> {
+    let dir = target.parent().unwrap_or(Path::new("/"));
+    reserve_measured(|| free_space(dir), len, max)
 }
 
 /// Bytes reserved by uploads under way.

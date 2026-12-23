@@ -32,6 +32,7 @@ pub(crate) enum Row {
     Colour,
     Brightness,
     Each,
+    DeskCandle,
     F1,
     F2,
     Slider,
@@ -47,12 +48,13 @@ pub(crate) enum Row {
 
 impl Row {
     /// Whether a held Left/Right may step the row again and again: rows that walk a list of values (the mode, a colour,
-    /// a level, a key's action, the FN switch mode, which light). Custom LEDs opens a page.
+    /// a level, Desk charge light, a key's action, the FN switch mode, which light). Custom LEDs opens a page.
     pub(crate) fn repeats_sideways(self) -> bool {
         match self {
             Row::Mode
             | Row::Colour
             | Row::Brightness
+            | Row::DeskCandle
             | Row::F1
             | Row::F2
             | Row::Slider
@@ -73,6 +75,7 @@ impl Row {
             Row::Colour => "Colour",
             Row::Brightness => "Brightness",
             Row::Each => "Custom LEDs",
+            Row::DeskCandle => "Desk charge light",
             Row::F1 => "F1 button",
             Row::F2 => "F2 button",
             Row::Slider => "FN switch",
@@ -107,7 +110,7 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
         r.push(Row::LBrightness);
         return r;
     }
-    // The Brick Pro: the lights all in one colour (no Custom LEDs) and no mute slider (`brick_profile::Board`).
+    // Brick Pro drives all lights together (no Custom LEDs) and includes the gpio243 FN switch (`brick_profile::Board`).
     let board = pocket_ui::brick_profile::board();
     let mut r = vec![Row::Mode];
     if matches!(mode, Mode::Colour | Mode::Custom) {
@@ -116,7 +119,12 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
             r.push(Row::Each);
         }
     }
-    r.extend([Row::F1, Row::F2]);
+    if mode != Mode::Off {
+        r.push(Row::DeskCandle);
+    }
+    if board.is_none_or(|b| b.fkeys()) {
+        r.extend([Row::F1, Row::F2]);
+    }
     if board.is_none_or(|b| b.slider()) {
         r.push(Row::Slider);
     }
@@ -162,6 +170,7 @@ impl App {
                 self.brick.detail = true;
                 return Some(SettingsPage::Leds(0));
             }
+            Row::DeskCandle => self.leds.step_desk_light(step),
             Row::F1 | Row::F2 => {
                 self.brick_key_step(if rows[sel] == Row::F1 { 1 } else { 2 }, step);
             }
@@ -185,6 +194,8 @@ impl App {
         }
         if self.leds != before || self.brick.lights != lights_before {
             self.leds.save(&self.data_dir);
+            self.brick.invalidate_led_mask();
+            self.ambient_leds.force_refresh();
             leds::apply_in_background(Job::Choice(self.leds));
         }
         Some(SettingsPage::Leds(sel))
@@ -203,6 +214,7 @@ impl App {
             Row::Colour => cfg.hue.label().into(),
             Row::Brightness => cfg.brightness_label(),
             Row::Each => if self.brick.lights == Default::default() { "Like the rest >".into() } else { "Customised >".into() },
+            Row::DeskCandle => cfg.desk_light.label().into(),
             Row::F1 => self.brick.keys.f1.label().into(),
             Row::F2 => self.brick.keys.f2.label().into(),
             Row::Slider => self.brick.slider.label().into(),
@@ -223,6 +235,7 @@ impl App {
             Row::Colour => (self.leds.hue.blurb(), None),
             Row::Brightness => ("How bright the lights glow.", None),
             Row::Each => ("Colour, effect and brightness of the grips, the middle and the two F keys one by one. A: open.", None),
+            Row::DeskCandle => (self.leds.desk_light.blurb(), None),
             Row::F1 => ("Shortcuts for all games; not game buttons. Choose their action here.", Some(self.brick.keys.f1.desc())),
             Row::F2 => ("Shortcuts for all games; not game buttons. Choose their action here.", Some(self.brick.keys.f2.desc())),
             Row::Slider => ("Temporary override while the side FN switch is down; flipping back restores your setting.", Some(self.brick.slider.desc())),
@@ -334,6 +347,7 @@ mod tests {
             Row::Mode => distinct(cfg, |mut c, d| { c.step_brick_mode(d, true); c }),
             Row::Colour => distinct(cfg, |mut c, d| { c.step_hue(d); c }),
             Row::Brightness => distinct(cfg, |mut c, d| { c.step_level(d); c }),
+            Row::DeskCandle => distinct(cfg, |mut c, d| { c.step_desk_light(d); c }),
             Row::F1 | Row::F2 => distinct(FKey::Save, FKey::next),
             Row::Slider => distinct(Slider::Mute, Slider::next),
             Row::Light => distinct(0usize, |n, d| (n as i32 + d).rem_euclid(LIGHT_NAMES.len() as i32) as usize),
@@ -371,11 +385,13 @@ mod tests {
         let light = pocket_ui::brick_hw::LightPref::default();
         let off = rows(Mode::Off, false, &light);
         assert_eq!(off, [Row::Mode, Row::F1, Row::F2, Row::Slider]);
+        let battery = rows(Mode::Battery, false, &light);
+        assert_eq!(battery, [Row::Mode, Row::DeskCandle, Row::F1, Row::F2, Row::Slider]);
         let colour = rows(Mode::Colour, false, &light);
-        assert_eq!(colour, [Row::Mode, Row::Colour, Row::Brightness, Row::F1, Row::F2, Row::Slider]);
+        assert_eq!(colour, [Row::Mode, Row::Colour, Row::Brightness, Row::DeskCandle, Row::F1, Row::F2, Row::Slider]);
         assert!(!colour.contains(&Row::Each), "Colour stays cozy without per-LED Custom LEDs");
         let custom = rows(Mode::Custom, false, &light);
-        assert_eq!(custom, [Row::Mode, Row::Colour, Row::Brightness, Row::Each, Row::F1, Row::F2, Row::Slider]);
+        assert_eq!(custom, [Row::Mode, Row::Colour, Row::Brightness, Row::Each, Row::DeskCandle, Row::F1, Row::F2, Row::Slider]);
         assert_eq!(custom[rows_of_top_each()], Row::Each);
         let detail = rows(Mode::Custom, true, &light);
         assert!(detail.contains(&Row::Light) && detail.contains(&Row::LGlow) && detail.contains(&Row::LBrightness));

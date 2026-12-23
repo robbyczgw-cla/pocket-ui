@@ -43,7 +43,8 @@ means "configured"). Every change goes through ROCKNIX's own scripts, on a worke
 | Off | `systemctl stop batteryledstatus.service`, `ledcontrol off` |
 | Colour | `analogsticks.led=B R G B R G B` in `system.cfg` (as `set_setting` writes it, under ROCKNIX's lock, `src/system_cfg.rs`), `systemctl stop batteryledstatus.service`, `ledcontrol rgb` |
 | Battery | `ledcontrol battery` |
-| Colour "The game's", game running | `analog_sticks_ledcontrol B R G B R G B` with the system's stripe colour, nothing stored; the menu colour (warm) when the game ends |
+| Colour "Cover & console", browsing shelf or game running | `analog_sticks_ledcontrol B R G B R G B` with the debounced dominant colour of the selected or running game's cover (falling back to the console's stripe colour), nothing stored in `system.cfg` |
+| Desk charge mode (`Desk charge light`: Candlelight / Keep as is / Off, when Lights is not Off) | Warm amber candlelight glow while Desk charge mode is open (native kernel `Effect::Breath` at 2.8 s on TrimUI Brick / Brick Pro with zero polling, or a gentle 4 s step via `analog_sticks_ledcontrol` on H700, SM8250 and RK3576); `Mode::Off` and the Brick FN switch `LEDs off` overlay always stay dark |
 
 So the next boot applies the same through `500-enable-led` and `031-analog_leds`, and EmulationStation shows the
 state the player chose here. The battery service is stopped first so its loop cannot write over the new state for up

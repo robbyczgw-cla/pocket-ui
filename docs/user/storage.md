@@ -25,7 +25,7 @@ what pressing A does.
 | **Hidden games** | Games you hid from the shelf | opens the list; press A on a game to restore it |
 | **SD card check** | File system health reported by the OS: "No errors seen", "Errors seen", "Read-only" or "Can't tell" | nothing (read-only status, [details below](#sd-card-check)) |
 
-Unhiding a game restores it immediately to your shelf, search and Settings → Games counts (Add games, From EmulationStation)
+Unhiding a game restores it immediately to your shelf, search and Settings → Games counts (Add games, Existing game lists)
 without leaving Settings.
 
 Every cleanup asks twice: the first A press shows in red exactly what will be removed and how much space you'll reclaim;

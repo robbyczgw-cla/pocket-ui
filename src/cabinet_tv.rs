@@ -453,7 +453,19 @@ mod tests {
             ("gamecube", TvModel::Silver2000s),
             ("xbox", TvModel::Silver2000s),
             ("wii", TvModel::Silver2000s),
-            ("arcade", TvModel::Today),
+            ("arcade", TvModel::Arcade),
+            ("fbneo", TvModel::Arcade),
+            ("fba", TvModel::Arcade),
+            ("mame", TvModel::Arcade),
+            ("cps1", TvModel::Arcade),
+            ("cps2", TvModel::Arcade),
+            ("cps3", TvModel::Arcade),
+            ("naomi", TvModel::Arcade),
+            ("atomiswave", TvModel::Arcade),
+            ("model2", TvModel::Arcade),
+            ("model3", TvModel::Arcade),
+            ("daphne", TvModel::Arcade),
+            ("neogeo", TvModel::Wood80s),
             ("ports", TvModel::Today),
             ("", TvModel::Today),
         ] {
@@ -467,7 +479,7 @@ mod tests {
     #[test]
     fn every_era_tv_fits_todays_box_with_a_clean_glass_at_every_size() {
         let today = &template().body;
-        for model in [TvModel::Wood80s, TvModel::Black90s, TvModel::Silver2000s] {
+        for model in [TvModel::Wood80s, TvModel::Black90s, TvModel::Silver2000s, TvModel::Arcade] {
             for f in [0.8f32, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.5, 7.0] {
                 let b = body_for(model, f);
                 let (bw, bh) = ((today.w as f32 * f).round() as i32, (today.h as f32 * f).round() as i32);

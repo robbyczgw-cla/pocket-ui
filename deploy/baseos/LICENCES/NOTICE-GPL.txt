@@ -1,0 +1,15 @@
+Third-Party Licenses and Source Notice (pocket-ui on BaseOS)
+
+1. pocket-ui
+   Licensed under the GNU General Public License v3.0 (GPL-3.0).
+   Source code: https://github.com/robbyczgw-cla/pocket-ui
+
+2. BaseOS (https://github.com/pvaibhav/BaseOS)
+   BaseOS userspace components are licensed under the MIT License (see BaseOS-MIT.txt).
+   BaseOS out-of-tree H700 kernel modules are licensed under the GNU General Public License v2.0 (GPL-2.0).
+
+3. Bundled libretro cores and support libraries
+   Each bundled libretro core is distributed under its own open-source license
+   (GPL-2.0, GPL-3.0, LGPL, MIT, or BSD; see core-licences.txt in the card archive).
+   Corresponding source archives for GPL/LGPL components are published alongside
+   each pocket-ui release.

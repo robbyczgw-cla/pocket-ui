@@ -573,6 +573,7 @@ impl App {
             self.update_url.is_some()
                 || std::env::var_os("POCKETUI_UPDATE_URL").is_some()
                 || std::env::var_os("POCKETUI_DARKOS_UPDATE_URL").is_some()
+                || std::env::var_os("POCKETUI_BASEOS_UPDATE_URL").is_some()
         );
         let target = update_hint::current_usage_target();
         let Some(ping_url) = update_hint::usage_request(

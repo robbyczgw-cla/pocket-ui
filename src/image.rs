@@ -54,32 +54,63 @@ pub fn png_reader<R: std::io::Read>(r: R) -> Option<png::Reader<R>> {
     png_reader_with_limits(r, png::Limits::default().bytes)
 }
 
-/// Screenshot of the whole output via `grim` (PPM or PNG on stdout). None when grim fails or does not answer in `timeout`.
+/// Screenshot of the whole output via `grim` (PPM or PNG on stdout), falling back to the IPC
+/// bridge's `pocket_grab [-o <OUT>] <file>` when `grim` is not installed or a bridge is active.
+/// None when capture fails or does not answer in `timeout`.
 pub fn capture_screen(timeout: Duration) -> Option<Image> {
     let mut grim = Command::new("grim");
     // Two screens (the RG DS Plus): the upper one's, where the game and the menu are (`second_screen::grim_output`).
     #[cfg(target_os = "linux")]
-    if let Some(output) = crate::second_screen::grim_output() {
-        grim.args(["-o", &output]);
+    let output = crate::second_screen::grim_output();
+    #[cfg(target_os = "linux")]
+    if let Some(output) = output.as_deref() {
+        grim.args(["-o", output]);
     }
     grim.args(["-t", "ppm", "-"]);
-    #[cfg(all(target_os = "linux", feature = "brick"))]
-    if crate::brick_profile::standalone() {
-        return capture_using(Some(&crate::control::ipc::socket()?), &mut grim, timeout);
+    #[cfg(target_os = "linux")]
+    {
+        if prefer_bridge_grab() {
+            return capture_using_output(Some(&crate::control::ipc::socket()?), output.as_deref(), &mut grim, timeout);
+        }
+        let fallback = crate::control::ipc::socket();
+        return capture_grim_or_bridge(&mut grim, output.as_deref(), fallback.as_deref(), timeout);
     }
+    #[cfg(not(target_os = "linux"))]
     capture_via(&mut grim, timeout)
 }
 
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
-fn capture_using(bridge: Option<&Path>, grim: &mut Command, timeout: Duration) -> Option<Image> {
-    use std::io::Read;
-    let Some(socket) = bridge else { return capture_via(grim, timeout) };
+#[cfg(all(target_os = "linux", feature = "brick"))]
+fn use_bridge_capture(standalone: bool, baseos: bool) -> bool {
+    standalone || baseos
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prefer_bridge_grab() -> bool {
+    #[cfg(feature = "brick")]
+    if use_bridge_capture(crate::brick_profile::standalone(), crate::baseos::host()) {
+        return true;
+    }
+    std::env::var_os("POCKETUI_POCKET_GRAB").is_some_and(|v| v == "1")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pocket_grab_command(output: Option<&str>, file: &Path) -> String {
+    let path = file.display().to_string();
+    match output.filter(|o| crate::wm_contract::valid_output_name(o)) {
+        Some(out) => ["pocket_grab", "-o", out, &path].join(" "),
+        None => ["pocket_grab", &path].join(" "),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn bridge_grab_open(socket: &Path, output: Option<&str>, timeout: Duration) -> Option<(BridgeCapture, std::fs::File, std::time::Instant)> {
     let deadline = std::time::Instant::now().checked_add(timeout)?;
     if timeout.is_zero() { return None; }
     let capture = BridgeCapture::new()?;
     let file = capture.file();
     let left = deadline.checked_duration_since(std::time::Instant::now())?;
-    let reply = match crate::control::ipc::request_at(socket, crate::control::ipc::RUN_COMMAND, &format!("pocket_grab {}", file.display()), left) {
+    let cmd = pocket_grab_command(output, &file);
+    let reply = match crate::control::ipc::request_at(socket, crate::control::ipc::RUN_COMMAND, &cmd, left) {
         Ok(reply) => reply,
         Err(error) => {
             if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
@@ -97,29 +128,72 @@ fn capture_using(bridge: Option<&Path>, grim: &mut Command, timeout: Duration) -
     if !crate::control::ipc::all_succeeded(&reply) || std::time::Instant::now() >= deadline { return None; }
     let meta = std::fs::symlink_metadata(&file).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CAPTURE_BYTES { return None; }
-    let source = std::fs::File::open(&file).ok()?.take(MAX_CAPTURE_BYTES);
-    let image = read_png(CaptureReader { source, deadline })?;
+    let source = std::fs::File::open(&file).ok()?;
+    Some((capture, source, deadline))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bridge_grab_png(socket: &Path, output: Option<&str>, timeout: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let (_capture, source, deadline) = bridge_grab_open(socket, output, timeout)?;
+    let mut reader = CaptureReader { source: source.take(MAX_CAPTURE_BYTES), deadline };
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).ok()?;
+    if std::time::Instant::now() >= deadline || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_using_output(bridge: Option<&Path>, output: Option<&str>, grim: &mut Command, timeout: Duration) -> Option<Image> {
+    use std::io::Read;
+    let Some(socket) = bridge else { return capture_via(grim, timeout) };
+    let (_capture, source, deadline) = bridge_grab_open(socket, output, timeout)?;
+    let image = read_png(CaptureReader { source: source.take(MAX_CAPTURE_BYTES), deadline })?;
     (std::time::Instant::now() < deadline).then_some(image)
 }
 
-// Only the standalone bridge uses this encoded screenshot cap. Normal ROM
-// images keep their existing limits, and ROCKNIX keeps using grim.
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(all(target_os = "linux", test))]
+fn capture_using(bridge: Option<&Path>, grim: &mut Command, timeout: Duration) -> Option<Image> {
+    capture_using_output(bridge, None, grim, timeout)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_grim_or_bridge(grim: &mut Command, output: Option<&str>, fallback_socket: Option<&Path>, timeout: Duration) -> Option<Image> {
+    let deadline = std::time::Instant::now().checked_add(timeout)?;
+    match crate::proc::run_with_timeout(grim, timeout) {
+        Ok(out) => decode_capture_stdout(&out),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let socket = fallback_socket?;
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            capture_using_output(Some(socket), output, grim, left)
+        }
+        Err(_) => None,
+    }
+}
+
+// Encoded screenshot cap for the IPC bridge capture path. Normal ROM images
+// keep their existing limits, and Sway keeps using grim as its primary path.
+#[cfg(target_os = "linux")]
 const MAX_CAPTURE_BYTES: u64 = 16 * 1024 * 1024;
 
 // One capture, including any bounded late-write cleanup, owns this slot.
 // Another caller can omit its background instead of accumulating worker threads.
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(all(target_os = "linux", test))]
+pub(crate) static BRIDGE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "linux")]
 static CAPTURE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 struct CaptureSlot;
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 impl Drop for CaptureSlot {
     fn drop(&mut self) { CAPTURE_PENDING.store(false, std::sync::atomic::Ordering::Release); }
 }
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 struct BridgeCapture { dir: std::path::PathBuf, _slot: CaptureSlot }
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 impl BridgeCapture {
     fn new() -> Option<Self> {
         use std::os::unix::fs::DirBuilderExt;
@@ -140,7 +214,7 @@ impl BridgeCapture {
     }
     fn file(&self) -> std::path::PathBuf { self.dir.join("frame.png") }
 }
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 impl Drop for BridgeCapture {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.file());
@@ -150,9 +224,9 @@ impl Drop for BridgeCapture {
     }
 }
 
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 struct CaptureReader<R> { source: R, deadline: std::time::Instant }
-#[cfg(all(target_os = "linux", any(feature = "brick", test)))]
+#[cfg(target_os = "linux")]
 impl<R: std::io::Read> std::io::Read for CaptureReader<R> {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         if std::time::Instant::now() >= self.deadline { return Err(std::io::ErrorKind::TimedOut.into()); }
@@ -160,8 +234,7 @@ impl<R: std::io::Read> std::io::Read for CaptureReader<R> {
     }
 }
 
-fn capture_via(cmd: &mut Command, timeout: Duration) -> Option<Image> {
-    let out = crate::proc::run_with_timeout(cmd, timeout).ok()?;
+fn decode_capture_stdout(out: &std::process::Output) -> Option<Image> {
     if !out.status.success() {
         return None;
     }
@@ -170,6 +243,11 @@ fn capture_via(cmd: &mut Command, timeout: Duration) -> Option<Image> {
     } else {
         parse_ppm(&out.stdout)
     }
+}
+
+fn capture_via(cmd: &mut Command, timeout: Duration) -> Option<Image> {
+    let out = crate::proc::run_with_timeout(cmd, timeout).ok()?;
+    decode_capture_stdout(&out)
 }
 
 /// Binary PPM (P6, maxval 255) as written by grim.
@@ -568,6 +646,16 @@ pub fn load_image_bounded(path: &Path, max_w: i32, max_h: i32) -> Option<Image> 
     }
 }
 
+/// Decodes a PNG or JPEG from an already-opened reader (e.g. opened with `O_NOFOLLOW`), downscaling
+/// to fit within `(max_w, max_h)` when larger while leaving smaller images at native size.
+pub(crate) fn read_image_bounded<R: std::io::Read>(ext: &str, source: R, max_w: i32, max_h: i32) -> Option<Image> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => read_png_scaled(source, max_w, max_h, false),
+        "jpg" | "jpeg" => read_jpeg_scaled(source, max_w, max_h, false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,9 +809,6 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    static BRIDGE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[cfg(target_os = "linux")]
     fn png_frame() -> Vec<u8> {
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, 2, 1);
@@ -828,6 +913,54 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_grim_falls_back_to_pocket_grab_with_output_flag() {
+        use crate::sway_ipc_server::{listen_atomic, serve_conn, ConnState, Criteria, IpcConn, IpcHandler};
+        use crate::wm_contract::ContractAction;
+        let _serial = BRIDGE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TestDir::new("grim-fallback-grab");
+        let sock = dir.join("bridge.sock");
+        let listener = listen_atomic(&sock).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            struct Grabber(std::sync::mpsc::Sender<(Option<String>, std::path::PathBuf)>);
+            impl IpcHandler for Grabber {
+                fn version(&self) -> serde_json::Value { serde_json::json!({}) }
+                fn workspaces(&self) -> serde_json::Value { serde_json::json!([]) }
+                fn outputs(&self) -> serde_json::Value { serde_json::json!([]) }
+                fn tree(&self) -> serde_json::Value { serde_json::json!({}) }
+                fn run_action(&mut self, _: Option<&Criteria>, action: &str, _: Option<i32>) -> bool {
+                    let Some(ContractAction::PocketGrab { output, path }) = ContractAction::parse(action) else {
+                        return false;
+                    };
+                    std::fs::write(&path, png_frame()).unwrap();
+                    let _ = self.0.send((output, std::path::PathBuf::from(path)));
+                    true
+                }
+            }
+            let mut h = Grabber(tx);
+            let end = Instant::now() + Duration::from_secs(3);
+            let mut conns = Vec::new();
+            while stop_rx.try_recv().is_err() && Instant::now() < end {
+                while let Ok((s, _)) = listener.accept() { conns.push(IpcConn::new(s)); }
+                conns.retain_mut(|c| serve_conn(&mut h, c) != ConnState::Closed);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        let mut missing_grim = Command::new("pocket-ui-no-such-grim");
+        let img = capture_grim_or_bridge(&mut missing_grim, Some("DSI-2"), Some(&sock), Duration::from_secs(2))
+            .expect("missing grim must fall back to pocket_grab over SWAYSOCK");
+        assert_eq!((img.w, img.h, img.px), (2, 1, vec![0xff0000, 0x00ff00]));
+        let (got_output, got_path) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _ = stop_tx.send(());
+        server.join().unwrap();
+        assert_eq!(got_output.as_deref(), Some("DSI-2"));
+        assert!(!got_path.exists() && !got_path.parent().unwrap().exists(), "temp capture dir must be cleaned up");
+    }
+
     #[test]
     fn a_failing_grim_gives_none() {
         assert!(capture_via(&mut sh("exit 1"), Duration::from_secs(5)).is_none());
@@ -891,5 +1024,13 @@ mod tests {
         }
         let bounded = load_image_bounded(&small_path, 256, 256).unwrap();
         assert_eq!((bounded.w, bounded.h), (32, 24));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn baseos_uses_direct_bridge_capture_ipc() {
+        assert!(use_bridge_capture(true, false));
+        assert!(use_bridge_capture(false, true));
+        assert!(!use_bridge_capture(false, false));
     }
 }

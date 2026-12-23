@@ -1062,7 +1062,7 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
 /// boot screen (`boot_screen`), Mono audio (`mono_audio`), Headphone pause (`headphone_pause_off`), where the pads' A sits in games (`game_buttons`), and Lower
 /// screen (`second_screen_off`, `second_screen_external`: a DS game on two displays, `ds_dual`). The same names and
 /// shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
-const VIEW_KEYS: [&str; 16] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "headphone_pause_off", "game_buttons", "second_screen_off", "second_screen_external"];
+const VIEW_KEYS: [&str; 17] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "headphone_pause_off", "game_buttons", "second_screen_off", "second_screen_external", "dock_external_p1"];
 
 /// A game's settings for the player (`launch_settings`): their effective values (`options::GameSettings::effective`) and
 /// the folder and ROM whose `game_settings` files hold them.

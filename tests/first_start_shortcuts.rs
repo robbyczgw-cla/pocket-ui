@@ -148,6 +148,81 @@ fn an_empty_home_offers_add_games_and_looking_around_in_every_language_and_size(
     }
 }
 
+/// The Cabinet, the start look, stands empty behind "No games yet" after Look around: a top board, the shaded back of a
+/// compartment and the board under it, between the words and the hints. Split, whose list has nothing to show, stays plain.
+#[test]
+fn an_empty_cabinet_stands_under_no_games_yet() {
+    let card = Card::new();
+    let settings = card.dir.path().join("data/settings.json");
+    let read = |path: &std::path::Path| {
+        let img = pocket_ui::image::load_image(path).expect("the picture");
+        (img.w as usize, img.h as usize, img.px)
+    };
+    for size in ["640x480", "720x720", "1024x768", "1280x720", "1920x1080"] {
+        for text in ["normal", "large"] {
+            for look in ["dark", "light"] {
+                let shot = |theme: &str| {
+                    let set = serde_json::json!({"onboarded": true, "seen_version": "9.9.9", "theme": theme, "text_size": text, "appearance": look});
+                    std::fs::write(&settings, set.to_string()).unwrap();
+                    card.screen("starter-home:around", "en", size);
+                    read(&card.dir.path().join("shot.png"))
+                };
+                let (w, h, cabinet) = shot("cabinet");
+                let (_, _, plain) = shot("split");
+                let what = format!("{size} {text} {look}");
+                // The rows the cabinet covers from side to side: one block, in the lower part, clear of the bottom.
+                let rows: Vec<usize> = (0..h).filter(|y| {
+                    let differ = (0..w).filter(|x| cabinet[y * w + x] != plain[y * w + x]).count();
+                    differ > w * 9 / 10
+                }).collect();
+                let (first, last) = (*rows.first().unwrap_or_else(|| panic!("{what}: no cabinet")), *rows.last().unwrap());
+                assert_eq!(rows.len(), last - first + 1, "{what}: one block of rows, {first}..{last}");
+                assert!(rows.len() >= h / 30 && rows.len() <= h / 2, "{what}: {} rows of {h}", rows.len());
+                assert!(first > h * 40 / 100 && last < h * 95 / 100, "{what}: {first}..{last} of {h}");
+                // Wood: warm, more red than blue, and the compartment's back darker than the board over it.
+                let mean = |y: usize| -> [u32; 3] {
+                    let sum = (w / 4..w * 3 / 4).fold([0u32; 3], |s, x| {
+                        let p = cabinet[y * w + x];
+                        [s[0] + (p >> 16 & 255), s[1] + (p >> 8 & 255), s[2] + (p & 255)]
+                    });
+                    sum.map(|v| v / (w / 2) as u32)
+                };
+                let board = mean(first + (rows.len() / 40).max(2));
+                assert!(board[0] > board[2] + 8, "{what}: the board is wood: {board:?}");
+                if rows.len() > h / 6 {
+                    let back = mean(first + rows.len() * 45 / 100);
+                    assert!(back.iter().sum::<u32>() + 12 < board.iter().sum::<u32>(), "{what}: the back {back:?} lies in the shade of {board:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Your games on a new card with a ROCKNIX card in slot 2, whole in every language, text size and at the handhelds' sizes.
+#[test]
+fn your_games_offers_the_rocknix_card_in_every_language_and_size() {
+    let card = Card::new();
+    let tmp = card.dir.path();
+    // An empty library: the page is for a card without games.
+    std::fs::create_dir_all(tmp.join("empty/gb")).unwrap();
+    std::fs::write(tmp.join("es_systems.cfg"), format!(
+        "<systemList><system><name>gb</name><fullname>Game Boy</fullname><path>{}</path><extension>.gb</extension><command>x</command></system></systemList>",
+        tmp.join("empty/gb").display())).unwrap();
+    for lang in pocket_ui::i18n::Lang::ALL {
+        let tr = |s: &str| pocket_ui::i18n::tr_in(lang, s).to_string();
+        for size in ["640x480", "720x720", "1024x768", "1280x720"] {
+            for text in ["normal", "large"] {
+                std::fs::write(tmp.join("data/settings.json"), format!(r#"{{"text_size":"{text}"}}"#)).unwrap();
+                let page = card.screen("setup:first-games-rocknix", lang.code(), size);
+                assert!(sees(&page, &tr("Move from another card")), "{lang:?} {size} {text}: {page}");
+                assert!(page.contains("ROCKNIX"), "{lang:?} {size} {text}: {page}");
+            }
+        }
+    }
+    let plain = card.screen("setup:first-games", "en", "640x480");
+    assert!(!plain.contains("ROCKNIX") && !sees(&plain, "Move from another card"), "{plain}");
+}
+
 /// The password keyboard after a refused password: the hint for emptying the field is there, and nothing is clipped.
 #[test]
 fn the_password_keyboard_offers_to_empty_the_field() {

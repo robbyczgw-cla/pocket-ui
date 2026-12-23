@@ -21,6 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::case_knows::{self, Memory, Progress, Release};
 use crate::case_knows_art::{self, Art, Places};
+use crate::case_knows_card::ProgressCard;
 
 /// Bigger battery saves than this are none of the games read (DS flash is 512 KiB; DeSmuME's `.dsv` adds a footer, a
 /// GBA emulator may add a clock).
@@ -43,25 +44,47 @@ pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<Pat
         return Vec::new();
     }
     let stem = crate::softpatch::save_stem(rom, patches);
+    let is_ps1 = matches!(system, "psx" | "ps1" | "playstation");
     let mut out = Vec::new();
     #[cfg(feature = "brick")]
     if let Some(dir) = std::env::var_os("POCKET_CORE_SAVE_DIR") {
-        let directory=PathBuf::from(dir).join(system);
-        if system=="nds" {out.push(directory.join(format!("{stem}.sav")));}
+        let directory = PathBuf::from(dir).join(system);
+        if system == "nds" {
+            out.push(directory.join(format!("{stem}.sav")));
+        }
         out.push(directory.join(format!("{stem}.srm")));
+        if is_ps1 {
+            for ext in ["mcr", "mcd"] {
+                out.push(directory.join(format!("{stem}.{ext}")));
+            }
+            out.push(directory.join(format!("{stem}_1.mcd")));
+        }
     }
     // Android's handheld view: `<player>/states/<key>/<stem>` has its battery save in `<player>/saves/<key>/`.
     let base = crate::slots::base_at(system, rom);
     if let (Some(key), Some(states)) = (base.parent(), base.parent().and_then(Path::parent)) {
         if states.file_name().is_some_and(|n| n == "states") {
             if let (Some(player), Some(key)) = (states.parent(), key.file_name()) {
-                out.push(player.join("saves").join(key).join(format!("{stem}.srm")));
+                let saves_dir = player.join("saves").join(key);
+                out.push(saves_dir.join(format!("{stem}.srm")));
+                if is_ps1 {
+                    for ext in ["mcr", "mcd"] {
+                        out.push(saves_dir.join(format!("{stem}.{ext}")));
+                    }
+                    out.push(saves_dir.join(format!("{stem}_1.mcd")));
+                }
             }
         }
     }
     if let Some(dir) = rom.parent() {
         for ext in ["srm", "sav", "eep", "dsv", "SRM", "SAV", "DSV"] {
             out.push(dir.join(format!("{stem}.{ext}")));
+        }
+        if is_ps1 {
+            for ext in ["mcr", "mcd", "MCR", "MCD"] {
+                out.push(dir.join(format!("{stem}.{ext}")));
+            }
+            out.push(dir.join(format!("{stem}_1.mcd")));
         }
     }
     out
@@ -82,10 +105,38 @@ fn save_of_for(data_dir: &Path, system: &str, rom: &Path) -> Option<(PathBuf, (u
     save_places_for(system, rom, &patches).into_iter().filter_map(|p| Some((stamp(&p)?, p))).max_by_key(|(at, _)| at.1).map(|(at, p)| (p, at))
 }
 
+/// Header line in `case-knows.tsv` tagging the release table signature that produced negative `-` entries.
+const RELEASES_HEADER: &str = "# releases\t";
+
 fn stamp(path: &Path) -> Option<(u64, u64)> {
-    let m = crate::background_io::metadata(path).ok().filter(|m| m.is_file())?;
-    let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    Some((m.len(), mtime))
+    let m = crate::background_io::metadata(path).ok()?;
+    crate::background_io::metadata_stamp(&m)
+}
+
+fn is_disc_sheet(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue") || e.eq_ignore_ascii_case("m3u"))
+}
+
+fn combine_sheet_stamp(sheet: (u64, u64), track: (u64, u64)) -> (u64, u64) {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for part in [sheet.0, sheet.1, track.0, track.1] {
+        for b in part.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    (track.0, h)
+}
+
+fn rom_stamp(rom: &Path) -> Option<(u64, u64)> {
+    let sheet_at = stamp(rom)?;
+    if !is_disc_sheet(rom) {
+        return Some(sheet_at);
+    }
+    let stop = || crate::background_io::paused();
+    let resolved = crate::disc_serial::resolve_for(crate::disc_serial::Family::PlayStation, rom, &stop).ok().flatten();
+    let track_at = resolved.as_ref().and_then(|r| crate::background_io::metadata_stamp(r.metadata())).unwrap_or((0, 0));
+    Some(combine_sheet_stamp(sheet_at, track_at))
 }
 
 /// What is known of one ROM: its stamp, the release (None: not one read), what the save's reads remember.
@@ -103,8 +154,10 @@ pub struct Reading {
     known: HashMap<PathBuf, Known>,
     /// The identify cache, loaded at the first ROM it may know.
     identify: Option<crate::rom_id::Cache>,
-    /// The last answer per ROM and the save's stamp it was read at.
-    read: HashMap<PathBuf, ((PathBuf, (u64, u64)), Option<Progress>)>,
+    /// The PlayStation disc serial cache, loaded at the first PS1 disc it may know.
+    discs: Option<crate::disc_serial::Cache>,
+    /// The last answer per ROM, keyed by its release identity and the save's path and stamp.
+    read: HashMap<PathBuf, (((case_knows::Kind, u32), PathBuf, (u64, u64)), (Option<Progress>, Option<Arc<ProgressCard>>))>,
     dirty: bool,
     /// Where each ROM's pictures are, by its stamp, as the cache line has it (`Places::line`, `GbPlaces::line`, or `zelda <sheet> <palette>`);
     /// None: looked, none there.
@@ -117,12 +170,24 @@ pub struct Reading {
 impl Reading {
     pub fn new(data_dir: &Path) -> Reading {
         let text = crate::background_io::read_to_string(cache_path(data_dir)).unwrap_or_default();
+        let current_sig = case_knows::releases_signature();
+        let file_sig = text
+            .lines()
+            .find_map(|l| l.strip_prefix(RELEASES_HEADER))
+            .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok());
+        let negatives_valid = file_sig == Some(current_sig);
+        let mut dropped_negatives = false;
         let known = text
             .lines()
+            .filter(|l| !l.starts_with('#'))
             .filter_map(|l| {
                 let f: Vec<&str> = l.splitn(6, '\t').collect();
                 let [size, mtime, crc, current, prints, path] = f[..] else { return None };
                 let release = u32::from_str_radix(crc, 16).ok();
+                if release.is_none() && !negatives_valid {
+                    dropped_negatives = true;
+                    return None;
+                }
                 let current = current.parse().ok();
                 let prints = prints.split(',').filter(|p| !p.is_empty()).filter_map(|p| u32::from_str_radix(p, 16).ok()).collect();
                 Some((PathBuf::from(path), Known { rom: (size.parse().ok()?, mtime.parse().ok()?), release, memory: Memory { prints, current } }))
@@ -137,7 +202,7 @@ impl Reading {
                 Some((PathBuf::from(path), ((size.parse().ok()?, mtime.parse().ok()?), (places != "-").then(|| places.to_string()))))
             })
             .collect();
-        Reading { data_dir: data_dir.to_path_buf(), known, places, ..Default::default() }
+        Reading { data_dir: data_dir.to_path_buf(), known, places, dirty: dropped_negatives, ..Default::default() }
     }
 
     /// Writes the caches when something changed (`fsutil::write_atomic`).
@@ -168,15 +233,48 @@ impl Reading {
             })
             .collect();
         lines.sort();
+        let mut out = format!("{RELEASES_HEADER}{:016X}\n", case_knows::releases_signature());
+        for line in lines {
+            out.push_str(&line);
+        }
         let path = cache_path(&self.data_dir);
-        if path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::fsutil::write_atomic(&path, lines.concat().as_bytes()).is_ok() {
+        if path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::fsutil::write_atomic(&path, out.as_bytes()).is_ok() {
             self.dirty = false;
         }
     }
 
+    fn record_known(&mut self, rom: &Path, at: (u64, u64), release: Option<&'static Release>) {
+        let crc = release.map(|r| r.crc);
+        let same_release = self.known.get(rom).is_some_and(|prev| prev.release.is_some() && prev.release == crc);
+        let memory = if same_release {
+            self.known.get(rom).map(|prev| prev.memory.clone()).unwrap_or_default()
+        } else {
+            self.read.remove(rom);
+            Memory::default()
+        };
+        self.known.insert(rom.to_path_buf(), Known { rom: at, release: crc, memory });
+        self.dirty = true;
+    }
+
     /// The release `rom` is, by its checksum: the identify cache's, else worked out here (and kept).
     fn release(&mut self, system: &str, rom: &Path) -> Option<&'static Release> {
-        let at = stamp(rom)?;
+        let is_ps1 = matches!(system, "psx" | "ps1" | "playstation");
+        let is_sheet = is_ps1 && is_disc_sheet(rom);
+        let sheet_at = stamp(rom)?;
+        let stop = || crate::background_io::paused();
+        let mut resolved = if is_sheet {
+            let r = crate::disc_serial::resolve_for(crate::disc_serial::Family::PlayStation, rom, &stop).ok().flatten();
+            crate::background_io::check().ok()?;
+            r
+        } else {
+            None
+        };
+        let at = if is_sheet {
+            let track_at = resolved.as_ref().and_then(|r| crate::background_io::metadata_stamp(r.metadata())).unwrap_or((0, 0));
+            combine_sheet_stamp(sheet_at, track_at)
+        } else {
+            sheet_at
+        };
         if let Some(k) = self.known.get(rom).filter(|k| k.rom == at) {
             return k.release.and_then(|crc| case_knows::release(crc, None));
         }
@@ -186,8 +284,35 @@ impl Reading {
             let read = crate::background_io::open(rom).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header));
             let release = read.ok().and_then(|_| case_knows::ds_key(&header)).and_then(|k| case_knows::release(k, None));
             crate::background_io::check().ok()?;
-            self.known.insert(rom.to_path_buf(), Known { rom: at, release: release.map(|r| r.crc), memory: Memory::default() });
-            self.dirty = true;
+            self.record_known(rom, at, release);
+            return release;
+        }
+        // A PlayStation 1 disc by its disc serial (`disc_serial` + `case_knows::ps1_key`), never hashing the whole disc.
+        if is_ps1 {
+            if self.discs.is_none() {
+                let cache = crate::disc_serial::Cache::load(&self.data_dir);
+                crate::background_io::check().ok()?;
+                self.discs = Some(cache);
+            }
+            if !is_sheet {
+                resolved = crate::disc_serial::resolve_for(crate::disc_serial::Family::PlayStation, rom, &stop).ok().flatten();
+                crate::background_io::check().ok()?;
+            }
+            let cached = match &resolved {
+                Some(res) => self.discs.as_ref().and_then(|c| c.serial_for_meta(rom, res.metadata())),
+                None => self.discs.as_ref().and_then(|c| c.serial(rom, rom)),
+            };
+            let serial = match cached {
+                Some(s) => s,
+                None if self.no_hashing => return None,
+                None => match resolved {
+                    Some(res) => crate::disc_serial::serial_from_resolved(crate::disc_serial::Family::PlayStation, res, &stop).ok().flatten(),
+                    None => crate::disc_serial::serial_for(system, rom, &stop).ok().flatten(),
+                },
+            };
+            crate::background_io::check().ok()?;
+            let release = serial.as_deref().and_then(case_knows::ps1_key).and_then(|k| case_knows::release(k, None));
+            self.record_known(rom, at, release);
             return release;
         }
         // The identify cache's sum first (it has read the file already); else read it through here, only when its size
@@ -201,20 +326,20 @@ impl Reading {
         let identify = self.identify.as_ref()?;
         let sums = match identify.sums_of(rom, at) {
             Some(sums) => sums,
-            None if !self.no_hashing && case_knows::worth_checking(system, at.0, zip) => crate::rom_id::checksums(system, rom).ok()?,
+            None if self.no_hashing => return None,
+            None if case_knows::worth_checking(system, at.0, zip) => crate::rom_id::checksums(system, rom).ok()?,
             None => None,
         };
         crate::background_io::check().ok()?;
         let release = sums.and_then(|s| case_knows::release(s.crc, s.alt));
-        self.known.insert(rom.to_path_buf(), Known { rom: at, release: release.map(|r| r.crc), memory: Memory::default() });
-        self.dirty = true;
+        self.record_known(rom, at, release);
         release
     }
 
     /// Whether answering for `rom` reads no more than its save and a few hundred bytes of it: the ROM and where its
     /// pictures are (if it has any) are known at its size and time.
     pub fn cheap(&self, rom: &Path) -> bool {
-        let at = stamp(rom);
+        let at = rom_stamp(rom);
         let known = self.known.get(rom).filter(|k| Some(k.rom) == at);
         let pictures = known.and_then(|k| k.release).and_then(|c| case_knows::release(c, None)).is_some_and(|r| case_knows_art::has_pictures(r.kind));
         known.is_some() && (!pictures || self.places.get(rom).is_some_and(|(s, _)| Some(*s) == at))
@@ -278,33 +403,64 @@ impl Reading {
     /// Where the player is in `rom`, from its battery save; None when it isn't a game read, has no save, or the save
     /// says nothing for sure.
     pub fn progress(&mut self, system: &str, rom: &Path) -> Option<Progress> {
-        let (save, _) = save_of_for(&self.data_dir, system, rom)?;
-        self.progress_from_save(system, rom, &save)
+        self.progress_with_card(system, rom).0
+    }
+
+    /// Reads both the compact [`Progress`] line and the structured [`ProgressCard`] for `rom`.
+    pub fn progress_with_card(&mut self, system: &str, rom: &Path) -> (Option<Progress>, Option<Arc<ProgressCard>>) {
+        let Some((save, _)) = save_of_for(&self.data_dir, system, rom) else {
+            return (None, None);
+        };
+        self.progress_from_save_with_card(system, rom, &save)
     }
 
     /// A host with document-backed ROMs can name the battery save directly. ROM verification and the
     /// parser are the same as for the shelf's ordinary filesystem reader.
     pub fn progress_from_save(&mut self, system: &str, rom: &Path, save: &Path) -> Option<Progress> {
+        self.progress_from_save_with_card(system, rom, save).0
+    }
+
+    /// Reads both [`Progress`] and [`ProgressCard`] from an explicit battery save path.
+    pub fn progress_from_save_with_card(&mut self, system: &str, rom: &Path, save: &Path) -> (Option<Progress>, Option<Arc<ProgressCard>>) {
         // Only what was checked against the games themselves (`Release::verified`).
-        let release = self.release(system, rom).filter(|r| r.verified())?;
-        let at = stamp(save)?;
+        let Some(release) = self.release(system, rom).filter(|r| r.verified()) else {
+            return (None, None);
+        };
+        let release_id = (release.kind, release.crc);
+        let Some(at) = stamp(save) else {
+            return (None, None);
+        };
         let save = save.to_path_buf();
         if let Some((seen, answer)) = self.read.get(rom) {
-            if *seen == (save.clone(), at) {
+            if *seen == (release_id, save.clone(), at) {
                 return answer.clone();
             }
         }
-        let bytes = if at.0 <= MAX_SAVE { crate::background_io::read(&save).ok()? } else { Vec::new() };
+        if at.0 > MAX_SAVE {
+            self.read.insert(rom.to_path_buf(), ((release_id, save, at), (None, None)));
+            return (None, None);
+        }
+        let Ok(Some((handle_at, bytes))) = crate::background_io::read_regular_bounded(&save, MAX_SAVE) else {
+            return (None, None);
+        };
+        if handle_at != at {
+            if let Some((seen, answer)) = self.read.get(rom) {
+                if *seen == (release_id, save.clone(), handle_at) {
+                    return answer.clone();
+                }
+            }
+        }
         let before = self.known.get(rom).map(|k| k.memory.clone());
-        let (answer, memory) = case_knows::read(release, &bytes, before.as_ref());
+        let (answer, card, memory) = case_knows::read_with_card(release, &bytes, before.as_ref());
+        let card = card.map(Arc::new);
         if let Some(k) = self.known.get_mut(rom) {
             if k.memory != memory {
                 k.memory = memory;
                 self.dirty = true;
             }
         }
-        self.read.insert(rom.to_path_buf(), ((save, at), answer.clone()));
-        answer
+        self.read.insert(rom.to_path_buf(), ((release_id, save, handle_at), (answer.clone(), card.clone())));
+        (answer, card)
     }
 }
 
@@ -336,7 +492,7 @@ impl Drop for Reader {
 
 impl Reader {
     /// `done` runs on the thread for every answer. Requests made while a game runs wait until it is over.
-    pub fn start(data_dir: PathBuf, done: impl Fn(Ask, Option<Progress>, Option<Art>) + Send + 'static) -> Reader {
+    pub fn start(data_dir: PathBuf, done: impl Fn(Ask, Option<Progress>, Option<Arc<ProgressCard>>, Option<Art>) + Send + 'static) -> Reader {
         let queue: Arc<(Mutex<ReaderQueue>, Condvar)> = Arc::default();
         let worker = queue.clone();
         let _ = std::thread::Builder::new().name("case-knows".into()).spawn(move || {
@@ -386,12 +542,12 @@ impl Reader {
                     reading = crate::background_io::job(|| Reading::new(&data_dir));
                 }
                 let answer = reading.as_mut().and_then(|reading| crate::background_io::job(|| {
-                    let progress = reading.progress(&ask.0, &ask.1);
+                    let (progress, card) = reading.progress_with_card(&ask.0, &ask.1);
                     let art = progress.as_ref().and_then(|p| reading.art(&ask.1, p));
-                    (progress, art)
+                    (progress, card, art)
                 }));
-                if let Some((progress, art)) = answer {
-                    done(ask, progress, art);
+                if let Some((progress, card, art)) = answer {
+                    done(ask, progress, card, art);
                 } else {
                     let (lock, _) = &*worker;
                     let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -501,7 +657,7 @@ mod tests {
         let save = rom.with_extension("srm");
         std::fs::write(&save, saves::gen3_save(Kind::Emerald, &[("TORCHIC", 12, false)], 1, (2, 5), 4)).unwrap();
         let (tx, rx) = mpsc::channel();
-        let reader = Reader::start(data, move |_, progress, _| { let _ = tx.send(progress); });
+        let reader = Reader::start(data, move |_, progress, _, _| { let _ = tx.send(progress); });
         let timeout = crate::testutil::timeout(std::time::Duration::from_secs(3));
         reader.request("gba", &rom);
         assert!(rx.recv_timeout(timeout).unwrap().is_some());
@@ -699,7 +855,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
-        let reader = Reader::start(dir.path().to_path_buf(), move |ask, _, _| {
+        let reader = Reader::start(dir.path().to_path_buf(), move |ask, _, _, _| {
             let _ = tx.send(ask);
         });
         let rom = dir.path().join("missing.gba");

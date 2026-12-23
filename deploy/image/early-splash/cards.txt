@@ -32,6 +32,9 @@ H700 rg35xx-sp-ddr3 rg35xx-sp
 H700 rg40xx-v-v2 rg40xx-v
 H700 rg35xx-sp-v2-ddr3 rg35xx-sp
 H700 rgcubexx-ddr3 rgcubexx
+H700 rg35xx-h-ddr3 rg35xx-h
+H700 rg35xx-h-r6 rg35xx-h
+H700 rg35xx-h-r6-ddr3 rg35xx-h
 SM8550 odin2-mini odin2mini
 SM8550 odin2 odin2
 SM8550 odin2-portal odin2portal

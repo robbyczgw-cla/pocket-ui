@@ -43,6 +43,9 @@ pub enum StartOutcome {
     Rejected,
     NoFrame,
     Shown,
+    /// BaseOS native PICO-8 failed runtime binary or checksum validation (pre-spawn or wrapper exit 78).
+    /// Normal carts retry once as a full hosted `pocket-core` (`fake08`) session; Splore stays native.
+    NativeBinaryInvalid,
 }
 
 /// Includes Auto, crash-recovery copies, manual slots, undo and Earlier: automatic fallback must not hide any of them.

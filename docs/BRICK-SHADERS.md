@@ -24,7 +24,7 @@ and after, and the two must differ; the box of what is not black must be what th
 | Fullscreen | 1024 by 768 |
 | Sharpness Soft | differs from Sharp |
 | Sharpness Crisp | differs from Sharp at Aspect (at a whole-number scale Crisp is Sharp: the choice has nothing to add there) |
-| Effect LCD grid, SimpleTex, Pixel Transparency, Scanlines, CRT, Trinitron | each differs from None |
+| Effect LCD grid, SimpleTex, Pixel Transparency, CRT Phosphor, Scanlines, CRT, Trinitron | each differs from None |
 | LCD colours (GBA, under LCD grid, SimpleTex or Pixel Transparency) | differs from the same effect without it |
 | Frame: Auto, Ambient, Shell, Brick, Pocket slim, Clamshell, Wide, Gloss, Swan, Watch, Goggles, CRT, Studio monitor, Portable TV, Woodgrain, Arcade, Glow | each differs from no frame |
 | Frame colours: shell (6), brick (5), pocket (1), clamshell (3), swan (1), watch (1), TV cabinet (1) | each differs from the frame's default |

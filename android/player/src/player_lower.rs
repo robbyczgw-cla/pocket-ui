@@ -25,8 +25,40 @@ use pocket_ui::{
 };
 use std::{
     cell::RefCell,
-    sync::{atomic::AtomicU64, Arc, Mutex, OnceLock},
+    path::PathBuf,
+    sync::{atomic::AtomicU64, mpsc, Arc, Mutex, OnceLock},
 };
+
+/// Single background IO worker for debounced Schema v2 guide bookmarks sent from `LowerManualView`.
+/// Keeps both the Android UI thread and the player GL thread 100% free of disk I/O.
+static BOOKMARK_WRITER: OnceLock<Mutex<mpsc::Sender<(PathBuf, String, PathBuf, String)>>> = OnceLock::new();
+
+fn bookmark_writer() -> &'static Mutex<mpsc::Sender<(PathBuf, String, PathBuf, String)>> {
+    BOOKMARK_WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(PathBuf, String, PathBuf, String)>();
+        let _ = std::thread::Builder::new().name("guide-bookmark-io".into()).spawn(move || {
+            while let Ok(mut job) = rx.recv() {
+                // Coalesce back-to-back updates for the same game so rapid bursts perform one atomic write.
+                while let Ok(newer) = rx.try_recv() {
+                    if newer.1 == job.1 && newer.2 == job.2 {
+                        job = newer;
+                    } else {
+                        let (data_dir, sys, rom, json) = job;
+                        if let Err(err) = pocket_ui::guide_bookmark::apply_bookmark_json(&data_dir, &sys, &rom, &json) {
+                            log::warn!("lower display: failed to save guide bookmark: {err}");
+                        }
+                        job = newer;
+                    }
+                }
+                let (data_dir, sys, rom, json) = job;
+                if let Err(err) = pocket_ui::guide_bookmark::apply_bookmark_json(&data_dir, &sys, &rom, &json) {
+                    log::warn!("lower display: failed to save guide bookmark: {err}");
+                }
+            }
+        });
+        Mutex::new(tx)
+    })
+}
 
 thread_local! {
     static LOWER: RefCell<Option<LowerDeck>> = const { RefCell::new(None) };
@@ -275,6 +307,28 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeCompanionClose(_
     });
     if let Some(slot) = PICTURES.get() {
         slot.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// Persists a debounced Schema v2 reading bookmark from Android's `LowerManualView` asynchronously on the
+/// dedicated `guide-bookmark-io` thread (zero GL or UI thread disk I/O). `game_key` is `"<system>\n<rom_path>"`.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerSecond_nativeSaveGuideBookmark(
+    mut env: EnvUnowned,
+    _: JClass,
+    game_key: JString,
+    bookmark_json: JString,
+) {
+    let (key, json) = env
+        .with_env(|env| Ok::<_, jni::errors::Error>((super::string(env, &game_key), super::string(env, &bookmark_json))))
+        .resolve::<LogErrorAndDefault>();
+    let Some((system, rom)) = key.split_once('\n') else { return };
+    if system.is_empty() || rom.is_empty() || json.trim().is_empty() {
+        return;
+    }
+    let data_dir = pocket_ui::platform::data_dir();
+    if let Ok(tx) = bookmark_writer().lock() {
+        let _ = tx.send((data_dir, system.to_string(), PathBuf::from(rom), json));
     }
 }
 

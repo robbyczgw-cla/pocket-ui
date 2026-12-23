@@ -302,6 +302,7 @@ async function route() {
       case "more": tab("more"); return window.PocketMediaUpdate ? await window.PocketMediaUpdate.moreView() : libraryView();
       case "photos": tab("more"); return window.PocketMediaUpdate ? await window.PocketMediaUpdate.photosView() : libraryView();
       case "updates": tab("more"); return window.PocketMediaUpdate ? await window.PocketMediaUpdate.updatesView() : libraryView();
+      case "customize": tab("more"); return window.PocketCustomize ? await window.PocketCustomize.customizeView() : libraryView();
       case "forget": return await forget();
       default: tab("library"); return libraryView();
     }

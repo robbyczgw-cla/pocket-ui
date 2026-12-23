@@ -179,6 +179,16 @@ impl App {
         self.kids.normal.unwrap_or((self.theme, self.remember_quit))
     }
 
+    /// Updates the stored grown-up look and Quit setting (when reloading `settings.json` live).
+    pub(crate) fn kids_set_saved_settings(&mut self, theme: super::Theme, remember_quit: bool) {
+        if self.kids.entered {
+            self.kids.normal = Some((theme, remember_quit));
+        } else {
+            self.theme = theme;
+            self.remember_quit = remember_quit;
+        }
+    }
+
     fn kids_enter(&mut self) {
         self.leave = None;
         self.kids.entered = true;
@@ -674,7 +684,10 @@ impl App {
                 self.open_menu();
             }
         }
-        self.request_redraw();
+        // The shelf's or the pause menu's minutes; behind a game nobody sees them.
+        if self.running.is_none() || self.menu.is_some() {
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn kids_animating(&self) -> bool {

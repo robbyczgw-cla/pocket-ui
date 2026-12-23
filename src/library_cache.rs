@@ -2,7 +2,7 @@
 //! page cache (every power-on) shows the shelf without first listing every ROM folder on the card (205 ms of the
 //! Mini V2's 319 ms to the first frame, 332 games in 23 systems; docs/ARCHITECTURE.md, Start).
 //!
-//! * [`start`]: the list for the first frame: the cache when it belongs to this es_systems.cfg (path, mtime, size),
+//! * [`start`]: the list for the first frame: the cache when it belongs to this es_systems.cfg (path, sha256, len),
 //!   and this cache format ([`VERSION`]), also from another version of pocket-ui (the rescan then rewrites it);
 //!   otherwise the folders are read as before (`library::load`), which is also what a first boot does.
 //! * [`rescan`]: after the first frame the folders are read again on a thread; only a list that differs from the
@@ -37,7 +37,8 @@ const DIR_COARSE_SECS: i64 = 2;
 /// missing is left out: a list of format 1 would show the old names until the rescan swapped them.
 /// 3 (2026-10-27): a file name with no capital letter is cased for the shelf ("Libbet and the Magic Floor").
 /// 4 (2026-11-26): a console sold under regional names is one shelf with its other folders as parts (`region_pairs`).
-pub const VERSION: u32 = 4;
+/// 5: the key fingerprints es_systems.cfg by SHA-256 and byte length instead of modification time.
+pub const VERSION: u32 = 5;
 /// `0` switches the cache off.
 pub const ENV: &str = "POCKETUI_LIBRARY_CACHE";
 
@@ -48,25 +49,42 @@ pub struct Key {
     /// pocket-ui's version: an update may read the folders differently.
     pub app: String,
     pub es_systems: String,
-    pub mtime: i64,
-    pub mtime_ns: i64,
+    #[serde(default)]
+    pub sha256: String,
     pub len: u64,
 }
 
 impl Key {
     /// The key of `es_systems` as it is now; None when it can't be read (then there is nothing to cache either).
     pub fn now(es_systems: &Path) -> Option<Key> {
-        use std::os::unix::fs::MetadataExt;
-        let m = crate::background_io::metadata(es_systems).ok()?;
+        let (sha256, len) = es_systems_fingerprint(es_systems)?;
         Some(Key {
             version: VERSION,
             app: crate::update::app_version().to_string(),
             es_systems: es_systems.to_string_lossy().into_owned(),
-            mtime: m.mtime(),
-            mtime_ns: m.mtime_nsec(),
-            len: m.len(),
+            sha256,
+            len,
         })
     }
+}
+
+fn es_systems_fingerprint(path: &Path) -> Option<(String, u64)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = crate::background_io::open_regular_until(path, false, || false).ok()??;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    let mut len = 0u64;
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        len = len.saturating_add(n as u64);
+    }
+    let sha256 = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Some((sha256, len))
 }
 
 /// Whether the cache is used (`POCKETUI_LIBRARY_CACHE` is not `0`).
@@ -275,6 +293,10 @@ pub fn difference(old: &[System], new: &[System]) -> String {
 /// The message for a game whose file is gone (deleted or moved since the list was read); None while it is there.
 pub fn missing_game(name: &str, path: &Path) -> Option<String> {
     if path.exists() || path.as_os_str().is_empty() {
+        return None;
+    }
+    // BaseOS synthesizes a read-only Splore shelf entry without writing Splore.png onto FAT32.
+    if crate::device::baseos_host() && crate::hostsys::is_installed_splore(path) {
         return None;
     }
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -684,7 +706,7 @@ mod tests {
         for (what, other) in [
             ("format", Key { version: VERSION + 1, ..key.clone() }),
             ("size", Key { len: key.len + 1, ..key.clone() }),
-            ("mtime", Key { mtime: key.mtime - 10, ..key.clone() }),
+            ("sha256", Key { sha256: "0".repeat(64), ..key.clone() }),
             ("another es_systems.cfg", Key { es_systems: "/elsewhere/es_systems.cfg".into(), ..key.clone() }),
         ] {
             write(&f.data(), &other, &systems).unwrap();
@@ -697,6 +719,48 @@ mod tests {
         let cfg = std::fs::read_to_string(f.es()).unwrap();
         std::fs::write(f.es(), format!("{cfg}\n")).unwrap();
         assert_eq!(read(&f.data(), &Key::now(&f.es()).unwrap()), Err("es_systems.cfg changed".into()));
+    }
+
+    #[test]
+    fn same_es_systems_content_with_new_mtime_hits_cache_and_changed_content_misses() {
+        let f = Fixture::new("content-key");
+        let Ok(Start::Scanned { systems, key: Some(key) }) = start(&f.data(), &f.es()) else {
+            panic!("first start reads from the folders");
+        };
+        write(&f.data(), &key, &systems).unwrap();
+
+        // Rewrite with identical content and a different modification time: must stay a cache hit.
+        let cfg = std::fs::read(f.es()).unwrap();
+        let bumped = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new().write(true).open(f.es()).unwrap();
+        file.set_modified(bumped).unwrap();
+        drop(file);
+        match start(&f.data(), &f.es()).unwrap() {
+            Start::Cached { systems: cached, .. } => assert_eq!(cached, systems),
+            other => panic!("same es_systems.cfg content with new mtime must hit cache, got {other:?}"),
+        }
+
+        // Replace with different content of the exact same byte length and the exact same mtime: must miss.
+        let mut changed = cfg.clone();
+        let pos = changed.windows(b"Game Boy Advance".len()).position(|w| w == b"Game Boy Advance").unwrap();
+        changed[pos..pos + b"Game Boy Advance".len()].copy_from_slice(b"Game Boy Changed");
+        assert_eq!(changed.len(), cfg.len());
+        std::fs::write(f.es(), &changed).unwrap();
+        std::fs::OpenOptions::new().write(true).open(f.es()).unwrap().set_modified(bumped).unwrap();
+        match start(&f.data(), &f.es()).unwrap() {
+            Start::Scanned { .. } => {}
+            other => panic!("changed es_systems.cfg content with same len and mtime must miss cache, got {other:?}"),
+        }
+
+        // Legacy version-4 cache JSON (with mtime/mtime_ns, no sha256) cleanly misses as an old format.
+        let legacy = format!(
+            "{{\"version\":4,\"app\":\"{}\",\"es_systems\":\"{}\",\"mtime\":1,\"mtime_ns\":2,\"len\":{}}}\n[]",
+            crate::update::app_version(),
+            f.es().display(),
+            changed.len()
+        );
+        std::fs::write(path(&f.data()), legacy).unwrap();
+        assert_eq!(read(&f.data(), &Key::now(&f.es()).unwrap()), Err("cache format 4 (this version reads 5)".into()));
     }
 
     #[test]

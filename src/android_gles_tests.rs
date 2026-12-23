@@ -1329,6 +1329,7 @@ mod player_lower_core_tests {
             picture_gen: 1,
             half: Some(Half::Bottom),
             variant: (Sharpness::Sharp, Effect::None, false),
+            pt_strength: crate::picture_fx::PtStrength::Authentic,
             upscaled_3d: false,
             has_last: true,
             surface: Some((1, (1920, 1080))),
@@ -1365,12 +1366,17 @@ mod player_lower_core_tests {
         tracker.record_result(key_swapped, true);
 
         // While paused (`ticks == 0`), changing shader variant redraws immediately.
-        let key_shader = LowerPresentKey { variant: (Sharpness::Sharp, Effect::Crt, false), ..key_swapped };
+        let key_shader = LowerPresentKey { variant: (Sharpness::Sharp, Effect::PixelTransparency, false), ..key_swapped };
         assert!(tracker.should_draw(0, key_shader, false));
         tracker.record_result(key_shader, true);
 
+        // Changing Pixel Transparency strength redraws the lower screen immediately too.
+        let key_pt = LowerPresentKey { pt_strength: crate::picture_fx::PtStrength::Subtle, ..key_shader };
+        assert!(tracker.should_draw(0, key_pt, false));
+        tracker.record_result(key_pt, true);
+
         // While paused (`ticks == 0`), resizing the lower surface redraws immediately.
-        let key_resized = LowerPresentKey { surface: Some((1, (1080, 1920))), ..key_shader };
+        let key_resized = LowerPresentKey { surface: Some((1, (1080, 1920))), ..key_pt };
         assert!(tracker.should_draw(0, key_resized, false));
         tracker.record_result(key_resized, true);
 

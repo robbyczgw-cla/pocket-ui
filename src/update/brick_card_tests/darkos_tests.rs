@@ -31,7 +31,7 @@ fn darkos_reuses_unchanged_parts_without_download_and_the_real_boot_restores_the
     let rel = port_package(&dir, "2", true);
     let url = format!("file://{}/update.json", dir.display());
     super::super::brick::install_folder_with(&TOOLS, &rel, &url, &p, &Cancel::new(), &|_| {}, &plenty,
-        &crate::untar::unpack_file_skipping, true).unwrap();
+        &crate::untar::unpack_file_skipping, super::super::brick::Folder::Darkos).unwrap();
     assert_eq!(release_of(&p, "app"), "2");
     assert_eq!(std::fs::metadata(p.join("app/port-data/systems.py")).unwrap().ino(), inode);
     assert_eq!(players_files(&p), before, "saves, settings and games stay untouched");
@@ -51,7 +51,7 @@ fn darkos_refuses_a_brick_package_before_activation() {
     let rel = port_package(&dir, "2", false);
     let url = format!("file://{}/update.json", dir.display());
     let error = super::super::brick::install_folder_with(&TOOLS, &rel, &url, &p, &Cancel::new(), &|_| {}, &plenty,
-        &crate::untar::unpack_file_skipping, true).unwrap_err();
+        &crate::untar::unpack_file_skipping, super::super::brick::Folder::Darkos).unwrap_err();
     assert!(error.contains("DARKOS-PORT"), "{error}");
     assert_eq!(release_of(&p, "app"), "1");
     assert!(!p.join("storage/pocket-ui/update-pending").exists());

@@ -342,7 +342,7 @@ pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
         Ok(req) => {
             // A game-file upload can take hours (a minute per read at most). Other requests, including cover
             // uploads, have the same short deadline as the head so slow bodies cannot keep a worker.
-            reader.get_mut().until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload" | "/api/table/upload") { None } else { Some(Instant::now() + ctx.deadline) };
+            reader.get_mut().until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload" | "/api/table/upload" | "/api/migration/bundle") { None } else { Some(Instant::now() + ctx.deadline) };
             let resp = respond(ctx, conn, &req, &mut reader);
             (resp, req.method == "HEAD", Some(format!("{} {}", req.method, req.path)))
         }
@@ -470,6 +470,12 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
         ("GET" | "HEAD", "/api/cover") => cover(ctx, req),
         ("POST", "/api/cover/change") => cover_edit::change(ctx, req, body, false),
         ("POST", "/api/cover/reset") => cover_edit::change(ctx, req, body, true),
+        ("GET" | "HEAD", "/api/themes") => Ok(super::customize::list_themes(ctx)),
+        ("POST", "/api/themes/upload") => super::customize::upload_theme(ctx, req, body),
+        ("POST", "/api/themes/delete") => super::customize::delete_theme(ctx, req, body),
+        ("GET" | "HEAD", "/api/frames") => Ok(super::customize::list_frames(ctx)),
+        ("POST", "/api/frames/upload") => super::customize::upload_frame(ctx, req, body),
+        ("POST", "/api/frames/delete") => super::customize::delete_frame(ctx, req, body),
         ("GET" | "HEAD", "/api/diagnostics") => Ok(diagnostics::download(&ctx.shared.data_dir)),
         ("GET" | "HEAD", "/api/diagnostics/status") => Ok(diagnostics::status(&ctx.shared.data_dir)),
         (_, "/api/shot") => shot(ctx, req),
@@ -502,6 +508,9 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
         ("POST", "/api/saves/check") => super::saves::check(ctx, req),
         ("POST", "/api/saves/upload") => Ok(super::saves::upload(ctx, req, body)),
         ("POST", "/api/saves/upload/start") => Ok(saves_upload_start(ctx, req, &who)),
+        (_, p) if p.starts_with("/api/migration/") && crate::device::android_profile() => Err(Response::error(400, "Migration bundles are only available on Linux handhelds.")),
+        ("GET" | "HEAD", "/api/migration/bundle.zip") => super::migration_bundle::download(ctx),
+        ("POST", "/api/migration/bundle") => Ok(super::migration_bundle::restore(ctx, req, body)),
         (_, "/api/pockets") => Ok(Response::json(200, &super::pockets::overview(ctx))),
         ("POST", p) if p.starts_with("/api/") => edit(ctx, p, req, body),
         _ => Err(Response::error(404, "Not found.")),

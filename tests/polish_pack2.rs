@@ -132,7 +132,7 @@ fn companion_awake_portraits_prewarm_off_ui_thread_and_keep_off_empty() {
             cmd.env("WAYLAND_DISPLAY", &s.path);
         }
         let out = cmd
-            .args(["--snapshot", "cozy:99", png.to_str().unwrap()])
+            .args(["--snapshot", "cozy:0::uu", png.to_str().unwrap()])
             .env("POCKETUI_MOCK", "1")
             .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
             .env("POCKETUI_LANG", "en")

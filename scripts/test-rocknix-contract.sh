@@ -50,6 +50,11 @@ ln -s /usr/bin/runemu.sh "$R/usr/bin/runemu-link"
 printf 'TRIPS_QUIET="1 2 3 4 5 6"\n' >"$R/usr/bin/fancontrol"
 printf 'system.language=en_US\nwifi.enabled=0\n' >"$R/usr/config/system/configs/system.cfg"
 : >"$R/usr/lib/libretro/gambatte_libretro.so"
+printf 'WAYLAND_DISPLAY=wayland-1\nXDG_RUNTIME_DIR=/var/run/0-runtime-dir\nSWAYSOCK="${XDG_RUNTIME_DIR}/sway-ipc.0.sock"\n' >"$R/etc/profile.d/050-sway.conf"
+printf 'After=sway.service\n' >"$R/usr/lib/systemd/system/essway.service"
+: >"$R/usr/bin/sway"
+: >"$R/usr/bin/swaymsg"
+: >"$R/usr/bin/grim"
 printf 'a\0/storage/.config/system.d\0b' >"$R/usr/lib/systemd/libsystemd-shared-255.so"
 printf 'xx\0GNU C Library (GNU libc) stable release version 2.41.\0yy' >"$R/usr/lib/libc.so.6"
 cat >"$R/usr/config/emulationstation/es_systems.cfg" <<'EOF'
@@ -82,6 +87,9 @@ file|the link to bin|launcher|bin/runemu.sh|
 file|one of two|os_compat|usr/lib/nothing;usr/bin/fancontrol|
 exec|runemu.sh through a link|spawn_game|usr/bin/runemu-link|
 grep|runemu.sh reads -P|spawn_game|usr/bin/runemu.sh|PLATFORM="\\\$\{ARGUMENTS##\*-P\}"
+grep|compositor display via alt|launcher|etc/profile.d/050-sway.conf;etc/profile.d/050-kwin.conf|WAYLAND_DISPLAY=wayland-1
+grep|essway comes after wm|launcher|usr/lib/systemd/system/essway.service|^After=.*(sway|kwin)\.service
+file|compositor bin|os_compat|usr/bin/sway;usr/bin/kwin_wayland|
 fn|get_setting|emu_choice|etc/profile.d/001-functions|get_setting
 fn|sway_fullscreen|none|etc/profile.d/001-functions|sway_fullscreen
 body|set_setting appends|system_cfg|etc/profile.d/001-functions:set_setting|echo "\\\$\{1\}=
@@ -124,10 +132,36 @@ has "glibc version" "ok      glibc: glibc 2.41"
 has "systemd version" "ok      systemd: systemd 255"
 has "a string in a binary file found through a pattern" 'ok      unit folder: "/storage/.config/system.d" in /usr/lib/systemd/libsystemd-shared-255.so'
 has "live rows are n/a on a folder" "n/a     system.cfg on the card: only on a running system"
-has "the summary" "rocknix-contract: 21 ok, 0 changed or missing, 1 n/a"
+has "the summary" "rocknix-contract: 24 ok, 0 changed or missing, 1 n/a"
 run -q --root "$R"
 hasnt "-q leaves out ok rows" "ok      gb"
 has "-q keeps the last line" "CONTRACT: ok"
+
+# 1b. KWin root passes the same dual-WM contract rows.
+rm -f "$R/etc/profile.d/050-sway.conf" "$R/usr/bin/sway" "$R/usr/bin/swaymsg" "$R/usr/bin/grim"
+printf 'WAYLAND_DISPLAY=wayland-1\nXDG_RUNTIME_DIR=/var/run/0-runtime-dir\nSDL_VIDEODRIVER=wayland\n' >"$R/etc/profile.d/050-kwin.conf"
+printf 'After=kwin.service\n' >"$R/usr/lib/systemd/system/essway.service"
+: >"$R/usr/bin/kwin_wayland"
+: >"$R/usr/bin/kwin-session"
+: >"$R/usr/bin/kscreen-doctor"
+run --root "$R"
+code "a KWin root keeping dual-WM promises exits 0" 0
+has "grep alternation matches second alternative (050-kwin.conf)" "ok      compositor display via alt: /etc/profile.d/050-kwin.conf:1:WAYLAND_DISPLAY=wayland-1"
+has "essway After=kwin.service passes" "ok      essway comes after wm: /usr/lib/systemd/system/essway.service:1:After=kwin.service"
+has "kwin_wayland satisfies compositor bin" "ok      compositor bin: /usr/bin/kwin_wayland"
+# Restore Sway files for step 2, then break grep alternation too.
+printf 'WAYLAND_DISPLAY=wayland-9\n' >"$R/etc/profile.d/050-kwin.conf"
+run --root "$R"
+code "broken grep alternation exits 1" 1
+has "broken grep alternation reports CHANGED with checked file" "CHANGED compositor display via alt: /etc/profile.d/050-kwin.conf has no line matching /WAYLAND_DISPLAY=wayland-1/"
+rm -f "$R/etc/profile.d/050-kwin.conf" "$R/usr/bin/kwin_wayland" "$R/usr/bin/kwin-session" "$R/usr/bin/kscreen-doctor"
+run --root "$R"
+has "missing grep alternatives reports MISSING both paths" "MISSING compositor display via alt: /etc/profile.d/050-sway.conf, /etc/profile.d/050-kwin.conf"
+printf 'WAYLAND_DISPLAY=wayland-1\n' >"$R/etc/profile.d/050-sway.conf"
+printf 'After=sway.service\n' >"$R/usr/lib/systemd/system/essway.service"
+: >"$R/usr/bin/sway"
+: >"$R/usr/bin/swaymsg"
+: >"$R/usr/bin/grim"
 
 # 2. Each kind broken once.
 rm "$R/usr/bin/fancontrol"

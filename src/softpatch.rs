@@ -522,6 +522,11 @@ fn shared_choices(data_dir: &Path) -> std::sync::Arc<BTreeMap<String, String>> {
     map
 }
 
+/// Drops the kept copy of `<data>/softpatches.json` after this process wrote it or restored it.
+pub fn invalidate_cache(data_dir: &Path) {
+    forget_choices(data_dir);
+}
+
 /// Drops the kept copy of `<data>/softpatches.json` after this process wrote it.
 fn forget_choices(data_dir: &Path) {
     if let Some(c) = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {

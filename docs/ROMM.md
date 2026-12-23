@@ -112,7 +112,7 @@ With Show games Downloaded, `library::load_with` keeps those games aside instead
 selection without the setting), one `System` per es_systems.cfg entry with its emulators, and publishes them with the
 paths (`romm_shelf::publish_off_shelf`, the same `Arc` while nothing changed). Search indexes them after the shelf's
 systems (`App::find_build_index`, made again when a read publishes another list: `find_off_shelf_check` on
-`RommNews::ScanDone`) and searches them only on SELECT (`SearchPage::with_off_shelf`, `all_romm`). A result opens its
+`RommNews::ScanDone`) and searches them only on R2 (`SearchPage::with_off_shelf`, `all_romm`). A result opens its
 card as `Item::OffShelf`, and a start goes by that system when the shelf has none (`App::off_shelf_system` in
 `queue_launch`); after such a game, the shelf is read again so the downloaded game stands on it. Quick settings' RomM
 games row (`quick::Row::RommGames`, `App::romm_quick_sync`) changes Show games through the same path as the page

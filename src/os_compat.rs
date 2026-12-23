@@ -231,6 +231,11 @@ pub const KNOWN_UI_START: &[(&str, &str, &str)] = &[
         "d6498b7f5dc09be4bd42615c48f7b98cdeec02b2fe4e8c25020854847bbfacc6",
         "ROCKNIX 20261001 and main 8b70f69",
     ),
+    (
+        "usr/bin/es_settings",
+        "4e39de626e62e38ca2df317ffca9683d462d1466eb16a1cc1e421832f63d4811",
+        "ROCKNIX next (kwin-env)",
+    ),
 ];
 
 /// ROCKNIX functions pocket-ui calls (fn_keys, emu_choice, the launcher) or imitates (system_cfg's `set_setting`).
@@ -260,6 +265,8 @@ pub struct Needs {
     pub dlopen: &'static [LibNeed],
     pub linked: Vec<Linked>,
     pub cores: Vec<Core>,
+    /// True when both the installed `pocket-kwin` bridge and a KWin-capable launcher are present.
+    pub has_kwin_bridge: bool,
     /// Something about pocket-ui itself that couldn't be read (shown as Info).
     pub notes: Vec<String>,
 }
@@ -272,6 +279,7 @@ impl Needs {
             dlopen: &[],
             linked: Vec::new(),
             cores: Vec::new(),
+            has_kwin_bridge: false,
             notes: Vec::new(),
         }
     }
@@ -315,9 +323,14 @@ impl Needs {
     /// What the installed pocket-ui (this program) and pocket-core (`<app_root>/pocket-core`) need.
     pub fn installed(app_root: &Path) -> Needs {
         let exe = std::env::current_exe().ok();
+        Self::installed_with_exe(app_root, exe.as_deref())
+    }
+
+    fn installed_with_exe(app_root: &Path, exe: Option<&Path>) -> Needs {
         let core = std::fs::canonicalize(app_root.join("pocket-core")).ok();
-        let read = |p: &Option<PathBuf>| p.as_ref().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-        let (ui, pc) = (read(&exe), read(&core));
+        let has_kwin_bridge = installed_kwin_ready(app_root);
+        let read = |p: Option<&Path>| p.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let (ui, pc) = (read(exe), read(core.as_deref()));
         let (linked, notes) = Needs::linked_of(&[("pocket-ui", &ui), ("pocket-core", &pc)]);
         let cores = crate::hostsys::routed_cores()
             .into_iter()
@@ -335,9 +348,35 @@ impl Needs {
             dlopen: DLOPEN,
             linked,
             cores,
+            has_kwin_bridge,
             notes,
         }
     }
+}
+
+/// True when the installation has both an executable `<app_root>/pocket-kwin` and a KWin-capable
+/// launcher (`<app_root>/run-pocket-ui.sh` defining `start_kwin_bridge`). A `pocket-kwin` binary
+/// sitting beside the running executable after an OTA is not enough because OTA updates do not update
+/// `run-pocket-ui.sh` or link `<app_root>/pocket-kwin`, and `deploy/run-pocket-ui.sh` requires `[ -x ]`.
+pub fn installed_kwin_ready(app_root: &Path) -> bool {
+    let bridge = app_root.join("pocket-kwin");
+    let Ok(meta) = std::fs::metadata(&bridge) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    let Ok(launcher) = std::fs::read_to_string(app_root.join("run-pocket-ui.sh")) else {
+        return false;
+    };
+    defines_function(&launcher, "start_kwin_bridge")
 }
 
 // ---- the new system ---------------------------------------------------------------------------------------------------
@@ -507,8 +546,15 @@ fn dotted(v: &[u32]) -> String {
 pub const KWIN_FINDING: &str =
     "this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202";
 
-/// What a KWin system lacks that `KWIN_FINDING` already says.
+/// What a KWin system lacks that `KWIN_FINDING` (or `KWIN_FILES` when `pocket-kwin` is present) replaces.
 const KWIN_WITHOUT: &[&str] = &["usr/bin/sway", "usr/bin/swaymsg", "usr/bin/grim"];
+
+/// What a ROCKNIX KWin system needs when `pocket-kwin` is installed.
+pub const KWIN_FILES: &[FileNeed] = &[
+    need(&["usr/bin/kwin_wayland"], "nothing could draw on the screen", Level::Blocks),
+    need(&["usr/bin/kwin-session"], "nothing could draw on the screen", Level::Blocks),
+    need(&["usr/bin/kscreen-doctor"], "nothing could draw on the screen", Level::Blocks),
+];
 
 /// Whether the system draws with KWin in place of sway: no `usr/bin/sway`, `usr/bin/kwin_wayland` there.
 fn is_kwin_system(sys: &dyn System) -> bool {
@@ -561,8 +607,15 @@ pub fn check(sys: &dyn System, needs: &Needs) -> Report {
     }
     let h700 = is_h700_system(sys);
     let kwin = is_kwin_system(sys);
-    if kwin {
+    if kwin && !needs.has_kwin_bridge {
         r.add(Level::Blocks, KWIN_FINDING);
+    }
+    if kwin && needs.has_kwin_bridge {
+        for f in KWIN_FILES {
+            if !f.any_of.iter().any(|p| resolve(sys, p).is_some_and(|p| sys.entry(&p).is_some())) {
+                r.add(f.level, format!("/{} is missing: {}", f.any_of[0], f.what));
+            }
+        }
     }
     for f in needs.files {
         if kwin && f.any_of.iter().any(|p| KWIN_WITHOUT.contains(p)) {
@@ -1094,6 +1147,7 @@ pub(crate) mod tests {
             dlopen: DLOPEN,
             linked,
             cores,
+            has_kwin_bridge: false,
             notes,
         }
     }
@@ -1247,6 +1301,62 @@ pub(crate) mod tests {
         assert_eq!(rep.blocking(), [KWIN_FINDING], "{}", rep.text());
         assert!(!rep.text().contains("sway is missing") && !rep.text().contains("grim"), "{}", rep.text());
         assert!(rep.refusal().unwrap().contains("doesn't support yet") && KWIN_FINDING.contains("20261202"));
+        // With pocket-kwin installed, a complete KWin system passes; missing kwin-session or kscreen-doctor blocks.
+        r.file("usr/bin/kwin_wayland", b"");
+        let mut with_bridge = needs("GLIBC_2.38", &[]);
+        with_bridge.has_kwin_bridge = true;
+        let rep = check(&sd, &with_bridge);
+        assert!(rep.blocking().iter().any(|t| t.contains("/usr/bin/kwin-session is missing")), "{}", rep.text());
+        assert!(rep.blocking().iter().any(|t| t.contains("/usr/bin/kscreen-doctor is missing")), "{}", rep.text());
+        assert!(!rep.blocking().contains(&KWIN_FINDING), "{}", rep.text());
+        r.file("usr/bin/kwin-session", b"");
+        r.file("usr/bin/kscreen-doctor", b"");
+        let rep = check(&sd, &with_bridge);
+        assert!(rep.blocking().is_empty(), "{}", rep.text());
+        assert!(rep.warnings().is_empty(), "{}", rep.text());
+
+        // Needs::installed only unlocks KWin when BOTH app_root/pocket-kwin AND a KWin-capable launcher are installed.
+        let app = Root::new("kwin-app");
+        let ota_dir = Root::new("kwin-ota-exe");
+        ota_dir.file("pocket-ui", b"x");
+        ota_dir.file("pocket-kwin", b"x");
+        let ota_exe = ota_dir.0.join("pocket-ui");
+        assert!(
+            !Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+            "pocket-kwin beside current_exe (OTA release folder) must not unlock KWin"
+        );
+        app.file("pocket-kwin", b"x");
+        assert!(
+            !Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+            "pocket-kwin without run-pocket-ui.sh must not unlock KWin"
+        );
+        app.file("run-pocket-ui.sh", b"#!/bin/sh\n# old launcher without KWin bridge\nkwin_notice() { :; }\n");
+        assert!(
+            !Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+            "old launcher lacking start_kwin_bridge must not unlock KWin"
+        );
+        let launcher_bytes = std::fs::read(crate::testutil::manifest_dir().join("deploy/run-pocket-ui.sh")).unwrap();
+        app.file("run-pocket-ui.sh", &launcher_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(app.0.join("pocket-kwin"), std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(
+                !Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+                "non-executable pocket-kwin (0644) must not unlock KWin because run-pocket-ui.sh requires [ -x ]"
+            );
+            std::fs::set_permissions(app.0.join("pocket-kwin"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(
+            Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+            "executable pocket-kwin + KWin-capable run-pocket-ui.sh unlocks KWin"
+        );
+        std::fs::remove_file(app.0.join("pocket-kwin")).unwrap();
+        assert!(
+            !Needs::installed_with_exe(&app.0, Some(&ota_exe)).has_kwin_bridge,
+            "KWin-capable launcher without app_root/pocket-kwin must not unlock KWin even if exe.parent() has it"
+        );
+
         // Without KWin either, the sway files are what is missing, as before.
         std::fs::remove_file(r.0.join("usr/bin/kwin_wayland")).unwrap();
         assert!(check(&sd, &needs("GLIBC_2.38", &[])).blocking().iter().any(|t| t.contains("/usr/bin/sway is missing")));
@@ -1362,11 +1472,11 @@ pub(crate) mod tests {
             data.sort();
             assert_eq!(data, known, "sha row of {file} vs os_compat::KNOWN_UI_START");
         }
-        // Every path of FILES and DLOPEN is a file or exec row.
+        // Every path of FILES, KWIN_FILES and DLOPEN is a file or exec row.
         let checked: Vec<&str> = rows.iter().filter(|r| r[0] == "file" || r[0] == "exec").flat_map(|r| r[3].split(';')).collect();
-        for need in FILES {
+        for need in FILES.iter().chain(KWIN_FILES.iter()) {
             for path in need.any_of {
-                assert!(checked.contains(path), "os_compat::FILES has {path}: add a file row to scripts/rocknix-contract.txt");
+                assert!(checked.contains(path), "os_compat::FILES/KWIN_FILES has {path}: add a file row to scripts/rocknix-contract.txt");
             }
         }
         for need in DLOPEN {

@@ -506,11 +506,12 @@ public class HandheldActivity extends PocketBase {
     /** What the next game hands its lower display for While playing (src/lower_reading.rs, `Reading::strings` then
      *  `Reading::colours` then the translated `LABELS`, one per line): kept until the next game's. */
     public String secondPlayerReading(String manual, String boxBack, String note, String title, String info, String controls,
-            String achievements, String map, String bg, String fg, String accent, String labels) {
+            String achievements, String map, String maps, String guideFiles, String bookmark, String gameKey,
+            String bg, String fg, String accent, String labels) {
         SecondDisplay s = second;
         if (s == null) return "";
         try {
-            s.playerReading(new String[] {manual, boxBack, note, title, info, controls, achievements, map},
+            s.playerReading(new String[] {manual, boxBack, note, title, info, controls, achievements, map, maps, guideFiles, bookmark, gameKey},
                 new int[] {Integer.parseInt(bg), Integer.parseInt(fg), Integer.parseInt(accent)}, labels);
             return "";
         } catch (NumberFormatException e) { return "bad colours"; }

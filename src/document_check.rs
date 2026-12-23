@@ -777,7 +777,7 @@ mod tests {
         assert!(o.report.all_good(), "tips only: {:?}", o.report.findings);
         let tips = of(&o, Group::Tips);
         assert!(tips.iter().any(|t| t.what == "PlayStation 2 needs a BIOS file from your own console." && t.todo.contains("ARMSX2")), "{tips:?}");
-        assert!(tips.iter().any(|t| t.what.contains("RetroArch, with its mame core")), "{tips:?}");
+        assert!(tips.iter().any(|t| t.what.contains("RetroArch, with its fbneo core")), "{tips:?}");
     }
 
     #[test]

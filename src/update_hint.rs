@@ -196,11 +196,13 @@ pub const CHANNEL_STABLE: &str = "https://pocketui.xyz/updates/stable/update.jso
 pub const CHANNEL_BRICK: &str = "https://pocketui.xyz/updates/brick/update.json";
 pub const CHANNEL_DARKOS: &str = "https://pocketui.xyz/updates/darkos/update.json";
 pub const CHANNEL_ANDROID: &str = "https://pocketui.xyz/updates/android/update.json";
+pub const CHANNEL_BASEOS: &str = "https://pocketui.xyz/updates/baseos/update.json";
 
 /// The single expected public channel URL for this platform.
-pub fn expected_public_channel(android: bool, brick: bool, darkos: bool) -> &'static str {
+pub fn expected_public_channel(android: bool, brick: bool, darkos: bool, baseos: bool) -> &'static str {
     if android { CHANNEL_ANDROID }
     else if darkos { CHANNEL_DARKOS }
+    else if baseos { CHANNEL_BASEOS }
     else if brick { CHANNEL_BRICK }
     else { CHANNEL_STABLE }
 }
@@ -212,7 +214,7 @@ pub fn current_expected_public_channel() -> &'static str {
     let brick = crate::device::brick();
     #[cfg(not(feature = "brick"))]
     let brick = false;
-    expected_public_channel(crate::device::android_profile(), brick, crate::device::darkos_port())
+    expected_public_channel(crate::device::android_profile(), brick, crate::device::darkos_port(), crate::device::baseos_host())
 }
 
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
@@ -855,6 +857,38 @@ mod tests {
         assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + 60, built), None, "same day after restart: no second request");
         assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + USAGE_EVERY.as_secs() - 1, built), None);
         assert!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + USAGE_EVERY.as_secs(), built).is_some(), "after 24 h: allowed again");
+    }
+
+    /// BaseOS reads its own public list (`updates/baseos/`), so that list is the one the daily count may name. Red before:
+    /// BaseOS expected ROCKNIX's list and never matched its own.
+    #[test]
+    fn baseos_expects_its_own_public_list() {
+        #[cfg(feature = "brick")]
+        assert_eq!(CHANNEL_BASEOS, crate::update::BASEOS_DEFAULT_URL);
+        assert_eq!(expected_public_channel(false, false, false, true), CHANNEL_BASEOS);
+        assert_eq!(expected_public_channel(false, true, false, true), CHANNEL_BASEOS, "BaseOS names a card folder like the Brick");
+        assert_eq!(expected_public_channel(false, false, false, false), CHANNEL_STABLE);
+        assert_eq!(expected_public_channel(false, true, false, false), CHANNEL_BRICK);
+        assert_eq!(expected_public_channel(false, false, true, false), CHANNEL_DARKOS);
+        let (now, built) = (1_796_040_000u64, 1_796_036_400i64);
+        assert!(usage_request(CHANNEL_BASEOS, expected_public_channel(false, false, false, true), false, true, false, "0.12.1", "rg35xx-plus", &State::default(), now, built).is_some());
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_CHANNEL";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(current_expected_public_channel(), CHANNEL_BASEOS);
+            return;
+        }
+        #[cfg(feature = "brick")]
+        {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["update_hint::tests::baseos_expects_its_own_public_list", "--exact"])
+                .env(CHILD, "1")
+                .env("POCKETUI_HOST", "baseos")
+                .env("POCKETUI_DEVICE", "rg35xx-plus")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 
     #[test]

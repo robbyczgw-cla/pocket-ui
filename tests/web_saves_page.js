@@ -48,6 +48,10 @@ const NONE = { "/api/saves/all": { saves: { count: 0, bytes: 0, fits: true }, st
   await p.ctx.savesView();
   let text = p.shown.main.text;
   assert.ok(text.includes("No saves on the Pocket yet."), text);
+  assert.ok(text.includes("Migration bundle"), text);
+  assert.ok(text.includes("Download migration bundle"), text);
+  assert.ok(text.includes("Restore migration bundle"), text);
+  assert.ok(text.includes("Existing saves are backed up automatically before anything is replaced."), text);
   assert.ok(text.includes("Pocket Sync is off."), text);
   assert.ok(!text.includes("Download all saves"), "no download of nothing");
 
@@ -90,5 +94,23 @@ const NONE = { "/api/saves/all": { saves: { count: 0, bytes: 0, fits: true }, st
   p = run({});
   await p.ctx.savesBlock("abc", box);
   assert.ok(box.text.includes("no stand-in"), box.text);
+
+  // Network drop after starting migration bundle restore must NOT falsely claim "Nothing was changed".
+  p = run(NONE);
+  p.ctx.fetch = async () => { throw new Error("network dropped"); };
+  const panel = p.ctx.migrationPanel();
+  const findInput = (el) => {
+    if (!(el instanceof El)) return null;
+    if (el.tag === "input") return el;
+    for (const k of el.kids) { const r = findInput(k); if (r) return r; }
+    return null;
+  };
+  const fileInput = findInput(panel);
+  assert.ok(fileInput, "migration file input exists");
+  fileInput.files = [Buffer.from("zip")];
+  await fileInput.onchange();
+  assert.ok(!panel.text.includes("Nothing was changed"), "network drop must not claim nothing changed: " + panel.text);
+  assert.ok(panel.text.includes("Connection lost while restoring"), panel.text);
+
   console.log("web saves page: ok");
 })().catch((e) => { console.error(e); process.exit(1); });

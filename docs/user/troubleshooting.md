@@ -319,8 +319,8 @@ previous version or Reset pocket-ui settings (nothing is deleted, see [Safe mode
 logs.
 
 **The Pocket says "This ROCKNIX version isn't supported yet".**
-ROCKNIX was updated to a release pocket-ui doesn't support yet. Press A to keep playing in ROCKNIX's own menu; your games
-and saves are safe. See [Safe mode](safe-mode.md#a-rocknix-version-pocket-ui-doesnt-support-yet) for what to do.
+ROCKNIX was updated to a release pocket-ui has not verified as compatible yet. Press A to keep playing in ROCKNIX's own menu;
+your games and saves are safe. See [Safe mode](safe-mode.md#an-unsupported-rocknix-version) for what to do.
 
 ## Will my games start?
 
@@ -423,7 +423,7 @@ shows the folder.
 | `kernel.log` | The system's messages (what `dmesg` shows), from the start. Warnings and errors are written to the SD card at once, the rest every few seconds |
 | `sensors.log` | A line every 5 seconds: the hottest temperature, GPU clock, CPU mode and clock for each cluster, fan speed and battery |
 | `net.log` | What the network programs (NetworkManager, iwd, Tailscale) said since the start, and the names of the saved Wi-Fi networks at the start and whenever they change (names only, never passwords; passwords that show up in a line are blanked). It answers why a saved network was missing after a restart |
-| `shutdown.log` | Each time the Pocket was switched off or restarted from its own menus: which one, the last lines of the log and of the system, the clock alarm (it is switched off first so it cannot restart the Pocket), the command and how it ended. Written line by line, so it is there after a restart or a power cut. At most 128 KB for a start |
+| `shutdown.log` | Each time the Pocket was switched off or restarted from its own menus: which one, the last lines of the log and of the system, the clock alarm (it is switched off first so it cannot restart the Pocket), the command and how it ended. Each deep sleep leaves its steps here too (asked for, game saved, card written, asleep, back), so a Pocket that didn't wake shows how far it got. Written line by line, so it is there after a restart or a power cut. At most 128 KB for a start |
 | `portal-last.html` | The last Wi-Fi sign-in page the Pocket couldn't do ("This page needs a full browser"), as the network served it, at most 200 KB. Report a problem takes it along so the page can be looked at on a computer |
 | `../crash.log` | One line for each crash of pocket-ui or a game, and for each start after an unexpected shutdown |
 

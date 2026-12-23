@@ -50,9 +50,12 @@ fn painter_of(at: &str) -> &'static str {
     } else {
         match page {
             "powering off" => "powering off",
+            "pocket tv" => "pocket tv",
+            "desk charge" => "desk charge",
             "app" => "app starting",
             "tour" => "tour",
             "port files" => "port files",
+            "mystery box" => "mystery box",
             "runs on" => "runs on",
             "this game" => "this game",
             "game manual" => "game manual",

@@ -100,6 +100,11 @@ fn parse_mark(s: &str) -> Option<Option<i64>> {
     }
 }
 
+/// Validates a `first-seen.tsv` payload against the on-disk schema.
+pub fn validate_tsv(text: &str) -> Result<(), String> {
+    parse(text).map(|_| ())
+}
+
 /// The file's contents, or why it is no first-seen file.
 fn parse(text: &str) -> Result<FirstSeen, String> {
     let mut lines = text.lines();

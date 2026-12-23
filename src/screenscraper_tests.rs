@@ -2176,3 +2176,376 @@ fn index_flushes_are_batched_instead_of_fsyncing_every_game() {
     let saved_partial = Index::load(&c2.data, "gba");
     assert_eq!(saved_partial.files.len(), 5, "early stop must flush dirty index entries on drop");
 }
+
+/// Builds an Android SAF picked-folder fixture with 0-byte placeholder files and their Android-listed sizes.
+fn saf_card(label: &str, docs: &[(&str, i64)]) -> (Card, crate::android_handheld::picked::TestDataGuard, PathBuf) {
+    use crate::android_handheld::picked;
+    let c = card(label);
+    let guard = picked::with_test_data(&c.data);
+    let tree = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+    let list: Vec<crate::document_library::Document> = docs
+        .iter()
+        .map(|(rel, size)| crate::document_library::Document {
+            uri: format!("content://com.android.externalstorage.documents/document/primary%3AROMs/{rel}"),
+            id: format!("primary:ROMs/{rel}"),
+            authority: crate::android_handheld::STORAGE_AUTHORITY.to_string(),
+            relative: (*rel).to_string(),
+            root_name: "ROMs".to_string(),
+            size: *size,
+            sheet: String::new(),
+        })
+        .collect();
+    let mut index = picked::Index::default();
+    picked::sync(&c.data, &mut index, tree, &list).unwrap();
+    index.save(&c.data).unwrap();
+    let mirror = picked::mirror_root(&c.data, "primary:ROMs");
+    (c, guard, mirror)
+}
+
+#[test]
+fn android_saf_zip_7z_loose_and_disc_placeholders_fetch_real_spines_across_systems() {
+    let (c, _guard, mirror) = saf_card(
+        "android-saf-spines",
+        &[
+            ("gba/Legend of Zelda, The - The Minish Cap (USA).zip", 16_777_216),
+            ("gba/Pokemon - Emerald Version (USA, Europe).7z", 8_388_608),
+            ("snes/Super Metroid (Japan, USA).zip", 3_145_728),
+            ("snes/Yoshi's Cookie (USA).zip", 524_288),
+            ("snes/Zombies Ate My Neighbors (USA).zip", 1_048_576),
+            ("snes/Ys III - Wanderers from Ys (USA).zip", 1_048_576),
+            ("snes/Young Merlin (USA).zip", 1_048_576),
+            ("snes/X-Men - Mutant Apocalypse (USA).zip", 2_097_152),
+            ("nes/Super Mario Bros. 3 (USA).7z", 393_232),
+            ("gb/Legend of Zelda, The - Link's Awakening DX (USA, Europe).zip", 1_048_576),
+            ("gb/Pokemon - Red Version (USA, Europe).zip", 524_288),
+            ("megadrive/Sonic The Hedgehog 2 (World).zip", 1_048_576),
+            ("n64/Super Mario 64 (USA).zip", 8_388_608),
+            ("nds/Mario Kart DS (USA).nds", 33_554_432),
+            ("nds/Rune Factory - A Fantasy Harvest Moon (USA).zip", 67_108_864),
+            ("pcengine/Bonk's Adventure (USA).zip", 524_288),
+            ("gamegear/Sonic Chaos (USA, Europe).7z", 524_288),
+            ("mastersystem/Alex Kidd in Miracle World (USA, Europe).zip", 262_144),
+            ("psx/Final Fantasy VII (USA) (Disc 1).chd", 450_000_000),
+            ("gba/Metroid Fusion (USA).gba", 8_388_608),
+            ("gba/Wrong Match Test (USA).zip", 4_194_304),
+        ],
+    );
+
+    let games = vec![
+        ("gba".into(), mirror.join("gba/Legend of Zelda, The - The Minish Cap (USA).zip")),
+        ("gba".into(), mirror.join("gba/Pokemon - Emerald Version (USA, Europe).7z")),
+        ("snes".into(), mirror.join("snes/Super Metroid (Japan, USA).zip")),
+        ("snes".into(), mirror.join("snes/Yoshi's Cookie (USA).zip")),
+        ("snes".into(), mirror.join("snes/Zombies Ate My Neighbors (USA).zip")),
+        ("snes".into(), mirror.join("snes/Ys III - Wanderers from Ys (USA).zip")),
+        ("snes".into(), mirror.join("snes/Young Merlin (USA).zip")),
+        ("snes".into(), mirror.join("snes/X-Men - Mutant Apocalypse (USA).zip")),
+        ("nes".into(), mirror.join("nes/Super Mario Bros. 3 (USA).7z")),
+        ("gb".into(), mirror.join("gb/Legend of Zelda, The - Link's Awakening DX (USA, Europe).zip")),
+        ("gb".into(), mirror.join("gb/Pokemon - Red Version (USA, Europe).zip")),
+        ("megadrive".into(), mirror.join("megadrive/Sonic The Hedgehog 2 (World).zip")),
+        ("n64".into(), mirror.join("n64/Super Mario 64 (USA).zip")),
+        ("nds".into(), mirror.join("nds/Mario Kart DS (USA).nds")),
+        ("nds".into(), mirror.join("nds/Rune Factory - A Fantasy Harvest Moon (USA).zip")),
+        ("pcengine".into(), mirror.join("pcengine/Bonk's Adventure (USA).zip")),
+        // Also verify system aliases ("gg", "sms") against SAF placeholders.
+        ("gg".into(), mirror.join("gamegear/Sonic Chaos (USA, Europe).7z")),
+        ("sms".into(), mirror.join("mastersystem/Alex Kidd in Miracle World (USA, Europe).zip")),
+        ("psx".into(), mirror.join("psx/Final Fantasy VII (USA) (Disc 1).chd")),
+        ("gba".into(), mirror.join("gba/Metroid Fusion (USA).gba")),
+        ("gba".into(), mirror.join("gba/Wrong Match Test (USA).zip")),
+    ];
+
+    for (_, rom) in &games {
+        assert!(crate::android_handheld::picked::is_placeholder(rom), "expected SAF placeholder: {}", rom.display());
+        assert_eq!(std::fs::metadata(rom).unwrap().len(), 0, "SAF placeholder is 0 bytes on disk");
+    }
+
+    let make_answer = |sys_id: u32, title: &str, romfile: &str| {
+        let mut body: Value = serde_json::from_str(FOUND).unwrap();
+        let jeu = &mut body["response"]["jeu"];
+        jeu["systeme"]["id"] = Value::String(sys_id.to_string());
+        jeu["noms"] = serde_json::json!([{ "region": "us", "text": title }]);
+        jeu["rom"]["romserial"] = Value::String(String::new());
+        jeu["rom"]["romfilename"] = Value::String(romfile.to_string());
+        jeu["synopsis"] = serde_json::json!([{ "langue": "en", "text": format!("Synopsis for {title}.") }]);
+        body.to_string()
+    };
+
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => {
+            assert!(!a.query.contains_key("crc"), "SAF placeholder must not send a 0-byte CRC: {:?}", a.query);
+            assert!(!a.query.contains_key("romtaille"), "SAF placeholder must not send raw size: {:?}", a.query);
+            let romnom = a.query["romnom"].as_str();
+            let expected_romtype = if romnom.ends_with(".chd") { "iso" } else { "rom" };
+            assert_eq!(a.query["romtype"].as_str(), expected_romtype, "wrong romtype for {romnom}");
+            let (sys, title, romfile) = match romnom {
+                "Legend of Zelda, The - The Minish Cap (USA).zip" => (12, "The Legend of Zelda: The Minish Cap", "Legend of Zelda, The - The Minish Cap (USA).gba"),
+                "Pokemon - Emerald Version (USA, Europe).7z" => (12, "Pokémon Emerald Version", "Pokemon - Emerald Version (USA, Europe).gba"),
+                "Super Metroid (Japan, USA).zip" => (4, "Super Metroid", "Super Metroid (Japan, USA).sfc"),
+                "Yoshi's Cookie (USA).zip" => (4, "Yoshi's Cookie", "Yoshi's Cookie (USA).sfc"),
+                "Zombies Ate My Neighbors (USA).zip" => (4, "Zombies Ate My Neighbors", "Zombies Ate My Neighbors (USA).sfc"),
+                "Ys III - Wanderers from Ys (USA).zip" => (4, "Ys III: Wanderers from Ys", "Ys III - Wanderers from Ys (USA).sfc"),
+                "Young Merlin (USA).zip" => (4, "Young Merlin", "Young Merlin (USA).sfc"),
+                "X-Men - Mutant Apocalypse (USA).zip" => (4, "X-Men: Mutant Apocalypse", "X-Men - Mutant Apocalypse (USA).sfc"),
+                "Super Mario Bros. 3 (USA).7z" => (3, "Super Mario Bros. 3", "Super Mario Bros. 3 (USA).nes"),
+                // GBC game stored inside the GB folder returns system 10 (parent 9).
+                "Legend of Zelda, The - Link's Awakening DX (USA, Europe).zip" => (10, "The Legend of Zelda: Link's Awakening DX", "Legend of Zelda, The - Link's Awakening DX (USA, Europe).gbc"),
+                // Shortened ScreenScraper title matched via exact romfilename stem.
+                "Pokemon - Red Version (USA, Europe).zip" => (9, "Pokémon Red", "Pokemon - Red Version (USA, Europe).gb"),
+                "Sonic The Hedgehog 2 (World).zip" => (1, "Sonic the Hedgehog 2", "Sonic The Hedgehog 2 (World).md"),
+                "Super Mario 64 (USA).zip" => (14, "Super Mario 64", "Super Mario 64 (USA).z64"),
+                "Mario Kart DS (USA).nds" => (15, "Mario Kart DS", "Mario Kart DS (USA).nds"),
+                "Rune Factory - A Fantasy Harvest Moon (USA).zip" => (15, "Rune Factory: A Fantasy Harvest Moon", "Rune Factory - A Fantasy Harvest Moon (USA).nds"),
+                "Bonk's Adventure (USA).zip" => (31, "Bonk's Adventure", "Bonk's Adventure (USA).pce"),
+                "Sonic Chaos (USA, Europe).7z" => (21, "Sonic Chaos", "Sonic Chaos (USA, Europe).gg"),
+                "Alex Kidd in Miracle World (USA, Europe).zip" => (2, "Alex Kidd in Miracle World", "Alex Kidd in Miracle World (USA, Europe).sms"),
+                "Final Fantasy VII (USA) (Disc 1).chd" => (57, "Final Fantasy VII", "Final Fantasy VII (USA) (Disc 1).bin"),
+                "Metroid Fusion (USA).gba" => (12, "Metroid Fusion", "Metroid Fusion (USA).gba"),
+                // Deliberately mismatched game: disc::judge must reject it so no wrong spine is downloaded.
+                "Wrong Match Test (USA).zip" => (12, "Completely Different Game", "Completely Different Game (USA).gba"),
+                other => panic!("unexpected SAF romnom lookup: {other}"),
+            };
+            Say::Json(200, make_answer(sys, title, romfile))
+        }
+        "mediaJeu.php" => Say::Png,
+        other => panic!("unexpected endpoint: {other}"),
+    });
+
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::BoxSide], &never);
+    assert_eq!(r.ended, Ended::Done);
+    assert_eq!(r.no_checksum, 0, "no SAF zip/7z/loose/disc placeholder should be dropped as no_checksum: {r:?}");
+    assert_eq!(r.asked, 21, "every SAF game should be queried: {r:?}");
+    assert_eq!(r.found, 20, "20 valid matches + 1 strictly rejected wrong match: {r:?}");
+    assert_eq!(r.pictures, 20, "every matched SAF game downloads its real spine: {r:?}");
+
+    for (sys, rom) in &games[..20] {
+        let spine = path(&c.data, Face::BoxSide, sys, rom);
+        assert!(crate::image::png_size(&spine).is_some(), "missing real spine for {sys} {}", rom.display());
+    }
+    let (wrong_sys, wrong_rom) = &games[20];
+    assert!(!path(&c.data, Face::BoxSide, wrong_sys, wrong_rom).exists(), "wrong match must never save a spine");
+    assert!(crate::screenscraper_facts::load(&c.data, wrong_sys, wrong_rom).is_none(), "wrong match must never save facts");
+
+    // Enabling Real labels / Real box backs later reuses the cached index without sending new jeuInfos requests.
+    let followup_server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "mediaJeu.php" => Say::Png,
+        "jeuInfos.php" => panic!("cached SAF games must not re-query jeuInfos: {:?}", a.query),
+        other => panic!("unexpected endpoint: {other}"),
+    });
+    let r2 = run(&followup_server, &clock, &c, &games[..2], &[Face::BoxBack, Face::SupportTexture], &never);
+    assert_eq!((r2.asked, r2.found, r2.pictures, r2.ended), (0, 2, 4, Ended::Done));
+    for (sys, rom) in &games[..2] {
+        assert!(crate::image::png_size(&path(&c.data, Face::BoxBack, sys, rom)).is_some());
+        assert!(crate::image::png_size(&path(&c.data, Face::SupportTexture, sys, rom)).is_some());
+    }
+}
+
+#[test]
+fn non_placeholder_corrupt_or_multi_game_archives_and_rar_stay_skipped() {
+    let (c, _guard, mirror) = saf_card("saf-archive-guard", &[("gba/Some Game (USA).zip", 4_194_304)]);
+    // A real (non-placeholder) corrupt zip and 7z on normal storage, plus a real rar and a placeholder rar.
+    let corrupt_zip = c.game("gba", "Corrupt (USA).zip", b"not-a-valid-zip");
+    let corrupt_7z = c.game("gba", "Corrupt7z (USA).7z", b"not-a-valid-7z");
+    let real_rar = c.game("gba", "Archive (USA).rar", b"Rar!");
+    let saf_rar = mirror.join("gba/Archive (USA).rar");
+    std::fs::write(&saf_rar, b"").unwrap();
+    let games = [corrupt_zip, corrupt_7z, real_rar, ("gba".into(), saf_rar)];
+
+    let server = Server::new(|a, _| panic!("non-placeholder corrupt archives and rar must never send requests: {} {:?}", a.endpoint, a.query));
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::BoxSide], &never);
+    assert_eq!((r.asked, r.found, r.pictures, r.no_checksum, r.ended), (0, 0, 0, 4, Ended::Done));
+}
+
+#[test]
+fn pure_saf_guest_survives_an_initial_miss_and_fetches_remaining_spines() {
+    let (c, _guard, mirror) = saf_card(
+        "saf-guest-probe",
+        &[
+            ("gba/000 Unknown Romhack.zip", 4_194_304),
+            ("gba/Legend of Zelda, The - The Minish Cap (USA).zip", 16_777_216),
+            ("snes/Super Metroid (Japan, USA).zip", 3_145_728),
+        ],
+    );
+    let games = vec![
+        ("gba".into(), mirror.join("gba/000 Unknown Romhack.zip")),
+        ("gba".into(), mirror.join("gba/Legend of Zelda, The - The Minish Cap (USA).zip")),
+        ("snes".into(), mirror.join("snes/Super Metroid (Japan, USA).zip")),
+    ];
+
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "jeuInfos.php" if a.query["romnom"] == "000 Unknown Romhack.zip" => Say::Status(404),
+        "jeuInfos.php" if a.query["romnom"] == "Legend of Zelda, The - The Minish Cap (USA).zip" => {
+            Say::Json(200, disc_found(12, "", "The Legend of Zelda: The Minish Cap"))
+        }
+        "jeuInfos.php" if a.query["romnom"] == "Super Metroid (Japan, USA).zip" => {
+            Say::Json(200, disc_found(4, "", "Super Metroid"))
+        }
+        "mediaJeu.php" => Say::Png,
+        other => panic!("unexpected guest request: {other} {:?}", a.query),
+    });
+
+    let clock = FakeClock::default();
+    let r = guest_run(&server, &clock, &c, &games, &[Face::BoxSide]);
+    assert_eq!(r.ended, Ended::Done);
+    assert_eq!((r.asked, r.found, r.pictures, r.no_checksum), (3, 2, 2, 0), "a single 404 on game #1 must not lock out a pure-SAF guest: {r:?}");
+    assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "gba", &games[1].1)).is_some());
+    assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "snes", &games[2].1)).is_some());
+}
+
+#[test]
+fn saf_only_misses_uses_logical_placeholder_size_consistently() {
+    let docs: Vec<(String, i64)> = (0..ARCADE_HOLD).map(|i| (format!("gba/Unknown Hack {i:02}.zip"), 1_000_000 + i as i64)).collect();
+    let doc_refs: Vec<(&str, i64)> = docs.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+    let (c, _guard, mirror) = saf_card("saf-only-misses", &doc_refs);
+    let games: Vec<(String, PathBuf)> = docs.iter().map(|(p, _)| ("gba".into(), mirror.join(p))).collect();
+
+    // Seed ARCADE_HOLD recorded misses using each SAF placeholder's logical size.
+    let mut index = Index::default();
+    for (i, (_, rom)) in games.iter().enumerate() {
+        let stem = rom.file_stem().unwrap().to_str().unwrap();
+        let id = Identity { crc: 0, size: 1_000_000 + i as u64, alt: None, name: rom.file_name().unwrap().to_str().unwrap().into() };
+        index.set(stem, &id, Entry::Missing);
+    }
+    index.save(&c.data, "gba").unwrap();
+
+    // A new unknown file in the same folder is held back because logical sizes match the recorded misses.
+    let extra = mirror.join("gba/Extra Unknown.zip");
+    std::fs::write(&extra, b"").unwrap();
+    let mut with_extra = games.clone();
+    with_extra.push(("gba".into(), extra));
+    let quiet = Server::new(|a, _| panic!("held-back SAF folder must not query ScreenScraper: {} {:?}", a.endpoint, a.query));
+    let r = run(&quiet, &FakeClock::default(), &c, &with_extra, &[Face::BoxSide], &never);
+    assert_eq!((r.asked, r.no_checksum, r.ended), (0, 1, Ended::Done));
+}
+
+/// Builds a minimal stored ZIP file containing `(entry_name, bytes)` entries so `Mode::Path` real-ZIP lookup is tested
+/// against a real central directory.
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32fast::hash(data);
+        let len = data.len() as u32;
+        let nb = name.as_bytes();
+        // Local file header.
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes()); // version
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        out.extend_from_slice(&0u32.to_le_bytes()); // time/date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+        // Central directory header.
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(nb);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    // End of central directory record.
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn mode_path_real_zip_cartridges_fetch_spines_and_skip_multi_game_zips() {
+    let c = card("mode-path-zips");
+    let snes_dir = c.roms.join("snes");
+    let nds_dir = c.roms.join("nds");
+    std::fs::create_dir_all(&snes_dir).unwrap();
+    std::fs::create_dir_all(&nds_dir).unwrap();
+
+    let yoshi_rom = b"SNES_YOSHIS_COOKIE_ROM_DATA_0123456789";
+    let yoshi_zip = snes_dir.join("Yoshi's Cookie (USA).zip");
+    // Includes a non-clutter helper file (.md) beside the .sfc ROM: system archive_extensions picks the single .sfc cleanly.
+    std::fs::write(&yoshi_zip, stored_zip(&[
+        ("Yoshi's Cookie (USA).sfc", yoshi_rom),
+        ("readme.txt", b"readme"),
+        ("notes.md", b"release notes"),
+    ])).unwrap();
+
+    let rune_rom = b"NDS_RUNE_FACTORY_ROM_DATA_ABCDEFGHIJ";
+    let rune_zip = nds_dir.join("Rune Factory - A Fantasy Harvest Moon (USA).zip");
+    std::fs::write(&rune_zip, stored_zip(&[
+        ("Rune Factory - A Fantasy Harvest Moon (USA).nds", rune_rom),
+    ])).unwrap();
+
+    let multi_zip = snes_dir.join("Two Games (USA).zip");
+    std::fs::write(&multi_zip, stored_zip(&[
+        ("Game A.sfc", b"AAA"),
+        ("Game B.sfc", b"BBB"),
+    ])).unwrap();
+
+    let games = vec![
+        ("snes".into(), yoshi_zip.clone()),
+        ("nds".into(), rune_zip.clone()),
+        ("snes".into(), multi_zip.clone()),
+    ];
+
+    let yoshi_crc = format!("{:08X}", crc32fast::hash(yoshi_rom));
+    let rune_crc = format!("{:08X}", crc32fast::hash(rune_rom));
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => {
+            let mut body: Value = serde_json::from_str(FOUND).unwrap();
+            body["response"]["jeu"]["systeme"]["id"] = Value::String(a.query["systemeid"].clone());
+            Say::Json(200, body.to_string())
+        }
+        "mediaJeu.php" => Say::Png,
+        other => panic!("unexpected endpoint: {other}"),
+    });
+
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::BoxSide], &never);
+    assert_eq!((r.asked, r.found, r.pictures, r.no_checksum, r.ended), (2, 2, 2, 1, Ended::Done), "{r:?}");
+
+    let lookups: Vec<_> = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").collect();
+    assert_eq!(lookups.len(), 2);
+    assert_eq!(lookups[0].query["systemeid"], "4");
+    assert_eq!(lookups[0].query["romtype"], "rom");
+    assert_eq!(lookups[0].query["crc"], yoshi_crc);
+    assert_eq!(lookups[0].query["romtaille"], yoshi_rom.len().to_string());
+    assert_eq!(lookups[0].query["romnom"], "Yoshi's Cookie (USA).zip");
+    assert_eq!(lookups[1].query["systemeid"], "15");
+    assert_eq!(lookups[1].query["romtype"], "rom");
+    assert_eq!(lookups[1].query["crc"], rune_crc);
+    assert_eq!(lookups[1].query["romtaille"], rune_rom.len().to_string());
+    assert_eq!(lookups[1].query["romnom"], "Rune Factory - A Fantasy Harvest Moon (USA).zip");
+
+    assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "snes", &yoshi_zip)).is_some());
+    assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "nds", &rune_zip)).is_some());
+    assert!(!path(&c.data, Face::BoxSide, "snes", &multi_zip).exists(), "multi-game zip stays skipped");
+}

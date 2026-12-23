@@ -81,6 +81,11 @@ game card with a quick reason at the top ("Never played · you like arcade racin
 months", "Not played for 2 years · you gave it 5 stars"). Press **A** to jump in, **D-pad Right** for another suggestion
 ("RIGHT Another"), or **B** to return. You can set status, rating and notes right on that card.
 
+**Mystery Box (`Y`):** Press **Y** on **Just Play** (or open **Curator → Mystery Box**) to draw a surprise game strictly
+from your unplayed collection for a relaxed 5-minute try. After five minutes, a gentle one-time reminder lets you know time
+is up without ever stopping gameplay. When you quit, a three-way exit sheet lets you **Favourite** it, **Keep playing** or
+draw the **Next Mystery Box**. Hidden in Kids Mode.
+
 Launching via Just Play works just like pressing A on a recent game: saved moments resume right where you stopped, using
 your chosen emulator and start animation, with the title briefly flashing on screen.
 

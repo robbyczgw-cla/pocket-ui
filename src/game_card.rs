@@ -2551,9 +2551,11 @@ mod tests {
             progress_achievements: false,
             case_art: None,
             case_meter: None,
+            progress_card: None,
             links: Vec::new(),
             plain: false,
             album: None,
+            game_profile: None,
         }
     }
 

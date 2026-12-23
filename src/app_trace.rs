@@ -18,7 +18,7 @@ impl App {
             "app"
         } else if self.settings_page == Some(SettingsPage::Manual) {
             "manual"
-        } else if self.setup.is_some() {
+        } else if self.setup.is_some() && !self.card_import_over_setup() {
             "setup"
         } else if self.settings_page.is_some() {
             "settings"
@@ -64,7 +64,7 @@ impl App {
             Some(Item::Crate) => "crate".into(),
             Some(Item::Series(i)) => format!("series:{i}"),
             Some(Item::OffShelf(..)) => "off-shelf".into(),
-            Some(Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover) => "curator".into(),
+            Some(Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => "curator".into(),
             None => "-".into(),
         };
         // Spaces in a file name would split the line; the harness reads `sel=` up to the end.

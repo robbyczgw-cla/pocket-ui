@@ -74,7 +74,7 @@ relies on it first, then the row.
 | What | Where in our code | What we expect | Check |
 |---|---|---|---|
 | start_es.sh is a version the launcher repeats | deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START | `/usr/bin/start_es.sh` has a sha256 the launcher knows (`463acec36231…`, `142a7f97832b…`) | `sha` |
-| es_settings is a version the launcher repeats | deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START | `/usr/bin/es_settings` has a sha256 the launcher knows (`d6498b7f5dc0…`) | `sha` |
+| es_settings is a version the launcher repeats | deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START | `/usr/bin/es_settings` has a sha256 the launcher knows (`d6498b7f5dc0…`, `4e39de626e62…`) | `sha` |
 | start_es.sh calls only ROCKNIX functions the launcher repeats | deploy/run-pocket-ui.sh prerotate_start, scanout_reset_stale | the functions of `/etc/profile.d/001-functions` that `/usr/bin/start_es.sh` calls are only `prerotate_env`, `scanout_reset_stale` | `calls` |
 | es_settings calls only ROCKNIX functions the launcher repeats | deploy/run-pocket-ui.sh rocknix_ui_env, rocknix_ui_chores | the functions of `/etc/profile.d/001-functions` that `/usr/bin/es_settings` calls are only `get_setting`, `set_kill` | `calls` |
 | start_es.sh loads es_settings | deploy/run-pocket-ui.sh repeats es_settings in its place | `/usr/bin/start_es.sh` has a line matching `es_settings` | `grep` |
@@ -90,10 +90,10 @@ relies on it first, then the row.
 | /etc/profile, which loads 001-functions | deploy/run-pocket-ui.sh in_rocknix (ROCKNIX_PROFILE) | `/etc/profile` is there | `file` |
 | essway.service runs start_es.sh | deploy/essway-pocket-ui.conf replaces ExecStart; scripts/autostart.sh | `/usr/lib/systemd/system/essway.service` has a line matching `^ExecStart=/usr/bin/start_es\.sh` | `grep` |
 | essway.service restarts always | deploy/essway-pocket-ui.conf: EmulationStation ending starts the launcher again | `/usr/lib/systemd/system/essway.service` has a line matching `^Restart=always` | `grep` |
-| essway.service comes after sway.service | deploy/run-pocket-ui.sh waits for sway (SWAY_WAIT) | `/usr/lib/systemd/system/essway.service` has a line matching `^After=.*sway\.service` | `grep` |
-| sway's socket is where the launcher looks | deploy/run-pocket-ui.sh SWAYSOCK | `/etc/profile.d/050-sway.conf` has a line matching `SWAYSOCK="?\$\{?XDG_RUNTIME_DIR\}?/sway-ipc\.0\.sock` | `grep` |
-| sway's Wayland display is wayland-1 | deploy/run-pocket-ui.sh WAYLAND_DISPLAY | `/etc/profile.d/050-sway.conf` has a line matching `WAYLAND_DISPLAY=wayland-1` | `grep` |
-| XDG_RUNTIME_DIR is /var/run/0-runtime-dir | deploy/run-pocket-ui.sh XDG_RUNTIME_DIR | `/etc/profile.d/050-sway.conf` has a line matching `XDG_RUNTIME_DIR=/var/run/0-runtime-dir` | `grep` |
+| essway.service comes after sway.service or kwin.service | deploy/run-pocket-ui.sh waits for compositor (SWAY_WAIT) | `/usr/lib/systemd/system/essway.service` has a line matching `^After=.*(sway\|kwin)\.service` | `grep` |
+| compositor environment defines SWAYSOCK or SDL_VIDEODRIVER | deploy/run-pocket-ui.sh SWAYSOCK / load_kwin_env_file | `/etc/profile.d/050-sway.conf` or `/etc/profile.d/050-kwin.conf` has a line matching `SWAYSOCK="?\$\{?XDG_RUNTIME_DIR\}?/sway-ipc\.0\.sock\|SDL_VIDEODRIVER=wayland` | `grep` |
+| compositor Wayland display is wayland-1 | deploy/run-pocket-ui.sh WAYLAND_DISPLAY | `/etc/profile.d/050-sway.conf` or `/etc/profile.d/050-kwin.conf` has a line matching `WAYLAND_DISPLAY=wayland-1` | `grep` |
+| XDG_RUNTIME_DIR is /var/run/0-runtime-dir | deploy/run-pocket-ui.sh XDG_RUNTIME_DIR | `/etc/profile.d/050-sway.conf` or `/etc/profile.d/050-kwin.conf` has a line matching `XDG_RUNTIME_DIR=/var/run/0-runtime-dir` | `grep` |
 | systemd 254 or later (RestartSteps in the drop-in) | deploy/essway-pocket-ui.conf; scripts/autostart.sh | `libsystemd-shared-<n>.so` in `/usr/lib/systemd` with n ≥ 254 | `systemd` |
 | systemd reads units and drop-ins from /storage/.config/system.d | deploy/essway-pocket-ui.conf (scripts/autostart.sh), sync.rs DROPIN_PATH | `/usr/lib/systemd/libsystemd-shared-*.so` contains the text `/storage/.config/system.d` | `text` |
 | tz-data.service | deploy/run-pocket-ui.sh rocknix_ui_chores; system_ctl time zone | `/usr/lib/systemd/system/tz-data.service` is there | `file` |
@@ -270,8 +270,8 @@ relies on it first, then the row.
 | glibc 2.38 or newer | pocket-ui and pocket-core are built for glibc 2.38 (zigbuild) | `/usr/lib/libc.so.6` is glibc 2.38 or newer | `glibc` |
 | sh | os_compat::FILES | `/bin/sh` is there | `file` |
 | bash | os_compat::FILES | `/usr/bin/bash` is there | `file` |
-| sway | os_compat::FILES | `/usr/bin/sway` is there | `file` |
-| swaymsg | os_compat::FILES | `/usr/bin/swaymsg` is there | `file` |
+| sway or kwin_wayland | os_compat::FILES, os_compat::KWIN_FILES | `/usr/bin/sway`, `/usr/bin/kwin_wayland` is there | `file` |
+| swaymsg or kwin-session | os_compat::FILES, os_compat::KWIN_FILES | `/usr/bin/swaymsg`, `/usr/bin/kwin-session` is there | `file` |
 | systemctl | os_compat::FILES | `/usr/bin/systemctl` is there | `file` |
 | start_es.sh | os_compat::FILES | `/usr/bin/start_es.sh` is there | `file` |
 | emulationstation | os_compat::FILES | `/usr/bin/emulationstation` is there | `file` |
@@ -286,7 +286,7 @@ relies on it first, then the row.
 | tar | os_compat::FILES | `/usr/bin/tar` is there | `file` |
 | unsquashfs | os_compat::FILES | `/usr/bin/unsquashfs` is there | `file` |
 | timeout | os_compat::FILES | `/usr/bin/timeout` is there | `file` |
-| grim | os_compat::FILES | `/usr/bin/grim` is there | `file` |
+| grim or kscreen-doctor | os_compat::FILES, os_compat::KWIN_FILES | `/usr/bin/grim`, `/usr/bin/kscreen-doctor` is there | `file` |
 | moonlight | os_compat::FILES | `/usr/bin/moonlight` is there | `file` |
 | libwayland-client.so.0 | os_compat::DLOPEN | `/usr/lib/libwayland-client.so.0` is there | `file` |
 | libxkbcommon.so.0 | os_compat::DLOPEN | `/usr/lib/libxkbcommon.so.0` is there | `file` |
@@ -323,6 +323,8 @@ Checked by `sys` rows: the `<system>` of that name in `/usr/config/emulationstat
 | `segacd` | `/storage/roms/segacd` | 4 |
 | `megacd` | `/storage/roms/megacd` | 4 |
 | `megacdjp` | - (optional alias folder) | - |
+| `pc-9800` | - (not in the reference) | - |
+| `pc98` | - (optional alias folder) | - |
 | `sega32x` | `/storage/roms/sega32x` | 6 |
 | `pcengine` | `/storage/roms/pcengine` | 4 |
 | `tg16` | `/storage/roms/tg16` | 4 |
@@ -342,6 +344,7 @@ Checked by `sys` rows: the `<system>` of that name in `/usr/config/emulationstat
 | `cps2` | `/storage/roms/cps2` | 2 |
 | `cps3` | `/storage/roms/cps3` | 2 |
 | `fbn` | `/storage/roms/fbneo` | 2 |
+| `fbneo` | - (optional alias folder) | - |
 | `n64` | `/storage/roms/n64` | 5 |
 | `psp` | `/storage/roms/psp` | 4 |
 | `dreamcast` | `/storage/roms/dreamcast` | 5 |

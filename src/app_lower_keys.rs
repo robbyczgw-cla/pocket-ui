@@ -4,7 +4,7 @@
 //! them, while the screen above keeps the search's list on its whole height. The gamepad types on as well: its cursor
 //! is the key shown lit below.
 //!
-//! The keys are there while the search is on its keys (`Focus::Keys`) and the lower screen is lit at rest. B, Done (to
+//! The keys are there while the search is on its keys (`Focus::Keys`) and the lower screen is lit at rest. B, SELECT, Done (to
 //! the list) or a game started take them away: the lower screen shows what it showed before (Game info, Game box,
 //! Achievements) at once, and the next time they open as letters without Shift. A touch Android takes back types
 //! nothing and leaves no key pressed. One screen, a TV beside or a lower screen switched off: nothing here runs.
@@ -305,7 +305,7 @@ impl App {
     /// (switching to `123` and back for a digit, Shift for a capital), `tap=<key>` one key (`shift`, `123`, `space`,
     /// `delete`, `clear`, `done` or a letter), `slide=<a>-<b>` down on one key and lifted on another, `cancel=<key>` a
     /// touch Android took back, `pad=<button>` a gamepad button on the search (`up`, `down`, `left`, `right`, `a`, `b`,
-    /// `start`), `kept=<query>` the search opened again with the last time's query. Without `<system>:<name>` the shelf
+    /// `start`, `select`, `r2`), `kept=<query>` the search opened again with the last time's query. Without `<system>:<name>` the shelf
     /// rests on no game. Painted after the moves as the screen is then: the keys, or the lower screen's own view again
     /// once they went.
     pub(crate) fn lower_keys_snapshot(&mut self, item: Option<super::Item>, moves: &str, c: &mut Canvas) {
@@ -400,6 +400,8 @@ impl App {
                         "a" => super::CONFIRM,
                         "b" => super::CANCEL,
                         "start" => pocket_ui::pad::Button::Start,
+                        "select" => pocket_ui::pad::Button::Select,
+                        "r2" => pocket_ui::pad::Button::R2,
                         _ => continue,
                     };
                     self.search_input(b);

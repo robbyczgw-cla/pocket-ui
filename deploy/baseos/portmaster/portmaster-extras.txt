@@ -1,0 +1,14 @@
+# kind|sha256|size|pinned HTTPS URL. Shared libraries and tools absent from BaseOS 1.6.0 rootfs
+# that upstream PortMaster ports commonly load (BaseOS already ships libz, libtinfo, libpng16, libpcre2-8, libzstd).
+# Additive: a missing or failed entry never blocks installed ports (portmaster-runtime.sh `extras`).
+# Dependencies first (libunistring before libidn2, graphite2 before HarfBuzz).
+lib/libunistring.so.2|2082fa2e2b7640757e31877e4b46ef3d289dd00804441d247b5dcea2f7f32892|1554360|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libunistring.so.2
+lib/libgraphite2.so.3|5c39675fcec11e7aefd73ef7a8c2a881ff0cb1de4bb4e6e92abd7dacf8c7f727|137328|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libgraphite2.so.3
+lib/libidn2.so.0|ef66b66c574592a1a6b2b3a2d53272a0557234e0b4cb8c0b4f51664db240c641|128872|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libidn2.so.0
+lib/libncursesw.so.6|3018f8ef33eb260ee05b429ec77a8e5e92fba998d067e0707961b4b1244f9aff|231280|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libncursesw.so.6
+lib/libharfbuzz.so.0|96642c14cffbc0fd5fef99dd8d330afd97d223312ec3427d7a7c7e9aad3fa002|915000|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libharfbuzz.so.0
+lib/libjpeg.so.62|a76a32e334255d33a0188386c8dcdc05f4ad3339fc1836eebe0850d5241850a7|260032|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libjpeg.so.62
+lib/libjpeg.so.8|34e0c65077d9ffc3bb01af342620878e8702eda3cc157e1c10c7b7e1135dca10|260824|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libjpeg.so.8
+lib/libmpg123.so.0|db45adc545a5056061476841afd37b1a6b6efe5d8355119506a91acc3a6328ab|261936|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libmpg123.so.0
+lib/libnettle.so.8|d810a28b6421d8d55165026781bf22c6d027b187463945dc944018ad4d14e59b|273896|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/lib/libnettle.so.8
+bin/zip|e96d2a34b29b43cb943c6368e8cc2b4c182dd411693cd51bf81f7ba13b6f6e22|256800|https://raw.githubusercontent.com/kloptops/TRIMUI_EX/8768f3a90534a7e342722f5a3385c158e468c7ad/System/bin/zip

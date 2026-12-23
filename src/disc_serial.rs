@@ -610,6 +610,25 @@ impl Cache {
     }
 }
 
+/// Fast read-only lookup of a cached disc serial for `rom` in `<data_dir>/identify/discs.tsv` without opening the disc
+/// image itself. Returns `None` when the cache file is absent or has no serial for `rom`.
+pub fn cached_serial(data_dir: &Path, rom: &Path) -> Option<String> {
+    let text = crate::background_io::read_to_string(dir(data_dir).join("discs.tsv")).ok()?;
+    let target = rom.to_string_lossy();
+    for line in text.lines() {
+        let mut fields = line.splitn(5, '\t');
+        let _sys = fields.next()?;
+        let _size = fields.next()?;
+        let _mtime = fields.next()?;
+        let serial = fields.next()?;
+        let path = fields.next()?;
+        if path == target {
+            return (!serial.is_empty() && serial != "-").then(|| serial.to_string());
+        }
+    }
+    None
+}
+
 fn table_path(data_dir: &Path, dat: &str) -> PathBuf {
     dir(data_dir).join(format!("{dat}.serials.tsv"))
 }

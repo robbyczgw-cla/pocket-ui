@@ -69,7 +69,7 @@ pub struct Picture {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Look {
-    /// "none", "grid", "simpletex", "pixeltrans", "scanlines", "crt", "trinitron", "softglow", "smooth".
+    /// "none", "grid", "simpletex", "pixeltrans", "phosphor", "scanlines", "crt", "trinitron", "softglow", "smooth".
     pub effect: String,
     /// "none", "auto", "ambient", "shell", "crt", "arcade", "glow", or one of the handheld/TV frames of
     /// `frames_more.rs`/`frames_tv.rs` ("brick", "pocket", …, "woodgrain"; the values of the Frame option).
@@ -314,6 +314,7 @@ pub fn effect_value(e: crate::video::Effect) -> &'static str {
         Effect::SimpleTex => "simpletex",
         Effect::Trinitron => "trinitron",
         Effect::PixelTransparency => "pixeltrans",
+        Effect::CrtPhosphor => "phosphor",
     }
 }
 
@@ -859,6 +860,7 @@ fn effect_name(effect: &str) -> Option<&'static str> {
         "grid" => Some("LCD grid"),
         "simpletex" => Some("SimpleTex"),
         "pixeltrans" => Some("Pixel Transparency"),
+        "phosphor" => Some("CRT Phosphor"),
         "scanlines" => Some("Scanlines"),
         "crt" => Some("Old TV"),
         "trinitron" => Some("Trinitron"),
@@ -874,6 +876,7 @@ fn effect_about(effect: &str) -> &'static str {
         "grid" => "A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.",
         "simpletex" => "A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.",
         "pixeltrans" => "A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.",
+        "phosphor" => "Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.",
         "scanlines" => "Each line of the picture is drawn as a TV's beam: thin with dark gaps in dark parts, closed in bright ones, and every line keeps its light. It looks like a TV, not like the console's own pixels.",
         "trinitron" => "A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.",
         "softglow" => "A soft halo around the bright parts of the picture; the rest stays as clear as without the effect. No lines, no mask.",

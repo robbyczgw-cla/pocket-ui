@@ -28,7 +28,7 @@ CAPABILITIES = {"vulkan_parallel_rdp"}
 TOP_KEYS = {"meta", "tier_default", "profile"}
 META_KEYS = {"system", "schema"}
 TIER_DEFAULT_KEYS = {"core", "tiers", "requires", "options"}
-PROFILE_KEYS = {"id", "title", "crcs", "serials", "codes", "internal_names", "titles", "summary", "why", "source", "rule"}
+PROFILE_KEYS = {"id", "title", "crcs", "serials", "codes", "internal_names", "titles", "ini_files", "summary", "why", "source", "rule"}
 RULE_KEYS = {"core", "tiers", "requires", "options"}
 
 # Verified per-core allowlist of option keys and exact valid libretro option values.
@@ -66,6 +66,7 @@ CORE_OPTION_SCHEMA = {
         "mupen64plus-parallel-rdp-deinterlace-method": {"Bob", "Weave"},
     },
     "ppsspp": {
+        "ppsspp_internal_resolution": {"480x272", "960x544", "1440x816", "1920x1088"},
         "ppsspp_skip_gpu_readbacks": {"disabled", "enabled"},
         "ppsspp_spline_quality": {"Low", "Medium", "High"},
         "ppsspp_io_timing_method": {"Fast", "Host", "Simulate UMD delays"},
@@ -76,12 +77,41 @@ CORE_OPTION_SCHEMA = {
         "ppsspp_force_lag_sync": {"disabled", "enabled"},
         "ppsspp_lower_resolution_for_effects": {"Off", "Safe", "Balanced", "Aggressive"},
     },
+    "flycast": {
+        "flycast_internal_resolution": {"640x480", "1280x960", "1920x1440"},
+        "flycast_threaded_rendering": {"enabled", "disabled"},
+        "flycast_alpha_sorting": {
+            "per-triangle (normal)",
+            "per-strip (fast, least accurate)",
+            "per-pixel (accurate)",
+        },
+        "flycast_anisotropic_filtering": {"off", "2", "4", "8", "16"},
+        "flycast_mipmapping": {"disabled", "enabled"},
+        "flycast_dsp": {"disabled", "enabled"},
+        "flycast_div_matching": {"auto", "enabled", "disabled"},
+        "flycast_delay_frame_swapping": {"disabled", "enabled"},
+        "flycast_cable_type": {"TV (Composite)", "TV (RGB)", "VGA (RGB)"},
+        "flycast_auto_skip_frame": {"disabled", "some", "more"},
+    },
+    "armsx2": {
+        "EmuCore/GS::HWDownloadMode": {"0", "1", "2", "3"},
+        "EmuCore/GS::upscale_multiplier": {"1", "1.25", "1.5", "1.75", "2"},
+        "EmuCore/GS::paltex": {"true", "false"},
+        "EmuCore/GS::UserHacks": {"true", "false"},
+        "EmuCore/GS::UserHacks_SkipDraw_Start": {"0", "1", "2", "3", "4", "5"},
+        "EmuCore/GS::UserHacks_SkipDraw_End": {"0", "1", "2", "3", "4", "5"},
+        "EmuCore/Speedhacks::EECycleRate": {"-3", "-2", "-1", "0", "1", "2", "3"},
+        "EmuCore/Speedhacks::EECycleSkip": {"0", "1", "2", "3"},
+        "EmuCore/Speedhacks::vuThread": {"true", "false"},
+        "EmuCore/Gamefixes::OPHFlagHack": {"true", "false"},
+    },
 }
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 CRC_RE = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{8}$")
 CODE_RE = re.compile(r"^[A-Z0-9]{3,4}$")
 SERIAL_RE = re.compile(r"^[A-Z0-9]{4,16}$")
+INI_FILE_RE = re.compile(r"^[A-Z0-9-]{4,20}_[0-9A-F]{8}\.ini$")
 DASH_RE = re.compile("\u2014|\u2013")
 JARGON_RE = re.compile(
     r"(?i)\b(?:rdram|hle|lle|countperop|gliden64|parallel-rdp|parallel-rsp|rdp|rsp|microcode|framebuffer|texrect|dynarec|vulkan|gles|jit)\b"
@@ -217,6 +247,7 @@ def load():
         seen_codes = {}
         seen_internal = {}
         seen_titles = {}
+        seen_ini_files = {}
 
         for idx, p in enumerate(raw_profiles):
             where = f"{rel} profile[{idx}]"
@@ -248,6 +279,7 @@ def load():
             codes = check_str_list(where, "codes", p.get("codes", []))
             internal_names = check_str_list(where, "internal_names", p.get("internal_names", []))
             titles = check_str_list(where, "titles", p.get("titles", []))
+            ini_files = check_str_list(where, "ini_files", p.get("ini_files", []))
 
             if not (crcs or serials or codes or internal_names or titles):
                 fail(f"{where}: must specify at least one matcher (crcs, serials, codes, internal_names, titles)")
@@ -289,6 +321,13 @@ def load():
                     fail(f"{where}: title pattern {t!r} collides with profile {seen_titles[norm_t]!r}")
                 seen_titles[norm_t] = pid
 
+            for ini in ini_files:
+                if not INI_FILE_RE.match(ini):
+                    fail(f"{where}: invalid ini_file {ini!r} (expected SERIAL_CRC8.ini)")
+                if ini in seen_ini_files:
+                    fail(f"{where}: ini_file {ini!r} collides with profile {seen_ini_files[ini]!r}")
+                seen_ini_files[ini] = pid
+
             raw_rules = p.get("rule")
             if not isinstance(raw_rules, list) or not raw_rules:
                 fail(f"{where}: must define at least one [[profile.rule]]")
@@ -309,6 +348,7 @@ def load():
                     "codes": codes,
                     "internal_names": internal_names,
                     "titles": titles,
+                    "ini_files": ini_files,
                     "summary": summary,
                     "why": why,
                     "source": source,
@@ -374,6 +414,7 @@ def render_rust(tier_defaults, profiles):
         "    pub codes: &'static [&'static str],",
         "    pub internal_names: &'static [&'static str],",
         "    pub titles: &'static [&'static str],",
+        "    pub ini_files: &'static [&'static str],",
         "    pub summary: &'static str,",
         "    pub why: &'static str,",
         "    pub source: &'static str,",
@@ -403,6 +444,7 @@ def render_rust(tier_defaults, profiles):
         out.append(f"        codes: {rs(p['codes'])},")
         out.append(f"        internal_names: {rs(p['internal_names'])},")
         out.append(f"        titles: {rs(p['titles'])},")
+        out.append(f"        ini_files: {rs(p['ini_files'])},")
         out.append(f"        summary: {rs(p['summary'])},")
         out.append(f"        why: {rs(p['why'])},")
         out.append(f"        source: {rs(p['source'])},")

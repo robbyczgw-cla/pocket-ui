@@ -15,6 +15,11 @@ pub fn lock(cancel: &crate::update::Cancel) -> Option<MutexGuard<'static, ()>> {
     }
 }
 
+/// Whether a worker holds the lane now (a cheat pack, box art or a port on its way). Never waits.
+pub fn running() -> bool {
+    matches!(JOB.try_lock(), Err(TryLockError::WouldBlock))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

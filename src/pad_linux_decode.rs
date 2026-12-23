@@ -139,6 +139,15 @@ impl Decoder {
         // Same two loops as SDL_sysjoystick.c (BTN_JOYSTICK first, then smaller key codes).
         keys.sort_by_key(|k| (*k < 0x120, *k));
         ranges.sort_by_key(|a| a.0);
+        // The stock H700 kernel's `ANBERNIC-keys` reports the left stick on ABS_Z/ABS_RX and the right one on
+        // ABS_RY/ABS_RZ, centred on 0 with a ±4096 swing. Read the usual way, pushing the left stick sideways would
+        // pull L2 and moving it up or down would move the right stick. A property of the driver, so keyed on its name.
+        let anbernic_sticks = { #[cfg(feature = "brick")] { crate::baseos::is_anbernic_pad(name) } #[cfg(not(feature = "brick"))] { false } };
+        if anbernic_sticks {
+            for a in ranges.iter_mut().filter(|a| matches!(Abs(a.0), Abs::ABS_Z | Abs::ABS_RX | Abs::ABS_RY | Abs::ABS_RZ) && a.2 <= a.1) {
+                (a.1, a.2) = (-4096, 4096);
+            }
+        }
         // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
         let guide_echo = guide_echo_for(model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
         let dpad_rebound = dpad_rebound_for(model == Some(crate::device::Model::RgRotate), bus, vendor, product, true);
@@ -153,7 +162,8 @@ impl Decoder {
         // fallback keeps direct face positions and Retroid's HAT2 triggers.
         let native_mcu = vendor == 0x2020 && product == 0x3001 && matches!(name, "Retroid Pocket Gamepad" | "AYN Odin2 Gamepad");
         let retroid_triggers = native_mcu && has(Abs::ABS_HAT2X) && has(Abs::ABS_HAT2Y);
-        let known_layout = brick || native_mcu || super::linux::is_h700_pad(name);
+        let baseos_pad = { #[cfg(feature = "brick")] { crate::baseos::host() && crate::baseos::is_anbernic_pad(name) } #[cfg(not(feature = "brick"))] { false } };
+        let known_layout = brick || native_mcu || baseos_pad || super::linux::is_h700_pad(name);
         let z_stick = !known_layout && !has(Abs::ABS_RX) && !has(Abs::ABS_RY) && has(Abs::ABS_Z) && has(Abs::ABS_RZ);
         for &key in &keys {
             let mapped = super::linux::button_on_for(model, name, KeyCode(key), legacy_fkeys);
@@ -167,6 +177,9 @@ impl Decoder {
         }
         for &(code, lo, hi) in &ranges {
             let axis = match Abs(code) {
+                Abs::ABS_X | Abs::ABS_Y if anbernic_sticks => continue,
+                Abs::ABS_Z if anbernic_sticks => Axis::LeftX, Abs::ABS_RX if anbernic_sticks => Axis::LeftY,
+                Abs::ABS_RY if anbernic_sticks => Axis::RightX, Abs::ABS_RZ if anbernic_sticks => Axis::RightY,
                 Abs::ABS_X => Axis::LeftX, Abs::ABS_Y => Axis::LeftY,
                 Abs::ABS_RX => Axis::RightX, Abs::ABS_RY => Axis::RightY,
                 Abs::ABS_Z | Abs::ABS_RZ if retroid_triggers => continue, // unused MCU axes, not triggers
@@ -845,6 +858,25 @@ mod noise_tests {
         let presses: Vec<_> = out.iter().filter_map(|e| match *e { PadEvent::Button { source: 5, button, pressed } => Some((button, pressed)), _ => None }).collect();
         assert_eq!(presses, vec![(Button::South, true), (Button::South, false), (Button::Down, true), (Button::Down, false)], "{out:?}");
         assert_eq!(presses.len(), out.len(), "{out:?}");
+    }
+
+    /// The RG40XX-V on the stock H700 kernel (`ANBERNIC-keys`): its left stick reports ABS_Z/ABS_RX around 0 (±4096).
+    /// Pushed right it is the left stick and never L2; pushed up it is LeftY and never the right stick. The unused
+    /// ABS_X/ABS_Y and a driver that leaves the stick range empty both rest centred instead of pulling to a corner.
+    #[test]
+    #[cfg(feature = "brick")]
+    fn anbernic_keys_left_stick_is_a_stick_not_a_trigger() {
+        let keys: Vec<u16> = (304..=316).chain([114, 115, 354]).collect();
+        let full = vec![(2, -4096, 4096), (3, -4096, 4096), (4, -4096, 4096), (5, -4096, 4096), (16, -1, 1), (17, -1, 1)];
+        let empty = vec![(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0), (5, 0, 0), (16, -1, 1), (17, -1, 1)];
+        for ranges in [full, empty] {
+            let model = crate::device::from_override("rg40xx-v").model;
+            let mut dec = Decoder::with_caps_for_device((0x19, 0x0001, 0x0001, 0x0100), "ANBERNIC-keys", keys.clone(), ranges.clone(), false, model);
+            let out = read(&mut dec, &[(ABS, 2, 4096), (ABS, 3, -4096), (ABS, 2, 0), (ABS, 3, 0), (ABS, 0, 0), (ABS, 1, 0), (ABS, 4, 4096), (ABS, 5, 0)], Duration::ZERO);
+            let axes: Vec<_> = out.iter().filter_map(|e| match *e { PadEvent::Axis { axis, value, .. } => Some((axis, value)), _ => None }).collect();
+            assert_eq!(axes, vec![(Axis::LeftX, 1.0), (Axis::LeftY, -1.0), (Axis::LeftX, 0.0), (Axis::LeftY, 0.0), (Axis::RightX, 1.0), (Axis::RightY, 0.0)], "{ranges:?}: {out:?}");
+            assert!(!out.iter().any(|e| matches!(e, PadEvent::Button { .. })), "a stick never presses L2/R2 or the d-pad: {out:?}");
+        }
     }
 
     /// Read in time, every stick value goes on as it came (menus scroll with it, games get it).

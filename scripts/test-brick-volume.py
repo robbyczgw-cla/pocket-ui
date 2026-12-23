@@ -253,3 +253,36 @@ esac
     run('volume', 100)
     assert val('brick-volume-curve3') == '55'
     print('PASS: speaker-only amp mute permits headphone/Bluetooth level changes; the slider still freezes all outputs')
+
+    # Suspend/resume silences amps cleanly without marking brick-muted, and restores smoothly on wake.
+    run('volume', 'unmute')
+    run('volume', 40)
+    before_susp = {c: val(c) for c in ['digital', 'dac', 'bt']}
+    (d / 'trace').write_text('')
+    run('volume', 'suspend')
+    assert not (d / 'brick-muted').exists(), 'volume suspend must not set brick-muted'
+    assert val('speaker') == val('headphone') == 'off' and val('dac') == '0,0' and val('digital') == '63'
+    run('volume', 'resume')
+    assert {c: val(c) for c in before_susp} == before_susp and val('speaker') == val('headphone') == 'on'
+    # Verify single-step ramp and zero-gain amp transitions across suspend/resume.
+    digital, dac = int(before_susp['digital']), 160
+    for c, v in trace():
+        if c == 'digital':
+            v = int(v)
+            assert abs(v - digital) <= 1, ('suspend/resume gain discontinuity', digital, v)
+            digital = v
+        elif c == 'dac':
+            dac = int(v.split(',')[0])
+            assert digital == 63, 'DAC changes only at maximum attenuation during suspend/resume'
+        elif c in ['speaker', 'headphone']:
+            assert dac == 0 and digital == 63, 'amplifier switched with a live signal during suspend/resume'
+    # If the physical mute switch was flipped down while asleep, volume resume stays silent.
+    env['BRICK_HW'] = str(hw)
+    (d / 'slider-cfg').write_text('mute\n')
+    env['BRICK_SLIDER_CFG'] = str(d / 'slider-cfg')
+    run('volume', 'suspend')
+    (d / 'trace').write_text('')
+    run('volume', 'resume')
+    assert (d / 'brick-muted').exists()
+    assert all(v != 'on' for c, v in trace() if c in ['speaker', 'headphone'])
+    print('PASS: volume suspend/resume is click-free, keeps brick-muted untouched, and respects a switch muted during sleep')

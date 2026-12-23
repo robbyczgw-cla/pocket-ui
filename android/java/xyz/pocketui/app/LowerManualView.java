@@ -17,10 +17,17 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.text.Layout;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -69,6 +76,15 @@ final class LowerManualView extends FrameLayout {
     static final String EXTRA_INFO = "lowerInfo";
     static final String EXTRA_ACHIEVEMENTS = "lowerAchievements";
     static final String EXTRA_MAP = "lowerMap";
+    static final String EXTRA_MAPS = "lowerMaps";
+    static final String EXTRA_GUIDE_FILES = "lowerGuideFiles";
+    static final String EXTRA_BOOKMARK = "lowerBookmark";
+    static final String EXTRA_GAME_KEY = "lowerGameKey";
+
+    /** Debounced Schema v2 bookmark sink wired to JNI (`PlayerSecond.nativeSaveGuideBookmark`). */
+    interface BookmarkSink {
+        void save(String json);
+    }
 
     private static final int PDF_OPENING = 0, PDF_OPEN = 1, PDF_FAILED = 2;
     private static final int PAPER = Color.WHITE;
@@ -119,9 +135,31 @@ final class LowerManualView extends FrameLayout {
 
     private final PageView manualView;
     private final Picture map, box;
+    /** Multi-map paths (ScreenScraper map + Guides/ images + _shared/ charts) and 2-image LRU cache. */
+    private String[] mapPaths = new String[0];
+    private int mapIndex;
+    private final LowerManualPager.PageCache<Bitmap> mapCache;
+    /** Local `.txt` / `.md` walkthrough file paths read asynchronously on the `lower-manual` worker. */
+    private String[] guideFilePaths = new String[0];
+    private int guideFileIndex;
+    private int guideLoadToken;
+    private LowerManualPager.WalkthroughParsed guideParsed;
+    private boolean guideLoading;
+    private int guideCurrentLine;
+    private TextView guideWalkthroughBody;
+    private int[] guideCharOffsetByLine = new int[0];
+    private int pendingRestoreGuideLine = -1;
+    /** Persisted Schema v2 bookmark state & debounced JNI sink. */
+    private LowerManualPager.Bookmark initialBookmark;
+    private BookmarkSink bookmarkSink;
+    private boolean bookmarkDirty;
+    private boolean bookmarkRestored;
+    private String lastBookmarkSent = "";
+    private final Runnable bookmarkFlushTask = this::flushBookmarkNow;
+
     private final ScrollView guideScroll, trophiesScroll;
     private final LinearLayout guideColumn, trophiesColumn;
-    private final TextView status, pageLabel, prev, next, desk, cycle;
+    private final TextView status, pageLabel, prev, next, zoomBadge, secPrev, secNext, desk, cycle;
     private final TextView[] chips = new TextView[LowerManualPager.TABS];
     private final TextView[] tiles = new TextView[LowerManualPager.TABS + 1];
     private final HorizontalScrollView chipScroll;
@@ -184,6 +222,7 @@ final class LowerManualView extends FrameLayout {
         this.u = LowerManualPager.unit(m.density, m.widthPixels, m.heightPixels);
         this.manualLooksReadable = LowerManualPager.isFolder(manualPath) || LowerManualPager.looksLikePdf(manualPath);
         this.pages = new LowerManualPager.PageCache<>(LowerManualPager.CACHE_PAGES, this::release);
+        this.mapCache = new LowerManualPager.PageCache<>(LowerManualPager.MAP_CACHE_MAX, this::releaseMapBitmap);
         if (!manualLooksReadable) pdfState = PDF_FAILED;
 
         labelPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -204,6 +243,7 @@ final class LowerManualView extends FrameLayout {
         body.addView(box.view, frame(gap));
         guideColumn = textColumn(context);
         guideScroll = scroller(context, guideColumn);
+        guideScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> onGuideScrolled(scrollY));
         body.addView(guideScroll, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         trophiesColumn = textColumn(context);
         trophiesScroll = scroller(context, trophiesColumn);
@@ -225,14 +265,31 @@ final class LowerManualView extends FrameLayout {
         prev = button(context, "<", false);
         pageLabel = text(context, "", 14, alpha(fg, 0xd0), false);
         pageLabel.setGravity(Gravity.CENTER);
-        pageLabel.setMinWidth(px(120));
+        pageLabel.setSingleLine(true);
+        pageLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pageLabel.setMinWidth(px(100));
         next = button(context, ">", false);
+        zoomBadge = button(context, "1.0x", true);
+        zoomBadge.setVisibility(GONE);
+        zoomBadge.setOnClickListener(v -> resetActiveZoom());
+        secPrev = button(context, "< Sec", false);
+        secPrev.setVisibility(GONE);
+        secPrev.setOnClickListener(v -> jumpGuideSection(-1));
+        secNext = button(context, "Sec >", false);
+        secNext.setVisibility(GONE);
+        secNext.setOnClickListener(v -> jumpGuideSection(1));
         pageRow.addView(prev, wrap(0));
-        pageRow.addView(pageLabel, wrap(px(12)));
-        pageRow.addView(next, wrap(px(12)));
+        LinearLayout.LayoutParams labelAt = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        labelAt.leftMargin = px(8);
+        labelAt.rightMargin = px(8);
+        pageRow.addView(pageLabel, labelAt);
+        pageRow.addView(next, wrap(0));
+        pageRow.addView(secPrev, wrap(px(8)));
+        pageRow.addView(secNext, wrap(px(4)));
+        pageRow.addView(zoomBadge, wrap(px(8)));
         column.addView(pageRow, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        prev.setOnClickListener(v -> turn(-1));
-        next.setOnClickListener(v -> turn(1));
+        prev.setOnClickListener(v -> stepRow(-1));
+        next.setOnClickListener(v -> stepRow(1));
 
         bar = new FitRow(context, false);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -324,15 +381,112 @@ final class LowerManualView extends FrameLayout {
         refresh();
     }
 
-    /** Optional: a map picture of the game's world, shown in a Map tab beside the manual with a deeper zoom. */
+    /** Optional: a single map picture of the game's world (delegates to {@link #setMapPaths}). */
     void setMapPath(String mapPath) {
         if (closed) return;
-        map.setPath(mapPath);
+        if (mapPaths.length > 0) return;
+        setMapPaths(LowerManualPager.splitPaths("", mapPath));
+    }
+
+    /** Optional: ordered list of maps and `_shared/` reference charts (by file path, zero Binder bloat). */
+    void setMapPaths(String[] paths) {
+        if (closed) return;
+        mapPaths = paths == null ? new String[0] : paths.clone();
+        mapIndex = LowerManualPager.clampPage(mapIndex, mapPaths.length);
+        if (initialBookmark != null) {
+            restoreMapSelectionFromBookmark(initialBookmark);
+        }
+        applyActiveMapPath(false);
         refresh();
     }
 
+    /** Optional: ordered list of `.txt`/`.md` walkthrough file paths loaded asynchronously on the worker thread. */
+    void setGuideFiles(String[] paths) {
+        if (closed) return;
+        guideFilePaths = paths == null ? new String[0] : paths.clone();
+        guideFileIndex = LowerManualPager.clampPage(guideFileIndex, guideFilePaths.length);
+        if (initialBookmark != null) {
+            restoreGuideSelectionFromBookmark(initialBookmark);
+        }
+        guideParsed = null;
+        guideLoading = false;
+        if (guideFilePaths.length > 0) {
+            requestActiveGuideFile();
+        } else {
+            rebuildGuide();
+        }
+        refresh();
+    }
+
+    /** Optional: initial Schema v2 bookmark JSON (`lowerBookmark`) and async JNI save sink (`nativeSaveGuideBookmark`). */
+    void setBookmark(String initialJson, BookmarkSink sink) {
+        if (closed) return;
+        bookmarkSink = sink;
+        if (!LowerManualPager.hasText(initialJson)) return;
+        LowerManualPager.Bookmark b = LowerManualPager.parseBookmarkJson(initialJson);
+        initialBookmark = b;
+        currentPage = Math.max(0, b.manualPage);
+        manualView.setPendingViewport(b.manualZoomMilli, b.manualPanXMilli, b.manualPanYMilli);
+        restoreMapSelectionFromBookmark(b);
+        map.view.setPendingViewport(b.mapZoomMilli, b.mapPanXMilli, b.mapPanYMilli);
+        restoreGuideSelectionFromBookmark(b);
+        guideCurrentLine = Math.max(0, b.guideLine);
+        pendingRestoreGuideLine = guideCurrentLine;
+        applyActiveMapPath(true);
+        if (guideFilePaths.length > 0) {
+            requestActiveGuideFile();
+        }
+        if (!startOnDesk && b.tab != LowerManualPager.NONE && !bookmarkRestored) {
+            bookmarkRestored = true;
+            show(b.tab);
+        } else {
+            refresh();
+        }
+    }
+
+    private void restoreMapSelectionFromBookmark(LowerManualPager.Bookmark b) {
+        if (mapPaths.length == 0) { mapIndex = 0; return; }
+        if (LowerManualPager.hasText(b.activeMap)) {
+            for (int i = 0; i < mapPaths.length; i++) {
+                if (new File(mapPaths[i]).getName().equals(b.activeMap)) {
+                    mapIndex = i;
+                    return;
+                }
+            }
+        }
+        mapIndex = LowerManualPager.clampPage(b.mapIndex, mapPaths.length);
+    }
+
+    private void restoreGuideSelectionFromBookmark(LowerManualPager.Bookmark b) {
+        if (guideFilePaths.length == 0) { guideFileIndex = 0; return; }
+        if (LowerManualPager.hasText(b.activeGuide)) {
+            for (int i = 0; i < guideFilePaths.length; i++) {
+                if (new File(guideFilePaths[i]).getName().equals(b.activeGuide)) {
+                    guideFileIndex = i;
+                    return;
+                }
+            }
+        }
+        guideFileIndex = LowerManualPager.clampPage(guideFileIndex, guideFilePaths.length);
+    }
+
+    private void applyActiveMapPath(boolean keepPendingViewport) {
+        if (mapPaths.length == 0) {
+            map.setPath(null);
+            return;
+        }
+        String path = mapPaths[LowerManualPager.clampPage(mapIndex, mapPaths.length)];
+        Bitmap cached = mapCache.get(mapIndex);
+        if (cached != null && !cached.isRecycled()) {
+            map.setCached(path, cached, keepPendingViewport);
+        } else {
+            map.setPath(path);
+        }
+    }
+
     /** Optional: the words shown in the interface's language, in `lower_reading::LABELS` order (Manual, Map, Box, Guide,
-     *  Achievements, Screen off, Back, Notes, Controls, About the game); a missing or blank one stays English. */
+     *  Achievements, Screen off, Back, Notes, Controls, About the game, Walkthrough, Prev section, Next section);
+     *  a missing or blank one stays English. */
     void setLabels(String[] labels) {
         if (closed) return;
         wordsGiven = labels == null ? new String[0] : labels.clone();
@@ -343,6 +497,8 @@ final class LowerManualView extends FrameLayout {
             tiles[t].setText(name);
         }
         tiles[LowerManualPager.TABS].setText(LowerManualPager.word(wordsGiven, LowerManualPager.W_SCREEN_OFF, "Screen off"));
+        secPrev.setText("< " + LowerManualPager.word(wordsGiven, LowerManualPager.W_PREV_SEC, "Sec"));
+        secNext.setText(LowerManualPager.word(wordsGiven, LowerManualPager.W_NEXT_SEC, "Sec") + " >");
         // New words: fitted again (a tile of fixed width may not ask for a new layout by itself).
         bar.requestLayout();
         tileRow.requestLayout();
@@ -387,6 +543,7 @@ final class LowerManualView extends FrameLayout {
     void setPaused(boolean paused) {
         if (closed || this.paused == paused) return;
         this.paused = paused;
+        if (paused) flushBookmarkNow();
         companionView.invalidate();
         deskView.invalidate();
     }
@@ -404,6 +561,7 @@ final class LowerManualView extends FrameLayout {
     /** Releases PdfRenderer, ParcelFileDescriptor, background thread and cached Bitmaps cleanly. */
     void close() {
         if (closed) return;
+        flushBookmarkNow();
         closed = true;
         main.removeCallbacksAndMessages(null);
         try {
@@ -417,6 +575,7 @@ final class LowerManualView extends FrameLayout {
         recycle(zoomed);
         zoomed = null;
         map.drop();
+        mapCache.clear();
         box.drop();
         pending.clear();
         companionDeck = null;
@@ -429,9 +588,10 @@ final class LowerManualView extends FrameLayout {
     private boolean[] has() {
         boolean[] has = new boolean[LowerManualPager.TABS];
         has[LowerManualPager.MANUAL] = manualLooksReadable && pdfState != PDF_FAILED;
-        has[LowerManualPager.MAP] = map.available();
+        has[LowerManualPager.MAP] = map.available() || mapPaths.length > 0;
         has[LowerManualPager.BOX] = box.available();
-        has[LowerManualPager.GUIDE] = !LowerManualPager.guideSections(controlsText, noteText, infoText).isEmpty();
+        has[LowerManualPager.GUIDE] = !LowerManualPager.guideSections(controlsText, noteText, infoText).isEmpty()
+            || guideFilePaths.length > 0;
         // With the companion deck, the achievements are its own page (live from the player's session).
         has[LowerManualPager.TROPHIES] = companionDeck == null && LowerManualPager.hasText(achievementsText);
         return has;
@@ -506,11 +666,15 @@ final class LowerManualView extends FrameLayout {
 
     private void show(int wanted) {
         if (closed) return;
+        int prevTab = tab;
         int to = LowerManualPager.settle(wanted, has());
         // The desk is a place of its own, and where an empty companion goes.
         if (hasDesk() && (wanted == LowerManualPager.DESK || to == LowerManualPager.NONE)) to = LowerManualPager.DESK;
         tab = to;
         apply();
+        if (tab != prevTab && tab >= 0 && tab < LowerManualPager.TABS) {
+            markBookmarkDirty(true);
+        }
     }
 
     private void refresh() { show(tab); }
@@ -619,12 +783,134 @@ final class LowerManualView extends FrameLayout {
     }
 
     private void updatePageRow() {
-        boolean manual = tab == LowerManualPager.MANUAL && pdfState == PDF_OPEN && pageCount > 1;
-        pageRow.setVisibility(manual ? VISIBLE : GONE);
-        if (!manual) return;
-        pageLabel.setText(LowerManualPager.pageLabel(currentPage, pageCount));
-        prev.setAlpha(currentPage > 0 ? 1f : 0.35f);
-        next.setAlpha(currentPage < pageCount - 1 ? 1f : 0.35f);
+        boolean showPrevNext = false;
+        boolean showSec = false;
+        boolean showZoom = false;
+        String labelText = "";
+        boolean canPrev = false, canNext = false;
+        float activeZoom = 1f;
+
+        if (tab == LowerManualPager.MANUAL) {
+            boolean multi = pdfState == PDF_OPEN && pageCount > 1;
+            activeZoom = manualView.currentZoom();
+            showZoom = manualView.isZoomed();
+            if (multi) {
+                showPrevNext = true;
+                labelText = LowerManualPager.pageLabel(currentPage, pageCount);
+                canPrev = currentPage > 0;
+                canNext = currentPage < pageCount - 1;
+            }
+        } else if (tab == LowerManualPager.MAP) {
+            boolean multi = mapPaths.length > 1;
+            activeZoom = map.view.currentZoom();
+            showZoom = map.view.isZoomed();
+            if (multi) {
+                showPrevNext = true;
+                labelText = LowerManualPager.itemLabel(mapIndex, mapPaths);
+                canPrev = true;
+                canNext = true;
+            } else if (mapPaths.length == 1 && showZoom) {
+                labelText = LowerManualPager.fileLabel(mapPaths[0]);
+            }
+        } else if (tab == LowerManualPager.GUIDE) {
+            boolean multi = guideFilePaths.length > 1;
+            boolean hasSections = guideParsed != null && guideParsed.sections.length > 0;
+            if (multi) {
+                showPrevNext = true;
+                labelText = LowerManualPager.itemLabel(guideFileIndex, guideFilePaths);
+                canPrev = true;
+                canNext = true;
+            } else if (guideFilePaths.length == 1 && hasSections) {
+                labelText = LowerManualPager.fileLabel(guideFilePaths[0]);
+            }
+            showSec = hasSections;
+        }
+
+        boolean visible = showPrevNext || showSec || showZoom;
+        pageRow.setVisibility(visible ? VISIBLE : GONE);
+        if (!visible) return;
+
+        prev.setVisibility(showPrevNext ? VISIBLE : GONE);
+        next.setVisibility(showPrevNext ? VISIBLE : GONE);
+        prev.setAlpha(canPrev ? 1f : 0.35f);
+        next.setAlpha(canNext ? 1f : 0.35f);
+        pageLabel.setText(labelText);
+        pageLabel.setVisibility(labelText.isEmpty() ? GONE : VISIBLE);
+        secPrev.setVisibility(showSec ? VISIBLE : GONE);
+        secNext.setVisibility(showSec ? VISIBLE : GONE);
+        if (showSec && guideParsed != null) {
+            secPrev.setAlpha(LowerManualPager.prevSectionLine(guideParsed.sections, guideCurrentLine) >= 0 ? 1f : 0.35f);
+            secNext.setAlpha(LowerManualPager.nextSectionLine(guideParsed.sections, guideCurrentLine) >= 0 ? 1f : 0.35f);
+        }
+        zoomBadge.setVisibility(showZoom ? VISIBLE : GONE);
+        if (showZoom) {
+            zoomBadge.setText(LowerManualPager.zoomLabel(activeZoom));
+        }
+    }
+
+    private void stepRow(int delta) {
+        if (closed) return;
+        if (tab == LowerManualPager.MANUAL) {
+            turn(delta);
+        } else if (tab == LowerManualPager.MAP) {
+            turnMap(delta);
+        } else if (tab == LowerManualPager.GUIDE) {
+            turnGuideFile(delta);
+        }
+    }
+
+    private void resetActiveZoom() {
+        if (closed) return;
+        if (tab == LowerManualPager.MANUAL && manualView.isZoomed()) {
+            manualView.resetZoom();
+            zoomChanged(manualView, false);
+            markBookmarkDirty(true);
+        } else if (tab == LowerManualPager.MAP && map.view.isZoomed()) {
+            map.view.resetZoom();
+            updatePageRow();
+            markBookmarkDirty(true);
+        } else if (tab == LowerManualPager.BOX && box.view.isZoomed()) {
+            box.view.resetZoom();
+        }
+    }
+
+    private void turnMap(int delta) {
+        if (closed || mapPaths.length <= 1) return;
+        int n = mapPaths.length;
+        int to = (mapIndex + delta % n + n) % n;
+        if (to == mapIndex) return;
+        mapIndex = to;
+        map.view.clearPendingViewport();
+        map.view.resetZoom();
+        applyActiveMapPath(false);
+        map.load();
+        updateStatus();
+        updatePageRow();
+        markBookmarkDirty(true);
+    }
+
+    private void turnGuideFile(int delta) {
+        if (closed || guideFilePaths.length <= 1) return;
+        int n = guideFilePaths.length;
+        int to = (guideFileIndex + delta % n + n) % n;
+        if (to == guideFileIndex) return;
+        guideFileIndex = to;
+        guideCurrentLine = 0;
+        pendingRestoreGuideLine = 0;
+        requestActiveGuideFile();
+        markBookmarkDirty(true);
+    }
+
+    private void jumpGuideSection(int dir) {
+        if (closed || guideParsed == null || guideParsed.sections.length == 0) return;
+        int targetLine = dir < 0
+            ? LowerManualPager.prevSectionLine(guideParsed.sections, guideCurrentLine)
+            : LowerManualPager.nextSectionLine(guideParsed.sections, guideCurrentLine);
+        if (targetLine < 0) return;
+        guideCurrentLine = targetLine;
+        scrollGuideToSourceLine(targetLine);
+        updatePageRow();
+        markBookmarkDirty(true);
     }
 
     // ---- the manual
@@ -635,12 +921,14 @@ final class LowerManualView extends FrameLayout {
         if (to == currentPage) return;
         currentPage = to;
         dropZoomed();
+        manualView.clearPendingViewport();
         manualView.resetZoom();
         // The new page or, until it is rendered, "Loading page N": never the old page under the new number.
         manualView.setPicture(pages.get(to), 0, 0, false);
         ensurePages();
         updateStatus();
         updatePageRow();
+        markBookmarkDirty(true);
     }
 
     /** Asks for the page shown and its neighbours at 1x, and for the zoomed render when the glass is on. */
@@ -779,15 +1067,24 @@ final class LowerManualView extends FrameLayout {
     }
 
     private void zoomChanged(PageView view, boolean on) {
-        if (view != manualView) return;
-        if (on) {
-            ensurePages();
-        } else {
-            Bitmap fit = pages.get(currentPage);
-            if (fit != null) manualView.setPicture(fit, 0, 0, true);
-            dropZoomed();
+        if (view == manualView) {
+            if (on) {
+                ensurePages();
+            } else {
+                Bitmap fit = pages.get(currentPage);
+                if (fit != null) manualView.setPicture(fit, 0, 0, true);
+                dropZoomed();
+            }
+            updateStatus();
         }
-        updateStatus();
+        updatePageRow();
+        markBookmarkDirty(false);
+    }
+
+    private void viewportPanned(PageView view) {
+        if (view == manualView || view == map.view) {
+            markBookmarkDirty(false);
+        }
     }
 
     private void dropZoomed() {
@@ -867,16 +1164,29 @@ final class LowerManualView extends FrameLayout {
             load++;
         }
 
+        void setCached(String next, Bitmap cached, boolean keepPending) {
+            path = next;
+            readable = true;
+            failed = false;
+            requested = true;
+            bitmap = cached;
+            load++;
+            view.setPicture(cached, cached.getWidth(), cached.getHeight(), false);
+            if (!keepPending) view.clearPendingViewport();
+            updateStatus();
+        }
+
         void load() {
             if (closed || requested || bitmap != null || !available()) return;
             requested = true;
             final String file = path;
             final int token = load;
-            submit(() -> decode(file, token));
+            final int slot = tab == LowerManualPager.MAP ? mapIndex : -1;
+            submit(() -> decode(file, token, slot));
         }
 
         /** Worker thread. */
-        private void decode(String file, int token) {
+        private void decode(String file, int token, int slot) {
             if (closed) return;
             Bitmap read = null;
             try {
@@ -894,10 +1204,10 @@ final class LowerManualView extends FrameLayout {
                 read = null;
             }
             final Bitmap done = read;
-            main.post(() -> decoded(done, token));
+            main.post(() -> decoded(done, token, slot));
         }
 
-        private void decoded(Bitmap done, int token) {
+        private void decoded(Bitmap done, int token, int slot) {
             if (closed || token != load) { recycle(done); return; }
             if (done == null) {
                 failed = true;
@@ -905,31 +1215,228 @@ final class LowerManualView extends FrameLayout {
                 return;
             }
             bitmap = done;
+            if (tab == LowerManualPager.MAP && slot >= 0) {
+                mapCache.put(slot, done);
+            }
             view.setPicture(done, done.getWidth(), done.getHeight(), false);
             updateStatus();
+            updatePageRow();
         }
 
         void drop() {
             view.setPicture(null, 0, 0, false);
-            recycle(bitmap);
+            // Map bitmaps are owned and released by the bounded 2-image `mapCache`.
+            if (tab != LowerManualPager.MAP) {
+                recycle(bitmap);
+            }
             bitmap = null;
         }
     }
 
     // ---- Guide and Trophies
 
+    /** Loads the currently selected `.txt` / `.md` walkthrough file off disk on the `lower-manual` worker thread. */
+    private void requestActiveGuideFile() {
+        if (closed || guideFilePaths.length == 0) return;
+        final String path = guideFilePaths[LowerManualPager.clampPage(guideFileIndex, guideFilePaths.length)];
+        final int token = ++guideLoadToken;
+        guideLoading = true;
+        guideParsed = null;
+        rebuildGuide();
+        updatePageRow();
+        submit(() -> {
+            if (closed) return;
+            String raw = LowerManualPager.readTextFileBounded(path, LowerManualPager.MAX_GUIDE_TEXT_BYTES);
+            LowerManualPager.WalkthroughParsed parsed = raw == null ? null : LowerManualPager.parseWalkthrough(path, raw);
+            main.post(() -> {
+                if (closed || token != guideLoadToken) return;
+                guideLoading = false;
+                guideParsed = parsed;
+                rebuildGuide();
+                updatePageRow();
+                if (pendingRestoreGuideLine > 0) {
+                    final int target = pendingRestoreGuideLine;
+                    pendingRestoreGuideLine = -1;
+                    guideScroll.post(() -> scrollGuideToSourceLine(target));
+                }
+            });
+        });
+    }
+
     private void rebuildGuide() {
         guideColumn.removeAllViews();
+        guideWalkthroughBody = null;
+        guideCharOffsetByLine = new int[0];
         if (!title.isEmpty()) guideColumn.addView(text(getContext(), title, 22, fg, true), block(0));
+        boolean hasAnyAbove = !title.isEmpty();
+        if (guideFilePaths.length > 0) {
+            String headingLabel = LowerManualPager.word(wordsGiven, LowerManualPager.W_WALKTHROUGH, "Walkthrough");
+            String fileTitle = LowerManualPager.fileLabel(guideFilePaths[LowerManualPager.clampPage(guideFileIndex, guideFilePaths.length)]);
+            String fullHead = fileTitle.isEmpty() ? headingLabel : headingLabel + " \u00b7 " + fileTitle;
+            guideColumn.addView(heading(fullHead), block(hasAnyAbove ? px(18) : 0));
+            hasAnyAbove = true;
+            if (guideLoading) {
+                guideColumn.addView(body("Loading..."), block(px(8)));
+            } else if (guideParsed == null) {
+                guideColumn.addView(body("Could not open this guide."), block(px(8)));
+            } else {
+                TextView wtView = buildWalkthroughView(guideParsed);
+                guideWalkthroughBody = wtView;
+                guideColumn.addView(wtView, block(px(10)));
+            }
+        }
         List<String[]> sections = LowerManualPager.guideSections(controlsText, noteText, infoText);
         for (int i = 0; i < sections.size(); i++) {
             String[] section = sections.get(i);
-            boolean first = i == 0 && title.isEmpty();
+            boolean first = i == 0 && !hasAnyAbove;
             guideColumn.addView(heading(guideHeading(section[0])), block(first ? 0 : px(22)));
             String body = "Controls".equals(section[0]) ? LowerManualPager.controlLines(section[1]) : section[1];
             guideColumn.addView(body(body), block(px(8)));
         }
         noFocus(guideColumn);
+    }
+
+    private TextView buildWalkthroughView(LowerManualPager.WalkthroughParsed parsed) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int totalSrc = Math.max(1, parsed.totalSourceLines);
+        int[] offsets = new int[totalSrc];
+        java.util.Arrays.fill(offsets, -1);
+        int solidAccent = accent | 0xff000000;
+        int mutedColor = alpha(fg, 0xb8);
+
+        for (int i = 0; i < parsed.lines.length; i++) {
+            LowerManualPager.WalkthroughLine wl = parsed.lines[i];
+            int start = sb.length();
+            if (wl.sourceLine >= 0 && wl.sourceLine < offsets.length && offsets[wl.sourceLine] < 0) {
+                offsets[wl.sourceLine] = start;
+            }
+            if (wl.kind == LowerManualPager.KIND_RULE) {
+                sb.append("\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500");
+                int end = sb.length();
+                sb.setSpan(new ForegroundColorSpan(alpha(fg, 0x45)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else {
+                sb.append(wl.text);
+                int end = sb.length();
+                if (end > start) {
+                    if (wl.kind == LowerManualPager.KIND_H1) {
+                        sb.setSpan(new ForegroundColorSpan(solidAccent), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new RelativeSizeSpan(1.24f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    } else if (wl.kind == LowerManualPager.KIND_H2) {
+                        sb.setSpan(new ForegroundColorSpan(solidAccent), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new RelativeSizeSpan(1.12f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    } else if (wl.kind == LowerManualPager.KIND_H3 || wl.kind == LowerManualPager.KIND_TABLE_HEAD) {
+                        sb.setSpan(new ForegroundColorSpan(solidAccent), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    } else if (wl.kind == LowerManualPager.KIND_CODE) {
+                        sb.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new RelativeSizeSpan(0.92f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    } else if (wl.kind == LowerManualPager.KIND_QUOTE) {
+                        sb.setSpan(new ForegroundColorSpan(mutedColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new StyleSpan(Typeface.ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                }
+            }
+            if (i + 1 < parsed.lines.length) sb.append('\n');
+        }
+        int last = 0;
+        for (int i = 0; i < offsets.length; i++) {
+            if (offsets[i] < 0) offsets[i] = last;
+            else last = offsets[i];
+        }
+        guideCharOffsetByLine = offsets;
+        TextView tv = body("");
+        tv.setText(sb);
+        return tv;
+    }
+
+    private void scrollGuideToSourceLine(int sourceLine) {
+        TextView tv = guideWalkthroughBody;
+        if (tv == null || guideCharOffsetByLine.length == 0) return;
+        Layout layout = tv.getLayout();
+        if (layout == null) return;
+        int clamped = Math.max(0, Math.min(guideCharOffsetByLine.length - 1, sourceLine));
+        int charPos = Math.max(0, Math.min(tv.length(), guideCharOffsetByLine[clamped]));
+        int layoutLine = layout.getLineForOffset(charPos);
+        int targetY = Math.max(0, tv.getTop() + layout.getLineTop(layoutLine) - px(8));
+        guideScroll.scrollTo(0, targetY);
+    }
+
+    private void onGuideScrolled(int scrollY) {
+        if (closed || tab != LowerManualPager.GUIDE) return;
+        TextView tv = guideWalkthroughBody;
+        if (tv == null || guideCharOffsetByLine.length == 0) return;
+        Layout layout = tv.getLayout();
+        if (layout == null) return;
+        int localY = Math.max(0, scrollY - tv.getTop());
+        int layoutLine = layout.getLineForVertical(localY);
+        int charOffset = layout.getLineStart(layoutLine);
+        int srcLine = 0;
+        for (int i = 0; i < guideCharOffsetByLine.length; i++) {
+            if (guideCharOffsetByLine[i] <= charOffset) srcLine = i;
+            else break;
+        }
+        if (srcLine != guideCurrentLine) {
+            guideCurrentLine = srcLine;
+            updatePageRow();
+            markBookmarkDirty(false);
+        }
+    }
+
+    // ---- Debounced Schema v2 bookmark save-back (0 UI/GL disk I/O)
+
+    private void markBookmarkDirty(boolean immediate) {
+        if (closed || bookmarkSink == null) return;
+        bookmarkDirty = true;
+        main.removeCallbacks(bookmarkFlushTask);
+        if (immediate) {
+            flushBookmarkNow();
+        } else {
+            main.postDelayed(bookmarkFlushTask, LowerManualPager.BOOKMARK_DEBOUNCE_MS);
+        }
+    }
+
+    private void flushBookmarkNow() {
+        main.removeCallbacks(bookmarkFlushTask);
+        if (!bookmarkDirty || bookmarkSink == null) return;
+        bookmarkDirty = false;
+        LowerManualPager.Bookmark b = snapshotBookmark();
+        String json = LowerManualPager.encodeBookmarkJson(b);
+        if (json.equals(lastBookmarkSent)) return;
+        lastBookmarkSent = json;
+        try {
+            bookmarkSink.save(json);
+        } catch (RuntimeException failed) {
+            android.util.Log.w(TAG, "lower manual: bookmark save failed: " + failed);
+        }
+    }
+
+    private LowerManualPager.Bookmark snapshotBookmark() {
+        LowerManualPager.Bookmark b = new LowerManualPager.Bookmark();
+        b.tab = tab;
+        b.manualPage = currentPage;
+        b.manualZoomMilli = manualView.zoomMilli();
+        b.manualPanXMilli = manualView.panXMilli();
+        b.manualPanYMilli = manualView.panYMilli();
+        b.mapIndex = mapIndex;
+        if (mapPaths.length > 0) {
+            b.activeMap = new File(mapPaths[LowerManualPager.clampPage(mapIndex, mapPaths.length)]).getName();
+        }
+        b.mapZoomMilli = map.view.zoomMilli();
+        b.mapPanXMilli = map.view.panXMilli();
+        b.mapPanYMilli = map.view.panYMilli();
+        b.guideLine = guideCurrentLine;
+        b.guideSubline = 0;
+        if (guideFilePaths.length > 0) {
+            b.activeGuide = new File(guideFilePaths[LowerManualPager.clampPage(guideFileIndex, guideFilePaths.length)]).getName();
+        }
+        return b;
+    }
+
+    private void releaseMapBitmap(Bitmap bitmap) {
+        if (bitmap == null || map == null || map.view.shows(bitmap)) return;
+        recycle(bitmap);
     }
 
     private void rebuildTrophies() {
@@ -1317,8 +1824,9 @@ final class LowerManualView extends FrameLayout {
         }
     }
 
-    /** A picture fitted whole into the view; a double tap toggles the reading glass around the tapped point, the finger
-     *  then pans within the edges. On the manual a swipe or an edge tap turns the page. */
+    /** A picture fitted whole into the view; supports continuous two-finger Pinch-to-Zoom (`1.0x..=4.0x`),
+     *  double-tap toggle around the tapped point, smooth pan within bounds when zoomed, and horizontal swipe
+     *  switching at `1.0x` on manuals and multi-map collections. */
     private final class PageView extends View {
         private final boolean turnsPages;
         private final float maxZoom;
@@ -1326,13 +1834,16 @@ final class LowerManualView extends FrameLayout {
         private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dst = new RectF();
         private final float slop;
+        private final ScaleGestureDetector pinch;
         private Bitmap picture;
         private float pictureW, pictureH;
         private float zoom = 1f, offX, offY;
         private float downX, downY, lastX, lastY;
         private long downAt, lastTapUp;
         private float lastTapX, lastTapY;
-        private boolean dragging, tracking;
+        private boolean dragging, tracking, pinching;
+        private boolean hasPendingViewport;
+        private int pendingZoomMilli = 1000, pendingPanXMilli = 500, pendingPanYMilli = 500;
 
         PageView(Context context, boolean turnsPages, float maxZoom) {
             super(context);
@@ -1344,11 +1855,77 @@ final class LowerManualView extends FrameLayout {
             edge.setColor(alpha(fg, 0x30));
             setFocusable(false);
             setFocusableInTouchMode(false);
+            this.pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                    if (!hasPicture()) return false;
+                    pinching = true;
+                    tracking = false;
+                    return true;
+                }
+
+                @Override public boolean onScale(ScaleGestureDetector detector) {
+                    if (!hasPicture()) return false;
+                    float factor = detector.getScaleFactor();
+                    if (Float.isNaN(factor) || Float.isInfinite(factor) || factor <= 0f) return true;
+                    float nextZoom = LowerManualPager.clampZoom(zoom * factor);
+                    if (Math.abs(nextZoom - zoom) > 0.001f) {
+                        offX = LowerManualPager.pinchOffset(detector.getFocusX(), offX, zoom, nextZoom, fitW(), getWidth());
+                        offY = LowerManualPager.pinchOffset(detector.getFocusY(), offY, zoom, nextZoom, fitH(), getHeight());
+                        zoom = nextZoom;
+                        invalidate();
+                        updatePageRow();
+                    }
+                    return true;
+                }
+
+                @Override public void onScaleEnd(ScaleGestureDetector detector) {
+                    pinching = false;
+                    clamp();
+                    invalidate();
+                    zoomChanged(PageView.this, isZoomed());
+                }
+            });
         }
 
         boolean hasPicture() { return picture != null && !picture.isRecycled(); }
         boolean shows(Bitmap bitmap) { return bitmap != null && picture == bitmap; }
-        boolean isZoomed() { return zoom > 1f; }
+        boolean isZoomed() { return zoom > 1.01f; }
+        float currentZoom() { return zoom; }
+
+        void setPendingViewport(int zoomMilli, int panXMilli, int panYMilli) {
+            hasPendingViewport = true;
+            pendingZoomMilli = zoomMilli;
+            pendingPanXMilli = panXMilli;
+            pendingPanYMilli = panYMilli;
+            applyPendingIfReady();
+        }
+
+        void clearPendingViewport() { hasPendingViewport = false; }
+
+        int zoomMilli() {
+            return hasPendingViewport ? pendingZoomMilli : LowerManualPager.zoomToMilli(zoom);
+        }
+
+        int panXMilli() {
+            if (hasPendingViewport) return pendingPanXMilli;
+            return LowerManualPager.panToMilli(offX, fitW() * zoom, getWidth());
+        }
+
+        int panYMilli() {
+            if (hasPendingViewport) return pendingPanYMilli;
+            return LowerManualPager.panToMilli(offY, fitH() * zoom, getHeight());
+        }
+
+        private void applyPendingIfReady() {
+            if (!hasPendingViewport || !hasPicture() || getWidth() <= 0 || getHeight() <= 0) return;
+            zoom = LowerManualPager.milliToZoom(pendingZoomMilli);
+            offX = LowerManualPager.milliToPan(pendingPanXMilli, fitW() * zoom, getWidth());
+            offY = LowerManualPager.milliToPan(pendingPanYMilli, fitH() * zoom, getHeight());
+            hasPendingViewport = false;
+            clamp();
+            invalidate();
+            updatePageRow();
+        }
 
         /** `keepView`: the same content at another resolution, so zoom and pan stay where they are. */
         void setPicture(Bitmap bitmap, float logicalW, float logicalH, boolean keepView) {
@@ -1358,8 +1935,12 @@ final class LowerManualView extends FrameLayout {
                 pictureH = logicalH > 0 ? logicalH : bitmap.getHeight();
             }
             if (!keepView) zoom = 1f;
-            clamp();
-            invalidate();
+            if (hasPendingViewport) {
+                applyPendingIfReady();
+            } else {
+                clamp();
+                invalidate();
+            }
         }
 
         void resetZoom() {
@@ -1378,6 +1959,7 @@ final class LowerManualView extends FrameLayout {
 
         @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
             super.onSizeChanged(w, h, oldW, oldH);
+            applyPendingIfReady();
             clamp();
             if (turnsPages && w > 0 && h > 0) post(LowerManualView.this::pageAreaResized);
         }
@@ -1392,6 +1974,11 @@ final class LowerManualView extends FrameLayout {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (closed) return false;
+            pinch.onTouchEvent(e);
+            if (pinching || pinch.isInProgress()) {
+                tracking = false;
+                return true;
+            }
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downX = lastX = e.getX();
@@ -1402,9 +1989,10 @@ final class LowerManualView extends FrameLayout {
                     if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    tracking = false; // a second finger: not a tap or swipe
+                    tracking = false; // two fingers: pinch detector owns this gesture
                     return true;
                 case MotionEvent.ACTION_MOVE:
+                    if (e.getPointerCount() > 1) return true;
                     if (Math.abs(e.getX() - downX) > slop || Math.abs(e.getY() - downY) > slop) dragging = true;
                     if (dragging && isZoomed()) {
                         offX += e.getX() - lastX;
@@ -1416,7 +2004,11 @@ final class LowerManualView extends FrameLayout {
                     lastY = e.getY();
                     return true;
                 case MotionEvent.ACTION_UP:
-                    if (tracking) lifted(e);
+                    if (dragging && isZoomed()) {
+                        viewportPanned(this);
+                    } else if (tracking) {
+                        lifted(e);
+                    }
                     tracking = false;
                     return true;
                 case MotionEvent.ACTION_CANCEL:
@@ -1431,11 +2023,20 @@ final class LowerManualView extends FrameLayout {
             if (!hasPicture()) return;
             float x = e.getX(), y = e.getY();
             long at = e.getEventTime();
+            boolean swipeable = turnsPages || (this == map.view && mapPaths.length > 1);
             int g = LowerManualPager.gesture(x - downX, y - downY, at - downAt, slop, x,
-                turnsPages ? getWidth() : 0f, isZoomed());
-            if (!turnsPages && g != LowerManualPager.G_TAP) return;
-            if (g == LowerManualPager.G_NEXT) { lastTapUp = 0; turn(1); return; }
-            if (g == LowerManualPager.G_PREV) { lastTapUp = 0; turn(-1); return; }
+                swipeable ? getWidth() : 0f, isZoomed());
+            if (!swipeable && g != LowerManualPager.G_TAP) return;
+            if (g == LowerManualPager.G_NEXT) {
+                lastTapUp = 0;
+                if (turnsPages) turn(1); else turnMap(1);
+                return;
+            }
+            if (g == LowerManualPager.G_PREV) {
+                lastTapUp = 0;
+                if (turnsPages) turn(-1); else turnMap(-1);
+                return;
+            }
             if (g != LowerManualPager.G_TAP) { lastTapUp = 0; return; }
             if (LowerManualPager.doubleTap(lastTapUp, lastTapX, lastTapY, at, x, y, slop)) {
                 lastTapUp = 0;

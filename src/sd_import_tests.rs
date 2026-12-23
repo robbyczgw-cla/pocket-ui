@@ -560,6 +560,26 @@ fn psp_savedata_publishes_atomically_and_never_mixes_existing_slot() {
     assert!(no_temp_files(&w.here()));
 }
 
+/// A PSP slot comes with every file of it, an empty one too, or stays on the card when one can't be looked at.
+#[test]
+fn a_psp_slot_is_never_imported_in_part() {
+    let w = World::new("psp-part");
+    w.put("card/Roms/PSP/Persona.cso", b"psp-rom");
+    for slot in ["ULUS10042", "ULUS10043"] {
+        w.put(&format!("card/PSP/SAVEDATA/{slot}/PARAM.SFO"), b"sfo");
+        w.put(&format!("card/PSP/SAVEDATA/{slot}/EMPTY.BIN"), b"");
+    }
+    w.put("card/PSP/SAVEDATA/ULUS10043/LOST.BIN", b"lost");
+    crate::fsutil::dirfd::stat_fails_for(Some("LOST.BIN"));
+    let plan = w.plan();
+    crate::fsutil::dirfd::stat_fails_for(None);
+    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    assert_eq!(out.failed, 0, "{out:?}");
+    assert_eq!(fs::read(w.roms("psp/PSP/SAVEDATA/ULUS10042/EMPTY.BIN")).unwrap(), b"");
+    assert_eq!(fs::read(w.roms("psp/PSP/SAVEDATA/ULUS10042/PARAM.SFO")).unwrap(), b"sfo");
+    assert!(!w.roms("psp/PSP/SAVEDATA/ULUS10043").exists());
+}
+
 /// P0: `undo` rejects external receipt paths, path traversal in JSON, tampered roots, and refuses
 /// to delete a file swapped for a different inode even when it holds identical bytes.
 #[test]
@@ -1067,4 +1087,54 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 fn no_temp_files(dir: &Path) -> bool {
     tree(dir).keys().all(|p| !p.to_string_lossy().contains(".pocket-card-import-"))
+}
+
+/// A ROCKNIX card in slot 2 of a handheld with pocket-ui OS: its read-only mount is the second slot, and its storage
+/// (`roms/<system>` with saves and `images` beside the games, `roms/bios`) is planned whole into the own places.
+#[test]
+fn a_rocknix_card_in_the_second_slot_is_recognised_and_planned() {
+    assert_eq!(ROCKNIX_SECOND_SLOT, "/run/pocket-rocknix-tf2");
+    assert!(second_slot(Path::new("/run/pocket-rocknix-tf2")) && second_slot(Path::new(SECOND_SLOT)));
+    assert!(!second_slot(Path::new("/run/pocket-tf2")) && !second_slot(Path::new("/var/media/USB")));
+
+    let w = World::new("rocknix-tf2");
+    assert!(!rocknix_games(&w.card()), "an empty storage has no games to offer");
+    w.put("card/roms/gba/Sample.gba", b"game");
+    w.put("card/roms/gba/Sample.srm", b"save");
+    w.put("card/roms/gba/images/Sample-thumb.png", &png());
+    w.put("card/roms/snes/Other.sfc", b"other");
+    w.put("card/roms/bios/scph1001.bin", b"bios");
+    w.put("card/.config/system/configs/system.cfg", b"x=1");
+    assert!(rocknix_games(&w.card()));
+    let before = tree(&w.card());
+
+    let plan = w.plan();
+    assert_eq!(plan.refusal, None);
+    let gba = count(&plan, "gba");
+    assert_eq!((gba.games, gba.saves, gba.covers), (1, 1, 1), "{:?}", plan.copy);
+    assert_eq!((count(&plan, "snes").games, plan.bios), (1, 1));
+    // The free space asked for is the own card's; without room nothing is planned to be copied over it.
+    let full = super::plan(&w.card(), &w.target(), &|_| Some(1));
+    assert!(matches!(full.refusal, Some(Refusal::NoRoom { .. })), "{:?}", full.refusal);
+
+    let outcome = apply(&plan, &w.data(), |_, _| {}, || false);
+    assert_eq!(outcome.failed, 0);
+    assert_eq!(fs::read(w.roms("gba/Sample.gba")).unwrap(), b"game");
+    assert_eq!(fs::read(w.roms("gba/Sample.srm")).unwrap(), b"save");
+    assert_eq!(fs::read(w.roms("bios/scph1001.bin")).unwrap(), b"bios");
+    assert_eq!(tree(&w.card()), before, "the old card is only read");
+}
+
+#[test]
+fn psp_slot_changed_after_scan_is_not_partially_imported() {
+    let w = World::new("psp-slot-changed");
+    w.put("card/roms/psp/PSP/SAVEDATA/ULUS10041/DATA.BIN", b"save-data");
+    w.put("card/roms/psp/PSP/SAVEDATA/ULUS10041/PARAM.SFO", b"param-sfo");
+    let plan = w.plan();
+    assert_eq!(plan.refusal, None);
+    // A new file appears in the slot after scan and before copy: the slot must not be reported as copied whole.
+    w.put("card/roms/psp/PSP/SAVEDATA/ULUS10041/EXTRA.BIN", b"late-file");
+    let outcome = apply(&plan, &w.data(), |_, _| {}, || false);
+    assert!(outcome.failed > 0, "changed PSP slot must fail instead of copying partially: {outcome:?}");
+    assert!(!w.roms("psp/PSP/SAVEDATA/ULUS10041").exists(), "incomplete PSP slot must not be published");
 }

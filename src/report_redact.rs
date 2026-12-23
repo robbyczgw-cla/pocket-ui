@@ -66,6 +66,18 @@ impl Redactor {
         self.clean_for(text, false)
     }
 
+    /// [`clean`](Self::clean) for a text of ours that holds `own` as a line: the first such line stays as it is (a commit's digits
+    /// read like an address without its colons), everything else in the text is cleaned like any other.
+    pub fn clean_around(&self, text: &str, own: &str) -> String {
+        let at = text.match_indices(own).map(|(i, _)| (i, i + own.len())).find(|&(i, end)| {
+            !own.is_empty() && line_start(text, i) == i && (end == text.len() || text.as_bytes()[end] == b'\n')
+        });
+        match at {
+            Some((i, end)) => format!("{}{own}{}", self.clean(&text[..i]), self.clean(&text[end..])),
+            None => self.clean(text),
+        }
+    }
+
     /// [`clean`](Self::clean) for a phone's log: also the folder names inside Android's storage paths and the
     /// `content://` addresses of the folders and games the player picked (they carry the folder names).
     pub fn clean_phone(&self, text: &str) -> String {

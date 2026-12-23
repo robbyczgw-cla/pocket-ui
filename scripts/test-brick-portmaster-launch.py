@@ -16,7 +16,8 @@ class PortLaunch(unittest.TestCase):
     def test_controls_match_the_physical_board(self):
         for board, name, sticks, width in [("brick", "trimui-brick", "0", "1024"),
                                            ("brickpro", "trimui-brick-pro", "2", "1024"),
-                                           ("smartpro", "trimui-smart-pro", "2", "1280")]:
+                                           ("smartpro", "trimui-smart-pro", "2", "1280"),
+                                           ("smartpros", "trimui-smart-pro-s", "2", "1280")]:
             with self.subTest(board=board):
                 cmd = '. "$1" || exit; printf "%s|%s|%s|%s" "$DEVICE_NAME" "$ANALOG_STICKS" "$DISPLAY_WIDTH" "$CFW_GLIBC"'
                 out = subprocess.run(["sh", "-c", cmd, "sh", str(ENV)], env={**os.environ, "POCKETUI_DEVICE": board}, capture_output=True, text=True)
@@ -24,11 +25,11 @@ class PortLaunch(unittest.TestCase):
                 self.assertEqual(out.stdout, f"{name}|{sticks}|{width}|233")
 
     def test_other_hardware_never_receives_a_trimui_controller_profile(self):
-        out = subprocess.run(["sh", "-c", '. "$1"', "sh", str(ENV)], env={**os.environ, "POCKETUI_DEVICE": "smartpros"}, capture_output=True)
+        out = subprocess.run(["sh", "-c", '. "$1"', "sh", str(ENV)], env={**os.environ, "POCKETUI_DEVICE": "unknown-board"}, capture_output=True)
         self.assertNotEqual(out.returncode, 0)
 
     def test_upstream_reads_each_device_capability_as_a_separate_word(self):
-        for board, sticks in [("brick", "analog_0"), ("brickpro", "analog_2"), ("smartpro", "analog_2")]:
+        for board, sticks in [("brick", "analog_0"), ("brickpro", "analog_2"), ("smartpro", "analog_2"), ("smartpros", "analog_2")]:
             out = subprocess.run(["sh", "-c", '. "$1"; printf "%s" "$DEVICE_CAPABILITIES"', "sh", str(ENV)],
                                  env={**os.environ, "POCKETUI_DEVICE": board}, capture_output=True, text=True, check=True)
             capabilities = out.stdout.split()

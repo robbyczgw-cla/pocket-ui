@@ -749,7 +749,7 @@ impl Renderer {
         let upscaled_3d = self.tex_size.2 == FORMAT_HW;
         let lines = crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system()));
         let pt = crate::picture_fx::pt_profile(self.bezel.system());
-        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt, tint: self.tint };
+        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt, pt_strength: settings.pt_strength, tint: self.tint };
         if let Some(d) = self.direct_hw {
             let active_uv = (fw as f32 / d.tex_size.0.max(1) as f32, fh as f32 / d.tex_size.1.max(1) as f32);
             self.programs.get(&self.gl, variant).draw_region(&self.gl, &pass, d.bottom_left, active_uv);
@@ -1198,8 +1198,8 @@ mod tests {
         }
         assert_eq!(VideoSettings::from_values(&m), VideoSettings::default());
         assert_eq!(
-            (Scaling::parse("aspect"), Scaling::parse("fullscreen"), Sharpness::parse("soft"), Effect::parse("grid"), Effect::parse("scanlines"), Effect::parse("trinitron")),
-            (Scaling::Aspect, Scaling::Fullscreen, Sharpness::Soft, Effect::Grid, Effect::Scanlines, Effect::Trinitron)
+            (Scaling::parse("aspect"), Scaling::parse("fullscreen"), Sharpness::parse("soft"), Effect::parse("grid"), Effect::parse("scanlines"), Effect::parse("trinitron"), Effect::parse("phosphor")),
+            (Scaling::Aspect, Scaling::Fullscreen, Sharpness::Soft, Effect::Grid, Effect::Scanlines, Effect::Trinitron, Effect::CrtPhosphor)
         );
     }
 
@@ -1463,6 +1463,7 @@ mod tests {
             Effect::SimpleTex,
             Effect::Trinitron,
             Effect::PixelTransparency,
+            Effect::CrtPhosphor,
         ] {
             let s = VideoSettings { effect, frame: FrameMode::None, ..Default::default() };
             assert!(can_sample_direct_hw(&s), "{effect:?} with no frame must sample directly");

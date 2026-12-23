@@ -110,10 +110,12 @@ impl App {
         // front the German explanation was cut with "…" in the four lines beside the hint bar (snapshot 02.12.2026).
         let note_here = note_here && page.row() != Row::Swivel;
         let testing_off = self.sleep.autosuspend_marker();
+        // The Brick's own card sleeps from idle: the testing warning is for it too.
+        let screen_off_only = pocket_ui::device::current().screen_off_only() && !pocket_ui::sleep_settings::brick_choice();
         let desc = footer_desc(
             config,
             page.row(),
-            pocket_ui::device::current().screen_off_only(),
+            screen_off_only,
             note_here,
             testing_off,
         );
@@ -131,7 +133,6 @@ impl App {
         let lines = if testing_off { 5 } else { 4 };
         let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &desc, lines, pal().text);
         // Reserve a constant footer height across all rows of this page so the visible row count never jumps as selection moves.
-        let screen_off_only = pocket_ui::device::current().screen_off_only();
         #[cfg(feature = "brick")]
         let base_note_here = !pocket_ui::sleep_settings::brick_choice();
         #[cfg(not(feature = "brick"))]
@@ -217,8 +218,8 @@ mod tests {
         assert!(marked.starts_with(pocket_ui::sleep_settings::AUTOSUSPEND_OFF), "{marked}");
         assert!(marked.ends_with(config.explain(Row::SleepAfter)), "{marked}");
 
-        // Screen-off-only handhelds (Brick, SM8550, RG556, RG Rotate) keep their own note (or stay quiet when
-        // `note_here` is false, e.g. Brick's own card or RG Rotate's Swivel row) and never show the testing note.
+        // Screen-off-only handhelds (SM8550, RG556, RG Rotate, the Brick under a host's card) keep their own note (or stay
+        // quiet when `note_here` is false, e.g. RG Rotate's Swivel row) and never show the testing note.
         let screen_only = footer_desc(config, Row::ScreenOff, true, true, true);
         assert!(!screen_only.contains(pocket_ui::sleep_settings::AUTOSUSPEND_OFF), "{screen_only}");
         let screen_only_quiet = footer_desc(config, Row::ScreenOff, true, false, true);

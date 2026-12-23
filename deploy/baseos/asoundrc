@@ -1,0 +1,75 @@
+# ALSA config for pocket-ui and pocket-core on BaseOS (Anbernic H700).
+# BaseOS's H700 kernel has no System V IPC (CONFIG_SYSVIPC is not set), so ALSA's dmix, dsnoop and dshare cannot open
+# there: they need SysV semaphores and shared memory. A dmix here means no sound at all. pocket-ui and pocket-core
+# therefore open the chip directly, one at a time: pocket-ui closes its menu sounds before a game starts, and the game
+# waits briefly for the chip. A busy chip answers at once ("nonblock": the open never hangs, playback itself blocks as
+# usual). "plug" converts rate and format for the chip. The `volume` shim sets the chip's controls;
+# BaseOS's own /etc/asound.conf default (a hook that locks "digital volume") is not used.
+pcm.pipewire {
+    type plug
+    slave.pcm "pocket_codec"
+}
+
+pcm.pocket_codec {
+    type hw
+    card audiocodec
+    device 0
+    nonblock true
+}
+
+pcm.pocket_hdmi {
+    type hw
+    card ahubhdmi
+    device 0
+    nonblock true
+}
+
+pcm.!default {
+    type asym
+    playback.pcm "pipewire"
+    capture.pcm "plughw:audiocodec,0"
+}
+
+# Bluetooth headphones (A2DP): brick-bluetooth names the headset in $BASEOS_RUN/bt-audio while one is connected, and
+# pocket-ui and pocket-core open "pocket_bt:DEV=<address>" then: BlueALSA behind a software volume.
+pcm.pocket_bt {
+    @args [ DEV ]
+    @args.DEV {
+        type string
+        default "00:00:00:00:00:00"
+    }
+    type plug
+    slave.pcm {
+        type softvol
+        slave.pcm {
+            type bluealsa
+            device $DEV
+            profile "a2dp"
+        }
+        control {
+            name "BT Volume"
+            card audiocodec
+        }
+    }
+}
+
+# USB-C audio (snd-usb-audio): opened dynamically as "pocket_usb:CARD=<N>,DEV=<D>" without rewriting .asoundrc.
+# "plug" transparently adapts sample rate (e.g. 44.1 kHz DACs), sample format (S24_3LE), and channel count.
+pcm.pocket_usb {
+    @args [ CARD DEV ]
+    @args.CARD {
+        type integer
+        default 1
+    }
+    @args.DEV {
+        type integer
+        default 0
+    }
+    type plug
+    slave.pcm {
+        type hw
+        card $CARD
+        device $DEV
+        nonblock true
+    }
+}

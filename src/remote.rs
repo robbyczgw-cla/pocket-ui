@@ -39,6 +39,20 @@ pub fn needs_start(mode: Mode) -> bool {
     mode == Mode::DevDown
 }
 
+/// The card runs its own SSH and Tailscale helpers (the Brick card's `brick-ssh`, `brick-tailscale` behind `systemctl`): the
+/// TrimUI Brick's own card (`brick_standalone`) and BaseOS, whose card carries the same helpers. Shared with
+/// `tailscale::brick_card`.
+#[cfg(feature = "brick")]
+pub fn own_card_in(brick_standalone: bool, baseos: bool) -> bool {
+    brick_standalone || baseos
+}
+
+/// [`own_card_in`] for this device.
+#[cfg(feature = "brick")]
+pub fn own_card() -> bool {
+    own_card_in(crate::device::brick() && crate::brick_profile::standalone(), crate::baseos::host())
+}
+
 pub fn mode(running: bool, owned: bool, dev: bool) -> Mode {
     match (dev, running, owned) {
         (true, true, _) => Mode::Dev,
@@ -69,7 +83,7 @@ mod imp {
     /// never changed, and a key from the card's `authorized_keys` works too. The marker is in the card's RAM folder (there is no /run).
     #[cfg(feature = "brick")]
     fn brick_card() -> bool {
-        crate::device::brick() && crate::brick_profile::standalone()
+        super::own_card()
     }
 
     #[cfg(feature = "brick")]
@@ -202,6 +216,16 @@ pub use imp::{current, keep_dev_ssh, password, turn_off, turn_on};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BaseOS's card runs Remote access and Tailscale with the
+    /// Brick card's helpers; ROCKNIX and NextUI's Brick card keep their own ways.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_and_the_bricks_own_card_run_the_card_helpers() {
+        assert!(own_card_in(true, false), "the Brick's own card");
+        assert!(own_card_in(false, true), "BaseOS");
+        assert!(!own_card_in(false, false), "ROCKNIX, NextUI's Brick card");
+    }
 
     #[test]
     fn mode_from_service_state_and_markers() {

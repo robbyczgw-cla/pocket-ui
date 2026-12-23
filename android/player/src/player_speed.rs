@@ -10,8 +10,8 @@
 use pocket_ui::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
 use pocket_ui::hotkeys::{home_tap_step, Enabled};
 use pocket_ui::pad::Button;
-use pocket_ui::play_speed::{FastForward, RewindHold, REWIND_BYTES, REWIND_FRAMES};
-use pocket_ui::rewind::Rewind;
+use pocket_ui::play_speed::{FastForward, RewindHold};
+use pocket_ui::rewind_recorder::Recorder;
 
 /// Android's key code of the pad's HOME (KEYCODE_BUTTON_MODE): the Mini V2's HOME and a controller's guide button.
 pub const HOME_KEY: i32 = 110;
@@ -126,9 +126,8 @@ pub struct Speed {
     /// Fast-forward is currently active (toggled on in `Toggle` mode, or held in `Hold` mode).
     pub ff_on: bool,
     pub hold: RewindHold,
-    pub history: Rewind,
-    /// The buffer `retro_serialize` writes into each refresh while Rewind is on.
-    pub scratch: Vec<u8>,
+    /// Takes the game's states and plays them backwards, as pocket-core's (`rewind_recorder`).
+    pub rewind: Recorder,
     /// What the top right corner says now (`play_speed::badge`): the overlay is painted again when it changes.
     pub badge: String,
     /// Samples of one ordinary frame: the silence queued while fast-forwarding or rewinding.
@@ -167,8 +166,7 @@ impl Speed {
             rewind_active: false,
             ff_on: false,
             hold: RewindHold::default(),
-            history: Rewind::new(REWIND_BYTES, REWIND_FRAMES),
-            scratch: Vec::new(),
+            rewind: Recorder::default(),
             badge: String::new(),
             nominal_samples: 0,
         }
@@ -586,9 +584,9 @@ impl Speed {
         }
     }
 
-    /// Rewind was switched off, or a state was loaded: the history is no longer the game's past.
+    /// A state was loaded or the game began again: the history is no longer the game's past.
     pub fn forget(&mut self) {
-        self.history.clear();
+        self.rewind.clear();
     }
 
     /// Fast-forward on or off from a button of its own (the lower display's companion deck), as the hotkey's toggle: a

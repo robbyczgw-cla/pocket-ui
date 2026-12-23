@@ -36,6 +36,9 @@ pub const SETTINGS_DIR: &str = "settings";
 pub const APP_SETTINGS_SUBDIR: &str = "app";
 /// Subfolder under `pocket-ui/` for read-safe standalone emulator snapshots.
 pub const STANDALONE_DIR: &str = "standalone-saves";
+/// Subfolder under `pocket-ui/` for files a pass replaced that it had not written itself, one dated folder per pass:
+/// `earlier-saves/2026-12-21_1704/saves/<key>/Zelda.srm`. Never mirrored, restored or cleared by pocket-ui.
+pub const EARLIER_DIR: &str = "earlier-saves";
 /// Volume id for internal shared storage (`/storage/emulated/0`).
 pub const INTERNAL_VOLUME: &str = "internal";
 /// Current manifest format version.
@@ -354,6 +357,9 @@ pub struct DetectedMirror {
     pub updated: u64,
 }
 
+/// Said after a pass that put earlier files aside.
+pub const EARLIER_KEPT: &str = "Earlier versions are kept in pocket-ui/earlier-saves/.";
+
 /// Outcome of a mirror or restore pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -367,6 +373,10 @@ pub struct Report {
     pub standalone_files: usize,
     pub preserved_newer: usize,
     pub conflicts: Vec<String>,
+    /// Files copied to `earlier-saves/` before a newer one took their place.
+    pub kept_earlier: usize,
+    /// Games left as they are on this device because they already have saves here (`restore_on_first_access`).
+    pub held_games: usize,
     pub symlinks_blocked: usize,
     pub corrupt_skipped: usize,
     pub busy: usize,
@@ -406,6 +416,9 @@ impl Report {
         } else if skipped > 1 {
             lines.push(format!("Kept {skipped} newer or conflicting files in pocket-ui/ untouched."));
         }
+        if self.kept_earlier > 0 {
+            lines.push(EARLIER_KEPT.to_string());
+        }
         if self.failed > 0 {
             lines.push("Some files could not be mirrored. Check storage space and permissions.".to_string());
         }
@@ -431,6 +444,9 @@ impl Report {
             lines.push("Kept 1 newer or conflicting file on this device untouched.".to_string());
         } else if skipped > 1 {
             lines.push(format!("Kept {skipped} newer or conflicting files on this device untouched."));
+        }
+        if self.kept_earlier > 0 {
+            lines.push(EARLIER_KEPT.to_string());
         }
         if lines.is_empty() {
             if self.corrupt_skipped > 0 || self.failed > 0 {
@@ -465,7 +481,8 @@ enum CopyDecision {
     Conflict,
 }
 
-/// Core conflict-protection decision: never overwrite a newer file or a three-way conflict.
+/// Core conflict-protection decision: never overwrite a newer file or a three-way conflict. `Copy` over a file that is not
+/// the one of the last agreed pass goes through [`Earlier::keep`] first.
 fn decide_copy(src: &FileStamp, dst: Option<&FileStamp>, base: Option<&BaseEntry>) -> CopyDecision {
     let Some(dst) = dst else {
         return CopyDecision::Copy;
@@ -854,6 +871,36 @@ fn write_bytes_atomic_nofollow(dst_root: &Path, rel: &Path, bytes: &[u8]) -> Res
     Ok(())
 }
 
+/// Where one pass puts the files it is about to replace without having written them: after a reinstall the app no longer
+/// knows what it mirrored, and the older of two different saves can be the one with all the progress.
+struct Earlier<'a> {
+    mirror_dir: &'a Path,
+    now: u64,
+    /// This pass's dated folder, named with the first file that goes in.
+    dir: std::cell::OnceCell<String>,
+}
+
+impl<'a> Earlier<'a> {
+    fn new(mirror_dir: &'a Path, now: u64) -> Self {
+        Self { mirror_dir, now, dir: std::cell::OnceCell::new() }
+    }
+
+    /// Copies `file` to `earlier-saves/<date>/<rel>` with its time. True only when the copy is whole and holds exactly
+    /// `stamp`'s bytes, and `file` is still that file: only then may it be replaced.
+    fn keep(&self, file: &Path, rel: &str, stamp: &FileStamp) -> bool {
+        let dir = self.dir.get_or_init(|| {
+            let dir = crate::backup::folder_name(&self.mirror_dir.join(EARLIER_DIR), self.now);
+            dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        });
+        let to = format!("{EARLIER_DIR}/{dir}/{rel}");
+        if let Err(e) = copy_atomic_nofollow(file, self.mirror_dir, Path::new(&to), Some(&stamp.sha)) {
+            eprintln!("android_save_mirror: {rel} stays, no copy of it could be made: {e:?}");
+            return false;
+        }
+        stat_ms_size_nofollow(file).is_ok_and(|(ms, size, _)| ms == stamp.ms && size == stamp.size)
+    }
+}
+
 // ---- Collecting files safely (no symlink traversal) ----------------------------------------------------------------
 
 /// Collects regular files under `dir`, skipping symlinks, scrap files, excluded directory names,
@@ -1151,7 +1198,8 @@ pub fn discover_standalone_saves(
 
 /// Syncs one file from `src` to `dst_root/dst_rel` while enforcing symlink safety, conflict protection,
 /// and base-state tracking under `base_key`. When `is_restore` is true, `src` is the mirror file and
-/// `dst` is the local private file, so base timestamps are recorded as `(local, mirror)`.
+/// `dst` is the local private file, so base timestamps are recorded as `(local, mirror)`. A file that is replaced and is
+/// not the one of the last agreed pass is copied to `earlier` first; without that copy it stays and counts as a conflict.
 #[allow(clippy::too_many_arguments)]
 fn sync_one_file(
     src: &Path,
@@ -1161,6 +1209,7 @@ fn sync_one_file(
     is_restore: bool,
     state: &mut MirrorState,
     expected_sha: Option<&str>,
+    earlier: &Earlier,
     pause_check: &dyn Fn() -> bool,
     report: &mut Report,
 ) -> Option<MirrorFileEntry> {
@@ -1300,6 +1349,13 @@ fn sync_one_file(
                 report.paused = true;
                 return None;
             }
+            if let Some(d) = dst_stamp.filter(|d| base.is_none_or(|b| b.sha != d.sha)) {
+                if !earlier.keep(&dst, base_key, &d) {
+                    report.conflicts.push(base_key.to_string());
+                    return Some(MirrorFileEntry { ms: d.ms, size: d.size, sha: d.sha });
+                }
+                report.kept_earlier += 1;
+            }
             match copy_atomic_nofollow(src, dst_root, rel_path, expected_sha) {
             Ok((copied, dst_ms)) => {
                 let (local_ms, mirror_ms) = if is_restore { (dst_ms, copied.ms) } else { (copied.ms, dst_ms) };
@@ -1349,7 +1405,8 @@ fn sync_one_file(
 ///
 /// - Never writes into private save folders or standalone emulator directories.
 /// - Never follows symlinks on read or write.
-/// - Never overwrites newer or conflicting files already present in `mirror_dir`.
+/// - Never overwrites newer or conflicting files already present in `mirror_dir`, and never replaces a file it did not
+///   write itself (after a reinstall: all of them) without a copy in `earlier-saves/`.
 /// - Coordinates per-game locks with the Android player via `save_copy::try_lock_game`.
 pub fn mirror_now(
     app_files: &Path,
@@ -1433,6 +1490,7 @@ fn mirror_now_inner(
         return report;
     }
 
+    let earlier = Earlier::new(mirror_dir, now);
     let mut state = MirrorState::load(app_files);
     if state.mirror_dir != mirror_dir.to_string_lossy() {
         // Target volume changed: clear stale base stamps from another volume so conflict protection is accurate.
@@ -1485,7 +1543,7 @@ fn mirror_now_inner(
                 report.paused = true;
                 break;
             }
-            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, pause_check, &mut report) {
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, &mut report) {
                 manifest.files.insert(rel.clone(), entry);
                 game_had_any = true;
             }
@@ -1527,7 +1585,7 @@ fn mirror_now_inner(
                 report.paused = true;
                 break;
             }
-            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, pause_check, &mut report) {
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, &mut report) {
                 manifest.files.insert(rel.clone(), entry);
                 report.settings_files += 1;
             }
@@ -1560,7 +1618,7 @@ fn mirror_now_inner(
                     break;
                 }
                 let rel = format!("{STANDALONE_DIR}/{emu_id}/{sub_rel}");
-                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, pause_check, &mut report) {
+                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, &earlier, pause_check, &mut report) {
                     emu_bytes += entry.size;
                     emu_files += 1;
                     manifest.files.insert(rel, entry);
@@ -1737,7 +1795,8 @@ fn scan_mirror_contents(
 /// Safely restores saves, save states, and allowlisted central settings from a visible `pocket-ui/`
 /// mirror folder into private storage (`app_files` + `view_data`).
 ///
-/// - Never overwrites a newer or conflicting local save or settings file.
+/// - Never overwrites a newer or conflicting local save or settings file, and keeps a copy of an older one it replaces in
+///   `earlier-saves/`.
 /// - Never follows symlinks on read or write.
 /// - Verifies file SHA-256 against `mirror.json` when listed, rejecting truncated/corrupt files.
 /// - Remaps game keys by `(system, file, core)` when ROMs live on another volume/device.
@@ -1750,7 +1809,25 @@ pub fn restore_from_mirror(
     now: u64,
 ) -> Report {
     let _serial = MIRROR_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-    restore_from_mirror_inner(app_files, view_data, mirror_dir, known, now)
+    restore_from_mirror_inner(app_files, view_data, mirror_dir, known, now, Restore::All)
+}
+
+/// What a restore may touch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restore {
+    /// Every file the device lacks or has an older version of.
+    All,
+    /// Only games without any save here and settings files that don't exist here.
+    Missing,
+}
+
+/// Whether the game `key` has any save or state on this device.
+fn has_local_saves(app_files: &Path, key: &str) -> bool {
+    FOLDERS.iter().any(|folder| {
+        let mut found = Vec::new();
+        walk_regular_files(&app_files.join(folder).join(key), &[], 8, 1, u64::MAX, &mut Vec::new(), &mut found, &mut 0);
+        !found.is_empty()
+    })
 }
 
 fn restore_from_mirror_inner(
@@ -1759,6 +1836,7 @@ fn restore_from_mirror_inner(
     mirror_dir: &Path,
     known: &[Known],
     now: u64,
+    what: Restore,
 ) -> Report {
     let mut report = Report::default();
     if fs::symlink_metadata(mirror_dir).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -1785,6 +1863,7 @@ fn restore_from_mirror_inner(
         return report;
     }
 
+    let earlier = Earlier::new(mirror_dir, now);
     let mut state = MirrorState::load(app_files);
     let mut claimed: BTreeSet<String> = games
         .keys()
@@ -1809,6 +1888,24 @@ fn restore_from_mirror_inner(
             }
         };
 
+        if what == Restore::Missing && has_local_saves(app_files, &target_key) {
+            // Played here before the mirror could be read: the game keeps its new saves, and all the mirror has of it is put
+            // aside together now, before the next pass mirrors the new ones over it.
+            report.held_games += 1;
+            for (folder, inner_rel, src_path) in files {
+                let rel = format!("{folder}/{src_key}/{inner_rel}");
+                let Ok(stamp) = stamp_nofollow(src_path) else { continue };
+                if earlier.keep(src_path, &rel, &stamp) {
+                    report.kept_earlier += 1;
+                    if *src_key == target_key {
+                        // Kept, so a newer save may take its place without a second copy.
+                        state.files.insert(rel, BaseEntry { src_ms: 0, dst_ms: stamp.ms, size: stamp.size, sha: stamp.sha });
+                    }
+                }
+            }
+            continue;
+        }
+
         let mut restored_any = false;
         for (folder, inner_rel, src_path) in files {
             let mirror_rel = format!("{folder}/{src_key}/{inner_rel}");
@@ -1818,7 +1915,7 @@ fn restore_from_mirror_inner(
                 .and_then(|m| m.files.get(&mirror_rel))
                 .map(|e| e.sha.as_str());
             let before_copied = report.copied_files;
-            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &|| false, &mut report);
+            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &earlier, &|| false, &mut report);
             if report.copied_files > before_copied {
                 restored_any = true;
             }
@@ -1841,8 +1938,11 @@ fn restore_from_mirror_inner(
         } else {
             (view_data, setting_rel.clone())
         };
+        if what == Restore::Missing && fs::symlink_metadata(dst_root.join(&dst_rel)).is_ok() {
+            continue;
+        }
         let before_copied = report.copied_files;
-        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &|| false, &mut report);
+        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &earlier, &|| false, &mut report);
         if entry.is_some() && report.copied_files > before_copied {
             report.settings_files += 1;
         }
@@ -1932,6 +2032,43 @@ pub fn startup_restore_if_fresh(
         target: detected.target,
         report,
     })
+}
+
+/// Whether the mirror was never read or written by this installation and may be: the restore of
+/// [`restore_on_first_access`] is still due.
+pub fn first_access_due(app_files: &Path, view_data: &Path) -> bool {
+    !app_files.as_os_str().is_empty() && !app_files.join(STATE_FILE).exists() && Prefs::load(view_data).enabled
+}
+
+/// The restore for the first moment the files can be read, however late that is. A fresh install gets everything
+/// ([`startup_restore_if_fresh`]). Where games were played first (a folder picked instead of the access, the access given
+/// later), only what is missing here comes back: a game with saves here keeps them, and the mirror's saves of it go to
+/// `earlier-saves/`. None once a pass has linked this installation with a mirror.
+pub fn restore_on_first_access(
+    app_files: &Path,
+    view_data: &Path,
+    storage_root: &Path,
+    known: &[Known],
+    now: u64,
+) -> Option<StartupRestore> {
+    if let Some(restored) = startup_restore_if_fresh(app_files, view_data, storage_root, known, now) {
+        return Some(restored);
+    }
+    let _serial = MIRROR_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    if !first_access_due(app_files, view_data) {
+        return None;
+    }
+    let chosen = view_data.join(PREFS_FILE).exists().then(|| Prefs::load(view_data).volume);
+    let mut detected: Vec<DetectedMirror> = detect_mirrors(storage_root).into_iter().filter(|d| d.games > 0 || d.has_settings).collect();
+    // The storage the player chose for the mirror first, else the newest mirror.
+    detected.sort_by_key(|d| chosen.as_ref() != Some(&d.target.id));
+    let found = detected.into_iter().next()?;
+    let report = restore_from_mirror_inner(app_files, view_data, &found.target.mirror_dir, known, now, Restore::Missing);
+    if report.error.is_none() && chosen.is_none() {
+        let prefs = Prefs { volume: found.target.id.clone(), ..Prefs::default() };
+        let _ = prefs.save(view_data);
+    }
+    Some(StartupRestore { target: found.target, report })
 }
 
 /// Reads all games listed in an `es_systems.cfg` into `Known` entries for Android key remapping
@@ -2163,6 +2300,114 @@ mod tests {
         let restore = restore_from_mirror(&app_files, &view_data, &mirror_dir, &games, 1_762_000_300);
         assert_eq!(fs::read(app_files.join(&save_rel)).unwrap(), b"v3-newest-local-progress");
         assert!(restore.preserved_newer >= 1, "restore must preserve newer local save: {restore:?}");
+    }
+
+    /// The bytes and times of all files below `dir`, by path.
+    fn all_files(dir: &Path) -> BTreeMap<String, (Vec<u8>, u64)> {
+        let (mut found, mut sym) = (Vec::new(), 0);
+        walk_regular_files(dir, &[], 16, 1000, u64::MAX, &mut Vec::new(), &mut found, &mut sym);
+        found.into_iter().map(|(parts, p)| (parts.join("/"), (fs::read(&p).unwrap(), written_ms(&p) / 1000))).collect()
+    }
+
+    /// A mirror with 40 hours of Zelda, Mario beside it, and favourites, as the installation before this one left it; and
+    /// the app installed again, Zelda played for a minute before the files could be read.
+    fn reinstalled_and_played(d: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, Vec<Known>) {
+        let (storage, internal, _card) = setup_storage(d);
+        let mirror_dir = internal.join("pocket-ui");
+        let games = vec![known(ZELDA, "gba", "Zelda.gba", "Zelda"), known(MARIO, "snes", "Mario.sfc", "Mario")];
+        let (old_files, old_data) = (d.join("old/files"), d.join("old/files/handheld"));
+        write_at(&old_files, &format!("saves/{ZELDA}/Zelda.srm"), b"40-hour-zelda", 1_000);
+        write_at(&old_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), b"boss-door", 2_000);
+        write_at(&old_files, &format!("saves/{MARIO}/Mario.srm"), b"mario-all-stars", 1_100);
+        write_at(&old_data, "favorites.json", br#"[{"name":"Zelda"}]"#, 1_200);
+        let first = mirror_now(&old_files, &old_data, &mirror_dir, &[], false, &games, 1_762_000_000);
+        assert_eq!((first.copied_files, first.failed), (4, 0));
+
+        let (files, data) = (d.join("new/files"), d.join("new/files/handheld"));
+        write_at(&files, &format!("saves/{ZELDA}/Zelda.srm"), b"one-minute", 9_000);
+        write_at(&data, "settings.json", br#"{"onboarded":true}"#, 8_000);
+        write_at(&data, "favorites.json", b"[]", 8_500);
+        assert!(!is_fresh_install(&files, &data));
+        (storage, mirror_dir, files, data, games)
+    }
+
+    /// The app is installed again, a folder picked instead of All files access, a game played for a minute, the access given
+    /// later: the next background pass replaced the mirror's 40-hour save with the one-minute one, and nothing of it was left.
+    /// No test had a mirror this installation knows nothing about; the conflict tests all began with a pass of their own.
+    #[test]
+    fn a_mirror_from_before_a_reinstall_is_never_replaced_without_a_copy() {
+        let d = TestDir::new("mirror-reinstall");
+        let (_storage, mirror_dir, files, data, games) = reinstalled_and_played(&d);
+        let before = all_files(&mirror_dir);
+        mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_100_000);
+        let after = all_files(&mirror_dir);
+        assert_eq!(after[&format!("saves/{ZELDA}/Zelda.srm")].0, b"one-minute", "the new progress is protected too");
+        for (rel, was) in before.iter().filter(|(rel, _)| *rel != MANIFEST) {
+            assert!(after.iter().any(|(at, f)| f == was && at.ends_with(rel.as_str())), "{rel} is gone: {:?}", after.keys());
+        }
+        // Once is enough: the next saves are this installation's own.
+        write_at(&files, &format!("saves/{ZELDA}/Zelda.srm"), b"two-minutes", 9_500);
+        mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_200_000);
+        let last = all_files(&mirror_dir);
+        assert_eq!(last[&format!("saves/{ZELDA}/Zelda.srm")].0, b"two-minutes");
+        assert_eq!(last.len(), after.len(), "{:?}", last.keys());
+    }
+
+    /// The same for every kind of file a pass writes: a copy that can't be made leaves the mirror's file in place.
+    #[test]
+    fn without_a_copy_the_mirrors_file_stays() {
+        let d = TestDir::new("mirror-no-copy");
+        let (_storage, mirror_dir, files, data, games) = reinstalled_and_played(&d);
+        fs::write(mirror_dir.join("earlier-saves"), b"a file in the folder's place").unwrap();
+        let report = mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_100_000);
+        assert_eq!(fs::read(mirror_dir.join(format!("saves/{ZELDA}/Zelda.srm"))).unwrap(), b"40-hour-zelda");
+        assert_eq!(fs::read(mirror_dir.join("settings/favorites.json")).unwrap(), br#"[{"name":"Zelda"}]"#);
+        assert_eq!(report.conflicts.len(), 2, "{report:?}");
+    }
+
+    /// Restore from folder on a device with an older save of its own: that one is kept as well.
+    #[test]
+    fn a_restore_keeps_a_copy_of_the_older_save_it_replaces() {
+        let d = TestDir::new("mirror-restore-older");
+        let (_storage, mirror_dir, files, data, games) = reinstalled_and_played(&d);
+        write_at(&files, &format!("saves/{ZELDA}/Zelda.srm"), b"own-older-save", 500);
+        restore_from_mirror(&files, &data, &mirror_dir, &games, 1_762_100_000);
+        assert_eq!(fs::read(files.join(format!("saves/{ZELDA}/Zelda.srm"))).unwrap(), b"40-hour-zelda");
+        assert!(all_files(&mirror_dir).values().any(|f| f == &(b"own-older-save".to_vec(), 500)));
+    }
+
+    /// The first moment the files can be read brings back what is missing, also after games were played: Mario returns, Zelda
+    /// keeps its new save, and Zelda's old save and state lie together in one dated folder, copied once.
+    #[test]
+    fn access_given_after_playing_restores_what_is_missing() {
+        let d = TestDir::new("mirror-late-access");
+        let (storage, mirror_dir, files, data, games) = reinstalled_and_played(&d);
+        assert!(first_access_due(&files, &data));
+        let restored = restore_on_first_access(&files, &data, &storage, &games, 1_762_100_000).expect("a mirror is there");
+        assert_eq!((restored.report.restored_games, restored.report.held_games, restored.report.kept_earlier), (1, 1, 2), "{restored:?}");
+        assert_eq!(fs::read(files.join(format!("saves/{MARIO}/Mario.srm"))).unwrap(), b"mario-all-stars");
+        assert_eq!(fs::read(files.join(format!("saves/{ZELDA}/Zelda.srm"))).unwrap(), b"one-minute");
+        assert!(!files.join(format!("states/{ZELDA}")).exists(), "no old state beside the new save");
+        assert_eq!(fs::read(data.join("favorites.json")).unwrap(), b"[]");
+
+        assert!(!first_access_due(&files, &data));
+        assert!(restore_on_first_access(&files, &data, &storage, &games, 1_762_100_100).is_none(), "once");
+        mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_100_200);
+        let after = all_files(&mirror_dir);
+        assert_eq!(after[&format!("saves/{ZELDA}/Zelda.srm")].0, b"one-minute");
+        let old: Vec<&String> = after.iter().filter(|(_, f)| f.0 == b"40-hour-zelda" || f.0 == b"boss-door").map(|(p, _)| p).filter(|p| p.starts_with(EARLIER_DIR)).collect();
+        assert_eq!(old.len(), 2, "{:?}", after.keys());
+        assert_eq!(old[0].split('/').nth(1), old[1].split('/').nth(1), "one folder: {old:?}");
+    }
+
+    /// Save mirror turned off by the player: nothing is restored on its own.
+    #[test]
+    fn a_mirror_turned_off_restores_nothing_on_its_own() {
+        let d = TestDir::new("mirror-late-off");
+        let (storage, _mirror_dir, files, data, games) = reinstalled_and_played(&d);
+        Prefs { enabled: false, ..Prefs::default() }.save(&data).unwrap();
+        assert!(restore_on_first_access(&files, &data, &storage, &games, 1_762_100_000).is_none());
+        assert!(!files.join(format!("saves/{MARIO}")).exists());
     }
 
     #[cfg(unix)]

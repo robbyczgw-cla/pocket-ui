@@ -39,7 +39,7 @@ pub fn applies(system: &str) -> bool {
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
 fn plays_here() -> bool {
-    crate::device::darkos_port() || !crate::device::current().model.is_some_and(|m| m.small_chip())
+    crate::device::darkos_port() || crate::device::baseos_host() || !crate::device::current().model.is_some_and(|m| m.small_chip())
 }
 #[cfg(not(all(target_os = "linux", not(target_os = "android"))))]
 fn plays_here() -> bool {

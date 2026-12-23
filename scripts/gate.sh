@@ -522,8 +522,18 @@ brick_jobs=${CARGO_BUILD_JOBS:-4}
 [ "$brick_jobs" -le 2 ] || brick_jobs=2
 brick_threads=${RUST_TEST_THREADS:-4}
 [ "$brick_threads" -le 2 ] || brick_threads=2
-brick_unthrottled=$gate_cores
-[ "$brick_unthrottled" -le 8 ] || brick_unthrottled=8
+brick_unthrottled_jobs=$gate_cores
+[ "$brick_unthrottled_jobs" -le 8 ] || brick_unthrottled_jobs=8
+case ${CARGO_BUILD_JOBS:-} in
+    ''|*[!0-9]*|0) ;;
+    *) [ "$CARGO_BUILD_JOBS" -ge "$brick_unthrottled_jobs" ] || brick_unthrottled_jobs=$CARGO_BUILD_JOBS ;;
+esac
+brick_unthrottled_threads=$gate_cores
+[ "$brick_unthrottled_threads" -le 8 ] || brick_unthrottled_threads=8
+case ${GATE_TEST_THREADS:-} in
+    ''|*[!0-9]*|0) ;;
+    *) [ "$GATE_TEST_THREADS" -ge "$brick_unthrottled_threads" ] || brick_unthrottled_threads=$GATE_TEST_THREADS ;;
+esac
 run_brick_cmd() {
     _bc=
     if [ -n "${RCD:-}" ]; then
@@ -533,8 +543,8 @@ run_brick_cmd() {
     if [ "$brick_parallel" -eq 1 ]; then
         _bj=$brick_jobs _bt=$brick_threads
         if [ -n "${RCD:-}" ] && [ -f "$RCD/runner.done" ]; then
-            _bj=$brick_unthrottled
-            _bt=$brick_unthrottled
+            _bj=$brick_unthrottled_jobs
+            _bt=$brick_unthrottled_threads
         fi
         if [ -n "$_bc" ]; then
             run_rust env POCKETUI_SNAPSHOT_CACHE_DIR="$_bc" CARGO_TARGET_DIR="$brick_target" CARGO_BUILD_JOBS="$_bj" RUST_TEST_THREADS="$_bt" NEXTEST_TEST_THREADS="$_bt" "$@"
@@ -597,10 +607,31 @@ if [ "$b_runner" = auto ]; then
     if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then b_runner=nextest; else b_runner=cargo; fi
 fi
 if [ "$b_runner" = nextest ]; then
+    # Optional serial --lib prebuild (only when --lib is selected) keeps peak compile RAM bounded
+    # inside tight container memory caps without wasting time compiling --lib when brick_full=0.
+    if [ "${GATE_BRICK_SERIAL_LIB_PREBUILD:-0}" = 1 ]; then
+        case " $brick_targets " in
+            *" --lib "*)
+                run_brick_cmd cargo test --no-run $pflag --features brick --lib >>"$out_log" 2>&1 || b_rc=1
+                ;;
+        esac
+    fi
     # One batched compile (respects jobs=2 while parallel with runner, unthrottles after runner.done)
     # followed by one cargo nextest run across all selected Brick binaries and filters.
-    # shellcheck disable=SC2086
-    run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
+    if [ "$b_rc" -eq 0 ]; then
+        # shellcheck disable=SC2086
+        run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
+    fi
+    # When running alongside the main runner, wait for runner.done before executing Brick tests so
+    # cargo nextest run launches immediately on unthrottled threads instead of crawling at 2 threads.
+    if [ "$b_rc" -eq 0 ] && [ "$brick_parallel" -eq 1 ] && [ -n "${RCD:-}" ]; then
+        while [ ! -f "$RCD/runner.done" ] && [ ! -f "$RCD/runner.abort" ] && kill -0 "${gate_main_pid:-$$}" 2>/dev/null; do
+            sleep 0.1 2>/dev/null || sleep 1
+        done
+        if [ -f "$RCD/runner.abort" ] || [ ! -f "$RCD/runner.done" ]; then
+            return 143
+        fi
+    fi
     if [ "$b_rc" -eq 0 ]; then
         _bnt_default=$gate_cores; [ "$_bnt_default" -le 8 ] || _bnt_default=8
         _bnt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$_bnt_default}}
@@ -914,8 +945,9 @@ fi
 RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shell test result directory"; exit 1; }
 # A fresh scope per gate; no render is reused across runs or different binaries.
 export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
-brick_pid=
-trap 'rc=$?; [ -z "${brick_pid:-}" ] || kill "$brick_pid" 2>/dev/null || true; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+brick_pid= post_pids=
+gate_main_pid=$$
+trap 'rc=$?; [ -z "${brick_pid:-}" ] || kill "$brick_pid" 2>/dev/null || true; for _pp in ${post_pids:-}; do kill "$_pp" 2>/dev/null || true; done; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
 trap 'exit 143' HUP INT TERM
 shell_tests_run() {
     sh scripts/gate-shell.sh launcher "$name" "$RCD"
@@ -951,7 +983,7 @@ if [ -r /proc/meminfo ]; then
     mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
     case $mem_kb in ''|*[!0-9]*) ;; *) [ "$mem_kb" -ge 12582912 ] || brick_mem_ok=0 ;; esac
 fi
-if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ]; then
+if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
     case ${GATE_BRICK_PARALLEL:-auto} in
         0) brick_parallel=0 ;;
         1) brick_parallel=1 ;;
@@ -1112,12 +1144,12 @@ case $runner in
     *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
 esac
 runner_done=$(date +%s)
-: >"$RCD/runner.done"
 stop_tree() {
     for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do stop_tree "$_c"; done
     kill -TERM "$1" 2>/dev/null || true
 }
 if [ "$nextest_ff" = --fail-fast ] && [ "$trc" -ne 0 ]; then
+    : >"$RCD/runner.abort"
     for _bg in "${brick_pid:-}" "${launcher_pid:-}" "${small_pid:-}"; do
         [ -n "$_bg" ] || continue
         stop_tree "$_bg"
@@ -1134,30 +1166,112 @@ if [ "$nextest_ff" = --fail-fast ] && [ "$trc" -ne 0 ]; then
     grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10
     exit 1
 fi
+: >"$RCD/runner.done"
 # Join watchdogs before the next feature build too: disjoint CPUs do not
 # isolate compilation I/O and memory pressure. Timing remains alone afterward.
 if [ "$gate_parallel" -eq 1 ]; then shell_wait; fi
 [ "$shell_run_rc" -eq 0 ] || trc=1
-# Run the real Java readers too on JVM-capable hosts. The host-only API doubles
-# exercise files/ZIPs/descriptors, not Android Binder or package acceptance.
-# Existing minimal Rust-only hosts keep an explicit platform skip, not a new JDK package requirement.
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ -f scripts/android/test/file-reader-rule.sh ]; then
-    jvm_rc=0
-    (unset JAVA_READER_ONLY; run_rust bash scripts/android/test/file-reader-rule.sh --if-available) >>"$T" 2>&1 || jvm_rc=$?
-    case $jvm_rc in
-        0) echo "gate: JVM file-reader companion passed" ;;
-        77) echo "gate: JVM file-reader companion SKIPPED: no compatible JVM host; Java platform probes were not run" ;;
-        *) echo "gate: JVM file-reader companion FAILED ($T)"; trc=1 ;;
+# Post-runner non-Brick lanes (JVM file-reader companion, German/Spanish snapshot matrix, text lane,
+# Android handheld navigation explorer): all read-only default-feature checks. Run them in parallel
+# after the main runner finishes (when host cores and memory allow), then collect logs and exit codes
+# in deterministic order before any serial Brick build can touch CARGO_BIN_EXE_pocket-ui.
+post_parallel=0
+case ${GATE_POST_PARALLEL:-auto} in
+    0) post_parallel=0 ;;
+    1) post_parallel=1 ;;
+    *) [ "$gate_cores" -ge 4 ] && [ "$cheap_mem_ok" -eq 1 ] && post_parallel=1 ;;
+esac
+run_post_jvm() {
+    _log=$1 _msg=$2 _rcf=$3 _jrc=0
+    (unset JAVA_READER_ONLY; run_rust bash scripts/android/test/file-reader-rule.sh --if-available) >"$_log" 2>&1 || _jrc=$?
+    case $_jrc in
+        0)  printf '%s\n' "gate: JVM file-reader companion passed" >"$_msg"; echo 0 >"$_rcf" ;;
+        77) printf '%s\n' "gate: JVM file-reader companion SKIPPED: no compatible JVM host; Java platform probes were not run" >"$_msg"; echo 0 >"$_rcf" ;;
+        *)  printf '%s\n' "gate: JVM file-reader companion FAILED ($T)" >"$_msg"; echo 1 >"$_rcf" ;;
     esac
-fi
-brick_serial_started=$(date +%s)
-# The German and Spanish snapshot matrix (~45 s) is a release check, but any full-gate change (a new screen, a Brick state, a
-# manual page) can turn it red: run it in every full gate, so a release candidate does not find it first.
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$i18n_matrix" -eq 1 ] && [ -f tests/i18n_snapshots.rs ]; then
+}
+run_post_i18n() {
+    _log=$1 _msg=$2 _rcf=$3 _irc=0
     nice -n "$nice_increment" cargo test $pflag --test i18n_snapshots -q -- --include-ignored \
         every_string_in_the_german_snapshots_is_translated_or_a_name \
-        every_string_in_the_spanish_snapshots_is_translated_or_a_name >>"$T" 2>&1 || trc=1
+        every_string_in_the_spanish_snapshots_is_translated_or_a_name >"$_log" 2>&1 || _irc=$?
+    : >"$_msg"
+    echo "$_irc" >"$_rcf"
+}
+run_post_text() {
+    _log=$1 _msg=$2 _rcf=$3 _tlrc=0 _t0=$(date +%s)
+    : >"$_log"; : >"$_msg"
+    # libtest ORs the names and passes a binary without a match: every named check must still exist (a rename would
+    # drop it unseen). --list runs nothing.
+    # shellcheck disable=SC2086
+    _tlist=$(nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored --list $text_tests 2>&1) \
+        || { _tlrc=1; printf '%s\n' "$_tlist" >>"$_log"; }
+    _tmiss=
+    for _t in $text_tests; do printf '%s\n' "$_tlist" | grep -q "^$_t: test\$" || _tmiss="$_tmiss $_t"; done
+    if [ "$_tlrc" -eq 0 ] && [ -n "$_tmiss" ]; then
+        printf '%s\n' "GATE: text lane: no test named$_tmiss (scripts/gate-parts.py TEXT_LANE_TESTS)" >>"$_msg"
+        _tlrc=1
+    fi
+    # shellcheck disable=SC2086  # pflag, the targets and the test names are words
+    [ "$_tlrc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored $text_tests >>"$_log" 2>&1 || _tlrc=1
+    _ts=$(( $(date +%s) - _t0 ))
+    printf '%s\n' "gate: text lane ($why_text): release text checks $_ts s$([ "$_tlrc" -eq 0 ] || echo ", RED")" >>"$_msg"
+    echo "$_tlrc" >"$_rcf"
+}
+run_post_nav() {
+    _log=$1 _msg=$2 _rcf=$3 _nvrc=0 _n0=$(date +%s)
+    : >"$_log"; : >"$_msg"
+    # The name must still exist (an --exact filter that matches nothing passes); --list runs nothing.
+    # shellcheck disable=SC2086  # pflag is words
+    _nlist=$(nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --list --exact "$nav_test" 2>&1) \
+        || { _nvrc=1; printf '%s\n' "$_nlist" >>"$_log"; }
+    if [ "$_nvrc" -eq 0 ] && ! printf '%s\n' "$_nlist" | grep -q "^$nav_test: test\$"; then
+        printf '%s\n' "GATE: Android navigation: no test named $nav_test (scripts/gate-parts.py NAV_ANDROID_TEST)" >>"$_msg"
+        _nvrc=1
+    fi
+    # shellcheck disable=SC2086
+    [ "$_nvrc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --exact "$nav_test" >>"$_log" 2>&1 || _nvrc=1
+    printf '%s\n' "gate: Android navigation ($why_nav): explorer case $(( $(date +%s) - _n0 )) s$([ "$_nvrc" -eq 0 ] || echo ", RED")" >>"$_msg"
+    echo "$_nvrc" >"$_rcf"
+}
+text_lane_s=0
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ]; then
+    post_lanes=
+    post_jvm=0 post_i18n=0 post_text=0 post_nav=0
+    if [ -f scripts/android/test/file-reader-rule.sh ]; then post_jvm=1; post_lanes="$post_lanes jvm"; fi
+    if [ "$i18n_matrix" -eq 1 ] && [ -f tests/i18n_snapshots.rs ]; then post_i18n=1; post_lanes="$post_lanes i18n"; fi
+    text_targets=
+    if [ "$text_lane" -eq 1 ]; then
+        for suite in $text_suites; do text_targets="$text_targets --test $suite"; done
+        if [ -n "$text_targets" ] && [ -n "$text_tests" ]; then post_text=1; post_lanes="$post_lanes text"; fi
+    fi
+    if [ "${nav_android:-0}" -eq 1 ] && [ -n "$nav_test" ]; then post_nav=1; post_lanes="$post_lanes nav"; fi
+    if [ -n "$post_lanes" ]; then
+        if [ "$post_parallel" -eq 1 ]; then
+            post_pids=
+            [ "$post_jvm" -ne 1 ]  || { run_post_jvm  "$RCD/post-jvm.log"  "$RCD/post-jvm.msg"  "$RCD/post-jvm.rc"  & post_pids="$post_pids $!"; }
+            [ "$post_i18n" -ne 1 ] || { run_post_i18n "$RCD/post-i18n.log" "$RCD/post-i18n.msg" "$RCD/post-i18n.rc" & post_pids="$post_pids $!"; }
+            [ "$post_text" -ne 1 ] || { run_post_text "$RCD/post-text.log" "$RCD/post-text.msg" "$RCD/post-text.rc" & post_pids="$post_pids $!"; }
+            [ "$post_nav" -ne 1 ]  || { run_post_nav  "$RCD/post-nav.log"  "$RCD/post-nav.msg"  "$RCD/post-nav.rc"  & post_pids="$post_pids $!"; }
+            for _pp in $post_pids; do
+                wait "$_pp" || trc=1
+            done
+            post_pids=
+        else
+            [ "$post_jvm" -ne 1 ]  || run_post_jvm  "$RCD/post-jvm.log"  "$RCD/post-jvm.msg"  "$RCD/post-jvm.rc"
+            [ "$post_i18n" -ne 1 ] || run_post_i18n "$RCD/post-i18n.log" "$RCD/post-i18n.msg" "$RCD/post-i18n.rc"
+            [ "$post_text" -ne 1 ] || run_post_text "$RCD/post-text.log" "$RCD/post-text.msg" "$RCD/post-text.rc"
+            [ "$post_nav" -ne 1 ]  || run_post_nav  "$RCD/post-nav.log"  "$RCD/post-nav.msg"  "$RCD/post-nav.rc"
+        fi
+        for _pl in $post_lanes; do
+            [ ! -s "$RCD/post-$_pl.log" ] || cat "$RCD/post-$_pl.log" >>"$T"
+            [ ! -s "$RCD/post-$_pl.msg" ] || cat "$RCD/post-$_pl.msg"
+            _prc=$(cat "$RCD/post-$_pl.rc" 2>/dev/null)
+            case $_prc in 0) ;; *) trc=1 ;; esac
+        done
+    fi
 fi
+brick_serial_started=$(date +%s)
 # The ordinary library tier covers every captured public controller. The private
 # Brick feature must run the SAME corpus too: otherwise a default gate can miss an
 # ID collision that only changes the built-in Brick's F keys. Fixture gate trees and
@@ -1170,48 +1284,6 @@ elif [ "$brick_parallel" -eq 0 ] && [ "$trc" -eq 0 ]; then
     : >"$BRICK_LOG"
     brick_stage "$BRICK_LOG" || brick_fail=1
     cp "$BRICK_LOG" /tmp/gate-brick.log 2>/dev/null || true
-fi
-# The text lane (30.11.2026, gate-parts.py TEXT_LANE): a change to visible text also runs the release's cheap text-fit checks
-# (#[ignore], scripts/pre-release.sh "text-fit"): state names, the 960x544 panel, the no-Wi-Fi walk and the Large-text matrix as
-# its sample. Before, these went red first in the release's pre stage (~50 min per restart).
-text_lane_s=0
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$text_lane" -eq 1 ]; then
-    text_targets=
-    for suite in $text_suites; do text_targets="$text_targets --test $suite"; done
-    if [ -n "$text_targets" ] && [ -n "$text_tests" ]; then
-        text_started=$(date +%s)
-        # libtest ORs the names and passes a binary without a match: every named check must still exist (a rename would
-        # drop it unseen). --list runs nothing.
-        # shellcheck disable=SC2086
-        text_list=$(nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored --list $text_tests 2>&1) \
-            || { trc=1; printf '%s\n' "$text_list" >>"$T"; }
-        text_missing=
-        for t in $text_tests; do printf '%s\n' "$text_list" | grep -q "^$t: test\$" || text_missing="$text_missing $t"; done
-        if [ "$trc" -eq 0 ] && [ -n "$text_missing" ]; then
-            echo "GATE: text lane: no test named$text_missing (scripts/gate-parts.py TEXT_LANE_TESTS)"
-            trc=1
-        fi
-        # shellcheck disable=SC2086  # pflag, the targets and the test names are words
-        [ "$trc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored $text_tests >>"$T" 2>&1 || trc=1
-        text_lane_s=$(( $(date +%s) - text_started ))
-        echo "gate: text lane ($why_text): release text checks $text_lane_s s$([ "$trc" -eq 0 ] || echo ", RED")"
-    fi
-fi
-# The navigation explorer in Android's handheld view (05.12.2026, gate-parts.py NAV_ANDROID): a change to the hint bar, the
-# game card, its sheets or the notices over it runs that one release-check case here, not first in the nightly release extras.
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "${nav_android:-0}" -eq 1 ] && [ -n "$nav_test" ]; then
-    nav_started=$(date +%s)
-    # The name must still exist (an --exact filter that matches nothing passes); --list runs nothing.
-    # shellcheck disable=SC2086  # pflag is words
-    nav_list=$(nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --list --exact "$nav_test" 2>&1) \
-        || { trc=1; printf '%s\n' "$nav_list" >>"$T"; }
-    if [ "$trc" -eq 0 ] && ! printf '%s\n' "$nav_list" | grep -q "^$nav_test: test\$"; then
-        echo "GATE: Android navigation: no test named $nav_test (scripts/gate-parts.py NAV_ANDROID_TEST)"
-        trc=1
-    fi
-    # shellcheck disable=SC2086
-    [ "$trc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --exact "$nav_test" >>"$T" 2>&1 || trc=1
-    echo "gate: Android navigation ($why_nav): explorer case $(( $(date +%s) - nav_started )) s$([ "$trc" -eq 0 ] || echo ", RED")"
 fi
 if [ "$brick_parallel" -eq 1 ]; then
     brick_wait

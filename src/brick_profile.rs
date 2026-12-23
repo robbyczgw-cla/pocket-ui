@@ -25,16 +25,20 @@ pub enum Board {
     SmartPro,
     /// 3.95" 1024x768, two clickable sticks and separate F1/F2. Public-source profile, no project hardware.
     BrickPro,
+    /// TrimUI Smart Pro S (TG5050, Allwinner A523, Mali-G57): 4.96" 1280x720, two clickable TMR sticks,
+    /// active PWM fan, side FN switch (gpio363), dedicated HOME key (KEY_HOMEPAGE), and LED rings (`l`, `r`, `m`).
+    SmartProS,
 }
 
 impl Board {
-    pub const ALL: [Board; 3] = [Board::Brick, Board::SmartPro, Board::BrickPro];
+    pub const ALL: [Board; 4] = [Board::Brick, Board::SmartPro, Board::BrickPro, Board::SmartProS];
 
     pub fn name(self) -> &'static str {
         match self {
             Board::Brick => NAME,
             Board::SmartPro => "TrimUI Smart Pro",
             Board::BrickPro => "TrimUI Brick Pro",
+            Board::SmartProS => "TrimUI Smart Pro S",
         }
     }
 
@@ -44,6 +48,7 @@ impl Board {
             Board::Brick => "Brick",
             Board::SmartPro => "Smart Pro",
             Board::BrickPro => "Brick Pro",
+            Board::SmartProS => "Smart Pro S",
         }
     }
 
@@ -53,6 +58,7 @@ impl Board {
             Board::Brick => REPORTED,
             Board::SmartPro => "TrimUI Smart Pro (NextUI)",
             Board::BrickPro => "TrimUI Brick Pro (experimental)",
+            Board::SmartProS => "TrimUI Smart Pro S (experimental)",
         }
     }
 
@@ -62,6 +68,7 @@ impl Board {
             Board::Brick => "brick",
             Board::SmartPro => "smartpro",
             Board::BrickPro => "brickpro",
+            Board::SmartProS => "smartpros",
         }
     }
 
@@ -69,17 +76,17 @@ impl Board {
         Board::ALL.into_iter().find(|b| b.key().eq_ignore_ascii_case(key.trim()))
     }
 
-    /// The screen as fb0 has it. The Smart Pro's from its specification and every project that runs on it (no rotation).
+    /// The screen as fb0 has it. The Smart Pro and Smart Pro S are 1280x720 landscape.
     pub fn screen(self) -> (u32, u32) {
         match self {
             Board::Brick | Board::BrickPro => SCREEN,
-            Board::SmartPro => SMART_PRO_SCREEN,
+            Board::SmartPro | Board::SmartProS => SMART_PRO_SCREEN,
         }
     }
 
     /// Two analog sticks (and their presses, L3 and R3).
     pub fn sticks(self) -> bool {
-        matches!(self, Board::SmartPro | Board::BrickPro)
+        matches!(self, Board::SmartPro | Board::BrickPro | Board::SmartProS)
     }
 
     /// Separate F keys: Brick uses 317/318, Brick Pro uses KEY_F1/KEY_F2 (59/60). Stick presses are never F keys.
@@ -87,18 +94,37 @@ impl Board {
         matches!(self, Board::Brick | Board::BrickPro)
     }
 
-    /// Only the proven Brick mute slider. On the Pro boards the pin must never be interpreted as muted.
+    /// Physical side FN switch: Brick and Brick Pro (`gpio243`), and Smart Pro S (`gpio363`).
+    /// Smart Pro uses gpio243 differently, so it stays disabled there.
     pub fn slider(self) -> bool {
-        self == Board::Brick
+        matches!(self, Board::Brick | Board::BrickPro | Board::SmartProS)
+    }
+
+    /// GPIO number for the side FN switch, if this board has one.
+    pub fn slider_gpio(self) -> Option<u32> {
+        match self {
+            Board::Brick | Board::BrickPro => Some(243),
+            Board::SmartProS => Some(363),
+            Board::SmartPro => None,
+        }
+    }
+
+    /// Active cooling fan: only the Smart Pro S (Allwinner A523) carries a PWM fan (`cooling_device0`).
+    pub fn has_fan(self) -> bool {
+        self == Board::SmartProS
+    }
+
+    /// PowerVR GE8300 GPU (A133P boards). Smart Pro S uses Mali-G57 MC1 and does not need PowerVR workarounds.
+    pub fn is_powervr(self) -> bool {
+        self != Board::SmartProS
     }
 
     /// Lights pocket-ui drives (`brick_hw`'s zones). The Brick's were read on the Brick. The Brick Pro's (stick rings `lr`, shoulders
-    /// `rear`, top bar `m`, `f1`, `f2`, each group with its own `max_scale*`) come from NextUI, spruceOS and MinUI-Zero, which read them
-    /// on the device: one colour and brightness for all of them, no light one by one (`each_light`). Reddit, 03.12.2026: a Brick Pro
-    /// had no Lights row and its rings stayed lit. The Smart Pro's rings are the same driver with other zones and one `max_scale`;
-    /// start.sh writes them off and Settings has no lights there.
+    /// `rear`, top bar `m`, `f1`, `f2`, each group with its own `max_scale*`) and the Smart Pro S's (`l`, `r`, `m` with `max_scale`
+    /// and `enable`) use one colour and brightness for all zones, no light one by one (`each_light`).
+    /// The Smart Pro's rings stay dark until mapped.
     pub fn leds(self) -> bool {
-        matches!(self, Board::Brick | Board::BrickPro)
+        matches!(self, Board::Brick | Board::BrickPro | Board::SmartProS)
     }
 
     /// Settings › Lights & buttons › Each light: the Brick's five lights, read on the Brick. Not on the Brick Pro, whose lights
@@ -115,11 +141,11 @@ impl Board {
     }
 
     /// The panel's diagonal in inches (`device::Model::panel_inches`, `type_scale::density_for`): the Brick 3.2", the
-    /// Smart Pro 4.96", the Brick Pro 3.95".
+    /// Smart Pro and Smart Pro S 4.96", the Brick Pro 3.95".
     pub fn inches(self) -> f32 {
         match self {
             Board::Brick => 3.2,
-            Board::SmartPro => 4.96,
+            Board::SmartPro | Board::SmartProS => 4.96,
             Board::BrickPro => 3.95,
         }
     }
@@ -181,7 +207,7 @@ pub fn board() -> Option<Board> {
 /// the input decoder requires a verified plain-Brick identity before allowing thumb codes to become F-key shortcuts.
 pub fn board_at(root: &Path) -> Board {
     let (identity, bytes) = identity_at(root);
-    if identity == Some(Board::BrickPro) { return Board::BrickPro; }
+    if let Some(b @ (Board::SmartProS | Board::BrickPro)) = identity { return b; }
     let fb = std::fs::read_to_string(root.join("sys/class/graphics/fb0/virtual_size")).unwrap_or_default();
     board_from(&fb, || bytes)
 }
@@ -204,16 +230,49 @@ fn legacy_input_fkeys_at(board: Option<Board>, root: &Path) -> bool {
 }
 
 fn identity_at(root: &Path) -> (Option<Board>, Vec<u8>) {
-    if root.join("dev/i2c-3").exists() { return (Some(Board::BrickPro), Vec::new()); }
-    for file in ["etc/model", "proc/device-tree/model", "proc/device-tree/compatible",
-        "sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible"] {
+    const ID_FILES: [&str; 5] = [
+        "etc/model",
+        "proc/device-tree/model",
+        "proc/device-tree/compatible",
+        "sys/firmware/devicetree/base/model",
+        "sys/firmware/devicetree/base/compatible",
+    ];
+    let mut id_blobs: Vec<Vec<u8>> = Vec::with_capacity(ID_FILES.len());
+    for file in ID_FILES {
         let bytes = std::fs::read(root.join(file)).unwrap_or_default();
-        if brickpro_identity(&bytes) { return (Some(Board::BrickPro), Vec::new()); }
+        if smartpros_identity(&bytes) { return (Some(Board::SmartProS), Vec::new()); }
+        id_blobs.push(bytes);
     }
-    let bytes = std::fs::read(root.join("usr/trimui/bin/MainUI")).unwrap_or_default();
-    if brickpro_identity(&bytes) { return (Some(Board::BrickPro), bytes); }
-    let brick = bytes.split(|b| *b == 0 || *b == b'\n').any(|s| s.eq_ignore_ascii_case(b"Trimui Brick"));
-    (brick.then_some(Board::Brick), bytes)
+    // Check Brick Pro small identity files and stick bus before scanning MainUI.
+    if root.join("dev/i2c-3").exists() { return (Some(Board::BrickPro), Vec::new()); }
+    for bytes in &id_blobs {
+        if brickpro_identity(bytes) { return (Some(Board::BrickPro), Vec::new()); }
+    }
+    let main_ui = std::fs::read(root.join("usr/trimui/bin/MainUI")).unwrap_or_default();
+    if smartpros_mainui_identity(&main_ui) { return (Some(Board::SmartProS), main_ui); }
+    if brickpro_identity(&main_ui) { return (Some(Board::BrickPro), main_ui); }
+    let brick = main_ui.split(|b| *b == 0 || *b == b'\n').any(|s| s.eq_ignore_ascii_case(b"Trimui Brick"));
+    (brick.then_some(Board::Brick), main_ui)
+}
+
+fn smartpros_identity(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    smartpros_common_identity(&text)
+        || text.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == "a523")
+}
+
+fn smartpros_mainui_identity(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    smartpros_common_identity(&text)
+}
+
+fn smartpros_common_identity(text: &str) -> bool {
+    text.contains("trimui smart pro s")
+        || text.contains("trimui,smart-pro-s")
+        || text.contains("trimui,smartpros")
+        || text.contains("sun55i")
+        || text.contains("allwinner,a523")
+        || text.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == "tg5050")
 }
 
 fn brickpro_identity(bytes: &[u8]) -> bool {
@@ -249,10 +308,23 @@ pub fn standalone() -> bool {
     std::env::var_os("POCKETUI_BRICK_STANDALONE").is_some_and(|v| !v.is_empty())
 }
 
+/// pocket-ui runs the card's own Bluetooth service (`brick-bluetooth`: BlueZ, the pairing agent, BlueALSA and the
+/// headset route file), not ROCKNIX's: the standalone Brick card and BaseOS on the H700. Whether the board has a radio
+/// at all is the helper's presence in the stand-in root (`system_ctl::RealHw::has_bluetooth`).
+pub fn card_bluetooth() -> bool {
+    (crate::device::brick() && standalone()) || crate::baseos::host()
+}
+
 /// Whether the card carries an SMB server for file sharing: its `smbd` stand-in lies in the fake root (`POCKETUI_HW_ROOT`, `usr/bin/smbd`).
 /// Without it Add games offers no file sharing tile (a switch that cannot work is worse than none); the phone page does not need it.
 pub fn file_sharing() -> bool {
     std::env::var_os("POCKETUI_HW_ROOT").is_some_and(|r| Path::new(&r).join("usr/bin/smbd").is_file())
+}
+
+/// A card of our own (the Brick's, BaseOS's) without an SMB server (`file_sharing`): no file sharing tile, and the switch
+/// and the background keeper never ask for a server that isn't there. BaseOS ships none.
+pub fn sharing_missing() -> bool {
+    (crate::device::brick() || crate::baseos::host()) && !file_sharing()
 }
 
 /// Whether evdev device `name` is the Brick's pad. **Read on the Brick with the owner (2026-11-02, `input` stage):** A 305, B 304,
@@ -274,37 +346,63 @@ pub fn has_nodosumi_core() -> bool {
     crate::store::core_path("nodosumi").is_file()
 }
 
-/// Additional software cores built for our standalone card. The NextUI pak keeps its existing systems.
-pub fn additional_core(system: &str) -> Option<&'static str> {
-    if !crate::device::brick() || !standalone() {
-        return None;
-    }
-    additional_core_on_card(system)
+/// Whether the running host ships the 31-core ARM64 bundle (`deploy/brick/es_systems.cfg`).
+fn uses_card_cores() -> bool {
+    (crate::device::brick() && standalone()) || crate::baseos::host()
 }
 
+/// Additional software cores built for our standalone card (Brick and BaseOS).
+pub fn additional_core(system: &str) -> Option<&'static str> {
+    if !uses_card_cores() {
+        return None;
+    }
+    let on_baseos = crate::baseos::host();
+    additional_core_for(
+        system,
+        on_baseos && crate::store::core_path("genesis_plus_gx").is_file(),
+        on_baseos && crate::store::core_path("yabasanshiro").is_file(),
+        on_baseos,
+    )
+}
+
+#[cfg(test)]
 fn additional_core_on_card(system: &str) -> Option<&'static str> {
+    additional_core_for(system, false, false, false)
+}
+
+/// `has_mame2003_plus`: BaseOS ships that core; the Brick card has only FinalBurn Neo for its arcade folders.
+fn additional_core_for(system: &str, has_genesis_plus_gx: bool, has_yabasanshiro: bool, has_mame2003_plus: bool) -> Option<&'static str> {
     match system {
         "fds" => Some("fceumm"),
         "sg-1000" => Some("gearsystem"),
-        "segacd" | "megacd" | "megacdjp" => Some("picodrive"),
+        "segacd" | "megacd" | "megacdjp" => Some(if has_genesis_plus_gx { "genesis_plus_gx" } else { "picodrive" }),
         "sega32x" => Some("picodrive"),
         "pcenginecd" => Some("beetle_pce_fast"),
         "supergrafx" => Some("beetle_supergrafx"),
         "pokemini" => Some("pokemini"),
         "virtualboy" => Some("beetle_vb"),
-        "pico-8" => Some("fake08"),
-        "tic-80" => Some("tic80"),
+        "pico-8" | "pico8" => Some("fake08"),
+        "tic-80" | "tic80" => Some("tic80"),
         "nds" => Some("dsperate"),
-        "pc" => Some("dosbox_pure"),
+        "pc" | "dos" => Some("dosbox_pure"),
+        "pc-9800" | "pc98" => Some("np2kai"),
         "scummvm" => Some("scummvm"),
-        "saturn" => Some("yabause"),
+        "saturn" => Some(if has_yabasanshiro { "yabasanshiro" } else { "yabause" }),
+        "amiga" | "amiga600" | "amiga1200" | "amigacd32" => Some("puae"),
+        "c64" => Some("vice_x64"),
+        "msx" | "msx1" | "msx2" | "msx2+" | "colecovision" => Some("bluemsx"),
+        "zxspectrum" => Some("fuse"),
+        "amstradcpc" => Some("cap32"),
+        "atarist" => Some("hatari"),
+        "mame" | "arcade" => Some(if has_mame2003_plus { "mame2003_plus" } else { "fbneo" }),
+        "3do" => Some("opera"),
         "ngp" | "ngpc" => Some("beetle_ngp"),
         "wonderswan" | "wonderswancolor" => Some("beetle_wswan"),
         "pcengine" => Some("beetle_pce_fast"),
         "atarilynx" => Some("handy"),
         "atari2600" => Some("stella"),
         "atari7800" => Some("prosystem"),
-        "fbn" | "neogeo" | "cps1" | "cps2" | "cps3" => Some("fbneo"),
+        "fbn" | "fbneo" | "neogeo" | "cps1" | "cps2" | "cps3" => Some("fbneo"),
         // The 3D cores (GLES 3, no Vulkan): they draw through pocket-core's own context (`brick_gles`).
         "n64" => Some("mupen64plus_next"),
         "psp" => Some("ppsspp"),
@@ -318,17 +416,26 @@ fn additional_core_on_card(system: &str) -> Option<&'static str> {
 /// (`pocket-fb` without `--gl`, or one that lost it) the CPU copy ignores them, and a row that does nothing is worse than none.
 /// Settings > Screen frames follows the same answer. With `POCKET_BRICK_GL=1` and a working GPU they all come back.
 pub fn picture_rows_out() -> bool {
-    // The dArkOS port uses the same bridge, without `--gl` (docs/DARKOS.md, "Over the game"): it answers no there.
-    (crate::device::brick() || crate::darkos::host()) && !crate::brick_picture::shaders_available()
+    // The dArkOS and BaseOS hosts use the same bridge without `--gl` until GL is enabled.
+    (crate::device::brick() || crate::darkos::host() || crate::baseos::host()) && !crate::brick_picture::shaders_available()
 }
 
 /// Picture choices that are heavy for the Brick's GPU (GE8300, 786 432 pixels a picture; docs/BRICK-SHADERS.md has the counts and the
 /// host timings): the menu says so beside the choice. (setting key, value). Light ones (Sharp, Soft, Crisp, the plain frames) are not listed.
 pub const HEAVY: [(&str, &str); 3] = [("effect", "scanlines"), ("effect", "crt"), ("frame", "ambient")];
 
-/// `choice` of the setting `key` with " (heavy)" after it when the Brick's GPU path draws it and it is one of `HEAVY`; otherwise as is.
+/// `choice` of the setting `key` with " (heavy)" after it when a PowerVR GE8300 TrimUI GPU draws it and it is one of
+/// `HEAVY`; otherwise as is. Mali-G57 (`Board::SmartProS`) handles these shaders without the PowerVR bottleneck.
 pub fn labelled(key: &str, value: &str, label: &str) -> String {
-    if crate::device::brick() && HEAVY.contains(&(key, value)) { format!("{label} (heavy)") } else { label.to_string() }
+    labelled_on(board(), key, value, label)
+}
+
+pub fn labelled_on(board: Option<Board>, key: &str, value: &str, label: &str) -> String {
+    if board.is_some_and(Board::is_powervr) && HEAVY.contains(&(key, value)) {
+        format!("{label} (heavy)")
+    } else {
+        label.to_string()
+    }
 }
 
 /// PCE Fast reads this exact filename; the broader ROCKNIX check accepts other System Cards.
@@ -339,26 +446,52 @@ pub fn missing_bios(system: &str, directory: &Path) -> Option<String> {
 /// `missing_bios` with the files it asks for: Game check names the same ones, so it never says "fine" for a game the
 /// Brick's start refuses (`game_check::Input::start_bios`; 02.12.2026: Game check took syscard2.pce for PC Engine CD).
 pub fn start_bios(system: &str, directory: &Path) -> Option<(String, &'static [&'static str])> {
-    if crate::device::brick() && standalone() {
+    if uses_card_cores() {
         card_missing_bios(system, directory)
     } else {
         None
     }
 }
 
-/// beetle_pce_fast opens `syscard3.pce` alone: its System Card option (`pce_fast_cdbios`) stands on System Card 3, as
-/// ROCKNIX's start sets it (`boot_screen::PCE_CD`).
+/// Card BIOS checks that give a clear message before launching a core that needs firmware files in `Roms/bios`.
 pub(crate) fn card_missing_bios(system: &str, directory: &Path) -> Option<(String, &'static [&'static str])> {
-    if system == "pcenginecd" && !directory.join("syscard3.pce").is_file() {
-        Some(("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into(), &["syscard3.pce"]))
-    } else {
-        None
+    const OPERA_BIOS: &[&str] = &[
+        "panafz1.bin",
+        "panafz10.bin",
+        "panafz10-norsa.bin",
+        "panafz10e-anvil.bin",
+        "goldstar.bin",
+        "sanyotry.bin",
+    ];
+    const CD32_BIOS: &[&str] = &["kick40060.CD32", "kick40060.CD32.ext"];
+    const MSX_BIOS: &[&str] = &["Databases/msxromdb.xml", "Machines/Shared Roms/MSX.rom"];
+    const COLECO_BIOS: &[&str] = &["Databases/colecodb.xml", "Machines/COL - ColecoVision/coleco.rom"];
+    match system {
+        "pcenginecd" if !directory.join("syscard3.pce").is_file() => {
+            Some(("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into(), &["syscard3.pce"]))
+        }
+        "atarist" if !directory.join("tos.img").is_file() => {
+            Some(("Atari ST needs a TOS ROM in Roms/bios: tos.img".into(), &["tos.img"]))
+        }
+        "3do" if !OPERA_BIOS.iter().any(|f| directory.join(f).is_file()) => {
+            Some(("3DO needs a BIOS file in Roms/bios (for example panafz1.bin or panafz10.bin)".into(), OPERA_BIOS))
+        }
+        "amigacd32" if !CD32_BIOS.iter().all(|f| directory.join(f).is_file()) => {
+            Some(("Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext".into(), CD32_BIOS))
+        }
+        "msx" | "msx1" | "msx2" | "msx2+" if !MSX_BIOS.iter().all(|f| directory.join(f).is_file()) => {
+            Some(("MSX needs blueMSX system data in Roms/bios: Databases/msxromdb.xml and Machines/Shared Roms/MSX.rom".into(), MSX_BIOS))
+        }
+        "colecovision" if !COLECO_BIOS.iter().all(|f| directory.join(f).is_file()) => {
+            Some(("ColecoVision needs blueMSX system data in Roms/bios: Databases/colecodb.xml and Machines/COL - ColecoVision/coleco.rom".into(), COLECO_BIOS))
+        }
+        _ => None,
     }
 }
 
 /// Use the card's bundled engine data instead of ROCKNIX's /usr/share directory.
 pub fn prepare_scummvm(bios: &Path) -> bool {
-    if !crate::device::brick() || !standalone() { return false; }
+    if !uses_card_cores() { return false; }
     prepare_scummvm_in(bios, Path::new("/storage/roms/scummvm/.saves"))
 }
 
@@ -383,10 +516,23 @@ fn card_scummvm_ini(text: &str, bios: &Path) -> String {
 /// Nestopia (2026-11-02: GBA asked for mgba_libretro.so, which is not on the card). The other systems keep their cores (gambatte,
 /// snes9x are there), and PicoDrive for every Sega system. One place to change when the card's cores change.
 pub fn core_for(core: &'static str) -> &'static str {
+    if crate::baseos::host() {
+        return core_on_baseos(core, crate::store::core_path("genesis_plus_gx").is_file());
+    }
     if !crate::device::brick() {
         return core;
     }
     core_on_brick(core, standalone())
+}
+
+/// `core_for` on BaseOS: keeps `genesis_plus_gx` when its core is installed on the card (instead of rewriting it to
+/// `picodrive`), keeps `gearsystem`, and uses `gpsp` for `mgba`.
+fn core_on_baseos(core: &'static str, has_genesis_plus_gx: bool) -> &'static str {
+    match core {
+        "genesis_plus_gx" => if has_genesis_plus_gx { "genesis_plus_gx" } else { "picodrive" },
+        "mgba" => "gpsp",
+        other => other,
+    }
 }
 
 /// `core_for` on a Brick, `standalone` or with NextUI's card.
@@ -484,16 +630,72 @@ mod tests {
     }
 
     #[test]
+    fn baseos_keeps_genesis_plus_gx_when_installed_and_falls_back_when_absent() {
+        assert_eq!(core_on_baseos("genesis_plus_gx", true), "genesis_plus_gx");
+        assert_eq!(core_on_baseos("genesis_plus_gx", false), "picodrive");
+        assert_eq!(core_on_baseos("gearsystem", true), "gearsystem");
+        assert_eq!(core_on_baseos("mgba", true), "gpsp");
+        assert_eq!(core_on_baseos("nestopia", true), "nestopia");
+        assert_eq!(additional_core_for("segacd", true, false, false), Some("genesis_plus_gx"));
+        assert_eq!(additional_core_for("segacd", false, false, false), Some("picodrive"));
+        assert_eq!(additional_core_for("saturn", false, true, false), Some("yabasanshiro"));
+        assert_eq!(additional_core_for("saturn", false, false, false), Some("yabause"));
+        assert_eq!(additional_core_for("n64", true, true, false), Some("mupen64plus_next"));
+        assert_eq!(core_on_baseos("pcsx_rearmed", true), "pcsx_rearmed");
+    }
+
+    /// The arcade folders of the built-in lists (deploy/brick, deploy/baseos): all there, ZIP sets only, and on the Brick
+    /// every system's default core is one the card is checked for at its start. The card has no MAME core, so `arcade`
+    /// plays in FinalBurn Neo there and in MAME 2003-Plus on BaseOS.
+    #[test]
+    fn every_arcade_folder_is_listed_and_every_brick_default_core_is_on_the_card() {
+        let repo = |f: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap();
+        let listed = |f: &str| crate::library::all_systems(&Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap();
+        let start = repo("deploy/brick/start.sh");
+        let checked = start.lines().find(|l| l.starts_with("for c in ") && l.contains("_libretro.so")).expect("start.sh's core check");
+        let on_card: Vec<&str> = checked["for c in ".len()..checked.find(';').unwrap()].split_whitespace().collect();
+        let covers = start.lines().find_map(|l| l.strip_prefix("COVER_SYSTEMS=\"")).unwrap().trim_end_matches('"');
+        let covers: Vec<&str> = covers.split_whitespace().collect();
+
+        let brick = listed("deploy/brick/es_systems.cfg");
+        for s in brick.iter().filter(|s| s.id != "ports") {
+            let usual = crate::hostsys::HANDHELD_CORES.iter().find(|(id, _)| *id == s.id).map(|(_, core)| *core)
+                .or_else(|| crate::hostsys::find(&s.id).map(|h| h.core));
+            let core = additional_core_on_card(&s.id).or_else(|| usual.map(|core| core_on_brick(core, true)));
+            let core = core.unwrap_or_else(|| panic!("{}: no core", s.id));
+            assert!(on_card.contains(&core), "{}: starts with {core}, which the card does not have", s.id);
+            assert!(covers.contains(&s.id.as_str()), "{}: its covers are not on the card", s.id);
+        }
+        for (list, file) in [(&brick, "deploy/brick/es_systems.cfg"), (&listed("deploy/baseos/es_systems.cfg"), "deploy/baseos/es_systems.cfg")] {
+            for id in ["fbn", "fbneo", "arcade"] {
+                let s = list.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{file}: no {id}"));
+                assert!(!s.extensions.is_empty() && s.extensions.iter().all(|e| e == "zip"), "{file}: {id} takes {:?}", s.extensions);
+            }
+        }
+        for id in ["fbn", "fbneo"] {
+            assert_eq!(crate::hostsys::find(id).map(|h| h.core), Some("fbneo"), "{id}");
+            assert_eq!(additional_core_for(id, true, true, true), Some("fbneo"), "{id} on BaseOS");
+        }
+        assert_eq!(additional_core_on_card("arcade"), Some("fbneo"));
+        assert_eq!(additional_core_for("arcade", true, true, true), Some("mame2003_plus"));
+    }
+
+    #[test]
     fn additional_card_cores_are_the_card_systems_only() {
         for (system, core) in [("fds", "fceumm"), ("sg-1000", "gearsystem"), ("segacd", "picodrive"), ("sega32x", "picodrive"),
             ("pcenginecd", "beetle_pce_fast"), ("supergrafx", "beetle_supergrafx"), ("pokemini", "pokemini"), ("virtualboy", "beetle_vb"),
-            ("pico-8", "fake08"), ("tic-80", "tic80"), ("nds", "dsperate"), ("pc", "dosbox_pure"), ("scummvm", "scummvm"), ("saturn", "yabause"),
-             ("ngp", "beetle_ngp"), ("ngpc", "beetle_ngp"), ("wonderswan", "beetle_wswan"),
+            ("pico-8", "fake08"), ("tic-80", "tic80"), ("nds", "dsperate"), ("pc", "dosbox_pure"),
+            ("pc-9800", "np2kai"), ("pc98", "np2kai"), ("scummvm", "scummvm"), ("saturn", "yabause"),
+            ("amiga", "puae"), ("amiga600", "puae"), ("amiga1200", "puae"), ("amigacd32", "puae"),
+            ("c64", "vice_x64"), ("msx", "bluemsx"), ("msx2", "bluemsx"), ("colecovision", "bluemsx"),
+            ("zxspectrum", "fuse"), ("amstradcpc", "cap32"), ("atarist", "hatari"),
+            ("mame", "fbneo"), ("arcade", "fbneo"), ("fbneo", "fbneo"), ("3do", "opera"),
+            ("ngp", "beetle_ngp"), ("ngpc", "beetle_ngp"), ("wonderswan", "beetle_wswan"),
             ("wonderswancolor", "beetle_wswan"), ("pcengine", "beetle_pce_fast"), ("atarilynx", "handy"),
             ("atari2600", "stella"), ("atari7800", "prosystem"), ("fbn", "fbneo"), ("neogeo", "fbneo"),
             ("cps1", "fbneo"), ("cps2", "fbneo"), ("cps3", "fbneo"),
             ("n64", "mupen64plus_next"), ("psp", "ppsspp"), ("dreamcast", "flycast")] {
-            assert_eq!(additional_core_on_card(system), Some(core));
+            assert_eq!(additional_core_on_card(system), Some(core), "{system}");
         }
         for system in ["naomi", "atomiswave"] {
             assert_eq!(additional_core_on_card(system), None);
@@ -528,6 +730,38 @@ mod tests {
         std::fs::write(dir.join("syscard3.pce"), b"test").unwrap();
         assert!(card_missing_bios("pcenginecd", &dir).is_none());
         assert!(card_missing_bios("pcengine", &dir).is_none());
+    }
+
+    #[test]
+    fn extra_card_systems_check_required_bios_files() {
+        let dir = TestDir::new("brick-extra-bios");
+        assert!(card_missing_bios("atarist", &dir).unwrap().0.contains("tos.img"));
+        std::fs::write(dir.join("tos.img"), b"tos").unwrap();
+        assert!(card_missing_bios("atarist", &dir).is_none());
+
+        assert!(card_missing_bios("3do", &dir).unwrap().0.contains("panafz1.bin"));
+        std::fs::write(dir.join("panafz10.bin"), b"3do").unwrap();
+        assert!(card_missing_bios("3do", &dir).is_none());
+
+        assert!(card_missing_bios("amigacd32", &dir).unwrap().0.contains("kick40060.CD32"));
+        std::fs::write(dir.join("kick40060.CD32"), b"k1").unwrap();
+        assert!(card_missing_bios("amigacd32", &dir).is_some(), "needs both CD32 kickstart files");
+        std::fs::write(dir.join("kick40060.CD32.ext"), b"k2").unwrap();
+        assert!(card_missing_bios("amigacd32", &dir).is_none());
+        assert!(card_missing_bios("amiga", &dir).is_none(), "regular Amiga can use built-in AROS");
+
+        assert!(card_missing_bios("msx", &dir).unwrap().0.contains("msxromdb.xml"));
+        std::fs::create_dir_all(dir.join("Databases")).unwrap();
+        std::fs::create_dir_all(dir.join("Machines/Shared Roms")).unwrap();
+        std::fs::write(dir.join("Databases/msxromdb.xml"), b"<db/>").unwrap();
+        std::fs::write(dir.join("Machines/Shared Roms/MSX.rom"), b"rom").unwrap();
+        assert!(card_missing_bios("msx", &dir).is_none());
+
+        assert!(card_missing_bios("colecovision", &dir).unwrap().0.contains("coleco.rom"));
+        std::fs::create_dir_all(dir.join("Machines/COL - ColecoVision")).unwrap();
+        std::fs::write(dir.join("Databases/colecodb.xml"), b"<db/>").unwrap();
+        std::fs::write(dir.join("Machines/COL - ColecoVision/coleco.rom"), b"col").unwrap();
+        assert!(card_missing_bios("colecovision", &dir).is_none());
     }
 
     #[test]
@@ -634,9 +868,9 @@ mod tests {
         assert_eq!((dev.screen(), dev.has_sticks(), dev.has_touch(), dev.has_fan()), ((1024,768),true,false,false));
         let b = Board::BrickPro;
         assert!(b.fkeys() && b.sticks() && b.experimental());
-        // Its lights are ours to put out and colour (Reddit 03.12.2026: they stayed lit), all together: no Each light.
-        assert!(!b.slider() && b.leds() && !b.each_light() && !b.larger_small_type());
-        assert!(Board::Brick.each_light() && !Board::SmartPro.leds());
+        // Its lights are ours to put out and colour, all together (no Each light), and gpio243 drives its FN switch.
+        assert!(b.slider() && b.leds() && !b.each_light() && !b.larger_small_type());
+        assert!(Board::Brick.each_light() && !Board::SmartPro.leds() && !Board::SmartPro.slider());
         assert_eq!(dev.about_line().as_deref(), Some("TrimUI Brick Pro (experimental)"));
         let d = TestDir::new("brickpro-report");
         std::fs::write(d.join("devices"), "N: Name=TRIMUI Player1").unwrap();
@@ -669,6 +903,66 @@ mod tests {
                 legacy_input_fkeys_cached(&slot, Some(Board::Brick), &d),
                 "cached probe must not re-read MainUI after first check"
             );
+        }
+    }
+
+    #[test]
+    fn smartpros_detection_precedes_brickpro_and_smartpro() {
+        for (fb, main, model, compatible, i2c, want) in [
+            ("1280,2880", "Trimui Smart Pro S", "", "", false, "smartpros"),
+            ("1280,2880", "", "TG5050", "", true, "smartpros"),
+            ("1024,16384", "Trimui Brick Pro", "", "allwinner,a523\0arm,sun55iw3p1\0", true, "smartpros"),
+            ("", "", "sun55iw3", "", false, "smartpros"),
+            ("1280,2880", "Trimui Smart Pro", "TG5040", "allwinner,sun50iw10p1", false, "smartpro"),
+            ("1024,16384", "Trimui Brick Pro", "TG4040", "allwinner,sun50iw10p1", true, "brickpro"),
+            ("1024,16384", "Trimui Brick", "TG3040", "allwinner,sun50iw10p1", false, "brick"),
+        ] {
+            let d = TestDir::new("smartpros-detect");
+            for (file, value) in [
+                ("sys/class/graphics/fb0/virtual_size", fb),
+                ("usr/trimui/bin/MainUI", main),
+                ("etc/model", model),
+                ("proc/device-tree/compatible", compatible),
+            ] {
+                let path = d.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, value).unwrap();
+            }
+            if i2c {
+                std::fs::create_dir_all(d.join("dev")).unwrap();
+                std::fs::write(d.join("dev/i2c-3"), "").unwrap();
+            }
+            assert_eq!(board_at(&d).key(), want, "fb={fb}, MainUI={main}, model={model}, dt={compatible}, i2c={i2c}");
+            if want == "smartpros" {
+                assert!(!legacy_input_fkeys_at(Some(Board::SmartProS), &d));
+                assert!(!legacy_input_fkeys_at(Some(Board::Brick), &d), "stale Brick override must never enable legacy fkeys on Smart Pro S");
+            }
+        }
+    }
+
+    #[test]
+    fn smartpros_profile_has_fan_mali_slider_leds_and_no_legacy_fkeys() {
+        let dev = device::from_override("smartpros");
+        assert_eq!(dev.model, Some(Model::Brick(Board::SmartProS)));
+        assert_eq!((dev.screen(), dev.has_sticks(), dev.has_touch(), dev.has_fan()), ((1280, 720), true, false, true));
+        for other in [Board::Brick, Board::SmartPro, Board::BrickPro] {
+            let d = device::from_override(other.key());
+            assert!(!d.has_fan(), "{other:?} must remain fanless");
+            assert!(other.is_powervr(), "{other:?} stays PowerVR");
+        }
+        let b = Board::SmartProS;
+        assert!(b.has_fan() && !b.is_powervr() && b.sticks() && b.slider() && b.leds());
+        assert!(!b.fkeys() && !b.each_light() && !b.larger_small_type() && b.experimental());
+        assert_eq!(b.slider_gpio(), Some(363));
+        assert_eq!(Board::Brick.slider_gpio(), Some(243));
+        assert_eq!(Board::BrickPro.slider_gpio(), Some(243));
+        assert_eq!(Board::SmartPro.slider_gpio(), None);
+        assert_eq!(Board::by_key("smartpros"), Some(Board::SmartProS));
+        for &(key, value) in &HEAVY {
+            assert_eq!(labelled_on(Some(Board::SmartProS), key, value, "Choice"), "Choice", "Mali-G57 must not warn heavy on {key}={value}");
+            for pvr in [Board::Brick, Board::SmartPro, Board::BrickPro] {
+                assert_eq!(labelled_on(Some(pvr), key, value, "Choice"), "Choice (heavy)", "{pvr:?} keeps PowerVR heavy label on {key}={value}");
+            }
         }
     }
 }

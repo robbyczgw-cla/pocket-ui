@@ -32,6 +32,9 @@ Want everything from your old card on this handheld, so you can put the old card
    free.
 3. Press **A** on **Copy to this handheld**. **B** stops after the current file. Open the page again to copy the rest.
 
+A ROCKNIX card in the second slot works too. On a new card without games, the first start finds it and offers **Move from
+another card** right on **Add your games**. Once the games are here, it asks whether to bring over favourites and play time.
+
 What it does:
 
 - **Games** go into this handheld's own system folders (`roms/gba`, `roms/snes` …). A game in a folder of its own, like a

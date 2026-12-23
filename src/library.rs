@@ -218,17 +218,42 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
             }
             games.retain(|g| !crate::hostsys::not_a_game(&name, &g.path));
             let listed: Vec<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
-            let roms = Path::new("/storage/roms");
-            for dir in crate::hostsys::folder_games(&name, &path, roms, &listed) {
-                let title = display_name(dir.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
-                games.push(Game { name: title, path: dir });
+            let roms = path.parent().unwrap_or(Path::new("/storage/roms"));
+            let mut system_dirs = vec![path.clone()];
+            if let Some(dirs) = foreign.get(&name) {
+                for d in dirs {
+                    if !system_dirs.contains(d) {
+                        system_dirs.push(d.clone());
+                    }
+                }
+            }
+            let mut folder_seen: std::collections::HashSet<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
+            for scan_dir in &system_dirs {
+                for dir in crate::hostsys::folder_games(&name, scan_dir, roms, &listed) {
+                    if folder_seen.insert(dir.clone()) {
+                        let title = display_name(dir.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
+                        games.push(Game { name: title, path: dir });
+                    }
+                }
             }
             // The names the gamelist gives are kept as they are; the others are file names, cased for the shelf below.
             let mut from_list = std::collections::HashSet::new();
             if name == "pico-8" {
-                for fav in crate::pico8_splore::favourites_for(&path, &games) {
-                    from_list.insert(fav.path.clone());
-                    games.push(fav);
+                for scan_dir in &system_dirs {
+                    for fav in crate::pico8_splore::favourites_for(scan_dir, &games) {
+                        from_list.insert(fav.path.clone());
+                        games.push(fav);
+                    }
+                }
+                // BaseOS has no init script creating Splore.png on FAT32: synthesize a read-only
+                // Splore entry whenever official AArch64 pico8_64 + pico8.dat + launcher are ready.
+                if crate::device::baseos_host()
+                    && crate::pico8_splore::baseos_native_ready(roms)
+                    && !games.iter().any(|g| crate::hostsys::is_splore(&g.path))
+                {
+                    let splore_path = path.join("Splore.png");
+                    from_list.insert(splore_path.clone());
+                    games.push(Game { name: "Splore".into(), path: splore_path });
                 }
             }
             let numbered_titles = name == "snes";
@@ -410,7 +435,8 @@ fn join_same_systems(systems: Vec<System>) -> Vec<System> {
     for s in systems {
         match out.iter_mut().find(|o| o.name == s.name) {
             Some(first) => {
-                first.games.extend(s.games);
+                let mut have: std::collections::HashSet<PathBuf> = first.games.iter().map(|g| g.path.clone()).collect();
+                first.games.extend(s.games.into_iter().filter(|g| have.insert(g.path.clone())));
                 sort_games(&mut first.games);
                 tell_apart(&mut first.games, first.name == "snes");
             }
@@ -446,6 +472,25 @@ fn foreign_by_system(es_systems: &Path) -> std::collections::HashMap<String, Vec
         by_system.entry(id).or_default().push(dir);
     }
     by_system
+}
+
+/// All library roots where shelf games may live alongside `roms`: `roms` itself, ROCKNIX's
+/// internal backing `games-internal/roms` when distinct, and any mounted second-slot games card
+/// (`games_card_root`).
+pub fn library_roots(roms: &Path) -> Vec<PathBuf> {
+    let mut out = vec![roms.to_path_buf()];
+    if roms.file_name().is_some_and(|n| n == "roms") {
+        let internal = roms.with_file_name("games-internal").join("roms");
+        if dir_identity(&internal).is_some_and(|id| Some(id) != dir_identity(roms)) {
+            out.push(internal);
+        }
+    }
+    if let Some(top) = games_card_root().filter(|t| t.as_path() != roms) {
+        if !out.contains(&top) {
+            out.push(top);
+        }
+    }
+    out
 }
 
 /// The folders read besides the systems' own: another card's in `roms` (`foreign_folders`) and those at the top of a games
@@ -971,9 +1016,21 @@ fn scan_for_cached(system: &str, dir: &Path, exts: &[String], data_dir: Option<&
         scan_stamped(dir, exts, &mut subdirs, &mut watched_files)
     };
     if system == "pico-8" {
-        for rel in ["pico8_64", "aarch64/pico8_64"] {
+        for rel in ["pico8_64", "pico8.dat", "aarch64/pico8_64", "aarch64/pico8.dat"] {
             if let Some(st) = crate::library_cache::EntryStamp::of(&dir.join(rel)) {
                 watched_files.push((rel.to_string(), st));
+            }
+        }
+        if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pico-8")) {
+            for rel in [
+                "../pico8/pico8_64",
+                "../pico8/pico8.dat",
+                "../pico8/aarch64/pico8_64",
+                "../pico8/aarch64/pico8.dat",
+            ] {
+                if let Some(st) = crate::library_cache::EntryStamp::of(&dir.join(rel)) {
+                    watched_files.push((rel.to_string(), st));
+                }
             }
         }
     }
@@ -1489,7 +1546,7 @@ mod tests {
         let discs = ["cue", "chd", "iso", "cdi", "gdi", "pbp", "m3u"];
         for s in &catalog {
             let takes = |t: &str| s.extensions.iter().any(|e| e == t);
-            let arcade_or_dos = ["fbn", "neogeo", "cps1", "cps2", "cps3", "pc"].contains(&s.id.as_str());
+            let arcade_or_dos = ["fbn", "fbneo", "arcade", "neogeo", "cps1", "cps2", "cps3", "pc"].contains(&s.id.as_str());
             if takes("zip") && !arcade_or_dos && !discs.iter().any(|d| takes(d)) {
                 assert!(takes("7z"), "{}: a cartridge system that takes .zip leaves its .7z games out", s.id);
             }
@@ -2591,6 +2648,131 @@ mod tests {
         let d = super::all_systems(&cfg).unwrap();
         assert_eq!(d.len(), 2);
         assert!(super::all_systems_parses() > after_hits, "modified es_systems.cfg must re-parse");
+    }
+
+    #[test]
+    fn baseos_es_systems_merges_rocknix_and_hyphen_folder_aliases_without_duplicates() {
+        let t = TestDir::new("baseos-aliases");
+        let roms = t.join("roms");
+        let es = t.join("es_systems.cfg");
+        let cfg = include_str!("../deploy/baseos/es_systems.cfg").replace("/storage/roms", &roms.to_string_lossy());
+        std::fs::write(&es, cfg).unwrap();
+
+        // Catalog must never contain duplicate system ids.
+        let catalog = super::all_systems(&es).unwrap();
+        let mut seen_ids = std::collections::HashSet::new();
+        for info in &catalog {
+            assert!(seen_ids.insert(info.id.clone()), "duplicate system id in BaseOS es_systems.cfg: {}", info.id);
+        }
+
+        // Minimal valid PNG header so PICO-8 Splore favourite validation accepts the cached cart.
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+
+        // Populate both ROCKNIX/community alias folders AND canonical hyphenated folders:
+        // pico8 (+ Splore favourites + zipped cart) & pico-8, tic80 & tic-80, dos (unpacked folder + zip) & pc,
+        // pc98 & pc-9800, genesis & megadrive.
+        for d in [
+            "pico8/bbs/carts",
+            "pico-8",
+            "tic80",
+            "tic-80",
+            "dos/Doom",
+            "pc",
+            "pc98",
+            "pc-9800",
+            "genesis",
+            "megadrive",
+        ] {
+            std::fs::create_dir_all(roms.join(d)).unwrap();
+        }
+        std::fs::write(roms.join("pico8/Celeste.p8.png"), &png).unwrap();
+        std::fs::write(roms.join("pico8/Packaged.zip"), b"zip").unwrap();
+        std::fs::write(roms.join("pico8/bbs/carts/dank_tomb-0.p8.png"), &png).unwrap();
+        std::fs::write(
+            roms.join("pico8/favourites.txt"),
+            "| | |0 | |bbs/carts/dank_tomb-0.p8.png |dank_tomb-0 |\n",
+        )
+        .unwrap();
+        std::fs::write(roms.join("pico-8/PicoGolf.p8"), b"pico-8 cart").unwrap();
+        std::fs::write(roms.join("tic80/Star.tic"), b"tic").unwrap();
+        std::fs::write(roms.join("tic80/Archive.zip"), b"zip").unwrap();
+        std::fs::write(roms.join("tic-80/Moon.tic"), b"tic").unwrap();
+        std::fs::write(roms.join("dos/Doom/DOOM.EXE"), b"mz").unwrap();
+        std::fs::write(roms.join("dos/Keen.zip"), b"zip").unwrap();
+        std::fs::write(roms.join("pc/Prince.dosz"), b"zip").unwrap();
+        std::fs::write(roms.join("pc98/Touhou.hdi"), b"hdi").unwrap();
+        std::fs::write(roms.join("pc-9800/Policenauts.fdi"), b"fdi").unwrap();
+        std::fs::write(roms.join("genesis/Sonic.md"), b"md").unwrap();
+        std::fs::write(roms.join("megadrive/Streets.md"), b"md").unwrap();
+
+        let loaded = super::load(&es).unwrap();
+        assert_eq!(loaded.len(), 5, "exact 5 merged shelves with zero duplicates: {:?}", loaded.iter().map(|s| &s.name).collect::<Vec<_>>());
+
+        let games_of = |id: &str| -> Vec<String> {
+            let matches: Vec<_> = loaded.iter().filter(|s| s.name == id).collect();
+            assert_eq!(matches.len(), 1, "system {id} must appear once");
+            matches[0].games.iter().map(|g| g.name.clone()).collect()
+        };
+        assert_eq!(games_of("pico-8"), ["Celeste", "Dank Tomb", "Packaged", "PicoGolf"]);
+        assert_eq!(games_of("tic-80"), ["Archive", "Moon", "Star"]);
+        assert_eq!(games_of("pc"), ["Doom", "Keen", "Prince"]);
+        assert_eq!(games_of("pc-9800"), ["Policenauts", "Touhou"]);
+        assert_eq!(games_of("megadrive"), ["Sonic", "Streets"]);
+
+        // None of the alias folders may be misclassified as stray folders.
+        assert!(super::stray_folders(&roms, &catalog).is_empty());
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_library_synthesizes_splore_entry_read_only_when_installed() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_SPLORE_LIB";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            let roms = dir.join("roms");
+            let pico = roms.join("pico-8");
+            let es = dir.join("es_systems.cfg");
+
+            // With pico8_64 only (no pico8.dat): empty pico-8 folder is NOT shown.
+            let before = super::load(&es).unwrap();
+            assert!(before.is_empty(), "without pico8.dat, empty pico-8 must not synthesize Splore: {before:?}");
+
+            // Add non-empty pico8.dat -> pico-8 system appears with read-only Splore entry, nothing written to disk!
+            std::fs::write(pico.join("pico8.dat"), b"pico8data").unwrap();
+            let after = super::load(&es).unwrap();
+            assert_eq!(after.len(), 1, "{after:?}");
+            assert_eq!(after[0].name, "pico-8");
+            assert_eq!(after[0].games.len(), 1);
+            assert_eq!(after[0].games[0].name, "Splore");
+            assert_eq!(after[0].games[0].path, pico.join("Splore.png"));
+            assert!(!pico.join("Splore.png").exists(), "Splore synthesis must stay strictly read-only on FAT32");
+            assert_eq!(crate::library_cache::missing_game("Splore", &after[0].games[0].path), None);
+            assert_eq!(crate::library_cache::empty_game("Splore", &after[0].games[0].path), None);
+            return;
+        }
+        let dir = TestDir::new("baseos-splore-lib");
+        let roms = dir.join("roms");
+        let pico = roms.join("pico-8");
+        std::fs::create_dir_all(&pico).unwrap();
+        let valid_elf = crate::pico8_splore::tests::fake_aarch64_elf();
+        std::fs::write(pico.join("pico8_64"), &valid_elf).unwrap();
+        let launcher = dir.join("pico8-run");
+        std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+        let es = dir.join("es_systems.cfg");
+        let cfg = include_str!("../deploy/baseos/es_systems.cfg").replace("/storage/roms", &roms.to_string_lossy());
+        std::fs::write(&es, cfg).unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["library::tests::baseos_library_synthesizes_splore_entry_read_only_when_installed", "--exact"])
+            .env(CHILD, &*dir)
+            .env("POCKETUI_HOST", "baseos")
+            .env("BRICK_PICO8_RUN", &launcher)
+            .env_remove("POCKETUI_PICO8_BIN")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
     }
 }
 

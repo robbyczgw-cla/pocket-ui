@@ -1,0 +1,28 @@
+#!/bin/sh
+# Wi-Fi on the Smart Pro S (Buildroot, AIC8800D80, no init script for wpa_supplicant), sourced by wifictl and brick-suspend.
+#   brick_wpa_conf STATE_DIR       sets WPA_CONF and WPA_SOCKETS:
+#     WPA_CONF     BRICK_WPA_CONF when set; else the first readable of BRICK_WPA_CONF_CANDIDATES (the firmware's places);
+#                  else STATE_DIR/wpa_supplicant.conf, written once with the control socket folder when it is not there yet
+#     WPA_SOCKETS  BRICK_WPA_SOCKETS or /etc/wifi/sockets, made when missing; wpa_supplicant runs with -O WPA_SOCKETS -D nl80211
+#   brick_wlan_soft 1|0 SYS_ROOT   the WLAN radio's soft block on (1) or off (0), only entries of type wlan (Bluetooth on the
+#                                  same chip keeps its own); the folder is BRICK_RFKILL, else SYS_ROOT/sys/class/rfkill
+brick_wpa_conf() {
+  WPA_SOCKETS=${BRICK_WPA_SOCKETS:-/etc/wifi/sockets}
+  mkdir -p "$WPA_SOCKETS" 2>/dev/null || :
+  if [ -n "${BRICK_WPA_CONF:-}" ]; then WPA_CONF=$BRICK_WPA_CONF; return 0; fi
+  for wpa_c in ${BRICK_WPA_CONF_CANDIDATES:-/etc/wifi/wpa_supplicant/wpa_supplicant.conf /etc/wifi/wpa_supplicant.conf /etc/wpa_supplicant.conf}; do
+    if [ -r "$wpa_c" ]; then WPA_CONF=$wpa_c; return 0; fi
+  done
+  WPA_CONF=$1/wpa_supplicant.conf
+  # Never replace an existing one: wpa_supplicant saves the player's networks there (update_config=1).
+  [ ! -r "$WPA_CONF" ] || return 0
+  mkdir -p "$1" 2>/dev/null
+  printf 'ctrl_interface=%s\nupdate_config=1\ndisable_scan_offload=1\n' "$WPA_SOCKETS" >"$WPA_CONF.tmp" 2>/dev/null &&
+    mv -f "$WPA_CONF.tmp" "$WPA_CONF"
+}
+brick_wlan_soft() {
+  for wlan_r in "${BRICK_RFKILL:-$2/sys/class/rfkill}"/rfkill*; do
+    [ "$(cat "$wlan_r/type" 2>/dev/null)" = wlan ] && echo "$1" >"$wlan_r/soft" 2>/dev/null
+  done
+  return 0
+}

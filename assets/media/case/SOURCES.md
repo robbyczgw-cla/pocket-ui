@@ -40,8 +40,10 @@ The PS1 jewel case (`ps1-*.png`, tools in `tools/jewel/`):
 |---|---|---|---|
 | ps1-front.png, ps1-spine.png (180×158 / 26×158) | https://commons.wikimedia.org/wiki/File:CD_Jewel_Case_(Front).jpg | CC0, DiscoA340 | front-3, spine-3 (strength 250 + fixer) |
 
-The Compact Disc logo moulded into the tray and the maker's mark lie under the insert (painted label grey); the spine is
-the case's ribbed black hinge from the same photo, fitted to the template's width.
+The Compact Disc logo moulded into the tray and the maker's mark lie under the insert (painted label grey); the front
+uses a thin clear acrylic left rim (`front_label` 5, 5, 170, 148) instead of an opaque black tray bar so PlayStation
+covers with their own black left banner never show a double black bar; the spine is the case's ribbed black hinge from
+the same photo, fitted to the template's width.
 
 ## Regional cases (2026-12-03, for 0.9; not wired into the code yet)
 

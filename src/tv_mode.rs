@@ -63,14 +63,38 @@ impl Drop for ThreadTv {
 }
 
 /// Settings pages and rows a TV has no use for (`device::hides`): Android TV keeps its own Home screen (Google TV lets no
-/// other app be it), a TV has no battery to spare from optimisation, and the Mobile view is made for touch.
-pub const TV_HIDES: &[&str] = &["android_home", "android_background"];
+/// other app be it), a TV has no battery to spare from optimisation, and an Android TV box is already a TV (no handheld dock toggle).
+pub const TV_HIDES: &[&str] = &["android_home", "android_background", "dock_mode"];
 
 /// The safe area's margin on each edge, in percent of the screen's width and height: Android TV's design guide keeps
 /// everything that matters 5 % in from every edge (48 dp of 960 and 27 dp of 540).
 pub const SAFE_PERCENT: u8 = 5;
 
 static SAFE: AtomicU8 = AtomicU8::new(SAFE_PERCENT);
+
+#[cfg(not(test))]
+static DOCK_SAFE: AtomicU8 = AtomicU8::new(0);
+#[cfg(test)]
+thread_local! {
+    static DOCK_SAFE: AtomicU8 = const { AtomicU8::new(0) };
+}
+
+/// Sets the Auto-Dock overscan safe margin (0, 3, or 5 percent per edge) applied while docked to a TV.
+pub fn set_dock_safe_margin(percent: u8) {
+    let clamped = percent.min(10);
+    #[cfg(not(test))]
+    DOCK_SAFE.store(clamped, Ordering::Relaxed);
+    #[cfg(test)]
+    DOCK_SAFE.with(|d| d.store(clamped, Ordering::Relaxed));
+}
+
+/// The active Auto-Dock safe margin in percent (`0` when handheld or disabled).
+pub fn dock_safe_margin() -> u8 {
+    #[cfg(not(test))]
+    return DOCK_SAFE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    DOCK_SAFE.with(|d| d.load(Ordering::Relaxed))
+}
 
 /// The margin in use: `SAFE_PERCENT`, or `POCKETUI_TV_SAFE` (0 to 10) for a TV that shows its whole picture.
 pub fn safe_percent() -> u8 {
@@ -97,13 +121,18 @@ pub fn window() -> Option<(u32, u32)> {
     (v != 0).then_some(((v >> 32) as u32, v as u32))
 }
 
-/// The size the page is laid out on in a window of `w` x `h`: the whole window, or on a TV the inner rectangle of the
-/// safe area (`inset`).
+/// The size the page is laid out on in a window of `w` x `h`: the whole window, on a TV its safe area's inner
+/// rectangle (`inset`), or while docked to a TV the configured Auto-Dock safe margin (`dock_safe_margin`).
 pub fn safe_size(w: u32, h: u32) -> (u32, u32) {
-    if !on() {
+    let margin = if on() {
+        safe_percent()
+    } else {
+        dock_safe_margin()
+    };
+    if margin == 0 {
         return (w, h);
     }
-    let (x, y) = inset(w, h, safe_percent());
+    let (x, y) = inset(w, h, margin);
     (w - 2 * x, h - 2 * y)
 }
 

@@ -41,6 +41,7 @@ pub fn console_id(system: &str) -> Option<u32> {
         "intellivision" => 45,
         "vectrex" => 46,
         "pc-8800" | "pc88" => 47,
+        "pc-9800" | "pc98" => 48,
         "pcfx" => 49,
         "atari5200" => 50,
         "atari7800" => 51,

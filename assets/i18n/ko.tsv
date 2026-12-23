@@ -758,6 +758,9 @@ REWIND	되감기
 The graphics couldn't start: {s}	그래픽을 시작할 수 없어요: {s}
 The graphics couldn't start: no EGL configuration.	그래픽을 시작할 수 없어요: EGL 설정이 없어요.
 Rewind is off. Switch it on under Speed, rumble, fan.	되감기가 꺼져 있어요. 속도, 진동, 팬에서 켜세요.
+Rewind is too slow for this game on this handheld. It stays off for now.	이 기기에서는 이 게임의 되감기가 너무 느려요. 지금은 꺼 둘게요.
+This game needs too much memory for rewind.	이 게임은 되감기에 메모리가 너무 많이 필요해요.
+Rewind stopped working. It is back the next time you start the game.	되감기가 작동을 멈췄어요. 다음에 게임을 시작하면 다시 쓸 수 있어요.
 In-game save is newer: not resumed	게임 내 세이브가 더 최신이에요: 이어하지 않음
 Took over the DraStic save	DraStic 세이브 가져옴
 Saved to slot {n}	슬롯 {n}에 저장됨
@@ -1452,6 +1455,7 @@ Multiplayer	멀티 플레이
 No save states for ScummVM: START opens its own Save and Load	ScummVM은 스테이트가 없어요. START로 자체 저장과 불러오기를 열어요.
 No save states for PICO-8: carts keep their own saves	PICO-8은 스테이트가 없어요. 카트가 자체 세이브를 저장해요.
 No save states for TIC-80: games keep their own saves	TIC-80은 스테이트가 없어요. 게임이 자체 세이브를 저장해요.
+No save states for PC-98: games keep their own saves	PC-98은 스테이트가 없어요. 게임이 자체 세이브를 저장해요.
 {s} needs a BIOS file in roms/bios: {s2} or {s3}	{s} 실행에 roms/bios 폴더의 BIOS 파일이 필요해요: {s2} 또는 {s3}
 {s} needs a BIOS file in roms/bios: {s2}	{s} 실행에 roms/bios 폴더의 BIOS 파일이 필요해요: {s2}
 
@@ -6780,6 +6784,8 @@ Game Boy Advance runs lighter	게임보이 어드밴스가 더 가벼워졌어�
 Lighter than mGBA, with the same picture and in-game saves.	mGBA보다 가볍고, 화면과 게임 내 세이브는 그대로예요.
 Settings › Look › Text size	설정 › 보기 › 글자 크기
 Settings › Look › Layout › Cabinet	설정 › 보기 › 레이아웃 › 진열장
+Settings › Look › Layout	설정 › 보기 › 레이아웃
+Settings › Look › Cozy extras › Pocket TV	설정 › 보기 › 여유롭게 부가 기능 › Pocket TV
 Settings › Playing › Emulators › Game Boy Advance	설정 › 플레이 › 에뮬레이터 › Game Boy Advance
 Old computer games start on disk	옛날 컴퓨터는 플로피로 시작해요
 Disks slide into the drive, ZX Spectrum tapes into the deck.	플로피는 드라이브로, ZX Spectrum 테이프는 데크로 들어가요.
@@ -7481,6 +7487,7 @@ Protected standalone saves for 1 emulator app.	에뮬레이터 앱 1개의 독�
 Protected standalone saves for {n} emulator apps.	에뮬레이터 앱 {n}개의 독립 세이브를 보호했어요.
 Kept 1 newer or conflicting file in pocket-ui/ untouched.	pocket-ui/의 더 최신이거나 충돌하는 파일 1개를 그대로 유지했어요.
 Kept {n} newer or conflicting files in pocket-ui/ untouched.	pocket-ui/의 더 최신이거나 충돌하는 파일 {n}개를 그대로 유지했어요.
+Earlier versions are kept in pocket-ui/earlier-saves/.	이전 버전은 pocket-ui/earlier-saves/에 보관돼요.
 Some files could not be mirrored. Check storage space and permissions.	일부 파일을 미러링하지 못했어요. 저장 공간과 권한을 확인하세요.
 Restored saves for 1 game from pocket-ui/.	pocket-ui/에서 게임 1개의 세이브를 복원했어요.
 Restored saves for {n} games from pocket-ui/.	pocket-ui/에서 게임 {n}개의 세이브를 복원했어요.
@@ -7676,3 +7683,374 @@ Look: {s}	화면 스타일: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	예시 게임입니다. X로 시작 시 자동 이어하기를 켭니다.
 Pick how your shelf looks with your own games. X enables auto-resume.	내 게임 미리보기. X로 시작 시 자동 이어하기를 켭니다.
 Easy + Quick	간편 + 빠르게
+{s} in {s2} is a link or a folder, not a game file	{s2}의 {s}은(는) 링크나 폴더이며 게임 파일이 아닙니다.
+Subtle	은은하게
+Authentic	정통
+Strong	강하게
+Richer colours with lighter LCD shadows and a softer grid.	선명한 색감을 살리고 LCD 그림자와 격자를 가볍게 더해요.
+Balanced reflective LCD backing, drop shadows and pixel grid.	균형 잡힌 반사형 LCD 배경과 그림자, 픽셀 격자를 보여줘요.
+Deeper LCD shadows, firmer grid and richer backing texture.	LCD 그림자와 격자, 배경 질감을 더 또렷하게 살려요.
+Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.	반사형 LCD 배경과 그림자, 픽셀 격자의 강도를 조절해요.\n은은하게는 선명한 색감을 살리고 LCD 그림자를 가볍게 더해요.\n정통은 클래식한 반사형 LCD 느낌을 그대로 보여줘요.\n강하게는 그림자와 격자, 배경 질감을 더 깊게 표현해요.
+CRT Phosphor	CRT 인광
+Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.	가벼운 CRT 주사선과 인광 마스크로 모든 휴대기에서 60fps에 맞게 조정했습니다.
+Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.	단 한 번의 텍스처 읽기로 그리는 가벼운 CRT 주사선과 밝기를 유지하는 인광 마스크로 모든 휴대기에서 60fps를 유지합니다. 기기 본래의 픽셀이 아니라 TV처럼 보입니다.
+# Living Box Backs progress card labels
+Pokédex	포켓몬 도감
+Money	소지금
+File {n}	파일 {n}
+Rupees	루피
+Sword	검
+Lv. {n}	Lv. {n}
+Armor	갑옷
+Heart pieces	하트 조각
+Skulltulas	스컬튜라
+Masks	가면
+Owl	부엉이
+Exits	출구
+Switches	스위치
+Caps	모자
+Courses	코스
+Secret	비밀
+Items	아이템
+Gear	장비
+E-Tanks	E탱크
+Missiles	미사일
+Supers	슈퍼 미사일
+P. Bombs	파워 폭탄
+Cash	현금
+Gil	길
+Espers	마석
+Egg	알
+Progress	진행도
+Hard	어려움
+Cover & console	표지 및 콘솔
+Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.	선반과 게임 중에 선택한 게임의 표지 색상을 따르며, 표지가 없으면 콘솔 색상을 따릅니다.
+Desk charge light	데스크 충전 조명
+Candlelight	촛불
+Keep as is	유지
+Warm slow candlelight glow while Desk charge mode is on.	데스크 충전 모드가 켜져 있는 동안 따뜻하고 잔잔한 촛불 빛이 은은하게 켜집니다.
+Keeps your chosen stick light while Desk charge mode is on.	데스크 충전 모드가 켜져 있는 동안 선택한 스틱 조명을 그대로 유지합니다.
+Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.	데스크 충전 모드에서는 스틱 조명을 끄고 선반을 깨우면 원래대로 복원합니다.
+Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.	파일에 직접 접근하면 게임을 더 빠르게 불러오고 모든 표지, 옆면, 세이브 기능을 쓸 수 있어요. pocket-ui는 게임과 그림만 읽어요.
+Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.	먼저 A를 눌러 모든 파일 접근을 허용하세요 (권장). 폴더 하나만 고르고 싶다면 X를 누르세요.
+Allow all files access	모든 파일 접근 허용
+Recommended for direct files	직접 파일 읽기에 권장
+Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.	파일에 직접 접근하면 게임을 더 빠르게 불러오고 모든 표지, 옆면, 세이브 기능을 쓸 수 있어요. 대신 폴더를 고를 수도 있어요.
+Walkthrough	공략 가이드
+Prev section	이전 섹션
+Next section	다음 섹션
+< Sec	< 장
+Sec >	장 >
+No strategy guide found for this game.	이 게임의 공략 가이드를 찾을 수 없습니다.
+Loading guide...	가이드를 불러오는 중...
+Guide file is too large.	가이드 파일이 너무 큽니다.
+Could not open this guide.	이 가이드를 열 수 없습니다.
+No note saved for this game yet.	이 게임에 저장된 메모가 아직 없습니다.
+Loading map...	지도를 불러오는 중...
+Loading page...	페이지를 불러오는 중...
+Map image is too large.	지도 이미지가 너무 큽니다.
+Page image is too large.	페이지 이미지가 너무 큽니다.
+This image format is not supported here.	이 이미지 형식은 여기서 지원되지 않습니다.
+Could not open this map.	이 지도를 열 수 없습니다.
+Could not open this page.	이 페이지를 열 수 없습니다.
+1 unplayed	미플레이 1개
+{n} unplayed	미플레이 {n}개
+All played	모두 플레이함
+Mystery Box	미스터리 박스
+Try an unplayed game for 5 minutes	아직 안 해본 게임을 5분 동안 체험해 보세요
+From your unplayed shelf · 5-minute try	미플레이 선반에서 선택 · 5분 체험
+Start 5-minute try	5분 체험 시작
+Play with a gentle reminder at 5 minutes. Never forces you out.	5분 뒤 부드러운 알림만 표시합니다. 게임을 강제로 종료하지 않습니다.
+Draw another	다른 게임 뽑기
+Pick a different unplayed game from your shelf.	선반에서 아직 안 해본 다른 게임을 뽑습니다.
+Back to shelf	선반으로 돌아가기
+Next Mystery Box	다음 미스터리 박스
+Add to Favourites and keep it on your shelf.	즐겨찾기에 추가하고 선반에 보관합니다.
+Jump right back in with no timer.	타이머 없이 바로 이어서 플레이합니다.
+Draw another unplayed game for 5 minutes.	아직 안 해본 다른 게임을 5분간 체험합니다.
+5 minutes up. Quit anytime to favourite or try the next Mystery Box.	5분이 지났습니다. 언제든 종료해 즐겨찾기하거나 다음 미스터리 박스를 열어 보세요.
+You've tried every unplayed game on your shelf!	선반의 모든 미플레이 게임을 다 체험해 보셨습니다!
+Under 1 min played	1분 미만 플레이
+1 min played	1분 플레이
+{n} min played	{n}분 플레이
+Tuned for this game	이 게임에 맞게 조정됨
+Your settings win	사용자 설정 우선
+Tuned for this game · Your settings win	이 게임에 맞게 조정됨 · 사용자 설정 우선
+Reset to recommended	권장 설정으로 초기화
+Clears your changes and restores the recommended settings for this game.	변경 사항을 지우고 이 게임의 권장 설정을 복원합니다.
+Restored the recommended settings for this game.	이 게임의 권장 설정을 복원했습니다.
+Keeps snow effects smooth and frame pacing steady.	눈 효과를 부드럽게 유지하고 프레임 페이싱을 안정화합니다.
+Enables accurate photo detection and camera framing.	정확한 사진 판정과 카메라 프레임을 활성화합니다.
+A game is running. Try again after quitting.	게임이 실행 중입니다. 종료한 뒤 다시 시도하세요.
+Bezel PNG must be under 8 MB.	베젤 PNG는 8 MB 미만이어야 합니다.
+File is not a valid PNG.	올바른 PNG 파일이 아닙니다.
+Bezel PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	베젤 PNG 크기({s}x{s2})가 한도({s3}x{s4})를 초과했습니다.
+Could not decode bezel PNG.	베젤 PNG를 디코딩할 수 없습니다.
+No transparent game window found in this PNG.	이 PNG에서 투명한 게임 화면 영역을 찾을 수 없습니다.
+Could not encode bezel PNG.	베젤 PNG를 인코딩할 수 없습니다.
+Could not write bezel PNG data.	베젤 PNG 데이터를 쓸 수 없습니다.
+Re-encoded bezel PNG exceeds 8 MB.	다시 인코딩한 베젤 PNG가 8 MB를 초과합니다.
+Unknown base theme '{s}'.	알 수 없는 기본 테마 '{s}'입니다.
+Invalid hex colour for '{s}': expected #RRGGBB.	'{s}'의 16진수 색상이 잘못되었습니다. #RRGGBB 형식이어야 합니다.
+Theme name must use lowercase letters, numbers, hyphens or underscores (1 to 48 characters).	테마 이름은 소문자, 숫자, 하이픈 또는 밑줄만 사용하여 1~48자여야 합니다.
+Theme JSON must be under 64 KB.	테마 JSON은 64 KB 미만이어야 합니다.
+Invalid theme JSON: {s}	잘못된 테마 JSON: {s}
+Unsupported theme version {s}.	지원되지 않는 테마 버전 {s}입니다.
+Theme JSON needs a non-empty name.	테마 JSON에는 비어 있지 않은 이름이 필요합니다.
+wallpaper.dim must be between 0.0 and 0.85.	wallpaper.dim 값은 0.0에서 0.85 사이여야 합니다.
+Invalid hex colour for 'cabinet.wood_dark': expected #RRGGBB.	'cabinet.wood_dark'의 16진수 색상이 잘못되었습니다. #RRGGBB 형식이어야 합니다.
+Invalid hex colour for 'cabinet.wood_light': expected #RRGGBB.	'cabinet.wood_light'의 16진수 색상이 잘못되었습니다. #RRGGBB 형식이어야 합니다.
+PNG file is too large.	PNG 파일이 너무 큽니다.
+PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	PNG 크기({s}x{s2})가 한도({s3}x{s4})를 초과했습니다.
+Could not decode PNG image.	PNG 이미지를 디코딩할 수 없습니다.
+Could not encode PNG.	PNG를 인코딩할 수 없습니다.
+Could not write PNG data.	PNG 데이터를 쓸 수 없습니다.
+Re-encoded wood PNG exceeds 1 MB.	다시 인코딩한 나무 PNG가 1 MB를 초과합니다.
+Re-encoded wallpaper PNG exceeds 4 MB.	다시 인코딩한 배경화면 PNG가 4 MB를 초과합니다.
+Wood texture PNG exceeds 1 MB.	나무 질감 PNG가 1 MB를 초과합니다.
+Wallpaper PNG exceeds 4 MB.	배경화면 PNG가 4 MB를 초과합니다.
+Themes & bezels	테마 및 베젤
+Custom JSON & PNG	사용자 JSON 및 PNG
+Upload failed.	업로드에 실패했습니다.
+Theme slug	테마 식별자
+Enter a theme slug first.	먼저 테마 식별자를 입력하세요.
+Choose a theme JSON file.	테마 JSON 파일을 선택하세요.
+Theme saved with automatic contrast fixes.	자동 대비 보정과 함께 테마를 저장했습니다.
+Theme uploaded.	테마를 업로드했습니다.
+Upload theme	테마 업로드
+Active	사용 중
+Custom wood	사용자 나무 질감
+Wallpaper	배경화면
+Theme removed.	테마를 삭제했습니다.
+No custom themes uploaded yet.	아직 업로드된 사용자 테마가 없습니다.
+Choose a bezel PNG file.	베젤 PNG 파일을 선택하세요.
+Bezel uploaded.	베젤을 업로드했습니다.
+Upload bezel	베젤 업로드
+Bezel removed.	베젤을 삭제했습니다.
+No custom bezels uploaded yet.	아직 업로드된 사용자 베젤이 없습니다.
+Custom themes	사용자 테마
+Upload a JSON colour theme with optional wood texture and wallpaper PNGs. Low contrast text is adjusted automatically.	JSON 색상 테마와 선택적 나무 질감 및 배경화면 PNG를 업로드하세요. 대비가 낮은 텍스트는 자동으로 보정됩니다.
+Optional wood PNG	선택적 나무 PNG
+Optional wallpaper PNG	선택적 배경화면 PNG
+Activate right away	바로 적용
+Community bezels	커뮤니티 베젤
+Upload a transparent PNG bezel for a console. The gameplay window is detected automatically.	콘솔용 투명 PNG 베젤을 업로드하세요. 게임 화면 영역은 자동으로 감지됩니다.
+Bezel PNG	베젤 PNG
+TV dock mode	TV 독 모드
+Switch to a TV profile when plugged into a TV or monitor, keeping your handheld settings untouched.	TV나 모니터에 연결하면 휴대기 설정은 그대로 두고 TV 프로필로 전환합니다.
+TV profile	TV 프로필
+On TV	TV 연결됨
+Auto-dock on TV	TV 자동 독 모드
+External controller as Player 1	외부 컨트롤러를 1P로 사용
+Larger text on TV	TV에서 큰 글씨 사용
+TV layout	TV 레이아웃
+TV screen frames	TV 화면 프레임
+TV safe area	TV 안전 영역
+TV audio	TV 오디오
+Automatically switches to your TV profile when plugged into a TV or monitor. Unplugging restores your handheld settings.	TV나 모니터를 연결하면 자동으로 TV 프로필로 전환합니다. 연결을 해제하면 휴대기 설정으로 돌아갑니다.
+Makes a connected wireless or USB controller Player 1 on TV. Built-in controls take over if none is connected.	TV 연결 시 무선 또는 USB 컨트롤러를 1P로 지정합니다. 연결된 외부 컨트롤러가 없으면 내장 조작이 유지됩니다.
+Uses larger couch text when playing on a TV so menus stay easy to read from across the room.	TV로 플레이할 때 글자를 키워 멀리서도 메뉴를 쉽게 읽을 수 있게 합니다.
+Shelf layout used while docked on a TV. Your handheld layout stays unchanged.	TV 독 상태에서 사용할 선반 레이아웃입니다. 휴대기 레이아웃은 바뀌지 않습니다.
+Screen frames used while docked on a TV. Your handheld frame setting stays unchanged.	TV 독 상태에서 사용할 화면 프레임입니다. 휴대기 프레임 설정은 바뀌지 않습니다.
+Adds an edge margin for TVs that trim the outer picture.	화면 가장자리가 잘리는 TV를 위해 테두리 여백을 추가합니다.
+Sends sound to the TV when supported. Headphones and wireless audio always keep priority.	지원되는 경우 TV로 소리를 보냅니다. 헤드폰과 무선 오디오가 항상 우선합니다.
+Same as handheld	휴대기와 동일
+Auto (TV)	자동 (TV)
+Keep on handheld	휴대기 유지
+{s} is now Player 1 (TV mode)	{s} 컨트롤러가 1P로 설정되었습니다 (TV 모드)
+While charging	충전 중일 때
+Always	항상
+Only unplayed	미플레이만
+Pocket TV	Pocket TV
+Shows games from your shelf while idle, muted and capped on battery.	대기 중 선반의 게임을 무음으로 보여 주며 배터리 사용 시 실행 시간이 제한됩니다.
+Start after	시작 대기 시간
+Game pool	게임 목록
+Battery limit	배터리 시간 제한
+Live gameplay demos	실시간 게임플레이 데모
+All games played, showing full library	모든 게임을 플레이하여 전체 라이브러리를 표시합니다
+Fav	즐겨찾기
+Screen off is shorter than Pocket TV, so the screen turns off first.	화면 꺼짐 시간이 Pocket TV보다 짧아 화면이 먼저 꺼집니다.
+Start Pocket TV now	지금 Pocket TV 시작
+How long the shelf stays still before Pocket TV begins.	선반이 멈춰 있을 때 Pocket TV가 시작되기까지의 시간입니다.
+Choose all visible games or only games you have not played yet.	표시된 모든 게임 또는 아직 플레이하지 않은 게임만 선택합니다.
+Stops Pocket TV on battery after this time so auto-sleep works as usual. Plugged in caps at 30 min.	배터리 사용 시 이 시간이 지나면 Pocket TV를 멈춰 자동 절전이 정상 작동합니다. 충전 중에는 최대 30분입니다.
+Runs supported classic games live without sound. Heavy consoles and low battery use the CRT slideshow.	지원되는 클래식 게임을 무음으로 실시간 재생합니다. 고사양 콘솔과 배터리 부족 시에는 CRT 슬라이드쇼를 사용합니다.
+Preview Pocket TV right now on your shelf.	지금 선반에서 Pocket TV를 미리 봅니다.
+Add a game to your shelf first to preview Pocket TV.	Pocket TV를 미리 보려면 먼저 선반에 게임을 추가하세요.
+Pocket TV pauses below 20% battery. Plug in to preview.	배터리가 20% 미만이면 Pocket TV가 일시 중지됩니다. 충전 후 미리 보세요.
+LIVE	LIVE
+Existing library found	기존 라이브러리를 찾았습니다
+Your original files stay untouched. Nothing is moved or replaced.	원본 파일은 그대로 유지됩니다. 이동하거나 덮어쓰지 않습니다.
+Save states only work in the exact emulator build that made them, so pocket-ui leaves them where they are. Your in-game saves come across safely.	세이브 스테이트는 생성한 에뮬레이터 버전에서만 동작하므로 pocket-ui가 그대로 둡니다. 인게임 저장 파일은 안전하게 가져옵니다.
+Import selected & continue	선택 항목 가져오기 및 계속
+Skip for now	지금은 건너뛰기
+Copy from second card	두 번째 카드에서 복사
+Import existing library	기존 라이브러리 가져오기
+Bring saves, favourites, ratings, play log and artwork from your existing folders. Originals stay untouched.	기존 폴더에서 저장 파일, 즐겨찾기, 평점, 플레이 기록, 표지를 가져옵니다. 원본은 그대로 유지됩니다.
+Existing game lists	기존 게임 목록
+Favourites and ratings from your existing game lists.	기존 게임 목록의 즐겨찾기와 평점.
+No game list found	게임 목록을 찾을 수 없습니다
+pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.	pocket-ui는 각 기종의 ROM 폴더(예: roms/gba/gamelist.xml)와 기존 게임 목록 폴더에서 gamelist.xml을 읽습니다. 파일을 복사한 뒤 이 페이지를 다시 여세요.
+Your list favourites: {s}	목록의 즐겨찾기: {s}
+No game on your shelf is marked as a favourite in your game lists.	책장의 게임 중 게임 목록에 즐겨찾기로 표시된 게임이 없습니다.
+Your list ratings: {s}	목록의 평점: {s}
+No game on your shelf has a rating in your game lists.	책장의 게임 중 게임 목록에 평점이 있는 게임이 없습니다.
+In-game saves	인게임 저장 파일
+In-game saves ({n})	인게임 저장 파일 ({n})
+Favourites & ratings	즐겨찾기 및 평점
+Favourites ({n})	즐겨찾기 ({n})
+Ratings ({n})	평점 ({n})
+Favourites ({n}) & ratings ({m})	즐겨찾기 ({n}) 및 평점 ({m})
+Play history ({n})	플레이 기록 ({n})
+Missing BIOS files	누락된 BIOS 파일
+Missing BIOS files ({n})	누락된 BIOS 파일 ({n})
+Existing covers ({n})	기존 표지 ({n})
+Existing pocket-ui settings	기존 pocket-ui 설정
+Existing pocket-ui data	기존 pocket-ui 데이터
+Scanning your folders…	폴더를 스캔하는 중…
+Importing {n} of {m} items…	{m}개 중 {n}개 항목 가져오는 중…
+Importing {n} of {m} items{s}	{m}개 중 {n}개 항목 가져오는 중{s}
+{n} games across {m} systems, {k} covers ready in place.	{m}개 기종 {n}개 게임, 표지 {k}개가 바로 준비되었습니다.
+{n} games across {m} systems, 1 cover ready in place.	{m}개 기종 {n}개 게임, 표지 1개가 바로 준비되었습니다.
+{n} games across {m} systems ready in place.	{m}개 기종 {n}개 게임이 바로 준비되었습니다.
+Everything on this card is already ready in place.	이 카드의 모든 항목이 이미 준비되어 있습니다.
+{n} old save states found, left untouched.	이전 세이브 스테이트 {n}개를 찾았으며 그대로 유지합니다.
+{n} ready	{n}개 준비됨
+{n} favs, {m} ratings	즐겨찾기 {n}, 평점 {m}
+{n} favourites	즐겨찾기 {n}개
+{n} ratings	평점 {n}개
+1 favourite	즐겨찾기 1개
+1 rating	평점 1개
+{n} play log entries	플레이 기록 {n}개
+details for {n} games	게임 {n}개의 정보
+details for 1 game	게임 1개의 정보
+Import	가져오기
+Imported 1 save safely. Originals stayed untouched.	저장 파일 1개를 안전하게 가져왔습니다. 원본은 그대로 유지되었습니다.
+Imported {n} saves safely. Originals stayed untouched.	저장 파일 {n}개를 안전하게 가져왔습니다. 원본은 그대로 유지되었습니다.
+Could not import saves. Check free space and storage access.	저장 파일을 가져오지 못했습니다. 남은 공간과 저장소 권한을 확인하세요.
+Your existing pocket-ui saves stayed untouched.	기존 pocket-ui 저장 파일은 그대로 유지되었습니다.
+All found saves are already in pocket-ui.	찾은 저장 파일이 모두 이미 pocket-ui에 있습니다.
+No extra battery saves found.	추가 인게임 저장 파일을 찾지 못했습니다.
+Could not finish importing. Your original files stayed untouched.	가져오기를 완료하지 못했습니다. 원본 파일은 그대로 유지되었습니다.
+Nothing new to import. Your library is ready in place.	새로 가져올 항목이 없습니다. 라이브러리가 바로 준비되어 있습니다.
+Stopped after importing {s}. Originals stayed untouched.	{s} 가져오기 후 중단되었습니다. 원본은 그대로 유지되었습니다.
+Imported {s}. Originals stayed untouched.	{s} 항목을 가져왔습니다. 원본은 그대로 유지되었습니다.
+Migration bundle	마이그레이션 번들
+Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.	게임 내 세이브, 즐겨찾기, 플레이 기록 및 설정을 하나의 파일로 새 SD 카드로 옮깁니다. 비밀 키와 로그인 정보는 포함되지 않습니다.
+Download migration bundle	마이그레이션 번들 다운로드
+Restore migration bundle	마이그레이션 번들 복원
+Existing saves are backed up automatically before anything is replaced.	기존 세이브는 덮어쓰기 전에 자동으로 백업됩니다.
+Restoring migration bundle…	마이그레이션 번들을 복원하는 중…
+Could not restore the migration bundle.	마이그레이션 번들을 복원할 수 없습니다.
+Restored {n} saves and {m} data files.	세이브 {n}개와 데이터 파일 {m}개를 복원했습니다.
+Not restored, as their folder is read-only on this device: {n}.	이 기기에서 폴더가 읽기 전용이라 복원하지 않은 항목: {n}개.
+Existing saves were backed up first.	기존 세이브가 먼저 백업되었습니다.
+Connection lost while restoring. Reload the page and check your saves before trying again.	복원 중 연결이 끊어졌습니다. 페이지를 새로고침하고 세이브를 확인한 뒤 다시 시도해 주세요.
+How your games stand: Cabinet, Shelf, Easy or Split, with a live preview.	게임 배치 방식: 진열장, 선반, 간편, 분할 중 실시간 미리보기로 골라요.
+Real box art for your games, fetched free online. No account, only game titles sent.	온라인 무료 모음에서 가져온 각 게임의 앞면 표지예요. 계정이 필요 없고 게임 이름만 전송돼요.
+# Living Box Backs classic save readers
+Disc {n}	디스크 {n}
+Castle cleared	성 클리어
+{n} of {m} souls	소울 {n}/{m}
+{n}% map	지도 {n}%
+{n} of {m} bosses	보스 {n}/{m}
+{n} of {m} gems	보석 {n}/{m}
+{n} of {m} eggs	알 {n}/{m}
+{n} of {m} dragons	드래곤 {n}/{m}
+Clear run	클리어 회차
+Card Lv. {n}	카드 Lv.{n}
+Cleared	클리어
+{n} of {m} super emeralds	슈퍼 에메랄드 {n}/{m}
+{n} of {m} emeralds	에메랄드 {n}/{m}
+Zone {n}	존 {n}
+{n} of {m} stages	스테이지 {n}/{m}
+1 perfect stage	퍼펙트 1스테이지
+{n} perfect stages	퍼펙트 {n}스테이지
+{n} of {m} mana seeds	마나의 씨앗 {n}/{m}
+1st Quest	1차 퀘스트
+2nd Quest	2차 퀘스트
+{n} of {m} Triforce	트라이포스 {n}/{m}
+{n} of {m} golden coins	황금 동전 {n}/{m}
+Advance Clear	어드밴스 캠페인 클리어
+Campaign Clear	캠페인 클리어
+Field Training Clear	훈련 클리어
+{n} of {m} War Room	워 룸 {n}/{m}
+{n} of {m} COs	지휘관 {n}/{m}
+1 mission	1미션
+{n} missions	{n}미션
+{n} of {m} training	훈련 {n}/{m}
+Rank #{n} {s}	랭크 #{n} {s}
+1 coin	1코인
+{n} coins	{n}코인
+1 unit	1유닛
+{n} units	{n}유닛
+Lives	목숨
+Continues	컨티뉴
+Emeralds	에메랄드
+Zones	존
+Castle	성
+Souls	소울
+Stages	스테이지
+100-Point Stages	100점 스테이지
+Worlds	월드
+Mana Seeds	마나의 씨앗
+Quest	퀘스트
+Wooden	나무
+Magical	마법
+Deaths	사망
+Coins	코인
+Golden Coins	황금 동전
+Field Training	기초 훈련
+{n} cleared	{n} 클리어
+Rank	랭크
+Campaign	캠페인
+Crystals	크리스탈
+Gems	보석
+Dragons	드래곤
+Eggs	알
+Homeworlds	홈월드
+Extreme	익스트림
+Keycard	카드키
+Rations	레이션
+Stealth + Bandana	스텔스 + 반다나
+Stealth	스텔스
+Bandana	반다나
+Scenario	시나리오
+Healthy	양호
+Caution	주의
+Danger	위험
+Health	체력
+Guardian Forces	G.F.
+Units	유닛
+Bosses	보스
+Overview	개요
+Full details	상세 정보
+Story, facts and game connections.	소개, 정보 및 연관 게임.
+Developer, publisher, play time and more.	개발사, 배급사, 플레이 시간 등.
+
+# The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
+how your games are shown	게임을 보여 주는 방식
+Pick how your games stand on Home. Your current look stays until you change it.	홈에서 게임을 어떻게 보여 줄지 고르세요. 바꾸기 전까지 지금 보기가 유지됩니다.
+a little retro TV while your handheld rests	핸드헬드가 쉬는 동안 켜지는 작은 레트로 TV
+Turn your idle handheld into a cozy little TV. It is off until you choose it.	쉬고 있는 핸드헬드가 아늑한 작은 TV가 됩니다. 선택하기 전까지는 꺼져 있습니다.
+Living Box Backs	살아 있는 박스 뒷면
+Turn a box to see your progress in over 70 games.	박스를 돌리면 70개가 넘는 게임의 진행 상황을 볼 수 있습니다.
+Game details › SELECT	게임 세부 정보 › SELECT
+Arcade cabinet & clear cases	아케이드 기기와 투명 케이스
+In Cabinet, arcade games get their own machine and PlayStation games clear cases.	진열장에서 아케이드 게임은 전용 기기를, PlayStation 게임은 투명 케이스를 갖습니다.
+Your own themes	나만의 테마
+Upload colour themes and screen frames in the Web companion.	웹 컴패니언에서 색상 테마와 화면 프레임을 업로드하세요.
+Press Y on Just Play and try an unplayed game for five minutes.	바로 플레이에서 Y를 눌러 아직 안 해 본 게임을 5분간 즐겨 보세요.
+Pixel Transparency strength	픽셀 투명 강도
+Choose Subtle, Authentic or Strong for your handheld games.	휴대용 게임에 은은하게, 정통, 강하게 중에서 고르세요.
+Bring over saves and favourites. Your original files stay as they are.	세이브와 즐겨찾기를 가져오세요. 원본 파일은 그대로 남습니다.
+Lights that match your game	게임에 맞춘 조명
+Choose Cover & console and the lights follow your game.	표지 및 콘솔을 고르면 조명이 게임을 따라갑니다.
+Connect a TV for bigger text and a wireless controller as Player 1.	TV를 연결하면 글자가 커지고 무선 컨트롤러가 플레이어 1이 됩니다.
+Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.	ROCKNIX 카드가 슬롯 2에 있습니다. 게임, BIOS 파일, 커버, 세이브를 거기서 복사하세요. 이전 카드는 그대로 유지됩니다.
+Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.	ROCKNIX 카드에서 슬롯 1로 복사합니다. 게임이 준비되면 즐겨찾기와 플레이 시간도 가져올 수 있습니다.
+Your handheld sleeps as usual.	핸드헬드가 평소처럼 잠듭니다.
+Starts when idle on the charger.	충전 중 쉬고 있을 때 시작합니다.
+Starts when idle, on battery for a short while too.	쉬고 있을 때 시작하며, 배터리로는 잠시만 켜집니다.
+Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST 실행에 Roms/bios 폴더의 TOS ROM이 필요해요: tos.img
+Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 실행에 Roms/bios 폴더의 Kickstart 파일이 필요해요: kick40060.CD32 및 kick40060.CD32.ext

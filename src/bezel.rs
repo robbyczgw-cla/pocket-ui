@@ -72,11 +72,18 @@ pub fn pack_window(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option
     pack_window_at(dirs, system, screen).map(|(_, w)| w)
 }
 
+/// `pack_window` with the resolved frame snapshot so callers (like `Layer`) reuse the exact
+/// already-read PNG bytes without reopening the file on disk.
+fn pack_window_resolved_at(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<(ResolvedPackFrame, PackWindow)> {
+    let frame = find_pack_frame_resolved_in(dirs, system, screen)?;
+    let (w, h) = frame.dimensions()?;
+    let hole = frame.hole;
+    (hole.x + hole.w <= w && hole.y + hole.h <= h).then_some((frame, PackWindow { w, h, hole }))
+}
+
 /// `pack_window` with the path of the frame's picture.
 fn pack_window_at(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<(PathBuf, PackWindow)> {
-    let (path, hole) = find_pack_frame_in(dirs, system, screen)?;
-    let (w, h) = crate::image::png_size(&path)?;
-    (hole.x + hole.w <= w && hole.y + hole.h <= h).then_some((path, PackWindow { w, h, hole }))
+    pack_window_resolved_at(dirs, system, screen).map(|(f, w)| (f.path, w))
 }
 
 /// Where the picture goes in a pack frame whose hole lies off the screen's centre, such as a set with the console's
@@ -602,32 +609,379 @@ pub fn make_frames_dir(data_dir: &Path) {
     let _ = std::fs::create_dir_all(data_dir.join("frames"));
 }
 
+/// Hard cap for a community bezel PNG on disk or over HTTP (8 MiB).
+pub const MAX_CUSTOM_BEZEL_BYTES: u64 = 8 << 20;
+/// Maximum community bezel dimensions in pixels (2560x1600 = 4.096M pixels).
+pub const MAX_CUSTOM_BEZEL_W: u32 = 2560;
+pub const MAX_CUSTOM_BEZEL_H: u32 = 1600;
+pub const MAX_CUSTOM_BEZEL_PIXELS: u64 = 2560 * 1600;
+/// Maximum internal allocation allowed to the PNG decoder for a bezel (24 MiB).
+pub const BEZEL_DECODER_BYTES: usize = 24 << 20;
+/// Alpha value below which a bezel pixel counts as transparent gameplay window.
+pub const ALPHA_HOLE_THRESHOLD: u8 = 16;
+/// Minimum width and height fraction of the image that a valid transparent game window must cover.
+pub const MIN_HOLE_FRACTION: f64 = 0.20;
+
+/// A validated, re-encoded community bezel PNG with its detected transparent gameplay window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedBezel {
+    pub w: u32,
+    pub h: u32,
+    pub hole: Rect,
+    pub png: Vec<u8>,
+}
+
+/// Whether `system` is a recognised console ID allowed for community bezel uploads and lookups.
+pub fn valid_system_id(system: &str) -> bool {
+    if !crate::custom_theme::valid_slug(system) {
+        return false;
+    }
+    if crate::systems::catalog(system).is_some() {
+        return true;
+    }
+    matches!(
+        system,
+        "gbh" | "gbch" | "gbah" | "gbav" | "ggh" | "famicom" | "nesh" | "sfc" | "snesh"
+            | "genesis" | "genh" | "megadriveh" | "megadrive-japan" | "tg16" | "tg16cd"
+            | "megacd" | "megacdjp" | "lynx" | "wswan" | "wswanc" | "sg1000" | "pico8" | "tic80"
+    )
+}
+
+/// Detects the largest contiguous transparent axis-aligned gameplay window (`alpha < ALPHA_HOLE_THRESHOLD`) inside an
+/// RGBA8 bezel image using an O(w * h) histogram stack pass.
+///
+/// Rejects images with no opaque bezel art (all-transparent), images with no transparent cutout (all-opaque), or
+/// cutouts smaller than 20% of width or 20% of height.
+pub fn detect_alpha_hole(w: u32, h: u32, rgba: &[u8]) -> Option<Rect> {
+    if w == 0 || h == 0 || (w as u64).saturating_mul(h as u64) > MAX_CUSTOM_BEZEL_PIXELS {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    let (wi, hi) = (w as usize, h as usize);
+    let mut opaque_count: usize = 0;
+    let mut heights = vec![0u32; wi];
+    let mut stack: Vec<(usize, u32)> = Vec::with_capacity(wi + 1);
+    let mut best_area: u64 = 0;
+    let mut best_rect = Rect { x: 0, y: 0, w: 0, h: 0 };
+
+    for y in 0..hi {
+        let row = &rgba[y * wi * 4..(y + 1) * wi * 4];
+        for x in 0..wi {
+            let a = row[x * 4 + 3];
+            if a >= 128 {
+                opaque_count += 1;
+            }
+            if a < ALPHA_HOLE_THRESHOLD {
+                heights[x] += 1;
+            } else {
+                heights[x] = 0;
+            }
+        }
+        stack.clear();
+        for x in 0..=wi {
+            let cur_h = if x < wi { heights[x] } else { 0 };
+            let mut start = x;
+            while let Some(&(sx, sh)) = stack.last() {
+                if sh <= cur_h {
+                    break;
+                }
+                stack.pop();
+                let rw = (x - sx) as u32;
+                let area = rw as u64 * sh as u64;
+                if area > best_area {
+                    best_area = area;
+                    best_rect = Rect {
+                        x: sx as u32,
+                        y: (y as u32 + 1) - sh,
+                        w: rw,
+                        h: sh,
+                    };
+                }
+                start = sx;
+            }
+            if stack.last().is_none_or(|&(_, sh)| sh < cur_h) {
+                stack.push((start, cur_h));
+            }
+        }
+    }
+
+    // Reject completely blank/transparent images (must have at least 1% opaque bezel artwork).
+    if opaque_count * 100 < wi * hi {
+        return None;
+    }
+    let min_w = (w as f64 * MIN_HOLE_FRACTION).ceil() as u32;
+    let min_h = (h as f64 * MIN_HOLE_FRACTION).ceil() as u32;
+    if best_rect.w < min_w.max(1) || best_rect.h < min_h.max(1) {
+        return None;
+    }
+    if best_rect.x == 0 && best_rect.y == 0 && best_rect.w == w && best_rect.h == h {
+        return None;
+    }
+    if best_rect.x.saturating_add(best_rect.w) > w || best_rect.y.saturating_add(best_rect.h) > h {
+        return None;
+    }
+    Some(best_rect)
+}
+
+/// Validates raw community bezel PNG bytes (byte cap, IHDR size cap, bounded PNG decoding, automatic transparent
+/// window detection) and re-encodes clean straight-RGBA8 PNG bytes without ancillary metadata chunks.
+pub fn validate_and_decode_bezel_png(bytes: &[u8]) -> Result<ValidatedBezel, String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CUSTOM_BEZEL_BYTES {
+        return Err("Bezel PNG must be under 8 MB.".into());
+    }
+    let (w, h) = crate::custom_theme::png_header_size(bytes)
+        .ok_or_else(|| "File is not a valid PNG.".to_string())?;
+    if w == 0 || h == 0 || w > MAX_CUSTOM_BEZEL_W || h > MAX_CUSTOM_BEZEL_H || (w as u64) * (h as u64) > MAX_CUSTOM_BEZEL_PIXELS {
+        return Err(format!("Bezel PNG dimensions {w}x{h} exceed the limit ({MAX_CUSTOM_BEZEL_W}x{MAX_CUSTOM_BEZEL_H})."));
+    }
+    let rgba = decode_straight_rgba_bounded(bytes, w, h)
+        .ok_or_else(|| "Could not decode bezel PNG.".to_string())?;
+    let hole = detect_alpha_hole(w, h, &rgba)
+        .ok_or_else(|| "No transparent game window found in this PNG.".to_string())?;
+    let mut clean = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut clean, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|_| "Could not encode bezel PNG.".to_string())?;
+        writer.write_image_data(&rgba).map_err(|_| "Could not write bezel PNG data.".to_string())?;
+    }
+    if clean.len() as u64 > MAX_CUSTOM_BEZEL_BYTES {
+        return Err("Re-encoded bezel PNG exceeds 8 MB.".into());
+    }
+    Ok(ValidatedBezel { w, h, hole, png: clean })
+}
+
+fn decode_straight_rgba_bounded(bytes: &[u8], expect_w: u32, expect_h: u32) -> Option<Vec<u8>> {
+    std::panic::catch_unwind(|| {
+        let mut reader = crate::image::png_reader_with_limits(std::io::Cursor::new(bytes), BEZEL_DECODER_BYTES)?;
+        let info = reader.info();
+        if info.width != expect_w || info.height != expect_h {
+            return None;
+        }
+        let max_buf = (MAX_CUSTOM_BEZEL_PIXELS as usize).saturating_mul(4);
+        if reader.output_buffer_size() > max_buf {
+            return None;
+        }
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut buf).ok()?;
+        let data = &buf[..frame.buffer_size()];
+        let rgba: Vec<u8> = match frame.color_type {
+            png::ColorType::Rgba => data.to_vec(),
+            png::ColorType::Rgb => data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            png::ColorType::GrayscaleAlpha => data.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::Indexed => return None,
+        };
+        (rgba.len() == (expect_w as usize) * (expect_h as usize) * 4).then_some(rgba)
+    })
+    .ok()
+    .flatten()
+}
+
+/// Serializes in-process bezel pair reads (`info_frame`) against atomic PNG + `.info` publication
+/// (`web::customize::commit_bezel_pair`) so readers never observe a half-swapped pair.
+static BEZEL_PAIR_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Acquires a shared read lock around bezel PNG + `.info` pair resolution.
+pub fn pair_read_lock() -> std::sync::RwLockReadGuard<'static, ()> {
+    BEZEL_PAIR_LOCK.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Acquires an exclusive write lock around bezel PNG + `.info` pair publication and rollback.
+pub fn pair_write_lock() -> std::sync::RwLockWriteGuard<'static, ()> {
+    BEZEL_PAIR_LOCK.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Formats a standard `.info` JSON sidecar describing `hole` within a `w` x `h` bezel image.
+pub fn info_json_for_hole(w: u32, h: u32, hole: Rect) -> Vec<u8> {
+    let right = w.saturating_sub(hole.x.saturating_add(hole.w));
+    let bottom = h.saturating_sub(hole.y.saturating_add(hole.h));
+    serde_json::json!({
+        "width": w,
+        "height": h,
+        "top": hole.y,
+        "left": hole.x,
+        "bottom": bottom,
+        "right": right
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Formats a `.info` JSON sidecar bound to `png_bytes` via `png_sha256` so readers never pair a
+/// stale `.info` with a newer PNG image even across processes or after a failed rollback.
+pub fn info_json_for_bezel(w: u32, h: u32, hole: Rect, png_bytes: &[u8]) -> Vec<u8> {
+    let right = w.saturating_sub(hole.x.saturating_add(hole.w));
+    let bottom = h.saturating_sub(hole.y.saturating_add(hole.h));
+    serde_json::json!({
+        "width": w,
+        "height": h,
+        "top": hole.y,
+        "left": hole.x,
+        "bottom": bottom,
+        "right": right,
+        "png_sha256": sha256_hex(png_bytes),
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// A resolved pack or community bezel frame carrying the exact PNG bytes read during resolution
+/// (under `pair_read_lock()` for `.info` and standalone bezels) so decoding and cache keying never
+/// reopen the file on disk.
+#[derive(Clone, Debug)]
+pub struct ResolvedPackFrame {
+    pub path: PathBuf,
+    pub hole: Rect,
+    /// SHA-256 hex digest of the PNG bytes read during resolution.
+    pub digest: Option<String>,
+    /// Exact PNG bytes read during resolution, kept in memory until decoded and uploaded.
+    pub png: Option<std::sync::Arc<[u8]>>,
+}
+
+impl ResolvedPackFrame {
+    /// Image dimensions parsed from the in-memory PNG bytes when available, avoiding a second open.
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        match &self.png {
+            Some(bytes) => crate::custom_theme::png_header_size(bytes)
+                .filter(|&(w, h)| w > 0 && h > 0 && crate::image::size_ok(w, h)),
+            None => crate::image::png_size(&self.path),
+        }
+    }
+
+    /// Builds a [`crate::frame_cache::Recipe::Pack`] bound to this frame's in-memory PNG snapshot.
+    pub fn to_recipe(&self) -> crate::frame_cache::Recipe {
+        crate::frame_cache::Recipe::Pack {
+            path: self.path.clone(),
+            hole: self.hole,
+            png: self.png.clone().zip(self.digest.clone()),
+        }
+    }
+}
+
+/// Reads a regular non-symlink file bounded to `max_bytes`.
+fn read_bounded_regular(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(unix)]
+    {
+        let dir = path.parent()?;
+        let name = path.file_name()?;
+        let dir_fd = crate::fsutil::dirfd::DirFd::open_root_no_follow(dir).ok()?;
+        let (file, _) = dir_fd.open_file_read(name).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+            return None;
+        }
+        let mut out = Vec::with_capacity(meta.len() as usize);
+        let n = file.take(max_bytes + 1).read_to_end(&mut out).ok()?;
+        if n as u64 > max_bytes {
+            return None;
+        }
+        Some(out)
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+            return None;
+        }
+        let file = std::fs::File::open(path).ok()?;
+        let mut out = Vec::with_capacity(meta.len() as usize);
+        let n = file.take(max_bytes + 1).read_to_end(&mut out).ok()?;
+        if n as u64 > max_bytes {
+            return None;
+        }
+        Some(out)
+    }
+}
+
+/// Reads a regular non-symlink PNG file bounded to `MAX_CUSTOM_BEZEL_BYTES`.
+fn read_bounded_png(png: &Path) -> Option<Vec<u8>> {
+    read_bounded_regular(png, MAX_CUSTOM_BEZEL_BYTES)
+}
+
+/// Detects the transparent gameplay cutout from already-read PNG bytes in RAM.
+fn detect_alpha_hole_from_png_bytes(bytes: &[u8]) -> Option<Rect> {
+    let (w, h) = crate::custom_theme::png_header_size(bytes)?;
+    if w == 0 || h == 0 || w > MAX_CUSTOM_BEZEL_W || h > MAX_CUSTOM_BEZEL_H || (w as u64) * (h as u64) > MAX_CUSTOM_BEZEL_PIXELS {
+        return None;
+    }
+    let rgba = decode_straight_rgba_bounded(bytes, w, h)?;
+    detect_alpha_hole(w, h, &rgba)
+}
+
+/// The resolved pack frame (with its verified in-RAM PNG bytes) for `system` on a `screen` from
+/// the first of `dirs` (`frame_dirs`) that has one.
+pub fn find_pack_frame_resolved_in(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<ResolvedPackFrame> {
+    dirs.iter().find_map(|d| find_pack_frame_resolved(d, system, screen))
+}
+
 /// The pack frame for `system` on a `screen` from the first of `dirs` (`frame_dirs`) that has one.
 pub fn find_pack_frame_in(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
-    dirs.iter().find_map(|d| find_pack_frame(d, system, screen))
+    find_pack_frame_resolved_in(dirs, system, screen).map(|f| (f.path, f.hole))
+}
+
+/// The resolved pack frame (with its verified in-RAM PNG bytes) for `system` on a `screen` from
+/// the first pack (by folder name) in `frames_dir` that has one.
+pub fn find_pack_frame_resolved(frames_dir: &Path, system: &str, screen: (u32, u32)) -> Option<ResolvedPackFrame> {
+    let mut packs: Vec<PathBuf> = std::fs::read_dir(frames_dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        .collect();
+    packs.sort();
+    packs
+        .into_iter()
+        .find_map(|dir| match std::fs::read(dir.join("pack.json")) {
+            Ok(bytes) => {
+                let pack: Pack = serde_json::from_slice(&bytes).ok()?;
+                let f = pack.frames.into_iter().find(|f| f.systems.iter().any(|s| s == system))?;
+                let [x, y, w, h] = f.hole;
+                // Only plain file names: a pack can't point outside its own folder.
+                (w > 0 && h > 0 && !f.image.contains('/') && !f.image.contains("..")).then(|| {
+                    let path = dir.join(&f.image);
+                    let (digest, png) = match read_bounded_png(&path) {
+                        Some(b) => {
+                            let d = sha256_hex(&b);
+                            (Some(d), Some(std::sync::Arc::from(b)))
+                        }
+                        None => (None, None),
+                    };
+                    ResolvedPackFrame { path, hole: Rect { x, y, w, h }, digest, png }
+                })
+            }
+            Err(_) => info_frame_resolved(&dir, system, screen),
+        })
+        .or_else(|| info_frame_resolved(frames_dir, system, screen))
 }
 
 /// The pack frame for `system` on a `screen` (width, height) from the first pack (by folder name) in `frames_dir` that
-/// has one: (image path, hole). A folder with a `pack.json` is one of ours; any other is read as a Batocera-style set.
+/// has one: (image path, hole). A folder with a `pack.json` is one of ours; any other is read as a sidecar or
+/// standalone transparent-hole PNG set, and standalone `<system>.png` files directly inside `frames_dir` work too.
 pub fn find_pack_frame(frames_dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
-    let mut packs: Vec<PathBuf> = std::fs::read_dir(frames_dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    packs.sort();
-    packs.into_iter().find_map(|dir| match std::fs::read(dir.join("pack.json")) {
-        Ok(bytes) => {
-            let pack: Pack = serde_json::from_slice(&bytes).ok()?;
-            let f = pack.frames.into_iter().find(|f| f.systems.iter().any(|s| s == system))?;
-            let [x, y, w, h] = f.hole;
-            // Only plain file names: a pack can't point outside its own folder.
-            (w > 0 && h > 0 && !f.image.contains('/') && !f.image.contains("..")).then(|| (dir.join(&f.image), Rect { x, y, w, h }))
-        }
-        Err(_) => info_frame(&dir, system, screen),
-    })
+    find_pack_frame_resolved(frames_dir, system, screen).map(|f| (f.path, f.hole))
 }
 
-/// The screen shapes a Batocera-style set may have a frame for, by the suffix of its file names (`gba-4_3.png`).
+/// The screen shapes a sidecar bezel set may have a frame for, by the suffix of its file names (`gba-4_3.png`).
 const INFO_SHAPES: [(&str, f32); 4] = [("4_3", 4.0 / 3.0), ("3_2", 1.5), ("1_1", 1.0), ("16_9", 16.0 / 9.0)];
 
-/// The names such a set may give our console: ours first, then the one Batocera uses where it differs.
+/// The names a community bezel set may give our console: ours first, then common aliases where they differ.
 fn info_names(system: &str) -> Vec<&str> {
     let other = match system {
         "gbh" => "gb",
@@ -651,12 +1005,11 @@ fn info_names(system: &str) -> Vec<&str> {
     if other == system { vec![system] } else { vec![system, other] }
 }
 
-/// A Batocera-style bezel for `system` in `dir` or its `systems/` folder: `<name>-<w>x<h>.png` made for exactly this
-/// screen (`gba-640x480.png`), else `<name>-<shape>.png` for the shape nearest the screen's, else `<name>.png`, each with
-/// its `.info` beside it. The `.info` is JSON: the size it was made for (`width`, `height`) and how far the screen lies
-/// from each edge (`top`, `left`, `bottom`, `right`); the hole is that, in the PNG's own pixels. Names are made here from
-/// our console ids, never taken from the folder, so nothing outside it is read.
-pub fn info_frame(dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
+/// Resolves a bezel for `system` in `dir` or its `systems/` folder under `pair_read_lock()`,
+/// reading the PNG bytes exactly once and keeping those verified bytes in memory so callers
+/// decode the exact image that was checked against `.info` (or `detect_alpha_hole`).
+pub fn info_frame_resolved(dir: &Path, system: &str, screen: (u32, u32)) -> Option<ResolvedPackFrame> {
+    let _pair_guard = pair_read_lock();
     let nearest = info_shape(screen);
     let (w, h) = screen;
     let names = info_names(system);
@@ -665,7 +1018,21 @@ pub fn info_frame(dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathB
     let exact = names.iter().map(|n| format!("{n}-{w}x{h}"));
     let shaped = names.iter().map(|n| format!("{n}-{nearest}"));
     let plain = names.iter().map(|n| n.to_string());
-    exact.chain(shaped).chain(plain).find_map(|stem| dirs.iter().find_map(|d| info_hole(&d.join(format!("{stem}.png")), &d.join(format!("{stem}.info")))))
+    exact.chain(shaped).chain(plain).find_map(|stem| {
+        dirs.iter().find_map(|d| {
+            let png = d.join(format!("{stem}.png"));
+            let info = d.join(format!("{stem}.info"));
+            resolve_info_pair(&png, &info)
+        })
+    })
+}
+
+/// A bezel for `system` in `dir` or its `systems/` folder: `<name>-<w>x<h>.png` made for exactly this
+/// screen (`gba-640x480.png`), else `<name>-<shape>.png` for the shape nearest the screen's, else `<name>.png`, each with
+/// its `.info` beside it (or, when no `.info` exists, automatic transparent window detection). Names are made here from
+/// our console ids, never taken from the folder, so nothing outside it is read.
+pub fn info_frame(dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
+    info_frame_resolved(dir, system, screen).map(|f| (f.path, f.hole))
 }
 
 /// The shape suffix nearest a screen's (`4_3` for 640x480 and 1024x768, `1_1` for 720x720, `16_9` for a TV).
@@ -675,9 +1042,9 @@ pub fn info_shape((w, h): (u32, u32)) -> &'static str {
 }
 
 /// An `.info` is a few lines of JSON: anything larger is not one, and isn't read.
-const INFO_MAX: u64 = 16 << 10;
+pub const INFO_MAX: u64 = 16 << 10;
 
-fn info_hole(png: &Path, info: &Path) -> Option<(PathBuf, Rect)> {
+fn resolve_info_pair(png: &Path, info: &Path) -> Option<ResolvedPackFrame> {
     #[derive(serde::Deserialize)]
     struct Info {
         width: f64,
@@ -690,44 +1057,101 @@ fn info_hole(png: &Path, info: &Path) -> Option<(PathBuf, Rect)> {
         bottom: f64,
         #[serde(default)]
         right: f64,
+        #[serde(default)]
+        png_sha256: Option<String>,
     }
-    // Plain files only (a pipe would wait for a writer forever), and an .info of a sensible size.
-    let plain = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
-    if !plain(png) || !std::fs::metadata(info).is_ok_and(|m| m.is_file() && m.len() <= INFO_MAX) {
-        return None;
-    }
-    let i: Info = serde_json::from_slice(&std::fs::read(info).ok()?).ok()?;
-    let (w, h) = crate::image::png_size(png)?;
-    let ok = |v: f64| v.is_finite() && v >= 0.0;
-    if !(i.width > 0.0 && i.height > 0.0 && [i.width, i.height, i.top, i.left, i.bottom, i.right].into_iter().all(ok)) {
-        return None;
-    }
-    // Both edges rounded, the size their difference: a scaled edge never pushes the hole past the picture.
-    let (sx, sy) = (w as f64 / i.width, h as f64 / i.height);
-    let (x0, x1) = ((i.left * sx).round(), (w as f64 - i.right * sx).round());
-    let (y0, y1) = ((i.top * sy).round(), (h as f64 - i.bottom * sy).round());
-    (x1 - x0 >= 1.0 && y1 - y0 >= 1.0 && x1 <= w as f64 && y1 <= h as f64).then(|| (png.to_path_buf(), Rect { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }))
+
+    // Read the PNG bytes once (non-symlink, bounded to MAX_CUSTOM_BEZEL_BYTES).
+    let png_bytes = read_bounded_png(png)?;
+    let (w, h) = crate::custom_theme::png_header_size(&png_bytes)
+        .filter(|&(w, h)| w > 0 && h > 0 && crate::image::size_ok(w, h))?;
+    let digest = sha256_hex(&png_bytes);
+
+    let hole = match std::fs::symlink_metadata(info) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => detect_alpha_hole_from_png_bytes(&png_bytes)?,
+        Err(_) => return None,
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() > INFO_MAX {
+                return None;
+            }
+            let raw = read_bounded_regular(info, INFO_MAX)?;
+            let i: Info = serde_json::from_slice(&raw).ok()?;
+            let parse_info_rect = || -> Option<Rect> {
+                let ok = |v: f64| v.is_finite() && v >= 0.0;
+                if !(i.width > 0.0
+                    && i.height > 0.0
+                    && [i.width, i.height, i.top, i.left, i.bottom, i.right].into_iter().all(ok))
+                {
+                    return None;
+                }
+                // Both edges rounded, the size their difference: a scaled edge never pushes the hole past the picture.
+                let (sx, sy) = (w as f64 / i.width, h as f64 / i.height);
+                let (x0, x1) = ((i.left * sx).round(), (w as f64 - i.right * sx).round());
+                let (y0, y1) = ((i.top * sy).round(), (h as f64 - i.bottom * sy).round());
+                (x1 - x0 >= 1.0 && y1 - y0 >= 1.0 && x1 <= w as f64 && y1 <= h as f64).then_some(Rect {
+                    x: x0 as u32,
+                    y: y0 as u32,
+                    w: (x1 - x0) as u32,
+                    h: (y1 - y0) as u32,
+                })
+            };
+            match i.png_sha256.as_deref() {
+                Some(expected) if digest.eq_ignore_ascii_case(expected) => parse_info_rect()?,
+                // Digest mismatch: never mix stale `.info` coordinates with a different PNG;
+                // derive the hole directly from these exact already-read PNG bytes.
+                Some(_) => detect_alpha_hole_from_png_bytes(&png_bytes)?,
+                // Legacy `.info` without `png_sha256`: validate `.info`, then derive the cutout
+                // directly from these exact in-RAM PNG bytes whenever the image has a transparent
+                // window (falling back to `.info` only for overlay PNGs with no alpha cutout).
+                None => {
+                    let info_rect = parse_info_rect()?;
+                    detect_alpha_hole_from_png_bytes(&png_bytes).unwrap_or(info_rect)
+                }
+            }
+        }
+    };
+
+    Some(ResolvedPackFrame {
+        path: png.to_path_buf(),
+        hole,
+        digest: Some(digest),
+        png: Some(std::sync::Arc::from(png_bytes)),
+    })
 }
 
-/// A PNG as premultiplied RGBA (grey, RGB, palette and 16-bit are converted).
+/// Decodes PNG bytes already in memory as premultiplied RGBA (grey, RGB, palette and 16-bit are
+/// converted), enforcing the bezel size and decoder-memory limits without touching disk.
+pub fn decode_png_rgba_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CUSTOM_BEZEL_BYTES {
+        return None;
+    }
+    std::panic::catch_unwind(|| {
+        // Bounded like every PNG (`image::png_reader_with_limits`).
+        let mut reader = crate::image::png_reader_with_limits(std::io::Cursor::new(bytes), BEZEL_DECODER_BYTES)?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let data = &buf[..info.buffer_size()];
+        let pm = |r: u8, g: u8, b: u8, a: u8| {
+            let s = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+            [s(r), s(g), s(b), a]
+        };
+        let rgba: Vec<u8> = match info.color_type {
+            png::ColorType::Rgba => data.chunks_exact(4).flat_map(|p| pm(p[0], p[1], p[2], p[3])).collect(),
+            png::ColorType::Rgb => data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            png::ColorType::GrayscaleAlpha => data.chunks_exact(2).flat_map(|p| pm(p[0], p[0], p[0], p[1])).collect(),
+            png::ColorType::Grayscale => data.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
+            png::ColorType::Indexed => return None,
+        };
+        Some((info.width, info.height, rgba))
+    })
+    .ok()
+    .flatten()
+}
+
+/// A PNG as premultiplied RGBA (grey, RGB, palette and 16-bit are converted), refusing symlinks on Unix.
 pub fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    // Bounded like every PNG (`image::png_reader`).
-    let mut reader = crate::image::png_reader(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let data = &buf[..info.buffer_size()];
-    let pm = |r: u8, g: u8, b: u8, a: u8| {
-        let s = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
-        [s(r), s(g), s(b), a]
-    };
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => data.chunks_exact(4).flat_map(|p| pm(p[0], p[1], p[2], p[3])).collect(),
-        png::ColorType::Rgb => data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => data.chunks_exact(2).flat_map(|p| pm(p[0], p[0], p[0], p[1])).collect(),
-        png::ColorType::Grayscale => data.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
-        png::ColorType::Indexed => return None,
-    };
-    Some((info.width, info.height, rgba))
+    let bytes = read_bounded_png(path)?;
+    decode_png_rgba_bytes(&bytes)
 }
 
 /// Writes `bezel` as a one-frame pack (`pack.json` and `<system>.png`): a template for frame
@@ -861,7 +1285,7 @@ pub struct Placed {
 #[derive(Clone, PartialEq, Debug)]
 enum Source {
     Builtin { style: Style, view: (u32, u32), game: Rect, px_milli: u32 },
-    Pack(PathBuf),
+    Pack { path: PathBuf, hole: Rect, digest: Option<String> },
 }
 
 /// A frame being prepared on a thread (`Layer::set_async`): what it is for, where it arrives, when it was asked for.
@@ -886,7 +1310,7 @@ pub struct Layer {
     /// The pack frame for this console, looked up once per screen size (a set may have a frame for the exact size, so a
     /// TV switched on, or another size of the same shape, asks again); None inside when there is none or its picture
     /// couldn't be read.
-    pack: Option<((u32, u32), Option<(PathBuf, Rect)>)>,
+    pack: Option<((u32, u32), Option<ResolvedPackFrame>)>,
     /// The frame's power light, what it shows now, and the clock that decides (made on first use).
     led: Option<(crate::frame_led::Led, Option<crate::frame_led::Look>)>,
     clock: Option<crate::frame_led::Clock>,
@@ -901,8 +1325,9 @@ pub struct Layer {
     origin: (i32, i32),
     /// Why the frame shader did not compile (the GL log), for a caller that has no stderr (Android's player logs it).
     pub shader_error: Option<String>,
-    /// The pack frames the picture's place was asked about (`pack_window`), by screen size, with their pictures.
-    windows: std::cell::RefCell<Vec<((u32, u32), Option<(PathBuf, PackWindow)>)>>,
+    /// The pack frames the picture's place was asked about (`pack_window`), by screen size, holding the
+    /// resolved snapshot until `pack_frame` consumes its PNG bytes so disk is read only once.
+    windows: std::cell::RefCell<Vec<((u32, u32), Option<(ResolvedPackFrame, PackWindow)>)>>,
     /// A pack picture that turned out unreadable when it was loaded: the built-in frame is drawn instead, and the
     /// picture stays where Screen scaling puts it.
     unreadable: Option<PathBuf>,
@@ -971,15 +1396,16 @@ impl Layer {
     pub fn pack_window(&self, screen: (u32, u32)) -> Option<PackWindow> {
         let mut seen = self.windows.borrow_mut();
         let found = match seen.iter().find(|(s, _)| *s == screen) {
-            Some((_, found)) => found.clone(),
+            Some((_, found)) => found.as_ref().map(|(f, w)| (f.path.clone(), *w)),
             None => {
-                let found = pack_window_at(&self.frames_dirs, &self.system, screen);
+                let resolved = pack_window_resolved_at(&self.frames_dirs, &self.system, screen);
+                let out = resolved.as_ref().map(|(f, w)| (f.path.clone(), *w));
                 // The screen and a preview or two: a handful of sizes at most.
                 if seen.len() >= 4 {
                     seen.remove(0);
                 }
-                seen.push((screen, found.clone()));
-                found
+                seen.push((screen, resolved));
+                out
             }
         };
         found.filter(|(path, _)| self.unreadable.as_ref() != Some(path)).map(|(_, w)| w)
@@ -1020,34 +1446,47 @@ impl Layer {
             self.pack_frame(screen);
         }
         let builtin = |style| Source::Builtin { style, view: (view_w, view_h), game, px_milli: (px * 1000.0) as u32 };
-        let found = self.pack.as_ref().and_then(|(_, p)| p.as_ref());
-        let source = match (fixed, found) {
+        let source_for = |pack: &Option<((u32, u32), Option<ResolvedPackFrame>)>, sys: &str| match (fixed, pack.as_ref().and_then(|(_, p)| p.as_ref())) {
             (Some(style), _) => builtin(style),
-            (None, Some((path, _))) => Source::Pack(path.clone()),
-            (None, None) => builtin(style_for(&self.system)),
+            (None, Some(frame)) => Source::Pack {
+                path: frame.path.clone(),
+                hole: frame.hole,
+                digest: frame.digest.clone(),
+            },
+            (None, None) => builtin(style_for(sys)),
         };
+        let mut source = source_for(&self.pack, &self.system);
         if self.loaded.as_ref() != Some(&source) {
+            // If raw PNG bytes were freed after a previous upload (e.g. toggling Auto -> Builtin -> Auto),
+            // re-resolve once under `pair_read_lock()` before building the decode recipe.
+            if matches!(source, Source::Pack { .. })
+                && self.pack.as_ref().and_then(|(_, p)| p.as_ref()).is_some_and(|f| f.digest.is_some() && f.png.is_none())
+            {
+                self.pack = None;
+                self.pack_frame(screen);
+                source = source_for(&self.pack, &self.system);
+            }
             let recipe = match &source {
-                Source::Pack(path) => {
-                    let hole = self.pack.as_ref().and_then(|(_, p)| p.as_ref()).map(|(_, h)| *h).unwrap();
-                    crate::frame_cache::Recipe::Pack { path: path.clone(), hole }
-                }
+                Source::Pack { .. } => self.pack.as_ref().and_then(|(_, p)| p.as_ref()).unwrap().to_recipe(),
                 Source::Builtin { style, .. } => crate::frame_cache::Recipe::Builtin { style: *style, view: (view_w, view_h), game, px },
             };
             let Some(image) = self.prepare(&source, recipe) else { return false };
             // A pack picture that couldn't be read (a damaged PNG): the console's built-in frame instead, not black bands.
-            if image.is_none() && matches!(source, Source::Pack(_)) {
-                self.unreadable = if let Source::Pack(path) = &source { Some(path.clone()) } else { None };
+            if image.is_none() && matches!(source, Source::Pack { .. }) {
+                self.unreadable = if let Source::Pack { path, .. } = &source { Some(path.clone()) } else { None };
                 eprintln!("bezel: the pack's picture can't be read, the built-in frame instead");
                 self.pack = Some((screen, None));
                 return self.draw(gl, view_w, view_h, game, px, fixed);
             }
             let t0 = std::time::Instant::now();
-            self.upload(gl, image.as_deref(), matches!(source, Source::Pack(_)));
+            self.upload(gl, image.as_deref(), matches!(source, Source::Pack { .. }));
             self.led = image.as_ref().and_then(|b| b.led.clone()).map(|l| (l, None));
             self.inlay = image.as_ref().and_then(|b| b.inlay);
             self.bezel = image.map(|b| (b.w, b.h, b.hole));
             self.loaded = Some(source);
+            if let Some((_, Some(frame))) = self.pack.as_mut() {
+                frame.png = None;
+            }
             eprintln!("bezel: uploaded in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
         }
         self.update_light(gl);
@@ -1059,10 +1498,25 @@ impl Layer {
     }
 
     /// The installed pack's frame for this console on a `screen` of that many pixels, looked up again only when the
-    /// size changes.
-    fn pack_frame(&mut self, screen: (u32, u32)) -> Option<&(PathBuf, Rect)> {
+    /// size changes. Reuses the snapshot already read by `pack_window` when available so the PNG is opened once.
+    fn pack_frame(&mut self, screen: (u32, u32)) -> Option<&ResolvedPackFrame> {
         if self.pack.as_ref().is_none_or(|(s, _)| *s != screen) {
-            self.pack = Some((screen, find_pack_frame_in(&self.frames_dirs, &self.system, screen)));
+            let from_window = {
+                let mut seen = self.windows.borrow_mut();
+                seen.iter_mut().find(|(s, _)| *s == screen).map(|(_, entry)| {
+                    entry.as_mut().map(|(frame, _)| {
+                        let taken = frame.clone();
+                        frame.png = None;
+                        taken
+                    })
+                })
+            };
+            let resolved = match from_window {
+                Some(Some(frame)) if frame.png.is_some() => Some(frame),
+                Some(None) => None,
+                _ => find_pack_frame_resolved_in(&self.frames_dirs, &self.system, screen),
+            };
+            self.pack = Some((screen, resolved));
         }
         self.pack.as_ref().and_then(|(_, p)| p.as_ref())
     }
@@ -1911,7 +2365,7 @@ mod tests {
         }
         let mut layer = Layer::new();
         layer.set_source("gba", &[dir.to_path_buf()]);
-        let mut frame = |screen| layer.pack_frame(screen).map(|f| f.0.clone());
+        let mut frame = |screen| layer.pack_frame(screen).map(|f| f.path.clone());
         assert_eq!(frame((640, 480)), Some(set.join("gba-640x480.png")));
         assert_eq!(frame((1024, 768)), Some(set.join("gba-1024x768.png")));
         assert_eq!(frame((640, 480)), Some(set.join("gba-640x480.png")));
@@ -2031,5 +2485,53 @@ mod tests {
         assert_eq!(r, Rect { x: 53, y: 0, w: 533, h: 480 });
         let (fx, fy, fw, fh) = Bezel::new(640, 480, Vec::new(), Rect { x: 53, y: 0, w: 533, h: 480 }).placement(r);
         assert!(fx.abs() <= 0.5 && fy == 0.0 && (fx + fw - 640.0).abs() <= 1.5 && fh == 480.0, "{fx},{fy} {fw}x{fh}");
+    }
+
+    #[test]
+    fn layer_pack_window_and_pack_frame_share_single_read_snapshot() {
+        let dir = TestDir::new("frames-layer-snapshot");
+        let pack = dir.join("custom");
+        std::fs::create_dir_all(&pack).unwrap();
+
+        let make_png = |hole: Rect, rgb: [u8; 3]| -> Vec<u8> {
+            let mut rgba = vec![0u8; 640 * 480 * 4];
+            for y in 0..480u32 {
+                for x in 0..640u32 {
+                    let inside = x >= hole.x && x < hole.x + hole.w && y >= hole.y && y < hole.y + hole.h;
+                    let i = ((y * 640 + x) * 4) as usize;
+                    if !inside {
+                        rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, 640, 480);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+            out
+        };
+
+        let hole_v1 = Rect { x: 60, y: 40, w: 400, h: 300 };
+        let hole_v2 = Rect { x: 180, y: 140, w: 400, h: 300 };
+        let png_v1 = make_png(hole_v1, [210, 30, 30]);
+        let png_v2 = make_png(hole_v2, [30, 70, 210]);
+        std::fs::write(pack.join("gba.png"), &png_v1).unwrap();
+        std::fs::write(pack.join("gba.info"), info_json_for_bezel(640, 480, hole_v1, &png_v1)).unwrap();
+
+        let mut layer = Layer::new();
+        layer.set_source("gba", &[dir.to_path_buf()]);
+        let win = layer.pack_window((640, 480)).expect("window from v1");
+        assert_eq!(win.hole, hole_v1);
+
+        // Replace on disk with same-sized v2 between pack_window() and pack_frame() / decode!
+        std::fs::write(pack.join("gba.png"), &png_v2).unwrap();
+        std::fs::write(pack.join("gba.info"), info_json_for_bezel(640, 480, hole_v2, &png_v2)).unwrap();
+
+        let recipe = layer.pack_frame((640, 480)).expect("reuses v1 snapshot").to_recipe();
+        let decoded = recipe.make().expect("decodes v1 bytes without reopening disk");
+        assert_eq!(decoded.hole, hole_v1);
+        let i = ((400 * 640 + 540) * 4) as usize;
+        assert_eq!(&decoded.rgba[i..i + 4], &[210, 30, 30, 255], "decoded pixels must match v1 snapshot");
     }
 }

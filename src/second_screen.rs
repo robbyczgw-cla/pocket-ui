@@ -182,10 +182,39 @@ impl Panels {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LINUX_OFFERED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True on a Linux handheld with two panels (`Panels`, e.g. RG DS Plus) or when a second output is explicitly
+/// requested for testing (`ENV`). Always false on single-screen Linux handhelds and on Android.
+pub fn linux_offered() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_LINUX_OFFERED.with(|c| c.get()) {
+        return v;
+    }
+    Panels::current().is_some() || std::env::var_os(ENV).is_some_and(|v| !v.is_empty())
+}
+
+/// Runs `f` with a thread-local `linux_offered()` override so parallel tests never race on environment variables.
+#[cfg(test)]
+pub fn with_linux_offered<T>(offered: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_LINUX_OFFERED.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_LINUX_OFFERED.with(|c| c.replace(Some(offered)));
+    let _reset = Reset(prev);
+    f()
+}
+
 /// Settings → Screen & sound → Lower screen is there: a handheld with two panels (`Panels`), a second output named for
 /// testing (`ENV`), or on Android a second display (`second_display::pick`, while it is there).
 pub fn offered() -> bool {
-    Panels::current().is_some() || std::env::var_os(ENV).is_some_and(|v| !v.is_empty()) || crate::device::android_second_display()
+    linux_offered() || crate::device::android_second_display()
 }
 
 
@@ -308,12 +337,15 @@ pub fn power_starting(running: Option<&str>, on: bool, awake: bool, starting: bo
     if starting && awake && running.is_some() { Power::Lit } else { power_awake(running, on, awake) }
 }
 
-/// The pause menu over a game (`paused`): the screen below comes on and shows the game in its console, as long as the
-/// menu is open; a DS game's emulator keeps the screen (its lower DS screen stays under the menu above), Settings → Lower
-/// screen: Off and Kids mode keep it dark, and sleep wins.
-pub fn power_now(running: Option<&str>, on: bool, awake: bool, starting: bool, paused: bool) -> Power {
+/// The lower panel's power decision right now:
+/// - During a one-screen game (`!emulator_owns_both(s)`), stays `Power::Lit` while `paused` (pause menu open)
+///   or while `live_lower` is active (Settings › Screen & sound › While playing showing the live map/guide reader
+///   or console desk), as long as Lower screen is `on` (no Kids mode) and the device is `awake`.
+/// - Dual-screen emulators (DS, 3DS, DSiWare) always keep `Power::Emulator` while awake.
+/// - Sleep (`!awake`) always wins and powers the lower panel off.
+pub fn power_now(running: Option<&str>, on: bool, awake: bool, starting: bool, paused: bool, live_lower: bool) -> Power {
     match running {
-        Some(s) if paused && on && awake && !emulator_owns_both(s) => Power::Lit,
+        Some(s) if !emulator_owns_both(s) && on && awake && (paused || live_lower) => Power::Lit,
         _ => power_starting(running, on, awake, starting),
     }
 }
@@ -717,18 +749,21 @@ mod tests {
     }
 
     /// HOME in a one-screen game: the screen below comes on with the pause menu above and goes dark again with it; a DS
-    /// game's emulator keeps it, Off / Kids mode and a closed lid keep it dark.
+    /// game's emulator keeps it, Off / Kids mode and a closed lid keep it dark. With `live_lower` enabled (While playing
+    /// active with live guide content or Console desk), one-screen games keep the lower panel lit while playing too.
     #[test]
     fn the_pause_menu_lights_the_screen_below_for_one_screen_games() {
         for game in ["snes", HOSTED, "psx"] {
-            assert_eq!(power_now(Some(game), true, true, false, true), Power::Lit, "{game}: paused");
-            assert_eq!(power_now(Some(game), true, true, false, false), Power::Off, "{game}: playing");
-            assert_eq!(power_now(Some(game), false, true, false, true), Power::Off, "{game}: Lower screen Off");
-            assert_eq!(power_now(Some(game), true, false, false, true), Power::Off, "{game}: asleep");
+            assert_eq!(power_now(Some(game), true, true, false, true, false), Power::Lit, "{game}: paused");
+            assert_eq!(power_now(Some(game), true, true, false, false, false), Power::Off, "{game}: playing");
+            assert_eq!(power_now(Some(game), true, true, false, false, true), Power::Lit, "{game}: live lower reader");
+            assert_eq!(power_now(Some(game), false, true, false, true, true), Power::Off, "{game}: Lower screen Off");
+            assert_eq!(power_now(Some(game), true, false, false, true, true), Power::Off, "{game}: asleep");
         }
-        assert_eq!(power_now(Some("nds"), true, true, false, true), Power::Emulator, "DraStic keeps its lower screen");
-        assert_eq!(power_now(None, true, true, false, true), Power::Lit, "no game: as Settings says");
-        assert_eq!(power_now(None, false, true, false, false), Power::Off);
+        assert_eq!(power_now(Some("nds"), true, true, false, true, true), Power::Emulator, "DraStic keeps its lower screen");
+        assert_eq!(power_now(Some("3ds"), true, true, false, false, true), Power::Emulator, "3DS keeps both screens");
+        assert_eq!(power_now(None, true, true, false, true, false), Power::Lit, "no game: as Settings says");
+        assert_eq!(power_now(None, false, true, false, false, true), Power::Off);
     }
 
     /// Every one-screen handheld: no panel table, so no second-screen thread, output query, window, power write or

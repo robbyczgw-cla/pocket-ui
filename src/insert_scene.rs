@@ -745,6 +745,22 @@ pub fn rig_loads() -> u32 {
     RIG_LOADS.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static START_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a host that shows a rig only in the start scene, never on a deck (pocket-ui mini): a pixel-art rig is loaded
+/// with only the frames the start draws (`Rigged::of_files`). Off everywhere else.
+pub fn set_start_only(on: bool) {
+    START_ONLY.with(|s| s.set(on));
+}
+
+/// Empties this thread's rig cache: a scene keeps its own rig, which then goes with it. For a host that starts one
+/// game per run and keeps nothing of a scene after it.
+pub fn forget_rigs() {
+    RIG_CACHE.with(|c| c.borrow_mut().clear());
+}
+
 /// Decodes and scales `system`'s rig at `blocks` ahead of time into the cache (`Rigged::cached_scaled`); true if the system has one.
 pub fn warm_rig_scaled(system: &str, game: Game, blocks: f32) -> bool {
     Rigged::cached_scaled(system, game, blocks).is_some()
@@ -1035,12 +1051,18 @@ impl Rigged {
         };
         if let (Some(spec), Some(pf)) = (f.rig.pixel_rig, f.pixel_frames.as_ref()) {
             let closed_raw = pic(&pf.closed)?;
-            let half_raw = pic(&pf.half)?;
-            let open_raw = pic(&pf.open)?;
-            let led_raw = pf.led.as_deref().and_then(pic);
             let closed = scale_pixel_pic(&closed_raw, blocks);
-            let half = scale_pixel_pic(&half_raw, blocks);
-            let open = scale_pixel_pic(&open_raw, blocks);
+            // A host that plays only the start (`set_start_only`): a slot feed's start draws its closed frame alone (and
+            // its powered one only for a disc, never on a handheld with a display), so the others are not even decoded;
+            // they keep their size, not their pixels.
+            let lean = START_ONLY.with(std::cell::Cell::get) && spec.effective_mode() == ir::PixelMode::SlotFeed;
+            let frame = |data: &[u8]| if lean { Some(Pic::of(closed_raw.w, closed_raw.h, Vec::new())) } else { pic(data) };
+            let scaled = |p: &Pic| if p.px.is_empty() { Pic::of(closed.w, closed.h, Vec::new()) } else { scale_pixel_pic(p, blocks) };
+            let half_raw = frame(&pf.half)?;
+            let open_raw = frame(&pf.open)?;
+            let led_raw = if lean && spec.display.is_some() { None } else { pf.led.as_deref().and_then(pic) };
+            let half = scaled(&half_raw);
+            let open = scaled(&open_raw);
             let led = led_raw.as_ref().map(|p| scale_pixel_pic(p, blocks));
             let mode = spec.effective_mode();
             let (lcd_mask, lcd_bounds) = if let Some(d) = spec.display {

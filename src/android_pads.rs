@@ -11,9 +11,9 @@
 //!   player 1: a Bluetooth pad picked up next to the handheld just works, nobody has to find a seat.
 //! - Menus take every pad, seated or not.
 //! - `pad::android::Arrangement` says where a pad's A/B/X/Y sit (Odin: by its Controller style setting).
-use crate::pad::android::{is_odin_pad, retro_bit_on, Arrangement, GameButtons, Trigger};
+use crate::pad::android::{is_handheld_pad, is_odin_pad, retro_bit_on, Arrangement, GameButtons, Trigger};
 use crate::pad::{Controller, BUILTIN};
-use crate::players::{connected_note, disconnected_note, Mode, Seats};
+use crate::players::{connected_note, disconnected_note, dock_p1_note, effective_order, Mode, Seats};
 
 /// One gamepad as `InputDevice` describes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,11 +26,13 @@ pub struct Device {
     pub product: u16,
     /// The pad has a vibrator of its own (`InputDevice`'s); None from a roster line without the field.
     pub vibrator: Option<bool>,
+    /// `InputDevice.isExternal()` (column 7 in `PlayerActivity.rosterLine`); None from older roster lines.
+    pub external: Option<bool>,
 }
 
 impl Device {
-    /// `id\tdescriptor\tname\tvendor\tproduct\tvibrator`, one device a line (what `PlayerActivity.roster` sends;
-    /// `vibrator` is 1 or 0 and may be missing).
+    /// `id\tdescriptor\tname\tvendor\tproduct\tvibrator\texternal`, one device a line (what `PlayerActivity.roster` sends;
+    /// `vibrator` and `external` are 1 or 0 and may be missing).
     pub fn parse(line: &str) -> Option<Device> {
         let mut f = line.split('\t');
         let id = f.next()?.trim().parse().ok()?;
@@ -43,7 +45,26 @@ impl Device {
             "0" => Some(false),
             _ => None,
         });
-        Some(Device { id, descriptor, name, vendor, product, vibrator })
+        let external = f.next().and_then(|v| match v.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        });
+        Some(Device { id, descriptor, name, vendor, product, vibrator, external })
+    }
+
+    /// True when this input device is the handheld's built-in controls rather than a Bluetooth/USB external controller.
+    /// Known handheld USB-internal pads (such as the Retroid Pocket Mini V2's `2022:3002` and Odin's `2020:0111/0112`)
+    /// always count as built-in even when Android flags them as external.
+    pub fn is_builtin_pad(&self) -> bool {
+        if is_handheld_pad(self.vendor, self.product) {
+            return true;
+        }
+        match self.external {
+            Some(false) => true,
+            Some(true) => false,
+            None => self.name.to_ascii_lowercase().contains("retrogame_joypad"),
+        }
     }
 
     fn controller(&self, taken: &[Controller]) -> Controller {
@@ -84,11 +105,13 @@ pub struct Pads {
     started: bool,
     /// Settings › Controls › Buttons › Game buttons (`GameButtons`).
     game_buttons: GameButtons,
+    /// Auto-Dock mode: promote connected external Bluetooth/USB pads ahead of built-in controls (Zero-Lockout).
+    dock_external_p1: bool,
 }
 
 impl Default for Pads {
     fn default() -> Self {
-        Pads { slots: Vec::new(), seats: Seats::default(), multi: false, started: false, game_buttons: GameButtons::Auto }
+        Pads { slots: Vec::new(), seats: Seats::default(), multi: false, started: false, game_buttons: GameButtons::Auto, dock_external_p1: false }
     }
 }
 
@@ -96,6 +119,57 @@ impl Pads {
     /// Whether the core has ports for more than one player.
     pub fn set_multiplayer(&mut self, multi: bool) {
         self.multi = multi;
+    }
+
+    /// Auto-Dock external controller Player 1 promotion: when enabled and at least one external BT/USB pad is
+    /// connected, external pads take Player 1..N and built-in controls move behind them. With zero external pads,
+    /// built-in controls stay on Player 1 (hard Zero-Lockout fallback).
+    pub fn set_dock_external_p1(&mut self, prefer: bool) -> Vec<String> {
+        if self.dock_external_p1 == prefer {
+            return Vec::new();
+        }
+        self.dock_external_p1 = prefer;
+        if !self.started || self.slots.is_empty() {
+            return Vec::new();
+        }
+        let prev_p1 = self.seats.get(0).cloned();
+        let controllers: Vec<Controller> = self.slots.iter().map(|s| s.controller.clone()).collect();
+        let order = self.dock_order();
+        self.seats = Seats::arrange(&order, &controllers, Mode::Compact);
+        self.release_all();
+        let mut notes = Vec::new();
+        if prefer {
+            if let Some(p1) = self.seats.get(0) {
+                let is_ext = self.slots.iter().find(|s| s.controller.key == p1.key).is_some_and(|s| !s.device.is_builtin_pad());
+                if is_ext && prev_p1.as_ref().map(|c| &c.key) != Some(&p1.key) {
+                    notes.push(dock_p1_note(p1));
+                }
+            }
+        }
+        notes
+    }
+
+    fn dock_order(&self) -> Vec<String> {
+        if !self.dock_external_p1 {
+            return Vec::new();
+        }
+        let mut externals: Vec<String> = Vec::new();
+        let mut builtins: Vec<String> = Vec::new();
+        for s in &self.slots {
+            if s.device.is_builtin_pad() {
+                builtins.push(s.controller.key.clone());
+            } else {
+                externals.push(s.controller.key.clone());
+            }
+        }
+        if externals.is_empty() {
+            // Hard Zero-Lockout: no external pad -> built-in stays Player 1.
+            return builtins;
+        }
+        externals.extend(builtins);
+        // Also run through shared `effective_order` when builtin uses BUILTIN key.
+        let controllers: Vec<Controller> = self.slots.iter().map(|s| s.controller.clone()).collect();
+        effective_order(&externals, &controllers, true)
     }
 
     /// Settings › Controls › Buttons › Game buttons: where the pads' A/B/X/Y sit from now on.
@@ -140,8 +214,33 @@ impl Pads {
             if controllers.is_empty() {
                 return notes;
             }
-            self.seats = Seats::arrange(&[], &controllers, Mode::Compact);
+            let order = self.dock_order();
+            self.seats = Seats::arrange(&order, &controllers, Mode::Compact);
             self.started = true;
+            return notes;
+        }
+        if self.dock_external_p1 {
+            let prev_p1 = self.seats.get(0).cloned();
+            let order = self.dock_order();
+            let next_seats = Seats::arrange(&order, &controllers, Mode::Compact);
+            for c in gone.drain(..) {
+                if let Some(p) = self.seats.player_of(&c.key) {
+                    notes.push(disconnected_note(&c, p));
+                }
+            }
+            for c in &controllers {
+                if old.iter().any(|s| s.controller.key == c.key) {
+                    continue;
+                }
+                let p = next_seats.player_of(&c.key);
+                let is_ext = self.slots.iter().find(|s| s.controller.key == c.key).is_some_and(|s| !s.device.is_builtin_pad());
+                if p == Some(0) && is_ext && prev_p1.as_ref().map(|x| &x.key) != Some(&c.key) {
+                    notes.push(dock_p1_note(c));
+                } else {
+                    notes.push(connected_note(c, p));
+                }
+            }
+            self.seats = next_seats;
             return notes;
         }
         for c in gone.drain(..) {
@@ -332,7 +431,7 @@ mod tests {
     use crate::pad::Button;
 
     fn dev(id: i32, descriptor: &str, name: &str, vendor: u16, product: u16) -> Device {
-        Device { id, descriptor: descriptor.into(), name: name.into(), vendor, product, vibrator: None }
+        Device { id, descriptor: descriptor.into(), name: name.into(), vendor, product, vibrator: None, external: None }
     }
     /// The Odin's own pad as its input service shows it (`Xbox Wireless Controller`, 2020:0112).
     fn odin(id: i32) -> Device {
@@ -809,5 +908,48 @@ mod tests {
         assert!(include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java").contains("public String rumble(String target,String magnitude,String ms)"));
         assert!(include_str!("../android/AndroidManifest.xml").contains("android.permission.VIBRATE"));
         assert!(include_str!("android_modules.rs").contains("pub mod rumble;"), "Linux's rumble, not a stub");
+    }
+
+    #[test]
+    fn android_dock_mode_promotes_external_controller_to_p1_with_zero_lockout_fallback() {
+        // Parse column 7 (`external`: 1 or 0).
+        let parsed_builtin = Device::parse("4\trg\tretrogame_joypad\t1\t1\t0\t0").unwrap();
+        assert_eq!(parsed_builtin.external, Some(false));
+        assert!(parsed_builtin.is_builtin_pad());
+        let parsed_ext = Device::parse("12\tds\tDualSense Wireless Controller\t1356\t3302\t1\t1").unwrap();
+        assert_eq!(parsed_ext.external, Some(true));
+        assert!(!parsed_ext.is_builtin_pad());
+        // Retroid Pocket Mini V2 internal USB pad (2022:3002) stays built-in even when Android flags external=1.
+        let mini_v2 = Device::parse("8\tmini\tXbox Wireless Controller\t8226\t12290\t0\t1").unwrap();
+        assert!(mini_v2.is_builtin_pad());
+
+        // Start docked with ONLY built-in pad -> built-in MUST stay P1 (Zero-Lockout!).
+        let mut pads = Pads::default();
+        pads.set_multiplayer(true);
+        pads.set_dock_external_p1(true);
+        pads.roster(vec![parsed_builtin.clone()]);
+        assert_eq!(pads.player_of(4), Some(0), "Zero-Lockout: built-in stays P1 when no external pad is connected");
+
+        // Turn on BT DualSense while docked -> immediately promoted to P1, built-in moves to P2!
+        let notes = pads.roster(vec![parsed_builtin.clone(), parsed_ext.clone()]);
+        assert_eq!(pads.player_of(12), Some(0), "external BT pad takes P1 while docked");
+        assert_eq!(pads.player_of(4), Some(1), "built-in pad moves behind external pad");
+        assert_eq!(notes, vec!["DualSense is now Player 1 (TV mode)".to_string()]);
+
+        // Connect a second external pad -> external pads hold P1 & P2, built-in moves to P3.
+        let ext2 = Device { external: Some(true), ..blue(15) };
+        pads.roster(vec![parsed_builtin.clone(), parsed_ext.clone(), ext2.clone()]);
+        assert_eq!((pads.player_of(12), pads.player_of(15), pads.player_of(4)), (Some(0), Some(1), Some(2)));
+
+        // Both BT pads turn off -> built-in IMMEDIATELY recovers P1 (Zero-Lockout!).
+        pads.roster(vec![parsed_builtin.clone()]);
+        assert_eq!(pads.player_of(4), Some(0), "Zero-Lockout recovery when external pads disconnect");
+
+        // Reconnect DualSense, then undock (`set_dock_external_p1(false)`) -> built-in returns to P1!
+        pads.roster(vec![odin(3), parsed_ext.clone()]);
+        assert_eq!(pads.player_of(12), Some(0));
+        pads.set_dock_external_p1(false);
+        assert_eq!(pads.player_of(3), Some(0), "undock restores handheld built-in as P1");
+        assert_eq!(pads.player_of(12), Some(1));
     }
 }

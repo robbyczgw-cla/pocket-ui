@@ -203,7 +203,12 @@ fn clock(p: &Progress) -> Option<String> {
         | Progress::StarSpirits { hours, minutes, .. }
         | Progress::Hero { hours, minutes, .. }
         | Progress::Chapter { hours, minutes, .. }
-        | Progress::Jiggies { hours, minutes, .. } => (*hours, *minutes),
+        | Progress::Jiggies { hours, minutes, .. }
+        | Progress::Castle { hours, minutes, .. }
+        | Progress::DiscRpg { hours, minutes, .. }
+        | Progress::Squad { hours, minutes, .. }
+        | Progress::Stealth { hours, minutes, .. }
+        | Progress::Survival { hours, minutes, .. } => (*hours, *minutes),
         Progress::Complete { clock: Some((h, m)), .. } => (*h, *m),
         _ => return None,
     };
@@ -288,6 +293,118 @@ pub fn moment(before: &Progress, after: &Progress) -> Option<Vec<String>> {
         (P::Jiggies { done: a, .. }, P::Jiggies { done: b, of, .. }) => milestone(*a as u16, *b as u16, 10, *of as u16).then(|| format!("{b} Jiggies")),
         (P::Mission { mission: a, difficulty: da }, P::Mission { mission: Some(b), difficulty: db }) => {
             (a.as_ref() != Some(b) || da != db).then(|| format!("{b} · {db}"))
+        }
+        (
+            P::Castle { map_tenths: ma, souls: sa, cleared: ca, hero: ha, level: la, .. },
+            P::Castle { map_tenths: mb, souls: sb, cleared: cb, hero: hb, level: lb, .. },
+        ) => {
+            if *cb && !*ca {
+                Some("Castle cleared".to_string())
+            } else if let (Some((s0, _)), Some((s1, of))) = (sa, sb) {
+                if milestone(*s0, *s1, 20, *of) {
+                    Some(format!("{s1} of {of} souls"))
+                } else if milestone(*ma, *mb, 200, 1000) {
+                    let pct = format!("{}.{}", mb / 10, mb % 10);
+                    Some(format!("{pct}% map"))
+                } else {
+                    level_up(&la.map(|l| ((*ha).to_string(), l)), &lb.map(|l| ((*hb).to_string(), l)))
+                }
+            } else if milestone(*ma, *mb, 200, 2006) {
+                let pct = format!("{}.{}", mb / 10, mb % 10);
+                Some(format!("{pct}% map"))
+            } else {
+                level_up(&la.map(|l| ((*ha).to_string(), l)), &lb.map(|l| ((*hb).to_string(), l)))
+            }
+        }
+        (P::DiscRpg { disc: da, lead: la, .. }, P::DiscRpg { disc: db, lead: lb, .. }) => {
+            if db > da {
+                Some(format!("Disc {db}"))
+            } else {
+                level_up(la, lb)
+            }
+        }
+        (P::Squad { lead: la, .. }, P::Squad { lead: lb, .. }) => level_up(la, lb),
+        (P::Crash2 { crystals: ca, gems: ga, bosses: ba }, P::Crash2 { crystals: cb, gems: gb, bosses: bb }) => {
+            if bb > ba {
+                Some(format!("{bb} of {} bosses", 5))
+            } else if milestone(*ca as u16, *cb as u16, 5, 25) {
+                Some(format!("{cb} of {} crystals", 25))
+            } else {
+                milestone(*ga as u16, *gb as u16, 5, 42).then(|| format!("{gb} of {} gems", 42))
+            }
+        }
+        (P::Spyro { dragons: da, eggs: ea, .. }, P::Spyro { dragons: db, eggs: eb, .. }) => {
+            if eb > ea {
+                Some(format!("{eb} of {} eggs", 12))
+            } else {
+                milestone(*da as u16, *db as u16, 10, 80).then(|| format!("{db} of {} dragons", 80))
+            }
+        }
+        (P::Stealth { card_level: ca, stealth: sa, bandana: ba, .. }, P::Stealth { card_level: cb, stealth: sb, bandana: bb, .. }) => {
+            if (*sb && !*sa) || (*bb && !*ba) {
+                Some("Clear run".to_string())
+            } else {
+                (cb > ca).then(|| format!("Card Lv. {cb}"))
+            }
+        }
+        (P::Survival { scenario: sa, area: aa, .. }, P::Survival { scenario: sb, area: ab, .. }) => {
+            if sb != sa || (ab != aa && matches!(*ab, "Scenario 1st" | "Scenario 2nd")) {
+                Some(format!("{sb} · {ab}"))
+            } else {
+                None
+            }
+        }
+        (P::Emeralds { zone: za, chaos: ca, super_emeralds: sa, cleared: cla, .. }, P::Emeralds { zone: zb, chaos: cb, super_emeralds: sb, cleared: clb, .. }) => {
+            if *clb && !*cla {
+                Some("Cleared".to_string())
+            } else if sb > sa {
+                Some(format!("{sb} of {} super emeralds", 7))
+            } else if cb > ca {
+                Some(format!("{cb} of {} emeralds", 7))
+            } else {
+                (zb > za && (*zb >= za.saturating_add(2) || *zb == 6)).then(|| format!("Zone {}", zb + 1))
+            }
+        }
+        (P::Stages { done: da, perfect: pa, .. }, P::Stages { done: db, of, perfect: pb }) => {
+            if milestone(*da as u16, *db as u16, 8, *of as u16) {
+                Some(format!("{db} of {of} stages"))
+            } else {
+                milestone(*pa as u16, *pb as u16, 8, *of as u16).then(|| format!("{pb} perfect stages"))
+            }
+        }
+        (P::ManaSeeds { seeds: sa, lead: la }, P::ManaSeeds { seeds: sb, lead: lb }) => {
+            if sb > sa {
+                Some(format!("{sb} of {} mana seeds", 8))
+            } else {
+                level_up(la, lb)
+            }
+        }
+        (P::Triforce { pieces: pa, second_quest: qa, .. }, P::Triforce { pieces: pb, second_quest: qb, .. }) => {
+            if *qb && !*qa {
+                Some("2nd Quest".to_string())
+            } else {
+                (pb > pa).then(|| format!("{pb} of {} Triforce", 8))
+            }
+        }
+        (P::GoldenCoins { coins: ca, stages: sa }, P::GoldenCoins { coins: cb, stages: sb }) => {
+            if cb > ca {
+                Some(format!("{cb} of {} golden coins", 6))
+            } else {
+                milestone(*sa as u16, *sb as u16, 8, 32).then(|| format!("{sb} of {} stages", 32))
+            }
+        }
+        (P::WarRoom { progression: pa, war_room: wa, cos: ca, .. }, P::WarRoom { progression: pb, war_room: wb, cos: cb, .. }) => {
+            if *pb >= 4 && *pa < 4 {
+                Some("Advance Clear".to_string())
+            } else if *pb >= 3 && *pa < 3 {
+                Some("Campaign Clear".to_string())
+            } else if *pb >= 2 && *pa < 2 {
+                Some("Field Training Clear".to_string())
+            } else if wb > wa {
+                Some(format!("{wb} of {} War Room", 20))
+            } else {
+                (cb > ca).then(|| format!("{cb} of {} COs", 11))
+            }
         }
         _ => None,
     };

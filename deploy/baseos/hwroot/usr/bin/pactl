@@ -1,0 +1,84 @@
+#!/bin/sh
+# Minimal pactl shim for pocket-ui on BaseOS H700.
+set -u
+STATE=${BASEOS_STATE:-/tmp}
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+SYS_SOUND=${BASEOS_SYS_SOUND:-/sys/class/sound}
+PROC_ASOUND=${BASEOS_PROC_ASOUND:-/proc/asound}
+pct=$(cat "$STATE/baseos-volume" 2>/dev/null)
+case "$pct" in ''|*[!0-9]*) pct=${BASEOS_FIRST_VOLUME:-60} ;; esac
+[ "$pct" -gt 100 ] && pct=100
+
+usb_audio_card() {
+  [ -d "$SYS_SOUND" ] || return 1
+  _nums=
+  for _d in "$SYS_SOUND"/card[0-9]*; do
+    [ -d "$_d" ] || continue
+    _n=${_d##*/card}
+    case "$_n" in ''|*[!0-9]*) continue ;; esac
+    _nums="${_nums}${_n}
+"
+  done
+  [ -n "$_nums" ] || return 1
+  for _n in $(printf '%s' "$_nums" | sort -n); do
+    _dir="$SYS_SOUND/card$_n"
+    _id=
+    [ -r "$_dir/id" ] && IFS= read -r _id <"$_dir/id" 2>/dev/null || :
+    _id=${_id%"$(printf '\r')"}
+    case "$_id" in
+      audiocodec|ahubhdmi|ahubdam|snddaudio*) continue ;;
+    esac
+    _is_usb=0
+    if [ -f "$PROC_ASOUND/card$_n/usbid" ]; then
+      _is_usb=1
+    elif [ -e "$_dir/device/driver" ]; then
+      _drv=$(readlink -f "$_dir/device/driver" 2>/dev/null || :)
+      case "$_drv" in */snd-usb-audio) _is_usb=1 ;; esac
+    fi
+    if [ "$_is_usb" = 0 ] && [ -e "$_dir/device" ]; then
+      _devp=$(readlink -f "$_dir/device" 2>/dev/null || :)
+      case "$_devp" in */usb[0-9]*/*|*/usb[0-9]*) _is_usb=1 ;; esac
+    fi
+    [ "$_is_usb" = 1 ] || continue
+    for _p in "$_dir"/pcmC"${_n}"D*p; do
+      [ -e "$_p" ] || continue
+      _tail=${_p##*pcmC"${_n}"D}
+      _dev=${_tail%p}
+      case "$_dev" in ''|*[!0-9]*) continue ;; esac
+      printf '%s\n' "$_n"
+      return 0
+    done
+  done
+  return 1
+}
+
+case "${1:-}" in
+  get-sink-volume)
+    if [ -e "$STATE/baseos-muted" ] || [ "$pct" -eq 0 ]; then db=-inf; else db=0.00; fi
+    echo "Volume: front-left: $((pct * 655)) / ${pct}% / $db dB,   front-right: $((pct * 655)) / ${pct}% / $db dB"
+    ;;
+  get-sink-mute)
+    if [ -e "$STATE/baseos-muted" ] || [ "$pct" -eq 0 ]; then echo "Mute: yes"; else echo "Mute: no"; fi
+    ;;
+  get-default-sink)
+    _bt_raw=
+    [ -r "$RUN/bt-audio" ] && IFS= read -r _bt_raw <"$RUN/bt-audio" 2>/dev/null || :
+    _bt_raw=${_bt_raw%"$(printf '\r')"}
+    _bt=
+    case "$_bt_raw" in
+      [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
+        _bt=$(printf '%s' "$_bt_raw" | tr ':' '_')
+        ;;
+    esac
+    if [ -n "$_bt" ]; then
+      echo "bluez_output.${_bt}.1"
+    elif [ "$(cat "$RUN/audio-route" 2>/dev/null)" = ahubhdmi ]; then
+      echo "alsa_output.ahubhdmi"
+    elif _ucard=$(usb_audio_card 2>/dev/null) && [ -n "$_ucard" ]; then
+      echo "alsa_output.usb-baseos.card${_ucard}"
+    else
+      echo "alsa_output.audiocodec"
+    fi
+    ;;
+  *) exit 1 ;;
+esac

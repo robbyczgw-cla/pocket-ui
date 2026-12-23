@@ -209,6 +209,72 @@ pub fn hottest_zone(root: &Path) -> Option<i64> {
     dir_names(&thermal, "thermal_zone").iter().filter_map(|z| read_i64(&thermal.join(z).join("temp"))).max()
 }
 
+/// Maps a controller PWM value (`0..=255`) to a thermal cooling device `cur_state` (`0..=max_state`).
+/// Zero stays zero (off); any non-zero PWM maps to at least `1` so a commanded fan never rounds down to off.
+pub fn pwm_to_cooling_state(pwm: u8, max_state: u32) -> u32 {
+    if pwm == 0 || max_state == 0 {
+        return 0;
+    }
+    (((pwm as u32 * max_state) + 127) / 255).clamp(1, max_state)
+}
+
+/// Maps a thermal cooling device `cur_state` (`0..=max_state`) to the `0..=255` PWM scale.
+pub fn cooling_state_to_pwm(state: i64, max_state: u32) -> u8 {
+    if state <= 0 || max_state == 0 {
+        return 0;
+    }
+    let clamped = (state as u32).min(max_state);
+    ((clamped * 255 + max_state / 2) / max_state).min(255) as u8
+}
+
+/// Rejects CPU/GPU/memory/radio/power cooling devices so `cooling_device0` (`cpufreq-cpu0` on Retroid/Odin/desktop)
+/// is never mistaken for a PWM fan.
+fn is_cooling_fan_type(ty: Option<&str>, name: &str, max_state: u32) -> bool {
+    if let Some(raw) = ty.map(str::trim).filter(|s| !s.is_empty()) {
+        let low = raw.to_ascii_lowercase();
+        const NON_FAN: [&str; 13] = [
+            "cpufreq", "devfreq", "cpu", "gpu", "ddr", "npu", "dram",
+            "wifi", "ath", "regulator", "battery", "charger", "backlight",
+        ];
+        if NON_FAN.iter().any(|bad| low.contains(bad)) {
+            return false;
+        }
+        return low.contains("fan");
+    }
+    // Some stock kernels (such as Allwinner A523 / TG5050) expose the 32-level fan on cooling_device0 without a type file.
+    name == "cooling_device0" && max_state == 31
+}
+
+/// A direct thermal cooling-device fan below `root` (e.g. TrimUI Smart Pro S `/sys/class/thermal/cooling_device0`
+/// with `cur_state` in `0..=31`). Returns `(dir, max_state)`.
+pub fn cooling_fan_dir(root: &Path) -> Option<(PathBuf, u32)> {
+    let thermal = root.join("sys/class/thermal");
+    for name in dir_names(&thermal, "cooling_device") {
+        let dir = thermal.join(&name);
+        if !dir.join("cur_state").exists() {
+            continue;
+        }
+        let Some(max_state) = read_i64(&dir.join("max_state")).and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0) else {
+            continue;
+        };
+        let ty = read_trim(&dir.join("type"));
+        if is_cooling_fan_type(ty.as_deref(), &name, max_state) {
+            return Some((dir, max_state));
+        }
+    }
+    None
+}
+
+/// Current fan duty on the `0..=255` scale from `hwmon/pwmfan/pwm1` or a thermal `cooling_device*/cur_state`.
+pub fn fan_pwm_at(root: &Path) -> Option<i64> {
+    if let Some(pwm) = fan_dir(root).and_then(|d| read_i64(&d.join("pwm1"))) {
+        return Some(pwm);
+    }
+    let (dir, max_state) = cooling_fan_dir(root)?;
+    let cur = read_i64(&dir.join("cur_state"))?;
+    Some(cooling_state_to_pwm(cur, max_state) as i64)
+}
+
 /// The fan's hwmon directory below `root`: the `pwmfan`, else any with a `fan1_input`.
 pub fn fan_dir(root: &Path) -> Option<PathBuf> {
     let hwmon = root.join("sys/class/hwmon");
@@ -248,7 +314,7 @@ impl Readout {
         Readout {
             hottest,
             fan_rpm: fan_dir.as_ref().and_then(|d| read_i64(&d.join("fan1_input"))),
-            fan_pwm: fan_dir.as_ref().and_then(|d| read_i64(&d.join("pwm1"))),
+            fan_pwm: fan_pwm_at(root),
             fan_starts: crate::power::fan_trips(root).first().copied(),
             curve: None,
             clusters,
@@ -783,5 +849,24 @@ mod tests {
     fn the_demo_numbers_are_complete() {
         let d = Readout::demo();
         assert!(d.temperature().is_some() && d.fan().is_some() && d.cpu().is_some() && d.battery().is_some());
+    }
+
+    #[test]
+    fn readout_reads_cooling_device0_and_thermal_zones_0_and_5() {
+        let root = dir("readout-cooling0");
+        put(&root, "sys/class/thermal/cooling_device0/cur_state", "16\n");
+        put(&root, "sys/class/thermal/cooling_device0/max_state", "31\n");
+        put(&root, "sys/class/thermal/thermal_zone0/temp", "54000\n");
+        put(&root, "sys/class/thermal/thermal_zone5/temp", "61500\n");
+        let r = Readout::read(&root, &root.join("bat"));
+        assert_eq!(r.hottest, Some(61_500));
+        assert_eq!(r.fan_rpm, None);
+        assert_eq!(r.fan_pwm, Some(132));
+        assert_eq!(r.fan().as_deref(), Some("52%"));
+
+        // Non-fan cooling_device0 (e.g. cpufreq-cpu0 on Retroid/H700) is ignored.
+        put(&root, "sys/class/thermal/cooling_device0/type", "cpufreq-cpu0\n");
+        assert_eq!(cooling_fan_dir(&root), None);
+        assert_eq!(fan_pwm_at(&root), None);
     }
 }

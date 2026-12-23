@@ -1410,14 +1410,15 @@ pub const FANLESS_NAMES: [(&str, &str); 12] = [
 
 /// Names with "Pocket" in them that the Brick keeps in every language, by the word before it ("Retroid Pocket", "Neo Geo
 /// Pocket", "Game Boy Pocket", "MiniLoong Pocket 1") and the words after it ("Pocket Sync", a feature's name on every handheld;
-/// "Pocket Monsters", the games; "Pocket Mini", "Pocket CD Demo", ...). Brick check 07.12.2026: the Pokémon story said
-/// "Brick Monsters".
+/// "Pocket TV", the screensaver; "Pocket Monsters", the games; "Pocket Mini", "Pocket CD Demo", ...). The Pokémon story said
+/// "Brick Monsters", and Cozy extras said "Brick TV". A new name with "Pocket" in it fails
+/// `every_pocket_name_in_the_english_lines_is_known_to_the_brick` until it is listed here.
 #[cfg(feature = "brick")]
 pub const BRICK_KEEPS_BEFORE: &[&str] = &["Retroid ", "Geo ", "Boy ", "GB ", "MiniLoong ", "MINILOONG "];
 #[cfg(feature = "brick")]
 pub const BRICK_KEEPS_AFTER: &[&str] = &[
-    " Sync", " Monsters", " Mini", " Classic", " Flip", " Nova", " Two", " CD", " Demo", " Fighter", " Color", " Colour",
-    " Gamepad", " Controller",
+    " Sync", " TV", " UI", " Monsters", " Mini", " Classic", " Flip", " Nova", " Duo", " Max", " DS", " Two", " CD", " Demo",
+    " Fighter", " Color", " Colour", " Gamepad", " Controller",
 ];
 
 /// The Brick's own name where a line calls the handheld "the Pocket" (the Mini V2's word, in every language: "this Pocket",
@@ -1425,6 +1426,12 @@ pub const BRICK_KEEPS_AFTER: &[&str] = &[
 /// called Pocket keep it: "Retroid Pocket 5", "Neo Geo Pocket", "Game Boy Pocket", "GB Pocket", PocketCore, Pocket5.
 #[cfg(feature = "brick")]
 pub fn brick_words(s: &str) -> String {
+    words_for(s, crate::brick_profile::board().unwrap_or(crate::brick_profile::Board::Brick).word())
+}
+
+/// `brick_words` with the handheld's own word given (`Board::word`).
+#[cfg(feature = "brick")]
+fn words_for(s: &str, word: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(at) = rest.find("Pocket") {
@@ -1446,7 +1453,7 @@ pub fn brick_words(s: &str) -> String {
             Some(c) => !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             None => true,
         };
-        out.push_str(if !named && word_starts && word_ends { crate::brick_profile::board().unwrap_or(crate::brick_profile::Board::Brick).word() } else { "Pocket" });
+        out.push_str(if !named && word_starts && word_ends { word } else { "Pocket" });
         rest = after;
     }
     out.push_str(rest);
@@ -2644,7 +2651,7 @@ mod brick_tests {
     fn names_with_pocket_in_them_stay_on_the_brick() {
         const NAMES: &[&str] = &[
             "Pocket Monsters", "Neo Geo Pocket", "Game Boy Pocket", "GB Pocket", "Pocket Sync", "PocketStation", "Retroid Pocket",
-            "MiniLoong Pocket", "MINILOONG Pocket", "Pocket CD Demo", "Pocket Demo", "Pocket Fighter", "PocketCore", "Pocket5",
+            "MiniLoong Pocket", "MINILOONG Pocket", "Pocket TV", "Pocket UI", "Pocket Duo", "Pocket Max", "Pocket CD Demo", "Pocket Demo", "Pocket Fighter", "PocketCore", "Pocket5",
             "Pocket6", "Pocket Mini", "Pocket Classic", "Pocket 5", "Pocket 6", "Pocket 2", "Pocket Two", "ポケットモンスター",
         ];
         assert_eq!(brick_words("Pocket Monsters Red and Green came out in 1996 on this Pocket."), "Pocket Monsters Red and Green came out in 1996 on this Brick.");
@@ -2672,6 +2679,51 @@ mod brick_tests {
         }
         assert!(seen > 1000, "read the tables and sources ({seen} lines)");
         assert!(bad.is_empty(), "{} names changed on the Brick:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Pocket TV is the screensaver's name on every handheld: on a TrimUI it read "Brick TV" and "Smart Pro TV" in Cozy extras,
+    /// the tour and the path to it. The handheld's own word (`Board::word`) comes in where a line means the handheld.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn pocket_tv_keeps_its_name_on_every_trimui_in_every_language() {
+        for word in crate::brick_profile::Board::ALL.map(crate::brick_profile::Board::word) {
+            for line in ["Pocket TV", "Settings › Look › Cozy extras › Pocket TV", "Start Pocket TV now", "Pocket TV를 미리 봅니다", "Pocket TVより"] {
+                assert_eq!(words_for(line, word), line, "{word}");
+            }
+            assert_eq!(words_for("Pocket TV on this Pocket", word), format!("Pocket TV on this {word}"));
+            for (lang, table) in [("de", DE), ("es", ES), ("pt", PT), ("fr", FR), ("it", IT), ("ko", KO), ("zh", ZH), ("ja", JA), ("vi", VI)] {
+                for line in table.lines().filter(|l| l.contains("Pocket TV")) {
+                    let shown = words_for(line, word);
+                    assert!(!shown.contains(&format!("{word} TV")), "{lang}: {shown}");
+                }
+            }
+        }
+    }
+
+    /// Any other name with "Pocket" in it, too: in the English lines "Pocket" with a capitalised word after it is a name, and a
+    /// new one the Brick doesn't know would lose its "Pocket" there without a word (as Pocket TV did).
+    #[cfg(feature = "brick")]
+    #[test]
+    fn every_pocket_name_in_the_english_lines_is_known_to_the_brick() {
+        // Syncthing's folder labels: never painted by pocket-ui.
+        const LABELS: &[&str] = &["Pocket PS2 memory cards", "Pocket GameCube memory cards", "Pocket Wii saves", "Pocket 3DS saves", "Pocket BIOS"];
+        let keep = include_str!("../assets/i18n/keep.txt");
+        let lines = [DE, ES, PT, FR, IT, KO, ZH, JA, VI].into_iter().flat_map(str::lines).filter_map(|l| l.split('\t').next()).chain(keep.lines());
+        let (mut names, mut bad) = (0, std::collections::BTreeSet::new());
+        for line in lines.filter(|l| !LABELS.contains(l)) {
+            for (at, _) in line.match_indices("Pocket ") {
+                let next = &line[at + "Pocket ".len()..];
+                if next.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    names += 1;
+                    let end = line.len() - next.len() + next.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(next.len());
+                    if !words_for(&line[..end], "Brick").ends_with(&line[at..end]) {
+                        bad.insert(line);
+                    }
+                }
+            }
+        }
+        assert!(names > 50, "read the tables ({names} names)");
+        assert!(bad.is_empty(), "add the name to BRICK_KEEPS_AFTER: {bad:#?}");
     }
 
     /// The pause menu's Performance note on a real Brick (2026-11-07) still sent players to "Performance & fan",

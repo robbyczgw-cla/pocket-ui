@@ -26,6 +26,8 @@ pub mod n64_header;
 pub mod game_profiles_data;
 /// Automatic per-device and per-game compatibility profile resolution (`game_profiles`).
 pub mod game_profiles;
+/// Mystery Box 5-minute discovery mode state machine (`mystery_box`).
+pub mod mystery_box;
 /// Capability-based handheld profiles shared by Android and Linux (`handheld_profile`).
 pub mod handheld_profile;
 /// Screen scaling's start value per console and screen: Integer, or Aspect where Integer leaves much black (`smart_scale`).
@@ -64,6 +66,8 @@ pub mod android_psp_memstick;
 pub mod lower_deck;
 /// The companion deck on a dual-screen handheld's lower display while a one-screen game of our player runs: save slots, quick actions and live achievements.
 pub mod companion_deck;
+/// Shared schema-v2 reading bookmark persistence for Linux and Android dual-screen guide readers.
+pub mod guide_bookmark;
 /// A game's start view (its cover, title and "Starting…" on black): Android's player and the Handheld view's hand-over to it.
 pub mod launch_start;
 #[cfg(any(target_os = "android", test))]
@@ -99,6 +103,9 @@ mod case_knows_rpg_tests;
 
 #[cfg(test)]
 mod case_knows_more_tests;
+
+#[cfg(test)]
+mod case_knows_card_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod pad_axes_tests;

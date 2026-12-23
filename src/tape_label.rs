@@ -11,7 +11,7 @@
 //! written in the interface's title face on the same tape: never an empty label.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::cabinet_art::Pic;
 use crate::gfx::{mix, Canvas};
@@ -32,14 +32,32 @@ pub const INSERT: u32 = 0xe9e5da;
 /// The blank label recess of a cartridge with no label: the plastic a little darker (`media::game_pic`).
 pub const RECESS_DARKEN: u32 = 26;
 
-fn font() -> &'static fontdue::Font {
-    static F: OnceLock<fontdue::Font> = OnceLock::new();
-    F.get_or_init(|| fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default()).expect("Caveat Brush"))
+static FONT_CACHE: Mutex<Option<Arc<fontdue::Font>>> = Mutex::new(None);
+static TAPE_CACHE: Mutex<Option<Option<Arc<crate::system_art::Sprite>>>> = Mutex::new(None);
+static GLYPH_CACHE: Mutex<Option<HashMap<(char, u32), Arc<Glyph>>>> = Mutex::new(None);
+
+fn font() -> Arc<fontdue::Font> {
+    let mut g = FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(|| Arc::new(fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default()).expect("Caveat Brush"))).clone()
 }
 
-fn tape() -> Option<&'static crate::system_art::Sprite> {
-    static T: OnceLock<Option<crate::system_art::Sprite>> = OnceLock::new();
-    T.get_or_init(|| crate::system_art::decode(TAPE)).as_ref()
+fn tape() -> Option<Arc<crate::system_art::Sprite>> {
+    let mut g = TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(|| crate::system_art::decode(TAPE).map(Arc::new)).clone()
+}
+
+/// Whether the homemade-label font or tape texture is currently cached in memory.
+pub fn is_loaded() -> bool {
+    FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        || TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Releases the cached Caveat Brush font (~2 MiB), tape texture, and rasterized glyph cache.
+/// Subsequent calls reload them on demand with identical rendering.
+pub fn forget_cache() {
+    *FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *GLYPH_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The number every random choice of a game's label comes from: its name, case and spaces at the ends aside.
@@ -103,14 +121,20 @@ pub fn hand(title: &str) -> Hand {
 
 type Glyph = (fontdue::Metrics, Vec<u8>);
 
-fn glyph(c: char, px: u32) -> std::sync::Arc<Glyph> {
-    static CACHE: OnceLock<Mutex<HashMap<(char, u32), std::sync::Arc<Glyph>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+fn glyph(c: char, px: u32) -> Arc<Glyph> {
+    let mut g = GLYPH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
     if map.len() > 6000 {
         map.clear();
     }
-    map.entry((c, px)).or_insert_with(|| std::sync::Arc::new(font().rasterize(c, px as f32))).clone()
+    if let Some(hit) = map.get(&(c, px)) {
+        return hit.clone();
+    }
+    drop(g);
+    let built = Arc::new(font().rasterize(c, px as f32));
+    let mut g = GLYPH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    map.entry((c, px)).or_insert(built).clone()
 }
 
 /// Whether the hand font has a letter for `c` (spaces count as written).
@@ -472,7 +496,8 @@ fn put(p: &mut Pic, piece: &Piece, (cx, cy): (f32, f32), deg: f32, shadow: f32, 
     let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let (pw, ph) = (piece.w, piece.h);
     let (fw, fh) = (pw as f32, ph as f32);
-    let tex = tape();
+    let tex_arc = tape();
+    let tex = tex_arc.as_deref();
     let scale = tex.map_or(1.0, |t| t.h as f32 / fh);
     // The writing's cover at (u, v), between its pixels (0 to 255); 0 at once where its four pixels are bare.
     let ink_at = |u: f32, v: f32| -> u32 {

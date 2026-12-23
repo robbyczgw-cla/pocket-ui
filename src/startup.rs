@@ -134,6 +134,16 @@ pub fn clock_ms() -> f64 {
     ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1e6
 }
 
+/// Seconds since the kernel started (`/proc/uptime`'s first number), for boot timing lines that line up with the start
+/// script's `boot.log` marks. None where there is no such file.
+pub fn uptime_secs() -> Option<f64> {
+    parse_uptime(&std::fs::read_to_string("/proc/uptime").ok()?)
+}
+
+fn parse_uptime(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)
+}
+
 /// A slow-load signal on the runtime tmpfs, shared by pocket-core and pocket-ui.
 pub fn loading_path() -> std::path::PathBuf {
     std::env::temp_dir().join("pocket-core.loading")
@@ -568,5 +578,14 @@ mod tests {
         let marks = [("a", t0 + Duration::from_millis(5)), ("b", t0 + Duration::from_millis(12)), ("c", t0 + Duration::from_millis(12))];
         let s = steps(t0, &marks);
         assert_eq!(s, vec![("a", Duration::from_millis(5)), ("b", Duration::from_millis(7)), ("c", Duration::ZERO)]);
+    }
+
+    #[test]
+    fn uptime_is_the_first_number_of_proc_uptime() {
+        assert_eq!(parse_uptime("3.62 5.10\n"), Some(3.62));
+        assert_eq!(parse_uptime("12345.67 1.00"), Some(12345.67));
+        assert_eq!(parse_uptime(""), None);
+        assert_eq!(parse_uptime("x 1"), None);
+        assert_eq!(parse_uptime("-1 1"), None);
     }
 }

@@ -1418,3 +1418,69 @@ fn smart_shelf_names_the_lens_made_follow_the_language_and_typed_names_stay() {
     assert_eq!(read("Racing", &racing), "Racing");
     assert_eq!(read("Racing 2", &racing), "Racing 2");
 }
+
+#[test]
+fn mystery_box_draws_only_unplayed_non_hidden_games_and_never_repeats_in_chain() {
+    let cat = catalog(&NoFeel);
+    let mut p = Player::default();
+    // Mark first half of works with various played states: Playing, Completed, Dropped, or play-time evidence.
+    let mut played_works = std::collections::HashSet::new();
+    for (i, w) in cat.works.iter().enumerate() {
+        let g = w[0] as usize;
+        let path = cat.games[g].path.clone();
+        match i % 5 {
+            0 => {
+                p.meta.entry(path.to_string_lossy().into_owned()).or_default().status = Status::Playing;
+                played_works.insert(i);
+            }
+            1 => {
+                p.meta.entry(path.to_string_lossy().into_owned()).or_default().status = Status::Completed;
+                played_works.insert(i);
+            }
+            2 => {
+                p.meta.entry(path.to_string_lossy().into_owned()).or_default().status = Status::Dropped;
+                played_works.insert(i);
+            }
+            3 => {
+                // Save/play evidence without explicit status change must STILL be excluded as played!
+                p.played.insert(path);
+                played_works.insert(i);
+            }
+            _ => {}
+        }
+    }
+    let ix = Index::build(cat.clone(), user_state(&cat, &p));
+    let offer = offer_all();
+    let total_unplayed = ix.mystery_box_unplayed_count(&offer);
+    assert!(total_unplayed > 0, "fixture must have unplayed works");
+
+    // Draw the entire chain: every single pick must be strictly unplayed and never repeat!
+    let mut rng = surprise::Rng::new(42);
+    let mut seen_paths = Vec::new();
+    let mut seen_works = std::collections::HashSet::new();
+    for _ in 0..total_unplayed {
+        let g = ix
+            .mystery_box_pick(&mut rng, &offer, &seen_paths, &mut |_| true)
+            .expect("unplayed game remains");
+        let w = ix.catalog.work_of[g] as usize;
+        assert!(!played_works.contains(&w), "played work {w} must never be drawn");
+        assert_eq!(ix.user.games[g].status, Status::NotStarted);
+        assert!(!ix.user.games[g].ever_played());
+        assert!(seen_works.insert(w), "work {w} must never repeat in the same chain");
+        seen_paths.push(ix.catalog.games[g].path.clone());
+    }
+
+    // Once all unplayed works have been seen: honest Miss::NoUnplayed (never sneaks in played games!).
+    assert_eq!(
+        ix.mystery_box_pick(&mut rng, &offer, &seen_paths, &mut |_| true),
+        Err(justplay::Miss::NoUnplayed),
+        "must return NoUnplayed instead of drawing played games"
+    );
+
+    // Hidden games are also strictly excluded.
+    let hide_all = justplay::Offer { allowed: &|_| false, heavy: &|_| false };
+    assert_eq!(
+        ix.mystery_box_pick(&mut rng, &hide_all, &[], &mut |_| true),
+        Err(justplay::Miss::NoGames)
+    );
+}

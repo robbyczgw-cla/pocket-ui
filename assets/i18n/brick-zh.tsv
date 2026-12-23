@@ -120,3 +120,6 @@ Fast-forwards games while down; keeps your shortcut setting intact.	拨下时快
 Turns Night light on while down; restores your mode and schedule when up.	拨下时开启夜间护眼；拨回后恢复你的模式和定时计划。
 Turns all Brick lights off while down; restores your colours and effects when up.	拨下时关闭全部 Brick 灯光；拨回后恢复你的颜色和灯效。
 Leaves the switch inactive.	不启用此开关。
+Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	桌面充电模式开启时呈现温暖缓慢的烛光灯效，拨动 FN 开关可立即关闭。
+Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	桌面充电模式开启时保持所选灯光，拨动 FN 开关可立即关闭。
+Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	桌面充电模式开启时关闭灯光，唤醒书架后自动恢复。

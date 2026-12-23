@@ -166,6 +166,11 @@ struct Stored {
     #[cfg(feature = "brick")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     power_button: Option<String>,
+    /// The TrimUI card's own Sleep after (minutes, 0 for never). Apart from `sleep_after_min`, which every version without
+    /// idle sleep on that card wrote as 0 for everyone; missing = `Stored::sleep_after_for`.
+    #[cfg(feature = "brick")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_sleep_after_min: Option<u32>,
     /// `Swivel`'s word; missing = Sleep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swivel: Option<String>,
@@ -182,16 +187,33 @@ impl Stored {
             find(&self.short_press).unwrap_or_default()
         }
     }
+
+    /// Sleep after as kept: on the TrimUI card its own key. A file from before that key gets the default every handheld has,
+    /// unless its player had chosen Screen off for the power button: someone who turned real sleep down keeps the dark
+    /// screen until they set a time.
+    fn sleep_after_for(&self, brick_card: bool) -> Option<u32> {
+        if !brick_card {
+            return self.sleep_after_min.map_or(SLEEP_AFTER_DEFAULT, never_is_zero);
+        }
+        match self.card_sleep_after_min {
+            Some(minutes) => never_is_zero(minutes),
+            None if self.short_press_for(true) == ShortPress::ScreenOff => None,
+            None => SLEEP_AFTER_DEFAULT,
+        }
+    }
 }
 
 /// The Brick's power button before the player chooses (`Stored::power_button`).
 #[cfg(feature = "brick")]
 pub const BRICK_POWER_DEFAULT: ShortPress = ShortPress::Sleep;
 
-/// The Brick's own card: its power button can sleep for real (`brick-suspend`) or only turn the screen off.
-#[cfg(feature = "brick")]
+/// The TrimUI handhelds' own card: it sleeps for real (`brick-suspend`), by the power button (which can also only turn the
+/// screen off) and Sleep after a while in the dark. Under a host's card, and on every other device: false.
 pub fn brick_choice() -> bool {
-    crate::device::brick() && crate::brick_profile::standalone()
+    #[cfg(feature = "brick")]
+    return crate::device::brick() && crate::brick_profile::standalone();
+    #[cfg(not(feature = "brick"))]
+    false
 }
 
 /// What the Brick's short press does now, for the pages that only show it (power menu): set by `Sleep` with its config.
@@ -234,6 +256,9 @@ impl From<Stored> for Config {
         };
         Config {
             screen_off,
+            #[cfg(feature = "brick")]
+            sleep_after: s.sleep_after_for(brick_choice()),
+            #[cfg(not(feature = "brick"))]
             sleep_after: s.sleep_after_min.map_or(SLEEP_AFTER_DEFAULT, never_is_zero),
             off_after: match s.off_after_min { Some(m) => never_is_zero(m), None => s.off_after.map(|h| h.saturating_mul(60)) },
             #[cfg(feature = "brick")]
@@ -258,6 +283,8 @@ impl From<Config> for Stored {
             hold: Some(c.hold.key().into()),
             #[cfg(feature = "brick")]
             power_button: brick_choice().then(|| c.short_press.key().into()),
+            #[cfg(feature = "brick")]
+            card_sleep_after_min: brick_choice().then(|| c.sleep_after.unwrap_or(0)),
             swivel: Some(c.swivel.key().into()),
         }
     }
@@ -337,16 +364,25 @@ pub fn no_sleep() -> &'static str {
     NO_SLEEP
 }
 const SCREEN_ONLY_ROWS: [Row; 3] = [Row::ScreenOff, Row::SwitchOff, Row::ShortPress];
+/// The TrimUI card: Sleep after too; holding the power key is always the power menu there.
+const CARD_ROWS: [Row; 4] = [Row::ScreenOff, Row::SleepAfter, Row::SwitchOff, Row::ShortPress];
 /// The RG Rotate (screen-only, with a swivel): its row after the times, before the power button's heading.
 pub const ROTATE_ROWS: [Row; 4] = [Row::ScreenOff, Row::SwitchOff, Row::Swivel, Row::ShortPress];
 
 pub fn rows() -> &'static [Row] {
-    rows_for(crate::device::current())
+    rows_on(crate::device::current(), brick_choice())
 }
 
 /// The page's rows on `device`: the Swivel closed row only where the lid switch turns the screen (the RG Rotate).
 pub fn rows_for(device: &crate::device::Device) -> &'static [Row] {
-    if device.lid_turns_screen() && device.screen_off_only() {
+    rows_on(device, false)
+}
+
+/// `rows_for`; `own_card`: `brick_choice`.
+fn rows_on(device: &crate::device::Device, own_card: bool) -> &'static [Row] {
+    if own_card {
+        &CARD_ROWS
+    } else if device.lid_turns_screen() && device.screen_off_only() {
         &ROTATE_ROWS
     } else if device.screen_off_only() {
         &SCREEN_ONLY_ROWS
@@ -380,15 +416,15 @@ impl Row {
 
 impl Config {
     /// Ignore old suspend/button settings on SM8550; keep the user's explicit power-off time.
-    pub fn for_device(mut self, screen_only: bool) -> Self {
+    pub fn for_device(self, screen_only: bool) -> Self {
+        self.for_card(screen_only, brick_choice())
+    }
+
+    /// `for_device`; `own_card`: `brick_choice`. That card sleeps for real, so the player's Sleep after and short press stay.
+    pub fn for_card(mut self, screen_only: bool, own_card: bool) -> Self {
         if screen_only {
-            self.sleep_after = None;
-            // The Brick's own card keeps the player's choice (`BRICK_POWER_DEFAULT`); idle still only turns the screen off.
-            #[cfg(feature = "brick")]
-            let keep = brick_choice();
-            #[cfg(not(feature = "brick"))]
-            let keep = false;
-            if !keep {
+            if !own_card {
+                self.sleep_after = None;
                 self.short_press = ShortPress::ScreenOff;
             }
             self.hold = Hold::Menu;
@@ -399,11 +435,8 @@ impl Config {
     /// The row can be changed on this device (the power button's rows are fixed where it only turns the screen off).
     pub fn adjustable(row: Row) -> bool {
         let fixed = match row {
-            Row::SleepAfter | Row::Hold => true,
-            #[cfg(feature = "brick")]
-            Row::ShortPress => !brick_choice(),
-            #[cfg(not(feature = "brick"))]
-            Row::ShortPress => true,
+            Row::Hold => true,
+            Row::SleepAfter | Row::ShortPress => !brick_choice(),
             _ => false,
         };
         !(fixed && crate::device::current().screen_off_only())
@@ -751,6 +784,36 @@ mod tests {
         assert!(screen.explain(Row::ShortPress).contains("keep running"));
         assert!(Config { hold: Hold::Sleep, ..Config::default() }.explain(Row::Hold).contains("Quick settings"));
     }
+
+    /// The TrimUI card sleeps from idle too: Sleep after is on its page and its choice stays; the other screen-only handhelds
+    /// have no such row and no such time.
+    #[test]
+    fn the_trimui_card_has_sleep_after_and_keeps_its_choice() {
+        let rotate = crate::device::from_override("rgrotate");
+        assert_eq!(rows_on(&rotate, true), &[Row::ScreenOff, Row::SleepAfter, Row::SwitchOff, Row::ShortPress]);
+        assert!(!rows_on(&rotate, false).contains(&Row::SleepAfter));
+        let c = Config { sleep_after: Some(5), hold: Hold::Sleep, ..Config::default() };
+        let card = c.for_card(true, true);
+        assert_eq!((card.sleep_after, card.short_press, card.hold), (Some(5), ShortPress::Sleep, Hold::Menu));
+        assert_eq!(c.for_card(true, false).sleep_after, None);
+    }
+
+    /// Every version without idle sleep on the TrimUI card wrote "sleep_after_min": 0 there: nobody chose that Never. Such a
+    /// file gets the default, one whose player chose Screen off for the power button stays without, and a choice made on the
+    /// row (Never too) is kept on its own key.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn an_older_trimui_file_sleeps_from_idle_unless_real_sleep_was_turned_down() {
+        let after = |json: &str| serde_json::from_str::<Stored>(json).unwrap().sleep_after_for(true);
+        assert_eq!(after(r#"{"screen_off_secs":120,"sleep_after_min":0,"short_press":"sleep","power_button":"sleep"}"#), SLEEP_AFTER_DEFAULT);
+        assert_eq!(after(r#"{"screen_off_secs":120,"sleep_after_min":0,"short_press":"screen_off"}"#), SLEEP_AFTER_DEFAULT, "0.3.x: no choice");
+        assert_eq!(after(r#"{"sleep_after_min":0,"power_button":"screen_off"}"#), None);
+        assert_eq!(after(r#"{"power_button":"screen_off","card_sleep_after_min":5}"#), Some(5));
+        assert_eq!(after(r#"{"power_button":"sleep","card_sleep_after_min":0}"#), None, "Never, chosen");
+        let other: Stored = serde_json::from_str(r#"{"sleep_after_min":0}"#).unwrap();
+        assert_eq!(other.sleep_after_for(false), None, "other handhelds read their own key");
+    }
+
     /// 0.4: Sleep is the Brick's default (the power key wake was confirmed on a real Brick, 08.11.). A 0.3.x file, whose
     /// "screen_off" was forced on everyone, gets it too; a player's own choice of Screen off stays.
     #[cfg(feature = "brick")]

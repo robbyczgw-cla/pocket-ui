@@ -131,7 +131,7 @@ def fetch(url):
 def configure():
     pm = Path(os.environ["BRICK_PORTMASTER_HOME"])
     card = Path(os.environ.get("BRICK_CARD", "/mnt/SDCARD"))
-    ports = card / "Roms/ports"
+    ports = Path(os.environ["BRICK_PORTS_DIR"]) if os.environ.get("BRICK_PORTS_DIR") else card / "Roms/ports"
     ports.mkdir(parents=True, exist_ok=True)
     os.environ.update(HM_TOOLS_DIR=str(pm.parent), HM_PORTS_DIR=str(ports), HM_SCRIPTS_DIR=str(ports))
     # Avoid the upstream /tmp default: port downloads and unpacking may exceed the device RAM.

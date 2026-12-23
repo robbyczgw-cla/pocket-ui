@@ -296,6 +296,33 @@ fn the_brick_card_listens_on_loopback_when_tailscale_runs_in_userspace() {
     assert_eq!(me.addrs, ["100.70.1.10".parse::<IpAddr>().unwrap(), "fd7a:115c:a1e0::1".parse().unwrap()], "only tailnet addresses count");
 }
 
+/// BaseOS runs the card's own tailscaled too, in userspace when its kernel brings no tunnel: the companion listens on
+/// 127.0.0.1 for it there as on the Brick's card. Red before: only the Brick's card did, and the tailnet never reached
+/// the companion on BaseOS.
+#[test]
+#[cfg(feature = "brick")]
+fn baseos_listens_on_loopback_for_userspace_tailscale() {
+    const CHILD: &str = "POCKETUI_TEST_BASEOS_TS_LOOPBACK";
+    let wifi = Iface { name: "wlan0".into(), addr: "192.168.7.7".parse().unwrap(), index: 3 };
+    let lo = Iface { name: "lo".into(), addr: "127.0.0.1".parse().unwrap(), index: 1 };
+    if std::env::var_os(CHILD).is_some() {
+        let plan = net::plan_here(&[lo, wifi], 80);
+        assert_eq!(plan[0].addr, "127.0.0.1:80".parse::<SocketAddr>().unwrap(), "{plan:?}");
+        assert!(net::is_userspace(&plan[0]) && plan.len() == 2, "{plan:?}");
+        return;
+    }
+    assert!(net::plan_here(&[lo, wifi], 80).iter().all(|l| !net::is_userspace(l)), "elsewhere no loopback listener");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["web::tests::baseos_listens_on_loopback_for_userspace_tailscale", "--exact"])
+        .env(CHILD, "1")
+        .env("POCKETUI_HOST", "baseos")
+        .env("POCKETUI_DEVICE", "rg35xx-plus")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+}
+
 // --- pairing, sessions, CSRF -----------------------------------------------------------------------------------
 
 #[test]

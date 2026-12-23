@@ -168,9 +168,16 @@ pub fn plan_on(ifaces: &[Iface], port: u16, wifi: &str) -> Vec<Listen> {
 }
 
 /// The name the Pocket has on the Wi-Fi by mDNS ("sm8250.local"), when avahi-daemon runs: from its process title
-/// (`avahi-daemon: running [SM8250.local]`), which carries the name it really got (`-2` after a clash). None without it.
+/// (`avahi-daemon: running [SM8250.local]`), which carries the name it really got (`-2` after a clash). When
+/// avahi-daemon runs with `--no-proc-title` (as on BaseOS), falls back to the system hostname (`<host>.local`).
 pub fn mdns_name() -> Option<String> {
-    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+    mdns_name_under(Path::new("/"))
+}
+
+/// Pure, testable core of [`mdns_name`] rooted at `root`.
+pub fn mdns_name_under(root: &Path) -> Option<String> {
+    let mut no_proc_title = false;
+    for e in std::fs::read_dir(root.join("proc")).ok()?.flatten() {
         let name = e.file_name();
         if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
@@ -182,6 +189,24 @@ pub fn mdns_name() -> Option<String> {
         let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
         if let Some(n) = mdns_from_title(&String::from_utf8_lossy(&cmd)) {
             return Some(n);
+        }
+        if cmd.split(|&b| b == 0).any(|arg| arg == b"--no-proc-title") {
+            no_proc_title = true;
+        }
+    }
+    if no_proc_title {
+        for rel in ["proc/sys/kernel/hostname", "run/hostname"] {
+            if let Ok(raw) = std::fs::read_to_string(root.join(rel)) {
+                let host = raw.trim().to_ascii_lowercase();
+                if !host.is_empty()
+                    && host.len() <= 63
+                    && !host.starts_with('-')
+                    && !host.ends_with('-')
+                    && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return Some(format!("{host}.local"));
+                }
+            }
         }
     }
     None
@@ -208,11 +233,12 @@ pub fn plan_userspace(ifaces: &[Iface], port: u16) -> Vec<Listen> {
     plan
 }
 
-/// The plan for this device: `plan_userspace` on the Brick's own card, `plan` everywhere else.
+/// The plan for this device: `plan_userspace` where the card runs its own tailscaled (`remote::own_card`: the Brick's own
+/// card, BaseOS), `plan` everywhere else.
 #[cfg(feature = "brick")]
 pub fn plan_here(ifaces: &[Iface], port: u16) -> Vec<Listen> {
     #[cfg(feature = "brick")]
-    if crate::brick_profile::standalone() {
+    if crate::remote::own_card() {
         return plan_userspace(ifaces, port);
     }
     plan(ifaces, port)
@@ -552,4 +578,45 @@ fn get_unix(socket: &Path, path: &str) -> Result<String, String> {
         return Err(format!("tailscaled: {status}"));
     }
     Ok(body.to_string())
+}
+
+#[cfg(test)]
+mod mdns_tests {
+    use super::*;
+    use crate::testutil::TestDir;
+
+    #[test]
+    fn mdns_name_supports_no_proc_title_and_passes_host_allowed() {
+        let root = TestDir::new("mdns-no-proc-title");
+        std::fs::create_dir_all(root.join("proc/42")).unwrap();
+        std::fs::write(root.join("proc/42/comm"), "avahi-daemon\n").unwrap();
+        std::fs::write(
+            root.join("proc/42/cmdline"),
+            b"/usr/sbin/avahi-daemon\0--daemonize\0--no-drop-root\0--no-proc-title\0",
+        )
+        .unwrap();
+        assert_eq!(mdns_name_under(&root), None, "no hostname file yet");
+
+        std::fs::create_dir_all(root.join("proc/sys/kernel")).unwrap();
+        std::fs::write(root.join("proc/sys/kernel/hostname"), "RG35XXPlus\n").unwrap();
+        let name = mdns_name_under(&root).expect("fallback to kernel hostname");
+        assert_eq!(name, "rg35xxplus.local");
+        assert!(
+            host_allowed("rg35xxplus.local", std::slice::from_ref(&name), &[]),
+            "browser Host header for .local must be accepted instead of HTTP 421"
+        );
+        assert!(!host_allowed("evil.example", std::slice::from_ref(&name), &[]));
+
+        // Fallback to /run/hostname when /proc/sys/kernel/hostname is absent or invalid.
+        std::fs::remove_file(root.join("proc/sys/kernel/hostname")).unwrap();
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::write(root.join("run/hostname"), "pocket-rg40xxv\n").unwrap();
+        assert_eq!(mdns_name_under(&root).as_deref(), Some("pocket-rg40xxv.local"));
+
+        // Process title (e.g. clash suffix -2.local) still wins over --no-proc-title fallback.
+        std::fs::create_dir_all(root.join("proc/99")).unwrap();
+        std::fs::write(root.join("proc/99/comm"), "avahi-daemon\n").unwrap();
+        std::fs::write(root.join("proc/99/cmdline"), b"avahi-daemon: running [SM8250-2.local]\0").unwrap();
+        assert_eq!(mdns_name_under(&root).as_deref(), Some("sm8250-2.local"));
+    }
 }

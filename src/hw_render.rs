@@ -174,6 +174,10 @@ unsafe extern "C" fn clear_thread_waits(_clear: c_uint, _data: *mut c_void) -> b
     true
 }
 
+fn gles_only() -> bool {
+    cfg!(feature = "brick") && std::env::var_os("POCKET_CORE_SOFTWARE").is_some()
+}
+
 /// Answers the hardware-rendering environment commands; `None` for every other command.
 ///
 /// # Safety
@@ -191,10 +195,10 @@ pub unsafe fn environment(cmd: c_uint, data: *mut c_void) -> Option<bool> {
                 CONTEXT_OPENGLES2 => Api::Gles(2, 0),
                 CONTEXT_OPENGLES3 => Api::Gles(3, 0),
                 CONTEXT_OPENGLES_VERSION if major <= 3 => Api::Gles(major, minor),
-                CONTEXT_OPENGL_CORE => Api::Gl { major: major.max(3), minor, compat: false },
+                CONTEXT_OPENGL_CORE if !gles_only() => Api::Gl { major: major.max(3), minor, compat: false },
                 // Plain "OpenGL": any version, compatibility profile.
-                CONTEXT_OPENGL => Api::Gl { major: major.max(3), minor: if major < 3 { 0 } else { minor }, compat: true },
-                // Vulkan isn't offered: cores then retry with OpenGL.
+                CONTEXT_OPENGL if !gles_only() => Api::Gl { major: major.max(3), minor: if major < 3 { 0 } else { minor }, compat: true },
+                // Vulkan and desktop OpenGL on GLES-only devices are refused so cores fall back to GLES.
                 other => {
                     eprintln!("[hw] refused context type {other} ({}.{})", cb.version_major, cb.version_minor);
                     return Some(false);
@@ -742,6 +746,37 @@ mod tests {
         let mut preferred: c_uint = 0;
         assert_eq!(unsafe { environment(ENV_GET_PREFERRED_HW_RENDER, &mut preferred as *mut _ as *mut c_void) }, Some(false), "no preference");
         assert_eq!(unsafe { environment(10, std::ptr::null_mut()) }, None);
+
+        #[cfg(feature = "brick")]
+        {
+            let prev = std::env::var_os("POCKET_CORE_SOFTWARE");
+            std::env::set_var("POCKET_CORE_SOFTWARE", "1");
+            reset();
+            let mut gl_core: HwRenderCallback = unsafe { std::mem::zeroed() };
+            gl_core.context_type = CONTEXT_OPENGL_CORE;
+            gl_core.version_major = 3;
+            gl_core.version_minor = 3;
+            let r_core = unsafe { environment(ENV_SET_HW_RENDER, &mut gl_core as *mut _ as *mut c_void) };
+            let mut gl_compat: HwRenderCallback = unsafe { std::mem::zeroed() };
+            gl_compat.context_type = CONTEXT_OPENGL;
+            gl_compat.version_major = 3;
+            gl_compat.version_minor = 0;
+            let r_compat = unsafe { environment(ENV_SET_HW_RENDER, &mut gl_compat as *mut _ as *mut c_void) };
+            let req_after_refusal = requested();
+            let mut gles3: HwRenderCallback = unsafe { std::mem::zeroed() };
+            gles3.context_type = CONTEXT_OPENGLES3;
+            let r_gles3 = unsafe { environment(ENV_SET_HW_RENDER, &mut gles3 as *mut _ as *mut c_void) };
+            let req_gles3 = requested();
+            match prev {
+                Some(v) => std::env::set_var("POCKET_CORE_SOFTWARE", v),
+                None => std::env::remove_var("POCKET_CORE_SOFTWARE"),
+            }
+            assert_eq!(r_core, Some(false), "desktop GL core must be refused on GLES-only brick");
+            assert_eq!(r_compat, Some(false), "desktop GL compat must be refused on GLES-only brick");
+            assert!(req_after_refusal.is_none());
+            assert_eq!(r_gles3, Some(true), "GLES 3 must be accepted so multi-API cores fall back");
+            assert_eq!(req_gles3.unwrap().api, Api::Gles(3, 0));
+        }
     }
 
     /// Panfrost (RG556 Mali-G57, RK3566, 2026-11-29): exiting Mupen64Plus-Next ran `context_destroy`

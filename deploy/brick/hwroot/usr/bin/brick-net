@@ -13,6 +13,7 @@ UDHCPC=${BRICK_UDHCPC:-udhcpc}
 PIDOF=${BRICK_PIDOF:-pidof}
 IW=${BRICK_IW:-iw}
 SEEN=${BRICK_NET_SEEN:-/tmp/pocket-ui/net-ssid}
+SUSPEND_LOCK=${BRICK_SUSPEND_LOCK:-/tmp/brick-suspend.lock}
 EVERY=${BRICK_NET_EVERY:-15}
 LOG=${BRICK_NET_LOG:-/dev/stderr}
 say() { echo "$(date '+%H:%M:%S' 2>/dev/null) net: $*" >>"$LOG"; }
@@ -41,6 +42,8 @@ moved() {
 
 # 0 when it had to act.
 check() {
+  # Never race an active suspend/resume radio transition and spawn a duplicate udhcpc.
+  [ ! -d "$SUSPEND_LOCK" ] || return 1
   moved && return 0
   grep -q '^wlan0[[:space:]]' "$ROUTE" 2>/dev/null || return 1                                    # no address on wlan0: nothing to keep
   awk '$1 == "wlan0" && $2 == "00000000" { found = 1 } END { exit !found }' "$ROUTE" 2>/dev/null && return 1   # default route there

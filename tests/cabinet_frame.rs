@@ -62,7 +62,7 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
         ("gb", "Game Boy", "gb", true), ("gba", "Game Boy Advance", "gba", true), ("nds", "Nintendo DS", "nds", true),
         ("nes", "Nintendo Entertainment System", "nes", false), ("ps2", "PlayStation 2", "iso", false),
         ("psp", "PlayStation Portable", "cso", true), ("psx", "PlayStation", "bin", false), ("snes", "Super Nintendo", "sfc", false),
-        ("gamegear", "Game Gear", "gg", true),
+        ("gamegear", "Game Gear", "gg", true), ("arcade", "Arcade", "zip", false),
     ];
     let mut xml = String::from("<systemList>");
     for (id, full, ext, _) in systems {

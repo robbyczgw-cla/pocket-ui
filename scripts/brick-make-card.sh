@@ -190,8 +190,8 @@ echo "$VERSION" >"$P/RELEASE"
 [ -n "${BRICK_UPDATE_URL:-}" ] && echo "$BRICK_UPDATE_URL" >"$P/update-url"
 cp "$P/VERSION" "$P/BUILD-INFO.txt"; { echo; cat "$CORES/CORES.txt"; } >>"$P/BUILD-INFO.txt"
 # Everything the updater looks for, in the folder.
-for f in bin/pocket-ui bin/pocket-core bin/pocket-fb bin/brick-hw bin/brick-egl lib/libwayland-client.so.0 lib/libffi.so.8 msg/starting.png msg/starting-brickpro.png msg/missing.png msg/missing.raw msg/crashed.png msg/starting-wide.png msg/missing-wide.png msg/missing-wide.raw msg/crashed-wide.png es_systems.cfg asoundrc \
-  hwroot/usr/bin/volume hwroot/usr/bin/pactl hwroot/usr/bin/brightness hwroot/usr/bin/systemctl hwroot/usr/bin/wifictl hwroot/usr/bin/timedatectl zoneinfo/UTC hwroot/usr/bin/grim cores/gambatte_libretro.so cores/mgba_libretro.so \
+for f in bin/pocket-ui bin/pocket-core bin/pocket-fb bin/brick-hw bin/brick-egl lib/libwayland-client.so.0 lib/libffi.so.8 msg/starting.png msg/starting-brickpro.png msg/starting-smartpros.png msg/missing.png msg/missing.raw msg/crashed.png msg/starting-wide.png msg/missing-wide.png msg/missing-wide.raw msg/crashed-wide.png es_systems.cfg asoundrc \
+  hwroot/usr/bin/brick-limit hwroot/usr/bin/brick-buildroot-wifi hwroot/usr/bin/volume hwroot/usr/bin/pactl hwroot/usr/bin/brightness hwroot/usr/bin/systemctl hwroot/usr/bin/wifictl hwroot/usr/bin/timedatectl zoneinfo/UTC hwroot/usr/bin/grim cores/gambatte_libretro.so cores/mgba_libretro.so \
   cores/nestopia_libretro.so cores/snes9x_libretro.so cores/pcsx_rearmed_libretro.so cores/gpsp_libretro.so cores/fceumm_libretro.so cores/picodrive_libretro.so VERSION \
   fonts/FusionPixel12-zh_hans-CJK.otf fonts/NotoSansSC-Regular-CJK.otf fonts/FusionPixel12-ja-CJK.otf fonts/NotoSansJP-Regular-CJK.otf fonts/Galmuri11-KSX1001.ttf fonts/NotoSansKR-Regular-KSX1001.otf; do [ -s "$P/$f" ] || die "the card folder has no $f"; done
 for f in .tmp_update/updater trimui/app/MainUI System/starts/pocket-ui-splash.sh trimui/app/premainui.sh trimui/app/preload.sh pocket-ui/start.sh pocket-ui/app/start.sh pocket-ui/app/RELEASE \
@@ -205,7 +205,7 @@ readme() { # system, what goes there
   esac
   printf '%s\n' "$2" "" "$layout Delete this file if you like; pocket-ui ignores it." >"$CARD/Roms/$1/README.txt"
 }
-for s in ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn bios; do mkdir -p "$CARD/Roms/$s"; done
+for s in ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn fbneo arcade neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn bios; do mkdir -p "$CARD/Roms/$s"; done
 readme gb "Game Boy games (.gb, or .zip)."
 readme gbc "Game Boy Color games (.gbc, .gb, or .zip)."
 readme gba "Game Boy Advance games (.gba, or .zip)."
@@ -224,6 +224,8 @@ readme atarilynx "Atari Lynx games (.lnx or .zip)."
 readme atari2600 "Atari 2600 games (.a26 or .zip)."
 readme atari7800 "Atari 7800 games (.a78 or .zip)."
 readme fbn "Arcade (FinalBurn Neo): ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
+readme fbneo "FinalBurn Neo: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
+readme arcade "Arcade, played by FinalBurn Neo: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
 readme neogeo "Neo Geo: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
 readme cps1 "Capcom Play System: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
 readme cps2 "Capcom Play System II: ZIP ROM sets matching FBNeo f3b7749. Keep archives intact; Neo Geo needs neogeo.zip in the game folder or bios/. No ROM sets are included."
@@ -340,7 +342,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             zi.external_attr = (0o40755 << 16) | 0x10
             z.writestr(zi, b"")
             continue
-        mode = 0o755 if rel.startswith((".tmp_update", "trimui", "pocket-ui/app/bin", "pocket-ui/app/hwroot", "pocket-ui/start.sh", "pocket-ui/app/start.sh")) else 0o644
+        mode = 0o755 if rel.startswith((".tmp_update", "trimui", "System/starts/", "pocket-ui/app/bin", "pocket-ui/app/hwroot", "pocket-ui/start.sh", "pocket-ui/app/start.sh")) else 0o644
         zi.external_attr = (0o100000 | mode) << 16
         zi.compress_type = zipfile.ZIP_DEFLATED
         z.writestr(zi, open(full, "rb").read())

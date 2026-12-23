@@ -62,15 +62,17 @@ TESTED=$(sed -n 's/^TESTED_ROCKNIX="\(.*\)"$/\1/p' "$ROOT/deploy/package/install
 [ -n "$TESTED" ] || die "no TESTED_ROCKNIX in deploy/package/install.sh"
 
 if [ -z "$BIN_DIR" ]; then
-  (cd "$ROOT" && . "$ROOT/scripts/release-rustflags.sh" && POCKETUI_VERSION=$VERSION POCKETUI_COMMIT=$REPO_COMMIT cargo zigbuild --release --target "$TARGET.2.38" --bin pocket-ui --bin pocket-core --bin pocket-splash)
+  (cd "$ROOT" && . "$ROOT/scripts/release-rustflags.sh" && POCKETUI_VERSION=$VERSION POCKETUI_COMMIT=$REPO_COMMIT cargo zigbuild --release --target "$TARGET.2.38" --bin pocket-ui --bin pocket-core --bin pocket-splash --bin pocket-kwin)
   BIN_DIR=$ROOT/target/$TARGET/release
 fi
-for b in pocket-ui pocket-core pocket-splash; do
+BINS="pocket-ui pocket-core pocket-splash"
+[ ! -f "$BIN_DIR/pocket-kwin" ] || BINS="$BINS pocket-kwin"
+for b in $BINS; do
   file -b "$BIN_DIR/$b" | grep -q 'ELF 64-bit LSB.*ARM aarch64' || die "$BIN_DIR/$b is not an aarch64 program"
   # The version is compiled in; install.sh checks it on the device by running the program.
   grep -aq "$VERSION" "$BIN_DIR/$b" || die "$BIN_DIR/$b does not carry version $VERSION"
 done
-sh "$ROOT/scripts/check-binary-paths.sh" "$BIN_DIR/pocket-ui" "$BIN_DIR/pocket-core" "$BIN_DIR/pocket-splash" || die "the binaries carry build paths (scripts/release-rustflags.sh)"
+sh "$ROOT/scripts/check-binary-paths.sh" "$BIN_DIR/pocket-ui" "$BIN_DIR/pocket-core" "$BIN_DIR/pocket-splash" ${BIN_DIR:+"$([ -f "$BIN_DIR/pocket-kwin" ] && echo "$BIN_DIR/pocket-kwin" || echo "$BIN_DIR/pocket-splash")"} || die "the binaries carry build paths (scripts/release-rustflags.sh)"
 
 NAME=pocket-ui-$VERSION-rocknix-install
 mkdir -p "$OUT"
@@ -80,6 +82,7 @@ trap 'rm -rf "$S"' EXIT
 P=$S/$NAME
 mkdir -p "$P/files"
 install -m 755 "$BIN_DIR/pocket-ui" "$BIN_DIR/pocket-core" "$BIN_DIR/pocket-splash" "$ROOT/deploy/portmaster-setup.sh" "$ROOT/deploy/run-pocket-ui.sh" "$P/files/"
+[ ! -f "$BIN_DIR/pocket-kwin" ] || install -m 755 "$BIN_DIR/pocket-kwin" "$P/files/"
 install -m 644 "$ROOT/deploy/essway-pocket-ui.conf" "$P/files/10-pocket-ui.conf"
 install -m 644 "$ROOT/deploy/pocket-splash.service" "$P/files/pocket-splash.service"
 sh "$ROOT/scripts/shipped-fonts.sh" "$P/files"
@@ -100,7 +103,7 @@ if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$P/files/pocket-ui"; then
   sh "$ROOT/scripts/armgba-files.sh" --check "$P/files/cores" || die "armGBA core, source and licences required: pass --armgba BUILD_DIR (scripts/build-armgba.sh)"
 fi
 printf '%s\n' "$VERSION" >"$P/files/VERSION"
-(cd "$P/files" && sha256sum pocket-ui pocket-core pocket-splash portmaster-setup.sh run-pocket-ui.sh 10-pocket-ui.conf pocket-splash.service VERSION >SHA256SUMS
+(cd "$P/files" && sha256sum $BINS portmaster-setup.sh run-pocket-ui.sh 10-pocket-ui.conf pocket-splash.service VERSION >SHA256SUMS
  find fonts -type f | LC_ALL=C sort | xargs sha256sum >>SHA256SUMS
  [ ! -d cores ] || find cores -type f | LC_ALL=C sort | xargs sha256sum >>SHA256SUMS)
 install -m 755 "$ROOT/deploy/package/install.sh" "$ROOT/deploy/package/uninstall.sh" "$P/"

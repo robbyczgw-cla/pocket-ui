@@ -484,18 +484,18 @@ fn brickpro_names_the_experiment_and_shows_only_its_proven_controls() {
         let (about, _) = card.shot("about", lang, "normal");
         assert!(about.contains("TrimUI Brick Pro") && (about.contains("experiment") || about.contains("expériment") || about.contains("sperimental") || about.contains("실험")), "{lang}: {about}");
     }
-    // Reddit, 03.12.2026: a Brick Pro saw only F1 and F2 here, so its lit stick rings and F keys could not be put out. Its lights
-    // (all zones together, docs/TRIMUI-BRICK-PRO.md) have the Lights row, Off by default, and colour and brightness with Colour;
-    // Each light (the Brick's five lights) and the mute slider stay the Brick's.
+    // Brick Pro drives all lights together (Lights Off by default, Colour and Brightness with Colour)
+    // and exposes the gpio243 FN switch; Custom LEDs (the Brick's five individual zones) stays Brick-only.
     let (off, _) = card.shot("leds", "en", "normal");
     assert!(off.lines().any(|l| l == "Lights") && off.contains("Off"), "the Lights row, Off at first: {off}");
+    assert!(off.lines().any(|l| l == "FN switch"), "missing FN switch on Off page: {off}");
     let (keys, _) = card.shot("leds:colour", "en", "normal");
     assert!(keys.contains("F1 button") && keys.contains("F2 button"), "{keys}");
-    for present in ["Lights", "Colour", "Brightness"] {
+    for present in ["Lights", "Colour", "Brightness", "Desk charge light"] {
         assert!(keys.lines().any(|l| l == present), "missing {present}: {keys}");
     }
-    for absent in ["FN switch", "Mute slider", "Custom LEDs", "Each light", "Left grip"] {
-        assert!(!keys.lines().any(|l| l == absent), "unproven control {absent}: {keys}");
+    for absent in ["Mute slider", "Custom LEDs", "Each light", "Left grip"] {
+        assert!(!off.lines().any(|l| l == absent) && !keys.lines().any(|l| l == absent), "unproven control {absent}: {off}\n{keys}");
     }
     let (pad, _) = card.shot("test-buttons", "en", "normal");
     for key in ["F1", "F2"] { assert!(pad.lines().any(|l| l == key), "missing {key}: {pad}"); }

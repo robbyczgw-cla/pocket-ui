@@ -82,6 +82,13 @@
 //!   `fileGetSaveStageDifficultyTime`, `fileGetHighestStageDifficultyCompletedForFolder`, `fileIs007ModeUnlocked`;
 //!   `front.c`: the folder select's text and `mission_folder_setup_entries`); checked against saves the game wrote.
 //! * A Link to the Past: snesrev/zelda3, `select_file.c` (`Intro_CheckCksum`, the `0x55AA` mark), `variables.h`.
+//! * PlayStation 1 classics (`case_knows_ps1`): Xeeynamo/sotn-decomp (Symphony of the Night), myst6re/hyne (FF8),
+//!   thekojac304/ffix-save-converter (FF9), adamrt/fft_decomp (FFT), giuse94/PSDX and socram8888/tonyhax (Crash 2),
+//!   TheMobyCollective/spyro-1 (Spyro), FoxdieTeam/mgs_reversing and bakkerme/memcard-manager (MGS), MeganGrass/bio2-ds (RE2).
+//! * Mega Drive, GBA, SNES, NES and GB classics: sonicretro/skdisasm (Sonic 3 & Knuckles), LoadsOfBytes/cvaos-decomp
+//!   (Aria of Sorrow), brunovalads/yoshisisland-disassembly (Yoshi's Island), mogue/SNES-SRM-Checksum-Fix (Secret of Mana),
+//!   aldonunez/zelda1-disassembly (The Legend of Zelda), stag019/marioland2 (Super Mario Land 2), and
+//!   RyudoSynbios/game-tools-collection (Advance Wars).
 
 /// The games this reads, by the layout of their save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,6 +177,38 @@ pub enum Kind {
     BlackWhite,
     /// Pokémon Black 2 and White 2.
     BlackWhite2,
+    /// Final Fantasy VII (PlayStation 1 memory card).
+    FinalFantasy7,
+    /// Castlevania: Symphony of the Night (PlayStation 1 memory card).
+    SymphonyOfTheNight,
+    /// Final Fantasy VIII (PlayStation 1 memory card).
+    FinalFantasy8,
+    /// Final Fantasy IX (PlayStation 1 memory card).
+    FinalFantasy9,
+    /// Final Fantasy Tactics (PlayStation 1 memory card).
+    FinalFantasyTactics,
+    /// Crash Bandicoot 2: Cortex Strikes Back (PlayStation 1 memory card).
+    CrashBandicoot2,
+    /// Spyro the Dragon (PlayStation 1 memory card).
+    Spyro1,
+    /// Metal Gear Solid (PlayStation 1 memory card).
+    MetalGearSolid,
+    /// Resident Evil 2 (PlayStation 1 memory card).
+    ResidentEvil2,
+    /// Sonic the Hedgehog 3 & Knuckles (Mega Drive lock-on FRAM).
+    Sonic3Knuckles,
+    /// Castlevania: Aria of Sorrow (GBA SRAM).
+    AriaOfSorrow,
+    /// Super Mario World 2: Yoshi's Island (SNES Super FX SRAM).
+    YoshisIsland,
+    /// Secret of Mana (SNES SRAM).
+    SecretOfMana,
+    /// The Legend of Zelda (NES battery RAM).
+    Zelda1,
+    /// Super Mario Land 2: 6 Golden Coins (GB SRAM).
+    MarioLand2,
+    /// Advance Wars (GBA 64 KiB flash).
+    AdvanceWars,
 }
 
 /// A release's language, for the letters of a Pokémon's name (the Game Boy games' tables differ a little).
@@ -252,10 +291,36 @@ impl Release {
                 | BanjoKazooie
                 | MetroidFusion
                 | GoldenEye
+                | FinalFantasy7
+                | SymphonyOfTheNight
+                | FinalFantasy8
+                | FinalFantasy9
+                | FinalFantasyTactics
+                | CrashBandicoot2
+                | Spyro1
+                | MetalGearSolid
+                | ResidentEvil2
+                | Sonic3Knuckles
+                | AriaOfSorrow
+                | YoshisIsland
+                | SecretOfMana
+                | Zelda1
+                | MarioLand2
+                | AdvanceWars
         );
-        // Mother 3 never came out in the USA: the fan translation's ROM that was checked is its release here. Diddy Kong
-        // Racing's European cartridge (Rev 1) was checked too, against a save it wrote: the same EEPROM layout.
-        checked && (self.name.contains("USA") || self.kind == Mother3 || (self.kind == DiddyKongRacing && self.name.contains("(Europe)")))
+        // Mother 3 never came out in the USA: the fan translation's ROM that was checked is its release here.
+        // Verified European/German/Spanish releases below were checked directly against saves written by those games.
+        let extra_region = match self.kind {
+            Mother3 => true,
+            DiddyKongRacing | FinalFantasy7 | SymphonyOfTheNight | CrashBandicoot2 | Spyro1 | Sonic3Knuckles
+            | AriaOfSorrow | AdvanceWars => self.name.contains("(Europe"),
+            FinalFantasy8 | FinalFantasy9 | SecretOfMana => {
+                self.name.contains("(Europe") || self.name.contains("(Germany)")
+            }
+            MetalGearSolid => self.name.contains("(Europe") || self.name.contains("(Spain)"),
+            _ => false,
+        };
+        checked && (self.name.contains("USA") || extra_region)
     }
 }
 
@@ -281,6 +346,85 @@ pub fn ds_key(header: &[u8]) -> Option<u32> {
         c
     });
     (sum == u16le(h, 0x15E) && h[0x0C..0x10].iter().all(u8::is_ascii_alphanumeric)).then(|| u32::from_be_bytes([h[0x0C], h[0x0D], h[0x0E], h[0x0F]]))
+}
+
+/// Normalized PlayStation 1 disc serials mapped to their 4-byte [`RELEASES`] keys.
+const PS1_SERIALS: &[(&str, &[u8; 4])] = &[
+    ("SCUS94163", b"FF7U"), ("SCUS94164", b"FF7U"), ("SCUS94165", b"FF7U"),
+    ("SCES00867", b"FF7E"), ("SCES10867", b"FF7E"), ("SCES20867", b"FF7E"),
+    ("SLUS00067", b"STNU"), ("SLUS00067GHA", b"STNU"),
+    ("SLES00524", b"STNE"),
+    ("SLUS00892", b"FF8U"), ("SLUS00908", b"FF8U"), ("SLUS00909", b"FF8U"), ("SLUS00910", b"FF8U"),
+    ("SLES02080", b"FF8E"), ("SLES12080", b"FF8E"), ("SLES22080", b"FF8E"), ("SLES32080", b"FF8E"),
+    ("SCES02080", b"FF8E"), ("SCES12080", b"FF8E"), ("SCES22080", b"FF8E"), ("SCES32080", b"FF8E"),
+    ("SLES02081", b"FF8F"), ("SLES12081", b"FF8F"), ("SLES22081", b"FF8F"), ("SLES32081", b"FF8F"),
+    ("SLES02082", b"FF8D"), ("SLES12082", b"FF8D"), ("SLES22082", b"FF8D"), ("SLES32082", b"FF8D"),
+    ("SLES02083", b"FF8I"), ("SLES12083", b"FF8I"), ("SLES22083", b"FF8I"), ("SLES32083", b"FF8I"),
+    ("SLES02084", b"FF8S"), ("SLES12084", b"FF8S"), ("SLES22084", b"FF8S"), ("SLES32084", b"FF8S"),
+    ("SLUS01251", b"FF9U"), ("SLUS01295", b"FF9U"), ("SLUS01296", b"FF9U"), ("SLUS01297", b"FF9U"),
+    ("SLES02965", b"FF9E"), ("SLES12965", b"FF9E"), ("SLES22965", b"FF9E"), ("SLES32965", b"FF9E"),
+    ("SLES02966", b"FF9F"), ("SLES12966", b"FF9F"), ("SLES22966", b"FF9F"), ("SLES32966", b"FF9F"),
+    ("SLES02967", b"FF9D"), ("SLES12967", b"FF9D"), ("SLES22967", b"FF9D"), ("SLES32967", b"FF9D"),
+    ("SLES02968", b"FF9I"), ("SLES12968", b"FF9I"), ("SLES22968", b"FF9I"), ("SLES32968", b"FF9I"),
+    ("SLES02969", b"FF9S"), ("SLES12969", b"FF9S"), ("SLES22969", b"FF9S"), ("SLES32969", b"FF9S"),
+    ("SCUS94221", b"FFTU"),
+    ("SCUS94154", b"CB2U"),
+    ("SCES00967", b"CB2E"),
+    ("SCUS94228", b"SP1U"), ("SCUS94228CE", b"SP1U"),
+    ("SCES01438", b"SP1E"),
+    ("SLUS00594", b"MGSU"), ("SLUS00776", b"MGSU"), ("SLUS80594", b"MGSU"),
+    ("SLES01370", b"MGSE"), ("SLES11370", b"MGSE"),
+    ("SLES01506", b"MGSF"), ("SLES11506", b"MGSF"),
+    ("SLES01507", b"MGSD"), ("SLES11507", b"MGSD"),
+    ("SLES01508", b"MGSI"), ("SLES11508", b"MGSI"),
+    ("SLES01734", b"MGSS"), ("SLES11734", b"MGSS"),
+    ("SLUS00421", b"RE2U"), ("SLUS00592", b"RE2U"),
+    ("SLUS00748", b"RE2D"), ("SLUS00756", b"RE2D"),
+    ("SLES00972", b"RE2E"), ("SLES10972", b"RE2E"),
+    ("SLES00973", b"RE2F"), ("SLES10973", b"RE2F"),
+    ("SLES00974", b"RE2G"), ("SLES10974", b"RE2G"),
+    ("SLES00975", b"RE2I"), ("SLES10975", b"RE2I"),
+    ("SLES00976", b"RE2S"), ("SLES10976", b"RE2S"),
+];
+
+/// A PlayStation 1 game's key in [`RELEASES`], from its normalized disc serial (`disc_serial::serial_for`,
+/// e.g. `"SCUS94163"` for Final Fantasy VII Disc 1 USA). Disc images are never CRC-32 hashed whole.
+pub fn ps1_key(serial: &str) -> Option<u32> {
+    let clean: String = serial.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    PS1_SERIALS
+        .iter()
+        .find(|&&(s, _)| s == clean)
+        .map(|&(_, code)| u32::from_be_bytes(*code))
+}
+
+/// Deterministic 64-bit signature of the active release and PS1 serial tables (including verification flags).
+/// Stored in `case-knows.tsv` so negative `-` cache entries invalidate automatically whenever an update adds or
+/// enables releases.
+pub fn releases_signature() -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    };
+    feed(&mut h, b"case-knows-releases-v2");
+    feed(&mut h, &(RELEASES.len() as u64).to_le_bytes());
+    for r in RELEASES {
+        feed(&mut h, &r.crc.to_le_bytes());
+        feed(&mut h, &(r.kind as u32).to_le_bytes());
+        feed(&mut h, &(r.lang as u32).to_le_bytes());
+        feed(&mut h, &[r.verified() as u8]);
+        feed(&mut h, r.name.as_bytes());
+        feed(&mut h, &[0]);
+    }
+    feed(&mut h, &(PS1_SERIALS.len() as u64).to_le_bytes());
+    for &(serial, code) in PS1_SERIALS {
+        feed(&mut h, serial.as_bytes());
+        feed(&mut h, code);
+        feed(&mut h, &[0]);
+    }
+    h
 }
 
 use Kind::*;
@@ -529,6 +673,73 @@ pub const RELEASES: &[Release] = &[
     ds(b"IRDF", BlackWhite2, Fr, "Pokemon - Version Blanche 2 (France)"),
     ds(b"IREI", BlackWhite2, It, "Pokemon - Versione Nera 2 (Italy)"),
     ds(b"IRDI", BlackWhite2, It, "Pokemon - Versione Bianca 2 (Italy)"),
+    // PlayStation 1 discs by their disc serial (`ps1_key`); never CRC-32 hashed.
+    ds(b"FF7U", FinalFantasy7, En, "Final Fantasy VII (USA)"),
+    ds(b"FF7E", FinalFantasy7, En, "Final Fantasy VII (Europe)"),
+    ds(b"STNU", SymphonyOfTheNight, En, "Castlevania - Symphony of the Night (USA)"),
+    ds(b"STNE", SymphonyOfTheNight, En, "Castlevania - Symphony of the Night (Europe)"),
+    ds(b"FF8U", FinalFantasy8, En, "Final Fantasy VIII (USA)"),
+    ds(b"FF8E", FinalFantasy8, En, "Final Fantasy VIII (Europe, Australia)"),
+    ds(b"FF8F", FinalFantasy8, Fr, "Final Fantasy VIII (France)"),
+    ds(b"FF8D", FinalFantasy8, De, "Final Fantasy VIII (Germany)"),
+    ds(b"FF8I", FinalFantasy8, It, "Final Fantasy VIII (Italy)"),
+    ds(b"FF8S", FinalFantasy8, Es, "Final Fantasy VIII (Spain)"),
+    ds(b"FF9U", FinalFantasy9, En, "Final Fantasy IX (USA)"),
+    ds(b"FF9E", FinalFantasy9, En, "Final Fantasy IX (Europe)"),
+    ds(b"FF9F", FinalFantasy9, Fr, "Final Fantasy IX (France)"),
+    ds(b"FF9D", FinalFantasy9, De, "Final Fantasy IX (Germany)"),
+    ds(b"FF9I", FinalFantasy9, It, "Final Fantasy IX (Italy)"),
+    ds(b"FF9S", FinalFantasy9, Es, "Final Fantasy IX (Spain)"),
+    ds(b"FFTU", FinalFantasyTactics, En, "Final Fantasy Tactics (USA)"),
+    ds(b"CB2U", CrashBandicoot2, En, "Crash Bandicoot 2 - Cortex Strikes Back (USA)"),
+    ds(b"CB2E", CrashBandicoot2, En, "Crash Bandicoot 2 - Cortex Strikes Back (Europe) (En,Fr,De,Es,It)"),
+    ds(b"SP1U", Spyro1, En, "Spyro the Dragon (USA)"),
+    ds(b"SP1E", Spyro1, En, "Spyro the Dragon (Europe) (En,Fr,De,Es,It)"),
+    ds(b"MGSU", MetalGearSolid, En, "Metal Gear Solid (USA)"),
+    ds(b"MGSE", MetalGearSolid, En, "Metal Gear Solid (Europe)"),
+    ds(b"MGSF", MetalGearSolid, Fr, "Metal Gear Solid (France)"),
+    ds(b"MGSD", MetalGearSolid, De, "Metal Gear Solid (Germany)"),
+    ds(b"MGSI", MetalGearSolid, It, "Metal Gear Solid (Italy)"),
+    ds(b"MGSS", MetalGearSolid, Es, "Metal Gear Solid (Spain)"),
+    ds(b"RE2U", ResidentEvil2, En, "Resident Evil 2 (USA)"),
+    ds(b"RE2D", ResidentEvil2, En, "Resident Evil 2 (USA) (DualShock Ver.)"),
+    ds(b"RE2E", ResidentEvil2, En, "Resident Evil 2 (Europe)"),
+    ds(b"RE2F", ResidentEvil2, Fr, "Resident Evil 2 (France)"),
+    ds(b"RE2G", ResidentEvil2, De, "Resident Evil 2 (Germany)"),
+    ds(b"RE2I", ResidentEvil2, It, "Resident Evil 2 (Italy)"),
+    ds(b"RE2S", ResidentEvil2, Es, "Resident Evil 2 (Spain)"),
+    // Mega Drive, GBA, SNES, NES and GB classics.
+    r(0x63522553, Sonic3Knuckles, En, "Sonic & Knuckles + Sonic The Hedgehog 3 (USA) (Lock-On)"),
+    r(0x92F0929E, Sonic3Knuckles, En, "Sonic & Knuckles + Sonic 3 (Europe) (Lock-On)"),
+    r(0x0C06AA82, Sonic3Knuckles, En, "Sonic & Knuckles + Sonic The Hedgehog 3 (Japan, Korea) (En) (Lock-On)"),
+    r(0x35536183, AriaOfSorrow, En, "Castlevania - Aria of Sorrow (USA)"),
+    r(0xD0C91F74, AriaOfSorrow, En, "Castlevania - Aria of Sorrow (Europe) (En,Fr,De)"),
+    r(0xD138F224, YoshisIsland, En, "Super Mario World 2 - Yoshi's Island (USA)"),
+    r(0xCF98DDAA, YoshisIsland, En, "Super Mario World 2 - Yoshi's Island (USA) (Rev 1)"),
+    r(0x857980B2, YoshisIsland, En, "Super Mario World 2 - Yoshi's Island (Europe) (En,Fr,De)"),
+    r(0x07E01EF9, YoshisIsland, En, "Super Mario World 2 - Yoshi's Island (Europe) (En,Fr,De) (Rev 1)"),
+    r(0xE71B3E72, YoshisIsland, En, "Super Mario World 2 - Yoshi's Island (Europe) (En,Fr,De) (Rev 2)"),
+    r(0xD0176B24, SecretOfMana, En, "Secret of Mana (USA)"),
+    r(0xC5CB2F26, SecretOfMana, En, "Secret of Mana (Europe)"),
+    r(0xDE112322, SecretOfMana, En, "Secret of Mana (Europe) (Rev 1)"),
+    r(0xB069BB3A, SecretOfMana, De, "Secret of Mana (Germany)"),
+    r(0x6BE4CA95, SecretOfMana, Fr, "Secret of Mana (France)"),
+    r(0xE9334B9E, SecretOfMana, Fr, "Secret of Mana (France) (Rev 1)"),
+    // NES Legend of Zelda: both headerless No-Intro CRCs and 16-byte iNES CRCs (for zipped archives).
+    r(0x3FE272FB, Zelda1, En, "Legend of Zelda, The (USA)"),
+    r(0x316CFF69, Zelda1, En, "Legend of Zelda, The (USA) (iNES)"),
+    r(0xEAF7ED72, Zelda1, En, "Legend of Zelda, The (USA) (Rev 1)"),
+    r(0xE47960E0, Zelda1, En, "Legend of Zelda, The (USA) (Rev 1) (iNES)"),
+    r(0xED7F5555, Zelda1, En, "Legend of Zelda, The (Europe)"),
+    r(0xA372D798, Zelda1, En, "Legend of Zelda, The (Europe) (iNES)"),
+    r(0xD44B412E, Zelda1, En, "Legend of Zelda, The (Europe) (Rev 1)"),
+    r(0x9A46C3E3, Zelda1, En, "Legend of Zelda, The (Europe) (Rev 1) (iNES)"),
+    r(0xD5EC24E4, MarioLand2, En, "Super Mario Land 2 - 6 Golden Coins (USA, Europe)"),
+    r(0xE6F886E5, MarioLand2, En, "Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 1)"),
+    r(0x635A9112, MarioLand2, En, "Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 2)"),
+    r(0xDBEF116C, AdvanceWars, En, "Advance Wars (USA)"),
+    r(0x26FD0FC9, AdvanceWars, En, "Advance Wars (USA) (Rev 1)"),
+    r(0x66FB29E9, AdvanceWars, En, "Advance Wars (Europe) (En,Fr,De,Es)"),
 ];
 
 /// The release a ROM's CRC-32 is (either of a file's two sums: as it is, or without its copier header), or None.
@@ -539,13 +750,22 @@ pub fn release(crc: u32, alt: Option<u32>) -> Option<&'static Release> {
 /// Whether a ROM of `len` bytes in `system`'s folder could be one of [`RELEASES`] at all, so that only those are read
 /// through for their checksum (a zip states its own; it is always worth asking).
 pub fn worth_checking(system: &str, len: u64, zip: bool) -> bool {
+    const KB: u64 = 1 << 10;
     const MB: u64 = 1 << 20;
-    let len = if len % 1024 == 512 { len - 512 } else { len };
+    let stripped = if len % 1024 == 512 {
+        len - 512
+    } else if len % 1024 == 16 {
+        len - 16
+    } else {
+        len
+    };
     match system {
-        "gb" | "gbc" | "gbh" | "gbch" => zip || len == MB || len == 2 * MB,
-        "gba" | "gbah" => zip || len == 8 * MB || len == 16 * MB || len == 32 * MB,
-        "snes" | "sfc" | "snesh" => zip || len == MB / 2 || len == MB || len == 5 * MB / 2 || len == 3 * MB || len == 4 * MB,
-        "n64" => zip || len == 8 * MB || len == 12 * MB || len == 16 * MB || len == 32 * MB || len == 40 * MB || len == 48 * MB,
+        "gb" | "gbc" | "gbh" | "gbch" => zip || stripped == MB / 2 || stripped == MB || stripped == 2 * MB,
+        "gba" | "gbah" => zip || stripped == 4 * MB || stripped == 8 * MB || stripped == 16 * MB || stripped == 32 * MB,
+        "snes" | "sfc" | "snesh" => zip || stripped == MB / 2 || stripped == MB || stripped == 2 * MB || stripped == 5 * MB / 2 || stripped == 3 * MB || stripped == 4 * MB,
+        "n64" => zip || stripped == 8 * MB || stripped == 12 * MB || stripped == 16 * MB || stripped == 32 * MB || stripped == 40 * MB || stripped == 48 * MB,
+        "nes" | "famicom" | "nesh" => zip || stripped == 128 * KB,
+        "megadrive" | "genesis" | "md" | "megadrive-japan" | "genh" | "megadriveh" => zip || stripped == 2 * MB || stripped == 4 * MB,
         _ => false,
     }
 }
@@ -602,6 +822,34 @@ pub enum Progress {
     /// GoldenEye 007: the furthest mission done at the hardest difficulty done ("Mission 2.i: Surface", "Secret Agent"),
     /// as its folder select shows them; only "007" once that mode is open (the folder names no mission then).
     Mission { mission: Option<String>, difficulty: &'static str },
+    /// Castlevania: Symphony of the Night and Aria of Sorrow: hero, level, map share in tenths of a percent, optional
+    /// souls collected, clear flag, and the game's clock.
+    Castle { hero: &'static str, level: Option<u8>, map_tenths: u16, souls: Option<(u16, u16)>, cleared: bool, hours: u16, minutes: u8 },
+    /// Multi-disc PlayStation RPGs (Final Fantasy VIII, Final Fantasy IX): disc number, active leader (or level alone),
+    /// and the game's clock.
+    DiscRpg { disc: u8, lead: Option<(String, u8)>, lead_level: Option<u8>, hours: u16, minutes: u8 },
+    /// Final Fantasy Tactics: leader name and level, roster size (1..=16), and the game's clock.
+    Squad { lead: Option<(String, u8)>, units: u8, hours: u16, minutes: u8 },
+    /// Crash Bandicoot 2: crystals (of 25), gems (of 42), and bosses beaten (of 5).
+    Crash2 { crystals: u8, gems: u8, bosses: u8 },
+    /// Spyro the Dragon: dragons (of 80), gems (of 14,000), and eggs (of 12).
+    Spyro { dragons: u8, gems: u16, eggs: u8 },
+    /// Metal Gear Solid: difficulty, keycard level (0 if none yet), saves, clear unlocks, and the game's clock.
+    Stealth { difficulty: &'static str, card_level: u8, saves: u16, stealth: bool, bandana: bool, hours: u16, minutes: u8 },
+    /// Resident Evil 2: scenario, save area, save count, and optional play time.
+    Survival { scenario: &'static str, area: &'static str, saves: u16, hours: u16, minutes: u8 },
+    /// Sonic the Hedgehog 3 & Knuckles: hero, zone, Chaos or Super Emeralds (of 7), and clear state.
+    Emeralds { hero: &'static str, zone: u8, zones_total: u8, chaos: u8, super_emeralds: u8, cleared: bool },
+    /// Yoshi's Island: stages cleared (of 54) and 100-point perfect stages.
+    Stages { done: u8, of: u8, perfect: u8 },
+    /// Secret of Mana: Mana Seeds (of 8) and the party leader.
+    ManaSeeds { seeds: u8, lead: Option<(String, u8)> },
+    /// The Legend of Zelda (NES): Triforce pieces (of 8), heart containers, and 2nd Quest flag.
+    Triforce { pieces: u8, hearts: u8, second_quest: bool },
+    /// Super Mario Land 2: 6 Golden Coins (of 6) and cleared stages (of 32).
+    GoldenCoins { coins: u8, stages: u8 },
+    /// Advance Wars: rank, progression tier, cleared missions/training, War Room maps, unlocked COs, and coins.
+    WarRoom { rank_num: u8, rank_name: String, progression: u8, missions: u8, war_room: u8, cos: u8, coins: u16 },
 }
 
 fn clock_part(h: u16, m: u8) -> String {
@@ -683,6 +931,132 @@ impl Progress {
                 if *dark_world { format!("{crystals} of {} crystals", 7) } else { format!("{pendants} of {} pendants", 3) },
                 format!("{hearts} hearts"),
             ],
+            Progress::Castle { hero, level, map_tenths, souls, hours, minutes, .. } => {
+                let mut out = vec![match level {
+                    Some(lv) => format!("{hero} Lv. {lv}"),
+                    None => (*hero).to_string(),
+                }];
+                let pct = format!("{}.{}", map_tenths / 10, map_tenths % 10);
+                out.push(format!("{pct}% map"));
+                if let Some((done, of)) = souls {
+                    out.push(format!("{done} of {of} souls"));
+                }
+                out.push(clock(*hours, *minutes));
+                out
+            }
+            Progress::DiscRpg { disc, lead, lead_level, hours, minutes } => {
+                let mut out = vec![format!("Disc {disc}")];
+                if let Some((name, lv)) = lead {
+                    out.push(format!("{name} Lv. {lv}"));
+                } else if let Some(lv) = lead_level {
+                    out.push(format!("Lv. {lv}"));
+                }
+                out.push(clock(*hours, *minutes));
+                out
+            }
+            Progress::Squad { lead, units, hours, minutes } => {
+                let mut out: Vec<String> = lead.iter().map(|(name, lv)| format!("{name} Lv. {lv}")).collect();
+                out.push(if *units == 1 { "1 unit".to_string() } else { format!("{units} units") });
+                out.push(clock(*hours, *minutes));
+                out
+            }
+            Progress::Crash2 { crystals, gems, bosses } => {
+                let mut out = vec![
+                    format!("{crystals} of {} crystals", 25),
+                    format!("{gems} of {} gems", 42),
+                ];
+                if *bosses > 0 {
+                    out.push(format!("{bosses} of {} bosses", 5));
+                }
+                out
+            }
+            Progress::Spyro { dragons, gems, eggs } => {
+                let mut out = vec![
+                    format!("{dragons} of {} dragons", 80),
+                    format!("{} of {} gems", crate::case_knows_card::format_thousands(*gems as u32), "14,000"),
+                ];
+                if *eggs > 0 {
+                    out.push(format!("{eggs} of {} eggs", 12));
+                }
+                out
+            }
+            Progress::Stealth { difficulty, card_level, saves, stealth, bandana, hours, minutes } => {
+                let mut out = vec![(*difficulty).to_string()];
+                if *card_level > 0 {
+                    out.push(format!("Card Lv. {card_level}"));
+                } else if *stealth || *bandana {
+                    out.push("Clear run".to_string());
+                }
+                out.push(if *saves == 1 { "1 save".to_string() } else { format!("{saves} saves") });
+                out.push(clock(*hours, *minutes));
+                out
+            }
+            Progress::Survival { scenario, area, saves, hours, minutes } => {
+                let mut out = vec![
+                    (*scenario).to_string(),
+                    (*area).to_string(),
+                    if *saves == 1 { "1 save".to_string() } else { format!("{saves} saves") },
+                ];
+                if *hours > 0 || *minutes > 0 {
+                    out.push(clock(*hours, *minutes));
+                }
+                out
+            }
+            Progress::Emeralds { hero, zone, chaos, super_emeralds, cleared, .. } => {
+                let mut out = vec![
+                    (*hero).to_string(),
+                    if *cleared { "Cleared".to_string() } else { format!("Zone {}", zone + 1) },
+                ];
+                if *super_emeralds > 0 {
+                    out.push(format!("{super_emeralds} of {} super emeralds", 7));
+                } else {
+                    out.push(format!("{chaos} of {} emeralds", 7));
+                }
+                out
+            }
+            Progress::Stages { done, of, perfect } => {
+                let mut out = vec![format!("{done} of {of} stages")];
+                if *perfect > 0 {
+                    out.push(if *perfect == 1 { "1 perfect stage".to_string() } else { format!("{perfect} perfect stages") });
+                }
+                out
+            }
+            Progress::ManaSeeds { seeds, lead } => {
+                let mut out = vec![format!("{seeds} of {} mana seeds", 8)];
+                if let Some((name, lv)) = lead {
+                    out.push(format!("{name} Lv. {lv}"));
+                }
+                out
+            }
+            Progress::Triforce { pieces, hearts, second_quest } => {
+                let mut out = vec![
+                    format!("{pieces} of {} Triforce", 8),
+                    format!("{hearts} hearts"),
+                ];
+                if *second_quest {
+                    out.push("2nd Quest".to_string());
+                }
+                out
+            }
+            Progress::GoldenCoins { coins, stages } => vec![
+                format!("{coins} of {} golden coins", 6),
+                format!("{stages} of {} stages", 32),
+            ],
+            Progress::WarRoom { rank_num, rank_name, progression, missions, war_room, coins, .. } => {
+                let mut out = vec![match *progression {
+                    4.. => "Advance Clear".to_string(),
+                    3 => "Campaign Clear".to_string(),
+                    2 => if *missions == 1 { "1 mission".to_string() } else { format!("{missions} missions") },
+                    _ => format!("{missions} of {} training", 14),
+                }];
+                out.push(format!("Rank #{rank_num} {rank_name}"));
+                if *progression >= 3 && *war_room > 0 {
+                    out.push(format!("{war_room} of {} War Room", 20));
+                } else if *coins > 0 {
+                    out.push(if *coins == 1 { "1 coin".to_string() } else { format!("{coins} coins") });
+                }
+                out
+            }
         }
     }
 }
@@ -699,10 +1073,18 @@ impl Progress {
     /// The measure under the line, or None (Pokémon: its pictures, `case_knows_art`).
     pub fn meter(&self) -> Option<Meter> {
         match self {
-            Progress::Pokemon { .. } | Progress::Medals { .. } | Progress::Hero { .. } | Progress::Party { .. } | Progress::Chapter { .. } | Progress::Mission { .. } => None,
+            Progress::Pokemon { .. }
+            | Progress::Medals { .. }
+            | Progress::Hero { .. }
+            | Progress::Party { .. }
+            | Progress::Chapter { .. }
+            | Progress::Mission { .. }
+            | Progress::DiscRpg { .. }
+            | Progress::Squad { .. }
+            | Progress::Survival { .. } => None,
             Progress::Items { percent, .. } => Some(Meter::Share { done: *percent as u16, of: 100 }),
             Progress::Complete { percent, of, .. } => Some(Meter::Share { done: *percent as u16, of: *of as u16 }),
-            Progress::Exits { done, of } | Progress::Stars { done, of } | Progress::GoldCups { done, of } | Progress::Balloons { done, of } => Some(Meter::Share { done: *done as u16, of: *of as u16 }),
+            Progress::Exits { done, of } | Progress::Stars { done, of } | Progress::GoldCups { done, of } | Progress::Balloons { done, of } | Progress::Stages { done, of, .. } => Some(Meter::Share { done: *done as u16, of: *of as u16 }),
             Progress::StarSpirits { rescued, .. } => Some(Meter::Marks { done: *rescued, of: 7 }),
             Progress::Spirit { stones, medallions, .. } => Some(if *medallions > 0 { Meter::Marks { done: *medallions, of: 6 } } else { Meter::Marks { done: *stones, of: 3 } }),
             Progress::Instruments { done, .. } => Some(Meter::Marks { done: *done, of: 8 }),
@@ -712,6 +1094,22 @@ impl Progress {
             Progress::Jiggies { done, of, .. } => Some(Meter::Share { done: *done as u16, of: *of as u16 }),
             Progress::Remains { done, .. } => Some(Meter::Marks { done: *done, of: 4 }),
             Progress::Quest { pendants, crystals, dark_world, .. } => Some(if *dark_world { Meter::Marks { done: *crystals, of: 7 } } else { Meter::Marks { done: *pendants, of: 3 } }),
+            Progress::Castle { map_tenths, souls, .. } => {
+                let of = if souls.is_some() { 1000 } else { 2006 };
+                Some(Meter::Share { done: (*map_tenths).min(of), of })
+            }
+            Progress::Crash2 { crystals, gems, .. } => Some(Meter::Share { done: *crystals as u16 + *gems as u16, of: 67 }),
+            Progress::Spyro { dragons, .. } => Some(Meter::Share { done: *dragons as u16, of: 80 }),
+            Progress::Stealth { card_level, .. } => (*card_level > 0).then_some(Meter::Marks { done: (*card_level).min(7), of: 7 }),
+            Progress::Emeralds { chaos, super_emeralds, .. } => Some(Meter::Marks { done: if *super_emeralds > 0 { *super_emeralds } else { *chaos }, of: 7 }),
+            Progress::ManaSeeds { seeds, .. } => Some(Meter::Marks { done: *seeds, of: 8 }),
+            Progress::Triforce { pieces, .. } => Some(Meter::Marks { done: *pieces, of: 8 }),
+            Progress::GoldenCoins { coins, .. } => Some(Meter::Marks { done: *coins, of: 6 }),
+            Progress::WarRoom { progression, missions, war_room, .. } => Some(match *progression {
+                3.. => Meter::Share { done: (*war_room as u16).min(20), of: 20 },
+                2 => Meter::Share { done: (*missions as u16).min(19), of: 19 },
+                _ => Meter::Share { done: (*missions as u16).min(14), of: 14 },
+            }),
         }
     }
 }
@@ -739,48 +1137,80 @@ pub struct Memory {
 /// Reads `save` as `release`'s battery save. None when it isn't one the game would load as it is, or says nothing
 /// to show; with it what to remember for the next read.
 pub fn read(release: &Release, save: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+    let (progress, _, memory) = read_with_card(release, save, before);
+    (progress, memory)
+}
+
+/// Reads `save` as `release`'s battery save, returning both the compact [`Progress`] line and the structured
+/// [`crate::case_knows_card::ProgressCard`] built from the exact same checksum-verified slot.
+pub fn read_with_card(
+    release: &Release,
+    save: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    let generic = |(p, m): (Option<Progress>, Memory)| {
+        let card = p.as_ref().map(crate::case_knows_card::ProgressCard::from_progress);
+        (p, card, m)
+    };
+    let single = |(p, c): (Option<Progress>, Option<crate::case_knows_card::ProgressCard>)| (p, c, Memory::default());
     match release.kind {
-        Gen1 => (gen1(save, release.lang), Memory::default()),
-        GoldSilver | Crystal => (gen2(save, release.lang, release.kind == Crystal), Memory::default()),
-        RubySapphire | Emerald | FireRedLeafGreen => (gen3(save, release.kind), Memory::default()),
-        SuperMetroid => super_metroid(save, before),
-        ZeroMission => zero_mission(save, before),
-        MarioWorld => mario_world(save, (0, 3 * 0x8F, 3), before),
-        AllStarsWorld => mario_world(save, (0x1000, 0x23C, 4), before),
-        LinkToThePast => link_to_the_past(save, before),
-        Mario64 => mario_64(save, before),
-        Ocarina => ocarina(save, before),
-        PaperMario => (paper_mario(save), Memory::default()),
-        MarioKart64 => (mario_kart_64(save), Memory::default()),
-        StarFox64 => (star_fox_64(save), Memory::default()),
-        DiddyKongRacing => diddy_kong_racing(save, before),
-        FinalFantasy6 => final_fantasy_6(save, before),
-        EarthBound => earthbound(save, before),
-        LinksAwakening => links_awakening(save, before),
-        MinishCap => minish_cap(save, before),
-        MajorasMask => majoras_mask(save, before),
-        OracleOfAges => oracle(save, true, before),
-        OracleOfSeasons => oracle(save, false, before),
-        FireEmblem7 => fire_emblem(save, false, before),
-        FireEmblem8 => fire_emblem(save, true, before),
-        DonkeyKong1 | DonkeyKong2 | DonkeyKong3 => donkey_kong(save, release.kind, before),
-        ChronoTrigger => chrono_trigger(save, before),
-        GoldenSun => golden_sun(save, false, before),
-        GoldenSunLostAge => golden_sun(save, true, before),
-        KirbyMirror => kirby_mirror(save, before),
-        MarioRpg => mario_rpg(save, before),
-        Lufia2 => lufia_2(save, before),
-        MysteryDungeonRed => (mystery_dungeon_red(save), Memory::default()),
-        FinalFantasy6Advance => final_fantasy_6_advance(save, before),
-        TacticsOgre => (tactics_ogre(save), Memory::default()),
-        BreathOfFire2 => breath_of_fire_2(save, before),
-        SuperstarSaga => superstar_saga(save, before),
-        Mother3 => mother_3(save, before),
-        BanjoKazooie => banjo_kazooie(save, before),
-        MetroidFusion => metroid_fusion(save, before),
-        GoldenEye => goldeneye(save, before),
-        DiamondPearl | Platinum | HeartGoldSoulSilver => (gen4(save, release.kind), Memory::default()),
-        BlackWhite | BlackWhite2 => (gen5(save, release.kind), Memory::default()),
+        Gen1 => single(gen1_with_card(save, release.lang)),
+        GoldSilver | Crystal => single(gen2_with_card(save, release.lang, release.kind == Crystal)),
+        RubySapphire | Emerald | FireRedLeafGreen => single(gen3_with_card(save, release.kind)),
+        SuperMetroid => super_metroid_with_card(save, before),
+        ZeroMission => zero_mission_with_card(save, before),
+        MarioWorld => mario_world_with_card(save, (0, 3 * 0x8F, 3), before),
+        AllStarsWorld => mario_world_with_card(save, (0x1000, 0x23C, 4), before),
+        LinkToThePast => link_to_the_past_with_card(save, before),
+        Mario64 => mario_64_with_card(save, before),
+        Ocarina => ocarina_with_card(save, before),
+        PaperMario => generic((paper_mario(save), Memory::default())),
+        MarioKart64 => generic((mario_kart_64(save), Memory::default())),
+        StarFox64 => generic((star_fox_64(save), Memory::default())),
+        DiddyKongRacing => generic(diddy_kong_racing(save, before)),
+        FinalFantasy6 => final_fantasy_6_with_card(save, before),
+        EarthBound => earthbound_with_card(save, before),
+        LinksAwakening => links_awakening_with_card(save, before),
+        MinishCap => generic(minish_cap(save, before)),
+        MajorasMask => majoras_mask_with_card(save, before),
+        OracleOfAges => generic(oracle(save, true, before)),
+        OracleOfSeasons => generic(oracle(save, false, before)),
+        FireEmblem7 => generic(fire_emblem(save, false, before)),
+        FireEmblem8 => generic(fire_emblem(save, true, before)),
+        DonkeyKong1 | DonkeyKong2 | DonkeyKong3 => generic(donkey_kong(save, release.kind, before)),
+        ChronoTrigger => chrono_trigger_with_card(save, before),
+        GoldenSun => generic(golden_sun(save, false, before)),
+        GoldenSunLostAge => generic(golden_sun(save, true, before)),
+        KirbyMirror => generic(kirby_mirror(save, before)),
+        MarioRpg => generic(mario_rpg(save, before)),
+        Lufia2 => generic(lufia_2(save, before)),
+        MysteryDungeonRed => generic((mystery_dungeon_red(save), Memory::default())),
+        FinalFantasy6Advance => final_fantasy_6_advance_with_card(save, before),
+        TacticsOgre => generic((tactics_ogre(save), Memory::default())),
+        BreathOfFire2 => generic(breath_of_fire_2(save, before)),
+        SuperstarSaga => generic(superstar_saga(save, before)),
+        Mother3 => generic(mother_3(save, before)),
+        BanjoKazooie => generic(banjo_kazooie(save, before)),
+        MetroidFusion => generic(metroid_fusion(save, before)),
+        GoldenEye => generic(goldeneye(save, before)),
+        DiamondPearl | Platinum | HeartGoldSoulSilver => single(gen4_with_card(save, release.kind)),
+        BlackWhite | BlackWhite2 => single(gen5_with_card(save, release.kind)),
+        FinalFantasy7 => crate::case_knows_ps1::read_ff7(release.crc, save, before),
+        SymphonyOfTheNight => crate::case_knows_ps1::read_sotn(release.crc, save, before),
+        FinalFantasy8 => crate::case_knows_ps1::read_ff8(release.crc, save, before),
+        FinalFantasy9 => crate::case_knows_ps1::read_ff9(release.crc, save, before),
+        FinalFantasyTactics => crate::case_knows_ps1::read_fft(release.crc, save, before),
+        CrashBandicoot2 => crate::case_knows_ps1::read_crash2(release.crc, save, before),
+        Spyro1 => crate::case_knows_ps1::read_spyro1(release.crc, save, before),
+        MetalGearSolid => crate::case_knows_ps1::read_mgs(release.crc, save, before),
+        ResidentEvil2 => crate::case_knows_ps1::read_re2(release.crc, save, before),
+        Sonic3Knuckles => sonic_3_knuckles_with_card(save, before),
+        AriaOfSorrow => aria_of_sorrow_with_card(save, before),
+        YoshisIsland => yoshis_island_with_card(save, before),
+        SecretOfMana => secret_of_mana_with_card(save, before),
+        Zelda1 => zelda_1_with_card(save, before),
+        MarioLand2 => mario_land_2_with_card(save, before),
+        AdvanceWars => single(advance_wars_with_card(save)),
     }
 }
 
@@ -793,12 +1223,12 @@ fn u32le(b: &[u8], at: usize) -> u32 {
 }
 
 /// A small fingerprint of a file's bytes (FNV-1a), to tell which changed between two reads.
-fn print(b: &[u8]) -> u32 {
+pub(crate) fn print(b: &[u8]) -> u32 {
     b.iter().fold(0x811C_9DC5u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193)).max(1)
 }
 
 /// The file being played among `valid` (index, fingerprint), going by what the last read saw.
-fn pick(valid: &[(usize, u32)], files: usize, before: Option<&Memory>) -> Memory {
+pub(crate) fn pick(valid: &[(usize, u32)], files: usize, before: Option<&Memory>) -> Memory {
     let mut prints = vec![0; files];
     for (i, p) in valid {
         prints[*i] = *p;
@@ -956,76 +1386,128 @@ fn shown_name(name: &str) -> String {
 }
 
 /// Red, Blue and Yellow (Western): the bank 1 block from the player's name to its checksum byte (PKHeX `SAV1Offsets::INT`).
-fn gen1(s: &[u8], lang: Lang) -> Option<Progress> {
+fn gen1_with_card(s: &[u8], lang: Lang) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
     const OT: usize = 0x2598;
     const SUM: usize = 0x3523;
     const BADGES: usize = 0x2602;
     const TIME: usize = 0x2CED;
     const PARTY: usize = 0x2F2C;
     if s.len() < 0x8000 {
-        return None;
+        return (None, None);
     }
     let sum = s[OT..SUM].iter().fold(0u8, |a, b| a.wrapping_add(*b));
     if !sum != s[SUM] {
-        return None;
+        return (None, None);
     }
     let (hours, maxed, minutes) = (s[TIME] as u16, s[TIME + 1] != 0, s[TIME + 2]);
     if minutes > 59 || s[TIME + 3] > 59 {
-        return None;
+        return (None, None);
     }
     let (hours, minutes) = if maxed { (255, 59) } else { (hours, minutes) };
     let count = s[PARTY] as usize;
     if count > 6 || s[PARTY + 1 + count] != 0xFF {
-        return None;
+        return (None, None);
     }
-    let lead = if count == 0 {
-        None
-    } else {
-        let level = s[PARTY + 8 + 0x21];
+    let mut lead = None;
+    let mut members = Vec::new();
+    for i in 0..count {
+        let base = PARTY + 8 + i * 44;
+        let level = s[base + 0x21];
         if !(1..=100).contains(&level) {
-            return None;
+            if i == 0 {
+                return (None, None);
+            }
+            continue;
         }
-        gb_name(&s[PARTY + 0x152..PARTY + 0x152 + 11], lang, false).map(|n| (n, level))
-    };
-    Some(Progress::Pokemon { badges: s[BADGES].count_ones() as u8, lead, hours, minutes, art: TeamArt::default() })
+        let cur_hp = u16::from_be_bytes([s[base + 1], s[base + 2]]);
+        let max_hp = u16::from_be_bytes([s[base + 0x22], s[base + 0x23]]);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        let nick_at = PARTY + 0x152 + i * 11;
+        let name = gb_name(&s[nick_at..nick_at + 11], lang, false);
+        if i == 0 {
+            lead = name.clone().map(|n| (n, level));
+        }
+        if let Some(name) = name {
+            members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: None });
+        }
+    }
+    let badge_bits = s[BADGES];
+    let progress = Progress::Pokemon { badges: badge_bits.count_ones() as u8, lead, hours, minutes, art: TeamArt::default() };
+    let pokedex = crate::case_knows_card::count_bits(&s[0x25A3..0x25B6], 151);
+    let money = crate::case_knows_card::bcd3_be(&s[0x25F3..0x25F6]);
+    let card = crate::case_knows_card::pokemon_card(&progress, members, badge_bits as u16, 8, Some((pokedex, 151)), money);
+    (Some(progress), Some(card))
 }
 
 /// Gold, Silver and Crystal (Western): the block from 0x2009 to the end the checksum covers (PKHeX `SAV2Offsets`).
-fn gen2(s: &[u8], lang: Lang, crystal: bool) -> Option<Progress> {
-    let (time, badges, party, end, sum_at) = if crystal { (0x2052, 0x23E5, 0x2865, 0x2B82, 0x2D0D) } else { (0x2053, 0x23E4, 0x288A, 0x2D68, 0x2D69) };
+fn gen2_with_card(s: &[u8], lang: Lang, crystal: bool) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
+    let (time, badges, party, end, sum_at, dex_at, money_at) = if crystal {
+        (0x2052, 0x23E5, 0x2865, 0x2B82, 0x2D0D, 0x2A27, 0x23DC)
+    } else {
+        (0x2053, 0x23E4, 0x288A, 0x2D68, 0x2D69, 0x2A4C, 0x23DB)
+    };
     if s.len() < 0x8000 {
-        return None;
+        return (None, None);
     }
     let sum = s[0x2009..=end].iter().fold(0u16, |a, b| a.wrapping_add(*b as u16));
     if sum != u16le(s, sum_at) {
-        return None;
+        return (None, None);
     }
     let hours = u16::from_be_bytes([s[time], s[time + 1]]);
     let (minutes, seconds) = (s[time + 2], s[time + 3]);
     if minutes > 59 || seconds > 59 || hours > 999 {
-        return None;
+        return (None, None);
     }
     let count = s[party] as usize;
     if count > 6 || s[party + 1 + count] != 0xFF {
-        return None;
+        return (None, None);
     }
     // The team list: count, species (0xFD an egg) and 0xFF, six of 48 bytes, six trainer names, six names (11 each).
     let mut lead = None;
+    let mut members = Vec::new();
     for i in 0..count {
-        if s[party + 1 + i] == 0xFD {
+        let is_egg = s[party + 1 + i] == 0xFD;
+        if is_egg {
+            members.push(crate::case_knows_card::PartyMember {
+                name: "Egg".into(),
+                level: 0,
+                hp: None,
+                is_egg: true,
+                icon_index: Some(i),
+            });
             continue;
         }
-        let level = s[party + 8 + i * 48 + 0x1F];
+        let base = party + 8 + i * 48;
+        let level = s[base + 0x1F];
         if !(1..=100).contains(&level) {
-            return None;
+            if lead.is_none() {
+                return (None, None);
+            }
+            continue;
         }
+        let cur_hp = u16::from_be_bytes([s[base + 0x22], s[base + 0x23]]);
+        let max_hp = u16::from_be_bytes([s[base + 0x24], s[base + 0x25]]);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
         let at = party + 8 + 6 * 48 + 6 * 11 + i * 11;
-        lead = gb_name(&s[at..at + 11], lang, true).map(|n| (n, level));
-        break;
+        let name = gb_name(&s[at..at + 11], lang, true);
+        if lead.is_none() {
+            lead = name.clone().map(|n| (n, level));
+        }
+        if let Some(name) = name {
+            members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: Some(i) });
+        }
     }
-    let art = TeamArt { team: s[party + 1..party + 1 + count].iter().map(|&sp| sp as u16).collect(), badges: s[badges] };
-    let badges = (s[badges].count_ones() + s[badges + 1].count_ones()) as u8;
-    Some(Progress::Pokemon { badges, lead, hours, minutes, art })
+    let johto = s[badges];
+    let kanto = s[badges + 1];
+    let art = TeamArt { team: s[party + 1..party + 1 + count].iter().map(|&sp| sp as u16).collect(), badges: johto };
+    let total_badges = (johto.count_ones() + kanto.count_ones()) as u8;
+    let progress = Progress::Pokemon { badges: total_badges, lead, hours, minutes, art };
+    let pokedex = crate::case_knows_card::count_bits(&s[dex_at..dex_at + 32], 251);
+    let money_val = ((s[money_at] as u32) << 16) | ((s[money_at + 1] as u32) << 8) | (s[money_at + 2] as u32);
+    let money = (money_val <= 999_999).then_some(money_val);
+    let (bits, total) = if kanto != 0 { (johto as u16 | ((kanto as u16) << 8), 16) } else { (johto as u16, 8) };
+    let card = crate::case_knows_card::pokemon_card(&progress, members, bits, total, Some((pokedex, 251)), money);
+    (Some(progress), Some(card))
 }
 
 /// The DS games' CRC-16 (CCITT, from 0xFFFF; PKHeX `Checksums.CRC16_CCITT`) over a block of the save, a byte at a time
@@ -1104,9 +1586,16 @@ fn ds_mon(m: &[u8], gen5: bool) -> Option<DsMon> {
 /// The team of a DS save's party block: `count` Pokémon of `size` bytes from `at`. The lead is the first that isn't an
 /// egg (None when one before it can't be read: it might have been the lead); the team for the pictures is left empty
 /// when any Pokémon fails its checksum.
-fn ds_team(b: &[u8], at: usize, count: usize, size: usize, gen5: bool) -> Option<(Option<(String, u8)>, Vec<u16>)> {
+fn ds_team(
+    b: &[u8],
+    at: usize,
+    count: usize,
+    size: usize,
+    gen5: bool,
+) -> Option<(Option<(String, u8)>, Vec<u16>, Vec<crate::case_knows_card::PartyMember>)> {
     let mut lead = None;
     let mut team = Some(Vec::new());
+    let mut members = Vec::new();
     let mut unsure = false;
     for i in 0..count {
         let mon = ds_mon(b.get(at + i * size..at + (i + 1) * size)?, gen5);
@@ -1119,20 +1608,39 @@ fn ds_team(b: &[u8], at: usize, count: usize, size: usize, gen5: bool) -> Option
             (None, t) => *t = None,
             _ => {}
         }
+        if let Some(m) = &mon {
+            if m.egg {
+                members.push(crate::case_knows_card::PartyMember {
+                    name: "Egg".into(),
+                    level: 0,
+                    hp: None,
+                    is_egg: true,
+                    icon_index: Some(i),
+                });
+            } else if let Some(name) = &m.name {
+                members.push(crate::case_knows_card::PartyMember {
+                    name: name.clone(),
+                    level: m.level,
+                    hp: None,
+                    is_egg: false,
+                    icon_index: Some(i),
+                });
+            }
+        }
         match mon {
             None => unsure = true,
             Some(m) if !m.egg && lead.is_none() && !unsure => lead = Some(m.name.map(|n| (n, m.level))),
             _ => {}
         }
     }
-    Some((lead.flatten(), team.unwrap_or_default()))
+    Some((lead.flatten(), team.unwrap_or_default(), members))
 }
 
 /// Diamond, Pearl, Platinum, HeartGold and SoulSilver: the general block (badges, clock, team) is kept twice, at 0 and
 /// 0x40000, each with a footer of its save's counters, its size and the CRC-16 of the block (Diamond, Pearl, Platinum:
 /// all before the footer's 0x14 bytes; HeartGold and SoulSilver: before its last 0x10). The newer valid copy counts,
 /// by the save counter, then the block's own counter, as the game decides (PKHeX `SAV4BlockDetection`).
-fn gen4(s: &[u8], kind: Kind) -> Option<Progress> {
+fn gen4_with_card(s: &[u8], kind: Kind) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
     const PARTITION: usize = 0x40000;
     let (size, covered, trainer, party) = match kind {
         DiamondPearl => (0xC100, 0xC100 - 0x14, 0x64, 0x98),
@@ -1145,47 +1653,58 @@ fn gen4(s: &[u8], kind: Kind) -> Option<Progress> {
         (u32le(b, foot + 8) as usize == size && crc16_ccitt(&b[..covered]) == u16le(b, size - 2)).then(|| ((u32le(b, foot), u32le(b, foot + 4)), b))
     };
     // The second first: of two copies the same age the first counts.
-    let (_, g) = [PARTITION, 0].into_iter().filter_map(copy).max_by(|a, b| newer(a.0 .0, b.0 .0).then(newer(a.0 .1, b.0 .1)))?;
+    let Some((_, g)) = [PARTITION, 0].into_iter().filter_map(copy).max_by(|a, b| newer(a.0 .0, b.0 .0).then(newer(a.0 .1, b.0 .1))) else {
+        return (None, None);
+    };
     let t = trainer;
     let (hours, minutes, seconds) = (u16le(g, t + 0x22), g[t + 0x24], g[t + 0x25]);
     if minutes > 59 || seconds > 59 || hours > 999 {
-        return None;
+        return (None, None);
     }
     let johto = g[t + 0x1A];
     let kanto = if kind == HeartGoldSoulSilver { g[t + 0x1F] } else { 0 };
     let count = g[party - 4] as usize;
     if count > 6 {
-        return None;
+        return (None, None);
     }
-    let (lead, team) = ds_team(g, party, count, 236, false)?;
+    let Some((lead, team, members)) = ds_team(g, party, count, 236, false) else {
+        return (None, None);
+    };
     let badges = (johto.count_ones() + kanto.count_ones()) as u8;
-    Some(Progress::Pokemon { badges, lead, hours, minutes, art: TeamArt { team, badges: johto } })
+    let progress = Progress::Pokemon { badges, lead, hours, minutes, art: TeamArt { team, badges: johto } };
+    let (bits, total) = if kind == HeartGoldSoulSilver && kanto != 0 { (johto as u16 | ((kanto as u16) << 8), 16) } else { (johto as u16, 8) };
+    let card = crate::case_knows_card::pokemon_card(&progress, members, bits, total, None, None);
+    (Some(progress), Some(card))
 }
 
 /// Black, White, Black 2 and White 2: blocks at fixed places, each followed by its CRC-16 (two bytes after its end)
 /// and the same sum again in the table of all blocks' sums (PKHeX `SaveBlockAccessor5BW`/`B2W2`): the party, the
 /// trainer's data (clock at 0x24) and the block with the badges' bits (0x04).
-fn gen5(s: &[u8], kind: Kind) -> Option<Progress> {
+fn gen5_with_card(s: &[u8], kind: Kind) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
     let (trainer_len, misc, misc_len, sums) = if kind == BlackWhite { (0x68, 0x21200, 0xEC, 0x23F00) } else { (0xB0, 0x21100, 0xF0, 0x25F00) };
     let block = |at: usize, len: usize, index: usize| -> Option<&[u8]> {
         let b = s.get(at..at + len)?;
         let sum = crc16_ccitt(b);
         (u16le(s.get(at + len + 2..at + len + 4)?, 0) == sum && u16le(s.get(sums + 2 * index..sums + 2 * index + 2)?, 0) == sum).then_some(b)
     };
-    let party = block(0x18E00, 0x534, 26)?;
-    let trainer = block(0x19400, trainer_len, 27)?;
-    let misc = block(misc, misc_len, 52)?;
+    let (Some(party), Some(trainer), Some(misc)) = (block(0x18E00, 0x534, 26), block(0x19400, trainer_len, 27), block(misc, misc_len, 52)) else {
+        return (None, None);
+    };
     let (hours, minutes, seconds) = (u16le(trainer, 0x24), trainer[0x26], trainer[0x27]);
     if minutes > 59 || seconds > 59 || hours > 999 {
-        return None;
+        return (None, None);
     }
     let count = party[4] as usize;
     if count > 6 {
-        return None;
+        return (None, None);
     }
-    let (lead, team) = ds_team(party, 8, count, 220, true)?;
+    let Some((lead, team, members)) = ds_team(party, 8, count, 220, true) else {
+        return (None, None);
+    };
     let bits = misc[4];
-    Some(Progress::Pokemon { badges: bits.count_ones() as u8, lead, hours, minutes, art: TeamArt { team, badges: bits } })
+    let progress = Progress::Pokemon { badges: bits.count_ones() as u8, lead, hours, minutes, art: TeamArt { team, badges: bits } };
+    let card = crate::case_knows_card::pokemon_card(&progress, members, bits as u16, 8, None, None);
+    (Some(progress), Some(card))
 }
 
 /// Generation 4's letters (PKHeX `StringConverter4Util`, the international table): digits, A–Z, a–z, the Latin-1
@@ -1244,19 +1763,21 @@ const SECTORS: usize = 14;
 
 /// Ruby, Sapphire, Emerald, FireRed and LeafGreen: two copies of 14 sectors of 4 KiB, each with its own checksum;
 /// the newer whole copy counts, as in the game.
-fn gen3(s: &[u8], kind: Kind) -> Option<Progress> {
+fn gen3_with_card(s: &[u8], kind: Kind) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
     // The half-size file some emulators write for a 64 KiB flash has one copy.
     if s.len() < SECTORS * SECTOR {
-        return None;
+        return (None, None);
     }
     let slots: Vec<(u32, Vec<&[u8]>)> = (0..2).filter_map(|slot| gen3_slot(s, slot)).collect();
-    let (_, sectors) = slots.iter().max_by(|a, b| newer(a.0, b.0))?;
+    let Some((_, sectors)) = slots.iter().max_by(|a, b| newer(a.0, b.0)) else {
+        return (None, None);
+    };
     let small = sectors[0];
     let large: Vec<u8> = sectors[1..5].iter().flat_map(|d| d.iter().copied()).collect();
     let hours = u16le(small, 0x0E);
     let (minutes, seconds) = (small[0x10], small[0x11]);
     if minutes > 59 || seconds > 59 || hours > 999 {
-        return None;
+        return (None, None);
     }
     let (count_at, flags, first_badge) = match kind {
         Emerald => (0x234, 0x1270, 0x867),
@@ -1265,10 +1786,11 @@ fn gen3(s: &[u8], kind: Kind) -> Option<Progress> {
     };
     let count = u32le(&large, count_at) as usize;
     if count > 6 {
-        return None;
+        return (None, None);
     }
     let mut lead = None;
     let mut team = Some(Vec::new());
+    let mut members = Vec::new();
     for i in 0..count {
         let mon = &large[count_at + 4 + i * 100..count_at + 4 + (i + 1) * 100];
         // The team's pictures: every Pokémon's species, from its data the game keeps scrambled; one that fails the
@@ -1280,14 +1802,36 @@ fn gen3(s: &[u8], kind: Kind) -> Option<Progress> {
         }
         let f = mon[0x13];
         // Bit 0: a bad egg; bit 1: a Pokémon is there; bit 2: an egg.
-        if lead.is_some() || f & 1 != 0 || f & 2 == 0 || f & 4 != 0 {
+        if f & 1 != 0 || f & 2 == 0 {
+            continue;
+        }
+        if f & 4 != 0 {
+            members.push(crate::case_knows_card::PartyMember {
+                name: "Egg".into(),
+                level: 0,
+                hp: None,
+                is_egg: true,
+                icon_index: Some(i),
+            });
             continue;
         }
         let level = mon[0x54];
         if !(1..=100).contains(&level) {
-            return None;
+            if lead.is_none() {
+                return (None, None);
+            }
+            continue;
         }
-        lead = Some(gba_name(&mon[0x08..0x12]).map(|n| (n, level)));
+        let cur_hp = u16le(mon, 0x56);
+        let max_hp = u16le(mon, 0x58);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        let name = gba_name(&mon[0x08..0x12]);
+        if lead.is_none() {
+            lead = Some(name.clone().map(|n| (n, level)));
+        }
+        if let Some(name) = name {
+            members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: Some(i) });
+        }
     }
     let lead = lead.flatten();
     let won = (0..8u8).filter(|i| {
@@ -1295,7 +1839,10 @@ fn gen3(s: &[u8], kind: Kind) -> Option<Progress> {
         large[flags + flag / 8] & (1 << (flag % 8)) != 0
     });
     let bits = won.fold(0u8, |b, i| b | 1 << i);
-    Some(Progress::Pokemon { badges: bits.count_ones() as u8, lead, hours, minutes, art: TeamArt { team: team.unwrap_or_default(), badges: bits } })
+    let progress = Progress::Pokemon { badges: bits.count_ones() as u8, lead, hours, minutes, art: TeamArt { team: team.unwrap_or_default(), badges: bits } };
+    let pokedex = crate::case_knows_card::count_bits(&small[0x28..0x5C], 386);
+    let card = crate::case_knows_card::pokemon_card(&progress, members, bits as u16, 8, Some((pokedex, 386)), None);
+    (Some(progress), Some(card))
 }
 
 /// The highest species number of the GBA games (412 is the egg).
@@ -1362,11 +1909,11 @@ fn gen3_slot(s: &[u8], slot: usize) -> Option<(u32, Vec<&[u8]>)> {
 
 /// Super Metroid: three files of 0x65C bytes at 0x10, 0x66C, 0xCC8, each with its sum and that sum's complement twice;
 /// the file chosen last on the file select at 0x1FEC (its complement at 0x1FEE).
-fn super_metroid(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn super_metroid_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0x65C;
     const AT: [usize; 3] = [0x10, 0x66C, 0xCC8];
     if s.len() < 0x2000 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let valid: Vec<(usize, u32)> = (0..3)
         .filter(|&i| {
@@ -1381,22 +1928,28 @@ fn super_metroid(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory
     if chosen < 3 && chosen as u16 & u16le(s, 0x1FEE) == 0 && memory.prints[chosen] != 0 {
         memory.current = Some(chosen);
     }
-    let Some(f) = memory.current.map(|i| &s[AT[i]..AT[i] + SIZE]) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let f = &s[AT[idx]..AT[idx] + SIZE];
     // The file starts with Samus's data from $7E:09A2 on.
     let at = |ram: usize| u16le(f, ram - 0x09A2);
     let (energy, reserve, missiles, supers, bombs) = (at(0x09C4), at(0x09D4), at(0x09C8), at(0x09CC), at(0x09D0));
     let (hours, minutes) = (at(0x09E0), at(0x09DE));
     if !(99..=1499).contains(&energy) || reserve > 400 || missiles > 230 || supers > 50 || bombs > 50 || minutes > 59 || hours > 99 {
-        return (None, memory);
+        return (None, None, memory);
     }
     // The ending's sum (`$8B:E627`): tanks by their step, then each of the 11 items and 5 beams.
     const ITEMS: u16 = 0x0001 | 0x0020 | 0x0004 | 0x1000 | 0x0002 | 0x0008 | 0x0100 | 0x0200 | 0x2000 | 0x4000 | 0x8000;
     const BEAMS: u16 = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x1000;
-    let percent = energy / 100 + reserve / 100 + missiles / 5 + supers / 5 + bombs / 5 + (at(0x09A4) & ITEMS).count_ones() as u16 + (at(0x09A8) & BEAMS).count_ones() as u16;
+    let items_bits = at(0x09A4);
+    let beams_bits = at(0x09A8);
+    let percent = energy / 100 + reserve / 100 + missiles / 5 + supers / 5 + bombs / 5 + (items_bits & ITEMS).count_ones() as u16 + (beams_bits & BEAMS).count_ones() as u16;
     if percent > 100 {
-        return (None, memory);
+        return (None, None, memory);
     }
-    (Some(Progress::Items { percent: percent as u8, hours, minutes: minutes as u8 }), memory)
+    let progress = Progress::Items { percent: percent as u8, hours, minutes: minutes as u8 };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::super_metroid_card(&progress, slot_label, percent as u8, hours, minutes as u8, energy, missiles, supers, bombs, items_bits, beams_bits);
+    (Some(progress), Some(card), memory)
 }
 
 /// Metroid: Zero Mission (the metroidret decomp, `struct Sram`; offsets from its headers laid out as the game's compiler
@@ -1404,13 +1957,13 @@ fn super_metroid(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory
 /// save the game itself wrote, 15.11.): three files of 4640 bytes from 128 on and a copy of each from 14048 on, each a sum
 /// of its 32-bit words (taken with the sum's own words as 0 and ~0, so a whole file's words add up to the stored sum) and
 /// the sum's complement; the file saved last in a record at 28032 (marked 0x1E, its 16-bit words adding up to its sum).
-fn zero_mission(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn zero_mission_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 4640;
     const AT: usize = 128;
     const COPIES: usize = 14048;
     const LAST: usize = 28032;
     if s.len() < LAST + 64 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         [AT + i * SIZE, COPIES + i * SIZE].into_iter().map(|at| &s[at..at + SIZE]).find(|f| {
@@ -1426,7 +1979,8 @@ fn zero_mission(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory)
     if rec[0] == 0x1E && rec_sum == u16le(rec, 2) && !rec_sum == u16le(rec, 4) && last < 3 && memory.prints[last] != 0 {
         memory.current = Some(last);
     }
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     // Samus's equipment at 412: the most of each, then beams and bombs, suit and misc; the clock at 508.
     let e = &f[412..432];
     let (energy, missiles, supers, bombs) = (u16le(e, 0), u16le(e, 2), e[4] as u16, e[5] as u16);
@@ -1434,17 +1988,21 @@ fn zero_mission(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory)
     let difficulty = f[60];
     let (hours, minutes) = (f[508] as u16, f[509]);
     // What a tank adds on Easy, Normal, Hard (`sTankIncreaseAmount`).
-    let Some(&(te, tm, ts, tp)) = [(100, 5, 2, 2), (100, 5, 2, 2), (50, 2, 1, 1)].get(difficulty as usize) else { return (None, memory) };
+    let Some(&(te, tm, ts, tp)) = [(100, 5, 2, 2), (100, 5, 2, 2), (50, 2, 1, 1)].get(difficulty as usize) else { return (None, None, memory) };
     if energy < 99 || minutes > 59 {
-        return (None, memory);
+        return (None, None, memory);
     }
     // The ending's count (`ChozodiaEscapeGetItemCountAndEndingNumber`): tanks, then 8 suit and misc bits, 5 beam bits and
     // the bombs' bit.
-    let percent = (energy - 99) / te + missiles / tm + supers / ts + bombs / tp + suit.count_ones() as u16 + (beams & 0x1F).count_ones() as u16 + (beams >> 7) as u16;
+    let e_tanks = (energy - 99) / te;
+    let percent = e_tanks + missiles / tm + supers / ts + bombs / tp + suit.count_ones() as u16 + (beams & 0x1F).count_ones() as u16 + (beams >> 7) as u16;
     if percent > 100 {
-        return (None, memory);
+        return (None, None, memory);
     }
-    (Some(Progress::Items { percent: percent as u8, hours, minutes }), memory)
+    let progress = Progress::Items { percent: percent as u8, hours, minutes };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::zero_mission_card(&progress, slot_label, percent as u8, hours, minutes, difficulty, e_tanks, missiles, supers, bombs, beams, suit);
+    (Some(progress), Some(card), memory)
 }
 
 /// Metroid Fusion (metroidret/mf `sSaveDataSramPointers`, `struct Equipment`, the ending's count; the rest from saves the
@@ -1562,10 +2120,10 @@ fn goldeneye(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
 /// first fails its sum (bytes plus the stored word make 0x5A5A, `VerifySaveFile`). The exits at byte 0x8C. In Super
 /// Mario All-Stars + Super Mario World the cartridge keeps four files (A to D) from 0x1000 with the copies 0x23C on, and
 /// the file chosen last at 0x0E (0 to 3; the file select's cursor starts there), as saves the game wrote show (15.11.).
-fn mario_world(s: &[u8], (base, copy, files): (usize, usize, usize), before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn mario_world_with_card(s: &[u8], (base, copy, files): (usize, usize, usize), before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0x8F;
     if s.len() < (base + 0x800).max(base + copy + files * SIZE) {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         [base + i * SIZE, base + i * SIZE + copy].into_iter().map(|at| &s[at..at + SIZE]).find(|f| {
@@ -1578,22 +2136,26 @@ fn mario_world(s: &[u8], (base, copy, files): (usize, usize, usize), before: Opt
     if files == 4 && (s[0x0E] as usize) < 4 && memory.prints[s[0x0E] as usize] != 0 {
         memory.current = Some(s[0x0E] as usize);
     }
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let done = f[0x8C];
     if done > 96 {
-        return (None, memory);
+        return (None, None, memory);
     }
-    (Some(Progress::Exits { done, of: 96 }), memory)
+    let progress = Progress::Exits { done, of: 96 };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::mario_world_card(&progress, slot_label, f);
+    (Some(progress), Some(card), memory)
 }
 
 /// Super Mario 64 (n64decomp/sm64, `struct SaveBuffer`): the EEPROM's first 512 bytes (also the first part of
 /// mupen64plus's `.srm`), four files of 56 bytes with two copies each, big-endian; a copy is good when it ends in the
 /// magic "DA" and the sum of its bytes before the checksum. Stars: 7 bits per course (25) and the castle's secret ones
 /// in bits 24-30 of the flags, as `save_file_get_total_star_count` counts them.
-fn mario_64(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn mario_64_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 56;
     if s.len() < 512 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         [2 * i, 2 * i + 1].into_iter().map(|c| &s[c * SIZE..(c + 1) * SIZE]).find(|f| {
@@ -1603,27 +2165,31 @@ fn mario_64(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
     };
     let valid: Vec<(usize, u32)> = (0..4).filter_map(|i| file(i).map(|f| (i, print(f)))).collect();
     let memory = pick(&valid, 4, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let flags = u32::from_be_bytes([f[8], f[9], f[10], f[11]]);
     let stars = ((flags >> 24) & 0x7F).count_ones() + f[12..37].iter().map(|c| (c & 0x7F).count_ones()).sum::<u32>();
     if stars > 120 {
-        return (None, memory);
+        return (None, None, memory);
     }
-    (Some(Progress::Stars { done: stars as u8, of: 120 }), memory)
+    let progress = Progress::Stars { done: stars as u8, of: 120 };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::mario_64_card(&progress, slot_label, f, stars as u8);
+    (Some(progress), Some(card), memory)
 }
 
 /// Ocarina of Time (zeldaret/oot, `include/save.h`, `z_sram.c`): the SRAM (in mupen64plus's `.srm` from 0x20800; a
 /// `.sra` alone), three slots of 0x1450 bytes from 0x20 on and their backups after them, each `Save` starting with its
 /// big-endian data: "ZELDAZ" at 0x1C, the 16-bit words up to 0x1354 adding up (the sum's own word counted as 0) to the
 /// sum at 0x1352. Heart containers 0x2E (16 a heart), quest items 0xA4 (medallions bits 0-5, stones 18-20).
-fn ocarina(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn ocarina_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SLOT: usize = 0x1450;
     const SAVE: usize = 0x1354;
     // The SRAM alone (0x8000) or inside mupen64plus's file; some emulators keep its 32-bit words the other way round.
     let sram: Vec<u8> = match s.len() {
         n if n >= 0x28800 => s[0x20800..0x28800].to_vec(),
         n if n >= 0x8000 => s[..0x8000].to_vec(),
-        _ => return (None, Memory::default()),
+        _ => return (None, None, Memory::default()),
     };
     let flipped: Vec<u8> = sram.chunks(4).flat_map(|w| w.iter().rev().copied()).collect();
     let sram = if sram[0x20 + 0x1C..0x20 + 0x22] != *b"ZELDAZ" && flipped.windows(6).any(|w| w == b"ZELDAZ") { flipped } else { sram };
@@ -1635,14 +2201,17 @@ fn ocarina(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
     };
     let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| file(i).map(|f| (i, print(f)))).collect();
     let memory = pick(&valid, 3, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let health = i16::from_be_bytes([f[0x2E], f[0x2F]]);
     let quest = u32::from_be_bytes([f[0xA4], f[0xA5], f[0xA6], f[0xA7]]);
     if health % 16 != 0 || !(48..=320).contains(&health) {
-        return (None, memory);
+        return (None, None, memory);
     }
     let spirit = Progress::Spirit { stones: ((quest >> 18) & 7).count_ones() as u8, medallions: (quest & 0x3F).count_ones() as u8, hearts: (health / 16) as u8 };
-    (Some(spirit), memory)
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::ocarina_card(&spirit, slot_label, f);
+    (Some(spirit), Some(card), memory)
 }
 
 /// Paper Mario (pmret/papermario `fio.c`, `struct SaveData`, `SaveGlobals`): the flash (in mupen64plus's `.srm` from
@@ -1816,10 +2385,10 @@ fn banjo_kazooie(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory
 /// one byte each (party in bits 0-2, battle row in bits 3-4, 0x40 in the party at all), the active party at 0x46D, the
 /// play time at 0x263. The leader is who the save screen shows: of the active party's characters, the one in the first
 /// row (`InitCharProp`, menu_init.asm; checked in saves the game wrote after a change of order, 15.11.).
-fn final_fantasy_6(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn final_fantasy_6_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0xA00;
     if s.len() < 0x2000 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         let f = &s[i * SIZE..(i + 1) * SIZE];
@@ -1832,20 +2401,50 @@ fn final_fantasy_6(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memo
     if (1..=3).contains(&chosen) && memory.prints[chosen - 1] != 0 {
         memory.current = Some(chosen - 1);
     }
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let (hours, minutes) = (f[0x263] as u16, f[0x264]);
     if minutes > 59 || f[0x265] > 59 {
-        return (None, memory);
+        return (None, None, memory);
     }
-    // The leader of the active party: of its characters (0x40, party bits 0-2), the one in the first row (bits 3-4).
+    // Active party members sorted by battle row (bits 3-4); first row is the leader.
     let party = f[0x46D] & 7;
-    let lead = (0..16usize).filter(|c| f[0x250 + c] & 0x40 != 0 && f[0x250 + c] & 7 == party && party != 0).min_by_key(|c| (f[0x250 + c] >> 3) & 3).and_then(|c| {
+    let mut active: Vec<usize> = (0..16usize).filter(|c| party != 0 && f[0x250 + c] & 0x40 != 0 && f[0x250 + c] & 7 == party).collect();
+    active.sort_by_key(|&c| (f[0x250 + c] >> 3) & 3);
+    let lead = active.first().and_then(|&c| {
         let ch = &f[c * 0x25..(c + 1) * 0x25];
         let level = ch[8];
         let name = ff6_name(&ch[2..8])?;
         (1..=99).contains(&level).then_some((name, level))
     });
-    (Some(Progress::Hero { lead, hours, minutes }), memory)
+    let mut members = Vec::new();
+    for c in active.into_iter().take(4) {
+        let ch = &f[c * 0x25..(c + 1) * 0x25];
+        let level = ch[8];
+        let Some(name) = ff6_name(&ch[2..8]) else { continue };
+        if !(1..=99).contains(&level) {
+            continue;
+        }
+        let cur_hp = u16le(ch, 9);
+        let max_hp = u16le(ch, 11) & 0x3FFF;
+        let hp = ((1..=9999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: None });
+    }
+    let progress = Progress::Hero { lead, hours, minutes };
+    let mut stats = Vec::new();
+    let gil = f[0x260] as u32 | ((f[0x261] as u32) << 8) | ((f[0x262] as u32) << 16);
+    if gil <= 9_999_999 && gil > 0 {
+        stats.push(("Gil", crate::case_knows_card::format_thousands(gil)));
+    }
+    if f[0x46C] & !0x07 == 0 {
+        let espers = crate::case_knows_card::count_bits(&f[0x469..0x46D], 27);
+        if espers > 0 {
+            stats.push(("Espers", format!("{espers}/27")));
+        }
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::rpg_party_card(&progress, slot_label, Some((hours, minutes)), members, stats);
+    (Some(progress), Some(card), memory)
 }
 
 /// EarthBound (Herringway/ebsrc `include/structs.asm`, `system/saves/`): six blocks of 1280 bytes, a file in two
@@ -1854,10 +2453,10 @@ fn final_fantasy_6(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memo
 /// so a file is there when it holds more than that. From 32 the game state (the party's character numbers at +122, 1 to
 /// 4 the four friends), from 505 the characters, 95 bytes each: name (5, ended by 0), level (+5) (checked in a save the
 /// game wrote, 15.11.).
-fn earthbound(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn earthbound_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 1280;
     if s.len() < 6 * SIZE {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let good = |b: &[u8]| {
         let sum = b[32..].iter().fold(0u16, |a, x| a.wrapping_add(*x as u16));
@@ -1868,20 +2467,49 @@ fn earthbound(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
     let file = |i: usize| -> Option<&[u8]> { [2 * i, 2 * i + 1].into_iter().map(|k| &s[k * SIZE..(k + 1) * SIZE]).find(|b| good(b)) };
     let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| file(i).map(|f| (i, print(f)))).collect();
     let memory = pick(&valid, 3, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let party = &f[32 + 122..32 + 128];
     let leader = party[0] as usize;
     if !(1..=4).contains(&leader) {
-        return (None, memory);
+        return (None, None, memory);
     }
     let ch = &f[505 + (leader - 1) * 95..505 + leader * 95];
     let level = ch[5];
-    let Some(name) = earthbound_name(&ch[..5]) else { return (None, memory) };
+    let Some(name) = earthbound_name(&ch[..5]) else { return (None, None, memory) };
     if !(1..=99).contains(&level) {
-        return (None, memory);
+        return (None, None, memory);
     }
     let friends = party[1..].iter().filter(|c| (1..=4).contains(*c)).count() as u8;
-    (Some(Progress::Party { lead: (name, level), friends }), memory)
+    let progress = Progress::Party { lead: (name, level), friends };
+    let mut members = Vec::new();
+    for &id in party.iter().take(4) {
+        if !(1..=4).contains(&id) {
+            continue;
+        }
+        let c = &f[505 + (id as usize - 1) * 95..505 + id as usize * 95];
+        let lvl = c[5];
+        let Some(nm) = earthbound_name(&c[..5]) else { continue };
+        if !(1..=99).contains(&lvl) {
+            continue;
+        }
+        let max_hp = u16le(c, 0x0A);
+        let cur_hp = u16le(c, 0x43);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp && cur_hp > 0).then_some((cur_hp, max_hp));
+        members.push(crate::case_knows_card::PartyMember { name: nm, level: lvl, hp, is_egg: false, icon_index: None });
+    }
+    let mut stats = Vec::new();
+    let cash = u32le(f, 32 + 0x1A);
+    let atm = u32le(f, 32 + 0x1E);
+    if cash <= 99_999 && cash > 0 {
+        stats.push(("Cash", format!("${}", crate::case_knows_card::format_thousands(cash))));
+    }
+    if atm <= 9_999_999 && atm > 0 {
+        stats.push(("ATM", format!("${}", crate::case_knows_card::format_thousands(atm))));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::rpg_party_card(&progress, slot_label, None, members, stats);
+    (Some(progress), Some(card), memory)
 }
 
 /// A name in EarthBound's letters (USA: A-Z from 0x71, a-z from 0x91, as its own name table has "Ness" and "Paula"),
@@ -1923,10 +2551,10 @@ fn ff6_name(bytes: &[u8]) -> Option<String> {
 /// 0x3AD bytes, each starting with 1, 3, 5, 7, 9 (it has no sum), then its $D800-$DB7F: the name at $DB4F-$DB53, heart
 /// containers at $DB5B, the eight instruments at $DB65-$DB6C (bit 1 each). The game writes the 1, 3, 5, 7, 9 into all
 /// three places when it first starts; a file is there when its name is (the player select's count, `func_5DC0`).
-fn links_awakening(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn links_awakening_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0x3AD;
     if s.len() < 0x100 + 3 * SIZE {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         let f = &s[0x100 + i * SIZE..0x100 + (i + 1) * SIZE];
@@ -1935,16 +2563,20 @@ fn links_awakening(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memo
     };
     let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| file(i).map(|f| (i, print(f)))).collect();
     let memory = pick(&valid, 3, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let at = |ram: usize| f[5 + ram - 0xD800];
     let hearts = at(0xDB5B);
     let instruments: Vec<u8> = (0xDB65..=0xDB6C).map(at).collect();
     // Nothing here has a sum, so only what the game can hold: 3 to 14 hearts, instrument bytes of the flags it sets.
     if !(3..=14).contains(&hearts) || instruments.iter().any(|b| b & !0x07 != 0) {
-        return (None, memory);
+        return (None, None, memory);
     }
     let done = instruments.iter().filter(|b| *b & 0x02 != 0).count() as u8;
-    (Some(Progress::Instruments { done, hearts }), memory)
+    let progress = Progress::Instruments { done, hearts };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::links_awakening_card(&progress, slot_label, f);
+    (Some(progress), Some(card), memory)
 }
 
 /// Majora's Mask (USA; zeldaret/mm `z_sram_NES.c`, `include/z64save.h`): the flash (128 KiB; in mupen64plus's `.srm`
@@ -1954,11 +2586,11 @@ fn links_awakening(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memo
 /// to that word at 0x100A (over 0x100C bytes, an owl save over 0x3CA0), big-endian; the most health at 0x34 (16 a heart),
 /// the quest items at 0xBC (the remains bits 0-3, `QUEST_REMAINS_*`). Some emulators keep the 32-bit words the other way
 /// round: whichever order shows "ZELDA3" is read.
-fn majoras_mask(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn majoras_mask_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     let flash: Vec<u8> = match s.len() {
         n if n >= 0x48800 => s[0x28800..0x48800].to_vec(),
         n if n >= 0x20000 => s[..0x20000].to_vec(),
-        _ => return (None, Memory::default()),
+        _ => return (None, None, Memory::default()),
     };
     let flipped: Vec<u8> = flash.chunks(4).flat_map(|w| w.iter().rev().copied()).collect();
     let starts = [0usize, 0x2000, 0x4000, 0x6000, 0x8000, 0xC000, 0x10000, 0x14000];
@@ -1976,13 +2608,17 @@ fn majoras_mask(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory)
     };
     let valid: Vec<(usize, u32)> = (0..2).filter_map(|i| file(i).map(|f| (i, print(&f[..0x100C])))).collect();
     let memory = pick(&valid, 2, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let max = i16::from_be_bytes([f[0x34], f[0x35]]);
     if max % 16 != 0 || !(48..=320).contains(&max) {
-        return (None, memory);
+        return (None, None, memory);
     }
     let remains = (f[0xBF] & 0x0F).count_ones() as u8;
-    (Some(Progress::Remains { done: remains, hearts: (max / 16) as u8 }), memory)
+    let progress = Progress::Remains { done: remains, hearts: (max / 16) as u8 };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::majoras_mask_card(&progress, slot_label, f);
+    (Some(progress), Some(card), memory)
 }
 
 /// Oracle of Ages and Seasons (Stewmath/oracles-disasm `code/fileManagement.s`): three files of 0x550 bytes at 0x10,
@@ -2061,10 +2697,10 @@ fn minish_cap(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
 
 /// A Link to the Past: three files of 0x500 bytes, each with a mirror 0xF00 further on, marked 0x55AA at 0x3E5, whose
 /// words add up to 0x5A5A; the file is the game's $7E:F000 on.
-fn link_to_the_past(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn link_to_the_past_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0x500;
     if s.len() < 0x2000 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         [i * SIZE, i * SIZE + 0xF00].into_iter().map(|at| &s[at..at + SIZE]).find(|f| {
@@ -2074,13 +2710,16 @@ fn link_to_the_past(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Mem
     };
     let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| file(i).map(|f| (i, print(f)))).collect();
     let memory = pick(&valid, 3, before);
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let (health, progress) = (f[0x36C], f[0x3C5]);
     if health % 8 != 0 || !(24..=160).contains(&health) || progress > 3 {
-        return (None, memory);
+        return (None, None, memory);
     }
     let quest = Progress::Quest { pendants: (f[0x374] & 0x07).count_ones() as u8, crystals: (f[0x37A] & 0x7F).count_ones() as u8, hearts: health / 8, dark_world: progress >= 3 };
-    (Some(quest), memory)
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::link_to_the_past_card(&quest, slot_label, f);
+    (Some(quest), Some(card), memory)
 }
 
 /// Fire Emblem (USA, the seventh; FireEmblemUniverse-style decomp 7ucina/fireemblem7u) and The Sacred Stones (USA, the
@@ -2250,9 +2889,9 @@ fn donkey_kong(s: &[u8], kind: Kind, before: Option<&Memory>) -> (Option<Progres
 /// 0x580, the names (6 bytes each) at 0x5B0, a character's level at 0x200 + 0x50n + 0x12, the clock from 0x5E3 as the game
 /// keeps it in RAM ($7E0400): frames, seconds, then one byte per digit, minute units, minute tens, hour units, hour tens (its
 /// menu's TIME is tens * 10 + units; checked against the game's own saves and display, not Data Crystal's map).
-fn chrono_trigger(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn chrono_trigger_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     if s.len() < 0x2000 {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let slot = |i: usize| -> Option<&[u8]> {
         let f = &s[i * 0xA00..(i + 1) * 0xA00];
@@ -2271,12 +2910,30 @@ fn chrono_trigger(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memor
     if last < 3 && memory.prints[last] != 0 {
         memory.current = Some(last);
     }
-    let Some(f) = memory.current.and_then(slot) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = slot(idx) else { return (None, None, memory) };
     let [seconds, min_units, min_tens, hour_units, hour_tens] = [f[0x5E4], f[0x5E5], f[0x5E6], f[0x5E7], f[0x5E8]];
     if seconds > 59 || min_units > 9 || min_tens > 5 || hour_units > 9 || hour_tens > 9 {
-        return (None, memory);
+        return (None, None, memory);
     }
     let (hours, minutes) = (hour_tens as u16 * 10 + hour_units as u16, min_tens * 10 + min_units);
+    let mut members = Vec::new();
+    for &id in &f[0x580..0x583] {
+        let id = id as usize;
+        if id >= 7 {
+            continue;
+        }
+        let ch = &f[0x200 + 0x50 * id..0x200 + 0x50 * (id + 1)];
+        let level = ch[0x12];
+        let Some(name) = chrono_name(&f[0x5B0 + 6 * id..0x5B0 + 6 * id + 6]) else { continue };
+        if !(1..=99).contains(&level) {
+            continue;
+        }
+        let cur_hp = u16le(ch, 0x03);
+        let max_hp = u16le(ch, 0x05);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: None });
+    }
     let leader = f[0x580] as usize;
     let lead = if leader < 7 {
         let level = f[0x200 + 0x50 * leader + 0x12];
@@ -2284,7 +2941,15 @@ fn chrono_trigger(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memor
     } else {
         None
     };
-    (Some(Progress::Hero { lead, hours, minutes }), memory)
+    let progress = Progress::Hero { lead, hours, minutes };
+    let mut stats = Vec::new();
+    let gold = f[0x5E0] as u32 | ((f[0x5E1] as u32) << 8) | ((f[0x5E2] as u32) << 16);
+    if gold <= 9_999_999 && gold > 0 {
+        stats.push(("Gold", crate::case_knows_card::format_thousands(gold)));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::rpg_party_card(&progress, slot_label, Some((hours, minutes)), members, stats);
+    (Some(progress), Some(card), memory)
 }
 
 /// A name in Chrono Trigger's letters (USA): A-Z from 0xA0, a-z from 0xBA, digits from 0xD4, 0xFF a space, 0 the end.
@@ -2542,10 +3207,10 @@ fn mystery_dungeon_red(s: &[u8]) -> Option<Progress> {
 /// of 0x25 bytes (the name at +2 in the game's letters, the level at +8), their party bits at 0x250 (bits 0-1 the party,
 /// 3-4 the place in it, 0 the leader), the active party at 0x6F5, the clock at 0x263 (hours, minutes, seconds). Checked
 /// against saves the game wrote and a made one its Load Game screen shows as written.
-fn final_fantasy_6_advance(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+fn final_fantasy_6_advance_with_card(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
     const SIZE: usize = 0xA00;
     if s.len() < 0x2000 || &s[0x1F00..0x1F1C] != b"FINAL FANTASY VI     ADVANCE" {
-        return (None, Memory::default());
+        return (None, None, Memory::default());
     }
     let file = |i: usize| -> Option<&[u8]> {
         let f = &s[i * SIZE..(i + 1) * SIZE];
@@ -2558,19 +3223,43 @@ fn final_fantasy_6_advance(s: &[u8], before: Option<&Memory>) -> (Option<Progres
     if (1..=3).contains(&chosen) && memory.prints[chosen - 1] != 0 {
         memory.current = Some(chosen - 1);
     }
-    let Some(f) = memory.current.and_then(file) else { return (None, memory) };
+    let Some(idx) = memory.current else { return (None, None, memory) };
+    let Some(f) = file(idx) else { return (None, None, memory) };
     let (hours, minutes) = (f[0x263] as u16, f[0x264]);
     if minutes > 59 || f[0x265] > 59 {
-        return (None, memory);
+        return (None, None, memory);
     }
     let party = f[0x6F5];
+    let mut active: Vec<usize> = (0..16).filter(|&c| (1..=3).contains(&party) && f[0x250 + c] & 3 == party).collect();
+    active.sort_by_key(|&c| (f[0x250 + c] >> 3) & 3);
+    let mut members = Vec::new();
+    for c in active.into_iter().take(4) {
+        let ch = &f[c * 0x25..(c + 1) * 0x25];
+        let level = ch[8];
+        let Some(name) = ff6_advance_name(&ch[2..8]) else { continue };
+        if !(1..=99).contains(&level) {
+            continue;
+        }
+        let cur_hp = u16le(ch, 9);
+        let max_hp = u16le(ch, 11) & 0x3FFF;
+        let hp = ((1..=9999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        members.push(crate::case_knows_card::PartyMember { name, level, hp, is_egg: false, icon_index: None });
+    }
     let lead = (0..16).find(|&c| (1..=3).contains(&party) && f[0x250 + c] & 3 == party && f[0x250 + c] >> 3 & 3 == 0).and_then(|c| {
         let ch = &f[c * 0x25..(c + 1) * 0x25];
         let level = ch[8];
         let name = ff6_advance_name(&ch[2..8])?;
         (1..=99).contains(&level).then_some((name, level))
     });
-    (Some(Progress::Hero { lead, hours, minutes }), memory)
+    let progress = Progress::Hero { lead, hours, minutes };
+    let mut stats = Vec::new();
+    let gil = f[0x260] as u32 | ((f[0x261] as u32) << 8) | ((f[0x262] as u32) << 16);
+    if gil <= 9_999_999 && gil > 0 {
+        stats.push(("Gil", crate::case_knows_card::format_thousands(gil)));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", idx + 1));
+    let card = crate::case_knows_card::rpg_party_card(&progress, slot_label, Some((hours, minutes)), members, stats);
+    (Some(progress), Some(card), memory)
 }
 
 /// A name in Final Fantasy VI Advance's letters: A-Z from 0x20, a-z from 0x3A, digits from 0x54, 0 the end. A character
@@ -2751,6 +3440,872 @@ fn mother_3(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
     let name = name.trim().to_string();
     let lead = (!name.is_empty() && (1..=99).contains(&level)).then_some((name, level));
     (Some(Progress::Hero { lead, hours: hours as u16, minutes }), memory)
+}
+
+/// Sonic the Hedgehog 3 & Knuckles (Mega Drive lock-on FRAM, `skdisasm` `Create_SRAMChecksum`):
+/// 84-byte block (8 slots of 10 bytes + `"BD"` magic `0x4244` + 16-bit shift-XOR checksum `0x8810`)
+/// at logical `0x140` (primary) and `0x196` (backup). Supports both odd-byte bus-mapped `.srm` and
+/// packed `.sav` images by trying odd-mapped first and falling back to packed only on checksum fail.
+pub(crate) fn s3k_checksum(blk: &[u8]) -> Option<u16> {
+    if blk.len() < 0x52 {
+        return None;
+    }
+    let mut d7 = 0u16;
+    for i in (0..0x52).step_by(2) {
+        d7 ^= u16::from_be_bytes([blk[i], blk[i + 1]]);
+        let carry = d7 & 1;
+        d7 >>= 1;
+        if carry != 0 {
+            d7 ^= 0x8810;
+        }
+    }
+    Some(d7)
+}
+
+fn sonic_3_knuckles_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    const ZONES: [&str; 14] = [
+        "Angel Island", "Hydrocity", "Marble Garden", "Carnival Night", "IceCap",
+        "Launch Base", "Mushroom Hill", "Flying Battery", "Sandopolis", "Lava Reef",
+        "Hidden Palace", "Sky Sanctuary", "Death Egg", "Doomsday",
+    ];
+    const HEROES: [&str; 4] = ["Sonic & Tails", "Sonic", "Tails", "Knuckles"];
+    const EMERALD_SPEC: [(&str, u32); 7] = [
+        ("G", 0x4CC868), ("Y", 0xF0D048), ("B", 0x5298F0), ("P", 0xB06CE8),
+        ("W", 0xE8ECEF), ("R", 0xE85858), ("C", 0x58D8E8),
+    ];
+
+    let read_blk = |logical_off: usize, odd: bool| -> Option<[u8; 0x54]> {
+        let mut blk = [0u8; 0x54];
+        if odd {
+            if s.len() < 2 * (logical_off + 0x54) {
+                return None;
+            }
+            for (k, dst) in blk.iter_mut().enumerate() {
+                *dst = s[2 * (logical_off + k) + 1];
+            }
+        } else {
+            blk.copy_from_slice(s.get(logical_off..logical_off + 0x54)?);
+        }
+        if u16::from_be_bytes([blk[0x50], blk[0x51]]) != 0x4244 {
+            return None;
+        }
+        let stored = u16::from_be_bytes([blk[0x52], blk[0x53]]);
+        (s3k_checksum(&blk) == Some(stored)).then_some(blk)
+    };
+
+    let Some(blk) = read_blk(0x140, true)
+        .or_else(|| read_blk(0x196, true))
+        .or_else(|| read_blk(0x140, false))
+        .or_else(|| read_blk(0x196, false))
+    else {
+        return (None, None, Memory::default());
+    };
+
+    let slot = |i: usize| -> Option<&[u8]> {
+        let sl = &blk[i * 10..(i + 1) * 10];
+        if sl[0] & 0x80 != 0 {
+            return None;
+        }
+        let status = sl[0] & 0x7F;
+        let char_id = sl[2] >> 4;
+        let zone = sl[3];
+        let max_zone = if char_id == 3 { 11 } else { 13 };
+        let em = u16::from_be_bytes([sl[6], sl[7]]);
+        let lives = sl[8];
+        let continues = sl[9];
+        (status <= 3 && char_id <= 3 && zone <= max_zone && (em & 3) == 0 && lives <= 99 && continues <= 99).then_some(sl)
+    };
+
+    let valid: Vec<(usize, u32)> = (0..8).filter_map(|i| slot(i).map(|sl| (i, print(sl)))).collect();
+    let memory = pick(&valid, 8, before);
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    let Some(sl) = slot(chosen) else {
+        return (None, None, memory);
+    };
+
+    let status = sl[0] & 0x7F;
+    let char_id = (sl[2] >> 4) as usize;
+    let zone = sl[3];
+    let zones_total = if char_id == 3 { 12u8 } else { 14u8 };
+    let cleared = status >= 1;
+    let em = u16::from_be_bytes([sl[6], sl[7]]);
+    let mut states = [0u8; 7];
+    for (e, dst) in states.iter_mut().enumerate() {
+        *dst = ((em >> (14 - 2 * e)) & 3) as u8;
+    }
+    let chaos = states.iter().filter(|&&st| st >= 1).count() as u8;
+    let super_emeralds = states.iter().filter(|&&st| st == 3).count() as u8;
+    let lives = sl[8];
+    let continues = sl[9];
+
+    let progress = Progress::Emeralds {
+        hero: HEROES[char_id],
+        zone,
+        zones_total,
+        chaos,
+        super_emeralds,
+        cleared,
+    };
+
+    let items = EMERALD_SPEC
+        .iter()
+        .enumerate()
+        .map(|(i, &(code, col))| crate::case_knows_card::CheckItem {
+            code,
+            got: if super_emeralds > 0 { states[i] == 3 } else { states[i] >= 1 },
+            color: Some(col),
+        })
+        .collect();
+    let mut stats = vec![("Lives", lives.to_string())];
+    if continues > 0 {
+        stats.push(("Continues", continues.to_string()));
+    }
+    if !cleared {
+        stats.push(("Place", ZONES[zone as usize].to_string()));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(
+        slot_label,
+        progress.parts(),
+        None,
+        vec![
+            crate::case_knows_card::CardSection::Checklist {
+                title: Some("Emeralds"),
+                items,
+                style: crate::case_knows_card::CheckStyle::Medallions,
+            },
+            crate::case_knows_card::CardSection::ProgressBar {
+                label: "Zones",
+                done: if cleared { zones_total as u16 } else { (zone + 1).min(zones_total) as u16 },
+                of: zones_total as u16,
+                detail: None,
+            },
+            crate::case_knows_card::CardSection::Stats(stats),
+        ],
+    );
+    (Some(progress), Some(card), memory)
+}
+
+/// Decodes Castlevania: Aria of Sorrow's custom 8-byte name alphabet.
+fn aos_text(bytes: &[u8]) -> Option<String> {
+    let mut out = String::new();
+    for &b in bytes {
+        let ch = match b {
+            0x00 => break,
+            0x02..=0x1B => (b'A' + (b - 0x02)) as char,
+            0x1C => '@',
+            0x1D => '.',
+            0x1E => '-',
+            0x1F => '\'',
+            0x20 => '!',
+            0x23 => ' ',
+            0x24..=0x2D => (b'0' + (b - 0x24)) as char,
+            _ => return None,
+        };
+        out.push(ch);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Castlevania: Aria of Sorrow (GBA 32 KiB SRAM, `cvaos-decomp`): no native checksum; guarded by the
+/// `"CASTLEVANIA2-010"` signature, clean lock bit, custom-charmap name validation, 4 mirrored
+/// `SaveData_StoreHeaderSummary` fields (level, character, gold, `saveUnused`), valid nibble flags
+/// (`0x00`/`0x01`/`0x10`/`0x11` for Normal/Hard and Cleared), and valid slot link bounds.
+fn aria_of_sorrow_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    if s.len() < 0x8000 || &s[..16] != b"CASTLEVANIA2-010" {
+        return (None, None, Memory::default());
+    }
+    let lock_bits = s[0x10];
+    let slot = |u: usize| -> Option<&[u8]> {
+        if (lock_bits & (1 << (u * 2))) != 0 {
+            return None;
+        }
+        let base = 0x10 + u * 0x8F8;
+        let sub = s.get(base..base + 0x47C)?;
+        let souls = u16le(sub, 0x008);
+        let ch_st = sub[0x00A];
+        let unused_st = sub[0x00B];
+        let lv_st = sub[0x01D];
+        let hp = i16::from_le_bytes([sub[0x01E], sub[0x01F]]);
+        let hp_max = u16le(sub, 0x022);
+        let gold_st = u32le(sub, 0x034);
+        let lv_hd = sub[0x19C];
+        let clear_diff = sub[0x19D];
+        let link_src = sub[0x19E];
+        let link_dst = sub[0x19F];
+        let ch_hd = sub[0x1A0];
+        let unused_hd = sub[0x1A1];
+        let map_tenths = u16le(sub, 0x1A2);
+        let gold_hd = u32le(sub, 0x1A4);
+        let frames = u32le(sub, 0x1A8);
+        if lv_st != lv_hd || ch_st != ch_hd || gold_st != gold_hd || unused_st != unused_hd {
+            return None;
+        }
+        if (clear_diff & 0x0F) > 1 || (clear_diff >> 4) > 1 || link_src > 6 || link_dst > 6 {
+            return None;
+        }
+        if frames == 0
+            || !(1..=99).contains(&lv_st)
+            || ch_st > 1
+            || gold_st > 9_999_999
+            || map_tenths > 1000
+            || souls > 112
+            || hp < 0
+            || !(1..=9999).contains(&hp_max)
+            || (hp as u16) > hp_max
+            || (frames / 216_000) > 999
+        {
+            return None;
+        }
+        aos_text(&sub[0x190..0x198])?;
+        Some(sub)
+    };
+
+    let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| slot(i).map(|sub| (i, print(sub)))).collect();
+    let memory = pick(&valid, 3, before);
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    let Some(sub) = slot(chosen) else {
+        return (None, None, memory);
+    };
+
+    let souls = u16le(sub, 0x008);
+    let hero = if sub[0x00A] == 1 { "Julius" } else { "Soma" };
+    let level = sub[0x01D];
+    let hp = i16::from_le_bytes([sub[0x01E], sub[0x01F]]) as u16;
+    let hp_max = u16le(sub, 0x022);
+    let gold = u32le(sub, 0x034);
+    let clear_diff = sub[0x19D];
+    let cleared = (clear_diff & 0x0F) != 0;
+    let hard = (clear_diff >> 4) != 0;
+    let map_tenths = u16le(sub, 0x1A2);
+    let total_min = u32le(sub, 0x1A8) / 3600;
+    let hours = (total_min / 60) as u16;
+    let minutes = (total_min % 60) as u8;
+
+    let progress = Progress::Castle {
+        hero,
+        level: Some(level),
+        map_tenths,
+        souls: Some((souls, 112)),
+        cleared,
+        hours,
+        minutes,
+    };
+
+    let mut stats = vec![
+        ("HP", format!("{hp}/{hp_max}")),
+        ("Gold", crate::case_knows_card::format_thousands(gold)),
+    ];
+    if hard {
+        stats.push(("Mode", "Hard".into()));
+    }
+    if cleared {
+        stats.push(("Status", "Cleared".into()));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(
+        slot_label,
+        progress.parts(),
+        Some((hours, minutes)),
+        vec![
+            crate::case_knows_card::CardSection::ProgressBar {
+                label: "Castle",
+                done: map_tenths,
+                of: 1000,
+                detail: Some(format!("{}.{}%", map_tenths / 10, map_tenths % 10)),
+            },
+            crate::case_knows_card::CardSection::ProgressBar {
+                label: "Souls",
+                done: souls,
+                of: 112,
+                detail: None,
+            },
+            crate::case_knows_card::CardSection::Stats(stats),
+        ],
+    );
+    (Some(progress), Some(card), memory)
+}
+
+/// Super Mario World 2: Yoshi's Island (SNES Super FX SRAM, 32 KiB or 64 KiB `.srm`;
+/// `yoshisisland-disassembly` `$08:DE83` & `$10:8040`): 3 primary slots (`0x7C00`, `0x7C68`, `0x7CD0`)
+/// and 3 backup slots (`0x7D38`, `0x7DA0`, `0x7E08`), each 104 bytes with checksum `0x7777 - sum_u16le`.
+pub(crate) fn yoshi_checksum(slot: &[u8]) -> Option<u16> {
+    if slot.len() < 0x68 {
+        return None;
+    }
+    let mut sum = 0u16;
+    for i in (0..0x68).step_by(2) {
+        sum = sum.wrapping_add(u16le(slot, i));
+    }
+    Some(0x7777u16.wrapping_sub(sum))
+}
+
+fn yoshis_island_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    if s.len() < 0x8000 {
+        return (None, None, Memory::default());
+    }
+    let check_copy = |off: usize, csum_off: usize| -> Option<&[u8]> {
+        let sl = &s[off..off + 0x68];
+        if yoshi_checksum(sl) != Some(u16le(s, csum_off)) {
+            return None;
+        }
+        if sl[0] > 99 {
+            return None;
+        }
+        let mut beaten = 0u8;
+        let mut any_score = false;
+        for w in 0..6 {
+            for st in 0..9 {
+                let b = sl[3 + w * 12 + st];
+                let score = b & 0x7F;
+                if score > 100 {
+                    return None;
+                }
+                if b & 0x80 != 0 {
+                    beaten += 1;
+                }
+                if score > 0 {
+                    any_score = true;
+                }
+            }
+        }
+        (beaten > 0 || any_score).then_some(sl)
+    };
+
+    let slot = |i: usize| -> Option<&[u8]> {
+        check_copy(0x7C00 + i * 0x68, 0x7E70 + i * 2)
+            .or_else(|| check_copy(0x7D38 + i * 0x68, 0x7E76 + i * 2))
+    };
+
+    let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| slot(i).map(|sl| (i, print(sl)))).collect();
+    let memory = pick(&valid, 3, before);
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    let Some(sl) = slot(chosen) else {
+        return (None, None, memory);
+    };
+
+    let lives = sl[0];
+    let mut beaten = 0u8;
+    let mut perfect = 0u8;
+    let mut worlds = 0u8;
+    for w in 0..6 {
+        let mut world_active = false;
+        for st in 0..9 {
+            let b = sl[3 + w * 12 + st];
+            if b != 0 {
+                world_active = true;
+            }
+            if b & 0x80 != 0 {
+                beaten += 1;
+            }
+            if (b & 0x7F) == 100 {
+                perfect += 1;
+            }
+        }
+        if world_active {
+            worlds += 1;
+        }
+    }
+    worlds = worlds.clamp(1, 6);
+
+    let progress = Progress::Stages {
+        done: beaten,
+        of: 54,
+        perfect,
+    };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(
+        slot_label,
+        progress.parts(),
+        None,
+        vec![
+            crate::case_knows_card::CardSection::ProgressBar { label: "Stages", done: beaten as u16, of: 54, detail: None },
+            crate::case_knows_card::CardSection::ProgressBar { label: "100-Point Stages", done: perfect as u16, of: 54, detail: None },
+            crate::case_knows_card::CardSection::Stats(vec![
+                ("Worlds", format!("{worlds}/6")),
+                ("Lives", lives.to_string()),
+            ]),
+        ],
+    );
+    (Some(progress), Some(card), memory)
+}
+
+/// Decodes a Secret of Mana character name (6 bytes).
+fn som_text(bytes: &[u8]) -> Option<String> {
+    let mut out = String::new();
+    for &b in bytes {
+        let ch = match b {
+            0x00 | 0xFF => break,
+            0x80 => ' ',
+            0x9B..=0xB4 => (b'A' + (b - 0x9B)) as char,
+            0xB5..=0xCE => (b'a' + (b - 0xB5)) as char,
+            0xD7..=0xE0 => (b'0' + (b - 0xD7)) as char,
+            0xE1 => '!',
+            0xE2 => '?',
+            0xE3 => '.',
+            0xE4 => ',',
+            0xE5 => '-',
+            0xE7 => '\'',
+            _ => return None,
+        };
+        out.push(ch);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| shown_name(trimmed))
+}
+
+/// Secret of Mana (SNES 8 KiB SRAM, `$C7:5CDC`): 4 slots of `0x400` bytes mirrored in `0x1000..0x1FFF`,
+/// each guarded by sentinels `0xC5` (`+0x00`) and `0x3A` (`+0x2BB`) and the 16-bit byte sum over `0x03..0x2BB`.
+fn secret_of_mana_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    const SEED_BITS: [(usize, u8, &str, u32); 8] = [
+        (0xCB, 4, "W", 0x5298F0),
+        (0xCB, 0, "E", 0xC89658),
+        (0xCC, 4, "Wi", 0x68D080),
+        (0xCC, 0, "F", 0xE85858),
+        (0xCD, 4, "I", 0x78D8F0),
+        (0xCD, 0, "L", 0xF0DC60),
+        (0xCE, 4, "M", 0xB078F0),
+        (0xCE, 0, "D", 0x4CC868),
+    ];
+    const DEFAULTS: [&str; 3] = ["Boy", "Girl", "Sprite"];
+
+    if s.len() < 0x2000 {
+        return (None, None, Memory::default());
+    }
+    let check_copy = |base: usize| -> Option<&[u8]> {
+        let sl = &s[base..base + 0x400];
+        if sl[0x00] != 0xC5 || sl[0x2BB] != 0x3A {
+            return None;
+        }
+        let sum = sl[0x03..0x2BB].iter().fold(0u16, |a, &b| a.wrapping_add(b as u16));
+        (sum == u16le(sl, 0x01)).then_some(sl)
+    };
+    let slot = |i: usize| -> Option<&[u8]> { check_copy(i * 0x400).or_else(|| check_copy((i + 4) * 0x400)) };
+
+    let som_print = |sl: &[u8]| -> u32 {
+        // Exclude the checksum (0x01..0x03) and shared global save counter (0x2B8) so saving into
+        // another slot never alters an untouched slot's fingerprint.
+        let mut copy = [0u8; 0x400];
+        copy.copy_from_slice(sl);
+        copy[0x01..0x03].fill(0);
+        copy[0x2B8] = 0;
+        print(&copy)
+    };
+    let valid: Vec<(usize, u32)> = (0..4).filter_map(|i| slot(i).map(|sl| (i, som_print(sl)))).collect();
+    let mut memory = pick(&valid, 4, before);
+    // Secret of Mana records the per-slot and total save counters at 0x2B7 / 0x2B8; when a single valid
+    // slot matches the latest total save count, it takes precedence over the diff heuristic.
+    if valid.len() > 1 {
+        let newest: Vec<usize> = valid
+            .iter()
+            .filter_map(|&(i, _)| {
+                let sl = slot(i)?;
+                (sl[0x2B8] > 0 && sl[0x2B7] == sl[0x2B8]).then_some(i)
+            })
+            .collect();
+        if newest.len() == 1 {
+            memory.current = Some(newest[0]);
+        }
+    }
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    let Some(sl) = slot(chosen) else {
+        return (None, None, memory);
+    };
+
+    let mut members = Vec::new();
+    for i in 0..3 {
+        if i > 0 && (sl[0x283 + i * 6] & 1) == 0 {
+            continue;
+        }
+        let p = 0x103 + i * 0x80;
+        let level = sl[p + 1].saturating_add(1);
+        if !(1..=99).contains(&level) {
+            if i == 0 {
+                return (None, None, memory);
+            }
+            continue;
+        }
+        let cur_hp = u16le(sl, p + 2);
+        let max_hp = u16le(sl, p + 4);
+        let hp = ((1..=999).contains(&max_hp) && cur_hp <= max_hp).then_some((cur_hp, max_hp));
+        let name = som_text(&sl[0x03 + i * 0x0C..0x09 + i * 0x0C]).unwrap_or_else(|| DEFAULTS[i].to_string());
+        members.push(crate::case_knows_card::PartyMember {
+            name,
+            level,
+            hp,
+            is_egg: false,
+            icon_index: None,
+        });
+    }
+
+    let seed_items: Vec<crate::case_knows_card::CheckItem> = SEED_BITS
+        .iter()
+        .map(|&(off, bit, code, col)| crate::case_knows_card::CheckItem {
+            code,
+            got: ((sl[off] >> bit) & 1) != 0,
+            color: Some(col),
+        })
+        .collect();
+    let seeds = seed_items.iter().filter(|it| it.got).count() as u8;
+    let gp = (sl[0x6D] as u32) | ((sl[0x6E] as u32) << 8) | ((sl[0x6F] as u32) << 16);
+    let slot_saves = sl[0x2B7];
+
+    let lead = members.first().map(|m| (m.name.clone(), m.level));
+    let progress = Progress::ManaSeeds { seeds, lead };
+
+    let mut sections = Vec::new();
+    if !members.is_empty() {
+        sections.push(crate::case_knows_card::CardSection::Party(members));
+    }
+    sections.push(crate::case_knows_card::CardSection::Checklist {
+        title: Some("Mana Seeds"),
+        items: seed_items,
+        style: crate::case_knows_card::CheckStyle::Medallions,
+    });
+    let mut stats = Vec::new();
+    if gp <= 9_999_999 {
+        stats.push(("GP", crate::case_knows_card::format_thousands(gp)));
+    }
+    if slot_saves > 0 {
+        stats.push(("Saves", slot_saves.to_string()));
+    }
+    if !stats.is_empty() {
+        sections.push(crate::case_knows_card::CardSection::Stats(stats));
+    }
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(slot_label, progress.parts(), None, sections);
+    (Some(progress), Some(card), memory)
+}
+
+/// The Legend of Zelda (NES 8 KiB PRG-RAM, `zelda1-disassembly` `CalculateFileAChecksum`):
+/// 3 slots validated by `0x5A` (`0x51E + s`), `0xA5` (`0x521 + s`), active flag (`0x512 + s != 0`),
+/// and the big-endian 16-bit byte sum over all 436 slot bytes stored at `0x524 + s * 2`.
+pub(crate) fn zelda1_checksum(s: &[u8], slot: usize) -> Option<u16> {
+    if slot >= 3 || s.len() < 0x524 {
+        return None;
+    }
+    let mut sum = 0u16;
+    for &b in &s[0x002 + slot * 8..0x00A + slot * 8] {
+        sum = sum.wrapping_add(b as u16);
+    }
+    for &b in &s[0x01A + slot * 0x28..0x042 + slot * 0x28] {
+        sum = sum.wrapping_add(b as u16);
+    }
+    for &b in &s[0x092 + slot * 0x180..0x212 + slot * 0x180] {
+        sum = sum.wrapping_add(b as u16);
+    }
+    for &at in &[0x512 + slot, 0x515 + slot, 0x518 + slot, 0x51B + slot] {
+        sum = sum.wrapping_add(s[at] as u16);
+    }
+    Some(sum)
+}
+
+fn zelda_1_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    if s.len() < 0x2000 {
+        return (None, None, Memory::default());
+    }
+    let slot_ok = |i: usize| -> Option<u32> {
+        if s[0x51E + i] != 0x5A || s[0x521 + i] != 0xA5 || s[0x512 + i] == 0 {
+            return None;
+        }
+        let stored = u16::from_be_bytes([s[0x524 + i * 2], s[0x525 + i * 2]]);
+        if zelda1_checksum(s, i) != Some(stored) {
+            return None;
+        }
+        let items = 0x01A + i * 0x28;
+        let max_hearts = (s[items + 0x18] >> 4) + 1;
+        let quest = s[0x51B + i];
+        let sword = s[items];
+        if !(3..=16).contains(&max_hearts) || quest > 1 || sword > 3 {
+            return None;
+        }
+        let mut fp = print(&s[items..items + 0x28]);
+        fp ^= print(&s[0x092 + i * 0x180..0x212 + i * 0x180]).rotate_left(7);
+        fp ^= ((s[0x518 + i] as u32) << 8) | (quest as u32);
+        Some(fp.max(1))
+    };
+
+    let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| slot_ok(i).map(|fp| (i, fp))).collect();
+    let memory = pick(&valid, 3, before);
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    if slot_ok(chosen).is_none() {
+        return (None, None, memory);
+    }
+
+    let items = 0x01A + chosen * 0x28;
+    let sword = s[items];
+    let rupees = s[items + 0x16];
+    let max_hearts = (s[items + 0x18] >> 4) + 1;
+    let triforce_bits = s[items + 0x1A];
+    let pieces = triforce_bits.count_ones() as u8;
+    let deaths = s[0x518 + chosen];
+    let second_quest = s[0x51B + chosen] == 1;
+
+    let progress = Progress::Triforce {
+        pieces,
+        hearts: max_hearts,
+        second_quest,
+    };
+
+    const CODES: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    let triforce_items = (0..8usize)
+        .map(|bit| crate::case_knows_card::CheckItem {
+            code: CODES[bit],
+            got: (triforce_bits >> bit) & 1 != 0,
+            color: Some(0xE8C840),
+        })
+        .collect();
+    let mut stats = vec![("Quest", if second_quest { "2nd Quest".into() } else { "1st Quest".into() })];
+    match sword {
+        1 => stats.push(("Sword", "Wooden".into())),
+        2 => stats.push(("Sword", "White".into())),
+        3 => stats.push(("Sword", "Magical".into())),
+        _ => {}
+    }
+    stats.push(("Rupees", rupees.to_string()));
+    stats.push(("Deaths", deaths.to_string()));
+
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(
+        slot_label,
+        progress.parts(),
+        None,
+        vec![
+            crate::case_knows_card::CardSection::Hearts {
+                current_quarters: None,
+                max_hearts,
+                cap_hearts: 16,
+            },
+            crate::case_knows_card::CardSection::Checklist {
+                title: Some("Triforce"),
+                items: triforce_items,
+                style: crate::case_knows_card::CheckStyle::Badges,
+            },
+            crate::case_knows_card::CardSection::Stats(stats),
+        ],
+    );
+    (Some(progress), Some(card), memory)
+}
+
+fn bcd_byte(b: u8) -> Option<u8> {
+    let hi = b >> 4;
+    let lo = b & 0x0F;
+    (hi <= 9 && lo <= 9).then_some(hi * 10 + lo)
+}
+
+/// Super Mario Land 2: 6 Golden Coins (GB 8 KiB SRAM, `marioland2` `UnknownCall_28EC`):
+/// 3 pipe slots of `0x50` bytes at `0x0000`, `0x0050`, `0x00A0`, each guarded by magic `12 34 56 78`
+/// at `+0x46..+0x4A` and the 8-bit sum of bytes `0x00..=0x44` at `+0x45` (empty slots intentionally fail).
+fn mario_land_2_with_card(
+    s: &[u8],
+    before: Option<&Memory>,
+) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>, Memory) {
+    const COIN_OFFS: [(usize, &str); 6] = [
+        (0x0D, "T"), (0x11, "S"), (0x16, "M"), (0x19, "P"), (0x1F, "Ma"), (0x25, "Tu"),
+    ];
+    if s.len() < 0x2000 {
+        return (None, None, Memory::default());
+    }
+    let slot = |i: usize| -> Option<&[u8]> {
+        let sl = &s[i * 0x50..(i + 1) * 0x50];
+        if sl[0x46..0x4A] != [0x12, 0x34, 0x56, 0x78] {
+            return None;
+        }
+        if !sl[0x00..=0x44].iter().any(|&b| b != 0) {
+            return None;
+        }
+        let sum = sl[0x00..=0x44].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        if sum != sl[0x45] {
+            return None;
+        }
+        let _coins_lo = bcd_byte(sl[0x40])?;
+        let coins_hi = bcd_byte(sl[0x41])?;
+        let stages = bcd_byte(sl[0x42])?;
+        let lives = bcd_byte(sl[0x43])?;
+        (coins_hi <= 9 && stages <= 32 && lives <= 99).then_some(sl)
+    };
+
+    let valid: Vec<(usize, u32)> = (0..3).filter_map(|i| slot(i).map(|sl| (i, print(sl)))).collect();
+    let memory = pick(&valid, 3, before);
+    let Some(chosen) = memory.current else {
+        return (None, None, memory);
+    };
+    let Some(sl) = slot(chosen) else {
+        return (None, None, memory);
+    };
+
+    let stages = bcd_byte(sl[0x42]).unwrap_or(0);
+    let lives = bcd_byte(sl[0x43]).unwrap_or(0);
+    let coin_items: Vec<crate::case_knows_card::CheckItem> = COIN_OFFS
+        .iter()
+        .map(|&(off, code)| crate::case_knows_card::CheckItem {
+            code,
+            got: (sl[off] & 0x80) != 0,
+            color: Some(0xF0C030),
+        })
+        .collect();
+    let coins = coin_items.iter().filter(|it| it.got).count() as u8;
+
+    let mut stats = vec![("Lives", lives.to_string())];
+    if let (Some(lo), Some(hi)) = (bcd_byte(sl[0x40]), bcd_byte(sl[0x41])) {
+        let total_coins = hi as u16 * 100 + lo as u16;
+        if total_coins <= 999 {
+            stats.push(("Coins", total_coins.to_string()));
+        }
+    }
+
+    let progress = Progress::GoldenCoins { coins, stages };
+    let slot_label = (valid.len() > 1).then(|| format!("File {}", chosen + 1));
+    let card = crate::case_knows_card::ProgressCard::new(
+        slot_label,
+        progress.parts(),
+        None,
+        vec![
+            crate::case_knows_card::CardSection::Checklist {
+                title: Some("Golden Coins"),
+                items: coin_items,
+                style: crate::case_knows_card::CheckStyle::Badges,
+            },
+            crate::case_knows_card::CardSection::ProgressBar { label: "Stages", done: stages as u16, of: 32, detail: None },
+            crate::case_knows_card::CardSection::Stats(stats),
+        ],
+    );
+    (Some(progress), Some(card), memory)
+}
+
+/// Advance Wars (GBA 64 KiB flash, 16 rotating 4 KiB sectors): `"wars"` magic at `0xF000`, sector
+/// type marker `0x0518` at `+0x50`, checksum `(lo = (sum + 0xFF) & 0xFF, hi = !lo)` at `+0x06`,
+/// picking the valid profile sector with the highest `save_count` (`+0x08`).
+pub(crate) fn aw_checksum(sec: &[u8]) -> Option<u16> {
+    if sec.len() < 0x1000 {
+        return None;
+    }
+    let mut sum = 0u32;
+    for (idx, &b) in sec[..0x1000].iter().enumerate() {
+        if idx != 6 && idx != 7 {
+            sum += b as u32;
+        }
+    }
+    let lo = ((sum + 0xFF) & 0xFF) as u16;
+    let hi = ((!(sum + 0xFF)) & 0xFF) as u16;
+    Some((hi << 8) | lo)
+}
+
+fn advance_wars_with_card(s: &[u8]) -> (Option<Progress>, Option<crate::case_knows_card::ProgressCard>) {
+    const COLORS: [&str; 6] = ["Gray", "Opal", "Jade", "Ebon", "Rose", "Gold"];
+    const ANIMALS: [&str; 16] = [
+        "Rat", "Hen", "Hare", "Cat", "Dog", "Ape", "Ram", "Topi",
+        "Steed", "Wolf", "Bull", "Puma", "Bear", "Tiger", "Lion", "Dragon",
+    ];
+    if s.len() < 0x10000 || &s[0xF000..0xF004] != b"wars" {
+        return (None, None);
+    }
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..16usize {
+        let sec = &s[i * 0x1000..(i + 1) * 0x1000];
+        if u16le(sec, 0x50) != 0x0518 {
+            continue;
+        }
+        if aw_checksum(sec) != Some(u16le(sec, 0x06)) {
+            continue;
+        }
+        let sc = u32le(sec, 0x08);
+        if best.is_none_or(|(prev, _)| sc > prev) {
+            best = Some((sc, sec));
+        }
+    }
+    let Some((_, sec)) = best else {
+        return (None, None);
+    };
+
+    let progression = sec[0x38F];
+    if progression > 4 {
+        return (None, None);
+    }
+    let points = u32le(sec, 0x386);
+    if points > 9999 {
+        return (None, None);
+    }
+    let idx = (points / 20).min(95) as usize;
+    let rank_num = (96 - idx) as u8;
+    let rank_name = format!("{} {}", COLORS[idx % 6], ANIMALS[idx / 6]);
+
+    let coins = u16le(sec, 0x382);
+    let ft_cleared = sec[0x536..0x544].iter().filter(|&&b| b <= 4).count() as u8;
+    let camp_cleared = (0..34)
+        .filter(|&m| sec[0x422 + m * 4..0x422 + m * 4 + 3].iter().any(|&b| b <= 5))
+        .count() as u8;
+    let war_room = (0..20)
+        .filter(|&m| u16le(sec, 0x52 + m * 0x28 + 2) > 0)
+        .count() as u8;
+    let cos = (sec[0x560].count_ones() + (sec[0x561] & 0x0B).count_ones()) as u8;
+    let missions = if progression >= 2 { camp_cleared } else { ft_cleared };
+
+    let progress = Progress::WarRoom {
+        rank_num,
+        rank_name: rank_name.clone(),
+        progression,
+        missions,
+        war_room,
+        cos,
+        coins: coins.min(9999),
+    };
+
+    let first_bar = if progression >= 2 {
+        crate::case_knows_card::CardSection::ProgressBar { label: "War Room", done: war_room as u16, of: 20, detail: None }
+    } else {
+        crate::case_knows_card::CardSection::ProgressBar { label: "Field Training", done: ft_cleared as u16, of: 14, detail: None }
+    };
+    let camp_stat = match progression {
+        4 => "Advance Clear".to_string(),
+        3 => "Cleared".to_string(),
+        2 => format!("{camp_cleared} cleared"),
+        _ => format!("{ft_cleared}/14"),
+    };
+    let mut stats = vec![
+        ("Rank", format!("#{rank_num} {rank_name}")),
+        ("Campaign", camp_stat),
+    ];
+    if coins <= 9999 {
+        stats.push(("Coins", coins.to_string()));
+    }
+    let card = crate::case_knows_card::ProgressCard::new(
+        None,
+        progress.parts(),
+        None,
+        vec![
+            first_bar,
+            crate::case_knows_card::CardSection::ProgressBar { label: "COs", done: cos as u16, of: 11, detail: None },
+            crate::case_knows_card::CardSection::Stats(stats),
+        ],
+    );
+    (Some(progress), Some(card))
 }
 
 #[cfg(test)]
@@ -4398,13 +5953,266 @@ pub(crate) mod tests {
 
     #[test]
     fn only_files_of_the_right_size_are_read_for_their_checksum() {
+        assert!(worth_checking("gba", 4 << 20, false), "Advance Wars USA");
         assert!(worth_checking("gba", 16 << 20, false) && worth_checking("gba", 8 << 20, false), "Pokémon, Zero Mission");
         assert!(worth_checking("gba", 32 << 20, false), "Pokémon Mystery Dungeon, Mother 3");
         assert!(!worth_checking("gba", 64 << 20, false));
+        assert!(worth_checking("snes", 2 << 20, false) && worth_checking("snes", (2 << 20) + 512, false), "Yoshi's Island, Secret of Mana");
         assert!(worth_checking("snes", (3 << 20) + 512, false), "Super Metroid with a copier header");
         assert!(worth_checking("snes", 4 << 20, false), "Donkey Kong Country");
+        assert!(worth_checking("gb", 512 << 10, false), "Super Mario Land 2");
         assert!(worth_checking("gbc", 2 << 20, false) && worth_checking("gb", 1 << 20, false));
+        assert!(worth_checking("nes", 128 << 10, false) && worth_checking("nes", (128 << 10) + 16, false), "The Legend of Zelda (NES)");
         assert!(!worth_checking("nes", 1 << 20, false) && !worth_checking("psx", 1 << 20, true));
+        assert!(worth_checking("megadrive", 2 << 20, false) && worth_checking("genesis", 4 << 20, false), "Sonic 3 & Knuckles");
         assert!(worth_checking("gb", 77, true), "a zip says its checksum without being read");
+    }
+
+    /// Synthetic Sonic 3 & Knuckles lock-on save (`odd_mapped`: true for Genesis Plus GX odd-bus layout).
+    pub(crate) fn s3k_save(slots: &[(usize, u8, u8, u8, u16, u8, u8)], odd_mapped: bool, use_backup_only: bool) -> Vec<u8> {
+        let mut blk = [0u8; 0x54];
+        for i in 0..8 {
+            blk[i * 10] = 0x80; // empty slot
+        }
+        for &(idx, status, char_id, zone, em_word, lives, continues) in slots {
+            let s = &mut blk[idx * 10..(idx + 1) * 10];
+            s[0] = status;
+            s[2] = char_id << 4;
+            s[3] = zone;
+            s[6..8].copy_from_slice(&em_word.to_be_bytes());
+            s[8] = lives;
+            s[9] = continues;
+        }
+        blk[0x50..0x52].copy_from_slice(&0x4244u16.to_be_bytes());
+        let csum = s3k_checksum(&blk).expect("0x54-byte S3K block");
+        blk[0x52..0x54].copy_from_slice(&csum.to_be_bytes());
+
+        let logical_off = if use_backup_only { 0x196usize } else { 0x140usize };
+        if odd_mapped {
+            let mut raw = vec![0xFFu8; 0x400];
+            for (k, &b) in blk.iter().enumerate() {
+                raw[2 * (logical_off + k) + 1] = b;
+            }
+            raw
+        } else {
+            let mut raw = vec![0xFFu8; 0x400];
+            raw[logical_off..logical_off + 0x54].copy_from_slice(&blk);
+            raw
+        }
+    }
+
+    /// Synthetic Castlevania: Aria of Sorrow 32 KiB SRAM.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn aos_save(
+        user_slot: usize,
+        name: &str,
+        character: u8,
+        level: u8,
+        hp: (i16, u16),
+        gold: u32,
+        souls: u16,
+        map_tenths: u16,
+        frames: u32,
+        clear_and_diff: u8,
+    ) -> Vec<u8> {
+        let mut s = vec![0u8; 0x8000];
+        s[..16].copy_from_slice(b"CASTLEVANIA2-010");
+        let base = 0x10 + user_slot * 0x8F8;
+        let sub = &mut s[base..base + 0x47C];
+        sub[0x008..0x00A].copy_from_slice(&souls.to_le_bytes());
+        sub[0x00A] = character;
+        sub[0x01D] = level;
+        sub[0x01E..0x020].copy_from_slice(&hp.0.to_le_bytes());
+        sub[0x022..0x024].copy_from_slice(&hp.1.to_le_bytes());
+        sub[0x034..0x038].copy_from_slice(&gold.to_le_bytes());
+        for (i, b) in name.bytes().enumerate().take(8) {
+            sub[0x190 + i] = match b {
+                b'A'..=b'Z' => 0x02 + (b - b'A'),
+                b' ' => 0x23,
+                b'0'..=b'9' => 0x24 + (b - b'0'),
+                _ => 0x02,
+            };
+        }
+        sub[0x19C] = level;
+        sub[0x19D] = clear_and_diff;
+        sub[0x1A0] = character;
+        sub[0x1A2..0x1A4].copy_from_slice(&map_tenths.to_le_bytes());
+        sub[0x1A4..0x1A8].copy_from_slice(&gold.to_le_bytes());
+        sub[0x1A8..0x1AC].copy_from_slice(&frames.to_le_bytes());
+        s
+    }
+
+    /// Synthetic Yoshi's Island Super FX SRAM (`total_len`: 0x8000 or 0x10000).
+    pub(crate) fn yoshi_save(slots: &[(usize, u8, usize, usize)], total_len: usize) -> Vec<u8> {
+        let mut s = vec![0u8; total_len.max(0x8000)];
+        // Initialize all 3 slots with valid empty checksums and 0x80 bonus sentinels in indices 9..12.
+        for i in 0..3 {
+            let off = 0x7C00 + i * 0x68;
+            s[off] = 3;
+            for w in 0..6 {
+                for b in 9..12 {
+                    s[off + 3 + w * 12 + b] = 0x80;
+                }
+            }
+            let c = yoshi_checksum(&s[off..off + 0x68]).expect("0x68-byte Yoshi slot");
+            s[0x7E70 + i * 2..0x7E72 + i * 2].copy_from_slice(&c.to_le_bytes());
+            let boff = 0x7D38 + i * 0x68;
+            let copy = s[off..off + 0x68].to_vec();
+            s[boff..boff + 0x68].copy_from_slice(&copy);
+            s[0x7E76 + i * 2..0x7E78 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        for &(i, lives, beaten, perfect) in slots {
+            let off = 0x7C00 + i * 0x68;
+            s[off] = lives;
+            let mut rem_b = beaten;
+            let mut rem_p = perfect;
+            for w in 0..6 {
+                for st in 0..9 {
+                    let mut v = 0u8;
+                    if rem_b > 0 {
+                        v |= 0x80;
+                        rem_b -= 1;
+                    }
+                    if rem_p > 0 {
+                        v |= 100;
+                        rem_p -= 1;
+                    } else if v != 0 {
+                        v |= 85;
+                    }
+                    s[off + 3 + w * 12 + st] = v;
+                }
+            }
+            let c = yoshi_checksum(&s[off..off + 0x68]).expect("0x68-byte Yoshi slot");
+            s[0x7E70 + i * 2..0x7E72 + i * 2].copy_from_slice(&c.to_le_bytes());
+            let boff = 0x7D38 + i * 0x68;
+            let copy = s[off..off + 0x68].to_vec();
+            s[boff..boff + 0x68].copy_from_slice(&copy);
+            s[0x7E76 + i * 2..0x7E78 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        s
+    }
+
+    /// Synthetic Secret of Mana 8 KiB SRAM.
+    pub(crate) fn som_save(slots: &[(usize, &[(&str, u8, u16, u16)], u8, u32, u8, u8)]) -> Vec<u8> {
+        const SEED_POS: [(usize, u8); 8] = [(0xCB, 4), (0xCB, 0), (0xCC, 4), (0xCC, 0), (0xCD, 4), (0xCD, 0), (0xCE, 4), (0xCE, 0)];
+        let mut s = vec![0u8; 0x2000];
+        for &(idx, party, seeds_count, gp, slot_sc, total_sc) in slots {
+            let sl = &mut s[idx * 0x400..(idx + 1) * 0x400];
+            sl[0x00] = 0xC5;
+            sl[0x2BB] = 0x3A;
+            sl[0x6D] = (gp & 0xFF) as u8;
+            sl[0x6E] = ((gp >> 8) & 0xFF) as u8;
+            sl[0x6F] = ((gp >> 16) & 0xFF) as u8;
+            for &(off, bit) in SEED_POS.iter().take(seeds_count as usize) {
+                sl[off] |= 1 << bit;
+            }
+            for (i, &(name, lv, cur_hp, max_hp)) in party.iter().take(3).enumerate() {
+                sl[0x283 + i * 6] = 1;
+                for (j, b) in name.bytes().enumerate().take(6) {
+                    sl[0x03 + i * 0x0C + j] = match b {
+                        b'A'..=b'Z' => 0x9B + (b - b'A'),
+                        b'a'..=b'z' => 0xB5 + (b - b'a'),
+                        b' ' => 0x80,
+                        _ => 0x9B,
+                    };
+                }
+                let p = 0x103 + i * 0x80;
+                sl[p + 1] = lv.saturating_sub(1);
+                sl[p + 2..p + 4].copy_from_slice(&cur_hp.to_le_bytes());
+                sl[p + 4..p + 6].copy_from_slice(&max_hp.to_le_bytes());
+            }
+            sl[0x2B7] = slot_sc;
+            sl[0x2B8] = total_sc;
+            let sum = sl[0x03..0x2BB].iter().fold(0u16, |a, &b| a.wrapping_add(b as u16));
+            sl[0x01..0x03].copy_from_slice(&sum.to_le_bytes());
+            let mirror = sl.to_vec();
+            s[(idx + 4) * 0x400..(idx + 5) * 0x400].copy_from_slice(&mirror);
+        }
+        s
+    }
+
+    /// Synthetic The Legend of Zelda (NES) 8 KiB battery RAM.
+    pub(crate) fn zelda1_save(slots: &[(usize, bool, u8, u8, u8, u8, u8, u8)]) -> Vec<u8> {
+        let mut s = vec![0u8; 0x2000];
+        for &(slot, active, hearts, triforce_mask, sword, rupees, deaths, quest) in slots {
+            s[0x51E + slot] = 0x5A;
+            s[0x521 + slot] = 0xA5;
+            s[0x512 + slot] = if active { 1 } else { 0 };
+            s[0x518 + slot] = deaths;
+            s[0x51B + slot] = quest;
+            let items = 0x01A + slot * 0x28;
+            s[items] = sword;
+            s[items + 0x16] = rupees;
+            s[items + 0x18] = (hearts.saturating_sub(1) << 4) | hearts.saturating_sub(1);
+            s[items + 0x1A] = triforce_mask;
+            let csum = zelda1_checksum(&s, slot).expect("valid Zelda 1 slot");
+            s[0x524 + slot * 2..0x526 + slot * 2].copy_from_slice(&csum.to_be_bytes());
+        }
+        s
+    }
+
+    /// Synthetic Super Mario Land 2: 6 Golden Coins 8 KiB SRAM.
+    pub(crate) fn sml2_save(slots: &[Option<(u8, u8, u8, u16)>]) -> Vec<u8> {
+        const COIN_OFFS: [usize; 6] = [0x0D, 0x11, 0x16, 0x19, 0x1F, 0x25];
+        let to_bcd = |n: u8| ((n / 10) << 4) | (n % 10);
+        let mut s = vec![0u8; 0x2000];
+        for i in 0..3 {
+            let sl = &mut s[i * 0x50..(i + 1) * 0x50];
+            sl[0x46..0x4A].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+            if let Some(Some((coins_got, stages, lives, total_coins))) = slots.get(i) {
+                for &off in COIN_OFFS.iter().take((*coins_got as usize).min(6)) {
+                    sl[off] = 0x80;
+                }
+                sl[0x40] = to_bcd((total_coins % 100) as u8);
+                sl[0x41] = to_bcd((total_coins / 100) as u8);
+                sl[0x42] = to_bcd(*stages);
+                sl[0x43] = to_bcd(*lives);
+                sl[0x45] = sl[0x00..=0x44].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+            } else {
+                // Authentic empty pipe slot: lives=5, stored checksum=2 (fails 0x05 != 0x02).
+                sl[0x43] = 5;
+                sl[0x45] = 2;
+            }
+        }
+        s
+    }
+
+    /// Synthetic Advance Wars 64 KiB flash.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn aw_save(sectors: &[(usize, u32, u8, u32, u16, u8, u8, u8, u8)]) -> Vec<u8> {
+        let mut s = vec![0xFFu8; 0x10000];
+        s[0xF000..0xF004].copy_from_slice(b"wars");
+        for &(sec_idx, save_count, progression, points, coins, ft_cleared, camp_cleared, war_room, cos) in sectors {
+            let sec = &mut s[sec_idx * 0x1000..(sec_idx + 1) * 0x1000];
+            sec.fill(0);
+            sec[0x08..0x0C].copy_from_slice(&save_count.to_le_bytes());
+            sec[0x50..0x52].copy_from_slice(&0x0518u16.to_le_bytes());
+            for m in 0..(war_room as usize).min(20) {
+                sec[0x52 + m * 0x28 + 2..0x52 + m * 0x28 + 4].copy_from_slice(&12u16.to_le_bytes());
+            }
+            sec[0x372..0x376].copy_from_slice(b"ANDY");
+            sec[0x382..0x384].copy_from_slice(&coins.to_le_bytes());
+            sec[0x386..0x38A].copy_from_slice(&points.to_le_bytes());
+            sec[0x38F] = progression;
+            sec[0x536..0x544].fill(0xFF);
+            for f in 0..(ft_cleared as usize).min(14) {
+                sec[0x536 + f] = 4; // A rank
+            }
+            sec[0x422..0x4AA].fill(0xFF);
+            for m in 0..(camp_cleared as usize).min(34) {
+                sec[0x422 + m * 4] = 5; // S rank
+            }
+            let co_bits_lo = cos.min(8);
+            sec[0x560] = if co_bits_lo == 8 { 0xFF } else { (1u8 << co_bits_lo) - 1 };
+            let extra = cos.saturating_sub(8);
+            let mut hi = 0u8;
+            if extra >= 1 { hi |= 0x01; }
+            if extra >= 2 { hi |= 0x02; }
+            if extra >= 3 { hi |= 0x08; }
+            sec[0x561] = hi;
+            let csum = aw_checksum(sec).expect("4 KiB AW sector");
+            sec[0x06..0x08].copy_from_slice(&csum.to_le_bytes());
+        }
+        s
     }
 }

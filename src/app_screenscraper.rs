@@ -69,6 +69,9 @@ pub(crate) struct ScreenScraperUi {
     /// The last run was stopped (a game, an update on the card) and goes on from its index when the card is free
     /// again ([`App::screenscraper_resume`]).
     stopped: bool,
+    /// A new trigger (sign-in, toggling real spines/labels/backs, switching back On) arrived while a previous worker
+    /// was still running or cancelling; launch a fresh run as soon as that worker reports `Done`.
+    pending_rerun: bool,
     /// The last sign-in was refused (wrong name or password): its line stays on the row until the next sign-in attempt,
     /// a sign-out or Off (`stop`), and the shelf says the sign-in failed instead of "more tomorrow" for the guest's day that runs meanwhile (01.12.2026: a typo
     /// in the name left the RG Rotate on the guest's brake, and the row's refusal was overwritten by "That's all for
@@ -107,6 +110,7 @@ impl ScreenScraperUi {
         self.spines = None;
         self.resting = false;
         self.stopped = false;
+        self.pending_rerun = false;
         self.row.progress = None;
         let refused = std::mem::take(&mut self.sign_in_refused);
         if refused {
@@ -114,6 +118,22 @@ impl ScreenScraperUi {
             self.row.alert = false;
         }
         refused
+    }
+
+    /// Queue one follow-up run when a new trigger arrives while a worker is still active.
+    fn queue_rerun_if_running(&mut self, art_off: bool) -> bool {
+        if !self.running {
+            return false;
+        }
+        if self.row.on && !art_off {
+            self.pending_rerun = true;
+        }
+        true
+    }
+
+    /// Consume a queued rerun when the previous worker reports `Done`.
+    fn take_pending_rerun(&mut self, art_off: bool) -> bool {
+        std::mem::take(&mut self.pending_rerun) && self.row.on && !art_off
     }
 
     /// The shelf's line as it stands (`App::screenscraper_shelf_note`), `art_off`: Pictures Off.
@@ -220,6 +240,9 @@ impl App {
         self.pictures_changed();
         self.cabinet.covers_changed();
         self.look_previews = None;
+        if self.screenscraper.running && self.screenscraper.row.on {
+            self.screenscraper_stop();
+        }
         self.auto_screenscraper("pictures shown changed");
     }
 
@@ -258,7 +281,10 @@ impl App {
 
     /// The run of pictures from ScreenScraper, when it may run (module docs).
     pub(crate) fn auto_screenscraper(&mut self, why: &str) {
-        if !self.screenscraper.row.on || self.screenscraper.running || self.art_off || !screenscraper::available() {
+        if !self.screenscraper.row.on || self.art_off || !screenscraper::available() {
+            return;
+        }
+        if self.screenscraper.queue_rerun_if_running(self.art_off) {
             return;
         }
         if self.running.is_some() || pocket_ui::background_io::paused() || pocket_ui::wifi::ip().is_none() || !pocket_ui::media_place::writable(&self.data_dir) {
@@ -449,7 +475,12 @@ impl App {
                 // Stopped for a game or an update: on again from its index once the card is free. When this end comes
                 // after the update already let go (`resume_shelf_after_update` found the run still going), now.
                 self.screenscraper.stopped = goes_on_later(ended, current);
-                self.screenscraper_resume("after a stop");
+                if self.screenscraper.take_pending_rerun(self.art_off) {
+                    self.screenscraper.stopped = true;
+                    self.auto_screenscraper("pending rerun");
+                } else {
+                    self.screenscraper_resume("after a stop");
+                }
                 if pictures > 0 {
                     // The new spines, backs and box art show at once.
                     self.covers.clear();
@@ -618,6 +649,36 @@ mod tests {
         assert_eq!(PASSES[0], &[Face::BoxSide], "the shelf shows the spines: they are fetched before anything else");
         assert!(PASSES.iter().flat_map(|p| p.iter()).filter(|f| **f == Face::Cover).count() == 1 && PASSES[2] == [Face::Cover], "box art after the box's faces: libretro's comes first");
         assert_eq!(PASSES[3], &[Face::Title, Face::Snap], "the back's pictures last, after everything the shelf and the box show");
+    }
+
+    #[test]
+    fn overlapping_triggers_queue_one_rerun_after_the_active_worker_ends() {
+        let mut ui = ScreenScraperUi::new(true, screenscraper::Show::default());
+        ui.running = true;
+        // Sign-in or toggling Real spines cancels the old worker while it is still unwinding, then requests a new run.
+        ui.stop();
+        assert!(ui.running, "worker still unwinding until Done arrives");
+        assert!(ui.queue_rerun_if_running(false));
+        assert!(ui.pending_rerun);
+        // When Done arrives, the pending rerun fires once.
+        ui.running = false;
+        assert!(ui.take_pending_rerun(false));
+        assert!(!ui.take_pending_rerun(false), "fires at most once");
+
+        // Turning ScreenScraper Off cancels any pending rerun.
+        ui.running = true;
+        assert!(ui.queue_rerun_if_running(false));
+        ui.row.on = false;
+        ui.stop();
+        ui.running = false;
+        assert!(!ui.take_pending_rerun(false), "Off must not relaunch");
+
+        // Pictures Off suppresses pending rerun.
+        ui.row.on = true;
+        ui.running = true;
+        assert!(ui.queue_rerun_if_running(true));
+        ui.running = false;
+        assert!(!ui.take_pending_rerun(true));
     }
 }
 

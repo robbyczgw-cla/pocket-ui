@@ -305,11 +305,12 @@ fn update_tour_0_10_0_pages_fill_every_screen_and_keep_every_line() {
     assert!(bad.is_empty(), "0.10.0 update tour issues:\n{}", bad.join("\n"));
 }
 
-/// 0.12.0 update tour: showpieces (`headphone_pause`, `while_playing`), `Pair` (`headphone_pause`), and platform-tailored
-/// "Also new" lists (Linux, single-screen Android, dual-screen Android) fill every screen cleanly with zero text overlaps,
-/// zero cut lines, and every entry showing its full line in Normal text.
-#[test]
-fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
+/// A page of an update tour: its name, its `--snapshot` state, and the ids its "Also new" lists.
+type TourPage = (&'static str, String, Option<Vec<&'static str>>);
+
+/// Every page `cases` names (by Android's profile) on each screen of this build, in both type styles, English and German,
+/// Normal and Large: it fills the screen, nothing overlaps or is cut, and "Also new" shows every line in Normal text. What is wrong.
+fn tour_page_faults(release: &str, cases: impl Fn(bool) -> Vec<TourPage>) -> Vec<String> {
     let scene = scene();
     let root = scene.dir.path();
     #[cfg(not(feature = "brick"))]
@@ -321,36 +322,12 @@ fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
     ];
     #[cfg(feature = "brick")]
     let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
-    #[cfg(not(feature = "brick"))]
-    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "bluetooth", "card_import", "night_volume_012"];
-    // Non-standalone Brick leaves radio rows out (`device::hides_here("bluetooth") == true`).
-    #[cfg(feature = "brick")]
-    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "card_import", "night_volume_012"];
-    let android_single_also = ["web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012", "night_volume_012"];
-    let android_dual_also = ["lower_box_and_keys_012", "web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012"];
     let mut bad = Vec::new();
     for (device, screen, android) in screens {
-        let cases: Vec<(&str, String, Option<&[&str]>)> = if *android {
-            let single = format!("tour-new:headphone_pause,{}", android_single_also.join(","));
-            let dual = format!("tour-new:while_playing,headphone_pause,{}", android_dual_also.join(","));
-            vec![
-                ("headphone", single.clone(), None),
-                ("also-single", format!("{single}:a"), Some(&android_single_also)),
-                ("while-playing", dual.clone(), None),
-                ("pair-headphone", format!("{dual}:a"), None),
-                ("also-dual", format!("{dual}:aa"), Some(&android_dual_also)),
-            ]
-        } else {
-            let linux = format!("tour-new:headphone_pause,{}", linux_also.join(","));
-            vec![
-                ("headphone", linux.clone(), None),
-                ("also-linux", format!("{linux}:a"), Some(&linux_also)),
-            ]
-        };
-        for (page, state, also_ids) in &cases {
+        for (page, state, also_ids) in &cases(*android) {
             for font in ["barlow", "retro"] {
                 for (lang, size) in [("en", "normal"), ("de", "normal"), ("en", "large"), ("de", "large")] {
-                    let png = root.join(format!("012-{device}-{android}-{page}-{font}-{lang}-{size}.png"));
+                    let png = root.join(format!("{release}-{device}-{android}-{page}-{font}-{lang}-{size}.png"));
                     let (boxes, seen) = (png.with_extension("box"), png.with_extension("txt"));
                     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
                     cmd.args(["--snapshot", state]).arg(&png)
@@ -365,7 +342,7 @@ fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
                         cmd.env("POCKETUI_ANDROID_PROFILE", "1");
                     }
                     let out = cmd.output().unwrap();
-                    let what = format!("0.12 {device} {screen}{} {page} {font} {lang} {size}", if *android { " Android" } else { "" });
+                    let what = format!("{release} {device} {screen}{} {page} {font} {lang} {size}", if *android { " Android" } else { "" });
                     assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
                     let s = measure(&png);
                     if s.last < 0.55 || s.last - s.first < 0.4 || s.gap > 0.34 {
@@ -381,7 +358,7 @@ fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
                         let all = squeezed(&shown);
                         let l = pocket_ui::i18n::Lang::from_locale(lang);
                         let (mut with_line, mut without_line) = (Vec::new(), Vec::new());
-                        for id in *ids {
+                        for id in ids {
                             let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == *id).unwrap();
                             let title = pocket_ui::i18n::tr_in(l, f.title);
                             let mut line = pocket_ui::i18n::tr_in(l, pocket_ui::features::line_in(f, *android));
@@ -402,7 +379,63 @@ fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
             }
         }
     }
+    bad
+}
+
+/// 0.12.0 update tour: showpieces (`headphone_pause`, `while_playing`), `Pair` (`headphone_pause`), and platform-tailored
+/// "Also new" lists (Linux, single-screen Android, dual-screen Android) fill every screen cleanly with zero text overlaps,
+/// zero cut lines, and every entry showing its full line in Normal text.
+#[test]
+fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
+    #[cfg(not(feature = "brick"))]
+    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "bluetooth", "card_import", "night_volume_012"];
+    // Non-standalone Brick leaves radio rows out (`device::hides_here("bluetooth") == true`).
+    #[cfg(feature = "brick")]
+    let linux_also: &[&str] = &["spin_the_box_012", "game_details_pages_012", "pick_several_012", "card_import", "night_volume_012"];
+    let android_single_also = ["web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012", "night_volume_012"];
+    let android_dual_also = ["lower_box_and_keys_012", "web_android_012", "android_media_012", "spin_the_box_012", "game_details_pages_012", "pick_several_012"];
+    let bad = tour_page_faults("0.12", |android| {
+        if android {
+            let single = format!("tour-new:headphone_pause,{}", android_single_also.join(","));
+            let dual = format!("tour-new:while_playing,headphone_pause,{}", android_dual_also.join(","));
+            vec![
+                ("headphone", single.clone(), None),
+                ("also-single", format!("{single}:a"), Some(android_single_also.to_vec())),
+                ("while-playing", dual.clone(), None),
+                ("pair-headphone", format!("{dual}:a"), None),
+                ("also-dual", format!("{dual}:aa"), Some(android_dual_also.to_vec())),
+            ]
+        } else {
+            let linux = format!("tour-new:headphone_pause,{}", linux_also.join(","));
+            vec![
+                ("headphone", linux.clone(), None),
+                ("also-linux", format!("{linux}:a"), Some(linux_also.to_vec())),
+            ]
+        }
+    });
     assert!(bad.is_empty(), "0.12.0 update tour issues:\n{}", bad.join("\n"));
+}
+
+/// 1.0.0 update tour: Your look large at each look (the App's own Home in it), Pocket TV as the row, and each platform's
+/// "Also new" fill every screen without an overlap or a cut line.
+#[test]
+fn update_tour_1_0_0_pages_fill_every_screen_and_keep_every_line() {
+    let bad = tour_page_faults("1.0", |android| {
+        let there = |id: &&str| pocket_ui::features::available_in(true, false, android).any(|(_, f)| f.id == *id);
+        let own: &[&'static str] = if android { &["dock_mode_100"] } else { &["migrate_100", "ambient_leds_100"] };
+        own.iter().flat_map(|own| {
+            let also: Vec<&'static str> = ["box_backs_100", "cabinet_art_100", "custom_themes_100", "mystery_box_100", "pixel_looks_100", own].into_iter().filter(there).collect();
+            let all = format!("tour-new:look_100,pocket_tv_100,{}", also.join(","));
+            vec![
+                ("look-first", format!("{all}:llll"), None),
+                ("look-last", format!("{all}:rrrr"), None),
+                ("pocket-tv", format!("{all}:a"), None),
+                ("pocket-tv-always", format!("{all}:arr"), None),
+                if *own == "ambient_leds_100" { ("also-leds", format!("{all}:aa"), Some(also)) } else { ("also", format!("{all}:aa"), Some(also)) },
+            ]
+        }).collect()
+    });
+    assert!(bad.is_empty(), "1.0.0 update tour issues:\n{}", bad.join("\n"));
 }
 
 /// Geometry and pixel guard for the 0.12.0 adaptive update-tour previews (`while_playing` and `headphone_pause`)

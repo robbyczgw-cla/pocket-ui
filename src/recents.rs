@@ -165,6 +165,54 @@ impl Recents {
     pub fn forget_after_save(&self, files: Vec<PathBuf>) {
         self.notes.lock().unwrap_or_else(|p| p.into_inner()).extend(files);
     }
+
+    /// Rewrites matching ROM paths atomically (for example when an Android folder upgrades from document placeholders to
+    /// direct paths), merging duplicate entries without losing play time or the newest resume mark. Restores the list on
+    /// write failure.
+    pub fn remap_paths(&mut self, remap: &std::collections::HashMap<PathBuf, PathBuf>) -> std::io::Result<bool> {
+        if remap.is_empty() {
+            return Ok(false);
+        }
+        let before = self.list.clone();
+        let mut changed = false;
+        let mut next: Vec<Recent> = Vec::with_capacity(self.list.len());
+        for mut entry in self.list.drain(..) {
+            if let Some(target) = remap.get(&entry.path) {
+                if entry.path != *target {
+                    entry.path = target.clone();
+                    changed = true;
+                }
+            }
+            if let Some(existing) = next.iter_mut().find(|r| r.path == entry.path) {
+                if entry.last_played > existing.last_played {
+                    existing.last_played = entry.last_played;
+                    if entry.frozen.is_some() {
+                        existing.frozen = entry.frozen;
+                    }
+                } else if existing.frozen.is_none() {
+                    existing.frozen = entry.frozen;
+                }
+                existing.play_secs = existing.play_secs.saturating_add(entry.play_secs);
+                changed = true;
+            } else {
+                next.push(entry);
+            }
+        }
+        if !changed {
+            self.list = before;
+            return Ok(false);
+        }
+        next.sort_by_key(|r| std::cmp::Reverse(r.last_played));
+        next.truncate(KEEP);
+        self.list = next;
+        match crate::fsutil::write_json(&self.file, &self.list) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.list = before;
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The name a file gets by the display rules alone, without the library to tell it from a twin.

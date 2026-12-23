@@ -41,9 +41,14 @@ fn name_rows() -> Vec<&'static pocket_ui::region_pairs::Pair> {
     pocket_ui::region_pairs::rows().collect()
 }
 
-/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names, Played games on TV and Companion.
+/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names, Played games on TV, Companion and Pocket TV.
 fn page_len() -> usize {
-    rows().len() + 2 + name_rows().len() + 2
+    rows().len() + 2 + name_rows().len() + 3
+}
+
+/// Index of the Pocket TV row on the Cozy extras page (used when returning with B from `SettingsPage::PocketTv`).
+pub(crate) fn pocket_tv_row_index() -> usize {
+    page_len() - 1
 }
 
 impl App {
@@ -127,6 +132,12 @@ impl App {
             b if b == CANCEL => return Some(SettingsPage::List(settings_row(SETTINGS_NAME))),
             _ => {}
         }
+        if sel == len - 1 {
+            if b == CONFIRM {
+                return self.open_pocket_tv_settings();
+            }
+            return Some(SettingsPage::CozyExtras(sel));
+        }
         if b == CONFIRM || matches!(b, Button::Left | Button::Right) {
             if let Some(e) = list.get(sel) {
                 self.switch_extra(*e);
@@ -142,7 +153,7 @@ impl App {
                 pocket_ui::system_art::set_gba_model(pocket_ui::system_art::gba_model().next());
                 self.console_look_changed();
                 self.save_settings();
-            } else if sel == len - 1 {
+            } else if sel == len - 2 {
                 self.companion = self.companion.step(b == Button::Left);
                 self.cabinet.room_changed();
                 self.second_redraw();
@@ -196,7 +207,12 @@ impl App {
             self.cabinet.tv.showcase_stop();
         }
         if e == Extra::DeskCharge && !cozy_extras::on(e) {
-            self.desk_dock.exit(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            let was_on = self.desk_dock.is_active();
+            self.desk_dock.exit(now);
+            if was_on {
+                self.leds_desk_charge_changed(now);
+            }
         }
         // Shelf props switched on: the folders are read again off the UI thread, so pictures copied since the start show.
         if e == Extra::ShelfProps && cozy_extras::on(e) {
@@ -234,10 +250,13 @@ impl App {
         let x = cozy_extras::get();
         let pair_at = |i: usize| i.checked_sub(list.len() + 2).and_then(|i| names.get(i).copied());
         let tv_played_row = list.len() + 2 + names.len();
+        let pet_row = len - 2;
+        let pocket_tv_row = len - 1;
         // The selected row's line and the looks it is seen in, under the list over the hints.
         let desc = match list.get(sel) {
             None if sel == list.len() => LIVED_IN_LINE.to_string(),
-            None if sel == len - 1 => if self.companion.animal().is_none() {
+            None if sel == pocket_tv_row => pocket_ui::pocket_tv::BLURB.to_string(),
+            None if sel == pet_row => if self.companion.animal().is_none() {
                 PET_OFF_LINE
             } else if self.companion.visible().is_some() {
                 "Choose a pet for the Firefly shelves and the desk."
@@ -253,28 +272,40 @@ impl App {
                 None => self.extra_row_line(*e, e.blurb()).to_string(),
             },
         };
-        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &[("B", "Back"), ("A", "Change")], &desc, 4, pal().text);
+        let hints: &[(&str, &str)] = if sel == pocket_tv_row {
+            &[("B", "Back"), ("A", "Open")]
+        } else {
+            &[("B", "Back"), ("A", "Change")]
+        };
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &desc, 4, pal().text);
         let foot = pocket_ui::kit::footer_reserved_top(c.h, 4);
         let visible = (((foot - 12 - top) / row).max(1) as usize).min(len);
         let first = window_start(sel, visible, len);
         for i in first..(first + visible).min(len) {
             let y = top + (i - first) as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
-            let (label, v) = match (list.get(i), pair_at(i)) {
-                (Some(e), _) => (e.label(), pocket_ui::settings_values::on_off(x.get(*e))),
-                (None, _) if i == list.len() => (LIVED_IN_NAME, pocket_ui::settings_values::on_off(self.lived_in)),
-                (None, _) if i == len - 1 => (PET_NAME, self.companion.label()),
-                (None, _) if i == tv_played_row => (TV_PLAYED_NAME, pocket_ui::look_settings::tv_played().label()),
-                (None, Some(p)) => (p.row, pocket_ui::region_pairs::name_of(p).label),
-                (None, None) => (GBA_MODEL_NAME, pocket_ui::system_art::gba_model().label()),
+            let (label, v, is_page) = match (list.get(i), pair_at(i)) {
+                (Some(e), _) => (e.label(), pocket_ui::settings_values::on_off(x.get(*e)), false),
+                (None, _) if i == list.len() => (LIVED_IN_NAME, pocket_ui::settings_values::on_off(self.lived_in), false),
+                (None, _) if i == pocket_tv_row => (pocket_ui::pocket_tv::TITLE, self.pocket_tv.config().mode.label(), true),
+                (None, _) if i == pet_row => (PET_NAME, self.companion.label(), false),
+                (None, _) if i == tv_played_row => (TV_PLAYED_NAME, pocket_ui::look_settings::tv_played().label(), false),
+                (None, Some(p)) => (p.row, pocket_ui::region_pairs::name_of(p).label, false),
+                (None, None) => (GBA_MODEL_NAME, pocket_ui::system_art::gba_model().label(), false),
             };
-            let shown = if i == sel { format!("‹ {v} ›") } else { v.to_string() };
+            let shown = if is_page {
+                pocket_ui::settings_values::page(v)
+            } else if i == sel {
+                format!("‹ {v} ›")
+            } else {
+                v.to_string()
+            };
             // The name gives way to the value; both stay inside the row (German, Large text, 640x480).
             let vw = self.text.width(Face::Body, font, &shown);
             let name = self.text.fit(Face::Body, font, label, right - pad - 2 * NU_BTN_PAD - vw - 24);
             let base = pocket_ui::kit::row_label(c, &mut self.text, (pad, y, right - pad, row), font, &name, i == sel);
             let used = pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &shown, i == sel);
-            if let Some(pet) = self.companion.animal().filter(|_| i == len - 1) {
+            if let Some(pet) = self.companion.animal().filter(|_| i == pet_row) {
                 if let Some(sprite) = pet.awake_cached() {
                     let start = pad + NU_BTN_PAD + self.text.width_plain(Face::Body, font, &name) + 12;
                     let end = right - NU_BTN_PAD - used - 12;

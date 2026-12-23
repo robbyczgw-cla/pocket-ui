@@ -3,15 +3,16 @@
 // constants of `picture_fx.rs` (GAMMA, BEAM_*, MASK, HALO*, LCD_*, GBA_*):
 //   SHARPNESS n  0 sharp (NEAREST), 1 crisp, 2 soft (LINEAR)
 //   EFFECT n     0 none, 1 LCD grid, 2 scanlines, 3 CRT, 4 soft glow, 5 smooth pixels, 6 SimpleTex, 7 Trinitron,
-//                8 Pixel Transparency (inspired by PT-SkyWalker541 by SkyWalker541, MIT)
+//                8 Pixel Transparency (inspired by PT-SkyWalker541 by SkyWalker541, MIT), 9 CRT Phosphor
 //   LCD_COLOUR   the Game Boy Advance screen's colours (with EFFECT 1, 6 or 8)
 // Every effect works from the picture's own pixel and line positions, so it stays locked to the game at any
 // scale, and mixes light in linear light (decode, mix, encode). Coordinates stay highp (FP32) while colour,
 // beam, grid and mask maths run in mediump (FP16) so small mobile GPUs execute at full rate without banding.
 // One pass:
 //   none, sharp/crisp/soft: 1 tap (crisp steers hardware bilinear); LCD: 1 tap; SimpleTex: 1 + 1 grain tile tap;
-//   Pixel Transparency: 2 + 1 grain tile tap; scanlines: 1-2 taps; CRT: 2-3 taps; soft glow: 2 taps (mip blend);
-//   smooth pixels: 5-9 nearest fetches (plus 1 when Crisp/Soft); Trinitron: 3-4 linear taps (no mipmaps).
+//   Pixel Transparency: 2 + 1 grain tile tap; CRT Phosphor: 1 tap (0 mipmaps, 0 divisions/sqrt); scanlines: 1-2 taps;
+//   CRT: 2-3 taps; soft glow: 2 taps (mip blend); smooth pixels: 5-9 nearest fetches (plus 1 when Crisp/Soft);
+//   Trinitron: 3-4 linear taps (no mipmaps).
 precision mediump float;
 precision highp int;
 uniform mediump sampler2D tex;
@@ -27,7 +28,8 @@ uniform int flip_y;            // shared framebuffer with a bottom-left origin (
 uniform int swizzle;           // 1: texture holds XRGB8888 uploaded as RGBA, so bytes are B, G, R
 uniform highp float lines;     // scanlines (EFFECT 2, 3, 7): src.y, or the console's lines for a 3D core rendering above them
 uniform mediump vec4 fx_a;     // precomputed per-frame effect constants (`video_program::Program::draw_region`)
-uniform highp vec4 fx_b;       // precomputed per-frame Trinitron constants (mg, moff, mapped_halo_dx, 0)
+uniform highp vec4 fx_b;       // precomputed per-frame Trinitron / Pixel Transparency constants
+uniform mediump vec4 fx_c;     // precomputed per-frame Pixel Transparency strength constants (base_alpha, white_alpha, bezel_shadow, colour_mix)
 uniform mediump vec3 u_tint;   // Soft look / Night Light / Extra Dim channel multiplier (vec3(1.0) = neutral)
 in highp vec2 v;
 out mediump vec4 o;
@@ -39,7 +41,7 @@ out mediump vec4 o;
 #define SHARPNESS 0
 #endif
 
-#if SHARPNESS == 0 && (EFFECT < 2 || EFFECT == 4 || EFFECT == 6 || EFFECT == 8)
+#if SHARPNESS == 0 && (EFFECT < 2 || EFFECT == 4 || EFFECT == 6 || EFFECT == 8 || EFFECT == 9)
 in highp vec2 v_tex;
 #endif
 #if EFFECT == 6 || EFFECT == 8
@@ -47,6 +49,9 @@ in highp vec2 v_grain;
 #endif
 #if EFFECT == 8
 in highp vec2 v_shadow;
+#endif
+#if EFFECT == 9
+in highp vec2 v_scan;
 #endif
 
 highp vec2 map_uv(highp vec2 uv) {
@@ -63,7 +68,7 @@ mediump vec3 sw(mediump vec3 c) { return swizzle == 1 ? c.bgr : c; }
 mediump vec3 lin(mediump vec3 c) { return c * c; }
 mediump vec3 enc(mediump vec3 c) { return sqrt(clamp(c, 0.0, 1.0)); }
 
-#if EFFECT < 2 || (EFFECT >= 4 && EFFECT <= 6) || EFFECT == 8
+#if EFFECT < 2 || (EFFECT >= 4 && EFFECT <= 6) || EFFECT == 8 || EFFECT == 9
 // The game's colour at this pixel, encoded (before BGR swizzle), by sharpness.
 mediump vec3 base_raw() {
 #if SHARPNESS == 1
@@ -301,6 +306,7 @@ mediump vec3 trinitron() {
 // upper-left neighbour for subtle down-right optical drop shadows on the reflective backing.
 //   fx_a: rgb = system backing tint, w = scale-faded grid opacity
 //   fx_b: x = white threshold, y = bezel edge scale, z = scale-faded grain strength, w = scale-faded shadow opacity
+//   fx_c: x = base alpha, y = white alpha, z = bezel shadow, w = GBA LCD colour mix (0..1)
 mediump vec3 pixel_transparency() {
     mediump vec3 raw_e = sw(base_raw());
     mediump float raw_luma = dot(raw_e, vec3(0.2126, 0.7152, 0.0722));
@@ -309,7 +315,7 @@ mediump vec3 pixel_transparency() {
     mediump float sat = max_ch - min_ch;
 
 #ifdef LCD_COLOUR
-    mediump vec3 pix = gba_lut(raw_e);
+    mediump vec3 pix = mix(raw_e, gba_lut(raw_e), fx_c.w);
 #else
     mediump vec3 pix = raw_e;
 #endif
@@ -321,16 +327,19 @@ mediump vec3 pixel_transparency() {
     mediump float shadow_k = shadow_diff * fx_b.w;
 
     // System-tinted reflective LCD backing preserving custom palettes and saturated colours, with stable paper grain.
+    // Derive sat_backing branchlessly from fx_c.x (base_alpha: 0.07 -> 0.95, 0.14 -> 0.90 exact, 0.20 -> 0.85).
+    mediump float dt = fx_c.x - PT_BASE_ALPHA;
+    mediump float sat_backing = PT_SAT_BACKING - min(dt, 0.0) * (0.05 / 0.07) - max(dt, 0.0) * (0.05 / 0.06);
     mediump float grain = texture(grain_tex, v_grain).r - SIMPLETEX_GRAIN_MID;
-    mediump vec3 backing_base = mix(fx_a.rgb, pix * PT_SAT_BACKING, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
+    mediump vec3 backing_base = mix(fx_a.rgb, pix * sat_backing, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
     mediump vec3 bg = clamp(backing_base * (1.0 + fx_b.z * grain) * (1.0 - shadow_k), 0.0, 1.0);
 
     // Brightness-dependent transparency: dark outlines/text stay opaque, bright/white pixels reveal backing & shadows.
     mediump float white_th = fx_b.x;
     mediump float white_mask = smoothstep(white_th - 0.12, white_th, raw_luma) * (1.0 - smoothstep(0.08, 0.28, sat));
     mediump float bright_t = smoothstep(0.10, 1.0, raw_luma);
-    mediump float alpha = PT_BASE_ALPHA * bright_t * bright_t;
-    alpha = mix(alpha, max(alpha, PT_WHITE_ALPHA), white_mask);
+    mediump float alpha = fx_c.x * bright_t * bright_t;
+    alpha = mix(alpha, max(alpha, fx_c.y), white_mask);
     alpha = max(alpha, shadow_diff * bright_t * PT_SHADOW_REVEAL);
 
     mediump vec3 res = mix(pix, bg, alpha);
@@ -346,9 +355,46 @@ mediump vec3 pixel_transparency() {
     // Subtle recessed-bezel edge shadow along the outer screen perimeter.
     mediump vec2 edge_uv = v * 2.0 - 1.0;
     mediump vec2 edge_s = clamp((1.0 - abs(edge_uv)) * fx_b.y, 0.0, 1.0);
-    res *= mix(1.0 - PT_BEZEL_SHADOW, 1.0, edge_s.x * edge_s.y);
+    res *= mix(1.0 - fx_c.z, 1.0, edge_s.x * edge_s.y);
 
     return clamp(res, 0.0, 1.0);
+}
+#endif
+
+#if EFFECT == 9
+// CRT Phosphor: lightweight 60-fps CRT look built for Mali-G31 (H700) and PowerVR GE8300 (TrimUI Brick).
+// Single non-dependent texture tap under Sharp (and integer Crisp), 0 mipmaps, 0 divisions and 0 sqrt/pow.
+//   fx_a: x = scanline fade, y = mask on gain (mg), z = mask off gain (moff), w = mask mode (0 = 2-px, 1 = 3-px)
+mediump vec3 crt_phosphor() {
+    mediump vec3 e = sw(base_raw());
+    mediump float lum = dot(e, vec3(0.299, 0.587, 0.114));
+
+    // Brightness-adaptive symmetric smooth-parabolic scanlines (zero 2nd harmonic -> Moire-free at fractional scales).
+    mediump float t = 1.0 - abs(fract(v_scan.y) - 0.5) * 2.0;
+    mediump float wave = t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
+    mediump float depth = mix(PHOS_SCAN_DARK, PHOS_SCAN_BRIGHT, lum) * fx_a.x;
+    mediump float scan = 1.0 + depth * wave;
+
+    // Energy-neutral phosphor mask without modulo or division:
+    // 2-px magenta/green below 960 px width (640x480 H700), 3-px RGB aperture grille at 960 px and above (Brick, 1080p).
+    mediump float mg = fx_a.y;
+    mediump float moff = fx_a.z;
+    highp float col_c = floor(v_scan.x) + 0.5;
+    mediump vec3 mask;
+    if (fx_a.w > 0.5) {
+        highp float phase = fract(col_c * 0.33333334);
+        mask = phase < 0.33333334 ? vec3(mg, moff, moff)
+             : (phase < 0.6666667 ? vec3(moff, mg, moff) : vec3(moff, moff, mg));
+    } else {
+        mask = fract(col_c * 0.5) < 0.5 ? vec3(mg, moff, mg) : vec3(moff, mg, moff);
+    }
+
+    // Subtle phosphor highlight warmth and gentle tube edge falloff (0 extra texture taps).
+    mediump float glow = 1.0 + PHOS_GLOW_BOOST * lum * lum;
+    mediump vec2 ev = v * 2.0 - 1.0;
+    mediump float vig = 1.0 - PHOS_EDGE_SHADOW * 0.5 * dot(ev, ev);
+
+    return clamp(e * (scan * glow * vig) * mask, 0.0, 1.0);
 }
 #endif
 
@@ -376,6 +422,8 @@ void main() {
     out_rgb = trinitron();
 #elif EFFECT == 8
     out_rgb = pixel_transparency();
+#elif EFFECT == 9
+    out_rgb = crt_phosphor();
 #else
     // Scanlines in the picture's line space: line k's centre at y = k, this pixel between lines k0 and k0 + 1.
     highp float y = v.y * lines - 0.5;

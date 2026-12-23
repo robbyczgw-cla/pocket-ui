@@ -145,17 +145,30 @@ fn data_dir() -> PathBuf { std::env::var_os("POCKETUI_DATA").map(PathBuf::from).
 
 /// Supervisor thread only: pick up saves by the UI in both processes, also while no buttons are pressed.
 pub fn refresh() {
+    refresh_from(&data_dir());
+}
+
+/// Reloads controller bindings from `dir` immediately (used after restoring a migration bundle).
+pub fn refresh_from(dir: &Path) {
     let _disk = DISK.lock().unwrap_or_else(|p| p.into_inner());
-    let dir = data_dir();
     let stamp = std::fs::metadata(dir.join(FILE)).and_then(|m| m.modified()).ok();
     let reload = {
         let s = store().read().unwrap_or_else(|p| p.into_inner());
         !s.initialized || stamp != s.stamp
     };
     if reload {
-        let profiles = Profiles::load(&dir);
+        let profiles = Profiles::load(dir);
         *store().write().unwrap_or_else(|p| p.into_inner()) = Store { profiles, stamp, initialized: true };
     }
+}
+
+/// Forces an unconditional reload of `controllers.json` from `dir` even when the filesystem
+/// timestamp has coarse granularity.
+pub fn reload_from(dir: &Path) {
+    let _disk = DISK.lock().unwrap_or_else(|p| p.into_inner());
+    let stamp = std::fs::metadata(dir.join(FILE)).and_then(|m| m.modified()).ok();
+    let profiles = Profiles::load(dir);
+    *store().write().unwrap_or_else(|p| p.into_inner()) = Store { profiles, stamp, initialized: true };
 }
 pub fn layout(key: &str) -> Layout { store().read().unwrap_or_else(|p| p.into_inner()).profiles.layout(key) }
 

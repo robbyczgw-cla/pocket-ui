@@ -166,6 +166,63 @@ function androidSavesNote() {
   return t("On Android, the player keeps saves in its own folder. Back them up on the Pocket under Settings › System › Save backup.");
 }
 
+/// Migration bundle panel for one-click single-card (1-SD) export and restore.
+function migrationPanel() {
+  const status = h("p", { class: "quiet small" });
+  const input = h("input", { type: "file", accept: ".zip,application/zip", hidden: true });
+  const restoreBtn = h("button", {
+    type: "button",
+    class: "button",
+    onclick: () => { input.value = ""; input.click(); },
+  }, t("Restore migration bundle"));
+
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    restoreBtn.disabled = true;
+    status.className = "quiet small";
+    status.textContent = t("Restoring migration bundle…");
+    try {
+      const res = await fetch("/api/migration/bundle", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "X-CSRF-Token": S.csrf || "",
+          "Content-Type": "application/zip",
+        },
+        body: file,
+      });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (!res.ok || !body.ok) {
+        status.className = "alert small";
+        status.textContent = body.error || t("Could not restore the migration bundle.");
+        return;
+      }
+      status.className = "ok small";
+      const parts = [t("Restored {n} saves and {m} data files.", { n: body.imported_saves || 0, m: body.imported_data || 0 })];
+      if (body.backup) parts.push(t("Existing saves were backed up first."));
+      if (body.not_placed) parts.push(t("Not restored, as their folder is read-only on this device: {n}.", { n: body.not_placed }));
+      status.textContent = parts.join(" ");
+    } catch (_) {
+      status.className = "alert small";
+      status.textContent = t("Connection lost while restoring. Reload the page and check your saves before trying again.");
+    } finally {
+      restoreBtn.disabled = false;
+    }
+  };
+
+  return h("div", { class: "panel" },
+    h("h3", {}, t("Migration bundle")),
+    h("p", { class: "quiet small" }, t("Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.")),
+    h("div", { class: "row" },
+      h("a", { class: "button primary", href: "/api/migration/bundle.zip" }, t("Download migration bundle")),
+      restoreBtn,
+      input),
+    h("p", { class: "quiet small" }, t("Existing saves are backed up automatically before anything is replaced.")),
+    status);
+}
+
 async function savesView() {
   const [all, pockets] = await Promise.all([api("/api/saves/all"), api("/api/pockets")]);
   if (all.android) {
@@ -187,5 +244,5 @@ async function savesView() {
   }
   backup.push(h("p", { class: "quiet small" }, t("To put a save back, open its game and drop the file on the game's page.")));
   if (all.backups) backup.push(h("p", { class: "quiet small" }, t("Saves replaced from here are kept on the Pocket: Settings › System › Backup & reset.")));
-  view(h("h2", {}, t("Saves")), h("div", { class: "panel" }, h("h3", {}, t("Back up your saves")), backup), pocketsPanel(pockets));
+  view(h("h2", {}, t("Saves")), h("div", { class: "panel" }, h("h3", {}, t("Back up your saves")), backup), migrationPanel(), pocketsPanel(pockets));
 }

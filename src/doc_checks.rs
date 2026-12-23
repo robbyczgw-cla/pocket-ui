@@ -298,7 +298,8 @@ fn every_cozy_extra_is_described_with_its_start() {
     code.extend(pocket_ui::region_pairs::rows().map(|p| p.row));
     code.push(super::app_cozy_extras::TV_PLAYED_NAME);
     code.push(super::app_cozy_extras::PET_NAME);
-    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector, the console names and Played games on TV, in page order");
+    code.push(pocket_ui::pocket_tv::TITLE);
+    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector, the console names, Played games on TV, Companion and Pocket TV, in page order");
     // A console name starts as the one outside America (`region_pairs::Pair::names`' first), the American one said beside it.
     let pairs = pocket_ui::region_pairs::rows().count();
     for (r, p) in rows[extras + 2..extras + 2 + pairs].iter().zip(pocket_ui::region_pairs::rows()) {
@@ -314,6 +315,7 @@ fn every_cozy_extra_is_described_with_its_start() {
     assert_eq!(rows[extras][2], "Off", "Cozy extras: Lived-in shelf starts Off");
     assert_eq!(rows[extras + 1][2], pocket_ui::system_art::GbaModel::default().label(), "Cozy extras: the GBA selector starts with the classic model");
     assert_eq!(rows[extras + 3 + pairs][2], pocket_ui::room_props::Pet::default().label());
+    assert_eq!(rows[extras + 4 + pairs][2], pocket_ui::pocket_tv::Mode::Off.label(), "Cozy extras: Pocket TV starts Off");
     assert_eq!(rows[extras + 2 + pairs][2], pocket_ui::look_settings::TvPlayed::default().label(), "Cozy extras: Played games on TV starts on Where you left off");
 }
 

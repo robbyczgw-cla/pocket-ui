@@ -24,6 +24,11 @@ originals read as O, o, 2 and S on small screens); every other glyph, all advanc
 original's. scripts/pixelify-glyphs.py in the pocket-ui source makes the change. The fonts keep their name; no Reserved
 Font Name is declared for Pixelify Sans. As modified versions they stay under this same licence.
 
+Latin cuts: assets/fonts/latin/ holds DepartureMono-Regular.otf, BarlowCondensed-SemiBold.ttf and Barlow-Medium.ttf cut
+down with fonttools to the Latin letters, punctuation and a few symbols (scripts/latin-fonts.sh lists them), for
+builds that offer only Latin-script languages. No glyph is changed; the licences below cover them as they cover the
+full files.
+
 Modification: DepartureMono-Regular.otf was changed by pocket-ui (Robby Czesany, 2026): the 76 Vietnamese letters it
 lacked (ả ấ ầ ẩ ẫ ậ ắ … ơ Ơ ỷ ỵ and their capitals) are added, each made of the font's own pixels: its letters and their
 first marks, its tone marks (a second one stacked two pixels above), and a hook above and the horn of ơ drawn in its

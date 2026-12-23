@@ -47,6 +47,8 @@ struct Job {
     size: (u32, u32),
     /// The bar must show "SELECT Search" (and X where the page has it).
     search: bool,
+    /// Hints the bar must show, key and word.
+    want: &'static [(&'static str, &'static str)],
 }
 
 struct Seen {
@@ -83,18 +85,18 @@ fn jobs() -> Vec<Job> {
     for &size in SIZES {
         for look in ["shelf", "split", "cabinet", "big"] {
             for &state in BY_LOOK {
-                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang: "en", size, search: false });
+                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang: "en", size, search: false, want: &[] });
             }
         }
         for &state in SAME {
-            jobs.push(Job { state: state.to_string(), text: "normal", look: "shelf", retro: false, lang: "en", size, search: false });
+            jobs.push(Job { state: state.to_string(), text: "normal", look: "shelf", retro: false, lang: "en", size, search: false, want: &[] });
         }
         // Retro (Departure Mono) and the longer languages: the lengths that squeeze a bar most.
         for look in ["shelf", "cabinet"] {
             for &state in BY_LOOK.iter().chain(SAME) {
-                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: true, lang: "en", size, search: false });
+                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: true, lang: "en", size, search: false, want: &[] });
                 for lang in ["de", "es", "pt", "fr", "it"] {
-                    jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang, size, search: false });
+                    jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang, size, search: false, want: &[] });
                 }
             }
         }
@@ -143,7 +145,7 @@ fn the_pages_with_most_at_the_bottom_keep_clear_of_the_bar_in_large_german_and_s
     for &size in &[(640, 480), (1024, 768), (1240, 1080)] {
         for state in &states {
             for lang in ["de", "es", "pt", "fr", "it"] {
-                jobs.push(Job { state: state.clone(), text: "large", look: "shelf", retro: false, lang, size, search: false });
+                jobs.push(Job { state: state.clone(), text: "large", look: "shelf", retro: false, lang, size, search: false, want: &[] });
             }
         }
     }
@@ -160,12 +162,35 @@ fn every_shelf_bar_names_select_search() {
         for text in ["normal", "large"] {
             for look in ["shelf", "split", "cabinet", "big"] {
                 for state in ["home", "home:-2", "shelf:gba:shelf", "cabinet:dd"] {
-                    jobs.push(Job { state: state.to_string(), text, look, retro: false, lang: "en", size, search: true });
+                    jobs.push(Job { state: state.to_string(), text, look, retro: false, lang: "en", size, search: true, want: &[] });
                 }
             }
         }
     }
     run(jobs, true);
+}
+
+/// The search names its ways on: "SELECT Close" in both halves, and "R2" with the other scope only where a paired RomM
+/// has games off the shelf. Small panels in Large text keep the keys the page needs most, nothing cut or run into.
+#[test]
+fn the_search_bar_names_select_close_and_the_romm_scope() {
+    // Each letter style on its own: in Large text Retro's bar is a little taller than the plain one, on every page.
+    for retro in [false, true] {
+        let mut jobs = Vec::new();
+        for &size in &[(640, 480), (720, 720), (1024, 768), (1240, 1080)] {
+            for text in ["normal", "large"] {
+                for (state, want) in [
+                    ("search:typing:mario", &[("SELECT", "Close"), ("B", "Delete"), ("START", "Results")][..]),
+                    ("search:romm-typing:mario", &[("R2", "Downloaded"), ("B", "Delete"), ("START", "Results")]),
+                    ("search:results:mario", &[("A", "Play"), ("B", "Keyboard")]),
+                    ("search:romm:mario", &[("A", "Play"), ("B", "Keyboard")]),
+                ] {
+                    jobs.push(Job { state: state.to_string(), text, look: "shelf", retro, lang: "en", size, search: false, want });
+                }
+            }
+        }
+        run(jobs, true);
+    }
 }
 
 /// `bar_everywhere`: a page without a bar fails (some of the layout matrix's pages, a message card, have none).
@@ -256,6 +281,11 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                         if touches && !inside_hint {
                             bad.push(format!("'{s}' runs into the bar"));
                         }
+                    }
+                }
+                for want in job.want {
+                    if !seen.hints.iter().any(|(_, k, l)| (k.as_str(), l.as_str()) == *want) {
+                        bad.push(format!("the bar doesn't name {want:?}: {:?}", seen.hints.iter().map(|(_, k, l)| (k, l)).collect::<Vec<_>>()));
                     }
                 }
                 if job.search {

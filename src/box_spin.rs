@@ -463,6 +463,17 @@ pub struct Tex {
     pub px: Vec<u32>,
     opaque: bool,
     smaller: Vec<(i32, i32, Vec<u32>)>,
+    /// Per level (the picture, its half, its quarter): the rows around its middle whose every pixel is solid, first to
+    /// past the last. A case's front is clear only in its round corners: a span in the rows between them needs no look at each pixel's cover.
+    solid: Vec<(i32, i32)>,
+}
+
+/// The rows around the middle of a `w` wide picture that are solid from end to end (first, past the last).
+fn solid_rows(w: i32, h: i32, px: &[u32]) -> (i32, i32) {
+    let solid = |y: &i32| px[(y * w) as usize..((y + 1) * w) as usize].iter().all(|p| p >> 24 == 0xff);
+    let above = (0..h / 2).rev().take_while(solid).count() as i32;
+    let below = (h / 2..h).take_while(solid).count() as i32;
+    (h / 2 - above, h / 2 + below)
 }
 
 impl Tex {
@@ -487,7 +498,8 @@ impl Tex {
             smaller.push((nw, nh, next.clone()));
             (cw, ch, cur) = (nw, nh, next);
         }
-        Tex { w, h, px, opaque, smaller }
+        let solid = std::iter::once((w, h, &px)).chain(smaller.iter().map(|(w, h, px)| (*w, *h, px))).map(|(w, h, px)| solid_rows(w, h, px)).collect();
+        Tex { w, h, px, opaque, smaller, solid }
     }
 
     /// An opaque picture (the screen's pixels have no cover byte): every pixel solid.
@@ -502,14 +514,18 @@ impl Tex {
 
     /// The level for `texels` picture pixels a screen pixel: 0 the picture, 1 its half, 2 its quarter.
     fn level(&self, texels: f32) -> (i32, i32, &[u32]) {
-        let want = if texels > 3.0 { 2 } else if texels > 1.5 { 1 } else { 0 };
-        match want.min(self.smaller.len()) {
+        match self.level_at(texels) {
             0 => (self.w, self.h, &self.px),
             n => {
                 let (w, h, px) = &self.smaller[n - 1];
                 (*w, *h, px)
             }
         }
+    }
+
+    fn level_at(&self, texels: f32) -> usize {
+        let want = if texels > 3.0 { 2 } else if texels > 1.5 { 1 } else { 0 };
+        want.min(self.smaller.len())
     }
 }
 
@@ -888,6 +904,41 @@ fn shade_rgb(rgb: u32, light_q8: u32, k_q16: u32, t: f32) -> u32 {
     col
 }
 
+/// A half-detail span inside the picture: one picture pixel (`sample_nearest_q16`) for every two of `out`, through `shade`.
+#[inline(always)]
+fn span_nearest(out: &mut [u32], (w, _, px): (i32, i32, &[u32]), (mut ux, mut vy): (i32, i32), (dux, dvy): (i32, i32), mut shade: impl FnMut(u32) -> u32) {
+    let (dux, dvy) = (dux.wrapping_mul(2), dvy.wrapping_mul(2));
+    let mut next = || {
+        let p = px[((vy + 0x8000) >> 16) as usize * w as usize + ((ux + 0x8000) >> 16) as usize];
+        ux = ux.wrapping_add(dux);
+        vy = vy.wrapping_add(dvy);
+        shade(p)
+    };
+    let mut pairs = out.chunks_exact_mut(2);
+    for two in &mut pairs {
+        let col = next();
+        two[0] = col;
+        two[1] = col;
+    }
+    if let [one] = pairs.into_remainder() {
+        *one = next();
+    }
+}
+
+/// A full-detail span inside the picture and its solid rows: `sample_bilinear_q16` for every pixel of `out`, through `shade`.
+#[inline(always)]
+fn span_bilinear(out: &mut [u32], (w, _, px): (i32, i32, &[u32]), (mut ux, mut vy): (i32, i32), (dux, dvy): (i32, i32), mut shade: impl FnMut(u32) -> u32) {
+    let w = w as usize;
+    for dst in out {
+        let at = (vy >> 16) as usize * w + (ux >> 16) as usize;
+        let (above, below) = (&px[at..at + 2], &px[at + w..at + w + 2]);
+        let (tx, ty) = (((ux >> 8) & 0xff) as u32, ((vy >> 8) & 0xff) as u32);
+        *dst = shade(lerp_px(lerp_px(above[0], above[1], tx), lerp_px(below[0], below[1], tx), ty));
+        ux = ux.wrapping_add(dux);
+        vy = vy.wrapping_add(dvy);
+    }
+}
+
 /// Writes an interior shaded pixel with alpha `0..=255` onto `dst`.
 #[inline]
 fn put_alpha(dst: &mut u32, col: u32, alpha: u32) {
@@ -935,8 +986,11 @@ fn fill_side(c: &mut Canvas, q: &[[f32; 3]; 4], inner: [bool; 4], tex: Option<&T
         let s: f32 = (0..4).map(|k| { let (a, b) = (q[k], q[(k + 1) % 4]); a[0] * b[1] - b[0] * a[1] }).sum();
         (s / 2.0).abs().max(1.0)
     };
-    let level = tex.map(|t| t.level(((t.w * t.h) as f32 / area).sqrt()));
+    let texels = |t: &Tex| ((t.w * t.h) as f32 / area).sqrt();
+    let level = tex.map(|t| t.level(texels(t)));
     let opaque = tex.is_none_or(|t| t.opaque);
+    // The picture's rows without a clear pixel: a span that stays in them needs no look at each pixel's cover.
+    let solid = tex.map_or((0, 0), |t| if t.opaque { (0, i32::MAX) } else { t.solid[t.level_at(texels(t))] });
     let light_q8 = (light.clamp(0.0, 1.0) * 256.0).round() as u32;
     let plain_col = mul_px(edge, light_q8);
     // The sheen: a soft band of light across the print that slides over it as the box turns, strongest face on.
@@ -1089,7 +1143,39 @@ fn fill_side(c: &mut Canvas, q: &[[f32; 3]; 4], inner: [bool; 4], tex: Option<&T
                                 Some((k_q16, t0, (t1 - t0) * inv_len))
                             }
                         });
-                        if half {
+                        // A span that stays inside the picture and its solid rows, as nearly all do: no pixel is held to
+                        // the picture's edge or asked for its cover. The same pixels as below.
+                        let steps = if half { (len - 1) / 2 * 2 } else { len - 1 };
+                        let ends = |a: i32, d: i32| { let b = a.wrapping_add(d.wrapping_mul(steps)); (a.min(b), a.max(b)) };
+                        let ((x_lo, x_hi), (y_lo, y_hi)) = (ends(ux, dux), ends(vy, dvy));
+                        let plain = if half {
+                            x_lo >= -0x8000 && (x_hi + 0x8000) >> 16 < l.0 && y_lo >= -0x8000 && (y_lo + 0x8000) >> 16 >= solid.0 && (y_hi + 0x8000) >> 16 < solid.1.min(l.1)
+                        } else {
+                            x_lo >= 0 && (x_hi >> 16) + 1 < l.0 && y_lo >= 0 && y_lo >> 16 >= solid.0 && (y_hi >> 16) + 1 < solid.1.min(l.1)
+                        };
+                        if plain {
+                            let out = &mut row[sx as usize..ex as usize];
+                            match (half, span_sheen) {
+                                (true, None) => span_nearest(out, l, (ux, vy), (dux, dvy), |p| mul_px(p, light_q8)),
+                                (true, Some((k_q16, t, dt))) => {
+                                    let mut t = t;
+                                    span_nearest(out, l, (ux, vy), (dux, dvy), |p| {
+                                        let col = shade_rgb(p, light_q8, k_q16, t);
+                                        t += dt * 2.0;
+                                        col
+                                    })
+                                }
+                                (false, None) => span_bilinear(out, l, (ux, vy), (dux, dvy), |p| mul_px(p, light_q8)),
+                                (false, Some((k_q16, t, dt))) => {
+                                    let mut t = t;
+                                    span_bilinear(out, l, (ux, vy), (dux, dvy), |p| {
+                                        let col = shade_rgb(p, light_q8, k_q16, t);
+                                        t += dt;
+                                        col
+                                    })
+                                }
+                            }
+                        } else if half {
                             let (dux2, dvy2) = (dux.wrapping_mul(2), dvy.wrapping_mul(2));
                             match span_sheen {
                                 None => {
@@ -1778,6 +1864,38 @@ mod tests {
             }
             let rmse = (sq_err / (w as f64 * h as f64 * 3.0)).sqrt();
             assert!(rmse < 0.5, "yaw={deg}: rmse={rmse:.3} max_diff={max_diff}");
+        }
+    }
+
+    /// The quick loops for a span inside its picture read what the samplers with their limits and covers read, for spans
+    /// of every length, forward, backward and slanted, up to the picture's last pixel.
+    #[test]
+    fn the_quick_span_loops_read_what_the_samplers_read() {
+        let (w, h) = (41i32, 29i32);
+        let px: Vec<u32> = (0..(w * h) as u32).map(|i| 0xff00_0000 | i.wrapping_mul(0x9e37_79b1) >> 8).collect();
+        let l = (w, h, &px[..]);
+        let mut seed = 7u32;
+        let mut upto = |n: i32| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); ((seed >> 8) % n as u32) as i32 };
+        for round in 0..20_000 {
+            let len = 1 + round % AFFINE_SPAN;
+            for half in [true, false] {
+                // Both ends within what `fill_side` lets through: half a pixel past the edge for the nearest pixel, the
+                // last pixel but one for the four around a point.
+                let (low, wide, high) = if half { (-0x8000, w << 16, h << 16) } else { (0, (w - 1) << 16, (h - 1) << 16) };
+                let steps = if half { (len - 1) / 2 * 2 } else { len - 1 };
+                let (a, b) = ((low + upto(wide), low + upto(high)), (low + upto(wide), low + upto(high)));
+                let d = if steps == 0 { (0, 0) } else { ((b.0 - a.0) / steps, (b.1 - a.1) / steps) };
+                let (mut quick, mut plain) = (vec![0u32; len as usize], vec![0u32; len as usize]);
+                let shade = |p: u32| mul_px(p, 200);
+                if half { span_nearest(&mut quick, l, a, d, shade) } else { span_bilinear(&mut quick, l, a, d, shade) }
+                for (x, dst) in plain.iter_mut().enumerate() {
+                    let x = if half { x as i32 / 2 * 2 } else { x as i32 };
+                    let (u, v) = (a.0 + d.0 * x, a.1 + d.1 * x);
+                    let (rgb, cover) = if half { sample_nearest_q16(l, false, u, v) } else { sample_bilinear_q16(l, false, u, v) };
+                    put_alpha(dst, shade(rgb), cover);
+                }
+                assert_eq!(quick, plain, "round {round}, half {half}: from {a:?} by {d:?}");
+            }
         }
     }
 }

@@ -239,7 +239,7 @@ pub const USAGE_TARGETS: &[&str] = &[
     // Unisoc T618 (RG Rotate)
     "rgrotate",
     // TrimUI A133P (the TrimUI card)
-    "brick", "smartpro", "brickpro",
+    "brick", "smartpro", "brickpro", "smartpros",
     // dArkOS port boards
     "darkos-rg353m", "darkos-rg353v", "darkos-rk2023", "darkos-rg503", "darkos-rgb30", "darkos-rgb20pro",
     "darkos-miniloong", "darkos-rg351mp", "darkos-g350", "darkos-a10mini", "darkos-r36s", "darkos-rgb10",

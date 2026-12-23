@@ -84,11 +84,17 @@ GAME_GRACE=${POCKETUI_GAME_GRACE:-15}
 # How long to wait for sway to take connections before the first start (at boot it comes up after essway).
 SWAY_WAIT=${POCKETUI_SWAY_WAIT:-30}
 # ROCKNIX after 20261202 draws with KWin instead of sway (kwin_session below): sway's and KWin's programs, where the
-# processes are, and the file ROCKNIX's kwin-session touches once the screens are set up.
+# processes are, the file ROCKNIX's kwin-session touches once the screens are set up, and the KWin bridge settings.
 SWAY_BIN=${POCKETUI_SWAY_BIN:-/usr/bin/sway}
 KWIN_BIN=${POCKETUI_KWIN_BIN:-/usr/bin/kwin_wayland}
 PROC_DIR=${POCKETUI_PROC:-/proc}
 KWIN_READY=${POCKETUI_KWIN_READY:-/run/rocknix/kwin-ready}
+KWIN_CONF=${POCKETUI_KWIN_CONF:-/etc/profile.d/050-kwin.conf}
+UI_SERVICE_CONF=${POCKETUI_UI_SERVICE_CONF:-/storage/.config/profile.d/090-ui_service}
+KWIN_BRIDGE_BIN=${POCKETUI_KWIN_BRIDGE_BIN:-$ROOT/pocket-kwin}
+KWIN_SOCK=${POCKETUI_KWIN_SOCK:-}
+KWIN_MODE=0
+KWIN_BRIDGE_PID=
 # Read before dev.env, which must not change them.
 AS_ESSWAY=${POCKETUI_AS_ESSWAY:-}
 START_ES=${POCKETUI_START_ES:-/usr/bin/start_es.sh}
@@ -493,7 +499,15 @@ clean_up() {
     case $level in
       '' | *[!0-9]* | 0) ;;
       *)
-        bounded "$HELPER_SECS" swaymsg output '*' power on >/dev/null 2>&1
+        if [ "$KWIN_MODE" = 1 ]; then
+          if command -v output_power >/dev/null 2>&1; then
+            bounded "$HELPER_SECS" output_power on >/dev/null 2>&1
+          elif command -v kscreen-doctor >/dev/null 2>&1; then
+            bounded "$HELPER_SECS" kscreen-doctor --dpms on >/dev/null 2>&1
+          fi
+        else
+          bounded "$HELPER_SECS" swaymsg output '*' power on >/dev/null 2>&1
+        fi
         [ -n "$backlight" ] && echo "$level" >"$backlight/brightness" && log "screen back on at brightness $level"
         ;;
     esac
@@ -540,6 +554,7 @@ fake_standby_back() {
 
 hand_over() {
   clean_up
+  stop_kwin_bridge
   fake_standby_back
   [ "$AS_ESSWAY" = 1 ] && run_es "$1"
   log "$1, EmulationStation comes back"
@@ -549,6 +564,107 @@ hand_over() {
 }
 
 sway_answers() { bounded 2 swaymsg -t get_version >/dev/null 2>&1; }
+
+kwin_bridge_answers() {
+  [ -n "$KWIN_BRIDGE_PID" ] && kill -0 "$KWIN_BRIDGE_PID" 2>/dev/null && [ -S "$SWAYSOCK" ]
+}
+
+wm_answers() {
+  if [ "$KWIN_MODE" = 1 ]; then
+    kwin_bridge_answers
+  else
+    sway_answers
+  fi
+}
+
+# Reads whitelisted display and GPU variables from ROCKNIX's KWin profile files as data (never eval/sourced).
+load_kwin_env_file() {
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case $line in '' | '#'*) continue ;; esac
+    case $line in export\ *) line=${line#export } ; line=${line#"${line%%[![:space:]]*}"} ;; esac
+    key=${line%%=*}
+    val=${line#*=}
+    case $key in
+      "$line" | *[!A-Za-z0-9_]* | [0-9]*) continue ;;
+      WAYLAND_DISPLAY | XDG_RUNTIME_DIR | SDL_VIDEODRIVER | SDL_AUDIODRIVER | XKB_CONFIG_ROOT | \
+      MALI_DEFAULT_DISPLAY | WSIALLOC_USE_GBM | PAN_I_WANT_A_BROKEN_VULKAN_DRIVER | DISABLE_WSI_LAYER | \
+      SDL_VIDEO_DISPLAY_PRIORITY) ;;
+      *) continue ;;
+    esac
+    case $val in
+      \"*\") val=${val#\"}; val=${val%\"} ;;
+      \'*\') val=${val#\'}; val=${val%\'} ;;
+    esac
+    export "$key=$val"
+  done <"$1"
+}
+
+stop_kwin_bridge() {
+  [ -n "$KWIN_BRIDGE_PID" ] || return 0
+  if kill -0 "$KWIN_BRIDGE_PID" 2>/dev/null; then
+    kill -TERM "$KWIN_BRIDGE_PID" 2>/dev/null
+    i=0
+    while kill -0 "$KWIN_BRIDGE_PID" 2>/dev/null && [ $i -lt 20 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -KILL "$KWIN_BRIDGE_PID" 2>/dev/null
+  fi
+  wait "$KWIN_BRIDGE_PID" 2>/dev/null
+  KWIN_BRIDGE_PID=
+  [ "$KWIN_MODE" = 1 ] && rm -f "$SWAYSOCK"
+}
+
+# Starts pocket-kwin on a ROCKNIX KWin session. Returns 0 when the bridge socket is ready; otherwise cleans up and
+# returns 1 so the caller falls back to kwin_notice (never a black screen).
+start_kwin_bridge() {
+  [ -x "$KWIN_BRIDGE_BIN" ] || return 1
+  load_kwin_env_file "$KWIN_CONF"
+  load_kwin_env_file "$UI_SERVICE_CONF"
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/bus"
+  fi
+  if [ -n "$KWIN_SOCK" ]; then
+    export SWAYSOCK="$KWIN_SOCK"
+  else
+    export SWAYSOCK="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/sway-ipc.0.sock"
+  fi
+  deadline=$(($(date +%s) + SWAY_WAIT))
+  until [ -e "$KWIN_READY" ] || [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "KWin not ready after ${SWAY_WAIT} s, cannot start pocket-kwin"
+      return 1
+    fi
+    sleep 0.05
+  done
+  rm -f "$SWAYSOCK" "$SWAYSOCK.bind"
+  "$KWIN_BRIDGE_BIN" --socket "$SWAYSOCK" >>"$LOG" 2>&1 &
+  KWIN_BRIDGE_PID=$!
+  deadline=$(($(date +%s) + SWAY_WAIT))
+  while :; do
+    if ! kill -0 "$KWIN_BRIDGE_PID" 2>/dev/null; then
+      log "pocket-kwin exited before opening $SWAYSOCK, falling back to KWin notice"
+      wait "$KWIN_BRIDGE_PID" 2>/dev/null
+      KWIN_BRIDGE_PID=
+      return 1
+    fi
+    if [ -S "$SWAYSOCK" ]; then
+      KWIN_MODE=1
+      log "KWin session detected: pocket-kwin bridge ready on $SWAYSOCK"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "pocket-kwin not ready after ${SWAY_WAIT} s, falling back to KWin notice"
+      KWIN_MODE=1
+      stop_kwin_bridge
+      KWIN_MODE=0
+      return 1
+    fi
+    sleep 0.05
+  done
+}
 
 # The system draws with KWin, not sway: no sway program, and KWin's program there or running.
 kwin_session() {
@@ -703,28 +819,34 @@ fi
 : >"$LOG"
 # Shutdown or essway stopped: the fan back to the kernel before the launcher goes (after pocket-ui, which gets the
 # same signal, has ended).
-trap 'fan_handback "the launcher was stopped"; exit 143' TERM HUP
+trap 'fan_handback "the launcher was stopped"; stop_kwin_bridge; exit 143' TERM HUP
 # After the log is empty (it copies from the start) and dev.env is read (POCKETUI_DATA). In essway mode it stays
 # in the unit when EmulationStation takes over, and ends with the unit: shutdown, or EmulationStation ending.
 start_logd
 # ROCKNIX's UI start (above): the environment now, the pre-rotation while sway comes up, the chores after the first
 # picture.
 rocknix_ui_env
-# ROCKNIX with KWin: only the notice, then EmulationStation (kwin_notice never returns).
-kwin_session && kwin_notice
-prerotate_start
-# At boot essway starts as soon as sway.service has, before sway takes connections: pocket-ui would die with
-# NoCompositor. Wait until sway answers (POCKETUI_SWAY_WAIT seconds at most, by the clock: a swaymsg that hangs
-# costs its time limit, not more), then start it either way. Asked every 50 ms (it was 250): the shelf comes up as
-# soon after sway as it can (instant start, docs/DEVELOPING.md).
-deadline=$(($(date +%s) + SWAY_WAIT))
-until sway_answers; do
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    log "sway not ready after ${SWAY_WAIT} s, starting pocket-ui anyway"
-    break
+# ROCKNIX with KWin: start the pocket-kwin bridge when present; otherwise show the notice (kwin_notice never returns).
+if kwin_session; then
+  if ! start_kwin_bridge; then
+    kwin_notice
   fi
-  sleep 0.05
-done
+fi
+prerotate_start
+if [ "$KWIN_MODE" = 0 ]; then
+  # At boot essway starts as soon as sway.service has, before sway takes connections: pocket-ui would die with
+  # NoCompositor. Wait until sway answers (POCKETUI_SWAY_WAIT seconds at most, by the clock: a swaymsg that hangs
+  # costs its time limit, not more), then start it either way. Asked every 50 ms (it was 250): the shelf comes up as
+  # soon after sway as it can (instant start, docs/DEVELOPING.md).
+  deadline=$(($(date +%s) + SWAY_WAIT))
+  until sway_answers; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "sway not ready after ${SWAY_WAIT} s, starting pocket-ui anyway"
+      break
+    fi
+    sleep 0.05
+  done
+fi
 prerotate_take
 # A game killed before this launcher started (the last one crashed, essway was restarted) may have left the scaling.
 scanout_reset_stale
@@ -777,9 +899,13 @@ while :; do
     clean_up
     continue
   fi
-  # Nothing pocket-ui can do about a sway that is gone.
-  if [ $framed = 0 ] && ! sway_answers; then
-    es_fallback "pocket-ui could not start: sway does not answer ($why)"
+  # Nothing pocket-ui can do about a compositor or bridge that is gone.
+  if [ $framed = 0 ] && ! wm_answers; then
+    if [ "$KWIN_MODE" = 1 ]; then
+      es_fallback "pocket-ui could not start: pocket-kwin does not answer ($why)"
+    else
+      es_fallback "pocket-ui could not start: sway does not answer ($why)"
+    fi
   fi
   [ "$ran" -ge "$CRASH_RESET_SECS" ] && crashes=0
   crashes=$((crashes + 1))

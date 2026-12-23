@@ -60,21 +60,24 @@ say() { echo "$(date '+%H:%M:%S' 2>/dev/null) $*" >>"$LOG" 2>/dev/null; }
 # <name>-wide.png is 1280x720 (Smart Pro); the wide one is only used where it is on the card.
 # The Brick Pro has its own start picture (its name under the logo), <name>-brickpro.png, where it is on the card.
 msgfile() { # name extension
-  if [ "$BOARD" = smartpro ] && [ -r "$P/msg/$1-wide.$2" ]; then echo "$P/msg/$1-wide.$2"
+  if [ "$BOARD" = smartpros ] && [ -r "$P/msg/$1-smartpros.$2" ]; then echo "$P/msg/$1-smartpros.$2"
+  elif { [ "$BOARD" = smartpro ] || [ "$BOARD" = smartpros ]; } && [ -r "$P/msg/$1-wide.$2" ]; then echo "$P/msg/$1-wide.$2"
   elif [ "$BOARD" = brickpro ] && [ -r "$P/msg/$1-brickpro.$2" ]; then echo "$P/msg/$1-brickpro.$2"
   else echo "$P/msg/$1.$2"; fi
 }
 show() { # name seconds
   name=$1; secs=${2:-0}
   if [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile "$name" png)" ]; then
-    LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --picture "$(msgfile "$name" png)" --hold "$secs" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 && return 0
+    LD_LIBRARY_PATH="${BASE_LD:-$P/lib:$FW/lib}" brick_limit 600 "$P/bin/pocket-fb" --picture "$(msgfile "$name" png)" --hold "$secs" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 && return 0
+    [ "$?" != 124 ] || return 0
   fi
   [ "$name" = starting ] && return 0
   [ -w "$FBSYS/pan" ] && echo 0,0 >"$FBSYS/pan" 2>/dev/null
   if [ -r "$(msgfile "$name" raw)" ]; then
     cat "$(msgfile "$name" raw)" >"$FB" 2>/dev/null
   else
-    head -c "${BRICK_FB_BYTES:-$([ "$BOARD" = smartpro ] && echo 3686400 || echo 3145728)}" /dev/zero | tr '\000' '\200' >"$FB" 2>/dev/null
+    fb_bytes=${BRICK_FB_BYTES:-$(case "$BOARD" in smartpro|smartpros) echo 3686400 ;; *) echo 3145728 ;; esac)}
+    head -c "$fb_bytes" /dev/zero | tr '\000' '\200' >"$FB" 2>/dev/null
   fi
   [ "$secs" -gt 0 ] 2>/dev/null && sleep "$secs"
 }
@@ -96,19 +99,20 @@ give_up() { # picture
   say "giving up: $1"
   show "$1" "$SHOW_FOR"
   say "showed $1 for $SHOW_FOR s, powering off"
-  sync
-  [ -n "${BRICK_NO_POWEROFF:-}" ] || poweroff
+  brick_limit 30 sync || exit 1
+  [ -n "${BRICK_NO_POWEROFF:-}" ] || brick_limit 10 poweroff
   exit 1
 }
 
 # Every ROM system whose .media folder is bind-mounted into covers (shared by mount, mkdir, and undo_mounts).
-COVER_SYSTEMS="ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn"
+COVER_SYSTEMS="ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn fbneo arcade neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn"
 
 # The binds of step 4, undone in reverse (an update restarts this script from the new program folder, whose cores are another folder).
+brick_limit() { shift; "$@"; }
 undo_mounts() {
   [ -n "${BRICK_NO_MOUNT:-}" ] && return 0
-  for s in $COVER_SYSTEMS; do umount -l "$STORAGE/.config/pocket-ui/covers/$s" 2>/dev/null; done
-  for m in "$STORAGE/cores" "$STORAGE/roms/savestates" "$STORAGE/roms" "$STORAGE"; do umount -l "$m" 2>/dev/null; done
+  for s in $COVER_SYSTEMS; do brick_limit 5 umount -l "$STORAGE/.config/pocket-ui/covers/$s" 2>/dev/null; done
+  for m in "$STORAGE/cores" "$STORAGE/roms/savestates" "$STORAGE/roms" "$STORAGE"; do brick_limit 5 umount -l "$m" 2>/dev/null; done
 }
 
 mkdir -p "$D/logs" 2>/dev/null
@@ -116,15 +120,29 @@ mkdir -p "$D/logs" 2>/dev/null
 say "=== boot via $ENTRY, $(cat "$P/VERSION" 2>/dev/null) battery $(cat "$BATTERY/capacity" 2>/dev/null)% $(cat "$BATTERY/status" 2>/dev/null)"
 
 # --- which TrimUI handheld (docs/TRIMUI-SMART-PRO.md) --------------------------------------------------------------
-# The same card runs on the Brick, Brick Pro and Smart Pro (A133P, TrimUI firmware). Pro identity must precede fb0. The
-# Smart Pro S (A523, another chip and system) is not supported: the card says so and writes nothing to its hardware.
+# The same card runs on the Brick, Brick Pro, Smart Pro (A133P) and Smart Pro S (TG5050 / A523).
+# Smart Pro S identity must precede Brick Pro and fb0; Brick Pro identity must precede fb0.
 board() {
-  # Both Bricks are 1024 wide. Check small identity files first before scanning MainUI, or the unique stick bus.
+  if [ -e "${BRICK_GPU_DEVFREQ:-/sys/class/devfreq/1800000.gpu}/max_freq" ] ||
+     [ -e "${BRICK_DRM_DSI:-/sys/class/drm/card0-DSI-1}/force_rotate" ]; then echo smartpros; return; fi
+  # Check small identity files first (never scan the multi-MB MainUI binary when small files decide).
+  if { for f in "${BRICK_MODEL_FILE:-/etc/model}" "${BRICK_DT:-/proc/device-tree}/model" "${BRICK_DT:-/proc/device-tree}/compatible" "${BRICK_CPUINFO:-/proc/cpuinfo}" /sys/firmware/devicetree/base/model /sys/firmware/devicetree/base/compatible; do cat "$f"; echo; done; } 2>/dev/null |
+      tr '\000' ' ' | LC_ALL=C grep -Eiq 'trimui smart pro s|trimui,smart-?pro-?s|sun55i|allwinner,a523|(^|[^a-z0-9])(tg5050|a523)([^a-z0-9]|$)'; then
+    echo smartpros; return
+  fi
+  # Both Bricks are 1024 wide. Check small identity files or the unique stick bus before scanning MainUI.
   if [ -e "${BRICK_I2C3:-/dev/i2c-3}" ] ||
     { for f in "${BRICK_MODEL_FILE:-/etc/model}" "${BRICK_DT:-/proc/device-tree}/model" "${BRICK_DT:-/proc/device-tree}/compatible"; do cat "$f"; echo; done; } 2>/dev/null |
-      tr '\000' ' ' | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)' ||
-    { [ -r "$FW/bin/MainUI" ] && tr '\000' ' ' <"$FW/bin/MainUI" | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)'; } 2>/dev/null; then
+      tr '\000' ' ' | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)'; then
     echo brickpro; return
+  fi
+  if [ -r "$FW/bin/MainUI" ]; then
+    if tr '\000' ' ' <"$FW/bin/MainUI" | LC_ALL=C grep -Eiq 'trimui smart pro s|trimui,smart-?pro-?s|sun55i|allwinner,a523|(^|[^a-z0-9])tg5050([^a-z0-9]|$)'; then
+      echo smartpros; return
+    fi
+    if tr '\000' ' ' <"$FW/bin/MainUI" | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)'; then
+      echo brickpro; return
+    fi
   fi
   case "$(cut -d, -f1 "$FBSYS/virtual_size" 2>/dev/null)" in
     1280) echo smartpro; return ;;
@@ -132,16 +150,63 @@ board() {
   esac
   if LC_ALL=C grep -qi "Trimui Smart Pro" "$FW/bin/MainUI" 2>/dev/null; then echo smartpro; else echo brick; fi
 }
-# The S's firmware names itself TG5050 (/etc/model, /proc/cpuinfo's Hardware line); its chip is a sun55i.
 chip() { { cat "${BRICK_MODEL_FILE:-/etc/model}"; tr '\000' ' ' <"${BRICK_DT:-/proc/device-tree}/compatible"; grep -i -m 2 'hardware\|model name' "${BRICK_CPUINFO:-/proc/cpuinfo}"; } 2>/dev/null | tr '\n' ' '; }
-BOARD=${BRICK_BOARD:-$(board)}
+BOARD=$(board)
+[ "$BOARD" = smartpros ] || BOARD=${BRICK_BOARD:-$BOARD}
+export POCKETUI_DEVICE=$BOARD
 CHIP=$(chip)
-case "$CHIP" in *TG5050*|*tg5050*|*sun55i*|*[Aa]523*) UNSUPPORTED="an A523 (the Smart Pro S)" ;; *) UNSUPPORTED= ;; esac
+UNSUPPORTED=${BRICK_UNSUPPORTED:-}
 say "board: $BOARD (fb0 $(cat "$FBSYS/virtual_size" 2>/dev/null), chip: ${CHIP:-unknown})"
+# Smart Pro S (TG5050): rotate the portrait DSI panel to 1280x720 landscape before drawing. Its Mali driver is one library
+# (EGL, GLES and GBM in libmali.so.0): the names our programs and the cores load (libEGL.so.1, libGLESv2.so.2, libgbm.so.1)
+# are symlinks to it in $RUN/lib wherever /usr/lib lacks them.
+MALI_LIB=
+if [ "$BOARD" = smartpros ]; then
+  # The early splash also uses Mali. Never start it or the app on an unverified rail.
+  GPU_DEVFREQ=${BRICK_GPU_DEVFREQ:-/sys/class/devfreq/1800000.gpu}
+  if ! [ -w "$GPU_DEVFREQ/max_freq" ] || ! echo 600000000 >"$GPU_DEVFREQ/max_freq" ||
+     [ "$(cat "$GPU_DEVFREQ/max_freq" 2>/dev/null)" != 600000000 ]; then
+    say "Smart Pro S: cannot confirm the 600 MHz GPU limit, stopping"
+    exit 1
+  fi
+  say "Smart Pro S: GPU capped at 600 MHz (1800000.gpu, verified max_freq=$(cat "$GPU_DEVFREQ/max_freq" 2>/dev/null))"
+  export BRICK_LIMIT=$P/bin/brick-hw
+  . "$P/hwroot/usr/bin/brick-limit"
+  DRM_DSI=${BRICK_DRM_DSI:-/sys/class/drm/card0-DSI-1}
+  [ ! -w "$DRM_DSI/rotate" ] || echo 1 >"$DRM_DSI/rotate" 2>/dev/null
+  [ ! -w "$DRM_DSI/force_rotate" ] || echo 1 >"$DRM_DSI/force_rotate" 2>/dev/null
+  say "Smart Pro S: DSI rotate=$(cat "$DRM_DSI/rotate" 2>/dev/null || echo ?) force_rotate=$(cat "$DRM_DSI/force_rotate" 2>/dev/null || echo ?)"
+  USR_LIB=${BRICK_USR_LIB:-/usr/lib}
+  mali=
+  for so in libmali.so libmali.so.0 libmali.so.0.32.0; do
+    if [ -e "$USR_LIB/$so" ]; then mali=$USR_LIB/$so; break; fi
+  done
+  if [ -n "$mali" ]; then
+    mali_links=; mali_sys=
+    for so in libEGL.so.1 libGLESv2.so.2 libgbm.so.1; do
+      if [ ! -e "$USR_LIB/$so" ]; then
+        mkdir -p "$RUN/lib" 2>/dev/null
+        ln -sf "$mali" "$RUN/lib/$so"
+        MALI_LIB=$RUN/lib
+        mali_links="$mali_links $so"
+      else
+        mali_sys="$mali_sys $so"
+      fi
+    done
+    say "Smart Pro S: Mali $mali (linked:${mali_links:- none}; system:${mali_sys:- none})"
+  else
+    say "Smart Pro S: Mali library missing in $USR_LIB (no libgbm.so.1 symlink)"
+  fi
+fi
+BASE_LD="${MALI_LIB:+$MALI_LIB:}$P/lib:$FW/lib"
 # The Smart Pro's display shows the GPU's layer, not fb0 (other projects' finding; no picture of ours has been seen there yet): its
 # pictures go through the GPU too, and the bridge trusts the GPU without the Brick's read-back from fb0. The Brick: as before.
+# The Smart Pro S shows DRM/KMS planes: its window is GBM (the driver's own scanout buffers, never read back from fb0), for the
+# pictures as well as the bridge. POCKET_GL_WINDOW overrides either default.
+GL_WINDOW=${POCKET_GL_WINDOW:-null}
+[ "$BOARD" != smartpros ] || GL_WINDOW=${POCKET_GL_WINDOW:-gbm}
 STILL_GL=; GL_TRUST=
-if [ "$BOARD" = smartpro ] && [ "${POCKET_BRICK_GL:-1}" != 0 ] && [ ! -e "$D/gl-off" ]; then STILL_GL="--gl --gl-window ${POCKET_GL_WINDOW:-null}"; GL_TRUST=--gl-trust; fi
+if { [ "$BOARD" = smartpro ] || [ "$BOARD" = smartpros ]; } && [ "${POCKET_BRICK_GL:-1}" != 0 ] && [ ! -e "$D/gl-off" ]; then STILL_GL="--gl --gl-window $GL_WINDOW"; GL_TRUST=--gl-trust; fi
 # pocket-fb itself in the background, not `show` in a subshell: `$!` must be the picture's own PID, or the kills below end only
 # the subshell and the picture's pocket-fb holds the screen beside the real bridge for SHOW_FOR seconds (seen 08.11.).
 #
@@ -154,7 +219,7 @@ EARLY_PID=$RUN/starting.pid
 if [ "$ENTRY" = picture ]; then
   mkdir -p "$RUN" 2>/dev/null
   if [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile starting png)" ]; then
-    LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "${BRICK_EARLY_HOLD:-$SHOW_FOR}" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
+    LD_LIBRARY_PATH="$BASE_LD" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "${BRICK_EARLY_HOLD:-$SHOW_FOR}" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
     echo $! >"$EARLY_PID"
     say "early start picture up (pocket-fb $!), for the start to take over"
   fi
@@ -167,7 +232,7 @@ if [ -n "$early" ] && kill -0 "$early" 2>/dev/null && [ "$(cat "/proc/$early/com
   STARTING=$early; STARTING_ADOPTED=1
   say "took over the early start picture (pocket-fb $early)"
 elif [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile starting png)" ]; then
-  LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "$SHOW_FOR" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
+  LD_LIBRARY_PATH="$BASE_LD" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "$SHOW_FOR" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
   STARTING=$!
 fi
 # Ends the start picture and waits until it is gone (it puts the screen back as it was). The early one is not this shell's child:
@@ -187,7 +252,10 @@ stop_starting() {
     fi
   else
     kill "$STARTING" 2>/dev/null
+    ( sleep "$STOP_SECS"; kill -KILL "$STARTING" 2>/dev/null ) >/dev/null 2>&1 &
+    stopper=$!
     wait "$STARTING" 2>/dev/null
+    kill "$stopper" 2>/dev/null
   fi
   STARTING=; STARTING_ADOPTED=
 }
@@ -246,7 +314,11 @@ check_glibc() {
     say "glibc check: cached"
     return 0
   fi
-  out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-ui" --version 2>&1)
+  if [ "$BOARD" = smartpros ]; then
+    out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" brick_limit 5 "$P/bin/pocket-ui" --version 2>&1)
+  else
+    out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-ui" --version 2>&1)
+  fi
   ver_rc=$?
   case "$out" in
     *GLIBC*)
@@ -275,10 +347,10 @@ fi
 if [ -n "$UNSUPPORTED" ]; then
   say "this is $UNSUPPORTED: pocket-ui does not run here yet, stopping before the hardware"
   stop_starting
-  if [ -x "$P/bin/pocket-fb" ] && LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --message "pocket-ui does not run on|this handheld yet.|Take the card out to get|back to TrimUI's menu.||pocket-ui laeuft auf diesem|Geraet noch nicht.|Karte herausnehmen, dann|startet TrimUI's Menue." --hold "$SHOW_FOR" --fb "$FB" >>"$LOG" 2>&1; then :; else show missing "$SHOW_FOR"; fi
+  if [ -x "$P/bin/pocket-fb" ] && LD_LIBRARY_PATH="$P/lib:$FW/lib" brick_limit 600 "$P/bin/pocket-fb" --message "pocket-ui does not run on|this handheld yet.|Take the card out to get|back to TrimUI's menu.||pocket-ui laeuft auf diesem|Geraet noch nicht.|Karte herausnehmen, dann|startet TrimUI's Menue." --hold "$SHOW_FOR" --fb "$FB" >>"$LOG" 2>&1; then :; else show missing "$SHOW_FOR"; fi
   say "showed the unsupported note for $SHOW_FOR s, powering off"
-  sync
-  [ -n "${BRICK_NO_POWEROFF:-}" ] || poweroff
+  brick_limit 30 sync || exit 1
+  [ -n "${BRICK_NO_POWEROFF:-}" ] || brick_limit 10 poweroff
   exit 1
 fi
 
@@ -288,46 +360,111 @@ fi
 # Wi-Fi is off (/mnt/UDISK/system.json "wifi":0). It has NOT started keymon, trimui_inputd, scened, trimui_btmanager or hardwareservice
 # (it looks for them in the card's trimui/app, where we have none). The updater hook runs before any of that.
 # So the same set-up runs here for both (all of it harmless twice), and what neither does for us is done below.
-echo 107 >/sys/class/gpio/export 2>/dev/null; echo -n out >/sys/class/gpio/gpio107/direction 2>/dev/null
-echo -n 1 >/sys/class/gpio/gpio107/value 2>/dev/null            # the 5 V rail (the pad's board)
-echo 227 >/sys/class/gpio/export 2>/dev/null; echo -n out >/sys/class/gpio/gpio227/direction 2>/dev/null
-echo -n 0 >/sys/class/gpio/gpio227/value 2>/dev/null            # rumble off
-# The Smart Pro's sticks have power rails of their own (gpio110, gpio114: PD14, PD18), which every other project on it switches on;
-# without them the sticks may read nothing. Its motor needs a voltage before it moves (it boots with none): pocket-ui sets one per
-# pulse between these (µV; 0.5 V to 2.2 V is what feels right there, 3.3 V too strong). Neither is done on a Brick.
-if [ "$BOARD" = smartpro ]; then
-  for g in 110 114; do
-    echo $g >/sys/class/gpio/export 2>/dev/null; echo -n out >/sys/class/gpio/gpio$g/direction 2>/dev/null; echo -n 1 >/sys/class/gpio/gpio$g/value 2>/dev/null
+GPIO_SYS=${BRICK_GPIO_SYS:-/sys/class/gpio}
+if [ "$BOARD" = smartpros ]; then
+  # SAFETY GUARD: Smart Pro S (TG5050 / Allwinner A523) uses a different GPIO map.
+  # Never export or write A133P GPIOs (107, 227, 110, 114, 243) on TG5050.
+  MOTOR_SYS=${BRICK_MOTOR_SYS:-/sys/class/motor}
+  if [ -e "$GPIO_SYS/gpio236/value" ] || [ -w "$GPIO_SYS/export" ]; then
+    [ -e "$GPIO_SYS/gpio236/value" ] || echo 236 >"$GPIO_SYS/export" 2>/dev/null
+    [ ! -w "$GPIO_SYS/gpio236/direction" ] || echo -n out >"$GPIO_SYS/gpio236/direction" 2>/dev/null
+    [ ! -w "$GPIO_SYS/gpio236/value" ] || echo -n 0 >"$GPIO_SYS/gpio236/value" 2>/dev/null
+  fi
+  [ ! -w "$MOTOR_SYS/level" ] || echo 0 >"$MOTOR_SYS/level" 2>/dev/null
+  # The speaker amplifier stays off until the volume restore below has set the codec (1 = off): no boot pop.
+  SPEAKER_MUTE=${BRICK_SPEAKER:-/sys/class/speaker/mute}
+  [ ! -w "$SPEAKER_MUTE" ] || echo 1 >"$SPEAKER_MUTE" 2>/dev/null
+  # Newer firmware caps the fan below its range through pwm_fan's user_max_state (cur_state writes above it are dropped):
+  # the full range, cooling_device0's max_state (31), for pocket-ui's fan curve.
+  COOLING=${BRICK_COOLING:-/sys/class/thermal/cooling_device0}
+  fan_max=$(cat "$COOLING/max_state" 2>/dev/null)
+  case "$fan_max" in ''|*[!0-9]*|0) fan_max=31 ;; esac
+  fan_cap_seen=0
+  for fan_cap in "${BRICK_PWM_FAN_HWMON:-/sys/devices/platform/soc@3000000/soc@3000000:pwm_fan/hwmon}"/hwmon*/user_max_state; do
+    [ -w "$fan_cap" ] || continue
+    fan_cap_seen=1
+    if echo "$fan_max" >"$fan_cap" 2>/dev/null; then
+      fan_cap_now=$(cat "$fan_cap" 2>/dev/null)
+      say "Smart Pro S: fan cap $fan_cap user_max_state=${fan_cap_now:-?} (target $fan_max, cooling_device0 max_state=$(cat "$COOLING/max_state" 2>/dev/null || echo ?))"
+    else
+      say "Smart Pro S: fan cap $fan_cap write $fan_max failed"
+    fi
   done
-  export POCKETUI_MOTOR_VOLTAGE=${POCKETUI_MOTOR_VOLTAGE:-500000,2200000}
-  say "Smart Pro: stick rails on (gpio110, gpio114), motor $POCKETUI_MOTOR_VOLTAGE"
+  if [ "$fan_cap_seen" = 0 ]; then
+    say "Smart Pro S: fan user_max_state not writable (cooling_device0 type=$(cat "$COOLING/type" 2>/dev/null || echo none) max_state=$(cat "$COOLING/max_state" 2>/dev/null || echo ?))"
+  fi
+  # 512 MB zram swap (zstd/lz4 if supported; non-fatal if already active).
+  ZRAM_SYS=${BRICK_ZRAM_SYS:-/sys/block/zram0}
+  ZRAM_DEV=${BRICK_ZRAM_DEV:-/dev/zram0}
+  if ! grep -q 'zram0' "${BRICK_SWAPS:-/proc/swaps}" 2>/dev/null; then
+    [ -d "$ZRAM_SYS" ] || brick_limit 5 "${BRICK_MODPROBE:-modprobe}" zram 2>/dev/null || :
+    if [ -w "$ZRAM_SYS/disksize" ]; then
+      if [ -r "$ZRAM_SYS/comp_algorithm" ]; then
+        zram_algos=$(cat "$ZRAM_SYS/comp_algorithm" 2>/dev/null)
+        case " $zram_algos " in
+          *" zstd "*|*" [zstd] "*) echo zstd >"$ZRAM_SYS/comp_algorithm" 2>/dev/null ;;
+          *" lz4 "*|*" [lz4] "*) echo lz4 >"$ZRAM_SYS/comp_algorithm" 2>/dev/null ;;
+        esac
+      fi
+      if echo 536870912 >"$ZRAM_SYS/disksize" 2>/dev/null &&
+         brick_limit 5 "${BRICK_MKSWAP:-mkswap}" "$ZRAM_DEV" >/dev/null 2>&1 &&
+         brick_limit 5 "${BRICK_SWAPON:-swapon}" "$ZRAM_DEV" >/dev/null 2>&1; then
+        say "Smart Pro S: 512 MB zram active"
+      else
+        say "Smart Pro S: zram setup skipped"
+      fi
+    fi
+  fi
+else
+  echo 107 >"$GPIO_SYS/export" 2>/dev/null; echo -n out >"$GPIO_SYS/gpio107/direction" 2>/dev/null
+  echo -n 1 >"$GPIO_SYS/gpio107/value" 2>/dev/null            # the 5 V rail (the pad's board)
+  echo 227 >"$GPIO_SYS/export" 2>/dev/null; echo -n out >"$GPIO_SYS/gpio227/direction" 2>/dev/null
+  echo -n 0 >"$GPIO_SYS/gpio227/value" 2>/dev/null            # rumble off
+  # The Smart Pro's sticks have power rails of their own (gpio110, gpio114: PD14, PD18), which every other project on it switches on;
+  # without them the sticks may read nothing. Its motor needs a voltage before it moves (it boots with none): pocket-ui sets one per
+  # pulse between these (µV; 0.5 V to 2.2 V is what feels right there, 3.3 V too strong). Neither is done on a Brick.
+  if [ "$BOARD" = smartpro ]; then
+    for g in 110 114; do
+      echo $g >"$GPIO_SYS/export" 2>/dev/null; echo -n out >"$GPIO_SYS/gpio$g/direction" 2>/dev/null; echo -n 1 >"$GPIO_SYS/gpio$g/value" 2>/dev/null
+    done
+    export POCKETUI_MOTOR_VOLTAGE=${POCKETUI_MOTOR_VOLTAGE:-500000,2200000}
+    say "Smart Pro: stick rails on (gpio110, gpio114), motor $POCKETUI_MOTOR_VOLTAGE"
+  fi
 fi
 # The kernel prints every message to a serial console nobody reads (console=ttyS0,115200 loglevel=8), with interrupts off while it
 # does, and every interrupt is on CPU 0: a burst (Wi-Fi joining, the Wi-Fi chip starting again) held off the sound card's past its
 # 21 ms buffer (xruns, 08.11.), and other Brick systems traced I2C timeouts and a kernel panic to the same console. Only critical
 # messages go there now; dmesg and pstore keep them all.
 [ ! -w "${BRICK_PRINTK:-/proc/sys/kernel/printk}" ] || echo 3 >"${BRICK_PRINTK:-/proc/sys/kernel/printk}"
-if [ -x "$FW/bin/trimui_inputd" ] && ! pidof trimui_inputd >/dev/null 2>&1; then
+if [ -x "$FW/bin/trimui_inputd" ] && ! brick_limit 2 pidof trimui_inputd >/dev/null 2>&1; then
   mkdir -p /tmp/trimui_inputd
   ( cd "$FW/bin" && LD_LIBRARY_PATH="$FW/lib" exec ./trimui_inputd ) >>"$LOG" 2>&1 &   # the pad: "TRIMUI Player1" appears after it
   say "trimui_inputd started"
 else
-  say "trimui_inputd: $(pidof trimui_inputd 2>/dev/null || echo 'not found')"
+  say "trimui_inputd: $(brick_limit 2 pidof trimui_inputd 2>/dev/null || echo 'not found')"
 fi
 LA=${BRICK_LED_ANIM:-/sys/class/led_anim}
-[ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
-# The Pro boards start dark: every zone's effect off and every brightness file 0 (the firmware's start glow, white rings and green F
-# keys, stays on otherwise). The Smart Pro's rings: nobody has mapped them for us, so they stay dark (one brightness for all of them
-# there). The Brick Pro has a brightness file per group (max_scale_lr the stick rings, _f1f2, _rear the shoulders; Reddit 03.12.2026:
-# only max_scale was written, its rings and F keys stayed lit); pocket-ui puts its Lights choice on. A file a board lacks is skipped.
-if [ "$BOARD" != brick ]; then
-  for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
-  for z in max_scale max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$z" ] || echo 0 >"$LA/$z" 2>/dev/null; done
+if [ "$BOARD" = smartpros ]; then
+  # Smart Pro S: writing effect=0 freezes the last colour; zero RGB hex, max_scale and enable instead.
+  for z in l r m; do [ ! -e "$LA/effect_rgb_hex_$z" ] || echo 000000 >"$LA/effect_rgb_hex_$z" 2>/dev/null; done
+  [ ! -e "$LA/max_scale" ] || echo 0 >"$LA/max_scale" 2>/dev/null
+  [ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
+  [ ! -e "$LA/enable" ] || echo 0 >"$LA/enable" 2>/dev/null
+else
+  [ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
+  # The Pro boards start dark: every zone's effect off and every brightness file 0 (the firmware's start glow, white rings and green F
+  # keys, stays on otherwise). The Smart Pro's rings: nobody has mapped them for us, so they stay dark (one brightness for all of them
+  # there). The Brick Pro has a brightness file per group (max_scale_lr the stick rings, _f1f2, _rear the shoulders; Reddit 03.12.2026:
+  # only max_scale was written, its rings and F keys stayed lit); pocket-ui puts its Lights choice on. A file a board lacks is skipped.
+  if [ "$BOARD" != brick ]; then
+    for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
+    for z in max_scale max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$z" ] || echo 0 >"$LA/$z" 2>/dev/null; done
+  fi
+  # The driver's raw picture glows on past the effects (03.11.): black from the start, pocket-ui puts the choice on. The 23 LEDs
+  # are the Brick's; another board's raw picture is left alone (its LED count is unknown, docs/TRIMUI-BRICK-PRO.md).
+  [ ! -e "$LA/anim_frames_enable" ] || echo 0 >"$LA/anim_frames_enable" 2>/dev/null
+  [ "$BOARD" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
 fi
-# The driver's raw picture glows on past the effects (03.11.): black from the start, pocket-ui puts the choice on. The 23 LEDs
-# are the Brick's; another board's raw picture is left alone (its LED count is unknown, docs/TRIMUI-BRICK-PRO.md).
-[ ! -e "$LA/anim_frames_enable" ] || echo 0 >"$LA/anim_frames_enable" 2>/dev/null
-[ "$BOARD" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
 
 # --- 4. /storage --------------------------------------------------------------------------------------------------
 # pocket-ui looks for everything below /storage (ROCKNIX's layout). The card's folders are bound there. The folder
@@ -392,7 +529,7 @@ mount_cover_systems() {
       cs_base=${cs_f##*/}
       [ -e "$cs_src/$cs_base" ] || mv "$cs_f" "$cs_src/$cs_base" 2>/dev/null
     done
-    mount --bind "$cs_src" "$cs_dst" >>"$LOG" 2>&1 || say "bind of the $s covers failed"
+    brick_limit 5 mount --bind "$cs_src" "$cs_dst" >>"$LOG" 2>&1 || say "bind of the $s covers failed"
   done
 }
 
@@ -406,7 +543,7 @@ seed_data() { # attempt number -> 0 when the data is in place; every failure nam
   mkdir -p "$CARD/Roms/bios" >>"$LOG" 2>&1
   seed_rc=$?
   if [ $seed_rc -ne 0 ]; then say "BIOS-folder data, try $1: making Roms/bios failed (exit $seed_rc)"; return 1; fi
-  LD_LIBRARY_PATH="$P/lib:$FW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" nice -n 19 "$P/bin/pocket-ui" --brick-seed-data "$P/bios-data" "$CARD/Roms/bios" "$(cat "$P/RELEASE" 2>/dev/null)" >>"$LOG" 2>&1
+  LD_LIBRARY_PATH="$P/lib:$FW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" brick_limit 180 nice -n 19 "$P/bin/pocket-ui" --brick-seed-data "$P/bios-data" "$CARD/Roms/bios" "$(cat "$P/RELEASE" 2>/dev/null)" >>"$LOG" 2>&1
   seed_rc=$?
   if [ $seed_rc -ne 0 ]; then say "BIOS-folder data, try $1: the seed helper failed (exit $seed_rc)"; return 1; fi
   return 0
@@ -425,22 +562,51 @@ if [ -z "${BRICK_NO_MOUNT:-}" ]; then
   if grep -q " $STORAGE " /proc/mounts 2>/dev/null; then
     say "$STORAGE is already mounted"
   else
-    mount --bind "$D/storage" "$STORAGE" >>"$LOG" 2>&1 || say "bind of $STORAGE failed"
-    mount --bind "$CARD/Roms" "$STORAGE/roms" >>"$LOG" 2>&1 || say "bind of Roms failed"
+    brick_limit 5 mount --bind "$D/storage" "$STORAGE" >>"$LOG" 2>&1 || say "bind of $STORAGE failed"
+    brick_limit 5 mount --bind "$CARD/Roms" "$STORAGE/roms" >>"$LOG" 2>&1 || say "bind of Roms failed"
   fi
   mkdir -p "$CARD/Saves/savestates" "$STORAGE/roms/savestates"
-  mount --bind "$CARD/Saves/savestates" "$STORAGE/roms/savestates" >>"$LOG" 2>&1 || say "bind of Saves failed"
-  mount --bind "$P/cores" "$STORAGE/cores" >>"$LOG" 2>&1 || say "bind of cores failed"
+  brick_limit 5 mount --bind "$CARD/Saves/savestates" "$STORAGE/roms/savestates" >>"$LOG" 2>&1 || say "bind of Saves failed"
+  brick_limit 5 mount --bind "$P/cores" "$STORAGE/cores" >>"$LOG" 2>&1 || say "bind of cores failed"
   # Covers lie next to the games: Roms/<system>/.media/<game file name without extension>.png is where pocket-ui keeps (and looks for) its box art
   # (`covers.rs`: <data>/covers/<system>/<stem>.png), so each active system's .media is bound there. Pictures from another card's .media folders work as they are.
   mount_cover_systems
   # Never write on: without these binds /storage would be the Brick's own flash, and saves would end up there.
   for m in "$STORAGE" "$STORAGE/roms" "$STORAGE/roms/savestates"; do
-    grep -q " $m " /proc/mounts 2>/dev/null || { say "$m is not a mount of the card: stopping"; give_up crashed; }
+    grep -q " $m " /proc/mounts 2>/dev/null || { say "$m is not a mount of the card: stopping"; stop_starting; give_up crashed; }
   done
 fi
 mkdir -p "$STORAGE/roms/bios" "$STORAGE/roms/savestates" "$STORAGE/pocket-ui/licences" 2>>"$LOG"
-mkdir -p "$STORAGE/home" && cp -f "$P/asoundrc" "$STORAGE/home/.asoundrc" 2>>"$LOG"     # ALSA's "pipewire" device = the sound chip
+# Copied only when missing or different so unchanged files avoid card writes and keep their mtime and inode.
+copy_changed() { # from to
+  [ -f "$1" ] || return 0
+  cmp -s "$1" "$2" 2>/dev/null && return 0
+  # A name of its own beside the target: nothing left at a guessable name (a file, a link) is ever written through.
+  if cc_tmp=$(mktemp "$2.XXXXXX" 2>/dev/null); then
+    if cat "$1" >"$cc_tmp" 2>>"$LOG"; then cc_rc=0; else cc_rc=$?; fi
+  else
+    cc_tmp=$2.$$ # no mktemp in this firmware: create and write in one O_CREAT|O_EXCL open
+    if [ -e "$cc_tmp" ] || [ -L "$cc_tmp" ]; then
+      say "could not copy $1 to $2"
+      return 1
+    fi
+    if (set -C; { cat "$1" || exit 73; } >"$cc_tmp") 2>>"$LOG"; then
+      cc_rc=0
+    else
+      cc_rc=$?
+      [ "$cc_rc" -eq 73 ] && rm -f "$cc_tmp"
+      say "could not copy $1 to $2"
+      return 1
+    fi
+  fi
+  if [ "$cc_rc" -eq 0 ] && { chmod 644 "$cc_tmp" 2>/dev/null || :; } && mv -f "$cc_tmp" "$2" 2>>"$LOG"; then
+    return 0
+  fi
+  rm -f "$cc_tmp"
+  say "could not copy $1 to $2"
+  return 1
+}
+mkdir -p "$STORAGE/home" 2>>"$LOG" && copy_changed "$P/asoundrc" "$STORAGE/home/.asoundrc"     # ALSA's "pipewire" device = the sound chip
 [ -f "$STORAGE/pocket-ui/licences/README.txt" ] || cp -R "$P"/licences/. "$STORAGE/pocket-ui/licences/" 2>/dev/null   # Settings > About names this folder
 # An OTA can add this database to a card whose About licence folder was copied by an older app.
 # Refresh only our three notices when changed; never remove the player's other licence files.
@@ -453,7 +619,7 @@ if [ -d "$P/licences/libretro-database" ]; then
     fi
   done
 fi
-cp -f "$P/es_systems.cfg" "$STORAGE/.config/emulationstation/es_systems.cfg" 2>>"$LOG"
+copy_changed "$P/es_systems.cfg" "$STORAGE/.config/emulationstation/es_systems.cfg"
 
 # --- 5. stand-ins for the helpers ---------------------------------------------------------------------------------
 # pocket-ui's hardware seam looks below a root folder (system_ctl RealHw::with_root; POCKETUI_HW_ROOT): sysfs files for the
@@ -505,13 +671,35 @@ ln -s "$STORAGE/.config" "$HW/storage/.config"
 for f in "$P"/hwroot/usr/bin/*; do ln -s "$f" "$HW/usr/bin/$(basename "$f")"; done
 chmod +x "$P"/hwroot/usr/bin/* 2>/dev/null
 SAVED_BRIGHT=$(cat "$STATE/brick-brightness" 2>/dev/null); SAVED_BRIGHT=${SAVED_BRIGHT:-70}
-"$P/bin/brick-hw" watch "$HW/sys/class/backlight/panel" "$SAVED_BRIGHT" >>"$LOG" 2>&1 &
-HWPID=$!
+if [ "$BOARD" = smartpros ]; then
+  BL0=${BRICK_BACKLIGHT0:-/sys/class/backlight/backlight0}
+  export BRICK_BACKLIGHT0=$BL0
+  export BRICK_SLIDER_GPIO=363
+  if [ -d "$BL0" ]; then
+    ln -s "$BL0" "$HW/sys/class/backlight/panel"
+    if [ -w "$BL0/brightness" ]; then
+      bl_max=$(cat "$BL0/max_brightness" 2>/dev/null)
+      case "$bl_max" in ''|*[!0-9]*|0) bl_max=255 ;; esac
+      echo $((bl_max * SAVED_BRIGHT / 100)) >"$BL0/brightness" 2>/dev/null
+    fi
+  fi
+  HWPID=
+  say "Smart Pro S: backlight mapped directly to $BL0 (no /dev/disp)"
+else
+  "$P/bin/brick-hw" watch "$HW/sys/class/backlight/panel" "$SAVED_BRIGHT" >>"$LOG" 2>&1 &
+  HWPID=$!
+fi
 # Power, held for 6 s (what keymon's "6 seconds power off" was): the game saves and quits, then the Brick powers off. Shorter presses are
 # pocket-ui's own: short = sleep, long = power menu (Settings > System > Sleep & power).
 BRICK_POWER_CMD="$P/hwroot/usr/bin/brick-power-off" BRICK_POWER_LOG=$LOG "$P/bin/brick-hw" power-watch 6 >>"$LOG" 2>&1 &
 POWERPID=$!
 export BRICK_STATE=$STATE BRICK_HW=$P/bin/brick-hw BRICK_SPEAKER=${BRICK_SPEAKER:-/sys/class/speaker/mute}
+# Smart Pro S: the headphone jack's state (1 in, 0 out), kept by `brick-hw jack-watch` for volume and brick-suspend. A file of an
+# earlier run may be stale: until the watcher writes it, volume asks `brick-hw jack-get`.
+if [ "$BOARD" = smartpros ]; then
+  export BRICK_HEADPHONES=${BRICK_HEADPHONES:-$RUN/brick-headphones}
+  rm -f "$BRICK_HEADPHONES" 2>/dev/null
+fi
 # The Settings writer uses this same state folder. Both volume restore and the watcher inherit this single path.
 # Older launchers read a file beside storage/. Keep it for rollback, but never replace a newer Settings choice with it.
 export BRICK_SLIDER_CFG="$STATE/brick-slider" BRICK_SLIDER_MUTED=${BRICK_SLIDER_MUTED:-1}
@@ -524,7 +712,7 @@ if [ ! -e "$BRICK_SLIDER_CFG" ] && [ -f "$D/brick-slider" ]; then
     say "mute slider: could not keep the older choice in Settings"
   fi
 fi
-[ "$BOARD" = brick ] || export BRICK_NO_SLIDER=1
+case "$BOARD" in brick|brickpro|smartpros) ;; *) export BRICK_NO_SLIDER=1 ;; esac
 # Overlap mixer setup with the remaining services and graphics probe.
 VOLUMEPID=
 if [ -x "$P/hwroot/usr/bin/volume" ]; then
@@ -565,13 +753,17 @@ SSHSTOPPID=
 if [ -e "$STATE/dev-ssh" ]; then
   "$HW/usr/bin/brick-ssh" start >>"$LOG" 2>&1 &
 elif [ ! -e "$RUN/pocket-ui-ssh-on" ]; then
-  "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1 &
+  if [ "$BOARD" = smartpros ]; then
+    brick_limit 12 "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1 &
+  else
+    "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1 &
+  fi
   SSHSTOPPID=$!
 fi
 
 # --- 6. the bridge and pocket-ui ----------------------------------------------------------------------------------
 WL=$RUN/wayland-0; IPC=$RUN/sway.sock
-export LD_LIBRARY_PATH=$P/lib:$FW/lib
+export LD_LIBRARY_PATH="$BASE_LD"
 export PATH=$HW/usr/bin:$PATH
 export WAYLAND_DISPLAY=$WL SWAYSOCK=$IPC XDG_RUNTIME_DIR=$RUN
 export POCKETUI_DEVICE=$BOARD POCKETUI_HW_ROOT=$HW POCKETUI_BACKLIGHT=$HW/sys/class/backlight/panel POCKETUI_BATTERY=$BATTERY
@@ -586,6 +778,12 @@ mkdir -p "$RUN"
 
 gl_lib_hash() {
   if [ -n "${BRICK_GL_LIB:-}" ]; then file_hash "$BRICK_GL_LIB"; return; fi
+  # Smart Pro S: the Mali library itself (about 50 MB, so its size and time, not its contents, like the C library's key above).
+  if [ "$BOARD" = smartpros ]; then
+    for gl_l in "${USR_LIB:-/usr/lib}/libmali.so" "${USR_LIB:-/usr/lib}/libmali.so.0" "${USR_LIB:-/usr/lib}/libmali.so.0.32.0"; do
+      if [ -r "$gl_l" ]; then echo "$(readlink -f "$gl_l" 2>/dev/null):$(file_stamp "$gl_l")"; return; fi
+    done
+  fi
   for gl_l in "$FW/lib/libEGL.so" "$FW/lib/libEGL.so.1" "$FW/lib/libIMGegl.so" /usr/lib/libEGL.so /usr/lib/libEGL.so.1; do
     if [ -r "$gl_l" ]; then file_hash "$gl_l"; return; fi
   done
@@ -597,7 +795,7 @@ gl_probe_cache_key() {
     "$(cat "$P/RELEASE" 2>/dev/null)" \
     "${BRICK_KERNEL:-$(uname -r 2>/dev/null)}" \
     "$BOARD" \
-    "${POCKET_GL_WINDOW:-null}" \
+    "$GL_WINDOW" \
     "$(file_hash "$P/bin/brick-egl")" \
     "$(gl_lib_hash)"
 }
@@ -611,31 +809,43 @@ drop_gl_cache() {
 # it is asked once in a process of its own with a time limit (cached per release, kernel, board, window, brick-egl and EGL library);
 # if that fails, or the bridge or pocket-ui ends at once with the GPU on, the cache is cleared and the CPU copy runs and boot.log says so.
 FBGL=
+# The probe draws at the panel's size on the Smart Pro S (its GBM surface is the DRM mode, 1280x720).
+GL_PROBE_SIZE=
+[ "$BOARD" != smartpros ] || GL_PROBE_SIZE=1280x720
 # gl-off is the player's choice, so it lives next to storage/ (D), not in the program folder an update replaces.
-if [ "${POCKET_BRICK_GL:-1}" = 0 ] || [ -e "$D/gl-off" ]; then say "GL: off by choice: CPU copy"
-elif [ ! -x "$P/bin/brick-egl" ]; then say "GL: no bin/brick-egl: CPU copy"
+if [ "${POCKET_BRICK_GL:-1}" = 0 ] || [ -e "$D/gl-off" ]; then
+  say "GL: off by choice: CPU copy"
+  [ "$BOARD" != smartpros ] || say "Smart Pro S: display path drmfb ($FB, GL disabled by choice)"
+elif [ ! -x "$P/bin/brick-egl" ]; then
+  say "GL: no bin/brick-egl: CPU copy"
+  [ "$BOARD" != smartpros ] || say "Smart Pro S: display path drmfb ($FB, brick-egl missing)"
 else
   gl_key=$(gl_probe_cache_key)
   if [ -f "$STATE/gl-probe-ok" ] && [ "$(cat "$STATE/gl-probe-ok" 2>/dev/null)" = "$gl_key" ]; then
-    FBGL="--gl --gl-window ${POCKET_GL_WINDOW:-null} $GL_TRUST"
+    FBGL="--gl --gl-window $GL_WINDOW $GL_TRUST"
     say "GL: probe cached, the screen goes through the GPU"
+    [ "$BOARD" != smartpros ] || say "Smart Pro S: display path GBM cached ($FBGL)"
   else
-    # Our pictures hold the GPU on the Smart Pro: the starting picture goes before the probe asks for it.
+    # Our pictures hold the GPU on the Smart Pro (and the DRM master on the Smart Pro S): the starting picture goes before the
+    # probe asks for it. The bridge's loop below ends it in every case before the bridge starts.
     if [ -n "$STILL_GL" ] && [ -n "$STARTING" ]; then stop_starting; fi
-    "$P/bin/brick-egl" --probe --window "${POCKET_GL_WINDOW:-null}" >>"$LOG" 2>&1 &
+    "$P/bin/brick-egl" --probe --window "$GL_WINDOW" ${GL_PROBE_SIZE:+--size "$GL_PROBE_SIZE"} >>"$LOG" 2>&1 &
     gp=$!
     ( sleep "${BRICK_GL_PROBE_SECONDS:-10}"; kill -KILL "$gp" 2>/dev/null ) >/dev/null 2>&1 &
     gk=$!
     wait "$gp"; gc=$?
     kill "$gk" 2>/dev/null
     if [ "$gc" = 0 ]; then
-      FBGL="--gl --gl-window ${POCKET_GL_WINDOW:-null} $GL_TRUST"
+      FBGL="--gl --gl-window $GL_WINDOW $GL_TRUST"
       mkdir -p "$STATE" 2>/dev/null
       printf '%s\n' "$gl_key" >"$STATE/gl-probe-ok.tmp" 2>/dev/null && mv -f "$STATE/gl-probe-ok.tmp" "$STATE/gl-probe-ok" 2>/dev/null
       say "GL: the probe works, the screen goes through the GPU"
+      [ "$BOARD" != smartpros ] || say "Smart Pro S: display path GBM ($FBGL)"
     else
       drop_gl_cache
       say "GL: the probe failed (exit $gc): CPU copy"
+      [ "$BOARD" != smartpros ] || STILL_GL=
+      [ "$BOARD" != smartpros ] || say "GL: Smart Pro S falls back to the CPU copy on $FB (drmfb)"
     fi
   fi
 fi
@@ -648,13 +858,41 @@ fi
 RUNS=0; WATCHPID=
 # Join before either the slider or the UI can touch the mixer, and before
 # Remote access can start a listener that the stock cleanup would stop.
-[ -z "$VOLUMEPID" ] || wait "$VOLUMEPID"
-# Only the Brick has a mute slider. Restore already respects its position.
-if [ "$BOARD" = brick ]; then
+vol_rc=0
+if [ -n "$VOLUMEPID" ]; then wait "$VOLUMEPID"; vol_rc=$?; fi
+if [ "$BOARD" = smartpros ]; then
+  a_amixer=${BRICK_AMIXER:-amixer}
+  a_get() {
+    a_out=$(brick_limit 2 "$a_amixer" -c 0 cget "name=$1" 2>/dev/null)
+    a_rc=$?
+    [ "$a_rc" = 124 ] && return 124
+    printf '%s\n' "$a_out" | sed -n 's/^  : values=\([^,]*\).*/\1/p' | head -n 1
+  }
+  a_dac=$(a_get 'DAC Volume')
+  if [ $? = 124 ]; then
+    say "Smart Pro S: ALSA restore exit=$vol_rc (amixer readback timed out)"
+  else
+    a_spk=$(a_get 'SPK Switch'); a_hp=$(a_get 'HPOUT Switch')
+    a_lol=$(a_get 'LINEOUTL Switch'); a_lor=$(a_get 'LINEOUTR Switch')
+    a_swap=$(a_get 'DACL DACR Swap'); a_gain=$(a_get 'LINEOUT Gain')
+    a_amp=$(cat "${BRICK_SPEAKER:-/sys/class/speaker/mute}" 2>/dev/null)
+    a_hpj=$(cat "${BRICK_HEADPHONES:-}" 2>/dev/null)
+    [ -n "$a_hpj" ] || a_hpj=$(brick_limit 2 "$P/bin/brick-hw" jack-get 2>/dev/null)
+    say "Smart Pro S: ALSA restore exit=$vol_rc DAC=${a_dac:-?} SPK=${a_spk:-?} HPOUT=${a_hp:-?} LINEOUTL=${a_lol:-?} LINEOUTR=${a_lor:-?} Swap=${a_swap:-?} Gain=${a_gain:-?} speaker_mute=${a_amp:-?} headphones=${a_hpj:-?}"
+  fi
+fi
+# Brick and Brick Pro share the gpio243 side FN switch; Smart Pro S uses gpio363. Restore already respects its position.
+if [ "$BOARD" = brick ] || [ "$BOARD" = brickpro ] || [ "$BOARD" = smartpros ]; then
   BRICK_SLIDER_CMD="$P/hwroot/usr/bin/volume" "$P/bin/brick-hw" slider-watch >>"$LOG" 2>&1 &
   SLIDERPID=$!
 else
   SLIDERPID=
+fi
+# Smart Pro S: the headphone jack switches the speaker amplifier (volume jack) and is kept in BRICK_HEADPHONES.
+JACKPID=
+if [ "$BOARD" = smartpros ]; then
+  BRICK_JACK_CMD="$P/hwroot/usr/bin/volume" "$P/bin/brick-hw" jack-watch >>"$LOG" 2>&1 &
+  JACKPID=$!
 fi
 [ -z "$SSHSTOPPID" ] || wait "$SSHSTOPPID"
 
@@ -738,6 +976,16 @@ wait_for_bridge() {
   done
 }
 
+# Linux uptime has two fractional digits. Subtract first, then round down:
+# a clock sync or crossing a second must not skip the CPU retry on a quick crash.
+uptime_cs() {
+  if read -r up rest </proc/uptime; then
+    echo "$((${up%.*} * 100 + 1${up#*.} - 100))"
+  else
+    echo "$(date +%s)00"
+  fi
+}
+
 fast=0; crashes=0; stage=normal
 while :; do
   black=
@@ -750,10 +998,14 @@ while :; do
   if [ ! -S "$WL" ] || [ ! -S "$IPC" ]; then
     say "pocket-fb did not come up (sockets missing)"
     stop_bridge
-    if [ -n "$FBGL" ]; then say "GL: the bridge stopped with it: CPU copy"; drop_gl_cache; FBGL=; continue; fi
-    rc=99; started=$(date +%s)
+    if [ -n "$FBGL" ]; then
+      say "GL: the bridge stopped with it: CPU copy"
+      [ "$BOARD" != smartpros ] || say "Smart Pro S: display fallback drmfb ($FB, bridge stopped under GBM)"
+      drop_gl_cache; FBGL=; continue
+    fi
+    rc=99; started=$(uptime_cs)
   else
-    started=$(date +%s)
+    started=$(uptime_cs)
     apply_zone
     say "pocket-ui starts"
     # The black screen guard and the known-good timer watch the run (watch_ui): only a run with a picture counts.
@@ -763,7 +1015,7 @@ while :; do
   fi
   # An update was installed (pocket-ui exits 75): boot.sh starts the new program folder. Tailscale and an SSH session keep running.
   if [ "$rc" = 75 ]; then
-    kill "$HWPID" "$POWERPID" "$SLIDERPID" "$NETPID" 2>/dev/null
+    kill ${HWPID:+"$HWPID"} ${POWERPID:+"$POWERPID"} ${SLIDERPID:+"$SLIDERPID"} ${NETPID:+"$NETPID"} ${JACKPID:+"$JACKPID"} 2>/dev/null
     undo_mounts
     say "pocket-ui installed an update: restarting from the program folder"
     exit 75
@@ -774,25 +1026,33 @@ while :; do
     unset POCKETUI_SAFE_REASON
     continue
   fi
-  ran=$(($(date +%s) - started))
+  ran=$(( ($(uptime_cs) - started) / 100 ))
   gl_dropped=
   if [ "$ran" -lt "$FAST_END" ]; then
     fast=$((fast + 1))
-    [ -n "$FBGL" ] && { say "GL: pocket-ui ended at once with the GPU on: CPU copy from now on"; drop_gl_cache; FBGL=; gl_dropped=1; }
+    if [ -n "$FBGL" ]; then
+      say "GL: pocket-ui ended at once with the GPU on: CPU copy from now on"
+      [ "$BOARD" != smartpros ] || say "Smart Pro S: display fallback drmfb ($FB, runtime GL fallback)"
+      drop_gl_cache; FBGL=; gl_dropped=1
+    fi
   else fast=0; fi
   # The first black screen with the GPU on may be the GPU's (a stalled GL bridge): the CPU copy next, not a crash. A black
   # screen on the CPU copy counts.
-  if [ -n "$black" ] && [ -n "$FBGL" ]; then say "GL: no picture with the GPU on: CPU copy from now on"; drop_gl_cache; FBGL=; gl_dropped=1; fi
+  if [ -n "$black" ] && [ -n "$FBGL" ]; then
+    say "GL: no picture with the GPU on: CPU copy from now on"
+    [ "$BOARD" != smartpros ] || say "Smart Pro S: display fallback drmfb ($FB, black screen under GBM)"
+    drop_gl_cache; FBGL=; gl_dropped=1
+  fi
   # A just-installed version that ends before it confirmed itself did not start: the way back, at once (give_up ends with 76).
   # Only the GPU's own way back (CPU copy) gets one more try first.
   if pending && [ -z "$gl_dropped" ]; then
-    kill "$HWPID" "$POWERPID" "$SLIDERPID" "$NETPID" 2>/dev/null
+    kill ${HWPID:+"$HWPID"} ${POWERPID:+"$POWERPID"} ${SLIDERPID:+"$SLIDERPID"} ${NETPID:+"$NETPID"} ${JACKPID:+"$JACKPID"} 2>/dev/null
     give_up crashed
   fi
   # Let the CPU copy try Safe mode too if its first start tripped the GPU fallback.
   if [ "$stage" = safe ]; then
     [ -n "$gl_dropped" ] && continue
-    kill "$HWPID" "$POWERPID" "$SLIDERPID" "$NETPID" 2>/dev/null
+    kill ${HWPID:+"$HWPID"} ${POWERPID:+"$POWERPID"} ${SLIDERPID:+"$SLIDERPID"} ${NETPID:+"$NETPID"} ${JACKPID:+"$JACKPID"} 2>/dev/null
     give_up crashed
   fi
   # A normal restart or a long run clears earlier crashes. The GPU fallback isn't itself a crash.
@@ -801,7 +1061,7 @@ while :; do
   # A version that confirmed itself but never ran long on this card and keeps ending (three crashes, or the three quick ends
   # that would show the failure picture): the previous one instead.
   if { [ "$crashes" -ge "$MAX_FAST" ] || [ "$fast" -ge "$MAX_FAST" ]; } && unproven; then
-    kill "$HWPID" "$POWERPID" "$SLIDERPID" "$NETPID" 2>/dev/null
+    kill ${HWPID:+"$HWPID"} ${POWERPID:+"$POWERPID"} ${SLIDERPID:+"$SLIDERPID"} ${NETPID:+"$NETPID"} ${JACKPID:+"$JACKPID"} 2>/dev/null
     say "$(cat "$P/RELEASE" 2>/dev/null) keeps ending and never ran $STABLE_SECS s on this card: back to the previous version"
     mkdir -p "$D/storage/pocket-ui" && cp "$P/RELEASE" "$PENDING" 2>/dev/null
     undo_mounts
@@ -809,7 +1069,7 @@ while :; do
   fi
   # Three quick endings in a row: the picture, not a fourth try. A long run in between starts the count again.
   if [ "$fast" -ge "$MAX_FAST" ]; then
-    kill "$HWPID" "$POWERPID" "$SLIDERPID" "$NETPID" 2>/dev/null
+    kill ${HWPID:+"$HWPID"} ${POWERPID:+"$POWERPID"} ${SLIDERPID:+"$SLIDERPID"} ${NETPID:+"$NETPID"} ${JACKPID:+"$JACKPID"} 2>/dev/null
     give_up crashed
   fi
   if [ "$crashes" -ge "$MAX_FAST" ]; then

@@ -364,12 +364,33 @@ pub fn radio_or_stick(board_has_radio: bool, controller: bool) -> bool {
     board_has_radio || controller
 }
 
+/// pocket-ui runs on BaseOS (`baseos::host`; only a `--features brick` build knows it).
+fn baseos_host() -> bool {
+    #[cfg(feature = "brick")]
+    return crate::baseos::host();
+    #[cfg(not(feature = "brick"))]
+    false
+}
+
+/// Whether the Wi-Fi pages say "no radio" (`Radio::Absent`) instead of the mock's pretend radio. A board without a chip,
+/// a board that needs a USB stick that is not there, and on BaseOS any handheld whose radio is not there right now: one
+/// image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both (`BASEOS_WIFI=1`). The check is
+/// live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few seconds after pocket-ui turns real.
+pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, baseos: bool) -> bool {
+    !real && (!board_has_wifi || (needs_adapter || baseos) && !forced_mock)
+}
+
 /// No Bluetooth on this handheld: a board without a radio chip and no controller at the start (read once; `POCKETUI_MOCK`
 /// reads none). Settings and the quick settings leave the Bluetooth row out then (R36S hand test 20.11.2026 #13/#15e).
 pub fn no_bluetooth() -> bool {
     static NONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *NONE.get_or_init(|| {
         let mocked = std::env::var_os("POCKETUI_MOCK").is_some() || cfg!(not(target_os = "linux"));
+        // BaseOS: the card's Bluetooth service is linked into the stand-in root only on boards with a radio (start.sh),
+        // so the RG28XX and the RG35XX 2024 get no pretend radio and no row.
+        if baseos_host() && !mocked {
+            return !RealHw::system().has_bluetooth();
+        }
         !radio_or_stick(!crate::device::current().needs_wifi_adapter(), !mocked && RealHw::system().bluetooth_controller())
     })
 }
@@ -447,6 +468,32 @@ impl RealHw {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(format!("../usr/share/zoneinfo/{zone}"), &link).map_err(|e| format!("The system didn't take the new time zone: {e}"))?;
         // libc gets the zone file's own path: the firmware's zone data may not hold the zone at all.
+        if let Ok(file) = std::fs::canonicalize(self.root.join("usr/share/zoneinfo").join(zone)) {
+            apply_process_zone_file(&file);
+        }
+        if self.timezone().as_deref() == Some(zone) {
+            Ok(())
+        } else {
+            Err("The system didn't take the new time zone.".into())
+        }
+    }
+
+    /// The zone on BaseOS: its own `timedatectl set-timezone` keeps the name in `/data/timezone` and points `/run/localtime`
+    /// at the zone, and its boot relinks `/run/localtime` from that name. The stand-in root's `etc/localtime` is a link to
+    /// `/run/localtime` (deploy/baseos/start.sh), so it follows without being replaced. The name also goes on the card for
+    /// `timezone_chosen`, and this process follows at once.
+    #[cfg(feature = "brick")]
+    fn set_timezone_baseos(&self, zone: &str) -> Result<(), String> {
+        if !run("timedatectl", &["set-timezone", zone], ZONE_STEP) {
+            return Err("The system didn't take the new time zone.".into());
+        }
+        let kept = self.root.join("storage/.config/pocket-ui/timezone");
+        if let Some(dir) = kept.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = crate::fsutil::write_atomic(&kept, format!("{zone}\n").as_bytes()) {
+            eprintln!("time: zone set, but its name could not be noted on the card: {e}");
+        }
         if let Ok(file) = std::fs::canonicalize(self.root.join("usr/share/zoneinfo").join(zone)) {
             apply_process_zone_file(&file);
         }
@@ -616,10 +663,15 @@ impl RealHw {
     }
     pub fn has_bluetooth(&self) -> bool {
         #[cfg(feature = "brick")]
-        if self.brick_root() && crate::brick_profile::standalone() {
-            return self.root.join("usr/bin/brick-bluetooth").exists() && self.root.join("usr/bin/brick-bluetoothctl").exists();
+        if self.brick_root() && crate::brick_profile::card_bluetooth() {
+            return self.card_bluetooth_helpers();
         }
         self.systemd() && self.root.join("usr/bin/rocknix-bluetooth").exists() && radio_or_stick(!crate::device::current().needs_wifi_adapter(), self.bluetooth_controller())
+    }
+    /// The card's Bluetooth service and its `bluetoothctl` are in this stand-in root (the standalone Brick, and BaseOS's
+    /// start script links them there only on boards with a radio).
+    pub fn card_bluetooth_helpers(&self) -> bool {
+        self.root.join("usr/bin/brick-bluetooth").exists() && self.root.join("usr/bin/brick-bluetoothctl").exists()
     }
     /// A Bluetooth controller the kernel knows: an adapter in `/sys/class/bluetooth` (`hci0`, also a USB stick's) or a
     /// Bluetooth rfkill switch. Every ROCKNIX card has `rocknix-bluetooth`, also the R36S's, which has no chip (R36S hand test
@@ -769,7 +821,7 @@ impl Hw for RealHw {
 
     fn bluetooth(&self) -> Option<bool> {
         #[cfg(feature = "brick")]
-        if self.brick_root() && crate::brick_profile::standalone() {
+        if self.brick_root() && crate::brick_profile::card_bluetooth() {
             return Some(crate::proc::run_with_timeout(
                 Command::new(self.tool("systemctl")).args(["is-active", "bluetooth"]),
                 std::time::Duration::from_secs(3),
@@ -780,7 +832,7 @@ impl Hw for RealHw {
 
     fn set_bluetooth(&self, on: bool) {
         #[cfg(feature = "brick")]
-        if self.brick_root() && crate::brick_profile::standalone() {
+        if self.brick_root() && crate::brick_profile::card_bluetooth() {
             let _ = crate::proc::status_with_timeout(
                 Command::new(self.tool("systemctl")).args([if on { "start" } else { "stop" }, "bluetooth"]),
                 std::time::Duration::from_secs(55),
@@ -860,6 +912,9 @@ impl Hw for RealHw {
         }
         #[cfg(feature = "brick")]
         if self.brick_root() {
+            if crate::baseos::host() {
+                return self.set_timezone_baseos(zone);
+            }
             return self.set_timezone_brick(zone);
         }
         let ok = if self.root.join(STEAMOS_TIMEZONE).exists() {
@@ -1440,7 +1495,7 @@ impl AutoHw {
     /// pretend radio and networks, but "no radio" (`Radio::Absent`), which the Wi-Fi pages say in words.
     fn wifi_absent(&self) -> bool {
         let d = crate::device::current();
-        !self.wifi_is_real() && (!d.has_wifi() || d.needs_wifi_adapter() && !self.forced_mock)
+        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, baseos_host())
     }
 }
 
@@ -1800,6 +1855,71 @@ mod tests {
     use crate::testutil::TestDir;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// BaseOS: a zone chosen in pocket-ui is still the zone after a restart. Its boot rebuilds `/run/localtime` from
+    /// `/data/timezone` and start.sh points the stand-in root's `etc/localtime` at `/run/localtime` again, so the choice has
+    /// to go through BaseOS's own `timedatectl`. Red before: the Brick writer only repointed the stand-in link, which the
+    /// next boot replaced (back to UTC).
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_baseos_zone_choice_survives_a_restart() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_TZ";
+        if std::env::var_os(CHILD).is_some() {
+            RealHw::system().set_timezone("Europe/Berlin").expect("BaseOS takes the zone");
+            return;
+        }
+        let dir = TestDir::new("baseos-tz");
+        let root = dir.join("hw");
+        let zones = root.join("usr/share/zoneinfo");
+        for z in ["Etc/UTC", "Europe/Berlin"] {
+            std::fs::create_dir_all(zones.join(z).parent().unwrap()).unwrap();
+            std::fs::write(zones.join(z), format!("TZif {z}")).unwrap();
+        }
+        let (data, run) = (dir.join("data"), root.join("run"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        let runl = run.join("localtime");
+        // What BaseOS's boot does (`timedatectl apply` in rcS) and what start.sh does with the stand-in root.
+        let boot = || {
+            let zone = std::fs::read_to_string(data.join("timezone")).map(|z| z.trim().to_string()).unwrap_or_else(|_| "Etc/UTC".into());
+            let _ = std::fs::remove_file(&runl);
+            std::os::unix::fs::symlink(zones.join(&zone), &runl).unwrap();
+            let _ = std::fs::remove_file(root.join("etc/localtime"));
+            std::os::unix::fs::symlink(&runl, root.join("etc/localtime")).unwrap();
+        };
+        boot();
+        // BaseOS's timedatectl in its own steps: the name on /data, /run/localtime relinked.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let td = bin.join("timedatectl");
+        std::fs::write(
+            &td,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = set-timezone ] || exit 2\n[ -f '{z}'/\"$2\" ] || exit 1\nprintf '%s\\n' \"$2\" >'{d}/timezone.n' && mv -f '{d}/timezone.n' '{d}/timezone' || exit 1\nrm -f '{r}.n'; ln -s '{z}'/\"$2\" '{r}.n' && mv -f '{r}.n' '{r}'\n",
+                z = zones.display(),
+                d = data.display(),
+                r = runl.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&td, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["system_ctl::tests::a_baseos_zone_choice_survives_a_restart", "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .env("POCKETUI_HOST", "baseos")
+            .env("POCKETUI_HW_ROOT", &root)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(RealHw::with_root(&root).timezone().as_deref(), Some("Europe/Berlin"), "the zone holds in this run");
+        boot();
+        assert_eq!(RealHw::with_root(&root).timezone().as_deref(), Some("Europe/Berlin"), "and after the next start");
+        assert_eq!(std::fs::read_to_string(root.join("storage/.config/pocket-ui/timezone")).unwrap().trim(), "Europe/Berlin");
+    }
+
     /// A system helper that never answers (brightness, volume, bluetooth, the time service behind a hung PMIC: RG556,
     /// 29.11.2026) cost the calling thread for good; the power menu then could not restart the device. Every runner
     /// has a limit now and says false/None in time.
@@ -2008,6 +2128,42 @@ mod tests {
         assert!(!radio_or_stick(false, false), "R36S without a stick: no Bluetooth");
         assert!(radio_or_stick(false, true), "R36S with a USB stick plugged in before the start");
         assert!(radio_or_stick(true, false), "a board with its chip keeps the old rule");
+    }
+
+    /// BaseOS: the Bluetooth switch used to need ROCKNIX's helper, so it showed the mock. The card's
+    /// service in the stand-in root is what makes Bluetooth real; a board whose root has neither file (RG28XX, RG35XX 2024:
+    /// start.sh links nothing there) has none, and `no_bluetooth` then leaves the row out instead of pretending.
+    #[test]
+    fn baseos_bluetooth_is_real_only_with_the_card_service_linked() {
+        let r = fake_root("baseos-bt");
+        let hw = RealHw::with_root(r.to_path_buf());
+        assert!(!hw.card_bluetooth_helpers(), "a board without a radio: nothing linked");
+        put(&r, "usr/bin/brick-bluetooth", "#!/bin/sh\n");
+        assert!(!hw.card_bluetooth_helpers(), "the service without its bluetoothctl is not enough");
+        put(&r, "usr/bin/brick-bluetoothctl", "#!/bin/sh\n");
+        assert!(hw.card_bluetooth_helpers());
+    }
+
+    /// BaseOS: one image for the RG35XX Plus and the radio-less RG35XX 2024 says Wi-Fi for both. Without a radio right now the
+    /// Wi-Fi pages say "no radio", never the mock's pretend networks; a Plus whose chip shows up later turns real on the next look.
+    /// ROCKNIX and the Brick keep their rules (a board with a chip that is still starting stays on the mock until it is there).
+    #[test]
+    fn baseos_without_a_radio_says_absent_and_a_late_chip_turns_real() {
+        let r = fake_root("baseos-late-wifi");
+        put(&r, "usr/bin/wifictl", "#!/bin/sh\n");
+        let hw = RealHw::with_root(r.to_path_buf());
+        // RG35XX 2024 (or a Plus a second after boot): no wlan rfkill yet.
+        assert!(!hw.has_wifi());
+        assert!(wifi_absent_for(hw.has_wifi(), true, false, false, true), "BaseOS: no pretend radio");
+        assert!(!wifi_absent_for(hw.has_wifi(), true, false, false, false), "ROCKNIX/Brick: unchanged rule");
+        assert!(!wifi_absent_for(hw.has_wifi(), true, false, true, true), "a desktop preview (POCKETUI_MOCK) keeps its mock");
+        assert!(wifi_absent_for(false, false, false, false, false), "RG28XX: no chip on any host");
+        // The 8821cs driver comes up after pocket-ui: the same live check now finds the radio.
+        put(&r, "sys/class/rfkill/rfkill0/type", "wlan");
+        put(&r, "sys/class/rfkill/rfkill0/soft", "0");
+        put(&r, "sys/class/rfkill/rfkill0/hard", "0");
+        assert!(hw.has_wifi(), "late chip found");
+        assert!(!wifi_absent_for(hw.has_wifi(), true, false, false, true), "BaseOS Plus with its chip: real Wi-Fi");
     }
 
     #[test]

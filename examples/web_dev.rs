@@ -257,7 +257,12 @@ fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, e: Edit) -> Result<(),
         Edit::Rating { path, rating } => meta.set_rating(&path, rating).map_err(|e| e.to_string()),
         Edit::Cover { system, rom, png } => pocket_ui::covers::custom::apply(data, &system, &rom, png.as_deref()).map_err(|e| e.to_string()),
         Edit::Preferred { work, path } => meta.set_preferred(&work, &path).map_err(|e| e.to_string()),
-        Edit::RenameShelf { .. } | Edit::DeleteShelf { .. } | Edit::LibraryChanged(_) => Ok(()),
+        Edit::RenameShelf { .. }
+        | Edit::DeleteShelf { .. }
+        | Edit::LibraryChanged(_)
+        | Edit::ThemeChanged { .. }
+        | Edit::FramesChanged
+        | Edit::MigrationBundleRestored => Ok(()),
         Edit::DeleteAlbumPhoto { system, rom, file } => pocket_ui::web::media::apply_delete_photo(data, &system, &rom, &file).map(|_| ()),
         Edit::DeleteScreenshot { system, game, at } => pocket_ui::web::media::apply_delete_shot(shots, &system, &game, &at),
         // The made-up card's game goes as on the Pocket (files, pictures, gamelist entry); no states folder here.

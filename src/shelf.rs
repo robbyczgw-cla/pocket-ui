@@ -66,6 +66,8 @@ pub enum Item {
     /// Curator → Rediscover (`app_connections`): the games played a year ago today and those not played for a year; in
     /// the Curator list while there are any.
     Rediscover,
+    /// Curator → Mystery Box (`app_mystery_box`): draw an unplayed game for a gentle 5-minute discovery try.
+    MysteryBox,
     /// "Just Play" on Home (`with_just_play`): A starts a suitable game at once, nothing to choose; X shows the game first, on its
     /// card (docs/CURATOR.md "Just Play", `Index::just_play`). Not a Curator row: it goes with its own switch.
     JustPlay,
@@ -119,7 +121,7 @@ impl Item {
 
     /// One of Curator's rows (they open a list or the Lens, they don't start anything).
     pub fn is_curator(self) -> bool {
-        matches!(self, Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover)
+        matches!(self, Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox)
     }
 
     /// Puts "Search" above everything else on Home but a Curator row on top, when there are games to search
@@ -243,7 +245,7 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
 /// [`hints`] with an explicit Quick settings key label (for platform-matrix tests).
 pub fn hints_with_quick_key(selected: Option<Item>, home: bool, starred: bool, system_page: bool, search: bool, quick_key: &'static str) -> Vec<(&'static str, &'static str)> {
     let action = match selected {
-        Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover) => "Open",
+        Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => "Open",
         Some(Item::Streaming) => "Start",
         _ => "Play",
     };
@@ -267,6 +269,8 @@ pub fn hints_with_quick_key(selected: Option<Item>, home: bool, starred: bool, s
     if let Some(Item::JustPlay) = selected {
         // X shows the game A would start, with the reason, before it starts (`App::curator_just_play_card`).
         hints.push(("X", "Show the pick"));
+        // Y opens Mystery Box (5-minute discovery mode on unplayed games).
+        hints.push(("Y", "Mystery Box"));
     }
     if let Some(Item::Recent(_) | Item::Game(..)) = selected {
         // X opens the game's card (src/game_card.rs). The bar shows at most four hints (`kit::page_hints`) and drops
@@ -566,6 +570,8 @@ mod tests {
             (true, "Y", "Unpin", "as Pin"),
             (false, "Y", "Pin", "as on Home"),
             (false, "Y", "Unpin", "as Pin"),
+            (true, "Y", "Mystery Box", "Show the pick, Search and the quick settings come first; wider bars add it and Curator also lists Mystery Box"),
+            (false, "Y", "Mystery Box", "as on Home"),
         ];
         let _lead = crate::kit::lead_ranks(crate::kit::SHELF_LEAD);
         let mut missing = Vec::new();

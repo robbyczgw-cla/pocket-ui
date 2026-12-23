@@ -1,6 +1,6 @@
-//! Settings → Games → From EmulationStation: what the player's EmulationStation gamelists (`gamelist`) hold that
+//! Settings → System → Advanced → Existing game lists: what the player's game lists (`gamelist`) hold that
 //! pocket-ui can take over, and the two offers: the favorites into Favourites, the ratings into My rating. Nothing is
-//! imported unasked and nothing is written to EmulationStation's files. This is the state of the page and the words;
+//! imported unasked and nothing is written to the original game list files. This is the state of the page and the words;
 //! the App does the work (`app_gamelist.rs`).
 //!
 //! Both offers only add: a game that is a favorite already stays one, a game the player rated themselves keeps their
@@ -149,9 +149,9 @@ impl Page {
     pub fn details(&self) -> (String, Vec<String>) {
         if self.found.files == 0 {
             return (
-                "No gamelist found".into(),
+                "No game list found".into(),
                 vec![
-                    "pocket-ui reads the gamelist.xml of each system from its ROM folder, like roms/gba/gamelist.xml, and from ES-DE's folder. Copy yours there, then open this page again.".into(),
+                    "pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.".into(),
                     "Your files are only read, never changed.".into(),
                 ],
             );
@@ -159,17 +159,17 @@ impl Page {
         let f = &self.found;
         match self.row() {
             Row::Favorites => (
-                format!("Your EmulationStation favourites: {}", games(f.favorites)),
+                format!("Your list favourites: {}", games(f.favorites)),
                 vec![match (f.favorites, f.new_favorites) {
-                    (0, _) => "No game on your shelf is marked as a favourite in your gamelists.".to_string(),
+                    (0, _) => "No game on your shelf is marked as a favourite in your game lists.".to_string(),
                     (_, 0) => "All of them are in Favourites already.".to_string(),
                     _ => format!("Add {} to Favourites? Games that are there already stay.", games(f.new_favorites)),
                 }],
             ),
             Row::Ratings => (
-                format!("Your EmulationStation ratings: {}", games(f.ratings)),
+                format!("Your list ratings: {}", games(f.ratings)),
                 vec![match (f.ratings, f.new_ratings) {
-                    (0, _) => "No game on your shelf has a rating in your gamelists.".to_string(),
+                    (0, _) => "No game on your shelf has a rating in your game lists.".to_string(),
                     (_, 0) => "Every one of them has your rating already.".to_string(),
                     _ => format!("Use them as My rating, in stars, for {}? Games you rated yourself keep your rating.", games(f.new_ratings)),
                 }],
@@ -242,7 +242,7 @@ mod tests {
         let p = Page::new(found(3, 42, 40, 0, 0));
         assert_eq!(p.value(Row::Favorites), "40 to add");
         assert_eq!(p.value(Row::Ratings), "None found");
-        assert_eq!(p.details().0, "Your EmulationStation favourites: 42 games");
+        assert_eq!(p.details().0, "Your list favourites: 42 games");
         assert_eq!(Page::new(found(0, 0, 0, 0, 0)).value(Row::Favorites), "No gamelist");
         assert_eq!(Page::new(found(3, 5, 0, 0, 0)).value(Row::Favorites), "All added");
     }

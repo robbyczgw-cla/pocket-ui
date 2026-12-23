@@ -148,7 +148,16 @@ cleanup() {
     if "${BRICK_BT_UMOUNT:-umount}" "$STORE"; then rm -f "$BT/mounted"; fi
   fi
   restore_firmware_storage || echo 'brick-bluetooth: could not restore firmware storage link' >&2
-  [ "$running_here" != 1 ] || stop_child attach "${BRICK_BT_ATTACH:-/usr/bin/hciattach}"
+  if [ "$running_here" = 1 ] && [ "${POCKETUI_DEVICE:-}" = smartpros ] && [ -f "$BT/attach.pid" ]; then
+    brick_limit 3 "${BRICK_HCICONFIG:-hciconfig}" hci0 down >/dev/null 2>&1 || :
+    stop_child attach "${BRICK_BT_ATTACH:-/usr/bin/hciattach}"
+    [ ! -w "${BRICK_BT_WRITE:-/proc/bluetooth/sleep/btwrite}" ] || echo 0 >"${BRICK_BT_WRITE:-/proc/bluetooth/sleep/btwrite}"
+    for r in "$RFK"/rfkill*; do
+      [ "$(cat "$r/type" 2>/dev/null)" != bluetooth ] || echo 0 >"$r/state"
+    done
+  elif [ "$running_here" = 1 ]; then
+    stop_child attach "${BRICK_BT_ATTACH:-/usr/bin/hciattach}"
+  fi
   rm -f "$BT/service.pid" "$BT/agent.in"
   exit 0
 }
@@ -159,8 +168,24 @@ case "${1:-}" in
     if owned service "$SELF"; then
       n=0
     else
-      mkdir "$BT/start.lock" 2>/dev/null || exit 1
-      trap 'rmdir "$BT/start.lock" 2>/dev/null' EXIT
+      if ! mkdir "$BT/start.lock" 2>/dev/null; then
+        # Wait briefly in case a live starter just created start.lock before writing its pid.
+        [ -s "$BT/start.lock/pid" ] || sleep 0.2
+        owner=$(cat "$BT/start.lock/pid" 2>/dev/null)
+        case "$owner" in ''|*[!0-9]*) owner= ;; esac
+        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+          rm -f "$BT/start.lock/pid"; rmdir "$BT/start.lock" 2>/dev/null
+          mkdir "$BT/start.lock" 2>/dev/null || exit 1
+        elif [ -z "$owner" ]; then
+          rm -f "$BT/start.lock/pid"; rmdir "$BT/start.lock" 2>/dev/null
+          mkdir "$BT/start.lock" 2>/dev/null || exit 1
+        else
+          exit 1
+        fi
+      fi
+      echo $$ >"$BT/start.lock/pid"
+      trap 'rm -f "$BT/start.lock/pid"; rmdir "$BT/start.lock" 2>/dev/null' EXIT
+      trap 'rm -f "$BT/start.lock/pid"; rmdir "$BT/start.lock" 2>/dev/null; exit 1' TERM INT
       rm -f "$BT/ready"
       "$SELF" run >>"$BT/service.log" 2>&1 &
       echo $! >"$BT/service.pid"
@@ -174,6 +199,7 @@ case "${1:-}" in
     echo "brick-bluetooth: start failed; see $BT/service.log" >&2
     exit 1 ;;
   run)
+    if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then . "$(dirname "$SELF")/brick-limit"; fi
     trap cleanup TERM INT EXIT
     rm -f "$BT/ready"
     [ -x "$CTL" ] && [ -x "$DAEMON" ] || exit 1
@@ -197,14 +223,27 @@ case "${1:-}" in
     done
     # A chip that is attached but answers nothing (its Bluetooth firmware gone: an rfkill cycled under the attach, as the first
     # sleep helper did, 08.11.) is attached once more, as the firmware's own bt_init does: that attach (exactly this command)
-    # ends, the chip's power is reset, a new attach. Never the Wi-Fi rfkill: the XR829 is one chip for both.
+    # ends, the chip's power is reset, a new attach. Never the Wi-Fi rfkill: the combo chip serves both radios.
     ATTACH=${BRICK_BT_ATTACH:-/usr/bin/hciattach}
+    if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+      BT_UART=${BRICK_BT_UART:-ttyAS1}
+      BT_PROTO=${BRICK_BT_PROTO:-aic}
+    else
+      BT_UART=${BRICK_BT_UART:-ttyS1}
+      BT_PROTO=${BRICK_BT_PROTO:-xradio}
+    fi
+    case "${POCKETUI_DEVICE:-brick}" in
+      brickpro) BT_ALIAS='TrimUI Brick Pro (pocket-ui)' ;;
+      smartpro) BT_ALIAS='TrimUI Smart Pro (pocket-ui)' ;;
+      smartpros) BT_ALIAS='TrimUI Smart Pro S (pocket-ui)' ;;
+      *) BT_ALIAS='TrimUI Brick (pocket-ui)' ;;
+    esac
     reset=0
     if [ -d "$HCI" ] && ! "${BRICK_HCICONFIG:-hciconfig}" hci0 up >/dev/null 2>&1; then
       echo 'brick-bluetooth: the chip does not answer; attaching it again'
       for p in $("${BRICK_BT_ATTACH_PIDOF:-pidof}" "$(basename "$ATTACH")" 2>/dev/null); do
         case "$p" in ''|*[!0-9]*) continue ;; esac
-        [ "$(tr '\000' ' ' <"${BRICK_BT_ATTACH_PROC:-/proc}/$p/cmdline" 2>/dev/null)" = "$ATTACH -n ttyS1 xradio " ] && kill "$p" 2>/dev/null
+        [ "$(tr '\000' ' ' <"${BRICK_BT_ATTACH_PROC:-/proc}/$p/cmdline" 2>/dev/null)" = "$ATTACH -n $BT_UART $BT_PROTO " ] && kill "$p" 2>/dev/null
       done
       n=0; while [ -d "$HCI" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
       [ ! -d "$HCI" ] || { echo 'brick-bluetooth: the chip does not answer and its attach stays'; exit 1; }
@@ -212,15 +251,27 @@ case "${1:-}" in
     fi
     if [ ! -d "$HCI" ]; then
       "${BRICK_BT_PIDOF:-pidof}" hciattach >/dev/null 2>&1 && { echo 'firmware HCI attach is still starting; retry later'; exit 1; }
-      if [ "$reset" = 1 ]; then
+      if [ "$reset" = 1 ] && [ "${POCKETUI_DEVICE:-}" != smartpros ]; then
         for r in "$RFK"/rfkill*; do
           [ "$(cat "$r/type" 2>/dev/null)" = bluetooth ] && [ "$(cat "$r/name" 2>/dev/null)" = sunxi-bt ] || continue
           echo 0 >"$r/state"; sleep 1; echo 1 >"$r/state"; sleep 1
         done
       fi
-      # This Brick's firmware uses XR829 on UART1. No vendor reset script, no other process killed.
+      # A133P uses XR829 on ttyS1; Smart Pro S (TG5050) uses AIC8800D80 on ttyAS1. Its Bluetooth low-power driver needs the
+      # chip's base driver, and the combo chip starts Bluetooth cleanly only with the Wi-Fi driver loaded: in this order.
+      if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+        for m in aic8800_bsp aic8800_fdrv aic8800_btlpm; do
+          brick_limit 5 "${BRICK_MODPROBE:-modprobe}" "$m" >/dev/null 2>&1 || :
+        done
+      fi
       [ ! -w "${BRICK_BT_WRITE:-/proc/bluetooth/sleep/btwrite}" ] || echo 1 >"${BRICK_BT_WRITE:-/proc/bluetooth/sleep/btwrite}"
-      "$ATTACH" -n ttyS1 xradio >>"$BT/attach.log" 2>&1 &
+      if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+        for r in "$RFK"/rfkill*; do
+          [ "$(cat "$r/type" 2>/dev/null)" = bluetooth ] || continue
+          echo 0 >"$r/state"; sleep 1; echo 1 >"$r/state"; sleep 1
+        done
+      fi
+      "$ATTACH" -n "$BT_UART" "$BT_PROTO" >>"$BT/attach.log" 2>&1 &
       echo $! >"$BT/attach.pid"
       n=0; while [ ! -d "$HCI" ] && [ "$n" -lt 7 ]; do sleep 1; n=$((n + 1)); done
       [ -d "$HCI" ] || exit 1
@@ -241,7 +292,7 @@ case "${1:-}" in
       sleep 1; n=$((n + 1))
     done
     ctl show | grep -q 'Powered: yes' || exit 1
-    printf 'default-agent\npairable on\ndiscoverable off\nsystem-alias TrimUI Brick (pocket-ui)\n' >&3
+    printf 'default-agent\npairable on\ndiscoverable off\nsystem-alias %s\n' "$BT_ALIAS" >&3
     n=0
     while [ "$n" -lt 5 ]; do
       grep -q 'Default agent request successful' "$BT/agent.log" && break

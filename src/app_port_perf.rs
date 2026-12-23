@@ -28,8 +28,8 @@ pub(crate) struct PortPerfUi {
     store: port_perf::Shared,
     /// The running port's fan for Smooth fan's plan, and whether it is the port's own choice; None for other games.
     pub(crate) fan: Option<(Fan, bool)>,
-    /// The performance the port starting now runs with.
-    mode: Option<Wanted>,
+    /// The performance the port or BaseOS native game starting now runs with, and whether to measure busy-wait.
+    mode: Option<(Wanted, bool)>,
 }
 
 impl PortPerfUi {
@@ -179,11 +179,22 @@ impl App {
     }
 
     /// A game is about to start: for a port its choice (from memory), for the fan's plan now and for the performance
-    /// once it runs; for any other game nothing of a port's is left over.
-    pub(crate) fn port_perf_before_launch(&mut self, system: &str, path: &Path) {
+    /// once it runs; for BaseOS native PICO-8 / Splore, its performance choice so the dynamic shelf lifts to
+    /// `performance` (or `battery_cap` on Battery); for any other game nothing of a port's is left over.
+    pub(crate) fn port_perf_before_launch(&mut self, system: &str, emulator: &str, path: &Path) {
         if system != port_perf::SYSTEM {
             self.port_perf.fan = None;
-            self.port_perf.mode = None;
+            if port_perf::is_baseos_native_pico8(system, emulator, pocket_ui::device::baseos_host()) {
+                let perf = pocket_ui::options::GameSettings::load(&self.data_dir, system, path)
+                    .effective()
+                    .get("performance")
+                    .and_then(|v| Performance::from_value(v))
+                    .unwrap_or_else(|| self.port_defaults().0);
+                println!("pico-8: {} starts with performance {}", path.display(), perf.value());
+                self.port_perf.mode = Some((Wanted::Mode(perf), false));
+            } else {
+                self.port_perf.mode = None;
+            }
             return;
         }
         let Some((c, _)) = self.port_state(path) else {
@@ -192,7 +203,7 @@ impl App {
             let (p, f) = self.port_defaults();
             println!("ports: {} starts before the ports' settings are read: fan {}, performance once read", path.display(), f.value());
             self.port_perf.fan = Some((f, false));
-            self.port_perf.mode = Some(Wanted::Later(p, f));
+            self.port_perf.mode = Some((Wanted::Later(p, f), true));
             return;
         };
         println!(
@@ -203,13 +214,17 @@ impl App {
             if c.own_fan { " (its own)" } else { "" }
         );
         self.port_perf.fan = Some((c.fan, c.own_fan));
-        self.port_perf.mode = Some(Wanted::Mode(c.performance));
+        self.port_perf.mode = Some((Wanted::Mode(c.performance), true));
     }
 
-    /// The game's process group is there: for a port the rest happens on `port_perf`'s thread.
+    /// The game's process group is there: for a port or BaseOS native PICO-8, the rest happens on `port_perf`'s thread.
     pub(crate) fn port_perf_started(&mut self, pgid: Option<i32>, path: &Path) {
-        if let Some(wanted) = self.port_perf.mode.take() {
-            port_perf::start(pgid, path, wanted, &self.port_perf.store);
+        if let Some((wanted, measure_busy)) = self.port_perf.mode.take() {
+            if measure_busy {
+                port_perf::start(pgid, path, wanted, &self.port_perf.store);
+            } else {
+                port_perf::start_native(pgid, path, wanted, &self.port_perf.store);
+            }
         }
     }
 

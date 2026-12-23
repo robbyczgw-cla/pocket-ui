@@ -67,6 +67,22 @@ impl Default for Prefs {
     }
 }
 
+/// Whether the play history of `data_dir` may be carried to another device or added to: on by default, and off when the
+/// player switched it off or a `curator.json` that is there can't be read (its backup may be from before the switch).
+pub fn shares_history(data_dir: &Path) -> bool {
+    let path = data_dir.join(FILE);
+    // The entry itself: a link that leads nowhere is there and can't be read.
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => std::fs::read(&path).is_ok_and(|bytes| history_in(&bytes)),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// [`shares_history`] for the contents of a `curator.json`.
+pub fn history_in(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Prefs>(bytes).is_ok_and(|p| p.history)
+}
+
 /// Characters a shelf's name may have.
 pub const SHELF_NAME_MAX: usize = 40;
 
@@ -223,4 +239,30 @@ mod tests {
         assert!(Prefs::load(&d).just_play);
     }
 
+
+    /// Play history leaves the device or takes something in only when that is known to be wanted.
+    #[test]
+    fn play_history_is_shared_unless_it_is_off_or_unreadable() {
+        let d = TestDir::new("curator-shares-history");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(shares_history(&d), "no file: the default");
+        for (json, shared) in [("{}", true), (r#"{"history":true}"#, true), (r#"{"history":false}"#, false), (r#"{"history":"no"}"#, false), ("{", false), ("", false)] {
+            std::fs::write(d.join(FILE), json).unwrap();
+            assert_eq!(shares_history(&d), shared, "{json:?}");
+        }
+        std::fs::remove_file(d.join(FILE)).unwrap();
+        std::fs::create_dir(d.join(FILE)).unwrap();
+        assert!(!shares_history(&d), "something that can't be read");
+    }
+
+    /// Play history is private when its switch can't be read, also when the file is a link that leads nowhere.
+    #[test]
+    fn a_switch_that_cannot_be_read_counts_as_off() {
+        let d = TestDir::new("curator-prefs-link");
+        assert!(shares_history(&d), "no file: on");
+        std::os::unix::fs::symlink(d.join("gone.json"), d.join(FILE)).unwrap();
+        assert!(!shares_history(&d));
+        std::fs::write(d.join("gone.json"), r#"{"history":true}"#).unwrap();
+        assert!(shares_history(&d));
+    }
 }

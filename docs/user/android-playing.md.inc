@@ -83,5 +83,8 @@ otherwise Android prompts you to unlock first.
   Some games may drop frames or stutter; keep regular in-game saves for these four systems.
 - **PlayStation 2, GameCube, Wii, 3DS, Xbox and Wii U:** launch in separate emulator apps that you install yourself. When
   you close the emulator, you return straight to your shelf.
+- **Arcade and Neo Geo:** play in RetroArch, which you install yourself. Put `.zip` sets in `arcade` or `mame` for its MAME
+  core, or in `fbneo`, `neogeo`, `cps1`, `cps2` or `cps3` for its FinalBurn Neo core, and download that core in RetroArch
+  once.
 
 No games or BIOS files are included with pocket-ui.

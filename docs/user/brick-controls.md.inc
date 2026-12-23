@@ -15,6 +15,9 @@ the next time you start a game.
 Settings → Controls → Lights & buttons → **FN switch** chooses what the side switch temporarily overrides while it is down:
 **Mute** (default), **Fast-forward** (in games), **Night light**, **LEDs off**, or **Nothing**.
 Flipping the switch back up restores your saved volume, shortcuts, night light schedule, or light colours without changing your settings.
+When **Lights** is set to **Cover & console** (ambient LEDs matching the selected game's cover colour) or **Desk charge
+light** is set to **Candlelight**, flipping the **FN switch** down on **LEDs off** immediately turns every LED off until
+you flip it back up.
 
 **Used to an Xbox controller?** Settings → Controls → Buttons → [**Button layout**](settings-sound.md#button-layout) set to **Xbox**
 puts A at the bottom and B on the right in every menu of pocket-ui; games keep their own ([Button layout](#button-layout)).
@@ -54,6 +57,8 @@ The one exception is a Curator list opened from the Curator shelf or the Lens: B
 | A | Type the key. **Results** on the keyboard goes to the list, as START does. |
 | B | Delete the last letter. With nothing typed, close the search. |
 | START | Go to the list of games found (with nothing typed: the recent searches). |
+| SELECT | Close the search at once, from the list too. What you typed is there the next time. |
+| R2 | With [RomM](romm.md) set to **Show games: Downloaded**: also search the RomM games that aren't on this Pocket (**All RomM**), and press again for your downloaded games only. Works in the list too. |
 
 In the list:
 
@@ -64,6 +69,7 @@ In the list:
 | Y | Star the game, or unstar it. |
 | X | Open the game's [card](library.md); B there comes back to the search. |
 | B or START | Back to the keyboard. What you typed stays. |
+| SELECT | Close the search. |
 
 ## In the Lens
 

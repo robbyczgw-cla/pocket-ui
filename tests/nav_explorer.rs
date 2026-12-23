@@ -727,9 +727,16 @@ enum Walked {
     Ended,
 }
 
-/// The shelf or a game: where a page that is done goes (Finish, Continue), not a page of the menus.
+/// The shelf, a game, or full-screen idle stages (Pocket TV, Desk charge): where a page that is done goes (Finish,
+/// Continue, Start now), not a menu page whose B returns to the opener.
 fn leaves(at: &str) -> bool {
-    at.starts_with("shelf:") || at == "game" || at.starts_with("game / ")
+    at.starts_with("shelf:")
+        || at == "game"
+        || at.starts_with("game / ")
+        || at == "pocket tv"
+        || at.starts_with("pocket tv / ")
+        || at == "desk charge"
+        || at.starts_with("desk charge / ")
 }
 
 /// Pages side by side, turned with L1 and R1: Settings' categories (the symbols at the top) and a game's Game details
@@ -1497,8 +1504,8 @@ impl<'a> Explorer<'a> {
 
     /// The card on the shelf saying a newer pocket-ui is ready (its keys are in its words, "Press A for Settings › System ›
     /// Updates, B to close."): A goes to the Updates page and B from there back, B on the card closes it. On Android's
-    /// handheld view the card leaves A to the shelf (5a9285e81, 0.8.3: "A plays as usual, B closes the card"): A must not
-    /// open Updates there, only stay on the shelf.
+    /// handheld view the card leaves A to the shelf ("A plays as usual, B closes the card"): A must not open Updates
+    /// there, only stay on the shelf (Shelf look) or launch the focused game (Cabinet look).
     fn update_card(&mut self) {
         let Some(card) = self.replay(&[]) else { return };
         if !card.at.ends_with(" / notice") {
@@ -1507,8 +1514,8 @@ impl<'a> Explorer<'a> {
         }
         let android = self.profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
         match self.press(&["a"]) {
-            Ok(f) if android && f.at.starts_with("shelf:") => {}
-            Ok(f) if android => self.fail(format!("A on the newer-version card goes to {} instead of staying on the shelf", f.at)),
+            Ok(f) if android && (f.at.starts_with("shelf:") || f.at == "game") => {}
+            Ok(f) if android => self.fail(format!("A on the newer-version card goes to {} instead of staying on the shelf or launching the game", f.at)),
             Ok(f) if f.at == "settings:Updates" => self.check_back(&card, &f, &["a".to_string()], true),
             Ok(f) => self.fail(format!("A on the newer-version card goes to {} instead of Settings › System › Updates", f.at)),
             Err(_) => self.fail("A on the newer-version card ended pocket-ui".to_string()),
@@ -1588,8 +1595,10 @@ fn run(profile: Profile, part: Part) {
         Part::Overlays => {
             // A game first (the stand-in), then HOME: the pause menu.
             explore(true, Vec::new(), &[&["home"][..], &["powermenu"][..], &["leave"][..], &["a", "a", "home"][..]]);
-            // The card, and the Updates page it opens (Install and its question, Check again, the switch).
-            explore(true, vec![("POCKETUI_UPDATE_HINT", "99.0.0")], &[&[][..], &["a"][..]]);
+            // The card, and (outside Android, where A plays as usual instead of opening Updates) the Updates page it opens.
+            let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
+            let notice_entries: &[&[&str]] = if android { &[&[][..]] } else { &[&[][..], &["a"][..]] };
+            explore(true, vec![("POCKETUI_UPDATE_HINT", "99.0.0")], notice_entries);
         }
         // A time zone the system already has, as the ROCKNIX mock has New York: a Brick build's mock took the zone of
         // the computer running the test (UTC in a container), which counts as unknown, so a fresh start showed the
@@ -2701,7 +2710,7 @@ fn b_leaves_box_art_and_downloads_from_every_row_also_after_a_switch() {
         let parent = select_named(&mut ui, "Box art & downloads");
         let page = ui.settled(&["a"]).unwrap();
         let count = page.list.expect("Box art & downloads registers its list").1;
-        assert!(page.text().contains("Real manuals"), "{}: the ScreenScraper rows are on the page:\n{}", profile.name, page.text());
+        let mut saw_real_manuals = false;
         for row in 0..count {
             // Untouched, then (on the switch rows) right after Left switched it; Left changes the row's value and opens
             // nothing on the others.
@@ -2710,6 +2719,9 @@ fn b_leaves_box_art_and_downloads_from_every_row_also_after_a_switch() {
                 assert_eq!(f.at, page.at, "{}: A opens the page again", profile.name);
                 for _ in 0..row { f = ui.settled(&["down"]).unwrap(); }
                 let name = f.focused().unwrap_or_default();
+                if name == "Real manuals" {
+                    saw_real_manuals = true;
+                }
                 if !keys.is_empty() {
                     let before = f.text();
                     f = ui.settled(keys).unwrap();
@@ -2733,6 +2745,7 @@ fn b_leaves_box_art_and_downloads_from_every_row_also_after_a_switch() {
             assert_eq!(g.at, parent.at, "{}: after START on “{name}”, B comes back to Settings", profile.name);
             assert!(g.same_row(&parent), "{}: on Box art & downloads' row", profile.name);
         }
+        assert!(saw_real_manuals, "{}: the ScreenScraper rows are on the page (Real manuals not reached in {count} rows)", profile.name);
     }
 }
 
@@ -3230,7 +3243,9 @@ fn launch_response_preserves_the_requested_frames_sound() {
     let card = Card::new(&RG35XX_PLUS);
     for run in 1..=5 {
         let mut ui = Ui::start(&card, &RG35XX_PLUS, true, run, &[("POCKETUI_TEST_PREPARE_MS", "100")]);
-        ui.settled(&["a"]).unwrap();
+        if ui.settled(&[]).unwrap().at == "shelf:Home" {
+            ui.settled(&["a"]).unwrap();
+        }
         ui.capture_delay = Duration::from_millis(50);
         let frame = ui.press(&["a"]).unwrap();
         assert!(frame.feedback.as_ref().is_some_and(|s| s.contains("sound:")),
@@ -3250,6 +3265,11 @@ const ANDROID_APPS_NO_GAME: &str = r#"[{"package":"com.example.mail","label":"Ma
 /// first run's data folder, and a Mobile view's launcher.json with other choices in it.
 fn android_games_card() -> Card {
     let card = Card::new(&ANDROID_ODIN);
+    // These journeys walk the Shelf Home carousel (`home_system` steps Left/Right across console cards).
+    std::fs::write(
+        card.path().join("template-data/settings.json"),
+        r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off","language":"en"}"#,
+    ).unwrap();
     let es = card.path().join("es_systems.cfg");
     let data = card.path().join("run-1/data");
     std::fs::create_dir_all(&data).unwrap();

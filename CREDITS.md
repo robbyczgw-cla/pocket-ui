@@ -1,6 +1,7 @@
 # Credits
 
 - [ROCKNIX](https://rocknix.org) and its contributors: the operating system pocket-ui runs on.
+- **BaseOS.** BaseOS provides the system underneath our H700 pre-alpha image. Thank you to its developers.
 - [libretro](https://www.libretro.com) and the authors of the cores pocket-core and RetroArch load.
 - The [libretro thumbnail collection](https://thumbnails.libretro.com) for the box art.
 - [Wikidata](https://www.wikidata.org) for the game facts on the game card (year, developer, publisher, genre,
@@ -18,6 +19,7 @@
   and contributors (MPL-2.0) and SameBoy by Lior Halphon (MIT), as an optional Game Boy Advance, Game Boy and Game Boy Color
   emulator; pocket-ui ships its v2.1.1 core (see [NOTICE.md](NOTICE.md)).
 - [RetroAchievements](https://retroachievements.org) and its rcheevos library (MIT), in `vendor/rcheevos`.
+- **SkyWalker541** for [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) (MIT), which inspired the native Pixel Transparency handheld look in `pocket-ui` and `pocket-ui mini` (see [NOTICE.md](NOTICE.md)).
 - Retroid's [u-boot for the Pocket devices](https://github.com/RetroidPocket/u-boot), used by the dual-boot setup.
 - [plorpOS](https://github.com/thwonp/plorpOS) and [base618](https://github.com/thwonp/base618) by Thwonp (MIT) for the
   RG Rotate's findings and the low-battery levels (warn at 10 %, save and switch off at 5 %); pocket-ui's code is its own.

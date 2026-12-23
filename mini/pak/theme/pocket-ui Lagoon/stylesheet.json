@@ -1,0 +1,66 @@
+{
+  "wallpaper": null,
+  "ui": {
+    "margin_x": 12,
+    "margin_y": 8,
+    "list_margin": 4,
+    "padding_x": 12,
+    "padding_y": 4,
+    "ui_font": {
+      "path": "DepartureMono-Regular.otf",
+      "size": 42
+    },
+    "text_color": "#d9ece8",
+    "text_stroke_color": "#00000000",
+    "background_color": "#0a1918",
+    "highlight_color": "#5fd3bd",
+    "highlight_text_color": "#0c1a18",
+    "highlight_text_stroke_color": "#00000000",
+    "disabled_color": "#3e5a55",
+    "tab_font_size": 0.67,
+    "tab_color": "#8fb3ab",
+    "tab_stroke_color": "#00000000",
+    "tab_selected_color": "#ffffff",
+    "tab_selected_stroke_color": "#00000000",
+    "stroke_width": 0,
+    "mirror_tabs_and_status": false,
+    "tabs_backdrop_color": "#00000000"
+  },
+  "status_bar": {
+    "show_battery_level": false,
+    "show_clock": true,
+    "show_wifi": false,
+    "font_size": 0.67,
+    "text_color": "#8fb3ab",
+    "text_stroke_color": "#00000000",
+    "status_backdrop_color": "#00000000",
+    "hide_status_in_launcher": false
+  },
+  "button_hints": {
+    "button_hint_font_size": 0.67,
+    "button_size": 1.25,
+    "button_text_font_size": 0.8,
+    "button_a_color": "#5fd3bd",
+    "button_b_color": "#5fd3bd",
+    "button_x_color": "#5fd3bd",
+    "button_y_color": "#5fd3bd",
+    "button_bg_color": "#5fd3bd",
+    "button_text_color": "#0c1a18",
+    "text_color": "#d9ece8"
+  },
+  "recents": {
+    "use_recents_carousel": false
+  },
+  "games": {
+    "boxart_width": 250,
+    "boxart_underlay": false,
+    "boxart_border_radius": 1.0
+  },
+  "menu": {
+    "background_color": "#0a1918",
+    "guide_font": {
+      "path": "DepartureMono-Regular.otf",
+      "size": 28
+    }
+  }
+}

@@ -7,7 +7,7 @@
 #   file       the path exists (alternatives separated by ;)
 #   absent     the path does not exist (an override that would change what pocket-ui relies on)
 #   exec       an executable file
-#   grep       the file has a line matching the extended regular expression in the argument
+#   grep       the file (alternatives separated by ;) has a line matching the extended regular expression in the argument
 #   fn         001-functions-style file <path> defines the shell function <argument>
 #   body       <file>:<function>: the function's body has a line matching the argument
 #   keys       the script reads every system.cfg key of the argument (get_setting, game_setting, add_setting)
@@ -36,7 +36,7 @@
 
 # ---- The UI start the launcher repeats (deploy/run-pocket-ui.sh, "ROCKNIX's UI start") ------------------------------
 sha|start_es.sh is a version the launcher repeats|deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START|usr/bin/start_es.sh|463acec36231a2230f311e0281fe80693c0046c531985bd75bd4c8d83b95161e 142a7f97832b7af8bda71c144d45a2e58c54ac2b41a184aaa9c67a79b45be9dc
-sha|es_settings is a version the launcher repeats|deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START|usr/bin/es_settings|d6498b7f5dc09be4bd42615c48f7b98cdeec02b2fe4e8c25020854847bbfacc6
+sha|es_settings is a version the launcher repeats|deploy/run-pocket-ui.sh ROCKNIX's UI start; os_compat::KNOWN_UI_START|usr/bin/es_settings|d6498b7f5dc09be4bd42615c48f7b98cdeec02b2fe4e8c25020854847bbfacc6 4e39de626e62e38ca2df317ffca9683d462d1466eb16a1cc1e421832f63d4811
 calls|start_es.sh calls only ROCKNIX functions the launcher repeats|deploy/run-pocket-ui.sh prerotate_start, scanout_reset_stale|usr/bin/start_es.sh|etc/profile.d/001-functions prerotate_env scanout_reset_stale
 calls|es_settings calls only ROCKNIX functions the launcher repeats|deploy/run-pocket-ui.sh rocknix_ui_env, rocknix_ui_chores|usr/bin/es_settings|etc/profile.d/001-functions get_setting set_kill
 grep|start_es.sh loads es_settings|deploy/run-pocket-ui.sh repeats es_settings in its place|usr/bin/start_es.sh|es_settings
@@ -52,10 +52,10 @@ file|999-export, the quirk variables|deploy/run-pocket-ui.sh rocknix_ui_chores|e
 file|/etc/profile, which loads 001-functions|deploy/run-pocket-ui.sh in_rocknix (ROCKNIX_PROFILE)|etc/profile|
 grep|essway.service runs start_es.sh|deploy/essway-pocket-ui.conf replaces ExecStart; scripts/autostart.sh|usr/lib/systemd/system/essway.service|^ExecStart=/usr/bin/start_es\.sh
 grep|essway.service restarts always|deploy/essway-pocket-ui.conf: EmulationStation ending starts the launcher again|usr/lib/systemd/system/essway.service|^Restart=always
-grep|essway.service comes after sway.service|deploy/run-pocket-ui.sh waits for sway (SWAY_WAIT)|usr/lib/systemd/system/essway.service|^After=.*sway\.service
-grep|sway's socket is where the launcher looks|deploy/run-pocket-ui.sh SWAYSOCK|etc/profile.d/050-sway.conf|SWAYSOCK="?\$\{?XDG_RUNTIME_DIR\}?/sway-ipc\.0\.sock
-grep|sway's Wayland display is wayland-1|deploy/run-pocket-ui.sh WAYLAND_DISPLAY|etc/profile.d/050-sway.conf|WAYLAND_DISPLAY=wayland-1
-grep|XDG_RUNTIME_DIR is /var/run/0-runtime-dir|deploy/run-pocket-ui.sh XDG_RUNTIME_DIR|etc/profile.d/050-sway.conf|XDG_RUNTIME_DIR=/var/run/0-runtime-dir
+grep|essway.service comes after sway.service or kwin.service|deploy/run-pocket-ui.sh waits for compositor (SWAY_WAIT)|usr/lib/systemd/system/essway.service|^After=.*(sway|kwin)\.service
+grep|compositor environment defines SWAYSOCK or SDL_VIDEODRIVER|deploy/run-pocket-ui.sh SWAYSOCK / load_kwin_env_file|etc/profile.d/050-sway.conf;etc/profile.d/050-kwin.conf|SWAYSOCK="?\$\{?XDG_RUNTIME_DIR\}?/sway-ipc\.0\.sock|SDL_VIDEODRIVER=wayland
+grep|compositor Wayland display is wayland-1|deploy/run-pocket-ui.sh WAYLAND_DISPLAY|etc/profile.d/050-sway.conf;etc/profile.d/050-kwin.conf|WAYLAND_DISPLAY=wayland-1
+grep|XDG_RUNTIME_DIR is /var/run/0-runtime-dir|deploy/run-pocket-ui.sh XDG_RUNTIME_DIR|etc/profile.d/050-sway.conf;etc/profile.d/050-kwin.conf|XDG_RUNTIME_DIR=/var/run/0-runtime-dir
 systemd|systemd 254 or later (RestartSteps in the drop-in)|deploy/essway-pocket-ui.conf; scripts/autostart.sh|usr/lib/systemd|254
 text|systemd reads units and drop-ins from /storage/.config/system.d|deploy/essway-pocket-ui.conf (scripts/autostart.sh), sync.rs DROPIN_PATH|usr/lib/systemd/libsystemd-shared-*.so|/storage/.config/system.d
 file|tz-data.service|deploy/run-pocket-ui.sh rocknix_ui_chores; system_ctl time zone|usr/lib/systemd/system/tz-data.service|
@@ -216,8 +216,8 @@ glibc|glibc 2.38 or newer|pocket-ui and pocket-core are built for glibc 2.38 (zi
 # Programs and files os_compat::FILES checks before an OS update (kept in step by cargo test).
 file|sh|os_compat::FILES|bin/sh|
 file|bash|os_compat::FILES|usr/bin/bash|
-file|sway|os_compat::FILES|usr/bin/sway|
-file|swaymsg|os_compat::FILES|usr/bin/swaymsg|
+file|sway or kwin_wayland|os_compat::FILES, os_compat::KWIN_FILES|usr/bin/sway;usr/bin/kwin_wayland|
+file|swaymsg or kwin-session|os_compat::FILES, os_compat::KWIN_FILES|usr/bin/swaymsg;usr/bin/kwin-session|
 file|systemctl|os_compat::FILES|usr/bin/systemctl|
 file|start_es.sh|os_compat::FILES|usr/bin/start_es.sh|
 file|emulationstation|os_compat::FILES|usr/bin/emulationstation|
@@ -232,7 +232,7 @@ file|curl|os_compat::FILES|usr/bin/curl|
 file|tar|os_compat::FILES|usr/bin/tar|
 file|unsquashfs|os_compat::FILES|usr/bin/unsquashfs|
 file|timeout|os_compat::FILES|usr/bin/timeout|
-file|grim|os_compat::FILES|usr/bin/grim|
+file|grim or kscreen-doctor|os_compat::FILES, os_compat::KWIN_FILES|usr/bin/grim;usr/bin/kscreen-doctor|
 file|moonlight|os_compat::FILES|usr/bin/moonlight|
 # Libraries pocket-ui and pocket-core open at run time (os_compat::DLOPEN).
 file|libwayland-client.so.0|os_compat::DLOPEN|usr/lib/libwayland-client.so.0|
@@ -282,6 +282,8 @@ sys|sg-1000|hostsys.rs (pocket-core), library.rs|sg-1000|/storage/roms/sg-1000 .
 sys|segacd|hostsys.rs (pocket-core), library.rs|segacd|/storage/roms/segacd .chd .cue .iso .m3u
 sys|megacd|hostsys.rs (pocket-core), library.rs|megacd|/storage/roms/megacd .chd .cue .iso .m3u
 sys|megacdjp|hostsys.rs (pocket-core), library.rs|megacdjp|-
+sys|pc-9800|hostsys.rs (pocket-core), library.rs|pc-9800|-
+sys|pc98|hostsys.rs (pocket-core), library.rs|pc98|-
 sys|sega32x|hostsys.rs (pocket-core), library.rs|sega32x|/storage/roms/sega32x .32x .smd .bin .md .zip .7z
 sys|pcengine|hostsys.rs (pocket-core), library.rs|pcengine|/storage/roms/pcengine .pce .bin .zip .7z
 sys|tg16|hostsys.rs (pocket-core), library.rs|tg16|/storage/roms/tg16 .pce .bin .zip .7z
@@ -301,6 +303,7 @@ sys|cps1|hostsys.rs (pocket-core), library.rs|cps1|/storage/roms/cps1 .zip .7z
 sys|cps2|hostsys.rs (pocket-core), library.rs|cps2|/storage/roms/cps2 .zip .7z
 sys|cps3|hostsys.rs (pocket-core), library.rs|cps3|/storage/roms/cps3 .zip .7z
 sys|fbn|hostsys.rs (pocket-core), library.rs|fbn|/storage/roms/fbneo .7z .zip
+sys|fbneo|hostsys.rs (pocket-core), library.rs|fbneo|-
 sys|n64|hostsys.rs (pocket-core), library.rs|n64|/storage/roms/n64 .z64 .n64 .v64 .zip .7z
 sys|psp|hostsys.rs (pocket-core), library.rs|psp|/storage/roms/psp .iso .cso .pbp .chd
 sys|dreamcast|hostsys.rs (pocket-core), library.rs|dreamcast|/storage/roms/dreamcast .cdi .gdi .chd .m3u .cue
@@ -342,6 +345,7 @@ src|-|-|usr/lib/systemd/system/essway.service|projects/ROCKNIX/packages/ui/emula
 src|-|-|etc/profile.d/001-functions|projects/ROCKNIX/packages/rocknix/profile.d/001-functions
 src|-|-|etc/profile.d/999-export|projects/ROCKNIX/packages/hardware/quirks/profile.d/999-export
 src|-|-|etc/profile.d/050-sway.conf|projects/ROCKNIX/packages/wayland/compositor/sway/profile.d/050-sway.conf
+src|-|-|etc/profile.d/050-kwin.conf|projects/ROCKNIX/packages/wayland/compositor/kwin-env/profile.d/050-kwin.conf
 src|-|-|usr/config/system/configs/system.cfg|projects/ROCKNIX/packages/rocknix/config/system/configs/system.cfg
 src|-|-|usr/bin/runemu.sh|projects/ROCKNIX/packages/rocknix/sources/scripts/runemu.sh
 src|-|-|usr/bin/setsettings.sh|projects/ROCKNIX/packages/rocknix/sources/scripts/setsettings.sh

@@ -354,7 +354,8 @@ wait
         e1 = text.index("\nglibc_cache_key() {", s1)
         s2 = text.index("gl_lib_hash() {")
         e2 = text.index("\n# Each run's own files", s2)
-        snippet = text[s1:e1] + "\n" + text[s2:e2]
+        gl_defaults = text[text.index("GL_WINDOW=${POCKET_GL_WINDOW:-null}"):text.index("# pocket-fb itself in the background")]
+        snippet = gl_defaults + text[s1:e1] + "\n" + text[s2:e2]
 
         for shell in (["dash"], ["busybox", "ash"]):
             with self.subTest(shell=shell), tempfile.TemporaryDirectory() as d:
@@ -444,6 +445,136 @@ wait
                     check=True,
                 )
                 self.assertFalse((state / "gl-probe-ok").exists())
+
+    def test_unchanged_config_files_keep_mtime_and_inode_and_update_when_changed(self):
+        text = (ROOT / "deploy/brick/start.sh").read_text()
+        start = text.index('mkdir -p "$STORAGE/roms/bios"')
+        end = text.index("# --- 5.", start)
+        snippet = text[start:end]
+
+        for shell in (["dash"], ["busybox", "ash"]):
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                pkg = root / "app"
+                storage = root / "storage"
+                pkg.mkdir()
+                (storage / ".config/emulationstation").mkdir(parents=True)
+                (storage / "pocket-ui/licences").mkdir(parents=True)
+                (storage / "pocket-ui/licences/README.txt").write_text("existing\n")
+                (pkg / "asoundrc").write_text("pcm.!default { type hw }\n")
+                (pkg / "es_systems.cfg").write_text("<systemList><system><name>gba</name></system></systemList>\n")
+                log = root / "boot.log"
+
+                def run_copy():
+                    script = (
+                        'say() { echo "$*" >>"$LOG"; }\n'
+                        + f'P="{pkg}"\nSTORAGE="{storage}"\nLOG="{log}"\n'
+                        + snippet
+                    )
+                    subprocess.run(shell + ["-c", script], check=True, timeout=5)
+
+                es_dst = storage / ".config/emulationstation/es_systems.cfg"
+                asound_dst = storage / "home/.asoundrc"
+
+                # First run creates both target files.
+                run_copy()
+                self.assertTrue(es_dst.is_file())
+                self.assertTrue(asound_dst.is_file())
+
+                # Stamp targets in the past and re-run with identical sources: mtime and inode must stay untouched.
+                old_ts = 1_700_000_000
+                for dst in (es_dst, asound_dst):
+                    os.utime(dst, (old_ts, old_ts))
+                before = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in (es_dst, asound_dst)}
+                run_copy()
+                after = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in (es_dst, asound_dst)}
+                self.assertEqual(after, before, f"{shell}: unchanged files must not be rewritten")
+
+                # Changing the source content updates the target cleanly and leaves no temp file behind.
+                (pkg / "es_systems.cfg").write_text("<systemList><system><name>snes</name></system></systemList>\n")
+                (pkg / "asoundrc").write_text("pcm.!default { type null }\n")
+                run_copy()
+                self.assertEqual(es_dst.read_text(), (pkg / "es_systems.cfg").read_text())
+                self.assertEqual(asound_dst.read_text(), (pkg / "asoundrc").read_text())
+                self.assertNotEqual(es_dst.stat().st_mtime_ns, old_ts * 1_000_000_000)
+                self.assertFalse(es_dst.with_name(es_dst.name + ".new").exists())
+                self.assertFalse(asound_dst.with_name(asound_dst.name + ".new").exists())
+
+                # Removing target recreates it on the next run.
+                es_dst.unlink()
+                run_copy()
+                self.assertEqual(es_dst.read_text(), (pkg / "es_systems.cfg").read_text())
+
+    def test_config_copy_ignores_planted_temp_names_and_reports_a_failure(self):
+        text = (ROOT / "deploy/brick/start.sh").read_text()
+        start = text.index("copy_changed() {")
+        copy_fn = text[start:text.index("\n}\n", start) + 3]
+
+        for shell in (["dash"], ["busybox", "ash"]):
+            for has_mktemp in (True, False):
+                with self.subTest(shell=shell, mktemp=has_mktemp), tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    src, folder = root / "src.cfg", root / "conf"
+                    dst, log = folder / "es_systems.cfg", root / "boot.log"
+                    folder.mkdir()
+                    src.write_text("new\n")
+                    log.write_text("")
+                    prelude = 'say() { echo "$*" >>"$LOG"; }\n' + f'LOG="{log}"\n' + copy_fn
+                    if not has_mktemp:
+                        prelude += "mktemp() { return 127; }\n"
+
+                    def run(extra=""):
+                        script = prelude + extra + f'copy_changed "{src}" "{dst}"\n'
+                        return subprocess.run(shell + ["-c", script], timeout=5).returncode
+
+                    # A link left at the old fixed temp name is neither followed nor removed.
+                    victim = root / "victim"
+                    victim.write_text("keep\n")
+                    planted = folder / "es_systems.cfg.new"
+                    planted.symlink_to(victim)
+                    self.assertEqual(run(), 0)
+                    self.assertEqual(dst.read_text(), "new\n")
+                    self.assertFalse(dst.is_symlink())
+                    self.assertEqual(dst.stat().st_mode & 0o777, 0o644)
+                    self.assertEqual(victim.read_text(), "keep\n")
+                    self.assertTrue(planted.is_symlink())
+                    self.assertEqual(log.read_text(), "")
+
+                    # A failed write or rename: not 0, logged, the old file whole, only the own temp file gone.
+                    src.write_text("newer\n")
+                    for broken in ("cat() { command cat \"$@\"; return 1; }\n", "mv() { return 1; }\n"):
+                        log.write_text("")
+                        self.assertNotEqual(run(broken), 0, broken)
+                        self.assertIn("could not copy", log.read_text())
+                        self.assertEqual(dst.read_text(), "new\n")
+                        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["es_systems.cfg", "es_systems.cfg.new"])
+
+                    # Without mktemp, a live or dangling symlink at the fallback name ($dst.$$) must fail without clobbering.
+                    if not has_mktemp:
+                        for target in (victim, root / "dangling-target"):
+                            log.write_text("")
+                            symlink_setup = (
+                                f'link="{dst}.$$"\n'
+                                f'ln -s "{target}" "$link"\n'
+                            )
+                            rc = subprocess.run(
+                                shell + ["-c", prelude + symlink_setup + f'copy_changed "{src}" "{dst}"; r=$?; test -L "$link" || exit 99; rm -f "$link"; exit $r\n'],
+                                timeout=5,
+                            ).returncode
+                            self.assertNotEqual(rc, 0)
+                            self.assertNotEqual(rc, 99, f"fallback removed symlink pointing to {target}")
+                            self.assertIn("could not copy", log.read_text())
+                            self.assertEqual(dst.read_text(), "new\n")
+                            if target == victim:
+                                self.assertEqual(victim.read_text(), "keep\n")
+                            else:
+                                self.assertFalse(target.exists())
+
+                    # No folder to write into.
+                    log.write_text("")
+                    dst = root / "missing/es_systems.cfg"
+                    self.assertNotEqual(run(), 0)
+                    self.assertIn("could not copy", log.read_text())
 
 
 if __name__ == "__main__":

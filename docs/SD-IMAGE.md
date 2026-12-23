@@ -314,8 +314,9 @@ and the SP (`rg35xx-plus-r6` for the Plus's rev6 panel, `rg35xx-sp-v2` for the S
 `pocket-<model>` stays within 24 characters) have their own trees; a unit with a broken picture on the plain one needs that
 variant. The RG34XX-SP's v2 panel has its tree as `rg34xx-sp-v2` (its 2026 batch needs it with DDR3, below), the RG40XX V's
 v2 panel as `rg40xx-v-v2` (`sun50i-h700-anbernic-rg40xx-v-v2-panel.dtb`, same `model` and `compatible` as the plain RG40XX V
-tree; for units with sound but a dark screen on `rg40xx-v`). The other panel trees (RG35XX 2024 and H rev6, RG40XX H v2) are
-not built yet.
+tree; for units with sound but a dark screen on `rg40xx-v`), and the RG35XX H's rev6 panel as `rg35xx-h-r6`
+(`sun50i-h700-anbernic-rg35xx-h-rev6-panel.dtb`, same `model` as the plain RG35XX H tree; with a DDR3 twin below). The other
+panel trees (RG35XX 2024 rev6, RG40XX H v2) are not built yet.
 
 **RAM type.** The base is the DDR4 image: U-Boot for LPDDR4 units. The RG35XX Plus reads `vdd-dram` 1.1 V (DDR4). The
 RG35XX SP and the RG28XX are **expected** to be DDR4 (ROCKNIX's device pages), not confirmed on the units; a DDR3 unit
@@ -334,7 +335,9 @@ new panel, and a player's blue unit (2026-11-14) stayed dark on `rg34xx-sp` and 
 `rg-sp` card (DDR4) most likely never starts on one. `rg35xx-sp-ddr3` (DDR3 U-Boot and the plain RG35XX SP tree) for RG35XX SP
 units that stay completely dark on `rg35xx-sp`. `rg35xx-sp-v2-ddr3` (DDR3 U-Boot and the SP's v2 panel tree) for the August 2026
 RG35XX SP batch: a player's unit (2026-12-09) has DDR3 RAM and the v2 screen. `rgcubexx-ddr3` (DDR3 U-Boot and the plain RG CubeXX
-tree) for RG CubeXX units that stay completely dark on `rgcubexx`. A DDR3 line needs its DDR4 twin with the same tree (`rg34xx-sp-v2`), which
+tree) for RG CubeXX units that stay completely dark on `rgcubexx`. `rg35xx-h-ddr3` (DDR3 U-Boot and the plain RG35XX H tree) for
+RG35XX H units that stay completely dark on `rg35xx-h`, and `rg35xx-h-r6-ddr3` (DDR3 U-Boot and the H's rev6 panel tree) for
+DDR3 RG35XX H units with the newer rev6 screen. A DDR3 line needs its DDR4 twin with the same tree (`rg34xx-sp-v2`, `rg35xx-h-r6`), which
 the build takes too. How to tell: the RAM type is set by the board (Anbernic's stock boot0 reads a pin, PH6, and picks LPDDR3 or
 LPDDR4); nothing on the box says it. A card for the wrong RAM type leaves the screen dark (no picture at all), a wrong panel
 tree gives a dark or garbled screen while the system runs; neither harms the handheld.

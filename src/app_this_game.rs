@@ -188,8 +188,9 @@ impl App {
             }
         }
         let desc_height = desc_lines as i32 * desc_step;
+        let has_profile = matches!(page.mode, Mode::List) && page.profile_banner().is_some();
         let below = match page.mode {
-            Mode::List => desc_height + 2 * pocket_ui::type_scale::line(24, 8) + desc_inset,
+            Mode::List => desc_height + (if has_profile { 4 } else { 2 }) * pocket_ui::type_scale::line(24, 8) + desc_inset,
             _ => 4 * pocket_ui::type_scale::line(NU_SMALL, 12) + 3 * pocket_ui::type_scale::line(24, 8) + 28,
         };
         let visible = (((hints_top - top - below) / row).max(3) as usize).min(lines.len().max(1));
@@ -264,6 +265,9 @@ impl App {
             notes.push((pocket_ui::this_game_page::PICTURE_HINT.to_string(), pal().chalk));
         }
         if matches!(page.mode, Mode::List) {
+            if let Some((head, summary)) = page.profile_banner() {
+                notes.push((format!("{}: {}", pocket_ui::i18n::tr(head), pocket_ui::i18n::tr(summary)), pal().amber));
+            }
             let level = page.level_line();
             if !level.is_empty() {
                 notes.push((level.to_string(), pal().quiet));
@@ -312,7 +316,16 @@ impl App {
         let mut page = ThisGamePage::new(subject, &self.data_dir, Files::default());
         page.set_patch(self.patch_option(&system, &path));
         for (k, v) in sets.into_iter().filter(|(k, _)| k != "emu") {
-            page.demo_set(&k, &v);
+            if k == "tuned" {
+                let summary = if v == "ps2" {
+                    "Keeps snow effects smooth and frame pacing steady."
+                } else {
+                    "Enables accurate photo detection and camera framing."
+                };
+                page.demo_profile(summary, v == "custom" || v == "ps2");
+            } else {
+                page.demo_set(&k, &v);
+            }
         }
         match group {
             Some("picture") if !page.picture_rows().is_empty() => {

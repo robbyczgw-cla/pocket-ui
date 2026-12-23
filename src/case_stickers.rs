@@ -164,7 +164,7 @@ const SHARE: f32 = 0.15;
 const ROUND: f32 = 30.0;
 
 impl Kind {
-    fn sprite(self) -> &'static Sprite {
+    pub fn sprite(self) -> &'static Sprite {
         static DECODED: [std::sync::OnceLock<Sprite>; 5] = [const { std::sync::OnceLock::new() }; 5];
         let i = Kind::ALL.iter().position(|k| *k == self).unwrap_or(0);
         DECODED[i].get_or_init(|| crate::system_art::decode(PNGS[i]).unwrap_or(Sprite { w: 1, h: 1, px: vec![0] }))

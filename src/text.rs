@@ -96,6 +96,8 @@ pub struct Text {
     /// (Pixel's body) or the Barlow style itself uses, and `themed`: which of the two came from the store, which no
     /// style replaces.
     base: [Arc<Font>; 2],
+    /// Parsed lazily on first `Face::Narrow` use when constructed via `Text::retro_only`.
+    narrow_lazy: Option<std::cell::OnceCell<Arc<Font>>>,
     themed: [bool; 2],
     /// The style `title` and `body` are in now, and the one this Text is held to whatever the setting says
     /// (`pinned`: safe mode, the tests), else `font_style::get()` is followed (`sync`).
@@ -475,6 +477,7 @@ impl Text {
     fn with_arc_faces(title: Arc<Font>, body: Arc<Font>, themed: [bool; 2], fallback_path: Option<PathBuf>) -> Self {
         Self {
             base: [title.clone(), body.clone()],
+            narrow_lazy: None,
             title,
             body,
             scale: [1.0; 2],
@@ -534,6 +537,17 @@ impl Text {
     pub fn builtin() -> Self {
         let (title, body) = Self::embedded_barlow();
         Self::with_arc_faces(title.clone(), body.clone(), [false; 2], None).pinned_to(FontStyle::Barlow)
+    }
+
+    /// Retro letters only, without parsing Barlow's body face: less heap and a shorter start on small handhelds,
+    /// pixel for pixel what `builtin().pinned_to(Retro)` paints (`Face::Narrow` parses Barlow's title face lazily).
+    pub fn retro_only() -> Self {
+        let Some(body) = FontStyle::Retro.fitted().and_then(|f| f.body.as_ref()).map(|b| b.font.clone()) else {
+            return Self::builtin().pinned_to(FontStyle::Retro);
+        };
+        let mut t = Self::with_arc_faces(body.clone(), body, [false; 2], None).pinned_to(FontStyle::Retro);
+        t.narrow_lazy = Some(std::cell::OnceCell::new());
+        t
     }
 
     /// [`Text::builtin`] with the system's CJK font behind it, as [`Text::new`] has (opened when a letter first needs it):
@@ -667,13 +681,19 @@ impl Text {
             self.take_warm();
         }
         // One lookup for a glyph in the cache, as before the fallback font; the fields apart for the one that isn't.
-        let Text { cache, title, body, scale, grid, lcd, tight, screen_grid, step, base, fallback_path, fallback, more, more_bytes, drawn, own_cjk, cjk_ja, .. } = self;
+        let Text { cache, title, body, scale, grid, lcd, tight, screen_grid, step, base, narrow_lazy, fallback_path, fallback, more, more_bytes, drawn, own_cjk, cjk_ja, .. } = self;
         cache.entry(key).or_insert_with(|| {
             *drawn += 1;
             let (font, k, g, l, t, n) = match face {
                 Face::Title => (&**title, scale[0], grid[0], lcd[0], tight[0], screen_grid[0].then_some(*step)),
                 Face::Body => (&**body, scale[1], grid[1], lcd[1], tight[1], screen_grid[1].then_some(*step)),
-                Face::Narrow => (&*base[0], 1.0, 0.0, false, false, None),
+                Face::Narrow => {
+                    let f: &Font = match narrow_lazy {
+                        Some(cell) => cell.get_or_init(|| Arc::new(Font::from_bytes(font_style::BARLOW_TITLE, FontSettings::default()).expect("embedded font"))),
+                        None => &base[0],
+                    };
+                    (f, 1.0, 0.0, false, false, None)
+                }
             };
             // The PlayStation-style shapes of the hints (`button_prompts`): drawn, at the face's cap height.
             if let Some(glyph) = crate::button_prompts::raster(ch, px, font.metrics('H', px as f32 * k).height as f32) {
@@ -696,7 +716,10 @@ impl Text {
         match face {
             Face::Title => &self.title,
             Face::Body => &self.body,
-            Face::Narrow => &self.base[0],
+            Face::Narrow => match &self.narrow_lazy {
+                Some(cell) => cell.get_or_init(|| Arc::new(Font::from_bytes(font_style::BARLOW_TITLE, FontSettings::default()).expect("embedded font"))),
+                None => &self.base[0],
+            },
         }
     }
 
@@ -707,6 +730,17 @@ impl Text {
         }
         self.half.clear();
         self.more_bytes = 0;
+    }
+
+    /// Releases the lazily parsed `Face::Narrow` font (Barlow Condensed SemiBold) and its cached glyphs so a
+    /// low-RAM handheld can reclaim ~1.5 MiB when spines are not actively being rendered. Subsequent `Face::Narrow`
+    /// calls re-parse it lazily with identical output.
+    pub fn forget_narrow(&mut self) {
+        if let Some(cell) = &mut self.narrow_lazy {
+            let _ = cell.take();
+        }
+        self.cache.retain(|k, _| k.0 != Face::Narrow);
+        self.half.retain(|(k, _), _| k.0 != Face::Narrow);
     }
 
     /// How many bytes the fallback glyphs take (`FALLBACK_BYTES` and at most one glyph more), and how many there are.

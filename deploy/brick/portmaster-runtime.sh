@@ -20,7 +20,7 @@ progress() {
   mv "$BRICK_PORTMASTER_PROGRESS.new" "$BRICK_PORTMASTER_PROGRESS"
 }
 while [ "$DATA" != / ] && [ "${DATA%/}" != "$DATA" ]; do DATA=${DATA%/}; done
-case "$DATA/" in /|*//*|/mnt/|/mnt/SDCARD/|*/../*|*/./*) die 'invalid data folder';; /*) :;; *) die 'invalid data folder';; esac
+case "$DATA/" in /|*//*|/mnt/|/mnt/SDCARD/|/mnt/sdcard/|*/../*|*/./*) die 'invalid data folder';; /*) :;; *) die 'invalid data folder';; esac
 needed_kib=${BRICK_PORTMASTER_MIN_KB:-716800}
 available_space() {
   free_kb=$("${BRICK_PORTMASTER_DF:-df}" -Pk "$BRICK_CARD" | awk 'END {print $4}')
@@ -29,7 +29,10 @@ available_space() {
 ready() { [ -f "$DATA/current/.ready" ] && [ -s "$BRICK_PORTMASTER_HOME/harbourmaster" ] && [ -s "$BRICK_PORTMASTER_RUNTIME/bin/python3" ] && cmp -s "$MANIFEST" "$DATA/current/INSTALLED.txt"; }
 env_runtime() {
   export PYTHONHOME=$BRICK_PORTMASTER_RUNTIME
-  export LD_LIBRARY_PATH=$BRICK_PORTMASTER_RUNTIME/lib:$BRICK_APP/lib:${BRICK_FIRMWARE:-/usr/trimui}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+  _pm_libs=$BRICK_PORTMASTER_RUNTIME/lib:$BRICK_APP/lib:${BRICK_FIRMWARE:-/usr/trimui}/lib
+  [ ! -d "$ASSETS/lib" ] || _pm_libs=$ASSETS/lib:$_pm_libs
+  [ ! -d /usr/lib/aarch64-linux-gnu ] || _pm_libs=$_pm_libs:/usr/lib/aarch64-linux-gnu
+  export LD_LIBRARY_PATH=$_pm_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
   export PATH=$BRICK_PORTMASTER_RUNTIME/bin:$BRICK_APP/bin:$PATH
   export HOME=$BRICK_CARD/pocket-ui/storage/home
   export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_STATE_HOME=$HOME/.local/state
@@ -136,7 +139,10 @@ install_runtime() {
   mkdir -p "$DATA/.stage/runtime" "$DATA/cache"
   stage=$DATA/.stage
   runtime_python() {
-    if install_child env PYTHONHOME="$stage/runtime" LD_LIBRARY_PATH="$stage/runtime/lib:${BRICK_FIRMWARE:-/usr/trimui}/lib" "$stage/runtime/bin/python3" "$@"; then
+    _py_libs="$stage/runtime/lib:${BRICK_FIRMWARE:-/usr/trimui}/lib"
+    [ ! -d "$ASSETS/lib" ] || _py_libs="$ASSETS/lib:$_py_libs"
+    [ ! -d /usr/lib/aarch64-linux-gnu ] || _py_libs="$_py_libs:/usr/lib/aarch64-linux-gnu"
+    if install_child env PYTHONHOME="$stage/runtime" LD_LIBRARY_PATH="$_py_libs" "$stage/runtime/bin/python3" "$@"; then
       return 0
     else
       python_status=$?
@@ -311,6 +317,6 @@ case "$command" in
   run)
     ready || die 'Get PortMaster from the Ports page first'
     env_runtime
-    exec sh "$BRICK_APP/bin/portmaster-run" "$@";;
+    exec sh "${BRICK_PORTMASTER_RUN:-$BRICK_APP/bin/portmaster-run}" "$@";;
   *) die 'usage: portmaster status|space|ensure|update|extras|remove-runtime|harbourmaster ARGS|run PORT';;
 esac

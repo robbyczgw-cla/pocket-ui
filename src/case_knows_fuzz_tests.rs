@@ -148,6 +148,31 @@ fn valid_saves() -> Vec<(case_knows::Kind, Vec<u8>)> {
         seed(MetroidFusion, || fusion_save(&[(2, u16::MAX, u16::MAX, 255, (255, 255))], Some(255))),
         seed(GoldenEye, || goldeneye_save(&[(0, 0, 0, &[((0, 0), 125), ((1, 3), 300)], false), (4, 1, 1, &[((0, 0), 125), ((1, 3), 300)], false)])),
         seed(GoldenEye, || goldeneye_save(&[(1, 3, 3, &[((2, 19), 1023)], true)])),
+        seed(FinalFantasy7, || crate::case_knows_ps1::test_support::build_ff7_mc(&[
+            crate::case_knows_ps1::test_support::Ff7SlotSpec {
+                slot: 0,
+                product_code: b"BASCUS-94163FF7-S01",
+                party: &[(0, "Cloud", 36, 1840, 1920), (2, "Tifa", 34, 1580, 1620)],
+                gil: 28_450,
+                seconds: 24 * 3600 + 18 * 60,
+                location: "Cosmo Canyon",
+            },
+        ])),
+        seed(SymphonyOfTheNight, || crate::case_knows_ps1::test_support::build_sotn_mc(0, false, "ALUCARD", 42, (620, 620), 18_400, 1400, (12, 34, 5), 0, 0)),
+        seed(FinalFantasy8, || crate::case_knows_ps1::test_support::build_ff8_mc(0, b"BASLUSP00892042600", 1, &[(0, 33_000), (1, 30_000)], "Squall", (1840, 1920), 8, 12_450, 18 * 3600 + 12 * 60, 14)),
+        seed(FinalFantasy9, || crate::case_knows_ps1::test_support::build_ff9_mc(0, b"BASLUS-0125100000-01", 4, &[(0, "Zidane", 41, 2100, 2100), (1, "Vivi", 39, 1400, 1400)], "Alexandria/Steeple", 24_800, 28 * 216_000 + 40 * 3600, 15)),
+        seed(FinalFantasyTactics, || crate::case_knows_ps1::test_support::build_fft_mc(0, b'A', "Ramza", 28, &[(0, "Ramza", 28), (1, "Agrias", 27)], 45_200, 24 * 3600 + 15 * 60)),
+        seed(CrashBandicoot2, || crate::case_knows_ps1::test_support::build_crash2_mc(0, false, &[(0, "CRASH", 12, 40, 18, 24, 3)])),
+        seed(Spyro1, || crate::case_knows_ps1::test_support::build_spyro1_mc(0, false, &[Some((0x02, 48, 7420, 9, 4, 15)), None, None])),
+        seed(MetalGearSolid, || crate::case_knows_ps1::test_support::build_mgs_mc(0, b"BASLUS-00594G0000CAA", 1, 5, 12, 1, (3, 5), false, false, 6 * 216_000 + 35 * 3600)),
+        seed(ResidentEvil2, || crate::case_knows_ps1::test_support::build_re2_mc(0, b"BASLUS-0042100", false, 0, 2, 0, 180, 4, 216_000 + 42 * 3600)),
+        seed(Sonic3Knuckles, || s3k_save(&[(0, 0, 0, 7, 0x5540, 5, 2)], true, false)),
+        seed(AriaOfSorrow, || aos_save(0, "SOMA", 0, 38, (480, 510), 19_200, 56, 742, 5 * 216_000 + 18 * 3600, 0)),
+        seed(YoshisIsland, || yoshi_save(&[(0, 13, 34, 19)], 0x10000)),
+        seed(SecretOfMana, || som_save(&[(0, &[("RANDI", 32, 420, 420), ("PRIMM", 31, 380, 380)], 5, 14_800, 3, 3)])),
+        seed(Zelda1, || zelda1_save(&[(0, true, 11, 0b0001_1111, 2, 180, 4, 0)])),
+        seed(MarioLand2, || sml2_save(&[Some((4, 21, 15, 345)), None, None])),
+        seed(AdvanceWars, || aw_save(&[(7, 162, 2, 111, 41, 14, 11, 0, 4)])),
     ];
     let made: Vec<(case_knows::Kind, Vec<u8>)> = seeds.into_iter().flatten().collect();
     assert!(made.len() >= 45, "only {} of the seed saves could be made", made.len());

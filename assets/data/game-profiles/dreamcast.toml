@@ -1,0 +1,197 @@
+# Sega Dreamcast automatic per-device and per-game compatibility profiles.
+# Edit this file and run `scripts/game-profiles-gen.py` to regenerate `src/game_profiles_data.rs`.
+
+[meta]
+system = "dreamcast"
+schema = 1
+
+# Layer 3: Device-tier defaults for flycast (applied below per-game profiles).
+[[tier_default]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_internal_resolution" = "640x480", "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_anisotropic_filtering" = "off", "flycast_mipmapping" = "disabled", "flycast_dsp" = "disabled" }
+
+[[tier_default]]
+core = "flycast"
+tiers = ["mid"]
+options = { "flycast_internal_resolution" = "640x480", "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)" }
+
+[[tier_default]]
+core = "flycast"
+tiers = ["high", "ultra"]
+options = { "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_dsp" = "enabled" }
+
+# Layer 4: Curated per-game Dreamcast profiles.
+
+[[profile]]
+id = "sonic-adventure-2"
+title = "Sonic Adventure 2"
+serials = ["MK51117", "MK5111750", "HDR0165"]
+titles = ["sonic adventure 2"]
+summary = "Keeps high-speed stages smooth on compact handhelds."
+why = "Per-strip alpha sorting and frame skipping reduce GPU load during busy city and rail levels on entry-level chips."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+
+[[profile]]
+id = "shenmue"
+title = "Shenmue"
+serials = ["MK51059", "MK5105950", "HDR0016"]
+titles = ["shenmue"]
+summary = "Steadies frame pacing in crowded streets and shops."
+why = "Shenmue stresses entry-level chips in Dobuita and harbor scenes; fast alpha sorting and light frame skip keep controls responsive."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+
+[[profile]]
+id = "soulcalibur"
+title = "Soulcalibur"
+serials = ["T1401N", "T1401D50", "T1401M"]
+titles = ["soulcalibur", "soul calibur"]
+summary = "Keeps arena battles smooth and responsive."
+why = "Fast alpha sorting preserves 60 fps responsiveness on low-tier GPUs without hurting fighter silhouettes."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_dsp" = "disabled" }
+
+[[profile]]
+id = "crazy-taxi"
+title = "Crazy Taxi"
+serials = ["MK51035", "MK5103550", "HDR0052"]
+titles = ["crazy taxi"]
+summary = "Keeps busy city driving steady on compact handhelds."
+why = "Per-strip sorting and light frame skip prevent audio stutter through dense traffic on low-tier devices."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile]]
+id = "virtua-tennis-2"
+title = "Virtua Tennis 2"
+serials = ["MK51150", "MK5115050", "HDR0179"]
+titles = ["virtua tennis 2", "tennis 2k2", "power smash 2"]
+summary = "Keeps court rallies smooth and audio clean."
+why = "Disabling heavy sorting and audio DSP keeps rallies smooth on low-tier handhelds."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+
+[[profile]]
+id = "jet-set-radio"
+title = "Jet Set Radio"
+serials = ["MK51058", "MK5105850", "HDR0078"]
+titles = ["jet set radio", "jet grind radio"]
+summary = "Keeps cel-shaded skating smooth on compact handhelds."
+why = "Cel-shaded outlines and crowd scenes benefit from fast sorting and light frame skip on low-tier chips."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile]]
+id = "skies-of-arcadia"
+title = "Skies of Arcadia"
+serials = ["MK51052", "MK5105250", "HDR0060"]
+titles = ["skies of arcadia", "eternal arcadia"]
+summary = "Ensures reliable boot and smooth airship travel."
+why = "PAL copies refuse VGA video output and require TV RGB mode; low-tier chips also benefit from lighter alpha sorting."
+source = "Flycast compatibility list"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_cable_type" = "TV (RGB)", "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["mid", "high", "ultra"]
+options = { "flycast_cable_type" = "TV (RGB)" }
+
+[[profile]]
+id = "dead-or-alive-2"
+title = "Dead or Alive 2"
+serials = ["T3601N", "T3601D50", "T3601M"]
+titles = ["dead or alive 2"]
+summary = "Keeps multi-tier arena fights fluid on compact handhelds."
+why = "Per-strip sorting and light frame skip keep 60 fps fighting timing steady on low-tier GPUs."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile]]
+id = "metropolis-street-racer"
+title = "Metropolis Street Racer"
+serials = ["MK51022", "MK5102250"]
+titles = ["metropolis street racer"]
+summary = "Keeps night lighting and street racing smooth."
+why = "MSR's lighting and reflections push low-tier chips; fast alpha sorting and light frame skip steady frame pacing."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile]]
+id = "resident-evil-code-veronica"
+title = "Resident Evil: Code Veronica"
+serials = ["T1204N", "T1204D50", "T1204M"]
+titles = ["resident evil code veronica", "biohazard code veronica"]
+summary = "Keeps lighting effects clean and steady."
+why = "Per-strip sorting avoids heavy stalls on low-tier devices during fog and flashlight scenes."
+source = "Flycast compatibility list"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_dsp" = "disabled" }
+
+[[profile]]
+id = "power-stone-2"
+title = "Power Stone 2"
+serials = ["T1211N", "T1211D50", "T1211M"]
+titles = ["power stone 2"]
+summary = "Keeps four-player arena action fluid."
+why = "Fast alpha sorting reduces stalls when four fighters and dynamic stage hazards appear on low-tier hardware."
+source = "Flycast handheld compatibility guide"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low"]
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some" }
+
+[[profile]]
+id = "bangai-o"
+title = "Bangai-O"
+serials = ["T17717N", "T17717D50", "T39802M"]
+titles = ["bangai o", "bangaio"]
+summary = "Uses TV video output so the game boots cleanly."
+why = "Bangai-O does not support VGA cable output on original Dreamcast hardware and refuses to start unless TV RGB is selected."
+source = "Flycast compatibility list"
+
+[[profile.rule]]
+core = "flycast"
+tiers = ["low", "mid", "high", "ultra"]
+options = { "flycast_cable_type" = "TV (RGB)" }

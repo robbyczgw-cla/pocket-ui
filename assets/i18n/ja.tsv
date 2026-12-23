@@ -764,6 +764,9 @@ REWIND	巻き戻し
 The graphics couldn't start: {s}	グラフィックを初期化できませんでした：{s}
 The graphics couldn't start: no EGL configuration.	グラフィックを初期化できませんでした：EGL 設定が見つかりません。
 Rewind is off. Switch it on under Speed, rumble, fan.	巻き戻しはオフです。「速度・振動・ファン」でオンにしてください。
+Rewind is too slow for this game on this handheld. It stays off for now.	この携帯機では、このゲームの巻き戻しは遅すぎます。今はオフのままにします。
+This game needs too much memory for rewind.	このゲームの巻き戻しにはメモリが足りません。
+Rewind stopped working. It is back the next time you start the game.	巻き戻しが動かなくなりました。次にゲームを起動すると元に戻ります。
 In-game save is newer: not resumed	ゲーム内セーブの方が新しいため再開しませんでした
 Took over the DraStic save	DraStic のセーブを引き継ぎました
 Saved to slot {n}	スロット {n} にセーブしました
@@ -1458,6 +1461,7 @@ Multiplayer	マルチプレイ
 No save states for ScummVM: START opens its own Save and Load	ScummVM はステートセーブ非対応：START で独自のセーブ・ロードを開きます
 No save states for PICO-8: carts keep their own saves	PICO-8 はステートセーブ非対応：カート独自のセーブを保持します
 No save states for TIC-80: games keep their own saves	TIC-80 はステートセーブ非対応：ゲーム独自のセーブを保持します
+No save states for PC-98: games keep their own saves	PC-98 はステートセーブ非対応：ゲーム独自のセーブを保持します
 {s} needs a BIOS file in roms/bios: {s2} or {s3}	{s} には roms/bios 内に BIOS ファイル（{s2} または {s3}）が必要です
 {s} needs a BIOS file in roms/bios: {s2}	{s} には roms/bios 内に BIOS ファイル（{s2}）が必要です
 
@@ -6797,6 +6801,8 @@ Game Boy Advance runs lighter	ゲームボーイアドバンスが軽快に
 Lighter than mGBA, with the same picture and in-game saves.	mGBAより軽く、画面もゲーム内セーブも同じ。
 Settings › Look › Text size	設定 › 外観 › 文字サイズ
 Settings › Look › Layout › Cabinet	設定 › 外観 › レイアウト › キャビネット
+Settings › Look › Layout	設定 › 外観 › レイアウト
+Settings › Look › Cozy extras › Pocket TV	設定 › 外観 › ゆったり演出 › Pocket TV
 Settings › Playing › Emulators › Game Boy Advance	設定 › プレイ中 › エミュレーター › Game Boy Advance
 Old computer games start on disk	昔のパソコンはフロッピーで起動します
 Disks slide into the drive, ZX Spectrum tapes into the deck.	フロッピーはドライブに、ZX Spectrumのテープはデッキに。
@@ -7498,6 +7504,7 @@ Protected standalone saves for 1 emulator app.	1 つのエミュレータアプ�
 Protected standalone saves for {n} emulator apps.	{n} つのエミュレータアプリの独立セーブを保護しました。
 Kept 1 newer or conflicting file in pocket-ui/ untouched.	pocket-ui/ 内の新しいまたは競合する 1 件のファイルはそのまま残しました。
 Kept {n} newer or conflicting files in pocket-ui/ untouched.	pocket-ui/ 内の新しいまたは競合する {n} 件のファイルはそのまま残しました。
+Earlier versions are kept in pocket-ui/earlier-saves/.	以前のバージョンは pocket-ui/earlier-saves/ に残しています。
 Some files could not be mirrored. Check storage space and permissions.	一部のファイルをミラーできませんでした。空き容量と権限を確認してください。
 Restored saves for 1 game from pocket-ui/.	pocket-ui/ から 1 本のゲームのセーブを復元しました。
 Restored saves for {n} games from pocket-ui/.	pocket-ui/ から {n} 本のゲームのセーブを復元しました。
@@ -7693,3 +7700,374 @@ Look: {s}	見た目: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	サンプルのゲームです。Xで電源を入れたときに前回の続きから遊べます。
 Pick how your shelf looks with your own games. X enables auto-resume.	あなたのゲームのプレビューです。Xで起動時に前回の続きから遊べます。
 Easy + Quick	かんたん＋クイック
+{s} in {s2} is a link or a folder, not a game file	{s2} 内の {s} はリンクまたはフォルダであり、ゲームファイルではありません。
+Subtle	控えめ
+Authentic	標準
+Strong	強め
+Richer colours with lighter LCD shadows and a softer grid.	鮮やかさを保ちつつ、影と格子を控えめに重ねます。
+Balanced reflective LCD backing, drop shadows and pixel grid.	反射型 LCD の下地と影、格子をバランスよく再現します。
+Deeper LCD shadows, firmer grid and richer backing texture.	影と格子をくっきりさせ、下地の質感を強めます。
+Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.	反射型 LCD の下地、影、格子の強さを選びます。\n控えめは鮮やかな発色を保ち、影を軽く重ねます。\n標準は従来の反射型 LCD に近い自然な見え方です。\n強めは影と格子、下地の質感をさらに強調します。
+CRT Phosphor	CRT蛍光体
+Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.	軽量なCRT走査線と蛍光体マスク。どの携帯機でも60fpsで動くよう調整されています。
+Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.	1回のテクスチャ参照で描く軽量なCRT走査線と明るさを保つ蛍光体マスクで、どの携帯機でも60fpsを維持します。ゲーム機そのままのピクセルではなく、テレビのように見えます。
+# Living Box Backs progress card labels
+Pokédex	ポケモン図鑑
+Money	おこづかい
+File {n}	ファイル {n}
+Rupees	ルピー
+Sword	剣
+Lv. {n}	Lv. {n}
+Armor	鎧
+Heart pieces	ハートのかけら
+Skulltulas	スタルチュラ
+Masks	お面
+Owl	フクロウ
+Exits	ゴール
+Switches	スイッチ
+Caps	ぼうし
+Courses	コース
+Secret	シークレット
+Items	アイテム
+Gear	装備
+E-Tanks	Eタンク
+Missiles	ミサイル
+Supers	スーパーミサイル
+P. Bombs	パワーボム
+Cash	所持金
+Gil	ギル
+Espers	魔石
+Egg	タマゴ
+Progress	進行度
+Hard	ハード
+Cover & console	カバーと本体色
+Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.	棚やプレイ中に選んだゲームのカバー色に合わせます。カバーがない場合は本体の色になります。
+Desk charge light	デスク充電ライト
+Candlelight	キャンドル
+Keep as is	そのまま
+Warm slow candlelight glow while Desk charge mode is on.	デスク充電モード中、暖かくゆったりとしたキャンドル色に光ります。
+Keeps your chosen stick light while Desk charge mode is on.	デスク充電モード中も選んだスティックのライトをそのまま保ちます。
+Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.	デスク充電モード中はスティックのライトを消し、棚を起こすと元に戻します。
+Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.	ファイルに直接アクセスすると読み込みが速くなり、すべてのカバー、背表紙、セーブ機能が使えます。pocket-ui はゲームと画像だけを読み込みます。
+Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.	まず A を押してすべてのファイルへのアクセスを許可してください（おすすめ）。1つのフォルダーだけにしたい場合は X で選べます。
+Allow all files access	すべてのファイルへのアクセスを許可
+Recommended for direct files	直接読み込みにおすすめ
+Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.	ファイルに直接アクセスすると読み込みが速くなり、すべてのカバー、背表紙、セーブ機能が使えます。代わりにフォルダーを選ぶこともできます。
+Walkthrough	攻略ガイド
+Prev section	前の章
+Next section	次の章
+< Sec	< 章
+Sec >	章 >
+No strategy guide found for this game.	このゲームの攻略ガイドが見つかりません。
+Loading guide...	ガイドを読み込み中...
+Guide file is too large.	ガイドファイルが大きすぎます。
+Could not open this guide.	このガイドを開けませんでした。
+No note saved for this game yet.	このゲームのメモはまだありません。
+Loading map...	マップを読み込み中...
+Loading page...	ページを読み込み中...
+Map image is too large.	マップ画像が大きすぎます。
+Page image is too large.	ページ画像が大きすぎます。
+This image format is not supported here.	この画像形式はここではサポートされていません。
+Could not open this map.	このマップを開けませんでした。
+Could not open this page.	このページを開けませんでした。
+1 unplayed	未プレイ 1本
+{n} unplayed	未プレイ {n}本
+All played	すべてプレイ済み
+Mystery Box	ミステリーボックス
+Try an unplayed game for 5 minutes	未プレイのゲームを5分間お試し
+From your unplayed shelf · 5-minute try	未プレイ棚から選出 · 5分間お試し
+Start 5-minute try	5分間お試しを開始
+Play with a gentle reminder at 5 minutes. Never forces you out.	5分後にそっとお知らせします。強制終了はしません。
+Draw another	別のゲームを引く
+Pick a different unplayed game from your shelf.	棚から別の未プレイゲームを選びます。
+Back to shelf	棚に戻る
+Next Mystery Box	次のミステリーボックス
+Add to Favourites and keep it on your shelf.	お気に入りに追加して棚に残します。
+Jump right back in with no timer.	タイマーなしですぐに再開します。
+Draw another unplayed game for 5 minutes.	別の未プレイゲームを5分間お試しします。
+5 minutes up. Quit anytime to favourite or try the next Mystery Box.	5分経ちました。いつでも終了してお気に入り登録や次のミステリーボックスへ進めます。
+You've tried every unplayed game on your shelf!	棚にある未プレイゲームをすべてお試ししました！
+Under 1 min played	プレイ時間 1分未満
+1 min played	プレイ時間 1分
+{n} min played	プレイ時間 {n}分
+Tuned for this game	このゲーム向けに調整済み
+Your settings win	自分の設定が優先
+Tuned for this game · Your settings win	このゲーム向けに調整済み · 自分の設定が優先
+Reset to recommended	おすすめ設定に戻す
+Clears your changes and restores the recommended settings for this game.	変更を消去し、このゲームのおすすめ設定に戻します。
+Restored the recommended settings for this game.	このゲームのおすすめ設定に戻しました。
+Keeps snow effects smooth and frame pacing steady.	雪のエフェクトを滑らかにし、フレーム間隔を安定させます。
+Enables accurate photo detection and camera framing.	正確な写真判定とカメラ枠を有効にします。
+A game is running. Try again after quitting.	ゲームを実行中です。終了してからやり直してください。
+Bezel PNG must be under 8 MB.	ベゼルPNGは8 MB未満にしてください。
+File is not a valid PNG.	有効なPNGファイルではありません。
+Bezel PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	ベゼルPNGのサイズ({s}x{s2})が上限({s3}x{s4})を超えています。
+Could not decode bezel PNG.	ベゼルPNGをデコードできませんでした。
+No transparent game window found in this PNG.	このPNGに透明なゲーム画面領域が見つかりません。
+Could not encode bezel PNG.	ベゼルPNGをエンコードできませんでした。
+Could not write bezel PNG data.	ベゼルPNGデータを書き込めませんでした。
+Re-encoded bezel PNG exceeds 8 MB.	再エンコード後のベゼルPNGが8 MBを超えています。
+Unknown base theme '{s}'.	不明なベーステーマ '{s}' です。
+Invalid hex colour for '{s}': expected #RRGGBB.	'{s}' の16進カラーが無効です。#RRGGBB形式で指定してください。
+Theme name must use lowercase letters, numbers, hyphens or underscores (1 to 48 characters).	テーマ名は小文字、数字、ハイフン、アンダースコアで1〜48文字にしてください。
+Theme JSON must be under 64 KB.	テーマJSONは64 KB未満にしてください。
+Invalid theme JSON: {s}	無効なテーマJSON: {s}
+Unsupported theme version {s}.	未対応のテーマバージョン {s} です。
+Theme JSON needs a non-empty name.	テーマJSONには空でない名前が必要です。
+wallpaper.dim must be between 0.0 and 0.85.	wallpaper.dimは0.0から0.85の間で指定してください。
+Invalid hex colour for 'cabinet.wood_dark': expected #RRGGBB.	'cabinet.wood_dark' の16進カラーが無効です。#RRGGBB形式で指定してください。
+Invalid hex colour for 'cabinet.wood_light': expected #RRGGBB.	'cabinet.wood_light' の16進カラーが無効です。#RRGGBB形式で指定してください。
+PNG file is too large.	PNGファイルが大きすぎます。
+PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	PNGサイズ({s}x{s2})が上限({s3}x{s4})を超えています。
+Could not decode PNG image.	PNG画像をデコードできませんでした。
+Could not encode PNG.	PNGをエンコードできませんでした。
+Could not write PNG data.	PNGデータを書き込めませんでした。
+Re-encoded wood PNG exceeds 1 MB.	再エンコード後の木材PNGが1 MBを超えています。
+Re-encoded wallpaper PNG exceeds 4 MB.	再エンコード後の壁紙PNGが4 MBを超えています。
+Wood texture PNG exceeds 1 MB.	木材テクスチャPNGが1 MBを超えています。
+Wallpaper PNG exceeds 4 MB.	壁紙PNGが4 MBを超えています。
+Themes & bezels	テーマとベゼル
+Custom JSON & PNG	カスタムJSON・PNG
+Upload failed.	アップロードに失敗しました。
+Theme slug	テーマID
+Enter a theme slug first.	先にテーマIDを入力してください。
+Choose a theme JSON file.	テーマJSONファイルを選択してください。
+Theme saved with automatic contrast fixes.	コントラストを自動補正してテーマを保存しました。
+Theme uploaded.	テーマをアップロードしました。
+Upload theme	テーマをアップロード
+Active	使用中
+Custom wood	カスタム木材
+Wallpaper	壁紙
+Theme removed.	テーマを削除しました。
+No custom themes uploaded yet.	カスタムテーマはまだアップロードされていません。
+Choose a bezel PNG file.	ベゼルPNGファイルを選択してください。
+Bezel uploaded.	ベゼルをアップロードしました。
+Upload bezel	ベゼルをアップロード
+Bezel removed.	ベゼルを削除しました。
+No custom bezels uploaded yet.	カスタムベゼルはまだアップロードされていません。
+Custom themes	カスタムテーマ
+Upload a JSON colour theme with optional wood texture and wallpaper PNGs. Low contrast text is adjusted automatically.	JSONカラーテーマと任意の木材テクスチャ・壁紙PNGをアップロードできます。低コントラストの文字は自動補正されます。
+Optional wood PNG	任意の木材PNG
+Optional wallpaper PNG	任意の壁紙PNG
+Activate right away	すぐに適用する
+Community bezels	コミュニティベゼル
+Upload a transparent PNG bezel for a console. The gameplay window is detected automatically.	ゲーム機用の透過PNGベゼルをアップロードします。ゲーム画面の窓は自動で検出されます。
+Bezel PNG	ベゼルPNG
+TV dock mode	TVドックモード
+Switch to a TV profile when plugged into a TV or monitor, keeping your handheld settings untouched.	テレビやモニター接続時に携帯機の設定を変えずにTVプロファイルへ切り替えます。
+TV profile	TVプロファイル
+On TV	TV出力中
+Auto-dock on TV	TV接続時に自動ドック
+External controller as Player 1	外部コントローラーを1Pにする
+Larger text on TV	TVでは文字を大きくする
+TV layout	TVレイアウト
+TV screen frames	TV画面フレーム
+TV safe area	TVセーフエリア
+TV audio	TVオーディオ
+Automatically switches to your TV profile when plugged into a TV or monitor. Unplugging restores your handheld settings.	テレビやモニターに接続すると自動でTVプロファイルに切り替えます。ケーブルを抜くと携帯機の設定に戻ります。
+Makes a connected wireless or USB controller Player 1 on TV. Built-in controls take over if none is connected.	TV接続時は無線またはUSBコントローラーを1Pにします。未接続時は本体の操作がそのまま使えます。
+Uses larger couch text when playing on a TV so menus stay easy to read from across the room.	テレビ出力時に文字を大きくして、離れた場所からでもメニューを見やすくします。
+Shelf layout used while docked on a TV. Your handheld layout stays unchanged.	TV出力中に使う棚レイアウトです。携帯機側の設定は変わりません。
+Screen frames used while docked on a TV. Your handheld frame setting stays unchanged.	TV出力中に使う画面フレームです。携帯機側の設定は変わりません。
+Adds an edge margin for TVs that trim the outer picture.	画面の端が切れるテレビ向けに外周の余白を追加します。
+Sends sound to the TV when supported. Headphones and wireless audio always keep priority.	対応機器ではテレビに音声を出力します。ヘッドホンや無線オーディオは常に優先されます。
+Same as handheld	携帯機と同じ
+Auto (TV)	自動 (TV)
+Keep on handheld	本体から出力
+{s} is now Player 1 (TV mode)	{s} を1Pに切り替えました (TVモード)
+While charging	充電中のみ
+Always	常にオン
+Only unplayed	未プレイのみ
+Pocket TV	Pocket TV
+Shows games from your shelf while idle, muted and capped on battery.	待機中に棚のゲームを無音で表示します。バッテリー駆動時は時間制限があります。
+Start after	開始までの時間
+Game pool	対象ゲーム
+Battery limit	バッテリー上限
+Live gameplay demos	ライブゲームプレイデモ
+All games played, showing full library	すべてプレイ済みのため全ライブラリを表示します
+Fav	お気に入り
+Screen off is shorter than Pocket TV, so the screen turns off first.	画面オフ時間がPocket TVより短いため、先に画面が消えます。
+Start Pocket TV now	今すぐ Pocket TV を開始
+How long the shelf stays still before Pocket TV begins.	棚を操作しない時間がこの長さに達すると Pocket TV が始まります。
+Choose all visible games or only games you have not played yet.	表示中の全ゲームか、まだ遊んでいないゲームのみを選べます。
+Stops Pocket TV on battery after this time so auto-sleep works as usual. Plugged in caps at 30 min.	バッテリー駆動時はこの時間で終了し、自動スリープが通常通り働きます。充電中は最大30分です。
+Runs supported classic games live without sound. Heavy consoles and low battery use the CRT slideshow.	対応するレトロゲームを無音でライブ再生します。負荷の高い機種やバッテリー残量が少ない時はCRTスライドショーを使います。
+Preview Pocket TV right now on your shelf.	棚の上で今すぐ Pocket TV をプレビューします。
+Add a game to your shelf first to preview Pocket TV.	Pocket TV をプレビューするには、まず棚にゲームを追加してください。
+Pocket TV pauses below 20% battery. Plug in to preview.	バッテリー残量が20%未満では Pocket TV は停止します。充電してからお試しください。
+LIVE	LIVE
+Existing library found	既存のライブラリが見つかりました
+Your original files stay untouched. Nothing is moved or replaced.	元のファイルはそのまま残ります。移動や上書きは一切しません。
+Save states only work in the exact emulator build that made them, so pocket-ui leaves them where they are. Your in-game saves come across safely.	ステートセーブは作成したエミュレータの同じバージョンでしか動かないため、pocket-uiはそのまま残します。ゲーム内セーブは安全に取り込まれます。
+Import selected & continue	選択項目を取り込んで次へ
+Skip for now	今はスキップ
+Copy from second card	2枚目のカードからコピー
+Import existing library	既存のライブラリを取り込む
+Bring saves, favourites, ratings, play log and artwork from your existing folders. Originals stay untouched.	既存フォルダからセーブ、お気に入り、評価、プレイ履歴、カバーを取り込みます。元のファイルはそのままです。
+Existing game lists	既存のゲームリスト
+Favourites and ratings from your existing game lists.	既存のゲームリストにあるお気に入りと評価。
+No game list found	ゲームリストが見つかりません
+pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.	pocket-uiは各機種のROMフォルダ（roms/gba/gamelist.xmlなど）と既存のゲームリストフォルダからgamelist.xmlを読み込みます。そこにコピーしてからこのページを開き直してください。
+Your list favourites: {s}	リストのお気に入り: {s}
+No game on your shelf is marked as a favourite in your game lists.	棚のゲームでゲームリストにお気に入り登録されているものはありません。
+Your list ratings: {s}	リストの評価: {s}
+No game on your shelf has a rating in your game lists.	棚のゲームでゲームリストに評価が付いているものはありません。
+In-game saves	ゲーム内セーブ
+In-game saves ({n})	ゲーム内セーブ ({n})
+Favourites & ratings	お気に入りと評価
+Favourites ({n})	お気に入り ({n})
+Ratings ({n})	評価 ({n})
+Favourites ({n}) & ratings ({m})	お気に入り ({n}) と評価 ({m})
+Play history ({n})	プレイ履歴 ({n})
+Missing BIOS files	不足しているBIOSファイル
+Missing BIOS files ({n})	不足しているBIOSファイル ({n})
+Existing covers ({n})	既存のカバー ({n})
+Existing pocket-ui settings	既存のpocket-ui設定
+Existing pocket-ui data	既存のpocket-uiデータ
+Scanning your folders…	フォルダを確認中…
+Importing {n} of {m} items…	{m}件中{n}件を取り込み中…
+Importing {n} of {m} items{s}	{m}件中{n}件を取り込み中{s}
+{n} games across {m} systems, {k} covers ready in place.	{m}機種で{n}本のゲーム、{k}枚のカバーをそのまま利用できます。
+{n} games across {m} systems, 1 cover ready in place.	{m}機種で{n}本のゲーム、1枚のカバーをそのまま利用できます。
+{n} games across {m} systems ready in place.	{m}機種で{n}本のゲームをそのまま利用できます。
+Everything on this card is already ready in place.	このカードの内容はすべてそのまま利用できます。
+{n} old save states found, left untouched.	古いステートセーブが{n}件見つかりました（そのまま残します）。
+{n} ready	{n}件準備完了
+{n} favs, {m} ratings	お気に入り{n}・評価{m}
+{n} favourites	お気に入り{n}件
+{n} ratings	評価{n}件
+1 favourite	お気に入り1件
+1 rating	評価1件
+{n} play log entries	プレイ履歴{n}件
+details for {n} games	ゲーム{n}本の情報
+details for 1 game	ゲーム1本の情報
+Import	取り込む
+Imported 1 save safely. Originals stayed untouched.	セーブを1件安全に取り込みました。元のファイルはそのままです。
+Imported {n} saves safely. Originals stayed untouched.	セーブを{n}件安全に取り込みました。元のファイルはそのままです。
+Could not import saves. Check free space and storage access.	セーブを取り込めませんでした。空き容量とストレージ権限を確認してください。
+Your existing pocket-ui saves stayed untouched.	既存のpocket-uiセーブはそのまま残りました。
+All found saves are already in pocket-ui.	見つかったセーブはすべてpocket-uiに入っています。
+No extra battery saves found.	追加のゲーム内セーブは見つかりませんでした。
+Could not finish importing. Your original files stayed untouched.	取り込みを完了できませんでした。元のファイルはそのままです。
+Nothing new to import. Your library is ready in place.	新しく取り込む項目はありません。ライブラリはそのまま利用できます。
+Stopped after importing {s}. Originals stayed untouched.	{s}を取り込んだ後に停止しました。元のファイルはそのままです。
+Imported {s}. Originals stayed untouched.	{s}を取り込みました。元のファイルはそのままです。
+Migration bundle	移行バンドル
+Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.	ゲーム内セーブ、お気に入り、プレイ履歴、設定を1つのファイルで新しいSDカードへ移行できます。認証情報やログイン情報は含まれません。
+Download migration bundle	移行バンドルをダウンロード
+Restore migration bundle	移行バンドルを復元
+Existing saves are backed up automatically before anything is replaced.	既存のセーブは上書き前に自動でバックアップされます。
+Restoring migration bundle…	移行バンドルを復元しています…
+Could not restore the migration bundle.	移行バンドルを復元できませんでした。
+Restored {n} saves and {m} data files.	{n}件のセーブと{m}件のデータファイルを復元しました。
+Not restored, as their folder is read-only on this device: {n}.	この端末ではフォルダが読み取り専用のため、復元しなかった数: {n}。
+Existing saves were backed up first.	既存のセーブは先にバックアップされました。
+Connection lost while restoring. Reload the page and check your saves before trying again.	復元中に接続が切れました。ページを再読み込みしてセーブデータを確認してからもう一度お試しください。
+How your games stand: Cabinet, Shelf, Easy or Split, with a live preview.	ゲームの並び方：キャビネット、シェルフ、かんたん、分割をライブプレビュー付きで選べます。
+Real box art for your games, fetched free online. No account, only game titles sent.	ゲームのパッケージ画像をネットから無料で取得します。アカウント不要で、送信されるのはゲームタイトルのみです。
+# Living Box Backs classic save readers
+Disc {n}	ディスク{n}
+Castle cleared	城クリア
+{n} of {m} souls	ソウル {n}/{m}
+{n}% map	マップ {n}%
+{n} of {m} bosses	ボス {n}/{m}
+{n} of {m} gems	ジェム {n}/{m}
+{n} of {m} eggs	タマゴ {n}/{m}
+{n} of {m} dragons	ドラゴン {n}/{m}
+Clear run	クリア済み
+Card Lv. {n}	カード Lv.{n}
+Cleared	クリア
+{n} of {m} super emeralds	スーパーエメラルド {n}/{m}
+{n} of {m} emeralds	エメラルド {n}/{m}
+Zone {n}	ゾーン {n}
+{n} of {m} stages	ステージ {n}/{m}
+1 perfect stage	パーフェクト 1
+{n} perfect stages	パーフェクト {n}
+{n} of {m} mana seeds	マナの種子 {n}/{m}
+1st Quest	表ゼルダ
+2nd Quest	裏ゼルダ
+{n} of {m} Triforce	トライフォース {n}/{m}
+{n} of {m} golden coins	金貨 {n}/{m}
+Advance Clear	ハードキャンペーンクリア
+Campaign Clear	キャンペーンクリア
+Field Training Clear	チュートリアルクリア
+{n} of {m} War Room	トライアル {n}/{m}
+{n} of {m} COs	ショーグン {n}/{m}
+1 mission	1ミッション
+{n} missions	{n}ミッション
+{n} of {m} training	訓練 {n}/{m}
+Rank #{n} {s}	ランク #{n} {s}
+1 coin	1コイン
+{n} coins	{n}コイン
+1 unit	1ユニット
+{n} units	{n}ユニット
+Lives	残機
+Continues	コンティニュー
+Emeralds	エメラルド
+Zones	ゾーン
+Castle	城
+Souls	ソウル
+Stages	ステージ
+100-Point Stages	100点ステージ
+Worlds	ワールド
+Mana Seeds	マナの種子
+Quest	クエスト
+Wooden	木
+Magical	マジカル
+Deaths	ミス回数
+Coins	コイン
+Golden Coins	金貨
+Field Training	トレーニング
+{n} cleared	{n}クリア
+Rank	ランク
+Campaign	キャンペーン
+Crystals	クリスタル
+Gems	ジェム
+Dragons	ドラゴン
+Eggs	タマゴ
+Homeworlds	ホームワールド
+Extreme	エクストリーム
+Keycard	カードキー
+Rations	レーション
+Stealth + Bandana	ステルス + バンダナ
+Stealth	ステルス
+Bandana	バンダナ
+Scenario	シナリオ
+Healthy	元気
+Caution	注意
+Danger	危険
+Health	体力
+Guardian Forces	G.F.
+Units	ユニット
+Bosses	ボス
+Overview	概要
+Full details	詳細情報
+Story, facts and game connections.	概要、基本情報、関連ゲームのつながり。
+Developer, publisher, play time and more.	開発元、発売元、プレイ時間など。
+
+# The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
+how your games are shown	ゲームの見せ方
+Pick how your games stand on Home. Your current look stays until you change it.	ホームでのゲームの並び方を選べます。変更するまで今の外観のままです。
+a little retro TV while your handheld rests	携帯機を休ませている間の小さなレトロテレビ
+Turn your idle handheld into a cozy little TV. It is off until you choose it.	休んでいる携帯機が小さなレトロテレビになります。選ぶまではオフです。
+Living Box Backs	進み具合がわかる箱の裏
+Turn a box to see your progress in over 70 games.	箱を裏返すと、70 本以上のゲームで進み具合がわかります。
+Game details › SELECT	ゲームの詳細 › SELECT
+Arcade cabinet & clear cases	アーケード筐体とクリアケース
+In Cabinet, arcade games get their own machine and PlayStation games clear cases.	キャビネットでは、アーケードに専用の筐体、PlayStation にクリアケースが付きます。
+Your own themes	自分だけのテーマ
+Upload colour themes and screen frames in the Web companion.	Web コンパニオンで配色テーマと画面フレームをアップロードできます。
+Press Y on Just Play and try an unplayed game for five minutes.	おまかせプレイで Y を押すと、未プレイのゲームを 5 分間試せます。
+Pixel Transparency strength	ピクセル透過の強さ
+Choose Subtle, Authentic or Strong for your handheld games.	携帯機のゲームに、控えめ、標準、強めから選べます。
+Bring over saves and favourites. Your original files stay as they are.	セーブとお気に入りを引き継げます。元のファイルはそのまま残ります。
+Lights that match your game	ゲームに合わせて光るライト
+Choose Cover & console and the lights follow your game.	「カバーと本体色」を選ぶと、ライトがゲームに合わせて変わります。
+Connect a TV for bigger text and a wireless controller as Player 1.	テレビにつなぐと文字が大きくなり、ワイヤレスコントローラーがプレイヤー 1 になります。
+Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.	ROCKNIX のカードがスロット 2 にあります。ゲーム、BIOS ファイル、カバー、セーブをそこからコピーできます。元のカードは変更されません。
+Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.	ROCKNIX カードからスロット 1 へコピーします。ゲームがそろったら、お気に入りとプレイ時間も引き継げます。
+Your handheld sleeps as usual.	携帯機はいつもどおりスリープします。
+Starts when idle on the charger.	充電中、操作がないと始まります。
+Starts when idle, on battery for a short while too.	操作がないと始まります。バッテリーでは短時間だけです。
+Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST には Roms/bios 内に TOS ROM（tos.img）が必要です
+Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 には Roms/bios 内に Kickstart ファイル（kick40060.CD32 と kick40060.CD32.ext）が必要です

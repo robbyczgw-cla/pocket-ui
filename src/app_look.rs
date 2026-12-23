@@ -45,6 +45,26 @@ impl App {
         });
     }
 
+    /// Makes the look previews again when what they were painted for changed: the appearance the screen is going to (also
+    /// while it fades there), the style, the interface's language (the welcome step can change it), the type size, the clock.
+    pub(crate) fn refresh_look_previews(&mut self) {
+        let light = self.fader.light();
+        let (size, lang) = (pocket_ui::type_scale::get(), pocket_ui::i18n::current());
+        let clock = pocket_ui::status_corner::clock();
+        let fresh = self.look_previews.is_some()
+            && self.look_previews_theme == style_mark()
+            && !previews_stale((self.look_previews_light, self.look_previews_lang, self.look_previews_size, &self.look_previews_clock), (light, lang, size, &clock));
+        if fresh {
+            return;
+        }
+        self.look_previews = Some(pocket_ui::palette::scoped(if light { 255 } else { 0 }, || self.render_look_previews()));
+        self.look_previews_light = light;
+        self.look_previews_theme = style_mark();
+        self.look_previews_lang = lang;
+        self.look_previews_size = size;
+        self.look_previews_clock = clock;
+    }
+
     /// One preview per theme (in `Theme::ALL` order), and whether they show the built-in sample.
     pub(crate) fn render_look_previews(&mut self) -> (Vec<Image>, bool) {
         let started = Instant::now();

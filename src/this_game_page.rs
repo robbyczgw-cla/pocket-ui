@@ -13,11 +13,57 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::device_tier::DeviceTier;
 use crate::emu_menu::EmuMenu;
 use crate::emu_settings::{Files, Menu};
+use crate::game_profiles::{self, Capabilities, RomIdentity};
 use crate::options::{self, GameSettings, Level, Setting};
 use crate::pad::Button;
 use crate::standalone::Emu;
+use crate::standalone_profiles;
+
+/// Summary of the active per-game performance/compatibility profile for this game, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileInfo {
+    pub id: &'static str,
+    pub summary: String,
+    pub standalone_armsx2: bool,
+    pub game_options: Vec<(&'static str, &'static str)>,
+}
+
+/// Resolves whether a per-game performance profile is genuinely active for `subject` on this platform.
+/// External Android emulator apps always return `None` so pocket-ui never displays a false "Tuned" badge.
+pub fn resolve_subject_profile(
+    subject: &Subject,
+    data_dir: &Path,
+    tier: DeviceTier,
+    android_profile: bool,
+) -> Option<ProfileInfo> {
+    if subject.hosted && subject.on_pocket_core && !subject.core.is_empty() {
+        let id = RomIdentity::from_path(&subject.system, &subject.rom, Some(data_dir));
+        let resolved = game_profiles::resolve(&subject.system, &subject.core, &id, tier, Capabilities::here());
+        if let Some(p) = resolved.profile.filter(|_| !resolved.game_options.is_empty()) {
+            return Some(ProfileInfo {
+                id: p.id,
+                summary: p.summary.to_string(),
+                standalone_armsx2: false,
+                game_options: resolved.game_options,
+            });
+        }
+    }
+    if !android_profile && subject.system.eq_ignore_ascii_case("ps2") && subject.emu == Some(Emu::Armsx2) {
+        let resolved = standalone_profiles::resolve_for_armsx2(data_dir, &subject.rom, tier)?;
+        if let Some(p) = resolved.profile {
+            return Some(ProfileInfo {
+                id: p.id,
+                summary: p.summary.to_string(),
+                standalone_armsx2: true,
+                game_options: resolved.game_options,
+            });
+        }
+    }
+    None
+}
 
 /// What the page is about, gathered by the App when it opens.
 pub struct Subject {
@@ -99,9 +145,14 @@ pub struct ThisGamePage {
     pub subject: Subject,
     data_dir: PathBuf,
     files: Files,
+    armsx2_gamesettings: PathBuf,
+    tier: DeviceTier,
+    android_profile: bool,
     settings: Option<GameSettings>,
     controls: Option<EmuMenu>,
     standalone: Option<Menu>,
+    profile: Option<ProfileInfo>,
+    standalone_customised: bool,
     patch: Option<String>,
     pub sel: usize,
     pub mode: Mode,
@@ -122,13 +173,84 @@ fn runs_on_words() -> &'static str {
 
 impl ThisGamePage {
     pub fn new(subject: Subject, data_dir: &Path, files: Files) -> ThisGamePage {
+        Self::new_in(
+            subject,
+            data_dir,
+            files,
+            PathBuf::from(standalone_profiles::ARMSX2_GAMESETTINGS),
+            crate::device_tier::here(),
+            crate::device::android_profile(),
+        )
+    }
+
+    /// Testable constructor with explicit ARMSX2 gamesettings directory, device tier, and platform mode.
+    pub fn new_in(
+        subject: Subject,
+        data_dir: &Path,
+        files: Files,
+        armsx2_gamesettings: PathBuf,
+        tier: DeviceTier,
+        android_profile: bool,
+    ) -> ThisGamePage {
         let mut settings = subject.hosted.then(|| GameSettings::load(data_dir, &subject.system, &subject.rom));
         if let Some(s) = settings.as_mut() {
             s.core = subject.on_pocket_core.then(|| subject.core.clone()).filter(|c| !c.is_empty());
         }
         let controls = settings.as_ref().map(|s| EmuMenu::offline(&subject.system, s));
         let standalone = subject.emu.and_then(|e| Menu::for_game(e, &subject.system, &subject.rom, None, &files));
-        ThisGamePage { subject, data_dir: data_dir.to_path_buf(), files, settings, controls, standalone, patch: None, sel: 0, mode: Mode::List, note: None, rev: 0 }
+        let profile = resolve_subject_profile(&subject, data_dir, tier, android_profile);
+        let standalone_customised = profile
+            .as_ref()
+            .is_some_and(|p| p.standalone_armsx2)
+            && standalone_profiles::has_custom_overrides_in(&armsx2_gamesettings, data_dir, &subject.rom, tier);
+        ThisGamePage {
+            subject,
+            data_dir: data_dir.to_path_buf(),
+            files,
+            armsx2_gamesettings,
+            tier,
+            android_profile,
+            settings,
+            controls,
+            standalone,
+            profile,
+            standalone_customised,
+            patch: None,
+            sel: 0,
+            mode: Mode::List,
+            note: None,
+            rev: 0,
+        }
+    }
+
+    /// Active per-game profile info, if one applies on the current runner and platform.
+    pub fn profile(&self) -> Option<&ProfileInfo> {
+        self.profile.as_ref()
+    }
+
+    /// Whether the player has custom overrides on top of the matched profile.
+    pub fn profile_customised(&self) -> bool {
+        let Some(p) = self.profile.as_ref() else { return false };
+        if p.standalone_armsx2 {
+            return self.standalone_customised;
+        }
+        self.settings.as_ref().is_some_and(|s| {
+            s.level == Level::Game
+                || p.game_options.iter().any(|(k, v)| {
+                    s.values.get(&format!("{}{k}", crate::core_options::KEY_PREFIX)).is_some_and(|sv| sv != v)
+                })
+        })
+    }
+
+    /// Calm banner shown in the Game options footer when a per-game profile is active: `(heading, summary)`.
+    pub fn profile_banner(&self) -> Option<(&'static str, &str)> {
+        let p = self.profile.as_ref()?;
+        let head = if self.profile_customised() {
+            "Tuned for this game · Your settings win"
+        } else {
+            "Tuned for this game"
+        };
+        Some((head, p.summary.as_str()))
     }
 
     /// The Picture settings for this game (empty when unhosted or when the device hides picture rows).
@@ -178,7 +300,7 @@ impl ThisGamePage {
         if let Some(m) = self.standalone.as_ref() {
             rows.extend((0..m.len()).filter(|i| !m.is_more(*i) && !m.is_advanced(*i)).map(Row::Standalone));
         }
-        if self.settings.as_ref().is_some_and(|s| s.level == Level::Game) {
+        if self.settings.as_ref().is_some_and(|s| s.level == Level::Game) || self.standalone_customised {
             rows.push(Row::Reset);
         }
         rows
@@ -225,6 +347,11 @@ impl ThisGamePage {
             Row::Controls => ("Controls".into(), ">".into(), "Which button does what, and the left stick. The pause menu shows this console's own button names.".into()),
             Row::RunsOn => ("Runs on".into(), self.subject.runner_label(), runs_on_words().into()),
             Row::Patch => ("ROM patch".into(), self.patch.clone().unwrap_or_default(), "Separate saves".into()),
+            Row::Reset if self.profile.is_some() => (
+                "Reset to recommended".into(),
+                String::new(),
+                "Clears your changes and restores the recommended settings for this game.".into(),
+            ),
             Row::Reset => ("Reset game options".into(), String::new(), "Takes this game off its own settings: it starts like the other games on this console.".into()),
         }
     }
@@ -292,6 +419,12 @@ impl ThisGamePage {
         self.subject.core = core;
         self.subject.emu = emu;
         self.standalone = emu.and_then(|e| Menu::for_game(e, &self.subject.system, &self.subject.rom, None, &self.files));
+        self.profile = resolve_subject_profile(&self.subject, &self.data_dir, self.tier, self.android_profile);
+        self.standalone_customised = self
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.standalone_armsx2)
+            && standalone_profiles::has_custom_overrides_in(&self.armsx2_gamesettings, &self.data_dir, &self.subject.rom, self.tier);
         self.sel = self.sel.min(self.rows().len() - 1);
         self.rev += 1;
     }
@@ -301,6 +434,24 @@ impl ThisGamePage {
     pub fn demo_set(&mut self, key: &str, value: &str) {
         if let Some(s) = self.settings.as_mut() {
             s.values.insert(key.to_string(), value.to_string());
+        }
+    }
+
+    /// Sets a per-game profile banner in memory only (`--snapshot`) for visual QA.
+    #[doc(hidden)]
+    pub fn demo_profile(&mut self, summary: &str, customised: bool) {
+        self.profile = Some(ProfileInfo {
+            id: "demo-profile",
+            summary: summary.to_string(),
+            standalone_armsx2: false,
+            game_options: Vec::new(),
+        });
+        if customised {
+            if let Some(s) = self.settings.as_mut() {
+                s.level = Level::Game;
+            } else {
+                self.standalone_customised = true;
+            }
         }
     }
 
@@ -441,12 +592,27 @@ impl ThisGamePage {
             Row::RunsOn if ok => return Action::RunsOn,
             Row::RunsOn => {}
             Row::Reset if ok => {
+                let had_profile = self.profile.is_some();
                 if let Some(s) = self.settings.as_mut() {
                     s.forget_game(&self.data_dir, &self.subject.rom);
                 }
+                if self.profile.as_ref().is_some_and(|p| p.standalone_armsx2) {
+                    standalone_profiles::reset_to_recommended_in(
+                        &self.armsx2_gamesettings,
+                        &self.data_dir,
+                        &self.subject.rom,
+                        self.tier,
+                    );
+                    self.standalone_customised = false;
+                    self.standalone = self.subject.emu.and_then(|e| Menu::for_game(e, &self.subject.system, &self.subject.rom, None, &self.files));
+                }
                 self.controls = self.settings.as_ref().map(|s| EmuMenu::offline(&self.subject.system, s));
                 self.rev += 1;
-                self.note = Some("This game starts like the others on this console now.".into());
+                self.note = Some(if had_profile {
+                    "Restored the recommended settings for this game.".into()
+                } else {
+                    "This game starts like the others on this console now.".into()
+                });
                 self.sel = self.sel.min(self.rows().len() - 1);
             }
             Row::Reset => {}
@@ -736,5 +902,90 @@ mod tests {
         assert_ne!(p.describe(res).1, before);
         let cfg = std::fs::read_to_string(dir.join("system.cfg")).unwrap();
         assert!(cfg.contains("xbox[\"Halo.iso\"]"), "{cfg}");
+    }
+
+    #[test]
+    fn this_game_page_shows_tuned_hint_and_resets_to_recommended_for_hosted_and_armsx2() {
+        // 1. Hosted N64 game (Pokemon Snap): shows "Tuned for this game", customising shows "Your settings win"
+        // and "Reset to recommended", and activating Reset restores recommended defaults cleanly.
+        let dir = TestDir::new("tg-tuned-hosted");
+        let gs = dir.join("ARMSX2/gamesettings");
+        let mut s = subject("n64", true, true);
+        s.core = "mupen64plus_next".into();
+        s.rom = PathBuf::from("/roms/n64/Pokemon Snap (USA).z64");
+        let mut p = ThisGamePage::new_in(s, &dir, Files::default(), gs.clone(), DeviceTier::Low, false);
+        let (head, summary) = p.profile_banner().expect("Pokemon Snap has a profile");
+        assert_eq!(head, "Tuned for this game");
+        assert!(!summary.is_empty());
+        assert!(!p.rows().contains(&Row::Reset), "no Reset row before player customises");
+
+        // Change a Picture setting -> creates game-level settings -> Reset row appears as "Reset to recommended".
+        let pic_idx = p.rows().iter().position(|r| *r == Row::Picture).unwrap();
+        p.sel = pic_idx;
+        p.press(CONFIRM, CONFIRM, CANCEL); // enter Picture
+        p.press(Button::Right, CONFIRM, CANCEL); // change first Picture setting
+        p.press(CANCEL, CONFIRM, CANCEL); // back to List
+        assert_eq!(p.profile_banner().map(|(h, _)| h), Some("Tuned for this game · Your settings win"));
+        let reset_idx = p.rows().iter().position(|r| *r == Row::Reset).expect("Reset row visible");
+        assert_eq!(p.describe(Row::Reset).0, "Reset to recommended");
+        p.sel = reset_idx;
+        p.press(CONFIRM, CONFIRM, CANCEL);
+        assert!(!p.rows().contains(&Row::Reset));
+        assert_eq!(p.profile_banner().map(|(h, _)| h), Some("Tuned for this game"));
+        assert!(p.note.as_deref().unwrap_or_default().contains("recommended"));
+
+        // 2. Standalone PS2 ARMSX2 (SSX 3 on High/SM8250): shows "Tuned for this game", detects user INI edit,
+        // exposes "Reset to recommended", and restores HWDownloadMode=2 + EECycleRate=-1 on confirm!
+        let dir2 = TestDir::new("tg-tuned-ps2");
+        let gs2 = dir2.join("ARMSX2/gamesettings");
+        std::fs::create_dir_all(&gs2).unwrap();
+        let rom = PathBuf::from("/roms/ps2/SSX 3 (USA) [SLUS-20772].chd");
+        // Apply profile then simulate user overriding HWDownloadMode=0.
+        standalone_profiles::before_start_in(&gs2, &dir2, "ps2", Some(Emu::Armsx2), &rom, DeviceTier::High).unwrap();
+        let ini_path = gs2.join("SLUS-20772_D32955A6.ini");
+        let edited = std::fs::read_to_string(&ini_path).unwrap().replace("HWDownloadMode = 2", "HWDownloadMode = 0");
+        std::fs::write(&ini_path, edited).unwrap();
+
+        let mut ps2 = subject("ps2", false, false);
+        ps2.rom = rom.clone();
+        ps2.emu = Some(Emu::Armsx2);
+        let mut p2 = ThisGamePage::new_in(ps2, &dir2, Files { system_cfg: dir2.join("system.cfg"), root: dir2.to_path_buf() }, gs2.clone(), DeviceTier::High, false);
+        assert_eq!(p2.profile_banner().map(|(h, _)| h), Some("Tuned for this game · Your settings win"));
+        let reset_idx = p2.rows().iter().position(|r| *r == Row::Reset).expect("standalone Reset visible");
+        assert_eq!(p2.describe(Row::Reset).0, "Reset to recommended");
+        p2.sel = reset_idx;
+        p2.press(CONFIRM, CONFIRM, CANCEL);
+        let after = std::fs::read_to_string(&ini_path).unwrap();
+        assert_eq!(crate::emu_settings::ini_get(&after, "EmuCore/GS", "HWDownloadMode").as_deref(), Some("2"));
+        assert_eq!(crate::emu_settings::ini_get(&after, "EmuCore/Speedhacks", "EECycleRate").as_deref(), Some("-1"));
+        assert_eq!(p2.profile_banner().map(|(h, _)| h), Some("Tuned for this game"));
+        assert!(!p2.rows().contains(&Row::Reset));
+    }
+
+    #[test]
+    fn android_external_emulator_never_claims_tuned_profile() {
+        let dir = TestDir::new("tg-android-ext");
+        let gs = dir.join("ARMSX2/gamesettings");
+        // External Android ARMSX2 for PS2 SSX 3: pocket-ui cannot configure external Android sandboxes!
+        let mut ps2 = subject("ps2", false, false);
+        ps2.rom = PathBuf::from("/sdcard/ROMs/ps2/SSX 3 (USA) [SLUS-20772].chd");
+        ps2.emu = Some(Emu::Armsx2);
+        let p = ThisGamePage::new_in(ps2, &dir, Files::default(), gs.clone(), DeviceTier::High, true);
+        assert_eq!(p.profile(), None, "Android external PS2 emulator must NEVER claim Tuned for this game");
+        assert_eq!(p.profile_banner(), None);
+
+        // External Android N64 app (hosted=true, on_pocket_core=false): must NOT claim Tuned for this game!
+        let mut n64_ext = subject("n64", true, false);
+        n64_ext.core = "mupen64plus_next".into();
+        n64_ext.rom = PathBuf::from("/sdcard/ROMs/n64/Pokemon Snap (USA).z64");
+        let p_ext = ThisGamePage::new_in(n64_ext, &dir, Files::default(), gs.clone(), DeviceTier::High, true);
+        assert_eq!(p_ext.profile(), None, "Android external N64 app must NEVER claim Tuned for this game");
+
+        // Built-in Android player (hosted=true, on_pocket_core=true): DOES claim Tuned for this game!
+        let mut n64_in = subject("n64", true, true);
+        n64_in.core = "mupen64plus_next".into();
+        n64_in.rom = PathBuf::from("/sdcard/ROMs/n64/Pokemon Snap (USA).z64");
+        let p_in = ThisGamePage::new_in(n64_in, &dir, Files::default(), gs, DeviceTier::High, true);
+        assert!(p_in.profile().is_some(), "Android built-in player has full parity for hosted profiles");
     }
 }

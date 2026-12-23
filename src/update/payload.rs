@@ -70,10 +70,9 @@ extern "C" fn cancel_signal(_: libc::c_int) { CLI_CANCEL.store(true, Ordering::R
 pub fn idle_command(args: &[std::ffi::OsString]) -> i32 {
     use std::os::unix::process::CommandExt;
     let Some((program, args)) = args.split_first() else { return 2; };
-    let result = super::brick_io::IdleIo::enter().and_then(|_idle| {
-        Err::<(), _>(std::process::Command::new(program).args(args).exec())
-    });
-    if let Err(error) = result { eprintln!("idle command: {error}"); }
+    let _idle = super::brick_io::IdleIo::enter().ok();
+    let error = std::process::Command::new(program).args(args).exec();
+    eprintln!("idle command: {error}");
     1
 }
 

@@ -101,10 +101,13 @@ fn android_main(app: AndroidApp) {
     if let Some(card) = artwork.card {
         log::info!("artwork: on the card {card} ({:?})", pocket_ui::media_place::state(&data));
     }
-    // The folders picked with Android's folder picker (`picked`): a folder read through Android for the first time is listed
-    // now, so the first shelf has its games; the others are listed again on a thread once the view is up.
+    // The folders picked with Android's folder picker (`picked`): upgrade any document-backed ROMs roots that now have
+    // All files access before App loads favorites, recents and library metadata, then scan any new folders.
     pocket_ui::android_handheld::picked::set_data(&data);
-    refresh_picked(&data, Scan::New);
+    let (_, upgrade_trees) = refresh_picked(&data, Scan::New);
+    if !upgrade_trees.is_empty() && pocket_ui::android_handheld::picked::upgrade_folders(&data, &upgrade_trees) {
+        log::info!("picked folders: upgraded {} folder(s) to direct paths at startup", upgrade_trees.len());
+    }
     let cache = app.internal_data_path().unwrap_or_else(|| files.clone()).join("handheld-tmp");
     let _ = std::fs::create_dir_all(&cache);
     let es = data.join("es_systems.cfg");
@@ -260,6 +263,12 @@ fn refresh_system_list() {
         Ok(false) => {}
         Err(e) => log::error!("es_systems.cfg: {e}"),
     }
+}
+
+/// Refreshes `es_systems.cfg` and drops cached state keys after a picked-folder upgrade on the UI thread.
+pub(crate) fn refresh_system_list_now() {
+    refresh_system_list();
+    forget_keys();
 }
 
 /// A games folder taken on the first start: kept, and the system list written again with it (the App reads it again).
@@ -481,8 +490,9 @@ enum Scan {
 /// The folders picked with Android's folder picker (Android keeps the list, `PocketBase.roots`): each read by path where the
 /// view can read it, else through Android, its placeholders made to match its listing (`picked::sync`; a provider's
 /// listing of a few thousand files takes a moment: never on the UI thread). Folders Android no longer lists are forgotten.
-/// Whether the folders or a placeholder changed.
-fn refresh_picked(data: &Path, scan: Scan) -> bool {
+/// Returns whether the folders or a placeholder changed, plus document-backed tree URIs ready to upgrade to direct paths
+/// once All files access is granted.
+fn refresh_picked(data: &Path, scan: Scan) -> (bool, Vec<String>) {
     use pocket_ui::android_handheld::picked;
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
@@ -491,16 +501,17 @@ fn refresh_picked(data: &Path, scan: Scan) -> bool {
         Ok(Ok(trees)) => trees,
         Ok(Err(e)) => {
             log::warn!("picked folders: Android's list not read: {e}");
-            return false;
+            return (false, Vec::new());
         }
         Err(e) => {
             log::warn!("picked folders: Android's list not read: {e}");
-            return false;
+            return (false, Vec::new());
         }
     };
     let mut index = picked::Index::load(data);
     let before = index.clone();
     let mut changed = picked::forget_others(data, &mut index, &trees);
+    let mut upgrade_trees = Vec::new();
     let can_read = bridge("filesAccess", &[]) == "true";
     for tree in &trees {
         match picked::mode(data, &index, tree, |p| can_read && picked::games_root(p)) {
@@ -510,6 +521,11 @@ fn refresh_picked(data: &Path, scan: Scan) -> bool {
                     changed = true;
                 }
                 picked::keep_by_path(data, &mut index, tree);
+            }
+            Ok(picked::Mode::Documents(_))
+                if index.folder(tree).is_some_and(|f| picked::is_folder_upgradeable(f, can_read, picked::games_root)) =>
+            {
+                upgrade_trees.push(tree.clone());
             }
             Ok(picked::Mode::Documents(_)) if scan == Scan::New && index.folder(tree).is_some() => {}
             Ok(picked::Mode::Documents(at)) => match pocket_ui::platform::android::strings("scanLibrary", &[tree]) {
@@ -534,7 +550,7 @@ fn refresh_picked(data: &Path, scan: Scan) -> bool {
             log::warn!("picked folders: {e}");
         }
     }
-    changed
+    (changed, upgrade_trees)
 }
 
 /// Settings › Games › Pick a folder… (and "Your games", the "Read your games" sheet): Android's folder picker. The view
@@ -683,6 +699,9 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     view["games_rumble"] = pocket_ui::rumble::games_rumble().into();
     // Dual-screen Android handheld: tells `:player` whether `Options › Picture › Play on` should be offered.
     view["play_on_available"] = pocket_ui::second_display::play_on_available().into();
+    // Auto-Dock mode: promote connected external BT/USB controller to Player 1 in `:player` (Zero-Lockout fallback).
+    let dock_p1 = pocket_ui::dock_mode::dock_active() && pocket_ui::settings::Settings::load(&data).dock.external_controller_p1;
+    view["dock_external_p1"] = dock_p1.into();
     // Kids Mode locks manual save-state actions in the player as well.
     view["kids_mode"] = pocket_ui::kids::Config::load(&data).on.into();
     // The game's settings: the player's pause menu reads and writes this view's files (`game_settings`), as pocket-core's does.
@@ -700,6 +719,13 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     if let Some((_, note)) = env.iter().find(|(k, _)| *k == pocket_ui::swap_note::ENV) {
         if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&settings) {
             v["start_note"] = note.clone().into();
+            settings = v.to_string();
+        }
+    }
+    // Mystery Box gentle 5-minute discovery trial reminder (never stops gameplay).
+    if let Some((_, secs)) = env.iter().find(|(k, _)| *k == pocket_ui::mystery_box::TRIAL_SECS_ENV) {
+        if let (Ok(n), Ok(mut v)) = (secs.parse::<u32>(), serde_json::from_str::<serde_json::Value>(&settings)) {
+            v["mystery_trial_secs"] = n.into();
             settings = v.to_string();
         }
     }
@@ -1472,10 +1498,10 @@ impl App {
         let data = self.data_dir.clone();
         std::thread::spawn(move || {
             // A folder just picked (Android's picker was in front), or files added to one read through Android.
-            refresh_picked(&data, Scan::All);
+            let (_, upgrade_trees) = refresh_picked(&data, Scan::All);
             refresh_system_list();
             forget_keys();
-            let _ = proxy.send_event(UserEvent::FoldersRead);
+            let _ = proxy.send_event(UserEvent::FoldersRead(upgrade_trees));
         });
     }
 

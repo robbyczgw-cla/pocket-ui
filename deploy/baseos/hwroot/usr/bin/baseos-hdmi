@@ -1,0 +1,460 @@
+#!/bin/sh
+# BaseOS H700 HDMI detection, verified sunxi dispdbg + fb0 + DE2 layer switch, automatic LCD
+# rollback, and ahubhdmi ALSA routing helper.
+# BusyBox 1.36.1 ash & dash compatible POSIX sh; never crashes when HDMI/dispdbg sysfs is absent.
+# Sound strictly follows confirmed HDMI video: audio goes to the TV only while disp0 genuinely
+# outputs HDMI AND ahubhdmi is present. Any switch error rolls back cleanly to the built-in LCD,
+# backlight, and handheld speaker/headphones.
+set -u
+
+BIN=$(dirname "$0")
+EXTCON=${BASEOS_HDMI_EXTCON:-/sys/class/extcon/hdmi}
+SWITCH_HDMI=${BASEOS_HDMI_SWITCH:-/sys/class/switch/hdmi/state}
+DISP_SYS=${BASEOS_DISP_SYS:-/sys/class/disp/disp/attr/sys}
+DISPDBG=${BASEOS_DISPDBG:-/sys/kernel/debug/dispdbg}
+FB_BLANK=${BASEOS_FB_BLANK:-/sys/class/graphics/fb0/blank}
+CARDS=${BASEOS_ASOUND_CARDS:-/proc/asound/cards}
+HW=${BASEOS_HW:-/mnt/sdcard/pocket-ui/app/bin/brick-hw}
+VOL=${BASEOS_VOLUME_CMD:-$BIN/volume}
+STATE=${BASEOS_STATE:-/tmp}
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+# Where the sound goes now (ahubhdmi or audiocodec), written with every .asoundrc: the `volume` shim follows this file,
+# not the screen, so a TV picture that stays on after a failed return never silences the speaker the route names.
+ROUTE_FILE=${BASEOS_AUDIO_ROUTE_FILE:-$RUN/audio-route}
+HDMI_FB_W=${BASEOS_HDMI_FB_W:-1280}
+HDMI_FB_H=${BASEOS_HDMI_FB_H:-720}
+HDMI_MODE=${BASEOS_HDMI_MODE:-1080p}
+if [ -n "${BASEOS_HDMI_PARAM:-}" ]; then
+  HDMI_PARAM=$BASEOS_HDMI_PARAM
+elif [ "$HDMI_MODE" = 720p ]; then
+  HDMI_PARAM="4 5 0 0 0x4 0x101 0 0 0 8"
+else
+  HDMI_PARAM="4 10 0 0 0x4 0x101 0 0 0 8"
+fi
+LCD_PARAM=${BASEOS_LCD_PARAM:-"1 0"}
+WAIT_STEPS=${BASEOS_HDMI_WAIT_STEPS:-60}
+WAIT_STEP_SECS=${BASEOS_HDMI_WAIT_STEP_SECS:-0.05}
+SETTLE_SECS=${BASEOS_HDMI_SETTLE_SECS:-0.15}
+UNBLANK_SETTLE=${BASEOS_HDMI_UNBLANK_SECS:-0.25}
+PANEL_RESET=${BASEOS_PANEL_RESET:-/sys/kernel/baseos_panel/reset}
+PANEL_UNSAFE=${BASEOS_PANEL_UNSAFE:-${PANEL_RESET%/reset}/allow_unsafe}
+
+log() { echo "baseos-hdmi: $*"; }
+reset_panel_refresh() {
+  [ -w "$PANEL_RESET" ] || return 0
+  if [ -r "$PANEL_UNSAFE" ]; then
+    _u=
+    IFS= read -r _u <"$PANEL_UNSAFE" 2>/dev/null || :
+    [ "$_u" = 1 ] && return 0
+  fi
+  if [ ! -r "$DISP_SYS" ] || ! lcd_output_active; then
+    return 0
+  fi
+  printf '1\n' >"$PANEL_RESET" 2>/dev/null || :
+}
+
+# disp/attr/sys, as the H700 kernel (4.9.170) prints it per enabled screen:
+#   screen 0:
+#   de_rate ... / the layer lines
+#   \thdmi output mode(10)\tfps:60.0\t1920x1080      (or \tlcd output\tbacklight( 50)\tfps:60.0\t 640x 480)
+# The size is "%4ux%4u": a 720 is " 720". Read without forks (sed/grep cost on the A53 at every boot and every poll).
+disp_line() { # kind (hdmi|lcd): prints the first output line of that kind, false when there is none
+  [ -r "$DISP_SYS" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *"$1 output"*) printf '%s\n' "$line"; return 0 ;;
+    esac
+  done <"$DISP_SYS"
+  return 1
+}
+# WxH at the end of an output line ("...fps:60.0\t1280x 720"), nothing when the line has none.
+line_size() {
+  rest=${1#*fps:}
+  [ "$rest" != "$1" ] || return 1
+  rest=${rest#*[!0-9.]}
+  old_ifs=$IFS
+  IFS=' x	'
+  # shellcheck disable=SC2086
+  set -- $rest
+  IFS=$old_ifs
+  case "${1:-}:${2:-}" in
+    [1-9]*:[1-9]*) ;;
+    *) return 1 ;;
+  esac
+  case "$1$2" in *[!0-9]*) return 1 ;; esac
+  printf '%sx%s\n' "$1" "$2"
+}
+
+hdmi_file_connected() {
+  f=$1
+  [ -r "$f" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in
+      ''|0) continue ;;
+      HDMI=0|hdmi=0) continue ;;
+      HDMI=[1-9]*|hdmi=[1-9]*) return 0 ;;
+      [1-9]*)
+        case "$line" in
+          *[!0-9]*) ;;
+          *) return 0 ;;
+        esac
+        ;;
+    esac
+  done <"$f"
+  return 1
+}
+
+hpd_readable() {
+  for cand in "$EXTCON/state" "$EXTCON/cable.0/state" "$EXTCON/cable.1/state" "$SWITCH_HDMI"; do
+    [ -r "$cand" ] && return 0
+  done
+  return 1
+}
+
+hdmi_connected() {
+  for cand in "$EXTCON/state" "$EXTCON/cable.0/state" "$EXTCON/cable.1/state" "$SWITCH_HDMI"; do
+    if hdmi_file_connected "$cand"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+hdmi_output_active() {
+  disp_line hdmi >/dev/null
+}
+
+# The built-in panel shows the picture: disp0 says lcd output and no screen says hdmi output.
+lcd_output_active() {
+  disp_line lcd >/dev/null && ! disp_line hdmi >/dev/null
+}
+
+hdmi_card_present() {
+  [ -r "$CARDS" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *ahubhdmi*) return 0 ;; esac
+  done <"$CARDS"
+  return 1
+}
+
+dispdbg_writable() {
+  for f in name command param start; do
+    [ -w "$DISPDBG/$f" ] || return 1
+  done
+  return 0
+}
+
+hw_ready() {
+  [ -x "$HW" ]
+}
+
+audio_route() {
+  if hdmi_output_active && hdmi_card_present; then
+    echo ahubhdmi
+  else
+    echo audiocodec
+  fi
+}
+
+panel_size_for_target() { # [explicit WxH]
+  if [ -n "${1:-}" ]; then
+    echo "$1"
+    return 0
+  fi
+  if [ -n "${BASEOS_PANEL_SIZE:-}" ]; then
+    echo "$BASEOS_PANEL_SIZE"
+    return 0
+  fi
+  case "${BASEOS_TARGET:-rg35xxplus}" in
+    rg28xx)                echo 480x640 ;;
+    rg34xx|rg34xxsp|rgsp)  echo 720x480 ;;
+    rgcubexx)              echo 720x720 ;;
+    *)                     echo 640x480 ;;
+  esac
+}
+
+# The TV's live size from disp/attr/sys (the kernel's "\thdmi output mode(N)\tfps:F\t%4ux%4u"), else the mode asked
+# for (sunxi disp_tv_mode 5 -> 1280x720, 10 -> 1920x1080).
+hdmi_out_size() {
+  if line=$(disp_line hdmi) && parsed=$(line_size "$line"); then
+    echo "$parsed"
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  set -- $HDMI_PARAM
+  if [ "${2:-10}" = 5 ]; then
+    echo 1280x720
+  else
+    echo 1920x1080
+  fi
+}
+
+write_route() { # ahubhdmi | audiocodec
+  mkdir -p "${ROUTE_FILE%/*}" 2>/dev/null
+  printf '%s\n' "$1" >"$ROUTE_FILE.tmp" 2>/dev/null && mv -f "$ROUTE_FILE.tmp" "$ROUTE_FILE" 2>/dev/null
+}
+
+# The player's .asoundrc for a route, from the card's template; rewritten only when it differs (a FAT write at every
+# boot for nothing, and alsa-lib reads it at the next open anyway). False, with the reason, when it could not be written.
+write_asoundrc() { # dest [template] [forced_route]
+  dest=$1
+  tmpl=${2:-}
+  route=${3:-$(audio_route)}
+  mkdir -p "${dest%/*}" 2>/dev/null || { log "warning: no folder for $dest"; return 1; }
+
+  if [ -n "$tmpl" ] && [ -r "$tmpl" ]; then
+    if [ "$route" = ahubhdmi ]; then
+      sed 's/slave\.pcm "pocket_codec"/slave.pcm "pocket_hdmi"/' "$tmpl" >"$dest.tmp" 2>/dev/null || { rm -f "$dest.tmp"; log "warning: could not write $dest.tmp"; return 1; }
+      if cmp -s "$dest.tmp" "$dest" 2>/dev/null; then
+        rm -f "$dest.tmp"
+      else
+        mv -f "$dest.tmp" "$dest" 2>/dev/null || { log "warning: could not write $dest"; return 1; }
+      fi
+    elif ! cmp -s "$tmpl" "$dest" 2>/dev/null; then
+      cp -f "$tmpl" "$dest.tmp" 2>/dev/null && mv -f "$dest.tmp" "$dest" 2>/dev/null || { rm -f "$dest.tmp"; log "warning: could not write $dest"; return 1; }
+    fi
+    write_route "$route" || log "warning: could not note the sound route in $ROUTE_FILE"
+    return 0
+  fi
+
+  if [ "$route" = ahubhdmi ]; then
+    dev=hw:ahubhdmi,0
+  else
+    dev=hw:audiocodec,0
+  fi
+  printf 'pcm.pipewire {\n    type plug\n    slave.pcm "%s"\n}\npcm.!default {\n    type plug\n    slave.pcm "pipewire"\n}\n' "$dev" >"$dest.tmp" 2>/dev/null &&
+    mv -f "$dest.tmp" "$dest" 2>/dev/null || { rm -f "$dest.tmp"; log "warning: could not write $dest"; return 1; }
+  write_route "$route" || log "warning: could not note the sound route in $ROUTE_FILE"
+}
+
+sync_volume() {
+  [ -x "$VOL" ] || return 0
+  "$VOL" restore >/dev/null 2>&1 || { log "warning: volume restore failed"; return 1; }
+}
+
+restore_panel_backlight() {
+  hw_ready || return 0
+  pct=$(cat "$STATE/brick-brightness" 2>/dev/null | tr -d ' \r\n')
+  case "$pct" in
+    ''|*[!0-9]*) pct=70 ;;
+  esac
+  [ "$pct" -gt 100 ] && pct=100
+  raw=$((pct * 255 / 100))
+  # A visible panel always beats a dark screen after returning from HDMI.
+  [ "$raw" -lt 32 ] && raw=96
+  "$HW" bl-set "$raw" >/dev/null 2>&1 || :
+}
+
+dispdbg_write_and_wait() { # hdmi | lcd
+  mode=$1
+  dispdbg_writable || return 1
+  if [ "$mode" = hdmi ]; then
+    param=$HDMI_PARAM
+    want=1
+  else
+    param=$LCD_PARAM
+    want=0
+  fi
+  printf '%s' disp0 >"$DISPDBG/name" 2>/dev/null || return 1
+  printf '%s' switch >"$DISPDBG/command" 2>/dev/null || return 1
+  printf '%s' "$param" >"$DISPDBG/param" 2>/dev/null || return 1
+  printf '%s' 1 >"$DISPDBG/start" 2>/dev/null || return 1
+  i=0
+  while [ "$i" -lt "$WAIT_STEPS" ]; do
+    now=0
+    hdmi_output_active && now=1
+    [ "$now" = "$want" ] && break
+    sleep "$WAIT_STEP_SECS"
+    i=$((i + 1))
+  done
+  [ "$SETTLE_SECS" != 0 ] && sleep "$SETTLE_SECS"
+  now=0
+  hdmi_output_active && now=1
+  [ "$now" = "$want" ]
+}
+
+# The built-in screen really shows the picture: fb0 has the panel's size, and disp0 says lcd output (never hdmi). Without
+# brick-hw or the status file nothing proves it, and nothing counts as proof (a missing file is not an LCD).
+lcd_confirmed() { # panel WxH
+  hw_ready || { log "LCD not confirmed: brick-hw missing ($HW)"; return 1; }
+  got=$("$HW" fb-size 2>/dev/null) || got=
+  [ "$got" = "$1" ] || { log "LCD not confirmed: fb0 is '${got:-unknown}', the panel needs $1"; return 1; }
+  if [ ! -r "$DISP_SYS" ]; then
+    log "LCD not confirmed: no display status ($DISP_SYS)"
+    return 1
+  fi
+  lcd_output_active || { log "LCD not confirmed: disp0 does not report lcd output"; return 1; }
+}
+
+switch_to_lcd() { # [asoundrc] [template] [panel_size]
+  asound=${1:-}
+  tmpl=${2:-}
+  psize=$(panel_size_for_target "${3:-}")
+  pw=${psize%x*}
+  ph=${psize#*x}
+  problems=
+
+  [ -w "$FB_BLANK" ] && printf '%s' 4 >"$FB_BLANK" 2>/dev/null || :
+  hw_ready && "$HW" fb-clear >/dev/null 2>&1 || :
+
+  if dispdbg_writable; then
+    dispdbg_write_and_wait lcd || problems="$problems disp0"
+  elif hdmi_output_active; then
+    problems="$problems dispdbg"
+  fi
+
+  if hw_ready; then
+    "$HW" fb-resize "$pw" "$ph" || problems="$problems fb-resize"
+    "$HW" disp-layer "$pw" "$ph" "$pw" "$ph" || problems="$problems disp-layer"
+  else
+    problems="$problems brick-hw"
+  fi
+  if [ -w "$FB_BLANK" ]; then
+    printf '%s' 0 >"$FB_BLANK" 2>/dev/null || problems="$problems unblank"
+  fi
+  [ "$UNBLANK_SETTLE" != 0 ] && sleep "$UNBLANK_SETTLE"
+  if hw_ready; then
+    "$HW" disp-layer "$pw" "$ph" "$pw" "$ph" || problems="$problems disp-layer-after-unblank"
+    restore_panel_backlight
+  fi
+
+  # The sound comes back to the handheld in any case: the speaker is never left on a route nobody hears.
+  if [ -n "$asound" ]; then
+    write_asoundrc "$asound" "$tmpl" audiocodec || problems="$problems asoundrc"
+  else
+    write_route audiocodec || problems="$problems audio-route"
+  fi
+  sync_volume || problems="$problems volume"
+  if [ -z "$problems" ] && lcd_confirmed "$psize"; then
+    reset_panel_refresh
+    log "restored LCD (${pw}x${ph}) and audiocodec route"
+    return 0
+  fi
+  log "LCD restore NOT confirmed (${pw}x${ph}):${problems:- no proof}"
+  return 1
+}
+
+switch_to_hdmi() { # [asoundrc] [template] [panel_size]
+  asound=${1:-}
+  tmpl=${2:-}
+  psize=$(panel_size_for_target "${3:-}")
+
+  # Pre-flight guards: never touch disp0 without confirmed HPD, writable dispdbg, and brick-hw.
+  if ! hdmi_connected; then
+    log "refusing HDMI switch: cable not connected"
+    [ -n "$asound" ] && write_asoundrc "$asound" "$tmpl" "$(audio_route)"
+    return 1
+  fi
+  if ! dispdbg_writable; then
+    log "refusing HDMI switch: dispdbg is not writable"
+    [ -n "$asound" ] && write_asoundrc "$asound" "$tmpl" "$(audio_route)"
+    return 1
+  fi
+  if ! hw_ready; then
+    log "refusing HDMI switch: brick-hw helper unavailable ($HW)"
+    [ -n "$asound" ] && write_asoundrc "$asound" "$tmpl" "$(audio_route)"
+    return 1
+  fi
+
+  [ -w "$FB_BLANK" ] && printf '%s' 4 >"$FB_BLANK" 2>/dev/null || :
+  "$HW" fb-clear >/dev/null 2>&1 || :
+  reset_panel_refresh
+
+  if ! dispdbg_write_and_wait hdmi; then
+    log "HDMI switch failed: disp0 did not report hdmi output; rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+
+  if ! "$HW" fb-resize "$HDMI_FB_W" "$HDMI_FB_H"; then
+    log "HDMI switch failed: fb-resize ${HDMI_FB_W}x${HDMI_FB_H} failed; rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+  got_fb=$("$HW" fb-size 2>/dev/null || true)
+  if [ "$got_fb" != "${HDMI_FB_W}x${HDMI_FB_H}" ]; then
+    log "HDMI switch failed: fb0 reported '${got_fb:-none}', expected ${HDMI_FB_W}x${HDMI_FB_H}; rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+
+  out_size=$(hdmi_out_size)
+  out_w=${out_size%x*}
+  out_h=${out_size#*x}
+  if ! "$HW" disp-layer "$HDMI_FB_W" "$HDMI_FB_H" "$out_w" "$out_h"; then
+    log "HDMI switch failed: disp-layer ${HDMI_FB_W}x${HDMI_FB_H}->${out_w}x${out_h} failed; rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+  [ -w "$FB_BLANK" ] && printf '%s' 0 >"$FB_BLANK" 2>/dev/null || :
+  [ "$UNBLANK_SETTLE" != 0 ] && sleep "$UNBLANK_SETTLE"
+  if ! "$HW" disp-layer "$HDMI_FB_W" "$HDMI_FB_H" "$out_w" "$out_h"; then
+    log "HDMI switch failed: disp-layer post-unblank did not stick; rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+
+  # Final verification: cable still connected, disp0 still on HDMI, and fb0 still 1280x720.
+  got_fb=$("$HW" fb-size 2>/dev/null || true)
+  if ! hdmi_connected || ! hdmi_output_active || [ "$got_fb" != "${HDMI_FB_W}x${HDMI_FB_H}" ]; then
+    log "HDMI switch failed post-check (fb=${got_fb:-none}); rolling back to LCD ($psize)"
+    switch_to_lcd "$asound" "$tmpl" "$psize" || :
+    return 1
+  fi
+
+  route=$(audio_route)
+  [ -n "$asound" ] && write_asoundrc "$asound" "$tmpl" "$route"
+  sync_volume
+  log "HDMI active: fb=${HDMI_FB_W}x${HDMI_FB_H} out=${out_w}x${out_h} audio=$route"
+  return 0
+}
+
+case "${1:-}" in
+  connected)
+    hdmi_connected
+    ;;
+  lcd-ok)
+    lcd_confirmed "$(panel_size_for_target "${2:-}")"
+    ;;
+  out-size)
+    hdmi_out_size
+    ;;
+  ready)
+    hpd_readable && dispdbg_writable && hw_ready
+    ;;
+  active)
+    hdmi_output_active
+    ;;
+  fb-size)
+    hw_ready || exit 1
+    "$HW" fb-size
+    ;;
+  audio-route)
+    audio_route
+    ;;
+  sync-audio)
+    [ $# -ge 2 ] || { echo "usage: baseos-hdmi sync-audio <asoundrc> [template] [route]" >&2; exit 2; }
+    write_asoundrc "$2" "${3:-}" "${4:-}"
+    ;;
+  switch)
+    target=${2:-}
+    case "$target" in
+      hdmi)
+        switch_to_hdmi "${3:-}" "${4:-}" "${5:-}"
+        ;;
+      lcd)
+        switch_to_lcd "${3:-}" "${4:-}" "${5:-}"
+        ;;
+      *)
+        echo "usage: baseos-hdmi switch <hdmi|lcd> [asoundrc] [template] [panel_size]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "usage: baseos-hdmi connected | ready | active | lcd-ok [panel_size] | out-size | fb-size | audio-route | sync-audio <asoundrc> [template] [route] | switch <hdmi|lcd> [asoundrc] [template] [panel_size]" >&2
+    exit 2
+    ;;
+esac

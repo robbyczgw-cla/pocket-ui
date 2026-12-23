@@ -1,0 +1,4 @@
+#!/bin/sh
+# bluetoothctl for pocket-ui's Bluetooth page on BaseOS. BaseOS keeps BlueZ's pairings on its own /data, so a pair, trust
+# or remove needs no copy on the card (the Brick's card keeps an archive; `brick-bluetooth save` is a no-op here).
+exec "${BASEOS_BT_CTL:-/usr/bin/bluetoothctl}" "$@"

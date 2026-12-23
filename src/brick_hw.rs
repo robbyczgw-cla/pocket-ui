@@ -32,6 +32,19 @@ const GPIO_EXPORT: &str = "sys/class/gpio/export";
 const MOTOR_PIN: &str = "sys/class/gpio/gpio227/value";
 const MOTOR_DIR: &str = "sys/class/gpio/gpio227/direction";
 const MOTOR_VOLTAGE_FILE: &str = "sys/class/motor/voltage";
+const MOTOR_PIN_TG5050: &str = "sys/class/gpio/gpio236/value";
+const MOTOR_DIR_TG5050: &str = "sys/class/gpio/gpio236/direction";
+const MOTOR_LEVEL_FILE: &str = "sys/class/motor/level";
+const MOTOR_MAX_SCALE_FILE: &str = "sys/class/motor/max_scale";
+
+/// Hardware interface for the handheld's vibration motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotorKind {
+    /// A133P boards (Brick, Smart Pro, Brick Pro): `gpio227` + optional `/sys/class/motor/voltage`.
+    A133p,
+    /// TG5050 (Smart Pro S): `gpio236` + `/sys/class/motor/level` (0..65535) + `/sys/class/motor/max_scale` (0..100).
+    Tg5050,
+}
 
 /// What `/sys/class/motor/voltage` takes, (weakest, strongest). `None` until the range is read on the Brick
 /// (`brick-hw motor-info`); `POCKETUI_MOTOR_VOLTAGE=min,max` tries one without a rebuild.
@@ -45,31 +58,63 @@ pub fn motor_voltage_range() -> Option<(u32, u32)> {
 /// The strongest request a core makes counts as "on" from here: below it the motor stays off (a tremor the motor cannot play).
 const MOTOR_FLOOR: u16 = 6000;
 
-/// The Brick's rumble motor.
+/// The TrimUI handheld's rumble motor.
 pub struct Motor {
     root: PathBuf,
+    kind: MotorKind,
     range: Option<(u32, u32)>,
     on: bool,
 }
 
 impl Motor {
-    /// The motor below `root`, if the Brick's pin can be reached (set up here when the start script has not).
+    /// The A133P motor below `root`, if the Brick's pin can be reached (set up here when the start script has not).
     pub fn open(root: &Path, range: Option<(u32, u32)>) -> Option<Motor> {
-        if !has(root, MOTOR_PIN) {
-            if !has(root, GPIO_EXPORT) {
-                return None;
+        Self::open_for(root, MotorKind::A133p, range)
+    }
+
+    /// Opens the rumble motor for a specific hardware platform (`A133p` vs `Tg5050`).
+    /// TG5050 never exports or writes A133P `gpio227`.
+    pub fn open_for(root: &Path, kind: MotorKind, range: Option<(u32, u32)>) -> Option<Motor> {
+        // A stale device override must never select the old motor pin on an A523.
+        let kind = if has(root, "sys/class/devfreq/1800000.gpu") || has(root, "sys/class/drm/card0-DSI-1/force_rotate") {
+            MotorKind::Tg5050
+        } else {
+            kind
+        };
+        match kind {
+            MotorKind::A133p => {
+                if !has(root, MOTOR_PIN) {
+                    if !has(root, GPIO_EXPORT) {
+                        return None;
+                    }
+                    put(root, GPIO_EXPORT, "227");
+                }
+                if has(root, MOTOR_DIR) {
+                    put(root, MOTOR_DIR, "out");
+                }
+                has(root, MOTOR_PIN).then(|| Motor { root: root.to_path_buf(), kind, range, on: false })
             }
-            put(root, GPIO_EXPORT, "227");
+            MotorKind::Tg5050 => {
+                if !has(root, MOTOR_PIN_TG5050) && has(root, GPIO_EXPORT) {
+                    put(root, GPIO_EXPORT, "236");
+                }
+                if has(root, MOTOR_DIR_TG5050) {
+                    put(root, MOTOR_DIR_TG5050, "out");
+                }
+                (has(root, MOTOR_PIN_TG5050) || has(root, MOTOR_LEVEL_FILE))
+                    .then(|| Motor { root: root.to_path_buf(), kind, range: None, on: false })
+            }
         }
-        if has(root, MOTOR_DIR) {
-            put(root, MOTOR_DIR, "out");
-        }
-        has(root, MOTOR_PIN).then(|| Motor { root: root.to_path_buf(), range, on: false })
     }
 
     /// The real one, or None on a computer.
     pub fn system() -> Option<Motor> {
-        Self::open(&system_root(), motor_voltage_range())
+        let kind = if crate::brick_profile::board() == Some(crate::brick_profile::Board::SmartProS) {
+            MotorKind::Tg5050
+        } else {
+            MotorKind::A133p
+        };
+        Self::open_for(&system_root(), kind, motor_voltage_range())
     }
 
     /// On at `magnitude` (0..65535 as a core asks, already scaled by the strength setting); 0 is off.
@@ -78,17 +123,47 @@ impl Motor {
             self.off();
             return true;
         }
-        if let (Some((lo, hi)), true) = (self.range, has(&self.root, MOTOR_VOLTAGE_FILE)) {
-            let v = lo as u64 + (hi - lo) as u64 * magnitude as u64 / 65535;
-            put(&self.root, MOTOR_VOLTAGE_FILE, &v.to_string());
+        match self.kind {
+            MotorKind::A133p => {
+                if let (Some((lo, hi)), true) = (self.range, has(&self.root, MOTOR_VOLTAGE_FILE)) {
+                    let v = lo as u64 + (hi - lo) as u64 * magnitude as u64 / 65535;
+                    put(&self.root, MOTOR_VOLTAGE_FILE, &v.to_string());
+                }
+                self.on = put(&self.root, MOTOR_PIN, "1");
+                self.on
+            }
+            MotorKind::Tg5050 => {
+                if has(&self.root, MOTOR_MAX_SCALE_FILE) {
+                    put(&self.root, MOTOR_MAX_SCALE_FILE, "100");
+                }
+                let mut wrote = false;
+                if has(&self.root, MOTOR_LEVEL_FILE) {
+                    wrote |= put(&self.root, MOTOR_LEVEL_FILE, &magnitude.to_string());
+                }
+                if has(&self.root, MOTOR_PIN_TG5050) {
+                    wrote |= put(&self.root, MOTOR_PIN_TG5050, "1");
+                }
+                self.on = wrote;
+                self.on
+            }
         }
-        self.on = put(&self.root, MOTOR_PIN, "1");
-        self.on
     }
 
     pub fn off(&mut self) {
         // Written even when we think it is off: a motor left on by a crashed game is worth a write.
-        put(&self.root, MOTOR_PIN, "0");
+        match self.kind {
+            MotorKind::A133p => {
+                put(&self.root, MOTOR_PIN, "0");
+            }
+            MotorKind::Tg5050 => {
+                if has(&self.root, MOTOR_LEVEL_FILE) {
+                    put(&self.root, MOTOR_LEVEL_FILE, "0");
+                }
+                if has(&self.root, MOTOR_PIN_TG5050) {
+                    put(&self.root, MOTOR_PIN_TG5050, "0");
+                }
+            }
+        }
         self.on = false;
     }
 }
@@ -145,15 +220,19 @@ pub struct Layout {
     pub each_light: bool,
     /// Off writes the driver's raw picture black (`black_frame`: the Brick's 23 LEDs).
     pub raw_frame: bool,
+    /// Uses `/sys/class/led_anim/enable` and turns off by writing `000000` + `max_scale=0` + `enable=0`
+    /// without writing `effect_<z>=0` (avoids the TG5050 effect=0 freeze quirk).
+    pub enable_file: bool,
+    /// The top of each colour channel in `effect_rgb_hex_<z>`: 60 on the A133P driver (the same scale as `max_scale`), 255 on the
+    /// TG5050 driver, whose colour takes the full `000000..ffffff` while `max_scale` alone sets the brightness.
+    pub channel_max: u8,
 }
 
 /// The Brick, read on the Brick (03.11.): one `max_scale` is all we write; `l` and `r` are halves of `lr` (the grips).
-pub const BRICK_LAYOUT: Layout = Layout { zones: &ZONES, also_off: &[], scales: &["max_scale"], each_light: true, raw_frame: true };
+pub const BRICK_LAYOUT: Layout = Layout { zones: &ZONES, also_off: &[], scales: &["max_scale"], each_light: true, raw_frame: true, enable_file: false, channel_max: LED_MAX as u8 };
 
 /// The Brick Pro from public sources, no project hardware (docs/TRIMUI-BRICK-PRO.md): `lr` the stick rings, `rear` the shoulders,
-/// `m` the top bar, `f1` `f2` the F keys (NextUI `platform.c`, spruceOS `BrickPro.sh`), each group with its own brightness file:
-/// `max_scale`, `max_scale_lr`, `max_scale_f1f2`, `max_scale_rear` (MinUI-Zero read `max_scale_rear` 40 off a Brick Pro, the shoulders
-/// stayed lit with every other scale 0). spruceOS names `l` and `r` for the single sticks: Off stops them too.
+/// `m` the top bar, `f1` `f2` the F keys, each group with its own brightness file: `max_scale`, `max_scale_lr`, `max_scale_f1f2`, `max_scale_rear`.
 pub const BRICK_PRO_LAYOUT: Layout = Layout {
     zones: &["lr", "m", "f1", "f2", "rear"],
     also_off: &["l", "r"],
@@ -161,12 +240,27 @@ pub const BRICK_PRO_LAYOUT: Layout = Layout {
     each_light: false,
     // How many LEDs its raw picture has is not known: Off leaves it alone (its effects and scales are what the firmware lights).
     raw_frame: false,
+    enable_file: false,
+    channel_max: LED_MAX as u8,
 };
 
-/// This device's layout: the Brick's unless start.sh named a Brick Pro (a computer and the tests: the Brick's).
+/// TrimUI Smart Pro S (TG5050): stick rings `l` and `r` plus logo `m`, single `max_scale`, and `enable`.
+/// Turning off writes `000000` + `max_scale=0` + `enable=0` without `effect_<z>=0` (which freezes the last colour).
+pub const SMART_PRO_S_LAYOUT: Layout = Layout {
+    zones: &["l", "r", "m"],
+    also_off: &[],
+    scales: &["max_scale"],
+    each_light: false,
+    raw_frame: false,
+    enable_file: true,
+    channel_max: 255,
+};
+
+/// This device's layout: Brick Pro, Smart Pro S, or default Brick layout.
 pub fn layout() -> Layout {
     match crate::brick_profile::board() {
         Some(crate::brick_profile::Board::BrickPro) => BRICK_PRO_LAYOUT,
+        Some(crate::brick_profile::Board::SmartProS) => SMART_PRO_S_LAYOUT,
         _ => BRICK_LAYOUT,
     }
 }
@@ -182,8 +276,15 @@ fn visible(pct: u8) -> u32 {
 pub enum Effect {
     Off,
     Static((u8, u8, u8)),
-    /// Slow breathing, for charging and a low battery.
-    Breath((u8, u8, u8)),
+    /// Slow breathing, for charging, low battery (1000 ms), or Desk charge candlelight (2800 ms).
+    Breath { rgb: (u8, u8, u8), duration_ms: u32 },
+}
+
+impl Effect {
+    /// Standard breathing effect at the firmware's 1000 ms cycle (battery charging / low battery).
+    pub const fn breath(rgb: (u8, u8, u8)) -> Self {
+        Effect::Breath { rgb, duration_ms: 1000 }
+    }
 }
 
 /// What the lights do: an effect at a brightness step (percent 0..=100).
@@ -218,13 +319,22 @@ pub fn leds_present(root: &Path) -> bool {
 /// `leds_present` for a layout: the driver and its zones (the Brick: `lr`, as always; another board: any of its colour zones).
 pub fn leds_present_on(root: &Path, layout: Layout) -> bool {
     let zones: &[&str] = if layout == BRICK_LAYOUT { &["lr"] } else { layout.zones };
-    has(root, &format!("{LED_DIR}/effect_enable"))
-        && zones.iter().any(|z| has(root, &format!("{LED_DIR}/effect_{z}")))
-        && crate::brick_profile::board().is_none_or(|b| b.leds())
+    let has_enable = has(root, &format!("{LED_DIR}/effect_enable"))
+        || (layout.enable_file && has(root, &format!("{LED_DIR}/enable")));
+    let has_zone = zones.iter().any(|z| {
+        has(root, &format!("{LED_DIR}/effect_{z}"))
+            || (layout.enable_file && has(root, &format!("{LED_DIR}/effect_rgb_hex_{z}")))
+    });
+    has_enable && has_zone && crate::brick_profile::board().is_none_or(|b| b.leds())
 }
 
 fn hex(c: (u8, u8, u8)) -> String {
-    let ch = |v: u8| (v as u32 * LED_MAX + 127) / 255;
+    hex_on(c, LED_MAX as u8)
+}
+
+/// `c` as the driver's `RRGGBB`, each channel scaled to `0..=max` (`Layout::channel_max`).
+fn hex_on(c: (u8, u8, u8), max: u8) -> String {
+    let ch = |v: u8| (v as u32 * max as u32 + 127) / 255;
     format!("{:02x}{:02x}{:02x}", ch(c.0), ch(c.1), ch(c.2))
 }
 
@@ -243,10 +353,10 @@ pub fn led_writes_on(layout: Layout, look: Look, custom: Option<Lights>) -> Vec<
     let custom = custom.filter(|_| layout.each_light);
     let p = |name: &str| format!("{LED_DIR}/{name}");
     let mut w = vec![(p("effect_enable"), "0".to_string())];
-    let (mode, colour) = match look.effect {
-        Effect::Off => (0, (0, 0, 0)),
-        Effect::Static(c) => (4, c),
-        Effect::Breath(c) => (2, c),
+    let (mode, colour, effect_ms) = match look.effect {
+        Effect::Off => (0, (0, 0, 0), Speed::Normal.millis()),
+        Effect::Static(c) => (4, c, Speed::Normal.millis()),
+        Effect::Breath { rgb, duration_ms } => (2, rgb, duration_ms.max(100)),
     };
     let custom = custom.filter(|l| mode != 0 && *l != Lights::default());
     PAGE_PERCENT.store(look.percent, std::sync::atomic::Ordering::SeqCst);
@@ -263,12 +373,25 @@ pub fn led_writes_on(layout: Layout, look: Look, custom: Option<Lights>) -> Vec<
         (k(c.0), k(c.1), k(c.2))
     };
     let zone = |w: &mut Vec<(String, String)>, z: &str, mode: u8, rgb: (u8, u8, u8), ms: u32| {
-        w.push((p(&format!("effect_rgb_hex_{z}")), hex(rgb)));
+        w.push((p(&format!("effect_rgb_hex_{z}")), hex_on(rgb, layout.channel_max)));
         w.push((p(&format!("effect_duration_{z}")), ms.to_string()));
         w.push((p(&format!("effect_cycles_{z}")), "-1".to_string()));
         w.push((p(&format!("effect_{z}")), mode.to_string()));
     };
-    let normal = Speed::Normal.millis();
+    if mode == 0 && layout.enable_file {
+        // TG5050 quirk: writing effect_<z>=0 freezes the last displayed colour.
+        // Zero each zone's RGB hex, max_scale, effect_enable and enable instead.
+        for &z in layout.zones {
+            w.push((p(&format!("effect_rgb_hex_{z}")), "000000".to_string()));
+        }
+        for z in layout.scales {
+            w.push((p(z), "0".to_string()));
+        }
+        w.push((p("effect_enable"), "0".to_string()));
+        w.push((p("enable"), "0".to_string()));
+        w.push((p("anim_frames_enable"), "0".to_string()));
+        return w;
+    }
     if mode == 0 {
         for z in layout.also_off {
             w.push((p(&format!("effect_{z}")), "0".to_string()));
@@ -280,8 +403,8 @@ pub fn led_writes_on(layout: Layout, look: Look, custom: Option<Lights>) -> Vec<
                 let (m, c) = l.zones[i].resolve(mode, colour, look.percent);
                 zone(&mut w, z, m, c, l.zones[i].speed.millis())
             }
-            (Some(_), None) => zone(&mut w, z, mode, dim(colour, look.percent), normal),
-            (None, _) => zone(&mut w, z, mode, colour, normal),
+            (Some(_), None) => zone(&mut w, z, mode, dim(colour, look.percent), effect_ms),
+            (None, _) => zone(&mut w, z, mode, colour, effect_ms),
         }
     }
     // The grips are the driver's `l` and `r` zones, written after `lr` so a choice for one grip wins over the pair.
@@ -298,6 +421,9 @@ pub fn led_writes_on(layout: Layout, look: Look, custom: Option<Lights>) -> Vec<
     }
     // Off is off: the driver's own effects stop too (the firmware's boot breathing, white with green F keys, never came back down).
     w.push((p("effect_enable"), if mode == 0 { "0" } else { "1" }.to_string()));
+    if layout.enable_file {
+        w.push((p("enable"), if mode == 0 { "0" } else { "1" }.to_string()));
+    }
     // And its raw picture: what stays in `frame_hex` glows on past the effects.
     if mode == 0 {
         w.push((p("anim_frames_enable"), "0".to_string()));
@@ -334,7 +460,7 @@ pub fn apply_look_on(root: &Path, layout: Layout, look: Look) -> bool {
     apply_look_on_with_override(root, layout, look, led_override_off())
 }
 
-fn apply_look_on_with_override(root: &Path, layout: Layout, look: Look, override_off: bool) -> bool {
+pub fn apply_look_on_with_override(root: &Path, layout: Layout, look: Look, override_off: bool) -> bool {
     if !leds_present_on(root, layout) {
         return false;
     }
@@ -347,6 +473,18 @@ fn apply_look_on_with_override(root: &Path, layout: Layout, look: Look, override
     true
 }
 
+/// Desk charge warm candlelight look for TrimUI Brick / Brick Pro: native kernel `Effect::Breath`
+/// at a slow 2800 ms cycle and dimmed bedside brightness (0% CPU overhead).
+pub fn candlelight_look() -> Look {
+    Look::of(
+        Effect::Breath {
+            rgb: crate::led_ambient::CANDLE_BRICK_RGB,
+            duration_ms: crate::led_ambient::CANDLE_BRICK_DURATION_MS,
+        },
+        crate::led_ambient::CANDLE_BRICK_PERCENT,
+    )
+}
+
 /// At or under this charge, without a charger, the lights breathe red.
 pub const LOW_PERCENT: u8 = 15;
 
@@ -357,9 +495,9 @@ pub fn battery_look(s: Option<&Sample>, percent: u8) -> Look {
     let effect = if s.full {
         Effect::Static((60, 220, 90))
     } else if s.charging {
-        Effect::Breath((255, 140, 30))
+        Effect::breath((255, 140, 30))
     } else if s.capacity <= LOW_PERCENT {
-        Effect::Breath((255, 30, 20))
+        Effect::breath((255, 30, 20))
     } else {
         Effect::Off
     };
@@ -885,7 +1023,7 @@ impl LightPref {
         if self.glow == Glow::Battery {
             let (mode, colour) = match battery_now().map(|l| l.effect) {
                 Some(Effect::Static(c)) => (4, c),
-                Some(Effect::Breath(c)) => (2, c),
+                Some(Effect::Breath { rgb, .. }) => (2, rgb),
                 _ => (0, (0, 0, 0)),
             };
             return (mode, (k(colour.0), k(colour.1), k(colour.2)));
@@ -1099,6 +1237,7 @@ mod tests {
         for z in ["l", "r", "lr", "m", "f1", "f2"] {
             mk(&format!("sys/class/led_anim/effect_{z}"), "0\n");
             mk(&format!("sys/class/led_anim/effect_rgb_hex_{z}"), "000000\n");
+            mk(&format!("sys/class/led_anim/effect_duration_{z}"), "1000\n");
             mk(&format!("sys/class/led_anim/effect_cycles_{z}"), "0\n");
         }
         d
@@ -1185,7 +1324,7 @@ mod tests {
     #[test]
     fn off_is_dark_and_breath_is_breath() {
         let d = brick_tree("brick-led-off");
-        apply_look(&d, Look::of(Effect::Breath((255, 140, 30)), 100));
+        apply_look(&d, Look::of(Effect::breath((255, 140, 30)), 100));
         assert_eq!(read(&d, "sys/class/led_anim/effect_m"), "2");
         assert_eq!(read(&d, "sys/class/led_anim/max_scale"), "60");
         apply_look(&d, Look::OFF);
@@ -1282,12 +1421,12 @@ mod tests {
     #[test]
     fn the_battery_look_shows_charging_full_and_low_and_otherwise_rests() {
         let look = |s: Sample| battery_look(Some(&s), 50).effect;
-        assert!(matches!(look(sample(40, true, false)), Effect::Breath((255, 140, 30))), "charging");
+        assert!(matches!(look(sample(40, true, false)), Effect::Breath { rgb: (255, 140, 30), duration_ms: 1000 }), "charging");
         assert!(matches!(look(sample(100, false, true)), Effect::Static((60, 220, 90))), "full");
-        assert!(matches!(look(sample(12, false, false)), Effect::Breath((255, 30, 20))), "low");
-        assert_eq!(look(sample(15, false, false)), Effect::Breath((255, 30, 20)), "at the limit");
+        assert!(matches!(look(sample(12, false, false)), Effect::Breath { rgb: (255, 30, 20), duration_ms: 1000 }), "low");
+        assert_eq!(look(sample(15, false, false)), Effect::breath((255, 30, 20)), "at the limit");
         assert_eq!(look(sample(16, false, false)), Effect::Off, "all well: dark");
-        assert!(matches!(look(sample(5, true, false)), Effect::Breath((255, 140, 30))), "a charger beats low");
+        assert!(matches!(look(sample(5, true, false)), Effect::Breath { rgb: (255, 140, 30), duration_ms: 1000 }), "a charger beats low");
         assert_eq!(battery_look(None, 50).effect, Effect::Off, "no battery reading: dark, not a guess");
     }
 
@@ -1378,7 +1517,7 @@ mod tests {
         set_battery_now(Some(Look::of(Effect::Off, 50)));
         let w = led_writes_with(look, Some(l));
         assert_eq!((get(&w, "effect_f1").as_deref(), get(&w, "effect_m").as_deref()), (Some("0"), Some("4")));
-        set_battery_now(Some(Look::of(Effect::Breath((255, 140, 30)), 50)));
+        set_battery_now(Some(Look::of(Effect::breath((255, 140, 30)), 50)));
         let w = led_writes_with(look, Some(l));
         assert_eq!(get(&w, "effect_f2").as_deref(), Some("2"), "charging: the F keys breathe");
         let dark = l.battery_only();
@@ -1531,6 +1670,81 @@ mod tests {
     }
 
     #[test]
+    fn brick_candlelight_uses_hardware_breath_with_zero_polling_and_low_scale() {
+        // TrimUI Brick layout: all 4 zones get native kernel Effect::Breath (2) at 2800 ms, low bedside scale <= 30.
+        let brick = brick_tree("brick-candle-breath");
+        let look = candlelight_look();
+        assert!(!look.custom, "candlelight overrides per-LED custom zones cleanly");
+        assert!(apply_look_on_with_override(&brick, BRICK_LAYOUT, look, false));
+        for z in ZONES {
+            assert_eq!(read(&brick, &format!("sys/class/led_anim/effect_{z}")), "2", "{z} uses kernel Breath");
+            assert_eq!(read(&brick, &format!("sys/class/led_anim/effect_duration_{z}")), "2800", "{z} slow 2.8 s cycle");
+            assert_eq!(read(&brick, &format!("sys/class/led_anim/effect_cycles_{z}")), "-1", "{z} endless kernel breath");
+        }
+        let scale: u32 = read(&brick, "sys/class/led_anim/max_scale").parse().unwrap();
+        assert!(scale > 0 && scale <= 30, "bedside max_scale must be dim (<= 30), got {scale}");
+        assert_eq!(read(&brick, "sys/class/led_anim/effect_enable"), "1");
+
+        // TrimUI Brick Pro layout: all 5 zones + all 4 max_scale* files are set cleanly.
+        let pro = brick_tree("brickpro-candle-breath");
+        for f in ["effect_rear", "effect_rgb_hex_rear", "effect_duration_rear", "effect_cycles_rear"] {
+            std::fs::write(pro.join(format!("sys/class/led_anim/{f}")), "0\n").unwrap();
+        }
+        for s in ["max_scale_lr", "max_scale_f1f2", "max_scale_rear"] {
+            std::fs::write(pro.join(format!("sys/class/led_anim/{s}")), "0\n").unwrap();
+        }
+        assert!(apply_look_on_with_override(&pro, BRICK_PRO_LAYOUT, look, false));
+        for z in ["lr", "m", "f1", "f2", "rear"] {
+            assert_eq!(read(&pro, &format!("sys/class/led_anim/effect_{z}")), "2", "Brick Pro {z} uses kernel Breath");
+            assert_eq!(read(&pro, &format!("sys/class/led_anim/effect_duration_{z}")), "2800", "Brick Pro {z} slow 2.8 s cycle");
+        }
+        for s in BRICK_PRO_LAYOUT.scales {
+            let sc: u32 = read(&pro, &format!("sys/class/led_anim/{s}")).parse().unwrap();
+            assert!(sc > 0 && sc <= 30, "Brick Pro {s} must be dim (<= 30), got {sc}");
+        }
+    }
+
+    #[test]
+    fn fn_switch_blackout_beats_ambient_and_candlelight_on_brick_and_pro() {
+        let brick = brick_tree("brick-fn-beats-candle");
+        let pro = brick_tree("brickpro-fn-beats-candle");
+        for f in ["effect_rear", "effect_rgb_hex_rear", "effect_duration_rear", "effect_cycles_rear"] {
+            std::fs::write(pro.join(format!("sys/class/led_anim/{f}")), "0\n").unwrap();
+        }
+        for s in ["max_scale_lr", "max_scale_f1f2", "max_scale_rear"] {
+            std::fs::write(pro.join(format!("sys/class/led_anim/{s}")), "60\n").unwrap();
+        }
+
+        let ambient = Look::of(Effect::Static((120, 210, 255)), 75);
+        let candle = candlelight_look();
+
+        for (name, root, lay) in [("brick", &brick, BRICK_LAYOUT), ("brick-pro", &pro, BRICK_PRO_LAYOUT)] {
+            for (kind, look) in [("ambient", ambient), ("candlelight", candle)] {
+                assert!(apply_look_on_with_override(root, lay, look, true));
+                assert_eq!(read(root, "sys/class/led_anim/effect_enable"), "0", "{name}/{kind}: FN switch disables effects");
+                for z in lay.zones {
+                    assert_eq!(read(root, &format!("sys/class/led_anim/effect_{z}")), "0", "{name}/{kind}: {z} off");
+                }
+                for s in lay.scales {
+                    assert_eq!(read(root, &format!("sys/class/led_anim/{s}")), "0", "{name}/{kind}: {s} zero");
+                }
+                if lay.raw_frame {
+                    assert_eq!(read(root, "sys/class/led_anim/frame_hex"), black_frame().trim());
+                }
+                // Release FN switch: exact look returns cleanly.
+                assert!(apply_look_on_with_override(root, lay, look, false));
+                assert_eq!(read(root, "sys/class/led_anim/effect_enable"), "1", "{name}/{kind}: release restores effects");
+                let expected_mode = match look.effect {
+                    Effect::Static(_) => "4",
+                    Effect::Breath { .. } => "2",
+                    Effect::Off => "0",
+                };
+                assert_eq!(read(root, "sys/class/led_anim/effect_lr"), expected_mode);
+            }
+        }
+    }
+
+    #[test]
     fn fkeys_keep_defaults_round_trip_every_action_and_preserve_legacy_json() {
         let d = TestDir::new("brick-fkeys-all");
         std::fs::create_dir_all(&*d).unwrap();
@@ -1554,5 +1768,101 @@ mod tests {
         // Unknown future values fall back safely to Save / Load defaults.
         std::fs::write(d.join(FKEYS_FILE), r#"{"f1":"future_mode","f2":"unknown"}"#).unwrap();
         assert_eq!(FKeys::load(&d), FKeys { f1: FKey::Save, f2: FKey::Load });
+    }
+
+    #[test]
+    fn smart_pro_s_layout_turns_off_with_zero_rgb_scale_and_enable_without_effect_zero() {
+        let d = TestDir::new("smartpros-leds");
+        let anim = d.join(LED_DIR);
+        std::fs::create_dir_all(&anim).unwrap();
+        for f in [
+            "enable", "effect_enable", "max_scale", "anim_frames_enable",
+            "effect_l", "effect_rgb_hex_l", "effect_duration_l", "effect_cycles_l",
+            "effect_r", "effect_rgb_hex_r", "effect_duration_r", "effect_cycles_r",
+            "effect_m", "effect_rgb_hex_m", "effect_duration_m", "effect_cycles_m",
+        ] {
+            std::fs::write(anim.join(f), "4\n").unwrap();
+        }
+        assert!(leds_present_on(&d, SMART_PRO_S_LAYOUT));
+
+        // Turning on writes l, r, m static colour plus max_scale and enable=1. The TG5050 driver takes full 0..255 colour channels
+        // (max_scale alone dims): a colour scaled to the A133P's 0..60 would glow at about a seventh of its brightness.
+        assert!(apply_look_on(&d, SMART_PRO_S_LAYOUT, Look::of(Effect::Static((255, 0, 0)), 50)));
+        for z in ["l", "r", "m"] {
+            assert_eq!(read(&d, &format!("{LED_DIR}/effect_rgb_hex_{z}")), "ff0000", "{z}");
+            assert_eq!(read(&d, &format!("{LED_DIR}/effect_{z}")), "4", "{z}");
+        }
+        assert_eq!(read(&d, &format!("{LED_DIR}/max_scale")), "40");
+        assert_eq!(read(&d, &format!("{LED_DIR}/enable")), "1");
+
+        // Turning off MUST write 000000 + max_scale=0 + enable=0 and NEVER write effect_<z>=0 (TG5050 freeze quirk).
+        let off_writes = led_writes_on(SMART_PRO_S_LAYOUT, Look::OFF, None);
+        for z in ["l", "r", "m"] {
+            assert!(
+                !off_writes.iter().any(|(k, _)| k == &format!("{LED_DIR}/effect_{z}")),
+                "effect_{z}=0 freezes the last colour on TG5050: {off_writes:?}"
+            );
+        }
+        assert!(apply_look_on(&d, SMART_PRO_S_LAYOUT, Look::OFF));
+        for z in ["l", "r", "m"] {
+            assert_eq!(read(&d, &format!("{LED_DIR}/effect_rgb_hex_{z}")), "000000", "{z}");
+            assert_eq!(read(&d, &format!("{LED_DIR}/effect_{z}")), "4", "effect_{z} untouched on Off");
+        }
+        assert_eq!(read(&d, &format!("{LED_DIR}/max_scale")), "0");
+        assert_eq!(read(&d, &format!("{LED_DIR}/effect_enable")), "0");
+        assert_eq!(read(&d, &format!("{LED_DIR}/enable")), "0");
+    }
+
+    #[test]
+    fn led_colour_channels_span_each_drivers_own_range() {
+        let teal = Look::of(Effect::Static((60, 120, 255)), 100);
+        let colour = |layout: Layout| {
+            led_writes_on(layout, teal, None).into_iter().find(|(k, _)| k == &format!("{LED_DIR}/effect_rgb_hex_m")).map(|(_, v)| v)
+        };
+        // A133P boards: colour channels on the driver's 0..60 scale, as before.
+        assert_eq!(colour(BRICK_LAYOUT).as_deref(), Some("0e1c3c"));
+        assert_eq!(colour(BRICK_PRO_LAYOUT).as_deref(), Some("0e1c3c"));
+        // TG5050: the colour as it is; brightness through max_scale only.
+        assert_eq!(colour(SMART_PRO_S_LAYOUT).as_deref(), Some("3c78ff"));
+        let scale = led_writes_on(SMART_PRO_S_LAYOUT, teal, None).into_iter().find(|(k, _)| k == &format!("{LED_DIR}/max_scale")).map(|(_, v)| v);
+        assert_eq!(scale.as_deref(), Some("60"));
+    }
+
+    #[test]
+    fn tg5050_motor_uses_gpio236_level_max_scale_and_never_touches_gpio227() {
+        let d = TestDir::new("smartpros-motor");
+        let mk = |rel: &str, v: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        mk("sys/class/gpio/export", "none\n");
+        mk("sys/class/gpio/gpio227/value", "untouched\n");
+        mk("sys/class/gpio/gpio227/direction", "untouched\n");
+        mk("sys/class/gpio/gpio236/value", "0\n");
+        mk("sys/class/gpio/gpio236/direction", "in\n");
+        mk("sys/class/motor/level", "0\n");
+        mk("sys/class/motor/max_scale", "50\n");
+
+        mk("sys/class/devfreq/1800000.gpu/max_freq", "600000000");
+        let mut stale = Motor::open(&d, None).unwrap();
+        assert!(stale.on(45000));
+        assert_eq!(read(&d, MOTOR_PIN_TG5050), "1");
+        stale.off();
+        let mut m = Motor::open_for(&d, MotorKind::Tg5050, Some((500_000, 2_200_000))).unwrap();
+        assert_eq!(read(&d, MOTOR_DIR_TG5050), "out");
+        assert!(m.on(45000));
+        assert_eq!(read(&d, MOTOR_PIN_TG5050), "1");
+        assert_eq!(read(&d, MOTOR_LEVEL_FILE), "45000");
+        assert_eq!(read(&d, MOTOR_MAX_SCALE_FILE), "100");
+        assert_eq!(read(&d, MOTOR_PIN), "untouched", "A133P gpio227 must NEVER be touched on TG5050");
+        assert_eq!(read(&d, MOTOR_DIR), "untouched", "A133P gpio227 direction must NEVER be touched on TG5050");
+        assert_eq!(read(&d, GPIO_EXPORT), "none", "existing gpio236 must not trigger export");
+
+        m.off();
+        assert_eq!(read(&d, MOTOR_PIN_TG5050), "0");
+        assert_eq!(read(&d, MOTOR_LEVEL_FILE), "0");
+        drop(m);
+        assert_eq!(read(&d, MOTOR_PIN), "untouched");
     }
 }

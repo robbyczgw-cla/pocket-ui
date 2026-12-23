@@ -6,7 +6,7 @@ page can be tapped too. Built-in player cores include mGBA and armGBA (GB/GBC/GB
 Famicom Disk System), bsnes (SNES), Gearsystem (Master System/Game Gear), ClownMDEmu (Mega Drive),
 PicoDrive (32X), Beetle WonderSwan, Stella (Atari 2600), Beetle PCE Fast (PC Engine and PC Engine CD), Beetle NGP (Neo Geo Pocket/Color), Handy (Atari Lynx), PCSX ReARMed ([PlayStation](#playstation)),
 YabaSanshiro (Saturn), melonDS DS and DSperate (Nintendo DS), PPSSPP (PSP), Mupen64Plus-Next (N64) and Flycast
-(Dreamcast). Heavier systems like PS2, GameCube, Wii, 3DS and Xbox launch straight into installed
+(Dreamcast). PS2, GameCube, Wii, 3DS, Xbox and arcade games launch straight into installed
 [emulator apps](#games-in-other-emulator-apps). No games, BIOS files or keys are included.
 
 The guide on the device (Settings → Help & tools → **Manual**) covers the everyday things: [pocket-ui on your Android
@@ -131,7 +131,7 @@ PlayStation runs inside pocket-ui's built-in player on **PCSX ReARMed**:
 
 ## Games in other emulator apps
 
-PS2, GameCube, Wii, 3DS and Xbox games sit right on your shelf and launch straight into their dedicated Android apps.
+PS2, GameCube, Wii, 3DS, Xbox and arcade games sit right on your shelf and launch straight into their dedicated Android apps.
 Exit the game there and you're right back on your shelf (Continue covers pocket-ui's own player only):
 
 | System | Folder and files | App | Where to get it | Once in the app |
@@ -140,6 +140,7 @@ Exit the game there and you're right back on your shelf (Continue covers pocket-
 | GameCube and Wii | `gamecube`, `wii`: `.rvz`, `.iso`, `.gcm`, `.gcz`, `.ciso`, `.wbfs`. GameCube also reads `.m3u` and Wii reads `.wad`. | Dolphin | F-Droid, Google Play or dolphin-emu.org | Set up its pad, touch buttons and picture once (below) |
 | 3DS | `3ds`: `.3ds`, `.cci`, `.cxi`, `.3dsx` | Azahar | azahar-emu.org or Google Play | Complete first-start data folder setup |
 | Xbox | `xbox`: `.iso` (also `.xiso.iso`) | hakuX | github.com/rfandango/hakuX, Releases | Pick your Xbox games folder |
+| Arcade and Neo Geo | `arcade`, `mame`, `fbneo`, `neogeo`, `cps1`, `cps2`, `cps3`: `.zip` | RetroArch | retroarch.com | Download the **MAME** core for `arcade` and `mame`, the **FinalBurn Neo** core for the other folders |
 
 **Setting up an emulator app.** Dolphin, NetherSX2, DuckStation and Azahar don't take settings from pocket-ui, so
 pocket-ui shows a quick one-time setup card before your first game in each of them, with the app's own English menu
@@ -196,8 +197,9 @@ search; the lower screen then shows what it showed before. A TV or a monitor nev
 
 **In pocket-ui's own player** the lower screen goes dark while you play, so nothing glows or distracts you. Press
 **HOME** and it shows your game in its console with a **Continue** button: tap it to jump back in. Your pad stays with
-the game the whole time. With Lower screen off it stays dark. DS and 3DS games in pocket-ui's player still use both
-screens, with the touch screen below: Lower screen off only hides the table.
+the game the whole time. With Lower screen off it stays dark. DS games in pocket-ui's player still use both
+screens, with the touch screen below: Lower screen off only hides the table. 3DS games play in the Azahar app, which has
+its own second-screen setting (below).
 
 **While you play.** Settings → Screen & sound → **While playing** keeps the lower screen useful during a game. Choose
 **Console desk** to open on the game's deck: your first four save slots with their pictures and when you saved, and big
@@ -334,9 +336,9 @@ Good to know: some handhelds keep **HOME** for Android (**SELECT + START** still
 
 Android deletes an app's private data when you uninstall it. Settings → System → **Save backup** protects your progress with both an automatic visible folder mirror and single-file ZIP backups:
 
-- **Save mirror:** mirrors built-in player saves, save states and central settings (layout, theme, language, favourites, stickers, per-game picture options, cheat switches and emulator choices, never tokens or passwords, and never the downloaded cheat database, which you can download again) into a visible `pocket-ui/` folder on internal storage (`/storage/emulated/0/pocket-ui/`) or a removable memory card. Writes use atomic temp-file, fsync and rename steps, never follow symlinks, and never overwrite a newer or conflicting save. Ideal for Syncthing or copying to a computer.
+- **Save mirror:** mirrors built-in player saves, save states and central settings (layout, theme, language, favourites, stickers, per-game picture options, cheat switches and emulator choices, never tokens or passwords, and never the downloaded cheat database, which you can download again) into a visible `pocket-ui/` folder on internal storage (`/storage/emulated/0/pocket-ui/`) or a removable memory card. Writes use atomic temp-file, fsync and rename steps, never follow symlinks, and never overwrite a newer or conflicting save. A file from before a reinstall, or one changed from outside, is copied to a dated folder in `pocket-ui/earlier-saves/` before a newer one takes its place. Ideal for Syncthing or copying to a computer.
 - **Emulator app saves:** takes read-safe snapshot copies of visible Android save folders from **Dolphin** (GC/Wii), **DuckStation** (PS1), **PPSSPP** (PSP), **NetherSX2 / AetherSX2** (PS2) and **Azahar / Citra** (3DS) into `pocket-ui/standalone-saves/<emulator>/` without locking or modifying any running emulator. Missing emulator folders are skipped cleanly.
-- **Fresh-install restore and Restore from folder:** on a fresh install (after a reset or on a new Android handheld) with access to all files enabled, pocket-ui detects an existing `pocket-ui/` folder and safely restores saves, save states and settings without overwriting anything newer. You can also trigger **Mirror now** or **Restore from folder** at any time.
+- **Fresh-install restore and Restore from folder:** on a fresh install (after a reset or on a new Android handheld) with access to all files enabled, pocket-ui detects an existing `pocket-ui/` folder and safely restores saves, save states and settings without overwriting anything newer. If you allow the access later, after playing some games, the missing saves come back then; games you already played keep their new saves, and the earlier ones go to `pocket-ui/earlier-saves/`. You can also trigger **Mirror now** or **Restore from folder** at any time.
 - **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures) into one `pocket-ui-saves-<date>.zip`, wherever you choose in Android's file picker (device storage, a memory card or a cloud folder; it stops cleanly if a file disappears while it packs).
 - **Import saves:** reads such a ZIP file back. Games without saves here get theirs straight away; where saves already exist you choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**. Nothing is overwritten without asking, and a backup that was cut off while it was written (or misses files it lists) is not used at all.
 
@@ -383,7 +385,7 @@ that opens our Discord on your phone) and **Licences**.
 **Every built-in core ships inside the APK**, from 8-bit through PS1 and Saturn plus PSP (with PPSSPP's system files), DS,
 N64 and Dreamcast. Nothing extra needs downloading. No games or console BIOS files are included.
 
-GameCube, Wii and 3DS play in their [emulator apps](#games-in-other-emulator-apps). This version of pocket-ui has no
+GameCube, Wii, 3DS, PS2, Xbox and arcade games play in their [emulator apps](#games-in-other-emulator-apps). This version of pocket-ui has no
 download of its own for them, so **Runs on** only offers the apps on your handheld. A choice of pocket-ui's own player
 saved for one of them on an earlier test build stays visible on that page with a line on how to pick an app again.
 GameCube and Wii keep separate choices: picking an app for GameCube also covers Wii until you choose something else for

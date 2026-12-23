@@ -2,6 +2,12 @@
 /// OS adapters used at I/O boundaries; UI and matching logic stay shared.
 pub mod platform;
 pub mod control;
+/// Shared i3/Sway IPC server framing, criteria matching and output-event push (`pocket-fb`, `pocket-kwin`).
+#[cfg(target_os = "linux")]
+pub mod sway_ipc_server;
+/// Window-manager-agnostic dual-screen and window-control contract (`sway_ipc_server`).
+#[cfg(target_os = "linux")]
+pub mod wm_contract;
 pub mod proc;
 pub mod frame;
 /// The rows a frame changed, for the Brick's partial upload (`pocket-fb`).
@@ -93,6 +99,7 @@ pub mod report_redact;
 pub mod report_phone;
 pub mod report;
 pub mod palette;
+pub mod custom_theme;
 pub mod kit;
 /// Where a page's main pictures stand, for tests/brick_proportions.rs (off unless POCKETUI_SHARES is set).
 pub mod shares;
@@ -137,6 +144,10 @@ pub mod manual_pdf;
 pub mod manual_view;
 /// Game table: per-game manual, local guides, game note and reading bookmarks.
 pub mod game_table;
+/// Shared dual-screen live map and strategy guide engine (viewport, walkthrough parser, 2-image LRU cache).
+pub mod live_guide;
+/// Lower-screen live map and strategy guide reader UI for dual-screen Linux handhelds (`app_live_guide`).
+pub mod live_guide_view;
 /// What a game hands the lower screen for While playing (`lower_deck`): manual, box back, note, map, controls, text.
 pub mod lower_reading;
 /// In-game table reader UI for the pause menu (`app_game_table`).
@@ -236,6 +247,9 @@ pub mod save_writer;
 // Slot saves, written off pocket-core's game thread (`state_writer`).
 pub mod state_writer;
 pub mod rewind;
+/// When rewind takes a state (`rewind_pace`), and who takes it on which thread (`rewind_recorder`): both players'.
+pub mod rewind_pace;
+pub mod rewind_recorder;
 pub mod play_speed;
 pub mod hotkeys;
 /// RetroArch's HOME shortcuts on ROCKNIX: pocket-core's keys and switches, written before each RetroArch start.
@@ -263,6 +277,8 @@ pub mod standalone;
 pub mod emu_settings;
 /// The RG556's switchable defaults for ARMSX2, Dolphin and the GPU while they play (`rg556_tuning`).
 pub mod rg556_tuning;
+/// Non-destructive `fill_only` per-game profile applicator for standalone ARMSX2 (`standalone_profiles`).
+pub mod standalone_profiles;
 pub mod fallback;
 /// The start's word when a game plays with something else than chosen or usual (`swap_note`).
 pub mod swap_note;
@@ -403,6 +419,9 @@ pub mod rom_id;
 /// "The case knows where you are": one line read from a game's own battery save, checked by the game's checksum
 /// (`case_knows`), and the files, cache and thread behind it (`case_knows_read`).
 pub mod case_knows;
+pub mod case_knows_card;
+pub mod case_knows_card_paint;
+pub mod case_knows_ps1;
 pub mod case_knows_read;
 /// Photos of big moments in the game's case, taken when its save shows a step (`album`).
 pub mod album;
@@ -455,6 +474,7 @@ pub mod sync_conflict_page;
 pub mod save_history_page;
 pub mod auto_texts;
 pub mod leds;
+pub mod led_ambient;
 pub mod tailscale;
 pub mod tailscale_page;
 /// The web companion: the library, edits and uploads from a browser on the tailnet (docs/user/web-companion.md).
@@ -489,6 +509,8 @@ pub mod year_shelf;
 pub mod pico8_splore;
 /// Desk stand and nightstand charging clock when idle on USB-C (`desk_dock`).
 pub mod desk_dock;
+/// Pocket TV muted gameplay screensaver state machine, capped sleep budget, and game picker (`pocket_tv`).
+pub mod pocket_tv;
 // The day each game first appeared on the shelf, for a later year's review (docs/HISTORY.md "First seen").
 pub mod first_seen;
 pub mod startup;
@@ -538,6 +560,11 @@ pub mod backup_page;
 pub mod backup_saves;
 /// One-button safe save importer from separate SD-card saves folders (`Settings > Games > Import saves`).
 pub mod card_save_import;
+/// Zero-risk Android battery-save importer (All-Files & SAF -> app-private + `pocket-ui/` mirror).
+pub mod android_save_import;
+/// Unified, zero-risk library migration scanner and non-destructive importer (`B-022`).
+pub mod migration;
+pub mod migration_data;
 /// Moving from another card: games, saves, BIOS files and box art copied in without replacing anything (`Settings > Games >
 /// Move from another card`).
 pub mod sd_import;
@@ -619,7 +646,11 @@ pub mod brick_profile;
 #[cfg(feature = "brick")]
 pub mod darkos;
 #[cfg(feature = "brick")]
+pub mod baseos;
+#[cfg(feature = "brick")]
 pub mod brick_gl;
+#[cfg(feature = "brick")]
+pub mod brick_gbm;
 #[cfg(feature = "brick")]
 pub mod brick_gpu;
 #[cfg(feature = "brick")]
@@ -649,3 +680,5 @@ pub mod play_route_cfg;
 pub mod phone_corner;
 /// Android's handheld view: the volume and brightness rows act on Android's media volume and this app's window.
 pub mod android_controls;
+/// Auto-Dock mode (Handheld <-> TV): non-destructive TV profile overlay and display detection.
+pub mod dock_mode;

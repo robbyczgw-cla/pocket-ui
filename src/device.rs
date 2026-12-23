@@ -278,8 +278,9 @@ impl Device {
         self.model == Some(Model::Rg556)
     }
 
-    /// ROCKNIX SM8550 disables suspend and owns its userspace fan loop. The Brick's own card does not suspend either:
-    /// suspend is unproven on its firmware, so "sleep" is the screen off with the game paused (docs/TRIMUI-BRICK-STANDALONE.md).
+    /// ROCKNIX SM8550 disables suspend and owns its userspace fan loop. True on the TrimUI
+    /// handhelds too (a host's card owns sleep there); their own card has a real sleep all the same, which `sleep.rs` lets
+    /// through (`Sleep::never_suspends`, `sleep_settings::brick_choice`, docs/TRIMUI-BRICK-SLEEP.md).
     /// Nor the RG556: our 6.18 kernel has no suspend for its chip yet, and on the bootloader's picture (simpledrm) there is
     /// no backlight, so the screen goes dark through sway (`output * power off`: simpledrm clears the picture to black).
     /// Nor the RG Rotate (alpha): suspend and resume on beebono's 7.1 kernel are not proven on the device yet
@@ -314,7 +315,7 @@ impl Device {
 
     #[cfg(feature = "brick")]
     pub fn has_fan(&self) -> bool {
-        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate || m == Model::RgVitaPro || { #[cfg(feature = "brick")] { matches!(m, Model::Brick(_)) } #[cfg(not(feature = "brick"))] { false } })
+        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate || m == Model::RgVitaPro || { #[cfg(feature = "brick")] { matches!(m, Model::Brick(b) if !b.has_fan()) } #[cfg(not(feature = "brick"))] { false } })
     }
 
     /// A touch screen. None on the H700 handhelds (the kernel has no touch driver there) and the R36S (no touch panel).
@@ -335,6 +336,16 @@ impl Device {
     /// (`sdmmc` and `sdio`, both TF slots with card detect in ROCKNIX's tree). The SM8250 and SM8550 trees have one card slot (`sdhc_2`).
     pub fn has_second_card_slot(&self) -> bool {
         self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || m == Model::RgVitaPro || matches!(m, Model::Rk3566(b) if crate::device_model::rk3566_second_card_slot(b)))
+    }
+
+    /// Whether this Linux handheld has external HDMI or USB-C DisplayPort video output for Auto-Dock TV mode.
+    /// False on the TrimUI Brick / Smart Pro, dArkOS port, RK3326 boards, Retroid Pocket Classic, and RG DS Plus.
+    pub fn offers_dock_mode(&self) -> bool {
+        #[cfg(feature = "brick")]
+        if matches!(self.model, Some(Model::Brick(_))) || darkos_port() {
+            return false;
+        }
+        !self.model.is_some_and(|m| m.is_rk3326() || matches!(m, Model::PocketClassic | Model::RgDsPlus))
     }
 
     /// The card's games folder shows up on Windows and macOS as it is: the TrimUI Brick's own FAT card. On the ROCKNIX
@@ -759,6 +770,8 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     "card_import",
     // Cabinet TV live demo runs a second Linux pocket-core process (`showcase`): Android's player is a separate Activity.
     "tv_plays_game",
+    // Pocket TV live gameplay demos run a second Linux pocket-core process (`showcase`): Android uses the CRT slideshow.
+    "pocket_tv_live",
     // In-game Manual & notes reader (`app_game_table`): Android's player pause menu has no Manual & notes page.
     "game_table",
     // Settings › System › Clock (24 or 12 hours): Android's handheld view writes the time as Android's own 12/24-hour
@@ -796,9 +809,9 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
         "game_rumble" => "haptics",
         k => k,
     };
-    // The dArkOS port leaves out what dArkOS keeps for itself or the port can't do (`darkos::LEAVES_OUT`).
+    // The dArkOS and BaseOS hosts leave out rows they do not wire yet (`darkos::LEAVES_OUT`, `baseos::LEAVES_OUT`).
     #[cfg(feature = "brick")]
-    if crate::darkos::hides(key) {
+    if crate::darkos::hides(key) || crate::baseos::hides(key) {
         return true;
     }
     // Bluetooth and Remote access are radios everywhere else (Wi-Fi's page, the same rule); only dArkOS tells them apart.
@@ -807,11 +820,18 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
     if android && key == "lower_screen" && second_display {
         return false;
     }
-    // While playing (`lower_deck::LowerPlayMode`): our Android player's lower display during a one-screen game, so only
-    // on Android with a built-in panel below or above and Lower screen on (`second_display::lower_play_available`). The
-    // RG DS Plus under Linux has no such choice: pocket-core keeps its lower panel dark while playing (docs/PLATFORMS.md).
+    // While playing (`lower_deck::LowerPlayMode`): what the lower panel shows during a one-screen game.
+    // Available on dual-screen Android (`second_display::lower_play_available`) and dual-screen Linux
+    // (`second_screen::linux_offered`, e.g. RG DS Plus) when not owned by a third-party card (docs/PLATFORMS.md).
     if key == "lower_play" {
-        return !(android && crate::second_display::lower_play_available());
+        if nextui_owned {
+            return true;
+        }
+        return if android {
+            !crate::second_display::lower_play_available()
+        } else {
+            !crate::second_screen::linux_offered()
+        };
     }
     if android && ANDROID_HIDES.contains(&key) {
         return true;
@@ -830,6 +850,8 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
         "leds" => !sticks,
         // The TrimUI build draws games in software (`brick_picture`): no photo moment over them; its photos go into the case.
         "moment_in_play" => cfg!(feature = "brick"),
+        // TrimUI Brick / Smart Pro and dArkOS lack external HDMI/DP TV dock output.
+        "dock_mode" => cfg!(feature = "brick"),
         "haptics" | "sync" | "tailscale" | "tools" | "perf_fan" | "radios" | "time" | "updates" | "kids" => nextui_owned,
         _ => false,
     }
@@ -845,6 +867,8 @@ pub fn brick_card_hidden(key: &str, standalone: bool) -> bool {
         "frames" => crate::brick_profile::picture_rows_out(),
         "achievements" => !standalone,
         "players" => true,
+        // The Web companion's row is on the card's own Settings too.
+        "web" => !standalone,
         "pixel_path_live" => !standalone,
         _ => false,
     }
@@ -974,16 +998,21 @@ mod tests {
         }
     }
 
-    /// While playing is our Android player's choice for its built-in lower panel: never on Linux (the RG DS Plus's
-    /// lower panel stays dark under pocket-core while playing), on Android only while a built-in panel is there and Lower
-    /// screen is on for it.
+    /// While playing is available on dual-screen handhelds: Android with a built-in lower panel and Lower screen on,
+    /// and dual-screen Linux (e.g. RG DS Plus), while staying hidden on single-screen Linux and third-party cards.
     #[test]
-    fn while_playing_is_android_only_with_a_lit_built_in_lower_panel() {
+    fn while_playing_is_offered_on_dual_screen_android_and_linux() {
         for available in [true, false] {
             crate::second_display::with_lower_play_available(available, || {
-                assert!(super::hides_in("lower_play", true, false, false), "never on Linux (available {available})");
-                assert!(super::hides_in("lower_play", false, true, false), "never on a card another system owns");
-                assert_eq!(super::hides_in("lower_play", true, false, true), !available, "Android follows the panel and Lower screen");
+                crate::second_screen::with_linux_offered(false, || {
+                    assert!(super::hides_in("lower_play", true, false, false), "hidden on single-screen Linux (android available {available})");
+                    assert!(super::hides_in("lower_play", false, true, false), "never on a card another system owns");
+                    assert_eq!(super::hides_in("lower_play", true, false, true), !available, "Android follows the panel and Lower screen");
+                });
+                crate::second_screen::with_linux_offered(true, || {
+                    assert!(!super::hides_in("lower_play", true, false, false), "shown on dual-screen Linux");
+                    assert!(super::hides_in("lower_play", false, true, false), "still hidden on third-party card");
+                });
             });
         }
     }
@@ -1194,7 +1223,7 @@ mod tests {
         assert!(!brick_standalone_keeps("tools", true), "tools stays out");
     }
 
-    /// Sleep on the Brick's card is the screen off with the game waiting (suspend is unproven on its firmware); the SM8550
+    /// The Brick is a screen-only device (its own card's real sleep is `sleep.rs`'s, on top of this); the SM8550
     /// cooling rules are not the Brick's, and a ROCKNIX device keeps what it had.
     #[cfg(feature = "brick")]
     #[test]
@@ -1726,10 +1755,27 @@ pub fn pause_key_for(model: Option<Model>) -> &'static str {
     }
 }
 
+/// A TrimUI handheld whose lights pocket-ui drives (`brick_profile::Board::leds`): the Brick, the Brick Pro and the Smart
+/// Pro S. False outside the `brick` build.
+pub fn trimui_leds() -> bool {
+    #[cfg(feature = "brick")]
+    { matches!(current().model, Some(Model::Brick(b)) if b.leds()) }
+    #[cfg(not(feature = "brick"))]
+    { false }
+}
+
 /// Running as the dArkOS port, whose native games and signed updater belong to its own host.
 pub fn darkos_port() -> bool {
     #[cfg(feature = "brick")]
     { crate::darkos::host() }
+    #[cfg(not(feature = "brick"))]
+    { false }
+}
+
+/// Running on BaseOS for Anbernic H700 (`src/baseos.rs`, `POCKETUI_HOST=baseos`). False outside the `brick` build.
+pub fn baseos_host() -> bool {
+    #[cfg(feature = "brick")]
+    { crate::baseos::host() }
     #[cfg(not(feature = "brick"))]
     { false }
 }

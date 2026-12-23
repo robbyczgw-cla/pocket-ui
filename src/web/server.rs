@@ -198,6 +198,16 @@ fn supervise(ctx: &Ctx, tx: SyncSender<(std::net::TcpStream, Conn)>, stop: &Atom
             *shared.lan.lock().unwrap() = lan;
             shared.notify();
         }
+        // Re-check the mDNS name on each pass: avahi-daemon may start after udhcpc sets the IPv4 address.
+        if fixed.is_none() && open.iter().any(|(l, _)| l.lan) {
+            let mdns = net::mdns_name();
+            let mut slot = shared.lan_name.lock().unwrap();
+            if *slot != mdns {
+                *slot = mdns;
+                drop(slot);
+                shared.notify();
+            }
+        }
         // The Pocket's tailnet name for the Settings page, once.
         if shared.tailnet_name.lock().unwrap().is_none() && !open.is_empty() {
             let _ = ctx.me();

@@ -34,7 +34,7 @@ fn has_fan() -> bool {
 /// Effect are not there). Everything else of Linux's list is pocket-core's: the
 /// player has no rewind or Earlier setting, no fast-forward, rumble, fan or run-ahead, no screen turn and no HOME shortcuts, so a
 /// row for them would be a switch that does nothing. Over the game (FPS) is in the player's own Options, kept by the player.
-pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb", crate::second_display::PLAY_ON_KEY];
+pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "pt_strength", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb", crate::second_display::PLAY_ON_KEY];
 
 /// Whether a game setting is out of the page, given Android's profile.
 pub fn game_setting_out_in(key: &str, android: bool) -> bool {
@@ -108,6 +108,7 @@ pub const GROUPS: &[Group] = &[
                     c("lcd", "LCD grid"),
                     c("simpletex", "SimpleTex"),
                     c("pixeltrans", "Pixel Transparency"),
+                    c("phosphor", "CRT Phosphor"),
                     c("scanlines", "Scanlines"),
                     c("oldtv", "Old TV"),
                     c("trinitron", "Trinitron"),
@@ -129,9 +130,18 @@ pub const GROUPS: &[Group] = &[
                 key: "effect",
                 name: "Effect",
                 desc: "Shader overlay on the image.",
-                choices: &[c("none", "None"), c("grid", "LCD grid"), c("simpletex", "SimpleTex"), c("pixeltrans", "Pixel Transparency"), c("scanlines", "Scanlines"), c("crt", "Old TV"), c("trinitron", "Trinitron"), c("softglow", "Bloom"), c("smooth", "Smooth")],
+                choices: &[c("none", "None"), c("grid", "LCD grid"), c("simpletex", "SimpleTex"), c("pixeltrans", "Pixel Transparency"), c("phosphor", "CRT Phosphor"), c("scanlines", "Scanlines"), c("crt", "Old TV"), c("trinitron", "Trinitron"), c("softglow", "Bloom"), c("smooth", "Smooth")],
                 default: 0,
                 shown_when: Some((LOOK, "custom")),
+            },
+            // Shown under Look = Pixel Transparency or Custom with Effect = Pixel Transparency.
+            Setting {
+                key: "pt_strength",
+                name: "Pixel Transparency",
+                desc: "Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.",
+                choices: &[c("subtle", "Subtle"), c("authentic", "Authentic"), c("strong", "Strong")],
+                default: 1,
+                shown_when: Some((LOOK, "pixeltrans")),
             },
             // Only for the Game Boy Advance (`applies`): its screen's colours, with the LCD grid (the Look, or Custom's Effect).
             Setting {
@@ -473,11 +483,17 @@ pub fn value_descs(key: &str) -> &'static [(&'static str, &'static str)] {
             ("grid", "Subtle pixel grid like a classic handheld LCD."),
             ("simpletex", "Bright LCD micro-texture with a fine pixel grid, sharp at any scale."),
             ("pixeltrans", "Reflective LCD backing with soft pixel shadows and a fine grid."),
+            ("phosphor", "Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld."),
             ("scanlines", "Beam-style scanlines: deep gaps in shadows that bloom in highlights."),
             ("crt", "Scanlines with a soft CRT glow. Pair with a Screen frame for the full TV."),
             ("trinitron", "Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow."),
             ("softglow", "Soft glow around bright highlights; crisp elsewhere."),
             ("smooth", "Smooths jagged diagonal edges while keeping flat pixel art sharp."),
+        ],
+        "pt_strength" => &[
+            ("subtle", "Richer colours with lighter LCD shadows and a softer grid."),
+            ("authentic", "Balanced reflective LCD backing, drop shadows and pixel grid."),
+            ("strong", "Deeper LCD shadows, firmer grid and richer backing texture."),
         ],
         _ => &[],
     }
@@ -493,7 +509,7 @@ pub fn picture_help(key: &str, value: &str, gba_colours: bool, android: bool) ->
     let line = |i: usize| desc_lines(s.desc, i, i + 1);
     match key {
         LOOK => look::Look::from_value(value).map_or(s.desc, |l| look::explain(l, gba_colours)),
-        "sharpness" | "effect" => value_descs(key).iter().find(|(v, _)| *v == value).map_or(s.desc, |(_, d)| *d),
+        "sharpness" | "effect" | "pt_strength" => value_descs(key).iter().find(|(v, _)| *v == value).map_or(s.desc, |(_, d)| *d),
         // One line per value, in the choices' order.
         "scaling" => line(s.choices.iter().position(|c| c.value == value).unwrap_or(0)),
         "frame" => match value {
@@ -595,6 +611,9 @@ pub fn sub_choice_shown(setting: &Setting, parent_value: &str, effect: Option<&s
     if parent_value == value {
         return true;
     }
+    if setting.key == "pt_strength" && key == LOOK {
+        return parent_value == "custom" && effect == Some("pixeltrans");
+    }
     setting.key == "lcd_colour"
         && key == LOOK
         && (matches!(parent_value, "simpletex" | "pixeltrans") || (parent_value == "custom" && effect.is_some_and(|e| matches!(e, "grid" | "simpletex" | "pixeltrans"))))
@@ -626,7 +645,7 @@ pub(crate) fn frame_systems(value: &str) -> Option<&'static [&'static str]> {
 /// handheld view offers these and no others: every other Linux value reads as the one that draws the same (`android_reading`).
 pub const ANDROID_VALUES: &[(&str, &[&str])] = &[
     ("scaling", &["native", "aspect", "fullscreen"]),
-    (LOOK, &["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "scanlines", "oldtv", "trinitron"]),
+    (LOOK, &["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "phosphor", "scanlines", "oldtv", "trinitron"]),
     ("frame", &["none", "auto", "console", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]),
 ];
 
@@ -648,6 +667,7 @@ pub fn android_reading<'a>(key: &str, value: &'a str) -> &'a str {
 pub fn android_look(sharpness: &str, effect: &str) -> look::Look {
     // Every Look but Custom: a Custom pair (Sharpness and Effect one by one) reads as its effect's Look, drawn as saved.
     match (effect, sharpness) {
+        ("phosphor", _) => look::Look::CrtPhosphor,
         ("scanlines", _) => look::Look::Scanlines,
         ("crt", _) => look::Look::OldTv,
         ("trinitron", _) => look::Look::Trinitron,
@@ -716,6 +736,8 @@ pub fn applies_in(key: &str, system: &str, android: bool) -> bool {
     }
     match key {
         "run_ahead" => run_ahead_for(system),
+        // Pixel Transparency is a handheld LCD look (GB, GBC, GBA, DS, 3DS, PSP, Game Gear, WonderSwan, etc.).
+        "pt_strength" => look::kind(system) == look::Kind::Handheld,
         // Game Boy Color colours are the emulator's (gambatte corrects them out of the box).
         "lcd_colour" => system == "gba",
         "frame_gb" => matches!(system, "gb" | "gbh" | "gbc" | "gbch"),

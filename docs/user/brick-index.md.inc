@@ -16,7 +16,7 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 - **Where things are on the card**, as a computer sees it: games in `Roms/<system>` (for example `Roms/gba`), a game's own save
   file next to it, BIOS files in `Roms/bios`, covers in `Roms/<system>/.media` (a `covers` folder works too), save states in `Saves/savestates`.
 - **The power key.** A short press puts the Brick to sleep (or only turns the screen off: Settings → System → Sleep & power →
-  Short press); the game waits in its pause menu and the power key wakes it. Hold it a moment for the
+  Short press); the game waits in its pause menu and the power key wakes it. Left alone on battery, the Brick goes to sleep by itself after a few minutes. Hold the key a moment for the
   power menu (Power off saves the game first). Held 6 seconds it switches the Brick off, after the running game has saved.
 - **Updates over Wi-Fi.** Settings → System → **Updates** downloads a new pocket-ui and puts only its own program folder on the
   card: games, saves and settings stay. A new version that doesn't start goes back to the one before by itself. Without Wi-Fi,

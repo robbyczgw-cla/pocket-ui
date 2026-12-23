@@ -75,15 +75,29 @@ pub fn save_night_step(dir: &Path, step: u8) {
 /// Whether sub-floor software night volume steps (50 %, 25 %, 10 % below the lowest hardware step) are allowed on
 /// `model` over audio output `route`.
 ///
-/// On Anbernic H700 handhelds, the built-in speaker amplifier's noise floor sits above the sub-5 % software steps,
-/// leaving only hiss; built-in speaker playback therefore steps directly between 5 % and 0 % (Muted) so the amplifier
-/// powers down cleanly. Headphones (wired 3.5 mm, Bluetooth, USB), external HDMI displays, and all non-H700 handhelds
-/// keep all three night steps unchanged.
+/// On ROCKNIX H700 handhelds, the built-in speaker amplifier's noise floor under PipeWire sits above the sub-5 %
+/// software steps, leaving only hiss; built-in speaker playback therefore steps directly between 5 % and 0 % (Muted)
+/// so the amplifier powers down cleanly. On BaseOS H700 (`baseos_host()`), direct ALSA avoids PipeWire's noise
+/// floor so all three sub-5 % night steps work cleanly on every output. Headphones (wired 3.5 mm, Bluetooth, USB),
+/// external HDMI displays, and all non-H700 handhelds keep all three night steps unchanged.
 #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
 pub fn allow_subfloor_night_steps(
     model: Option<crate::device::Model>,
     route: crate::audio_route::RouteKind,
 ) -> bool {
+    allow_subfloor_night_steps_for(model, route, crate::device::baseos_host())
+}
+
+/// Pure host-aware check behind [`allow_subfloor_night_steps`].
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub fn allow_subfloor_night_steps_for(
+    model: Option<crate::device::Model>,
+    route: crate::audio_route::RouteKind,
+    baseos: bool,
+) -> bool {
+    if baseos {
+        return true;
+    }
     if model.is_some_and(crate::device::Model::is_h700) {
         !matches!(route, crate::audio_route::RouteKind::Speaker | crate::audio_route::RouteKind::Unknown)
     } else {
@@ -92,15 +106,26 @@ pub fn allow_subfloor_night_steps(
 }
 
 /// Loads the persisted night volume step from `dir` and clears it to 0 (removing the file) if `model` + `route`
-/// disallows sub-floor night steps (such as an H700 booting or returning to its built-in speaker after headphones).
+/// disallows sub-floor night steps (such as a ROCKNIX H700 booting or returning to its built-in speaker after headphones).
 #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
 pub fn reconcile_night_volume(
     dir: &Path,
     model: Option<crate::device::Model>,
     route: crate::audio_route::RouteKind,
 ) -> u8 {
+    reconcile_night_volume_for(dir, model, route, crate::device::baseos_host())
+}
+
+/// Pure host-aware check behind [`reconcile_night_volume`].
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub fn reconcile_night_volume_for(
+    dir: &Path,
+    model: Option<crate::device::Model>,
+    route: crate::audio_route::RouteKind,
+    baseos: bool,
+) -> u8 {
     let saved = load_night_step(dir);
-    if saved > 0 && !allow_subfloor_night_steps(model, route) {
+    if saved > 0 && !allow_subfloor_night_steps_for(model, route, baseos) {
         save_night_step(dir, 0);
         0
     } else {
@@ -543,6 +568,29 @@ mod tests {
         assert_eq!(reconcile_night_volume(&dir, Some(Model::H700(rg40xxv)), RouteKind::Speaker), 0);
         assert_eq!(load_night_step(&dir), 0);
         assert!(!dir.join(NIGHT_VOLUME_FILE).exists());
+
+        // On BaseOS H700 (direct ALSA without PipeWire floor), all 3 sub-floor night steps are enabled on Speaker & Unknown,
+        // while ROCKNIX H700 (baseos = false) stays disabled.
+        for board in H700_BOARDS.iter() {
+            let model = Some(Model::H700(board));
+            for route in [RouteKind::Speaker, RouteKind::Unknown, RouteKind::WiredHeadphones, RouteKind::ExternalDisplay] {
+                assert!(allow_subfloor_night_steps_for(model, route, true), "BaseOS {}: {route:?} must allow night steps", board.key);
+            }
+            assert!(!allow_subfloor_night_steps_for(model, RouteKind::Speaker, false), "ROCKNIX {}: speaker stays off", board.key);
+            assert!(!allow_subfloor_night_steps_for(model, RouteKind::Unknown, false), "ROCKNIX {}: unknown stays off", board.key);
+        }
+        let allow_baseos_spk = allow_subfloor_night_steps_for(Some(Model::H700(rg40xxv)), RouteKind::Speaker, true);
+        assert!(allow_baseos_spk);
+        assert_eq!(step_percent_with_night(5, 0, -1, false, 100, allow_baseos_spk, step_fn), (5, 1));
+        assert_eq!(step_percent_with_night(5, 1, -1, false, 100, allow_baseos_spk, step_fn), (5, 2));
+        assert_eq!(step_percent_with_night(5, 2, -1, false, 100, allow_baseos_spk, step_fn), (5, 3));
+        assert_eq!(step_percent_with_night(5, 3, -1, false, 100, allow_baseos_spk, step_fn), (0, 0));
+        assert_eq!(step_percent_with_night(0, 0, 1, false, 100, allow_baseos_spk, step_fn), (5, 3));
+        save_night_step(&dir, 3);
+        assert_eq!(reconcile_night_volume_for(&dir, Some(Model::H700(rg40xxv)), RouteKind::Speaker, true), 3);
+        assert_eq!(load_night_step(&dir), 3, "BaseOS H700 speaker preserves persisted night step");
+        assert_eq!(reconcile_night_volume_for(&dir, Some(Model::H700(rg40xxv)), RouteKind::Speaker, false), 0);
+        assert_eq!(load_night_step(&dir), 0, "ROCKNIX H700 speaker still clears persisted night step");
     }
 
     #[test]

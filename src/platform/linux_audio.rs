@@ -69,6 +69,15 @@ pub(crate) struct Observation {
     non_graph_alsa: bool,
     #[cfg(feature = "brick")]
     native_pause: Option<(SndControl, SndControl)>,
+    #[cfg(feature = "brick")]
+    device_name: Option<&'static str>,
+    /// Actual BaseOS target opened by the ALSA backend (may differ from desired when a busy USB DAC
+    /// fell back to the built-in codec, so callers retry the desired route instead of getting stuck).
+    #[cfg(feature = "brick")]
+    opened_baseos_target: Option<crate::baseos::BaseosAudioTarget>,
+    /// Actual route key on non-BaseOS route-file hosts (Brick Bluetooth MAC or `None` for codec).
+    #[cfg(feature = "brick")]
+    opened_brick_route: Option<Option<String>>,
 }
 impl Observation {
     #[cfg(test)]
@@ -397,19 +406,61 @@ impl Sink {
         };
         #[cfg(not(feature = "brick"))]
         let device = std::ffi::CString::new(std::env::var("POCKET_CORE_ALSA_DEVICE").unwrap_or_else(|_| "pipewire".into())).ok()?;
-        // The Brick: its headphones while brick-bluetooth names one (`brick_device`), read at every open.
+        // Brick / BaseOS: pick Bluetooth, USB-C audio (BaseOS only), or "pipewire" at every open.
         #[cfg(feature = "brick")]
-        let device = std::ffi::CString::new(brick_device(crate::audio_route::brick_route().as_deref(), std::env::var("POCKET_CORE_ALSA_DEVICE").ok())).ok()?;
+        let (device_str, mut actual_baseos_target, actual_brick_route) = {
+            let env_dev = std::env::var("POCKET_CORE_ALSA_DEVICE").ok();
+            if crate::baseos::host() {
+                let desired = crate::baseos::active_audio_target();
+                let dev = match &desired {
+                    crate::baseos::BaseosAudioTarget::Bluetooth(mac) => brick_device_for(Some(mac), None, false, env_dev),
+                    crate::baseos::BaseosAudioTarget::Hdmi => brick_device_for(None, None, true, env_dev),
+                    crate::baseos::BaseosAudioTarget::Usb { card, device } => brick_device_for(None, Some((*card, *device)), false, env_dev),
+                    crate::baseos::BaseosAudioTarget::Codec => brick_device_for(None, None, false, env_dev),
+                };
+                (dev, Some(desired), None)
+            } else {
+                let bt = crate::audio_route::brick_route();
+                let dev = brick_device(bt.as_deref(), env_dev);
+                let opened = crate::audio_route::route_file_host().then(|| {
+                    dev.strip_prefix("pocket_bt:DEV=").map(str::to_string)
+                });
+                (dev, None, opened)
+            }
+        };
+        #[cfg(feature = "brick")]
+        let mut device = std::ffi::CString::new(device_str).ok()?;
         let latency_us = std::env::var("POCKET_CORE_ALSA_US").ok().and_then(|v| v.parse().ok()).unwrap_or(ring.us());
-        let mut pcm = std::ptr::null_mut();
-        // The pipewire plugin names the stream after the program; PIPEWIRE_PROPS could name it, not needed.
-        if unsafe { open(&mut pcm, device.as_ptr(), 0, 0) } < 0 || pcm.is_null() {
-            return None;
+        let try_open = |dev: &std::ffi::CString| -> Option<*mut c_void> {
+            let mut pcm = std::ptr::null_mut();
+            // The pipewire plugin names the stream after the program; PIPEWIRE_PROPS could name it, not needed.
+            let opened = unsafe { open(&mut pcm, dev.as_ptr(), 0, 0) };
+            if opened < 0 || pcm.is_null() {
+                alsa_failed_once("open", &dev.to_string_lossy(), opened);
+                return None;
+            }
+            let params = unsafe { set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, out_rate(), 1, latency_us) };
+            if params < 0 {
+                alsa_failed_once("set up", &dev.to_string_lossy(), params);
+                unsafe { close(pcm) };
+                return None;
+            }
+            Some(pcm)
+        };
+        #[allow(unused_mut)]
+        let mut pcm = try_open(&device);
+        #[cfg(feature = "brick")]
+        if pcm.is_none() && device.to_bytes().starts_with(b"pocket_usb:") {
+            // USB-C DAC vanished or is temporarily busy: fall back immediately to built-in codec ("pipewire"),
+            // AND report the actual opened target as Codec so callers distinguish it from the desired USB route.
+            let fallback = std::ffi::CString::new("pipewire").ok()?;
+            if let Some(fb_pcm) = try_open(&fallback) {
+                device = fallback;
+                pcm = Some(fb_pcm);
+                actual_baseos_target = Some(crate::baseos::BaseosAudioTarget::Codec);
+            }
         }
-        if unsafe { set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, out_rate(), 1, latency_us) } < 0 {
-            unsafe { close(pcm) };
-            return None;
-        }
+        let pcm = pcm?;
         #[allow(unused_mut)]
         let mut observation = Observation::alsa(&lib, pcm);
         #[cfg(not(feature = "brick"))]
@@ -418,10 +469,21 @@ impl Sink {
         }
         #[cfg(feature = "brick")]
         {
-            observation.non_graph_alsa = crate::device::brick() || crate::darkos::host() || device.to_bytes() != b"pipewire";
+            observation.non_graph_alsa = crate::audio_route::native_alsa_host() || device.to_bytes() != b"pipewire";
+            observation.opened_baseos_target = actual_baseos_target;
+            observation.opened_brick_route = actual_brick_route;
+            observation.device_name = if device.to_bytes().starts_with(b"pocket_bt:") {
+                Some("bluetooth (bluealsa)")
+            } else if device.to_bytes().starts_with(b"pocket_usb:") {
+                Some("usb (alsa)")
+            } else if device.to_bytes() != b"pipewire" {
+                Some("alsa")
+            } else {
+                Some("pipewire (alsa)")
+            };
         }
         #[cfg(feature = "brick")]
-        if crate::darkos::host() {
+        if crate::darkos::host() || crate::baseos::host() {
             log_alsa_chain_once(&lib, pcm, &device.to_string_lossy());
         }
         // Brick's "pipewire" name is its native chip, not a PipeWire graph.
@@ -458,7 +520,15 @@ impl Sink {
     pub fn name(&self) -> &'static str {
         match self {
             Sink::Pulse { .. } => "pulse",
-            Sink::Alsa { .. } => { #[cfg(feature = "brick")] { if crate::audio_route::brick_route().is_some() { "bluetooth (bluealsa)" } else if std::env::var("POCKET_CORE_ALSA_DEVICE").is_ok_and(|d| d != "pipewire") { "alsa" } else { "pipewire (alsa)" } } #[cfg(not(feature = "brick"))] { "pipewire (alsa)" } }
+            Sink::Alsa { observation, .. } => observation.device_name.unwrap_or_else(|| {
+                if crate::audio_route::brick_route().is_some() {
+                    "bluetooth (bluealsa)"
+                } else if std::env::var("POCKET_CORE_ALSA_DEVICE").is_ok_and(|d| d != "pipewire") {
+                    "alsa"
+                } else {
+                    "pipewire (alsa)"
+                }
+            }),
         }
     }
 
@@ -467,6 +537,36 @@ impl Sink {
     #[cfg(feature = "brick")]
     pub(crate) fn is_native_brick_pcm(&self) -> bool {
         matches!(self, Sink::Alsa { observation, .. } if observation.native_pause.is_some())
+    }
+
+    #[cfg(feature = "brick")]
+    pub(crate) fn is_alsa(&self) -> bool {
+        matches!(self, Sink::Alsa { .. })
+    }
+
+    /// Actual BaseOS audio target opened by the ALSA backend (may be `Codec` when a busy USB-C DAC
+    /// fell back to `pipewire`), separated from the desired route.
+    #[cfg(feature = "brick")]
+    pub(crate) fn opened_baseos_target(&self) -> Option<crate::baseos::BaseosAudioTarget> {
+        match self {
+            Sink::Alsa { observation, .. } => observation.opened_baseos_target.clone(),
+            Sink::Pulse { .. } => None,
+        }
+    }
+
+    /// Actual route-file destination opened by the backend on BaseOS/Brick (`ui_sound::MixerOutput`).
+    #[cfg(feature = "brick")]
+    pub(crate) fn opened_route(&self) -> Option<Option<String>> {
+        match self {
+            Sink::Alsa { observation, .. } => {
+                if let Some(ref target) = observation.opened_baseos_target {
+                    Some(Some(target.route_key()))
+                } else {
+                    observation.opened_brick_route.clone()
+                }
+            }
+            Sink::Pulse { .. } => None,
+        }
     }
 
     /// Finish the pause fade, then leave the native Brick PCM prepared with its
@@ -567,6 +667,10 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
             if let Some(d) = diagnostics {
                 d.alsa_write_error(n as i64);
             }
+            // -ENODEV: hot-unplugged USB audio device is gone; return immediately so the writer closes and reopens.
+            if n == -(libc::ENODEV as c_long) {
+                return false;
+            }
             consecutive_recoveries += 1;
             if consecutive_recoveries > MAX_WRITE_RECOVERIES {
                 return false;
@@ -606,10 +710,26 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
     true
 }
 
-/// The ALSA name the Brick opens: "pocket_bt:DEV=<address>" (its asoundrc: BlueALSA behind a software volume) while a headset is the
-/// route, else the given device or "pipewire" (the chip). Only a plain Bluetooth address goes into the name: anything else could add
-/// arguments, so it counts as no headset.
-#[cfg(feature = "brick")]
+/// The first ALSA open or setup that fails in this process, with its error (`-16` busy: another program holds the chip;
+/// `-38` not implemented: e.g. a dmix on a kernel without System V IPC). A silent handheld starts with this line in the log.
+/// Once per process: the UI mixer tries again at every sound.
+fn alsa_failed_once(what: &str, device: &str, code: c_int) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{}", alsa_failure_line(what, device, code));
+    }
+}
+
+fn alsa_failure_line(what: &str, device: &str, code: c_int) -> String {
+    let why = match -code {
+        16 => " (busy: another program has the sound chip)",
+        38 => " (not implemented by this kernel)",
+        2 => " (no such device or ALSA config)",
+        _ => "",
+    };
+    format!("audio: ALSA could not {what} \"{device}\": error {code}{why}")
+}
+
 /// dArkOS (docs/DARKOS.md): what ALSA built behind the device, once per program, in the log the tester sends back. Its
 /// `default` is plug, softvol and a dmix at 44.1 kHz; a rate converter in that chain would be alsa-lib's linear one.
 #[cfg(feature = "brick")]
@@ -667,13 +787,32 @@ pub(crate) fn alsa_chain_line(device: &str, rate: u32, dump: &str) -> String {
     )
 }
 
+/// The ALSA name Brick/BaseOS opens following strict priority:
+/// Bluetooth (`pocket_bt:DEV=<mac>`) > HDMI (`pipewire`) > USB-C audio (`pocket_usb:CARD=<N>,DEV=<D>`) > codec (`pipewire`).
+/// Only a plain Bluetooth MAC goes into the name so nothing can smuggle ALSA plugin arguments.
+#[cfg(feature = "brick")]
+pub(crate) fn brick_device_for(route: Option<&str>, usb: Option<(u32, u32)>, hdmi: bool, env: Option<String>) -> String {
+    let address = route.filter(|a| a.len() == 17 && a.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() }));
+    if let Some(a) = address {
+        return format!("pocket_bt:DEV={a}");
+    }
+    if let Some(override_dev) = env {
+        return override_dev;
+    }
+    if !hdmi {
+        if let Some((card, dev)) = usb {
+            return format!("pocket_usb:CARD={card},DEV={dev}");
+        }
+    }
+    "pipewire".into()
+}
+
+/// The ALSA name the Brick opens: "pocket_bt:DEV=<address>" (its asoundrc: BlueALSA behind a software volume) while a headset is the
+/// route, else the given device or "pipewire" (the chip). Only a plain Bluetooth address goes into the name: anything else could add
+/// arguments, so it counts as no headset.
 #[cfg(feature = "brick")]
 pub(crate) fn brick_device(route: Option<&str>, env: Option<String>) -> String {
-    let address = route.filter(|a| a.len() == 17 && a.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() }));
-    match address {
-        Some(a) => format!("pocket_bt:DEV={a}"),
-        None => env.unwrap_or_else(|| "pipewire".into()),
-    }
+    brick_device_for(route, None, false, env)
 }
 
 #[cfg(all(test, feature = "brick"))]
@@ -701,6 +840,56 @@ mod brick_tests {
         assert_eq!(brick_device(Some("AA:BB:CC:DD:EE:FF,PROFILE=sco"), None), "pipewire", "an argument smuggled in: no headset");
         assert_eq!(brick_device(Some("AA-BB-CC-DD-EE-FF"), None), "pipewire");
     }
+
+    #[test]
+    fn baseos_audio_priority_and_brick_device_selection() {
+        use super::brick_device_for;
+        assert_eq!(
+            brick_device_for(Some("AA:BB:CC:DD:EE:FF"), Some((3, 0)), true, None),
+            "pocket_bt:DEV=AA:BB:CC:DD:EE:FF",
+            "Bluetooth beats HDMI and USB"
+        );
+        assert_eq!(
+            brick_device_for(None, Some((3, 0)), true, None),
+            "pipewire",
+            "HDMI beats USB (.asoundrc maps pipewire -> pocket_hdmi)"
+        );
+        assert_eq!(
+            brick_device_for(None, Some((3, 0)), false, None),
+            "pocket_usb:CARD=3,DEV=0",
+            "USB beats built-in codec"
+        );
+        assert_eq!(
+            brick_device_for(None, None, false, None),
+            "pipewire",
+            "built-in codec fallback"
+        );
+        assert_eq!(
+            brick_device_for(None, Some((3, 0)), false, Some("hw:0,0".into())),
+            "hw:0,0",
+            "explicit env override stays respected"
+        );
+    }
+
+    #[test]
+    fn write_alsa_fails_immediately_on_enodev_without_recovery_spin() {
+        use std::ffi::c_void;
+        use std::os::raw::{c_int, c_long, c_ulong};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static RECOVERS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn mock_writei(_: *mut c_void, _: *const c_void, _: c_ulong) -> c_long {
+            -(libc::ENODEV as c_long)
+        }
+        unsafe extern "C" fn mock_recover(_: *mut c_void, _: c_int, _: c_int) -> c_int {
+            RECOVERS.fetch_add(1, Ordering::SeqCst);
+            0
+        }
+        RECOVERS.store(0, Ordering::SeqCst);
+        let samples = [0i16; 64];
+        assert!(!super::write_alsa(std::ptr::null_mut(), mock_writei, mock_recover, &samples, None));
+        assert_eq!(RECOVERS.load(Ordering::SeqCst), 0, "-ENODEV must bail out immediately without calling snd_pcm_recover");
+    }
 }
 
 /// Linux already sizes its queue for the selected PipeWire quantum.
@@ -712,6 +901,15 @@ pub(crate) fn minimum_queue_ms() -> u32 {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    /// BaseOS on a RG40XX-V: no sound at all and no line saying why. The first failed open names the device and the
+    /// reason.
+    #[test]
+    fn a_failed_alsa_open_says_which_device_and_why() {
+        assert_eq!(alsa_failure_line("open", "pipewire", -38), "audio: ALSA could not open \"pipewire\": error -38 (not implemented by this kernel)");
+        assert!(alsa_failure_line("open", "pipewire", -16).ends_with("(busy: another program has the sound chip)"));
+        assert_eq!(alsa_failure_line("set up", "pocket_bt:DEV=AA:BB:CC:DD:EE:FF", -22), "audio: ALSA could not set up \"pocket_bt:DEV=AA:BB:CC:DD:EE:FF\": error -22");
+    }
 
 
     /// 27.11.2026, RG556: crackling and odd sounds at the pause menu and going into and out of a game; nothing may force a

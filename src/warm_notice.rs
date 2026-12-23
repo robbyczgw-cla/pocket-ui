@@ -49,7 +49,7 @@ pub const UNISOC_FANLESS_THRESHOLD_MC: i64 = 78_000;
 pub fn threshold_for(model: Option<Model>) -> Option<i64> {
     match model? {
         #[cfg(feature = "brick")]
-        Model::Brick(_) => Some(BRICK_THRESHOLD_MC),
+        Model::Brick(b) => (!b.has_fan()).then_some(BRICK_THRESHOLD_MC),
         Model::H700(_) => Some(H700_THRESHOLD_MC),
         Model::Rk3326(_) => Some(RK3326_THRESHOLD_MC),
         // The RG Vita Pro's RK3576 has no fan node in ROCKNIX's tree: the RK3566's headroom until measured on the device.

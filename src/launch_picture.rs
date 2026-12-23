@@ -9,7 +9,8 @@
 //! `<game>.pstate.auto.png`, RetroArch's `<game>.state.auto.png`), else the frame pocket-ui kept when the game was
 //! quit (`lastframe`, the standalone emulators, which resume from their own state written at that Quit). A manual
 //! save's preview or the box art would show something else than what comes next, so a game with neither starts as
-//! before, from the fading shelf.
+//! before, from the fading shelf. And only when it does continue ([`Start::shows_picture`]): a game that starts anew
+//! (no save states, as PC-98 and ports, or a moment this start leaves out) would flash its last session's picture.
 //!
 //! Reading and scaling happen on a thread (`prepare`), after the game's process has been started; painting is a copy
 //! with one mix per pixel while the launch fade runs, and nothing at all once the game covers pocket-ui.
@@ -19,6 +20,34 @@ use std::path::{Path, PathBuf};
 use crate::gfx::{mix, Canvas};
 use crate::image::{self, Image};
 use crate::video::{self, Rect, Scaling};
+
+/// What a start is, as far as its picture goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    /// The game has a moment this start can go back to (`frozen::is_frozen`).
+    pub resumable: bool,
+    /// The moment is left out on purpose and the game starts anew (`frozen::AtLaunch::Fresh`).
+    pub fresh: bool,
+    /// The old TV (or a handheld's display) switches on over the game's first picture (`crt_on`).
+    pub tv_on: bool,
+    /// A "Where was I?" card waits on the picture (`App::where_was_i_hold`).
+    pub reminder: bool,
+    /// The Cabinet's playing TV grows into the game (`app_cabinet_tv::Grow`), which is the picture.
+    pub grows: bool,
+}
+
+impl Start {
+    /// The game goes back to its saved moment.
+    pub fn continues(&self) -> bool {
+        self.resumable && !self.fresh
+    }
+
+    /// Whether the picture of where the game was left comes up while it starts. Never when the game doesn't go back
+    /// there. Before a TV switching on it would flash over the shelf, unless the card needs it to stand on.
+    pub fn shows_picture(&self) -> bool {
+        self.continues() && !self.grows && (!self.tv_on || self.reminder)
+    }
+}
 
 /// What a picture is, which says where it goes on the screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +211,21 @@ mod tests {
 
     fn dir(name: &str) -> crate::testutil::TestDir {
         TestDir::new(&format!("launchpic-{name}"))
+    }
+
+    /// Every start there is: the picture only where the game goes back to its moment, whatever else is on.
+    #[test]
+    fn only_a_start_that_goes_back_to_its_moment_shows_the_picture() {
+        for bits in 0..32u8 {
+            let on = |i: u8| bits & (1 << i) != 0;
+            let s = Start { resumable: on(0), fresh: on(1), tv_on: on(2), reminder: on(3), grows: on(4) };
+            if !s.resumable || s.fresh {
+                assert!(!s.continues() && !s.shows_picture(), "starts anew: {s:?}");
+            } else {
+                assert!(s.continues(), "{s:?}");
+                assert_eq!(s.shows_picture(), !s.grows && (s.reminder || !s.tv_on), "{s:?}");
+            }
+        }
     }
 
     #[test]

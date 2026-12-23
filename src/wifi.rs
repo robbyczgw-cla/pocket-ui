@@ -1551,6 +1551,12 @@ esac
     }
 
     fn enable_locked(remember: bool) -> bool {
+        // A card without an SMB server (BaseOS): nothing to start, never a failing `systemctl restart smbd`.
+        #[cfg(feature = "brick")]
+        if crate::brick_profile::sharing_missing() {
+            eprintln!("file sharing: this card has no SMB server");
+            return false;
+        }
         if let Err(e) = secure_sharing() {
             eprintln!("file sharing: {e}");
             return false;
@@ -1625,6 +1631,10 @@ esac
     }
 
     pub fn sharing_enabled() -> bool {
+        #[cfg(feature = "brick")]
+        if crate::brick_profile::sharing_missing() {
+            return false;
+        }
         crate::proc::status_with_timeout(Command::new("systemctl").args(["is-active", "--quiet", "smbd"]), crate::proc::HELPER).is_ok_and(|s| s.success())
     }
 

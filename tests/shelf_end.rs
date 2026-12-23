@@ -69,10 +69,12 @@ fn shot_with(tmp: &Path, stub: &Option<Stub>, look: &str, size: &str, state: &st
     let name = format!("{}{look}-{size}-{}{extra}", if android { "android-" } else { "" }, state.replace(':', "_"));
     let data = tmp.join(format!("data-{name}"));
     copy_dir(&lib.join("data"), &data);
-    // Settings → Look → Look: Shelf, whatever the made-up library chose.
+    // Settings → Look → Look: Shelf, whatever the made-up library chose (including on a docked TV,
+    // while keeping Auto-Dock's couch text mode active).
     let settings = data.join("settings.json");
     let mut json: serde_json::Value = std::fs::read_to_string(&settings).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
     json["theme"] = serde_json::json!("shelf");
+    json["dock"] = serde_json::json!({ "tv_theme": "shelf" });
     json["onboarded"] = serde_json::json!(true);
     std::fs::write(&settings, json.to_string()).unwrap();
     let png = tmp.join(format!("{name}.png"));

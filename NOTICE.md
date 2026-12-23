@@ -12,7 +12,7 @@ Like ROCKNIX, pocket-ui is made of and works with many open-source components, a
 Some of the emulators that ROCKNIX ships, and that pocket-ui starts or loads, are licensed for **non-commercial use
 only**. pocket-ui itself contains none of them.
 
-Contents: [ROCKNIX](#rocknix) | [Emulators and cores](#emulators-and-libretro-cores) |
+Contents: [ROCKNIX](#rocknix) | [BaseOS](#baseos) | [Emulators and cores](#emulators-and-libretro-cores) |
 [System pictures](#system-pictures) | [Fonts](#fonts) | [Sounds, shaders, test files](#sounds-shaders-and-test-files) |
 [Data sources](#data-sources) | [Rust crates](#rust-crates) | [No games, no BIOS](#no-games-no-bios)
 
@@ -47,6 +47,14 @@ What this repository takes from ROCKNIX:
   never press a Wiimote button; they are not shipped.
 - At run time pocket-ui starts ROCKNIX's own scripts (`runemu.sh`, `start_es.sh`) and emulators. They stay
   ROCKNIX's and are not part of this repository.
+
+## BaseOS
+
+The Anbernic H700 pre-alpha image is built on top of [BaseOS](https://github.com/pvaibhav/BaseOS).
+BaseOS userspace components are licensed under the MIT License and its out-of-tree H700 kernel modules are licensed
+under the GNU General Public License, version 2.0 (`GPL-2.0`). The accompanying licence and source notices are kept in
+`deploy/baseos/LICENCES/` ([BaseOS-MIT.txt](deploy/baseos/LICENCES/BaseOS-MIT.txt) and
+[NOTICE-GPL.txt](deploy/baseos/LICENCES/NOTICE-GPL.txt)).
 
 ## Emulators and libretro cores
 
@@ -387,7 +395,7 @@ that means shipping `assets/fonts/OFL.txt` with it.
 - **The film over a sealed case** (`assets/media/shrink-wrap/glare.png`): the glare of shrink film measured in the photo
   "Cellofan.jpg" by Holger.Ellgaard ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cellofan.jpg)), marked
   public domain; how in `assets/media/shrink-wrap/SOURCES.md`.
-- **Shaders** (`src/shaders/`, `src/picture_fx.rs`): written for the project. The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag` and constants in `src/picture_fx.rs`) is inspired by and adapted from [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by **SkyWalker541**, licensed under the **MIT License** (compatible with GPLv2):
+- **Shaders** (`src/shaders/`, `src/picture_fx.rs`, `mini/src/core_video.rs`): written for the project. The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag`, constants in `src/picture_fx.rs`, and the ARMv7 NEON software renderer in `mini/src/core_video.rs`) is inspired by and adapted from [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by **SkyWalker541**, licensed under the **MIT License** (compatible with GPLv2):
 
   > MIT License
   >

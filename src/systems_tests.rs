@@ -219,7 +219,7 @@ fn every_name_answers_as_its_system_says() {
                 assert_eq!(crate::document_library::takes(s.id), c.takes);
                 assert_eq!(crate::document_library::system_name(s.id), c.name);
             }
-            // Not in the catalog itself; its id may still be another name of a catalog system ("arcade" finds Neo Geo).
+            // Not in the catalog itself; its id may still be another name of a catalog system.
             None => assert!(catalog(s.id).map(|c| c.0) != Some(s.id) && crate::document_library::takes(s.id).is_empty(), "{}", s.id),
         }
     }

@@ -5,7 +5,7 @@
 //! | Emulator | Save and Load |
 //! |---|---|
 //! | pocket-core | eight slots, Auto, Before load |
-//! | pocket-core for ScummVM, PICO-8, TIC-80 (`hostsys::HostSystem::no_states`) | none: the console's own line |
+//! | pocket-core for ScummVM, PICO-8, TIC-80, PC-98 (`hostsys::HostSystem::no_states`) | none: the console's own line |
 //! | ARMSX2, Dolphin, Azahar, once their state names are known (`standalone::states`) | slots (Azahar one) |
 //! | hakuX (Xbox) while its core has no save states (`standalone::no_states_line`) | none: `hakux::NO_STATES` |
 //! | ARMSX2 before it has named the game (PINE): nothing could be written | none: [`NOT_READY`] |
@@ -94,5 +94,17 @@ mod tests {
         let s = Saves::of(Saver::PocketCore { states: false }, true, None);
         assert!(!s.rows());
         assert_eq!(s.line(), Some(NO_STATES));
+    }
+
+    #[test]
+    fn pc98_omits_save_and_load_rows_and_shows_in_game_saves_line() {
+        for sys in ["pc-9800", "pc98"] {
+            let line = crate::hostsys::find(sys).and_then(|h| h.no_states);
+            assert_eq!(line, Some(crate::state_policy::NP2KAI_NO_STATES), "{sys} must register no_states");
+            let saves = Saves::of(Saver::PocketCore { states: false }, true, line);
+            assert!(!saves.rows(), "{sys}: Save/Load rows must be hidden");
+            assert_eq!(saves.line(), Some(crate::state_policy::NP2KAI_NO_STATES));
+        }
+        assert_eq!(crate::state_policy::core_no_states("np2kai"), Some(crate::state_policy::NP2KAI_NO_STATES));
     }
 }

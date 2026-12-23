@@ -66,6 +66,8 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Desk charge mode** | As it is | As it is | Settings → Look → Cozy extras → [Desk charge mode](settings.md#cozy-extras): Off or On (Off until you switch it on) |
 | **While playing** | As it is | As it is | Settings → Screen & sound → [While playing](android-mvp.md#two-screens) (dual-screen Android handhelds only): Off, Console desk or Manual & notes |
 | **Headphone pause** | As it is | As it is | Settings → Screen & sound → [Headphone pause](settings-sound.md#screen--sound): Off or On (On by default) |
+| **Your look** | As it is | As it is | Settings → Look → [Layout](settings.md#choose-a-look): Cabinet, Shelf, Easy or Split. The tour starts on the look you have and leaves this card out when that is the Cabinet |
+| **Pocket TV** | As it is | As it is | Settings → Look → Cozy extras → [Pocket TV](settings.md#cozy-extras): Off, While charging or Always (Off until you choose it) |
 
 Info-only cards that follow: **80s, 90s and 2000s rooms**, **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
 **RetroAchievements**, **Syncthing**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
@@ -91,8 +93,16 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **Calmer Game details & keepsakes** ([Your keepsake card](library.md#your-keepsake-card)),
 **Pick several games at once** ([Change several games at once](library.md#change-several-games-at-once)),
 **Bluetooth in the pause menu** ([Pause menu](pause-menu.md#the-pause-menu-home)),
-**Move from another card** ([Move from another card](bring-your-games.md#move-from-another-card)) and
-**Night volume** ([Screen & sound](settings-sound.md#screen--sound)).
+**Move from another card** ([Move from another card](bring-your-games.md#move-from-another-card)),
+**Night volume** ([Screen & sound](settings-sound.md#screen--sound)),
+**Living Box Backs** ([The game box](library.md#the-game-box)),
+**Arcade cabinet & clear cases** ([The TV on the Cabinet](playing.md#the-tv-on-the-cabinet)),
+**Your own themes** ([Web companion](web-companion.md#what-you-can-do)),
+**Mystery Box** ([Just Play](curator.md#just-play)),
+**Pixel Transparency strength** ([Look](options.md#look)),
+**Import existing library** ([Advanced](settings-system.md#advanced)),
+**Lights that match your game** (TrimUI handhelds with lights; see [LEDs](settings-sound.md#leds)) and
+**TV dock mode** (Android; see [Screen & sound](settings-sound.md#screen--sound)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -111,25 +121,23 @@ It has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
-   so you see what you would get. In 0.12.0 this is **While playing** on dual-screen Android handhelds, or **Headphone pause**
-   on single-screen Linux and Android handhelds.
-2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). On dual-screen Android in
-   0.12.0 this shows **Headphone pause** (single-screen handhelds skip straight to Also new).
+   so you see what you would get. In 1.0.0 this is **Your look**: your own Home in each look, so you can compare before you
+   decide. If your Home is the Cabinet already, **Pocket TV** takes its place.
+2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). In 1.0.0 this is
+   **Pocket TV**.
 3. **Also new**: up to six entries for what has nothing to switch, filtered to match your handheld, each with its name and
    one short line on what it does. Where Large text leaves too little room, it shows the names alone.
 
-When you upgrade from 0.11.x to 0.12.0, the tour adapts to your handheld so it only shows features your device has. Every
-choice starts on your current setting, and **A** only moves forward.
+When you upgrade to 1.0.0, **Your look** and **Pocket TV** come first. Your current look stays, and Pocket TV stays off,
+until you change them. **Also new** then shows what your handheld has:
 
-- **Single-screen Linux & TrimUI Brick:** **Headphone pause** (large, On by default), followed by **Also new**: **Spin the box**,
-  **Calmer Game details & keepsakes**, **Pick several games at once**, **Bluetooth in the pause menu** (on handhelds with Bluetooth),
-  **Move from another card** and **Night volume**.
-- **Single-screen Android:** **Headphone pause** (large, On by default), followed by **Also new**: **Web companion on Android**,
-  **Memory card artwork & Save backup**, **Spin the box**, **Calmer Game details & keepsakes**, **Pick several games at once**
-  and **Night volume**.
-- **Dual-screen Android:** **While playing** (large: Off, Console desk or Manual & notes), **Headphone pause** (second page),
-  and **Also new**: **Lower Game box & touch keyboard**, **Web companion on Android**, **Memory card artwork & Save backup**,
-  **Spin the box**, **Calmer Game details & keepsakes** and **Pick several games at once**.
+- **Every handheld:** **Living Box Backs**, **Arcade cabinet & clear cases**, **Your own themes** and **Mystery Box**, plus
+  **Pixel Transparency strength** where the pause menu has it.
+- **Linux handhelds:** **Import existing library**.
+- **TrimUI Brick, Brick Pro and Smart Pro S:** **Lights that match your game**.
+- **Android:** **TV dock mode**.
+
+Coming from an older version, you also see the choices you missed since then, as far as they fit.
 
 **Real box pictures** (ScreenScraper) is never switched on from the tour: it is a line there, and you switch it on under
 Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper), where it says what it sends.

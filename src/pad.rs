@@ -1864,6 +1864,7 @@ pub mod linux {
             || has(KeyCode::KEY_POWER)
             || has(KeyCode::KEY_VOLUMEUP)
             || has(KeyCode::KEY_VOLUMEDOWN)
+            || has(KeyCode::KEY_HOMEPAGE)
             || (inputplumber && (has(KeyCode::KEY_F1) || has(KeyCode::KEY_HOME)))
     }
 
@@ -1980,6 +1981,8 @@ pub mod linux {
 
     fn supervise_with_power(claim_power: bool, send: impl Fn(PadEvent) -> bool + Send + Sync + 'static) -> Vec<String> {
         let send = std::sync::Arc::new(send);
+        #[cfg(feature = "brick")]
+        let hallkey_send = send.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, PumpEnd)>();
         let mut sup = Supervisor::default();
         let mut bus = EvdevBus { claim_power };
@@ -2027,6 +2030,25 @@ pub mod linux {
         for n in &names {
             println!("pad: found {n}");
         }
+        // BaseOS clamshell SP targets (RG35XX SP, RG34XX SP, RG SP) report their lid via stock
+        // `axp2202-battery/hallkey` sysfs rather than an evdev `SW_LID` node. Strictly gated to
+        // UI supervision on BaseOS clamshell targets so ROCKNIX `SW_LID` and RG Rotate swivel stay
+        // completely untouched.
+        #[cfg(feature = "brick")]
+        if claim_power && crate::baseos::clamshell_host() {
+            let send = hallkey_send;
+            let path = crate::baseos::hallkey_path();
+            println!("pad: monitoring BaseOS clamshell hallkey at {}", path.display());
+            std::thread::spawn(move || {
+                let mut mon = crate::baseos::HallkeyMonitor::new(crate::baseos::hallkey_closed_at(&path));
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    if !poll_baseos_hallkey_once(&mut mon, &path, |e| send(e)) {
+                        break;
+                    }
+                }
+            });
+        }
         std::thread::spawn(move || {
             while let Some(names) = {
                 // A node created, removed or given its permissions (a pad re-enumerated after a deep sleep, InputPlumber's
@@ -2047,6 +2069,27 @@ pub mod linux {
             }
         });
         names
+    }
+
+    /// Reads BaseOS clamshell `hallkey` once and emits `PadEvent::Lid` on genuine close/open edges.
+    /// Records `sleep::note_lid_open()` on open transitions so auto-off wake detection sees the lid open
+    /// immediately even before the UI processes the event. Returns `false` when the receiver closed.
+    #[cfg(feature = "brick")]
+    pub(crate) fn poll_baseos_hallkey_once(
+        mon: &mut crate::baseos::HallkeyMonitor,
+        path: &std::path::Path,
+        mut send: impl FnMut(PadEvent) -> bool,
+    ) -> bool {
+        if let Some(closed) = mon.poll(crate::baseos::hallkey_closed_at(path)) {
+            if !closed {
+                crate::sleep::note_lid_open();
+            }
+            return send(PadEvent::Lid {
+                source: crate::baseos::HALLKEY_SOURCE,
+                closed,
+            });
+        }
+        true
     }
 
     /// ROCKNIX's built-in H700 pad (`rocknix-singleadc-joypad`) reports the printed X key as BTN_WEST and the printed Y
@@ -2074,6 +2117,7 @@ pub mod linux {
     pub(super) fn button_on_for(model: Option<crate::device::Model>, name: &str, code: KeyCode, legacy_fkeys: bool) -> Option<Button> {
         #[cfg(feature = "brick")]
         {
+            if let Some(mapped) = crate::baseos::pad_button(name, code.code()) { return mapped; }
             if let Some(b) = crate::darkos::pad_button(name, code.code()) { return Some(b); }
             if crate::brick_profile::is_pad(name) {
                 match code {
@@ -2081,10 +2125,16 @@ pub mod linux {
                     KeyCode::BTN_THUMBR if legacy_fkeys => return Some(Button::F2),
                     KeyCode::KEY_F1 => return Some(Button::F1),
                     KeyCode::KEY_F2 => return Some(Button::F2),
-                    // Brick Pro's separate HOME key, as reported by the stock pad.
+                    // Separate HOME key (172) on Brick Pro and Smart Pro S pads.
                     KeyCode::KEY_HOMEPAGE => return Some(Button::Mode),
                     _ => {}
                 }
+            }
+            // Smart Pro S may also emit KEY_HOMEPAGE (172) from an auxiliary gpio-keys input device.
+            if matches!(model, Some(crate::device::Model::Brick(crate::brick_profile::Board::SmartProS)))
+                && code == KeyCode::KEY_HOMEPAGE
+            {
+                return Some(Button::Mode);
             }
         }
         #[cfg(not(feature = "brick"))]
@@ -2467,6 +2517,36 @@ mod lid_tests {
         let queued: Vec<PadEvent> = reader.fetch_events().map(|evs| evs.filter_map(|e| switch(0, &e)).collect()).unwrap_or_default();
         assert!(matches!(queued[..], [PadEvent::Lid { closed: true, .. }]), "the close is still the reader's: {queued:?}");
     }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_hallkey_poll_emits_lid_close_and_open_events_only_on_edges() {
+        let dir = crate::testutil::TestDir::new("pad-baseos-hallkey");
+        let hall = dir.join("hallkey");
+        std::fs::write(&hall, "1\n").unwrap();
+        let mut mon = crate::baseos::HallkeyMonitor::new(crate::baseos::hallkey_closed_at(&hall));
+        let mut got = Vec::new();
+        assert!(super::linux::poll_baseos_hallkey_once(&mut mon, &hall, |e| { got.push(e); true }));
+        assert!(got.is_empty(), "steady open emits no event");
+
+        std::fs::write(&hall, "0\n").unwrap();
+        assert!(super::linux::poll_baseos_hallkey_once(&mut mon, &hall, |e| { got.push(e); true }));
+        assert!(super::linux::poll_baseos_hallkey_once(&mut mon, &hall, |e| { got.push(e); true }));
+
+        std::fs::write(&hall, "1\n").unwrap();
+        assert!(super::linux::poll_baseos_hallkey_once(&mut mon, &hall, |e| { got.push(e); true }));
+
+        assert!(
+            matches!(
+                got[..],
+                [
+                    PadEvent::Lid { source, closed: true },
+                    PadEvent::Lid { source: s2, closed: false }
+                ] if source == crate::baseos::HALLKEY_SOURCE && s2 == crate::baseos::HALLKEY_SOURCE
+            ),
+            "expected single close then single open event, got {got:?}"
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -2561,6 +2641,22 @@ mod volume_key_device_tests {
         assert!(!wants_keys(keys(&[KeyCode::KEY_A, KeyCode::KEY_MUTE]), false), "a keyboard");
         assert!(!wants_keys(keys(&[KeyCode::KEY_F1]), false), "F1 alone is not ours");
         assert!(wants_keys(keys(&[KeyCode::KEY_F1]), true), "InputPlumber's keyboard");
+        assert!(wants_keys(keys(&[KeyCode::KEY_HOMEPAGE]), false), "dedicated HOME key (Smart Pro S)");
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn smart_pro_s_homepage_maps_to_mode_and_thumb_clicks_stay_l3_r3() {
+        use super::linux::button_on_for;
+        use super::Button;
+        use crate::brick_profile::Board;
+        use crate::device::Model;
+
+        let sps = Some(Model::Brick(Board::SmartProS));
+        assert_eq!(button_on_for(sps, "TRIMUI Player1", KeyCode::KEY_HOMEPAGE, false), Some(Button::Mode));
+        assert_eq!(button_on_for(sps, "gpio-keys", KeyCode::KEY_HOMEPAGE, false), Some(Button::Mode));
+        assert_eq!(button_on_for(sps, "TRIMUI Player1", KeyCode::BTN_THUMBL, false), Some(Button::L3));
+        assert_eq!(button_on_for(sps, "TRIMUI Player1", KeyCode::BTN_THUMBR, false), Some(Button::R3));
     }
 }
 

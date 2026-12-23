@@ -150,7 +150,7 @@ pub(crate) struct CuratorUi {
     order: Order,
     /// "Just Play": the generator (seeded from the clock at the first pick) and the games its card showed since X was last
     /// pressed on the row, so "Another" brings a new one.
-    rng: Option<Rng>,
+    pub(crate) rng: Option<Rng>,
     surprise_seen: Vec<usize>,
     /// Where B goes from a list opened in the Curator list.
     back: Vec<(Screen, Picked)>,
@@ -581,6 +581,10 @@ impl App {
         if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Rediscover) && self.rediscover_counts().0 > 0 {
             items.push(Item::Rediscover);
         }
+        // Mystery Box 5-minute discovery mode (strictly unplayed games; hidden in Kids Mode and empty libraries).
+        if self.mystery_box_available() {
+            items.push(Item::MysteryBox);
+        }
         if self.history_shown() {
             items.push(Item::History);
             items.extend(self.year_row());
@@ -718,6 +722,15 @@ impl App {
                 };
                 ("Rediscover".into(), CURATOR_STRIPE.into(), side, meta)
             }
+            Item::MysteryBox => {
+                let side = match self.mystery_box_unplayed_count() {
+                    Some(0) => "All played".to_string(),
+                    Some(1) => "1 unplayed".to_string(),
+                    Some(n) => format!("{n} unplayed"),
+                    None => "5 min".to_string(),
+                };
+                ("Mystery Box".into(), CURATOR_STRIPE.into(), side, "Try an unplayed game for 5 minutes".into())
+            }
             _ => Default::default(),
         }
     }
@@ -731,6 +744,7 @@ impl App {
             Item::SmartShelf(i) => Screen::Shelf(i),
             Item::Sticker(id) => Screen::Sticker(id),
             Item::Rediscover => Screen::Rediscover,
+            Item::MysteryBox => return self.mystery_box_open_fresh(),
             _ => return,
         };
         if self.cabinet_refuses_empty(screen) {
@@ -787,6 +801,10 @@ impl App {
                 let saved = self.library.set_sticker_pinned(id, pinned);
                 self.curator_saved(saved, if pinned { "On Home" } else { "Off Home" });
                 self.rebuild();
+                true
+            }
+            Some(Item::JustPlay) => {
+                self.mystery_box_open_fresh();
                 true
             }
             _ => false,
@@ -1239,7 +1257,7 @@ impl App {
                 println!("curator: just play {game}: {why:?}");
                 Some(game)
             }
-            Err(curator::justplay::Miss::NoGames) => {
+            Err(curator::justplay::Miss::NoGames | curator::justplay::Miss::NoUnplayed) => {
                 self.warn("No games here yet. Add a game first");
                 None
             }

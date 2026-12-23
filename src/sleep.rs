@@ -150,11 +150,13 @@ fn default_command(action: PowerAction) -> String {
 enum SuspendOrigin {
     PowerKey,
     Lid,
+    /// Sleep after ran out on a dark screen: nobody is there, so a suspend that fails never lights the screen.
+    Idle,
     Other,
 }
 
 fn suspend_command(command: &str, origin: SuspendOrigin) -> String {
-    if origin == SuspendOrigin::Other && command == default_command(PowerAction::Sleep) {
+    if matches!(origin, SuspendOrigin::Idle | SuspendOrigin::Other) && command == default_command(PowerAction::Sleep) {
         // systemctl's default `auto` skips inhibitor checks without a TTY, including our root system service.
         format!("{command} --check-inhibitors=yes")
     } else {
@@ -171,13 +173,19 @@ impl SuspendSession {
         if !cfg!(target_os = "linux") || crate::device::android_profile() || std::env::var_os("POCKETUI_MOCK").is_some() {
             return None;
         }
-        Self::for_model(
+        Self::for_model_on(
             crate::device::current().model, Path::new("/sys/power"),
             std::env::var("POCKETUI_H700_SUSPEND_MODE").ok().as_deref(),
+            crate::device::baseos_host(),
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn for_model(model: Option<crate::device::Model>, power: &Path, mode: Option<&str>) -> Option<Self> {
+        Self::for_model_on(model, power, mode, false)
+    }
+
+    fn for_model_on(model: Option<crate::device::Model>, power: &Path, mode: Option<&str>, baseos: bool) -> Option<Self> {
         // Some Rockchip ports reuse the H700 variant but have their own board table.
         let crate::device::Model::H700(board) = model? else { return None };
         if !crate::device::H700_BOARDS.contains(board) {
@@ -186,6 +194,9 @@ impl SuspendSession {
         let mode = match mode {
             Some("inherit") => "inherit",
             Some("deep") => "deep",
+            Some("s2idle") => "s2idle",
+            // BaseOS keeps stock 4.9.170 ARISC mem deep sleep (~0.3%/h); never force ROCKNIX's s2idle fallback.
+            _ if baseos => "inherit",
             _ => "s2idle",
         };
         let mut settings = H700Suspend {
@@ -305,30 +316,81 @@ impl SuspendControl {
 /// command blocks for seconds; the time the device sleeps doesn't count (a monotonic clock). A logind stuck behind
 /// a hung bus would otherwise hold the deep-sleep worker, and with it every later sleep, for good.
 const SUSPEND_CMD_LIMIT: Duration = Duration::from_secs(60);
+/// How long the recovery after a suspend command that failed may take (`System::recover_cmd`): the screen comes first, then it
+/// waits up to 3 s for the suspend before to be gone, the rest is the lights and the sound.
+const RECOVER_LIMIT: Duration = Duration::from_secs(10);
+/// How long the screen bridge gets to finish its frame before a suspend (`BridgeQuiet`): longer than any frame or shader compile,
+/// as a bridge that doesn't answer costs the sleep.
+const BRIDGE_LIMIT: Duration = Duration::from_secs(3);
+/// How long it gets to answer after the suspend: the wake waits for it.
+const BRIDGE_BACK_LIMIT: Duration = Duration::from_secs(1);
+/// `baseos-suspend`'s exit code for "the lid opened on the way down": nothing slept, and it switched everything on again itself.
+const LID_REOPENED: i32 = 90;
+/// How long a line of the way into sleep may take to reach the card (`DeepSteps::trail`) before the sleep goes on.
+const TRAIL_LIMIT: Duration = Duration::from_secs(3);
 
-fn run_suspend(command: &str) -> bool {
-    run_suspend_within(command, SUSPEND_CMD_LIMIT)
+/// How the suspend command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ran {
+    Ok,
+    /// Our own suspend script (the one with a recovery): the lid opened before the system slept ([`LID_REOPENED`]).
+    LidReopened,
+    Failed,
+    /// Stopped (SIGKILL, with everything it started) after its time limit, wherever it was.
+    Stopped,
 }
 
-fn run_suspend_within(command: &str, limit: Duration) -> bool {
+/// Runs the suspend command. One that ended without success may have switched the screen, the lights and the radios off already and
+/// never got to switch them on again, stopped by us or by anyone else (the kernel out of memory): `recover` brings them back, or
+/// does nothing where nothing is missing. Until then nothing here writes to a log: on BaseOS ours is on the card, and a card that
+/// hangs is one reason a suspend fails.
+fn run_suspend(command: &str, limit: Duration, recover: Option<&str>) -> Ran {
+    let (mut ran, mut said) = run_suspend_within(command, limit);
+    match recover {
+        None if ran == Ran::LidReopened => ran = Ran::Failed,
+        Some(recover) if matches!(ran, Ran::Failed | Ran::Stopped) => {
+            let ended = crate::proc::run_with_timeout(Command::new("sh").arg("-c").arg(recover).env("LC_ALL", "C"), RECOVER_LIMIT);
+            match ended {
+                Ok(o) if o.status.success() => said.push("sleep: the screen, lights and radios of the suspend that failed are on".into()),
+                Ok(o) => said.push(format!("sleep: the recovery after the suspend that failed ended with {}: {}", o.status, String::from_utf8_lossy(&o.stderr).trim())),
+                Err(e) => said.push(format!("sleep: the recovery after the suspend that failed: {e}")),
+            }
+        }
+        _ => {}
+    }
+    if ran == Ran::Ok {
+        said.iter().for_each(|l| println!("{l}"));
+    } else {
+        say_beside(said);
+    }
+    ran
+}
+
+/// Log lines about a suspend that failed, on a thread of their own: the wake doesn't wait for them.
+fn say_beside(lines: Vec<String>) {
+    let _ = std::thread::Builder::new().name("sleep-log".into()).spawn(move || lines.iter().for_each(|l| eprintln!("{l}")));
+}
+
+/// How it ended, and what there is to say about it.
+fn run_suspend_within(command: &str, limit: Duration) -> (Ran, Vec<String>) {
     match crate::proc::run_with_timeout(Command::new("sh").arg("-c").arg(command).env("LC_ALL", "C"), limit) {
         Ok(output) => {
-            print!("{}", String::from_utf8_lossy(&output.stdout));
             let error = String::from_utf8_lossy(&output.stderr);
-            eprint!("{error}");
+            let mut said: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().chain(error.lines()).map(String::from).collect();
             if !output.status.success() && error.to_ascii_lowercase().contains("inhibit") {
-                eprintln!("sleep: suspend blocked by a logind sleep inhibitor");
+                said.push("sleep: suspend blocked by a logind sleep inhibitor".into());
             }
-            output.status.success()
+            let ran = match output.status.code() {
+                Some(0) => Ran::Ok,
+                Some(LID_REOPENED) => Ran::LidReopened,
+                _ => Ran::Failed,
+            };
+            (ran, said)
         }
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            eprintln!("sleep: suspend command gave no answer in {limit:?}; stopped it, staying awake");
-            false
+            (Ran::Stopped, vec![format!("sleep: suspend command gave no answer in {limit:?}; stopped it, staying awake")])
         }
-        Err(error) => {
-            eprintln!("sleep: couldn't run suspend: {error}");
-            false
-        }
+        Err(error) => (Ran::Failed, vec![format!("sleep: couldn't run suspend: {error}")]),
     }
 }
 
@@ -339,6 +401,9 @@ pub const MARKER_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// While light sleep goes no further only because such a marker counts, how often the timers look again, so a marker that
 /// stops counting while the screen is already dark leads on to the suspend without anyone pressing a button.
 pub const MARKER_RECHECK: Duration = Duration::from_secs(15 * 60);
+/// While a dark screen goes no further only because something is under way (`Ctx::busy`) or, on the TrimUI card, because it is
+/// on the charger or downloading (`card_hold`), how often the timers look again: the end of it need not send an event.
+const HOLD_RECHECK: Duration = Duration::from_secs(60);
 
 /// Whether a marker last touched at `modified` still counts at `now`. An age that can't be known counts: a clock that
 /// isn't set yet (before `play_log::CLOCK_SET`, no battery-backed clock), a marker dated before that (made while the clock
@@ -384,9 +449,9 @@ fn no_autosuspend_at(data_dir: &Path, default_dir: &Path, now: std::time::System
 }
 
 /// Whether a persistent `no-autosuspend` marker file disables idle deep sleep on a handheld that would otherwise
-/// suspend (`!screen_only && !nextui_owned`). Screen-off-only handhelds (including the Brick, whose remote-access
-/// marker stays on purpose) and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet. Only a marker touched in
-/// the last day counts (`MARKER_FRESH`); the Brick never reads its age, because it never suspends from idle anyway.
+/// suspend (`!screen_only && !nextui_owned`; `screen_only`: `Sleep::never_suspends`, so not the TrimUI card, which sleeps
+/// from idle). Screen-off-only handhelds and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet. Only a marker
+/// touched in the last day counts (`MARKER_FRESH`).
 fn autosuspend_marker_at(screen_only: bool, nextui_owned: bool, data_dir: &Path, default_dir: &Path) -> bool {
     !screen_only && !nextui_owned && no_autosuspend(data_dir, default_dir)
 }
@@ -816,6 +881,10 @@ pub struct Ctx {
     /// The pause menu stopped the game's processes (SIGSTOP: not pocket-core, which pauses itself, nor RetroArch, which
     /// pauses when it loses the focus): a refused power off stops them again.
     pub menu_froze: bool,
+    /// Pocket TV screensaver is active and within its capped wake budget (`pocket_tv::PocketTv::active_and_within_budget`).
+    /// Holds off only the idle screen-off timer (`Due::Light`) without resetting `last_input` and without ever blocking
+    /// the power key, clamshell lid, swivel, or low/critical battery alerts.
+    pub screensaver_hold: bool,
 }
 
 /// Results from the worker threads.
@@ -975,6 +1044,14 @@ struct System {
     dark_file: PathBuf,
     suspend_cmd: String,
     suspend_timeout: Duration,
+    /// How long the suspend command may run (`SUSPEND_CMD_LIMIT`; tests shorten it).
+    suspend_limit: Duration,
+    /// What undoes a suspend command that ended halfway (`run_suspend`): BaseOS, whose suspend script switches the
+    /// screen, the lights and the radios off itself. None where the command only asks the system to sleep.
+    recover_cmd: Option<String>,
+    /// The socket of our own screen bridge where the suspend command switches the panel off under it (BaseOS): it is asked to
+    /// leave the screen alone first (`BridgeQuiet`).
+    bridge: Option<PathBuf>,
     h700_suspend: Option<Arc<Mutex<Option<H700Suspend>>>>,
     /// An opening or Power down consumed by the UI during the current deep transition.
     deep_input: Arc<AtomicBool>,
@@ -1040,6 +1117,9 @@ impl System {
             dark_file: PathBuf::from(DARK_FILE),
             suspend_cmd,
             suspend_timeout: SUSPEND_TIMEOUT,
+            suspend_limit: SUSPEND_CMD_LIMIT,
+            recover_cmd: None,
+            bridge: None,
             h700_suspend: None,
             deep_input: Default::default(),
             poweroff_cmd: default_command(PowerAction::PowerOff),
@@ -1081,6 +1161,10 @@ impl System {
             std::env::var("POCKETUI_SUSPEND_CMD").unwrap_or_else(|_| default_command(PowerAction::Sleep)),
             crate::device::current().screen_off_only() || std::env::var_os("POCKETUI_SLEEP_DPMS").is_some(),
         );
+        if crate::device::baseos_host() {
+            sys.recover_cmd = Some("baseos-suspend --recover".into());
+            sys.bridge = control::ipc::socket();
+        }
         if let Some(file) = std::env::var_os("POCKETUI_DARK_FILE") {
             sys.dark_file = PathBuf::from(file);
         }
@@ -1304,6 +1388,19 @@ impl SuspendProbe {
         SuspendProbe {
             stats,
             asleep: suspended_secs(),
+        }
+    }
+}
+
+#[cfg(feature = "brick")]
+impl SuspendProbe {
+    /// The TrimUI card's helper (`brick-suspend`) tries a "mem" the kernel refused as busy again by itself, so one request can
+    /// count failures and then the sleep. Those refused tries are part of this request, not a failure of it: with them left in,
+    /// `suspend_outcome` calls the sleep failed and the switch-off alarm's wake goes unnoticed. `self`: before the request.
+    fn past_refused_tries(self, after: SuspendProbe) -> SuspendProbe {
+        match (self.stats, after.stats) {
+            (Some((ok0, fail0)), Some((ok1, fail1))) if ok1 > ok0 && fail1 > fail0 => SuspendProbe { stats: Some((ok0, fail1)), ..self },
+            _ => self,
         }
     }
 }
@@ -1810,9 +1907,13 @@ fn is_input(e: &PadEvent) -> bool {
 /// The steps of a deep sleep, as its worker thread runs them (`deep_sequence`); the tests run them on a fake and
 /// check the order.
 trait DeepSteps {
-    /// The game writes the state the next start resumes from; the resume note. True when the spot is safe: a new
-    /// version of the state was confirmed, or no game is open. RetroArch and other emulators can't confirm one.
-    fn save(&mut self) -> bool;
+    /// The game writes the state the next start resumes from; the resume note.
+    fn save(&mut self) -> Saved;
+    /// A step of the way into sleep is done: a line in `shutdown.log`, on the card when this returns. A Pocket that freezes or
+    /// loses its power on the way down leaves the last step it reached.
+    fn trail(&mut self, _line: &str) {}
+    /// What was going on when the sleep was asked for, for its first line.
+    fn scene(&self) -> String { String::new() }
     /// The sink's volume and mute now.
     fn volume(&mut self) -> Option<(u32, bool)>;
     /// `set_volume`; `kick`: one step off and back, so PipeWire writes the codec again.
@@ -1820,7 +1921,8 @@ trait DeepSteps {
     /// Closes any open UI sound stream before the kernel enters suspend.
     fn close_ui_audio(&mut self) {}
     /// Flushes filesystems before suspending (may take up to 45 s; a wake during this cancels the suspend).
-    fn sync_fs(&mut self) {}
+    /// False when the card didn't finish in time.
+    fn sync_fs(&mut self) -> bool { true }
     fn suspend(&mut self, origin: SuspendOrigin, watch: Watch) -> SuspendResult;
     fn deep_input(&self) -> bool { false }
     /// The system is back: the UI turns the screen on and the game continues, now.
@@ -1853,6 +1955,41 @@ trait DeepSteps {
     /// The time is up on battery: the UI saves, quits the game and powers off, the screen dark. The end of this sleep.
     /// `watch`: this sleep's, so someone who comes while the switch-off goes on still wakes it (`Sleep::shut_down_for`).
     fn switch_off(&mut self, plan: crate::auto_off::Plan, watch: Watch);
+}
+
+/// How the save before a deep sleep ended (`DeepSteps::save`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    /// A new version of the state, confirmed on the card.
+    Ok,
+    NoGame,
+    /// RetroArch and other programs have no save that could be asked for: the game only stays in memory.
+    Unsupported,
+    /// The game can save for a sleep, and this time it didn't, or didn't confirm it.
+    Failed,
+}
+
+impl Saved {
+    /// Whether the spot survives a power off.
+    fn safe(self) -> bool {
+        matches!(self, Saved::Ok | Saved::NoGame)
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Saved::Ok => "ok",
+            Saved::NoGame => "none (no game)",
+            Saved::Unsupported => "none (this emulator has no save for sleep)",
+            Saved::Failed => "failed (the game stays in memory; a power loss falls back to its last save)",
+        }
+    }
+}
+
+/// `DeepSteps::save` and its line in the trail.
+fn save_noted(s: &mut impl DeepSteps) -> Saved {
+    let saved = s.save();
+    s.trail(&format!("sleep: saved {}", saved.words()));
+    saved
 }
 
 /// What says a person is there, from before a suspend to its wake (`deep_sequence`): the power key pressed, or on a
@@ -1905,6 +2042,10 @@ fn live_lid_opens() -> u64 {
 /// worker thread, never the UI's.
 #[cfg(not(test))]
 fn live_lid_closed() -> Option<bool> {
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    if crate::baseos::clamshell_host() {
+        return crate::baseos::hallkey_closed_now();
+    }
     #[cfg(target_os = "linux")]
     return on_clamshell(crate::device::current(), crate::pad::linux::lid_level_now).flatten();
     #[cfg(not(target_os = "linux"))]
@@ -2004,13 +2145,18 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
     // Watched from before the first save: that save takes its moment, and a lid opened or the power key pressed
     // meanwhile is someone there, never suspended on in their hands.
     let mut watch = watch.again(s);
-    s.save();
+    // The screen is dark already (`Sleep::light`) and this is the worker's thread: a slow card delays neither.
+    let scene = s.scene();
+    s.trail(format!("sleep: requested origin={origin:?} {scene}").trim_end());
+    save_noted(s);
     // The volume PipeWire has now, also as ROCKNIX's `audio.volume`, which its wake hook reads.
     let volume = s.volume();
     if let Some(v) = volume {
         s.set_volume(v, false);
     }
     let mut first = true;
+    // The suspend's end, noted once the screen is on: the card's write must not hold up the wake.
+    let mut returned: Option<String> = None;
     let wake = loop {
         // A power off began while this sequence went round again (asleep again on the charger, a clock set): it ends
         // here, without arming or suspending. No `done`: the state is the power off's now.
@@ -2032,15 +2178,20 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             s.alarm(Some(p.secs_left(now)));
         }
         s.close_ui_audio();
-        s.sync_fs();
+        let synced = s.sync_fs();
+        s.trail(if synced { "sleep: synced" } else { "sleep: synced (the card didn't finish in time)" });
         if let Some(who) = watch.someone(s) {
             println!("sleep: {who} during sync; awake as always");
             break true;
         }
+        let before = s.clock();
         let result = s.suspend(origin, watch);
+        let line = format!("sleep: returned result={result:?} after {:.1} s", s.clock() - before);
         if s.shutting_down() {
+            s.trail(&line);
             return;
         }
+        returned = Some(line);
         let correction = match result {
             SuspendResult::Failed => break watch.someone(s).is_some(),
             SuspendResult::Wake => break true,
@@ -2061,6 +2212,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             // clock, may have gone off early. That is no wake of a player and no new start of the count: a look
             // for a key press, and asleep again for what is left (the plan is unchanged), the screen never on.
             if (s.wall_offset() - offset).abs() > crate::auto_off::CLOCK_STEP_SECS {
+                returned.take().iter().for_each(|l| s.trail(l));
                 s.settle();
                 if watch.someone(s).is_none() {
                     println!("sleep: the clock was set during the suspend; not a wake, asleep again for what is left");
@@ -2070,6 +2222,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             break true;
         }
         // The alarm (or a wake right at its time): nothing comes on until it is clear that someone is there.
+        returned.take().iter().for_each(|l| s.trail(l));
         s.settle();
         let mut someone = watch.someone(s);
         let mut verdict = crate::auto_off::decide(someone.is_some(), s.power());
@@ -2097,7 +2250,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             // save that fails, or an emulator that can't confirm one, must not lose the game. Asleep again without an
             // alarm, as with switch-off Off, until someone wakes it (or the battery runs out, the state from before
             // the suspend still there).
-            Verdict::SwitchOff if !s.save() => {
+            Verdict::SwitchOff if !save_noted(s).safe() => {
                 println!("sleep: switch-off time, but the game's state couldn't be saved; asleep again, no switch-off");
                 s.alarm(None);
                 plan = None;
@@ -2118,6 +2271,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
     if wake {
         s.resumed();
     }
+    returned.take().iter().for_each(|l| s.trail(l));
     // After the screen and the game: an alarm left set must not switch off a Pocket that is awake or dark in light sleep.
     if plan.is_some() {
         s.alarm(None);
@@ -2145,6 +2299,27 @@ fn plan_for_deep(minutes: Option<u32>, before: Option<crate::auto_off::Plan>, no
     }
 }
 
+/// Our screen bridge leaves the screen alone from `ask` until this is dropped. One that didn't confirm it gets the `off` all the
+/// same, as it may have heard the request late.
+struct BridgeQuiet {
+    socket: PathBuf,
+    said: control::Bridge,
+}
+
+impl BridgeQuiet {
+    fn ask(socket: Option<&Path>) -> Option<BridgeQuiet> {
+        let socket = socket?.to_path_buf();
+        let said = control::bridge_quiet(&socket, true, BRIDGE_LIMIT);
+        Some(BridgeQuiet { socket, said })
+    }
+}
+
+impl Drop for BridgeQuiet {
+    fn drop(&mut self) {
+        control::bridge_quiet(&self.socket, false, BRIDGE_BACK_LIMIT);
+    }
+}
+
 /// The real steps, on the deep sleep's worker thread.
 struct DeepWorker {
     seq: u64,
@@ -2157,6 +2332,8 @@ struct DeepWorker {
     game: Option<Game>,
     /// The game was stopped by us or by the open pause menu: stopped again after saving.
     stopped: bool,
+    /// The pause menu was open.
+    menu_open: bool,
     sys: System,
     data_dir: PathBuf,
     tx: Sender<Msg>,
@@ -2170,17 +2347,41 @@ struct DeepWorker {
 }
 
 impl DeepSteps for DeepWorker {
-    fn save(&mut self) -> bool {
-        let Some(game) = &self.game else { return true };
-        let saved = game.save_for_sleep(self.stopped, &self.sys.autosave_receipt);
-        println!(
-            "sleep: {} for {} after {:?}",
-            if saved { "state saved" } else { "no state saved" },
-            game.name,
-            self.t0.elapsed()
-        );
+    fn save(&mut self) -> Saved {
+        let Some(game) = &self.game else { return Saved::NoGame };
+        let saved = match game.kind {
+            _ if game.save_for_sleep(self.stopped, &self.sys.autosave_receipt) => Saved::Ok,
+            GameKind::PocketCore { .. } | GameKind::Standalone => Saved::Failed,
+            GameKind::RetroArch | GameKind::Other => Saved::Unsupported,
+        };
+        let line = format!("sleep: {} for {} after {:?}", if saved == Saved::Ok { "state saved" } else { "no state saved" }, game.name, self.t0.elapsed());
+        if saved == Saved::Failed {
+            eprintln!("{line}: the game was asked to and didn't confirm it");
+        } else {
+            println!("{line}");
+        }
         write_resume(&self.data_dir, game);
         saved
+    }
+
+    fn trail(&mut self, line: &str) {
+        if let Err(e) = crate::shutdown_log::event_within(&self.data_dir, line, TRAIL_LIMIT) {
+            eprintln!("sleep: no line in shutdown.log ({e}): {line}");
+        }
+    }
+
+    fn scene(&self) -> String {
+        // The game's system and kind of player, never its name: this log goes into reports.
+        let running = self.game.as_ref().map_or("none".to_string(), |g| {
+            let player = match g.kind {
+                GameKind::PocketCore { .. } => "pocket-core",
+                GameKind::RetroArch => "retroarch",
+                GameKind::Standalone => "standalone",
+                GameKind::Other => "other",
+            };
+            format!("{}/{player}", g.system)
+        });
+        format!("seq={} menu_open={} running={running}", self.seq, self.menu_open)
     }
 
     fn volume(&mut self) -> Option<(u32, bool)> {
@@ -2204,8 +2405,8 @@ impl DeepSteps for DeepWorker {
         crate::ui_sound::close_for_sleep();
     }
 
-    fn sync_fs(&mut self) {
-        sync_filesystems(&self.sys);
+    fn sync_fs(&mut self) -> bool {
+        sync_filesystems(&self.sys)
     }
 
     fn deep_input(&self) -> bool {
@@ -2224,18 +2425,61 @@ impl DeepSteps for DeepWorker {
                 settings.apply(&mut handoff);
             }
         }
-        println!("{handoff}");
+        // Until this returns, the bridge draws nothing: the command switches the panel off under it.
+        // Keep synchronous stdout (`println!`) outside the quiet window so a stalled card cannot let the
+        // bridge's quiet timer expire before the suspend command runs.
+        let bridge = BridgeQuiet::ask(self.sys.bridge.as_deref());
+        let quiet_at = Instant::now();
+        if let Some(b) = &bridge {
+            handoff.push_str(match b.said {
+                control::Bridge::Done => " bridge=quiet",
+                control::Bridge::Gone => " bridge=none",
+                control::Bridge::Silent => " bridge=no-answer",
+            });
+        }
         crate::trace::step("sleep: suspending");
-        // The normal log collector may freeze before its next flush.
-        crate::shutdown_log::event(&self.data_dir, &handoff);
+        // The normal log collector may freeze before its next flush; bounded by shutdown_log's 3 s cap.
+        self.trail(&handoff);
         if self.rtc.shut() || watch.someone(self).is_some() {
-            crate::shutdown_log::event(&self.data_dir, &format!("sleep: cancelled {id} before command"));
+            self.trail(&format!("sleep: cancelled {id} before command"));
+            drop(bridge);
+            println!("{handoff}");
             return SuspendResult::Wake;
         }
+        // A bridge that may still draw: the panel and the GPU must not go off under it, that freezes the whole Pocket.
+        if bridge.as_ref().is_some_and(|b| b.said == control::Bridge::Silent) {
+            self.trail(&format!("sleep: not suspended, the screen bridge didn't confirm that it stopped drawing; {id}"));
+            drop(bridge);
+            println!("{handoff}");
+            return SuspendResult::Failed;
+        }
+        // Re-check freshness of the bridge's quiet confirmation (pocket-fb releases quiet after 90 s awake).
+        if bridge.as_ref().is_some_and(|b| b.said == control::Bridge::Done) && quiet_at.elapsed() >= Duration::from_secs(30) {
+            self.trail(&format!("sleep: not suspended, bridge quiet expired before command; {id}"));
+            drop(bridge);
+            println!("{handoff}");
+            return SuspendResult::Failed;
+        }
         let asked = Instant::now();
-        let ran = run_suspend(&command);
+        let ended = run_suspend(&command, self.sys.suspend_limit, self.sys.recover_cmd.as_deref());
+        // The panel is on again, by the command itself or by the recovery: the bridge draws before the screen is lit.
+        drop(bridge);
+        println!("{handoff}");
+        if ended == Ran::Stopped {
+            // Handed over only: the wake doesn't wait for the card.
+            let line = format!("sleep: stopped the suspend command after {:?}; {id}", self.sys.suspend_limit);
+            let _ = crate::shutdown_log::event_within(&self.data_dir, &line, Duration::ZERO);
+        }
+        if ended == Ran::LidReopened {
+            // Final: no suspend is still on its way that the kernel's counters could show later.
+            self.own_asleep.store(suspended_secs().to_bits(), Ordering::SeqCst);
+            return SuspendResult::Wake;
+        }
+        let ran = ended == Ran::Ok;
         let blocked = custom_block(&command, asked.elapsed());
         let mut probe = SuspendProbe::now();
+        #[cfg(feature = "brick")]
+        let before = if self.brick_card && ran { SuspendSample { probe: before.probe.past_refused_tries(probe), ..before } } else { before };
         let mut outcome = suspend_outcome(before.probe, probe, blocked);
         while ran && outcome.is_none() && asked.elapsed() < self.sys.suspend_timeout {
             boottime_nap(RESUME_POLL);
@@ -2245,8 +2489,17 @@ impl DeepSteps for DeepWorker {
         let after = SuspendSample::read(&self.rtc, probe);
         self.own_asleep.store(probe.asleep.to_bits(), Ordering::SeqCst);
         let result = after.result(&before, self.alarm_target, ran, blocked);
-        println!("sleep: returned {id} ran={ran} outcome={outcome:?} lid_closed={:?} {} boottime_delta={:.3} rtc_delta={:?} result={result:?}",
+        // `brick-suspend` answers when it is over, so its "failed" is final: unlike a request to logind, nothing can still
+        // suspend later.
+        #[cfg(feature = "brick")]
+        let result = if self.brick_card && !ran && outcome != Some(true) { SuspendResult::Failed } else { result };
+        let line = format!("sleep: returned {id} ran={ran} outcome={outcome:?} lid_closed={:?} {} boottime_delta={:.3} rtc_delta={:?} result={result:?}",
             self.lid_closed(), after.describe(), after.boot - before.boot, after.rtc.delta(&before.rtc));
+        if ran {
+            println!("{line}");
+        } else {
+            say_beside(vec![line]);
+        }
         if ran && outcome == Some(true) {
             match after.rtc_correction(&before) {
                 Some(0.0) => println!("sleep: woke after {:.0} s including hooks; {id}", after.boot - before.boot),
@@ -2368,6 +2621,7 @@ pub struct Sleep {
     pub config: Config,
     screen_only: bool,
     nextui_owned: bool,
+    dock_min_screen_off_secs: Option<u32>,
     data_dir: PathBuf,
     sys: System,
     state: State,
@@ -2433,6 +2687,9 @@ pub struct Sleep {
     menu_after_wake: bool,
     #[cfg(feature = "brick")]
     suspend_failed: bool,
+    /// What held the last due idle suspend back (`card_hold`), for one log line per hold.
+    #[cfg(feature = "brick")]
+    held_by: Option<&'static str>,
     inhibitor: InhibitorSlot,
     force_power_key: bool,
     /// The power button: short press sleeps, long press asks for the power menu (`take_menu_request`).
@@ -2510,8 +2767,9 @@ impl Sleep {
     #[cfg(feature = "brick")]
     pub fn new(data_dir: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Sleep {
         let nextui_owned = { #[cfg(feature = "brick")] { crate::device::brick() } #[cfg(not(feature = "brick"))] { false } };
-        // dArkOS uses an exclusive evdev power-key grab instead of a logind inhibitor (docs/DARKOS.md).
-        let host_power_key = nextui_owned || crate::darkos::host();
+        // dArkOS uses an exclusive evdev power-key grab instead of a logind inhibitor (docs/DARKOS.md). BaseOS has no logind
+        // either (pocket-ui reads the key itself, `POCKETUI_POWER_KEY`): no `systemd-inhibit` that can only fail.
+        let host_power_key = nextui_owned || crate::darkos::host() || crate::device::baseos_host();
         let mut sleep = Sleep::build(data_dir, System::from_env(), notify, InhibitorSlot::take_soon_unless(host_power_key));
         sleep.sys.recover();
         // Switched off after sleeping: the backlight was 0 then. One small file, and only that start finds one.
@@ -2561,12 +2819,19 @@ impl Sleep {
         });
     }
 
-    /// Screen off / Sleep after as timers.
-    fn times(nextui_owned: bool, config: &Config) -> (Option<Duration>, Option<Duration>) {
+    /// Screen off / Sleep after as timers (with optional Auto-Dock minimum screen-off floor in seconds).
+    fn times(nextui_owned: bool, config: &Config, dock_min_secs: Option<u32>) -> (Option<Duration>, Option<Duration>) {
         if nextui_owned {
             return (None, None);
         }
-        (config.screen_off.map(scaled_secs), config.sleep_after.map(|m| minute() * m))
+        let screen_off = config.screen_off.map(|secs| {
+            let eff = match dock_min_secs {
+                Some(min_s) if secs > 0 => secs.max(min_s),
+                _ => secs,
+            };
+            scaled_secs(eff)
+        });
+        (screen_off, config.sleep_after.map(|m| minute() * m))
     }
 
     /// The state alone: no threads, no inhibitor, nothing read but the settings (`new` adds those; the tests don't).
@@ -2590,10 +2855,11 @@ impl Sleep {
         #[cfg(feature = "brick")]
         crate::sleep_settings::note_power_button(&config);
         let (tx, rx) = channel();
-        let (light_after, deep_after) = Sleep::times(nextui_owned, &config);
+        let (light_after, deep_after) = Sleep::times(nextui_owned, &config, None);
         Sleep {
             screen_only: crate::device::current().screen_off_only(),
             nextui_owned,
+            dock_min_screen_off_secs: None,
             timers: Timers {
                 light_after,
                 deep_after,
@@ -2637,6 +2903,8 @@ impl Sleep {
             menu_after_wake: false,
             #[cfg(feature = "brick")]
             suspend_failed: false,
+            #[cfg(feature = "brick")]
+            held_by: None,
             inhibitor,
             force_power_key: std::env::var_os("POCKETUI_POWER_KEY").is_some(),
             power_key: PowerKey::default(),
@@ -2770,14 +3038,32 @@ impl Sleep {
         self.overlay.lock().ok()?.clone()
     }
 
+    /// Nobody can see what the UI paints: the screen is dark (light or deep sleep, a switch-off after sleeping) and no
+    /// "Saving…" lights it ([`Sleep::overlay`]). The backlight alone is off then; a compositor or our own bridge takes every
+    /// frame all the same, so the UI has to stop by itself. On the web the page never goes dark.
+    pub fn unseen(&self) -> bool {
+        !cfg!(target_os = "emscripten") && self.state != State::Awake && self.overlay().is_none()
+    }
+
     /// Settings → System → Sleep & power changed: kept, and the timers count with the new times from now.
     pub fn set_config(&mut self, config: Config) {
-        let config = config.for_device(self.screen_only);
+        let config = config.for_card(self.screen_only, self.own_card());
         self.config = config;
         #[cfg(feature = "brick")]
         crate::sleep_settings::note_power_button(&config);
         self.config.save(&self.data_dir);
-        (self.timers.light_after, self.timers.deep_after) = Sleep::times(self.nextui_owned, &config);
+        (self.timers.light_after, self.timers.deep_after) = Sleep::times(self.nextui_owned, &config, self.dock_min_screen_off_secs);
+        self.timers.last_input = Instant::now();
+    }
+
+    /// Non-destructive Auto-Dock idle screen-off floor: stretches short handheld timeouts while docked
+    /// without mutating `sleep.json` on disk. Passing `None` restores the exact handheld timer.
+    pub fn set_dock_screen_off_min(&mut self, min_secs: Option<u32>) {
+        if self.dock_min_screen_off_secs == min_secs {
+            return;
+        }
+        self.dock_min_screen_off_secs = min_secs;
+        (self.timers.light_after, self.timers.deep_after) = Sleep::times(self.nextui_owned, &self.config, min_secs);
         self.timers.last_input = Instant::now();
     }
 
@@ -2819,10 +3105,24 @@ impl Sleep {
         self.suspends_from_idle() && !self.marker_holds()
     }
 
-    /// Whether this handheld goes on from light sleep to a suspend at all, testing markers aside: not screen-off-only (the
-    /// Brick), not NextUI's or Android's, not an env-only test run.
+    /// The TrimUI handhelds' own card (`brick_card`); false everywhere else.
+    fn own_card(&self) -> bool {
+        #[cfg(feature = "brick")]
+        return self.brick_card;
+        #[cfg(not(feature = "brick"))]
+        false
+    }
+
+    /// No suspend of any kind here, only the screen off (`Device::screen_off_only`). The TrimUI card is screen-only as a
+    /// device, but it has a real sleep of its own (`brick-suspend`).
+    fn never_suspends(&self) -> bool {
+        self.screen_only && !self.own_card()
+    }
+
+    /// Whether this handheld goes on from light sleep to a suspend at all, testing markers aside: not screen-off-only, not
+    /// where the host's card or Android owns sleep, not an env-only test run.
     fn suspends_from_idle(&self) -> bool {
-        !self.screen_only && !self.nextui_owned && std::env::var_os("POCKETUI_NO_AUTOSUSPEND").is_none()
+        !self.never_suspends() && !self.nextui_owned && std::env::var_os("POCKETUI_NO_AUTOSUSPEND").is_none()
     }
 
     /// Whether a counting `no-autosuspend` marker holds idle deep sleep off here (one read of the marker files).
@@ -2837,16 +3137,36 @@ impl Sleep {
         (held && self.state == State::Light && !self.dark_game && self.timers.deep_wait().is_some()).then(|| now + MARKER_RECHECK)
     }
 
+    /// When to look again while something under way (`Ctx::busy`) holds a dark screen back from its suspend.
+    fn busy_recheck(&self, ctx: Ctx, now: Instant) -> Option<Instant> {
+        (ctx.busy && self.state == State::Light && !self.dark_game && self.suspends_from_idle() && self.timers.deep_wait().is_some())
+            .then(|| now + HOLD_RECHECK)
+    }
+
+    /// Why the TrimUI card's dark screen does not sleep yet although Sleep after is over: on the charger there is no battery to
+    /// save, and its Wi-Fi goes off in the suspend, which would cut a download off half way. None: nothing holds it.
+    #[cfg(feature = "brick")]
+    fn card_hold(&self) -> Option<&'static str> {
+        if !self.brick_card {
+            None
+        } else if crate::low_battery::read(&self.battery_dir).is_some_and(|level| level.external_power) {
+            Some("on the charger")
+        } else if crate::optional_data::running() {
+            Some("a download is under way")
+        } else {
+            None
+        }
+    }
+
     #[cfg(test)]
     fn marker_recheck(&self, now: Instant) -> Option<Instant> {
         self.marker_recheck_for(self.marker_holds(), now)
     }
 
     /// Whether a persistent `no-autosuspend` marker file holds idle deep sleep off on a handheld that would otherwise
-    /// suspend (`!screen_only && !nextui_owned`). Screen-off-only handhelds (including the Brick, whose remote-access
-    /// marker stays on purpose) and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet.
+    /// suspend. Screen-off-only handhelds and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet.
     pub fn autosuspend_marker(&self) -> bool {
-        autosuspend_marker_at(self.screen_only, self.nextui_owned, &self.data_dir, Path::new("/storage/.config/pocket-ui"))
+        autosuspend_marker_at(self.never_suspends(), self.nextui_owned, &self.data_dir, Path::new("/storage/.config/pocket-ui"))
     }
 
     /// pocket-ui handles the power key: logind's handling is inhibited (or forced for tests).
@@ -3367,6 +3687,13 @@ impl Sleep {
         // `ctx.busy` also holds off idle auto-suspend when ScreenOff darkened the screen with no game running.
         let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game && !self.lid_held && !ctx.busy;
         let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
+        // Pocket TV holds only the idle light-sleep transition while within its capped budget;
+        // `last_input` is never reset here, so when `screensaver_hold` clears the overdue light sleep fires at once.
+        let due = if ctx.screensaver_hold && matches!(due, Some(Due::Light)) {
+            None
+        } else {
+            due
+        };
         match due {
             Some(Due::Light) => {
                 println!("sleep: light after {:?} without input", self.timers.light_after.unwrap_or_default());
@@ -3382,10 +3709,13 @@ impl Sleep {
                 }
             }
             Some(Due::Deep) => {
-                self.deep(ctx, SuspendOrigin::Other);
+                self.deep(ctx, SuspendOrigin::Idle);
                 None
             }
-            None => earliest(earliest(next, light_off), self.marker_recheck_for(held, Instant::now())),
+            None => {
+                let now = Instant::now();
+                earliest(earliest(next, light_off), earliest(self.marker_recheck_for(held, now), self.busy_recheck(ctx, now)))
+            }
         }
     }
 
@@ -3515,7 +3845,25 @@ impl Sleep {
         // A lid held back by something busy suspends by `lid_tick` alone, never by the idle timer meanwhile;
         // `ctx.busy` also holds off idle auto-suspend when ScreenOff darkened the screen with no game running.
         let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game && !self.lid_held && !ctx.busy;
-        let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
+        let (mut due, mut next) = self.timers.due(self.state, Instant::now(), auto_suspend);
+        // Read only when the suspend is due (two small files), said once per hold.
+        if matches!(due, Some(Due::Deep)) {
+            let hold = self.card_hold();
+            if let Some(why) = hold {
+                if self.held_by != hold {
+                    println!("sleep: {why}; dark, no deep sleep yet");
+                }
+                (due, next) = (None, Some(Instant::now() + HOLD_RECHECK));
+            }
+            self.held_by = hold;
+        }
+        // Pocket TV holds only the idle light-sleep transition while within its capped budget;
+        // `last_input` is never reset here, so when `screensaver_hold` clears the overdue light sleep fires at once.
+        let due = if ctx.screensaver_hold && matches!(due, Some(Due::Light)) {
+            None
+        } else {
+            due
+        };
         match due {
             Some(Due::Light) => {
                 println!("sleep: light after {:?} without input", self.timers.light_after.unwrap_or_default());
@@ -3531,10 +3879,13 @@ impl Sleep {
                 }
             }
             Some(Due::Deep) => {
-                self.deep(ctx, SuspendOrigin::Other);
+                self.deep(ctx, SuspendOrigin::Idle);
                 None
             }
-            None => earliest(earliest(next, light_off), self.marker_recheck_for(held, Instant::now())),
+            None => {
+                let now = Instant::now();
+                earliest(earliest(next, light_off), earliest(self.marker_recheck_for(held, now), self.busy_recheck(ctx, now)))
+            }
         }
     }
 
@@ -3669,8 +4020,8 @@ impl Sleep {
     }
 
     /// The Brick's own card with Power button: Sleep (Settings › System › Sleep & power): the short press and the quick
-    /// settings' Sleep suspend for real (`brick-suspend`); idle still only turns the screen off. Everywhere else: never
-    /// on a screen-only device.
+    /// settings' Sleep suspend for real (`brick-suspend`), at once. Idle has its own row (Sleep after) and does not ask
+    /// this. Everywhere else: never on a screen-only device.
     fn power_sleeps(&self) -> bool {
         #[cfg(feature = "brick")]
         if self.brick_card {
@@ -3825,8 +4176,9 @@ impl Sleep {
         // Closed in `light` already; again here in case a path ever reaches the suspend without it.
         crate::phone_upload::sleeping();
         crate::report_share::sleeping();
-        // Final barrier: no worker, suspend command or RTC alarm on this platform, unless it is the Brick's card set to sleep.
-        if self.screen_only && !self.power_sleeps() {
+        // Final barrier: no worker, suspend command or RTC alarm on this platform, unless it is the Brick's card and either
+        // Sleep after (its own row) or a power button set to Sleep asks.
+        if self.screen_only && !self.power_sleeps() && !(self.own_card() && origin == SuspendOrigin::Idle) {
             return;
         }
         self.pause_dark_game();
@@ -3853,6 +4205,7 @@ impl Sleep {
             game: self.game.clone(),
             // Stopped by us or by the open pause menu: stopped again after saving.
             stopped: self.stopped_game || self.menu_open,
+            menu_open: self.menu_open,
             sys: self.sys.clone(),
             data_dir: self.data_dir.clone(),
             tx: self.tx.clone(),
@@ -3924,8 +4277,10 @@ impl Sleep {
                 self.wake_after_suspend("input during failed suspend");
                 return;
             }
+            // Someone pressed Power: the screen comes back and says so. A failed suspend after a while in the dark stays
+            // dark and is tried again as on every handheld: lit for nobody it would only cost battery.
             #[cfg(feature = "brick")]
-            if self.brick_card {
+            if self.brick_card && self.deep_origin != Some(SuspendOrigin::Idle) {
                 if self.state == State::Deep {
                     self.suspend_failed = true;
                     self.wake_after_suspend("suspend failed");
@@ -4688,10 +5043,10 @@ mod tests {
         let t = Instant::now();
         // An hour-long hang and a fixed 5-minute bound: not stopped means an hour, while no load stretches a stopped
         // 200 ms limit that far (a load-scaled bound could outgrow the hang). `true` below proves it starts.
-        assert!(!run_suspend_within("sleep 3600", Duration::from_millis(200)));
+        assert_eq!(run_suspend_within("sleep 3600", Duration::from_millis(200)).0, Ran::Stopped);
         assert!(t.elapsed() < Duration::from_secs(300), "waited {:?}", t.elapsed());
-        assert!(run_suspend_within("true", crate::testutil::timeout(Duration::from_secs(5))));
-        assert!(!run_suspend_within("false", crate::testutil::timeout(Duration::from_secs(5))));
+        assert_eq!(run_suspend_within("true", crate::testutil::timeout(Duration::from_secs(5))).0, Ran::Ok);
+        assert_eq!(run_suspend_within("false", crate::testutil::timeout(Duration::from_secs(5))).0, Ran::Failed);
     }
 
     #[test]
@@ -4741,11 +5096,11 @@ mod tests {
         assert!(!marker_fresh(touched, hours(48)));
     }
 
-    /// The Brick's remote-access marker stays on purpose: on a screen-off-only handheld a fresh marker neither holds a
-    /// recheck deadline nor changes the suspend decision (there is none), and it never warns.
+    /// On a screen-off-only handheld a fresh marker neither holds a recheck deadline nor changes the suspend decision
+    /// (there is none), and it never warns.
     #[test]
     fn a_screen_off_only_handheld_never_looks_at_the_marker() {
-        let (dir, mut s, _) = test_sleep("brick-marker");
+        let (dir, mut s, _) = test_sleep("screen-only-marker");
         std::fs::write(dir.join("no-autosuspend"), "").unwrap();
         s.screen_only = true;
         s.light(Ctx::default());
@@ -4788,7 +5143,7 @@ mod tests {
         assert!(!autosuspend_marker_at(false, false, &data, &default));
         std::fs::write(data.join("no-autosuspend"), "").unwrap();
         assert!(autosuspend_marker_at(false, false, &data, &default), "active marker on a sleeping handheld");
-        // Screen-off-only handhelds (including the Brick's permanent remote-access marker) and NextUI/Android stay quiet.
+        // Screen-off-only handhelds and those whose host owns sleep stay quiet.
         assert!(!autosuspend_marker_at(true, false, &data, &default));
         assert!(!autosuspend_marker_at(false, true, &data, &default));
         assert!(!autosuspend_marker_at(true, true, &data, &default));
@@ -4916,6 +5271,10 @@ mod tests {
         power_reads: usize,
         clock_step: f64,
         key_at_resume: bool,
+        /// Where the trail's lines go, as `DeepWorker` writes them (None: nowhere).
+        trail_dir: Option<PathBuf>,
+        /// The step in the middle of which the power is lost.
+        dies_at: Option<&'static str>,
     }
 
     fn fake(volume: Option<(u32, bool)>, slept: bool) -> FakeDeep {
@@ -4950,10 +5309,17 @@ mod tests {
             power_reads: 0,
             clock_step: 0.0,
             key_at_resume: false,
+            trail_dir: None,
+            dies_at: None,
         }
     }
 
     impl FakeDeep {
+        fn at(&self, step: &str) {
+            if self.dies_at == Some(step) {
+                std::panic::resume_unwind(Box::new("power lost"));
+            }
+        }
         fn open_lid(&mut self, seen: bool) {
             assert!(self.lid.is_some(), "a lid opens only on a clamshell");
             self.lid = Some(false);
@@ -4962,14 +5328,20 @@ mod tests {
     }
 
     impl DeepSteps for FakeDeep {
-        fn save(&mut self) -> bool {
+        fn trail(&mut self, line: &str) {
+            if let Some(dir) = &self.trail_dir {
+                crate::shutdown_log::event(dir, line);
+            }
+        }
+        fn save(&mut self) -> Saved {
+            self.at("save");
             self.log.push("save");
             self.saves_done += 1;
             if self.lid_open_at_save == Some(self.saves_done) {
                 self.open_lid(true);
             }
             self.presses += (self.press_at_save == Some(self.saves_done)) as u64;
-            self.saves.pop_front().unwrap_or(true)
+            if self.saves.pop_front().unwrap_or(true) { Saved::Ok } else { Saved::Failed }
         }
         fn volume(&mut self) -> Option<(u32, bool)> {
             self.log.push("read volume");
@@ -4978,14 +5350,19 @@ mod tests {
         fn set_volume(&mut self, _: (u32, bool), kick: bool) {
             self.log.push(if kick { "volume again" } else { "store volume" });
         }
-        fn sync_fs(&mut self) {
+        fn sync_fs(&mut self) -> bool {
+            self.at("sync");
             if self.open_during_sync {
                 self.open_lid(true);
             }
+            true
         }
         fn suspend(&mut self, origin: SuspendOrigin, _: Watch) -> SuspendResult {
+            self.at("before the command");
             self.origins.push(origin);
             self.log.push("suspend");
+            self.trail("sleep: suspending");
+            self.at("asleep");
             if self.open_on_failure {
                 self.open_lid(true);
                 return SuspendResult::Failed;
@@ -5030,6 +5407,7 @@ mod tests {
             SuspendResult::Slept
         }
         fn resumed(&mut self) {
+            self.at("wake");
             self.log.push("screen and game on");
         }
         fn wait_for_hooks(&mut self) {
@@ -5853,6 +6231,177 @@ mod tests {
         assert!(f.log.contains(&"screen and game on"));
     }
 
+    fn trail_lines(dir: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("logs/shutdown.log")).unwrap_or_default();
+        text.lines().filter_map(|l| Some(l[l.find("sleep: ")?..].to_string())).collect()
+    }
+
+    /// A Pocket that dies on its way down (or never wakes) leaves the last step it reached as the last line.
+    #[test]
+    fn a_power_loss_on_the_way_into_sleep_leaves_the_last_step_reached() {
+        let steps = ["sleep: requested", "sleep: saved ok", "sleep: synced", "sleep: suspending", "sleep: returned result=Slept"];
+        for (dies_at, reached) in [("save", 1), ("sync", 2), ("before the command", 3), ("asleep", 4), ("wake", 4), ("never", 5)] {
+            let dir = TestDir::new("sleep-trail");
+            let mut f = fake(None, true);
+            f.trail_dir = Some(dir.to_path_buf());
+            f.dies_at = Some(dies_at);
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_sequence(&mut f, None, SuspendOrigin::PowerKey)));
+            assert_eq!(ended.is_ok(), dies_at == "never", "{dies_at}");
+            let lines = trail_lines(&dir);
+            assert_eq!(lines.len(), reached, "{dies_at}: {lines:?}");
+            assert!(lines.iter().zip(steps).all(|(l, s)| l.starts_with(s)), "{dies_at}: {lines:?}");
+            assert!(lines[0].contains("origin=PowerKey"), "{lines:?}");
+        }
+        // The card can't take the game's state: said, and asleep all the same.
+        let dir = TestDir::new("sleep-trail");
+        let mut f = fake(None, true);
+        f.trail_dir = Some(dir.to_path_buf());
+        f.saves = [false].into();
+        run_sequence(&mut f, None, SuspendOrigin::PowerKey);
+        assert!(trail_lines(&dir)[1].starts_with("sleep: saved failed"), "{:?}", trail_lines(&dir));
+        assert_eq!(f.origins, [SuspendOrigin::PowerKey]);
+    }
+
+    fn deep_sleep_over(s: &mut Sleep, ctx: Ctx) {
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(15));
+        while (s.state() == State::Deep || s.own_suspend.load(Ordering::SeqCst)) && Instant::now() < end {
+            s.tick(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(job) = s.screen_job.take() { job.join().unwrap(); }
+    }
+
+    #[test]
+    fn the_trail_names_who_asked_what_ran_and_a_save_that_failed() {
+        for (kind, saved) in [
+            (None, "sleep: saved none (no game)"),
+            (Some(GameKind::RetroArch), "sleep: saved none (this emulator"),
+            // No process to ask: pocket-core can save for a sleep, and didn't.
+            (Some(GameKind::PocketCore { auto_state: PathBuf::new() }), "sleep: saved failed"),
+        ] {
+            let (dir, mut s, _) = test_sleep("trail");
+            s.sys.suspend_cmd = "exit 1".into();
+            let running = match &kind {
+                None => "running=none",
+                Some(GameKind::RetroArch) => "running=gba/retroarch",
+                _ => "running=gba/pocket-core",
+            };
+            s.game = kind.map(|kind| Game { system: "gba".into(), name: "Secret Name".into(), path: dir.join("g.gba"), kind, pgid: None });
+            let ctx = Ctx { menu_open: true, ..Ctx::default() };
+            s.light(ctx);
+            s.deep(ctx, SuspendOrigin::PowerKey);
+            deep_sleep_over(&mut s, ctx);
+            let lines = trail_lines(&dir);
+            let first = &lines[0];
+            assert!(first.starts_with("sleep: requested origin=PowerKey") && first.contains("menu_open=true") && first.ends_with(running), "{lines:?}");
+            assert!(lines[1].starts_with(saved), "{lines:?}");
+            let kinds: Vec<&str> = lines[2..].iter().map(|l| l.split_whitespace().nth(1).unwrap()).collect();
+            assert_eq!(kinds, ["synced", "suspending", "returned"], "{lines:?}");
+            assert!(!lines.iter().any(|l| l.contains("Secret")), "no game's name: {lines:?}");
+        }
+    }
+
+    /// Our screen bridge's socket, as `pocket-fb` answers it: each command goes into `events`. `mute`: it never answers.
+    fn fake_bridge(dir: &Path, events: &Path, mute: bool) -> PathBuf {
+        use std::io::{Read as _, Write as _};
+        let socket = dir.join("bridge.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let events = events.to_path_buf();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = [0u8; 14];
+                if stream.read_exact(&mut head).is_err() { continue; }
+                let mut text = vec![0u8; u32::from_ne_bytes(head[6..10].try_into().unwrap()) as usize];
+                if stream.read_exact(&mut text).is_err() { continue; }
+                let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&events) else { return };
+                writeln!(f, "{}", String::from_utf8_lossy(&text)).unwrap();
+                if mute {
+                    held.push(stream);
+                    continue;
+                }
+                let reply = br#"[{"success":true}]"#;
+                let mut answer = control::ipc::MAGIC.to_vec();
+                answer.extend((reply.len() as u32).to_ne_bytes());
+                answer.extend(control::ipc::RUN_COMMAND.to_ne_bytes());
+                answer.extend(reply);
+                let _ = stream.write_all(&answer);
+            }
+        });
+        socket
+    }
+
+    /// BaseOS: the suspend script switches the panel off under the bridge, so the bridge is quiet before it starts. One that is
+    /// stopped for taking too long gets its recovery, and only then the bridge draws and the Pocket counts as awake.
+    #[test]
+    fn a_stopped_suspend_is_recovered_before_the_bridge_draws_and_the_screen_is_awake() {
+        let (dir, mut s, file) = test_sleep("stopped");
+        let events = dir.join("events");
+        s.sys.bridge = Some(fake_bridge(&dir, &events, false));
+        // `systemctl` in it, as on the device: a command that took long is no sleep then.
+        s.sys.suspend_cmd = format!("echo asleep >>{}; : systemctl; sleep 60", events.display());
+        s.sys.suspend_limit = Duration::from_millis(500);
+        s.sys.recover_cmd = Some(format!("echo recovered >>{}", events.display()));
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::PowerKey);
+        deep_sleep_over(&mut s, Ctx::default());
+        assert_eq!(std::fs::read_to_string(&events).unwrap().lines().collect::<Vec<_>>(), ["pocket_quiet on", "asleep", "recovered", "pocket_quiet off"]);
+        assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"));
+        let lines = trail_lines(&dir);
+        assert!(lines.iter().any(|l| l.starts_with("sleep: suspending") && l.ends_with("bridge=quiet")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("sleep: stopped the suspend command")), "{lines:?}");
+        // Killed by someone else (the kernel out of memory), or ended with any failure: the same. One that slept, and one whose
+        // lid opened on the way down, brought everything back themselves.
+        for (end, recovered) in [("kill -9 $$", true), ("exit 1", true), ("exit 0", false), ("exit 90", false)] {
+            std::fs::remove_file(&events).unwrap();
+            s.sys.suspend_cmd = format!("echo asleep >>{}; : systemctl; {end}", events.display());
+            s.sys.suspend_limit = crate::testutil::timeout(Duration::from_secs(10));
+            s.sys.suspend_timeout = Duration::ZERO;
+            s.light(Ctx::default());
+            s.deep(Ctx::default(), SuspendOrigin::PowerKey);
+            deep_sleep_over(&mut s, Ctx::default());
+            let want: &[&str] = if recovered { &["pocket_quiet on", "asleep", "recovered", "pocket_quiet off"] } else { &["pocket_quiet on", "asleep", "pocket_quiet off"] };
+            assert_eq!(std::fs::read_to_string(&events).unwrap().lines().collect::<Vec<_>>(), want, "{end}");
+        }
+    }
+
+    /// The lid opened again while the suspend script was on its way down: it said so, and the Pocket is awake at once instead of
+    /// waiting 30 s for a suspend that never came.
+    #[test]
+    fn a_lid_reopened_on_the_way_down_is_a_wake_at_once() {
+        let (_dir, mut s, file) = test_sleep("lid-reopened");
+        s.sys.suspend_cmd = ": systemctl; exit 90".into();
+        s.sys.recover_cmd = Some("true".into());
+        // Longer than this test waits for the wake.
+        s.sys.suspend_timeout = Duration::from_secs(3600);
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::Lid);
+        deep_sleep_over(&mut s, Ctx::default());
+        assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"));
+    }
+
+    /// The screen bridge still drew when the panel went off under it: that froze the whole Pocket. Without its word no suspend.
+    #[test]
+    fn a_bridge_that_does_not_confirm_its_quiet_stops_the_suspend() {
+        let (dir, mut s, _) = test_sleep("mute-bridge");
+        let events = dir.join("events");
+        s.sys.bridge = Some(fake_bridge(&dir, &events, true));
+        s.sys.suspend_cmd = format!("echo asleep >>{}; exit 1", events.display());
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::PowerKey);
+        deep_sleep_over(&mut s, Ctx::default());
+        assert!(!s.own_suspend.load(Ordering::SeqCst), "the worker is through");
+        assert_eq!(std::fs::read_to_string(&events).unwrap().lines().collect::<Vec<_>>(), ["pocket_quiet on", "pocket_quiet off"]);
+        assert!(trail_lines(&dir).iter().any(|l| l.starts_with("sleep: not suspended, the screen bridge")), "{:?}", trail_lines(&dir));
+        // One that ended (nothing listens on its socket) draws nothing: the Pocket sleeps.
+        s.sys.bridge = Some(dir.join("no-bridge"));
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::PowerKey);
+        deep_sleep_over(&mut s, Ctx::default());
+        assert!(std::fs::read_to_string(&events).unwrap().ends_with("asleep\n"));
+    }
+
     #[test]
     fn hardening_opening_during_a_failed_suspend_is_a_wake() {
         let mut f = fake(None, false);
@@ -5912,6 +6461,31 @@ mod tests {
             drop(guard);
             assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle [deep]\n");
             assert_eq!(std::fs::read_to_string(&pm).unwrap(), after);
+        }
+    }
+
+    #[test]
+    fn baseos_h700_preserves_deep_sleep_without_forcing_s2idle() {
+        let power = TestDir::new("sleep-baseos");
+        let mem = power.join("mem_sleep");
+        let pm = power.join("pm_async");
+        std::fs::write(&mem, "s2idle [deep]\n").unwrap();
+        std::fs::write(&pm, "1\n").unwrap();
+        for key in ["rg35xx-plus", "rg40xx-v", "rg28xx"] {
+            let model = crate::device::from_override(key).model;
+            for mode in [None, Some("inherit")] {
+                let guard = SuspendSession::for_model_on(model, &power, mode, true).unwrap();
+                assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle [deep]\n", "{key} {mode:?} must keep mem deep sleep");
+                assert_eq!(std::fs::read_to_string(&pm).unwrap(), "1\n", "{key} {mode:?} must keep pm_async");
+                drop(guard);
+            }
+            // ROCKNIX (baseos=false) still switches to s2idle when no mode override is set.
+            let guard = SuspendSession::for_model_on(model, &power, None, false).unwrap();
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "s2idle", "{key} ROCKNIX still forces s2idle");
+            drop(guard);
+            assert_eq!(std::fs::read_to_string(&mem).unwrap(), "deep");
+            std::fs::write(&mem, "s2idle [deep]\n").unwrap();
+            std::fs::write(&pm, "1\n").unwrap();
         }
     }
 
@@ -6151,6 +6725,40 @@ mod tests {
         sleep.rtc = crate::auto_off::Rtc::at(dir.join("wakealarm"));
         let dir = SleepDir(dir, sleep.own_suspend.clone());
         (dir, sleep, level)
+    }
+
+    /// The UI paints nothing while the screen is dark, on every device: from the moment light sleep darkens it until a wake,
+    /// a game playing on behind it or not. A power off asked for lights it again for "Saving…"; one after sleeping stays
+    /// dark.
+    #[test]
+    fn nothing_is_seen_from_the_dark_until_a_wake_or_a_power_off_s_words() {
+        let (_dir, mut s, file) = test_sleep("unseen");
+        assert!(!s.unseen(), "awake");
+        s.light(Ctx::default());
+        assert!(s.unseen() && level(&file) == "0", "light sleep: the backlight alone is off");
+        assert!(s.wake_from_light("test"));
+        assert!(!s.unseen() && s.take_woke(), "awake again, and a frame is due");
+        s.game_started(some_game());
+        s.screen_off_now(Ctx::default());
+        assert!(s.dark_game() && s.unseen(), "the game goes on in the dark");
+        s.game_ended();
+        s.state = State::Deep;
+        assert!(s.unseen(), "suspending, or back and not lit yet");
+
+        let (dir, mut s, _) = test_sleep("unseen-off");
+        s.light(Ctx::default());
+        s.shut_down(PowerAction::PowerOff);
+        assert!(powered_off(&dir));
+        assert!(s.overlay().is_some() && !s.unseen(), "its words are on the screen");
+
+        let (dir, mut s, _) = test_sleep("unseen-slept");
+        this_boot_started(&dir);
+        s.light(Ctx::default());
+        s.state = State::Deep;
+        s.tx.send(Msg::SwitchOff { seq: s.deep_seq, minutes: 180, watch: NOBODY }).unwrap();
+        s.tick(Ctx::default());
+        assert!(powered_off(&dir));
+        assert!(s.state() == State::PoweringOff && s.unseen(), "nobody asked: dark to the end");
     }
 
     /// Waits (up to 5 s) for the power-off thread to run the command: the note has its line. The shell's `>>` makes the
@@ -6687,9 +7295,147 @@ mod tests {
         }
     }
 
+    /// The TrimUI card dark after a while without input, on battery, with Sleep after over.
+    #[cfg(feature = "brick")]
+    fn brick_idle(name: &str) -> (SleepDir, Sleep, PathBuf) {
+        let (dir, mut s, file) = test_sleep(name);
+        s.brick_card = true;
+        s.screen_only = true;
+        s.nextui_owned = false;
+        s.set_config(Config::default());
+        let battery = dir.join("battery");
+        std::fs::create_dir_all(&battery).unwrap();
+        std::fs::write(battery.join("capacity"), "60").unwrap();
+        std::fs::write(battery.join("status"), "Discharging").unwrap();
+        s.battery_dir = battery;
+        s.sys.suspend_cmd = format!("touch {}; sleep 3.5", dir.join("suspended").display());
+        s.timers.last_input = Instant::now() - Duration::from_secs(125);
+        s.tick(Ctx::default());
+        assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"), "dark first");
+        s.tick(Ctx::default());
+        assert_eq!(s.state(), State::Light, "not before Sleep after is over");
+        s.timers.light_since = Some(Instant::now() - Duration::from_secs(125));
+        (dir, s, file)
+    }
+
+    /// The TrimUI card left alone went dark and stayed awake, warm, until the battery was empty. It sleeps for real after Sleep
+    /// after, whatever the power button is set to, and the power key wakes it into the pause menu.
     #[cfg(feature = "brick")]
     #[test]
-    fn on_the_brick_set_to_screen_off_nothing_suspends() {
+    fn on_the_brick_left_alone_the_dark_screen_goes_on_into_deep_sleep() {
+        for short_press in ShortPress::ALL {
+            let (dir, mut s, file) = brick_idle("brick-idle");
+            s.config.short_press = short_press;
+            s.game_started(some_game());
+            s.tick(Ctx::default());
+            assert_eq!(s.state(), State::Deep, "{short_press:?}: suspended, not only dark");
+            wake_up(&mut s, Ctx::default());
+            s.screen_job.take().unwrap().join().unwrap();
+            assert!(dir.join("suspended").exists() && level(&file) == "120");
+            assert!(s.take_menu_after_wake() && !s.take_suspend_failed());
+        }
+    }
+
+    /// Sleep after: Never leaves the screen dark, as does a host's card, which owns sleep itself.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_sleep_after_never_and_a_hosts_card_never_suspend_from_idle() {
+        let (_dir, mut s, _) = brick_idle("brick-idle-never");
+        s.set_config(Config { sleep_after: None, ..s.config });
+        s.tick(Ctx::default());
+        assert_eq!(s.state(), State::Light);
+        let (_dir, mut s, _) = brick_idle("brick-idle-host");
+        s.brick_card = false;
+        s.nextui_owned = true;
+        s.tick(Ctx::default());
+        assert_eq!(s.state(), State::Light);
+    }
+
+    /// Nothing that needs the TrimUI awake is cut off: a charger, an update or transfer (`Ctx::busy`), a download and the
+    /// `no-autosuspend` marker each keep it dark but awake, looked at again, and it sleeps once they are gone.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_a_charger_work_under_way_or_the_marker_hold_the_idle_sleep() {
+        for hold in ["charger", "busy", "download", "marker"] {
+            let (dir, mut s, _) = brick_idle(&format!("brick-idle-{hold}"));
+            let marker = dir.join("no-autosuspend");
+            let status = s.battery_dir.join("status");
+            let mut lane = None;
+            match hold {
+                "charger" => std::fs::write(&status, "Charging").unwrap(),
+                "marker" => std::fs::write(&marker, "").unwrap(),
+                "download" => lane = crate::optional_data::lock(&crate::update::Cancel::new()),
+                _ => {}
+            }
+            let ctx = Ctx { busy: hold == "busy", ..Ctx::default() };
+            let again = s.tick(ctx);
+            assert_eq!(s.state(), State::Light, "{hold} holds it");
+            assert!(again.is_some_and(|t| t <= Instant::now() + MARKER_RECHECK), "{hold}: looked at again without a button");
+            assert_eq!(s.autosuspend_marker(), hold == "marker", "only a forgotten marker is said on screen");
+            std::fs::write(&status, "Discharging").unwrap();
+            let _ = std::fs::remove_file(&marker);
+            drop(lane);
+            // Another test of this process may hold the download lane for a moment.
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+            while s.state() == State::Light && Instant::now() < end {
+                s.tick(Ctx::default());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(s.state(), State::Deep, "{hold} gone: asleep");
+        }
+    }
+
+    /// `brick-suspend` refused by the kernel for good, called as on the card (through `systemctl`). Nobody there: dark, and
+    /// tried again after a longer while. Someone pressed Power: the screen comes back and says so.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_a_failed_idle_sleep_stays_dark_and_tries_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        for idle in [true, false] {
+            let (dir, mut s, file) = brick_idle("brick-idle-failed");
+            let tool = dir.join("systemctl");
+            std::fs::write(&tool, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            s.sys.suspend_cmd = format!("{} suspend", tool.display());
+            if idle { s.tick(Ctx::default()); } else { s.sleep_now(Ctx::default()); }
+            assert_eq!(s.state(), State::Deep);
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+            while s.state() == State::Deep && Instant::now() < end {
+                s.tick(Ctx::default());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if idle {
+                assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"), "still dark");
+                assert_eq!((s.timers.failures, s.take_suspend_failed()), (1, false));
+                assert!(s.tick(Ctx::default()).is_some_and(|t| t > Instant::now() + Duration::from_secs(120)), "a longer wait");
+            } else {
+                assert_eq!(s.state(), State::Awake);
+                s.screen_job.take().unwrap().join().unwrap();
+                assert!(level(&file) == "120" && s.take_suspend_failed());
+            }
+        }
+    }
+
+    /// The helper's own second try worked: the kernel counts a failure and a sleep for one request. That is a sleep, and the
+    /// switch-off alarm that ended it is still known.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_a_sleep_after_a_refused_try_counts_as_slept() {
+        let (mut before, mut after) = rtc_cycle();
+        let target = before.rtc.armed_for(900);
+        after.probe.stats = Some((4, 2));
+        before.probe = before.probe.past_refused_tries(after.probe);
+        assert_eq!(suspend_outcome(before.probe, after.probe, None), Some(true));
+        assert_eq!(after.result(&before, target, true, None), SuspendResult::RtcAlarm { missing: 900.0 });
+        // Refused every time: still a failure.
+        let (before, _) = rtc_cycle();
+        let refused = SuspendProbe { stats: Some((3, 5)), ..before.probe };
+        assert_eq!(suspend_outcome(before.probe.past_refused_tries(refused), refused, None), Some(false));
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_set_to_screen_off_the_power_button_does_not_suspend() {
         let (dir, mut s, file) = test_sleep("brick-screen");
         s.brick_card = true;
         s.screen_only = true;
@@ -6699,7 +7445,7 @@ mod tests {
         s.game_started(some_game());
         assert!(s.power_step(Step::Short, true, Ctx::default()));
         assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"), "dark, the game paused");
-        s.deep(Ctx::default(), SuspendOrigin::Other); // the barrier holds for any caller
+        s.deep(Ctx::default(), SuspendOrigin::Other); // the barrier holds for any caller but Sleep after
         assert_eq!(s.state(), State::Light);
         assert!(!suspended.exists());
         assert!(!s.take_menu_after_wake());
@@ -7960,7 +8706,7 @@ mod tests {
             clock: f64,
         }
         impl DeepSteps for AudioOrderSteps {
-            fn save(&mut self) -> bool { self.events.push("save"); true }
+            fn save(&mut self) -> Saved { self.events.push("save"); Saved::NoGame }
             fn volume(&mut self) -> Option<(u32, bool)> { None }
             fn set_volume(&mut self, _: (u32, bool), _: bool) {}
             fn close_ui_audio(&mut self) { self.events.push("close_ui_audio"); }
@@ -8056,5 +8802,119 @@ mod tests {
             || { polls2 += 1; Some((70, false)) },
         );
         assert_eq!(wakes2, vec![(10.0, Some((70, false)))]);
+    }
+
+    /// Pocket TV's `screensaver_hold` holds ONLY the idle screen-off transition while within its capped budget,
+    /// without resetting `last_input`. The instant the 10-minute battery cap (or < 20 % low battery) clears
+    /// `screensaver_hold`, `Sleep::tick` immediately enters `State::Light` and proceeds to `State::Deep`.
+    #[test]
+    fn screensaver_hold_caps_wake_budget_and_enters_light_then_deep_sleep_immediately_after() {
+        use crate::pocket_tv::{Candidate, Mode, Place, Playlist, PocketTv, PocketTvConfig, StopReason, Tick};
+
+        let (_dir, mut s, file) = test_sleep("pocket-tv-budget");
+        s.timers.light_after = Some(Duration::from_secs(120));
+        s.timers.deep_after = Some(Duration::from_secs(120));
+
+        let cands = vec![
+            Candidate { system: "snes".into(), name: "Chrono Trigger".into(), path: PathBuf::from("/roms/snes/ct.sfc"), played: false, kid_allowed: true, hidden: false },
+            Candidate { system: "gba".into(), name: "Advance Wars".into(), path: PathBuf::from("/roms/gba/aw.gba"), played: false, kid_allowed: true, hidden: false },
+        ];
+        let t0 = Instant::now();
+        let cfg = PocketTvConfig { mode: Mode::Always, delay_secs: 120, battery_cap_mins: 10, ..PocketTvConfig::default() };
+        let mut tv = PocketTv::new(cfg, t0);
+        let place = Place { charging: false, battery_percent: Some(75), free_shelf: true, has_games: true, reduced_motion: true };
+
+        // At 120 s idle: Pocket TV enters first, raising `screensaver_hold` before `sleep.tick`.
+        let t_enter = t0 + Duration::from_secs(120);
+        assert!(matches!(tv.tick(t_enter, place, || Playlist::build(&cands, false, cfg.pool, 1)), Tick::Entered { .. }));
+        let hold_now = tv.active_and_within_budget(t_enter, place.charging, place.battery_percent);
+        assert!(hold_now);
+
+        // Simulate Sleep's idle timer already past 120 s while `screensaver_hold` is true: stays Awake!
+        s.timers.last_input = Instant::now() - Duration::from_secs(125);
+        s.tick(Ctx { screensaver_hold: hold_now, ..Ctx::default() });
+        assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"), "screensaver_hold keeps screen awake within budget");
+
+        // At 10 min battery cap: Pocket TV stops, `screensaver_hold` drops to false, and Sleep IMMEDIATELY enters Light!
+        let t_cap = t_enter + Duration::from_secs(600);
+        assert_eq!(tv.tick(t_cap, place, || Playlist::build(&cands, false, cfg.pool, 1)), Tick::Stopped(StopReason::BudgetExpired));
+        let hold_after = tv.active_and_within_budget(t_cap, place.charging, place.battery_percent);
+        assert!(!hold_after);
+        s.tick(Ctx { screensaver_hold: hold_after, ..Ctx::default() });
+        assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"), "light sleep fires immediately once budget expires");
+
+        // After `sleep_after` (2 min) in Light: proceeds cleanly to Deep sleep!
+        s.timers.light_since = Some(Instant::now() - Duration::from_secs(125));
+        s.tick(Ctx { screensaver_hold: false, ..Ctx::default() });
+        assert_eq!(s.state(), State::Deep, "deep sleep follows light sleep reliably");
+    }
+
+    /// Power key, clamshell lid, RG Rotate swivel, and critical battery MUST ALWAYS win immediately even when
+    /// `Ctx::screensaver_hold` is true (never blocked like `Ctx::busy`).
+    #[test]
+    fn screensaver_hold_never_blocks_power_key_lid_swivel_or_critical_battery() {
+        let hold = Ctx { screensaver_hold: true, ..Ctx::default() };
+
+        // 1. Power button short press sleeps immediately.
+        let (_dir, mut s, file) = test_sleep("pocket-tv-power");
+        s.force_power_key = true;
+        assert!(s.on_pad(&PadEvent::Button { button: Button::Power, pressed: true, source: 0 }, hold));
+        assert!(s.on_pad(&PadEvent::Button { button: Button::Power, pressed: false, source: 0 }, hold));
+        assert_eq!((s.state(), level(&file).as_str()), (State::Deep, "0"), "Power button overrides screensaver_hold immediately");
+
+        // 2. Clamshell lid close suspends immediately (not held in Light like Ctx::busy).
+        let (_dir, mut s, _) = test_sleep("pocket-tv-lid");
+        s.force_power_key = true;
+        assert!(s.on_pad(&lid(true), hold));
+        assert_eq!((s.state(), s.deep_origin, s.lid_held), (State::Deep, Some(SuspendOrigin::Lid), false), "lid close overrides screensaver_hold immediately");
+
+        // 3. RG Rotate swivel close sleeps immediately once settled (swivel_held ignores screensaver_hold).
+        let (_dir, mut s, file) = swivel_sleep_test("pocket-tv-swivel", Swivel::Sleep);
+        assert!(s.on_pad(&lid(true), hold));
+        s.swivel_due = Some(Instant::now() - Duration::from_millis(1));
+        s.tick(hold);
+        assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"), "swivel close overrides screensaver_hold immediately");
+
+        // 4. Critical battery shuts down immediately despite screensaver_hold.
+        let (dir, mut s, _) = test_sleep("pocket-tv-critical-battery");
+        let battery = dir.join("battery");
+        std::fs::create_dir_all(&battery).unwrap();
+        std::fs::write(battery.join("capacity"), "2\n").unwrap();
+        std::fs::write(battery.join("status"), "Discharging\n").unwrap();
+        s.battery_dir = battery;
+        s.tx.send(Msg::Battery(crate::low_battery::Alert::Critical(2))).unwrap();
+        s.tick(hold);
+        assert_eq!(s.state(), State::PoweringOff, "critical battery overrides screensaver_hold immediately");
+    }
+
+    /// When `screen_off` (60 s) is shorter than Pocket TV's `delay_secs` (120 s), `screen_off` fires at 60 s while
+    /// Pocket TV is still idle, so the user's shorter screen-off preference always wins.
+    #[test]
+    fn shorter_screen_off_wins_before_pocket_tv_enters() {
+        use crate::pocket_tv::{Candidate, Mode, Place, Playlist, PocketTv, PocketTvConfig, Tick};
+
+        let (_dir, mut s, file) = test_sleep("pocket-tv-short-screen-off");
+        s.timers.light_after = Some(Duration::from_secs(60));
+        let t0 = Instant::now();
+        let cfg = PocketTvConfig { mode: Mode::Always, delay_secs: 120, ..PocketTvConfig::default() };
+        let mut tv = PocketTv::new(cfg, t0);
+        let cands = vec![
+            Candidate { system: "snes".into(), name: "Chrono Trigger".into(), path: PathBuf::from("/roms/snes/ct.sfc"), played: false, kid_allowed: true, hidden: false },
+        ];
+        let place = Place { charging: false, battery_percent: Some(80), free_shelf: true, has_games: true, reduced_motion: true };
+
+        // At 60 s: Pocket TV is still waiting until 120 s, so `screensaver_hold` is false.
+        let t60 = t0 + Duration::from_secs(60);
+        assert_eq!(tv.tick(t60, place, || Playlist::build(&cands, false, cfg.pool, 1)), Tick::WaitUntil(t0 + Duration::from_secs(120)));
+        assert!(!tv.active_and_within_budget(t60, false, Some(80)));
+
+        // Sleep fires Light sleep at 60 s; free_shelf becomes false (state != Awake), so Pocket TV never enters at 120 s.
+        s.timers.last_input = Instant::now() - Duration::from_secs(61);
+        s.tick(Ctx { screensaver_hold: false, ..Ctx::default() });
+        assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"));
+
+        let dark_place = Place { free_shelf: s.state() == State::Awake, ..place };
+        assert_eq!(tv.tick(t0 + Duration::from_secs(120), dark_place, || Playlist::build(&cands, false, cfg.pool, 1)), Tick::Idle);
+        assert!(!tv.is_active());
     }
 }

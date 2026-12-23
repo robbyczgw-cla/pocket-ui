@@ -6,9 +6,9 @@ data, check play time and battery, and view your Pocket's screen. It matches you
 → Language), including dates and file sizes. Works on home Wi-Fi or over [Tailscale](remote.md), and stays **off**
 until you switch it on.
 
-> **Note:** turning it on, listening on Tailscale and signing in over a real tailnet work on a Mini V2. Pairing on the
-> home Wi-Fi, file uploads and use during a game have been checked on a computer, not yet on a handheld. Let us know
-> how they run on yours.
+Pairing on home Wi-Fi, Tailscale access, file uploads, and custom theme and bezel uploads work across Linux, TrimUI Brick
+and Android handhelds; **Migration bundles** on the **Saves** tab (in-game saves, favourites, play history and supported
+settings; copy games and save states separately) are available on Linux handhelds (ROCKNIX, BaseOS H700 and TrimUI Brick).
 
 On dArkOS, copy games and BIOS files with dArkOS itself: the companion has no Upload tab there, and Add games has no
 phone upload. Saves still download from the Saves tab, and a game's page still puts a save back.
@@ -108,8 +108,11 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
   own album and screenshots on its page. You can view any picture full size, download it individually, delete
   individual pictures (with confirmation), or download everything (or a single game's pictures) as a ZIP archive. Not
   available while a game is running.
+- **Themes & bezels**: upload custom JSON colour themes (`themes/<slug>/theme.json`, optional cabinet wood and wallpaper
+  PNGs, automatic WCAG AA contrast protection) and transparent community PNG bezels (`frames/`, staged atomically with
+  automatic gameplay window detection and rollback on error).
 - **Software update**: open **More → Software update** (or tap the version in the footer) to see your current version
-  and any newer release (for example **0.6.0, new: 0.6.1**), check for updates, and start **Install** with live step
+  and any newer release (for example **1.0.0, new: 1.0.1**), check for updates, and start **Install** with live step
   progress. Updates come straight from pocket-ui, keep your games and settings, and never start while a game is
   running.
 - **Shelves**: Favourites and Curator's smart shelves (rename, delete; make them on the
@@ -147,6 +150,14 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
   - The **Saves** tab: how many saves and states the Pocket has, **Download all saves (ZIP)** and **Saves and states
     (ZIP)**, with the folders of the SD card inside (`roms/gba/…`), so they can be copied back as they are. A
     download stops when a game starts.
+  - **Migration bundle** on the **Saves** tab: **Download migration bundle** packs your in-game saves, favourites,
+    play history, and supported settings into one `pocket-migration-YYYY-MM-DD.zip` (leaving out known credential
+    files, paired sessions, SSH keys, Wi-Fi settings, logs, and caches). Before flashing a card, check that the
+    downloaded ZIP finished cleanly and keep a separate backup of your original card data (such as your `roms` folder
+    and saves) until everything is confirmed on the new card. **Restore migration bundle** brings everything included
+    in the bundle back on a fresh card in one step, automatically creating a **Before restore** backup before replacing
+    any existing save. See
+    [1-click migration walkthrough](coming-from.md#1-click-migration-walkthrough).
   - **Pocket Sync** on the same tab, read only: each paired Pocket with how it stands (**Synced · 3 min ago**, **Not
     reachable since 14:05**), the last saves that came and went, and the saves played on two Pockets that wait for
     your choice. Pairing and choosing stay on the Pockets (Settings › System › Pocket Sync).

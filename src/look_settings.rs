@@ -3,19 +3,19 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Shelf,
     /// Also what a settings file from before 0.4 says for the two looks that went then, Minimal and Cards: both were
     /// lists or flat fronts with quick animations, and Split is the one left like them (`settings::retired_look`).
     #[serde(alias = "minimal", alias = "cards")]
     Split,
+    #[default]
     Cabinet,
     /// "Easy": one big game at a time (`big_shelf`).
     Big,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 4] = [Theme::Shelf, Theme::Big, Theme::Split, Theme::Cabinet];
+    pub const ALL: [Theme; 4] = [Theme::Cabinet, Theme::Shelf, Theme::Big, Theme::Split];
     /// Phone looks, including the single-game Easy view.
     pub const PHONE: [Theme; 4] = Self::ALL;
 

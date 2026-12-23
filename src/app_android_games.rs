@@ -105,8 +105,7 @@ impl App {
             self.pictures_changed();
             for package in &fronts {
                 // By the game and by its picture: the cabinet keeps colours and cuts under both.
-                self.cabinet.cover_replaced(&dir.join(format!("{package}.{}", ag::EXTENSION)));
-                self.cabinet.cover_replaced(&ag::cover_path(&dir, package));
+                self.cabinet.cover_replaced(&dir.join(format!("{package}.{}", ag::EXTENSION)), &ag::cover_path(&dir, package));
             }
             self.cabinet.covers_changed();
         }

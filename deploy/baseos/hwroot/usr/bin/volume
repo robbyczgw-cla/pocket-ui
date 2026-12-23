@@ -1,0 +1,586 @@
+#!/bin/sh
+# BaseOS H700 ALSA volume shim for pocket-ui.
+# BaseOS's /etc/asound.conf locks "digital volume" to 63 (full digital gain on sun50iw9-codec,
+# matching baseos-startup-sound) only while its own default PCM is open. Our HOME/.asoundrc opens hw:audiocodec,0
+# directly (BaseOS's kernel has no SysV IPC, so no dmix), so nothing switches the outputs on for us: this shim sets the
+# level and switches SPK/LINEOUT on (and off for mute/0%) itself. A control that does not take the value is named on stderr
+# and the exit code is 1.
+# The curve: analog "lineout volume" (0..31, 1.5 dB steps, 31 = 0 dB) follows the percentage; 50..100% keep "digital volume"
+# at full gain (63 = 0 dB), the upper half as before. Below 50% "digital volume" (1.16 dB steps) comes down too, so each
+# 1% takes 0.74 dB instead of the lineout's ~0.45 dB: 5% is about -56 dB instead of -43.5 dB (quiet enough for the evening,
+# like the Brick's gentler low steps), 1% about -59 dB. Every step up is as loud or louder, 5% steps always louder.
+set -u
+AMIXER=${BASEOS_AMIXER:-amixer}
+STATE=${BASEOS_STATE:-/tmp}
+CARDS=${BASEOS_ASOUND_CARDS:-/proc/asound/cards}
+SYS_SOUND=${BASEOS_SYS_SOUND:-/sys/class/sound}
+PROC_ASOUND=${BASEOS_PROC_ASOUND:-/proc/asound}
+RUN=${BASEOS_RUN:-/tmp/pocket-ui-baseos}
+ROUTE_FILE=${BASEOS_AUDIO_ROUTE_FILE:-$RUN/audio-route}
+FLOCK=${BASEOS_FLOCK:-flock}
+DIGITAL_GAIN=${BASEOS_DIGITAL_VOLUME:-63}
+LOW_SLOPE=74   # centi-dB per percent below 50%
+mkdir -p "$STATE" "$RUN" || exit 1
+# Serialize state, route decisions, and mixer writes across all callers (UI, core, hotplug, restore, sessions).
+# Falls back to an owner-verified atomic `mkdir` lock with race-safe stale-PID recovery when `flock` is unavailable.
+_LOCK_HELD=0
+LOCK_DIR=
+LOCK_TOKEN=
+make_lock_token() {
+  _nonce=
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    IFS= read -r _nonce </proc/sys/kernel/random/uuid 2>/dev/null || :
+  fi
+  _ts=$(date +%s 2>/dev/null || echo 0)
+  printf '%s-%s-%s\n' "$$" "$_ts" "${_nonce:-0}"
+}
+release_lock() {
+  [ "$_LOCK_HELD" = 1 ] || return 0
+  _LOCK_HELD=0
+  _ld=$LOCK_DIR
+  _lt=$LOCK_TOKEN
+  LOCK_DIR=
+  LOCK_TOKEN=
+  [ -n "$_ld" ] && [ -n "$_lt" ] || return 0
+  _cur=
+  [ -r "$_ld/owner" ] && IFS= read -r _cur <"$_ld/owner" 2>/dev/null || :
+  if [ "$_cur" = "$_lt" ]; then
+    _gone="${_ld}.rel.${_lt}"
+    if mv "$_ld" "$_gone" 2>/dev/null; then
+      rm -rf "$_gone" 2>/dev/null || :
+    fi
+  fi
+}
+if command -v "$FLOCK" >/dev/null 2>&1; then
+  exec 9>>"$STATE/baseos-volume.lock" || exit 1
+  "$FLOCK" -x 9 || exit 1
+else
+  _ldir="$STATE/baseos-volume.lock.d"
+  _mytok=$(make_lock_token)
+  _tries=0
+  _nopid=0
+  _rec_stuck=0
+  while ! mkdir "$_ldir" 2>/dev/null; do
+    _opid= _oown=
+    [ -r "$_ldir/pid" ] && IFS= read -r _opid <"$_ldir/pid" 2>/dev/null || :
+    [ -r "$_ldir/owner" ] && IFS= read -r _oown <"$_ldir/owner" 2>/dev/null || :
+    _want_reclaim=0
+    case "$_opid" in
+      ''|*[!0-9]*)
+        if [ -d "$_ldir" ]; then
+          _nopid=$((_nopid + 1))
+          [ "$_nopid" -ge 40 ] && _want_reclaim=1
+        fi
+        ;;
+      *)
+        _nopid=0
+        if ! kill -0 "$_opid" 2>/dev/null; then
+          _want_reclaim=1
+        fi
+        ;;
+    esac
+    if [ "$_want_reclaim" = 1 ]; then
+      if mkdir "${_ldir}.reclaim" 2>/dev/null; then
+        _rec_stuck=0
+        _cpid= _cown=
+        [ -r "$_ldir/pid" ] && IFS= read -r _cpid <"$_ldir/pid" 2>/dev/null || :
+        [ -r "$_ldir/owner" ] && IFS= read -r _cown <"$_ldir/owner" 2>/dev/null || :
+        _do_mv=0
+        if [ -n "$_opid" ]; then
+          if [ "$_cpid" = "$_opid" ] && [ "$_cown" = "$_oown" ] && ! kill -0 "$_cpid" 2>/dev/null; then
+            _do_mv=1
+          fi
+        elif [ -z "$_cpid" ] && [ "$_cown" = "$_oown" ]; then
+          _do_mv=1
+        fi
+        if [ "$_do_mv" = 1 ]; then
+          _stale="${_ldir}.stale.${_mytok}.${_tries}"
+          if mv "$_ldir" "$_stale" 2>/dev/null; then
+            rm -rf "$_stale" 2>/dev/null || :
+          fi
+          _nopid=0
+        fi
+        rmdir "${_ldir}.reclaim" 2>/dev/null || :
+        [ "$_do_mv" = 1 ] && continue
+      else
+        _rec_stuck=$((_rec_stuck + 1))
+        if [ "$_rec_stuck" -ge 40 ]; then
+          rmdir "${_ldir}.reclaim" 2>/dev/null || :
+          _rec_stuck=0
+        fi
+      fi
+    fi
+    _tries=$((_tries + 1))
+    if [ "$_tries" -ge 300 ]; then
+      echo "volume: timed out waiting for lock $_ldir" >&2
+      exit 1
+    fi
+    sleep 0.05
+  done
+  LOCK_DIR=$_ldir
+  LOCK_TOKEN=$_mytok
+  _LOCK_HELD=1
+  printf '%s\n' "$LOCK_TOKEN" >"$LOCK_DIR/.owner.$$" 2>/dev/null && mv -f "$LOCK_DIR/.owner.$$" "$LOCK_DIR/owner" 2>/dev/null || :
+  printf '%s\n' "$$" >"$LOCK_DIR/.pid.$$" 2>/dev/null && mv -f "$LOCK_DIR/.pid.$$" "$LOCK_DIR/pid" 2>/dev/null || :
+  trap release_lock EXIT
+  trap 'trap - TERM INT HUP; release_lock; exit 143' TERM INT HUP
+fi
+CARD=$(awk '/audiocodec/{print $1; exit}' "$CARDS" 2>/dev/null)
+CARD=${CARD:-0}
+
+write_atomic() { # path value
+  _dest=$1
+  _val=$2
+  [ -d "$_dest" ] && return 1
+  _dir=${_dest%/*}
+  [ -n "$_dir" ] && [ "$_dir" != "$_dest" ] && mkdir -p "$_dir" 2>/dev/null || :
+  _tmp="${_dest}.tmp.$$"
+  if printf '%s\n' "$_val" >"$_tmp" 2>/dev/null && mv -f "$_tmp" "$_dest" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$_tmp" 2>/dev/null || :
+  return 1
+}
+
+valid_bt_mac() {
+  case "${1:-}" in
+    [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The TV has the sound only while the player's .asoundrc sends it there: baseos-hdmi notes that route in ROUTE_FILE each
+# time it writes the file. The screen's state alone never silences the speaker (a TV picture left on after a failed
+# return to the panel, with the sound already back on the codec, kept it muted). No note: the speaker.
+hdmi_audio_active() {
+  route=
+  [ -r "$ROUTE_FILE" ] && IFS= read -r route <"$ROUTE_FILE" 2>/dev/null
+  [ "$route" = ahubhdmi ]
+}
+
+# A Bluetooth headset owns the sound while brick-bluetooth keeps a valid MAC address in $RUN/bt-audio.
+bt_audio_active() {
+  _bt=
+  [ -r "$RUN/bt-audio" ] && IFS= read -r _bt <"$RUN/bt-audio" 2>/dev/null || :
+  _bt=${_bt%"$(printf '\r')"}
+  valid_bt_mac "$_bt"
+}
+
+# Prints "<card>:<dev>" for the lowest-numbered USB playback sound card, or returns 1 if none.
+# Excludes built-in codecs and capture/MIDI-only USB devices (requires a pcmC<N>D<D>p playback node).
+usb_audio_card() {
+  [ -d "$SYS_SOUND" ] || return 1
+  _nums=
+  for _d in "$SYS_SOUND"/card[0-9]*; do
+    [ -d "$_d" ] || continue
+    _n=${_d##*/card}
+    case "$_n" in ''|*[!0-9]*) continue ;; esac
+    _nums="${_nums}${_n}
+"
+  done
+  [ -n "$_nums" ] || return 1
+  for _n in $(printf '%s' "$_nums" | sort -n); do
+    _dir="$SYS_SOUND/card$_n"
+    _id=
+    [ -r "$_dir/id" ] && IFS= read -r _id <"$_dir/id" 2>/dev/null || :
+    _id=${_id%"$(printf '\r')"}
+    case "$_id" in
+      audiocodec|ahubhdmi|ahubdam|snddaudio*) continue ;;
+    esac
+    _is_usb=0
+    if [ -f "$PROC_ASOUND/card$_n/usbid" ]; then
+      _is_usb=1
+    elif [ -e "$_dir/device/driver" ]; then
+      _drv=$(readlink -f "$_dir/device/driver" 2>/dev/null || :)
+      case "$_drv" in */snd-usb-audio) _is_usb=1 ;; esac
+    fi
+    if [ "$_is_usb" = 0 ] && [ -e "$_dir/device" ]; then
+      _devp=$(readlink -f "$_dir/device" 2>/dev/null || :)
+      case "$_devp" in */usb[0-9]*/*|*/usb[0-9]*) _is_usb=1 ;; esac
+    fi
+    [ "$_is_usb" = 1 ] || continue
+    _best_dev=
+    for _p in "$_dir"/pcmC"${_n}"D*p; do
+      [ -e "$_p" ] || continue
+      _tail=${_p##*pcmC"${_n}"D}
+      _dev=${_tail%p}
+      case "$_dev" in ''|*[!0-9]*) continue ;; esac
+      if [ -z "$_best_dev" ] || [ "$_dev" -lt "$_best_dev" ]; then
+        _best_dev=$_dev
+      fi
+    done
+    if [ -n "$_best_dev" ]; then
+      printf '%s:%s\n' "$_n" "$_best_dev"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# USB-C audio owns playback when neither Bluetooth nor HDMI is active and a USB playback card is present.
+usb_audio_active() {
+  ! bt_audio_active && ! hdmi_audio_active && [ -n "$(usb_audio_card 2>/dev/null || :)" ]
+}
+
+clamp_pct() {
+  case "${1:-}" in
+    ''|*[!0-9]*) echo 60; return ;;
+  esac
+  if [ "$1" -gt 100 ]; then echo 100; else echo "$1"; fi
+}
+
+saved_pct_valid() {
+  [ -r "$STATE/baseos-volume" ] || return 1
+  _raw=
+  IFS= read -r _raw <"$STATE/baseos-volume" 2>/dev/null || return 1
+  _raw=${_raw%"$(printf '\r')"}
+  case "$_raw" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$_raw" -le 100 ]
+}
+
+saved_pct() {
+  clamp_pct "$(cat "$STATE/baseos-volume" 2>/dev/null || echo "${BASEOS_FIRST_VOLUME:-60}")"
+}
+
+# Always check mute state BEFORE reading the saved level so a concurrent unmute can never pair
+# an unmuted flag with a stale higher level; when muted, always return 0.
+effective_pct() {
+  if [ -e "$STATE/baseos-muted" ]; then
+    echo 0
+    return 0
+  fi
+  saved_pct
+}
+
+# Stable connection key ("card|dev|id|usbid|devnum") matching Rust `baseos::usb_conn_key_for`.
+usb_conn_key() { # card dev
+  _c=$1 _d=$2
+  _dir="$SYS_SOUND/card$_c"
+  _id= _uid= _dnum=
+  [ -r "$_dir/id" ] && IFS= read -r _id <"$_dir/id" 2>/dev/null || :
+  [ -r "$PROC_ASOUND/card$_c/usbid" ] && IFS= read -r _uid <"$PROC_ASOUND/card$_c/usbid" 2>/dev/null || :
+  if [ -r "$_dir/device/../devnum" ]; then
+    IFS= read -r _dnum <"$_dir/device/../devnum" 2>/dev/null || :
+  elif [ -r "$_dir/device/devnum" ]; then
+    IFS= read -r _dnum <"$_dir/device/devnum" 2>/dev/null || :
+  fi
+  _id=$(printf '%s' "$_id" | tr -d '|\r\n \t')
+  _uid=$(printf '%s' "$_uid" | tr -d '|\r\n \t')
+  _dnum=$(printf '%s' "$_dnum" | tr -d '|\r\n \t')
+  printf '%s|%s|%s|%s|%s\n' "$_c" "$_d" "$_id" "$_uid" "$_dnum"
+}
+
+FAILED=
+set_ctl() { # control value
+  "$AMIXER" -q -c "$CARD" sset "$1" "$2" 2>/dev/null || FAILED="$FAILED '$1'=$2"
+}
+
+# The two gains for a percentage 1..100: $lo (lineout volume) and $dig (digital volume).
+levels() { # pct
+  lo=$((($1 * 31 + 50) / 100))
+  [ "$lo" -lt 1 ] && lo=1
+  dig=$DIGITAL_GAIN
+  if [ "$1" -lt 50 ]; then
+    # How far the lineout alone stays above the low curve (-22.5 dB at 50%, 0.74 dB less per percent), in centi-dB; the
+    # digital gain takes that away in its own 1.16 dB steps.
+    over=$(((-4650 + 150 * lo) - (-2250 - LOW_SLOPE * (50 - $1))))
+    [ "$over" -gt 0 ] && dig=$((DIGITAL_GAIN - (over + 58) / 116))
+    [ "$dig" -lt 0 ] && dig=0
+  fi
+}
+
+apply_hw() { # pct 0..100 (0 = muted)
+  pct=$1
+  FAILED=
+  if [ "$pct" -le 0 ] || hdmi_audio_active || bt_audio_active || usb_audio_active; then
+    set_ctl 'lineout volume' 0
+    set_ctl 'SPK' off
+    set_ctl 'LINEOUT' off
+  else
+    levels "$pct"
+    set_ctl 'OutputL Mixer DACL' on
+    set_ctl 'OutputR Mixer DACR' on
+    set_ctl 'digital volume' "$dig"
+    set_ctl 'lineout volume' "$lo"
+    set_ctl 'SPK' on
+    set_ctl 'LINEOUT' on
+  fi
+  if [ -n "$FAILED" ]; then
+    echo "volume: card $CARD did not take:$FAILED" >&2
+    return 1
+  fi
+}
+
+# Bluetooth headphones: BaseOS's BlueALSA exposes each connected headset as a simple mixer control
+# '<Name> A2DP',0 on `-D bluealsa`. Update every active A2DP control; keep the legacy codec card
+# 'BT Volume' control only as a silent fallback when `-D bluealsa` lists none.
+bt_level() {
+  pct=$(effective_pct)
+  ctls=$("$AMIXER" -D bluealsa scontrols 2>/dev/null || :)
+  found=0
+  ok=0
+  if [ -n "$ctls" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        "Simple mixer control '"*"',"*)
+          ctl=${line#"Simple mixer control '"}
+          ctl=${ctl%"',"*}
+          case "$ctl" in
+            *A2DP*) ;;
+            *) continue ;;
+          esac
+          found=1
+          if [ "$pct" -le 0 ]; then
+            if "$AMIXER" -q -D bluealsa sset "$ctl" 0% mute 2>/dev/null ||
+               "$AMIXER" -q -D bluealsa sset "$ctl" 0% 2>/dev/null; then
+              ok=1
+            fi
+          else
+            if "$AMIXER" -q -D bluealsa sset "$ctl" unmute "${pct}%" 2>/dev/null ||
+               "$AMIXER" -q -D bluealsa sset "$ctl" "${pct}%" 2>/dev/null; then
+              ok=1
+            fi
+          fi
+          ;;
+      esac
+    done <<EOF
+$ctls
+EOF
+  fi
+  if [ "$found" -eq 1 ]; then
+    [ "$ok" -eq 1 ]
+    return
+  fi
+  "$AMIXER" -q -c "$CARD" sset 'BT Volume' "$((pct * 255 / 100))" 2>/dev/null
+}
+bt_follow() {
+  if bt_audio_active; then
+    bt_level || return 1
+  fi
+  return 0
+}
+
+# Whether simple mixer control $2 on card $1 exposes playback volume (pvolume or combined volume, never cvolume-only).
+usb_ctl_has_pvol() { # card control
+  _info=$("$AMIXER" -c "$1" sget "$2" 2>/dev/null || :)
+  [ -n "$_info" ] || return 1
+  while IFS= read -r _line; do
+    case "$_line" in
+      *Capabilities:*pvolume*|*Capabilities:*" volume"*) return 0 ;;
+    esac
+  done <<EOF
+$_info
+EOF
+  return 1
+}
+
+# USB-C audio: drives the USB card's hardware playback mixer when one exists, writing confirmed
+# connection-bound state (`hw <conn_key>`) to $RUN/usb-mixer and clearing $RUN/usb-softvol ONLY
+# AFTER the hardware mixer write succeeds. On mixerless UAC1/dongle DACs or if the hardware mixer
+# write fails, falls back cleanly to software volume (`softvol <conn_key>` + $RUN/usb-softvol).
+usb_level() {
+  if ! usb_audio_active; then
+    rm -f "$RUN/usb-softvol" "$RUN/usb-mixer" 2>/dev/null || :
+    return 0
+  fi
+  _uc=$(usb_audio_card 2>/dev/null || :)
+  [ -n "$_uc" ] || { rm -f "$RUN/usb-softvol" "$RUN/usb-mixer" 2>/dev/null || :; return 0; }
+  _ucard=${_uc%%:*}
+  _udev=${_uc#*:}
+  _ukey=$(usb_conn_key "$_ucard" "$_udev")
+  _pct=$(effective_pct)
+  _ctls=$("$AMIXER" -c "$_ucard" scontrols 2>/dev/null || :)
+  _chosen=
+  if [ -n "$_ctls" ]; then
+    # 1. Preferred playback volume control names in priority order.
+    for _pref in PCM Headphone Speaker Master DAC Headset Digital; do
+      while IFS= read -r _line; do
+        case "$_line" in
+          "Simple mixer control '$_pref',"*)
+            if usb_ctl_has_pvol "$_ucard" "$_pref"; then
+              _chosen=$_pref
+              break
+            fi
+            ;;
+        esac
+      done <<EOF
+$_ctls
+EOF
+      [ -n "$_chosen" ] && break
+    done
+    # 2. Fallback: first simple control advertising playback volume.
+    if [ -z "$_chosen" ]; then
+      while IFS= read -r _line; do
+        case "$_line" in
+          "Simple mixer control '"*"',"*)
+            _ctl=${_line#"Simple mixer control '"}
+            _ctl=${_ctl%"',"*}
+            if usb_ctl_has_pvol "$_ucard" "$_ctl"; then
+              _chosen=$_ctl
+              break
+            fi
+            ;;
+        esac
+      done <<EOF
+$_ctls
+EOF
+    fi
+  fi
+  _hw_ok=0
+  if [ -n "$_chosen" ]; then
+    if [ "$_pct" -le 0 ]; then
+      if "$AMIXER" -q -c "$_ucard" sset "$_chosen" 0% mute 2>/dev/null ||
+         "$AMIXER" -q -c "$_ucard" sset "$_chosen" 0% 2>/dev/null; then
+        _hw_ok=1
+      fi
+    else
+      if "$AMIXER" -q -c "$_ucard" sset "$_chosen" unmute "${_pct}%" 2>/dev/null ||
+         "$AMIXER" -q -c "$_ucard" sset "$_chosen" "${_pct}%" 2>/dev/null; then
+        _hw_ok=1
+      fi
+    fi
+  fi
+  if [ "$_hw_ok" -eq 1 ]; then
+    write_atomic "$RUN/usb-mixer" "hw $_ukey" || :
+    rm -f "$RUN/usb-softvol" 2>/dev/null || :
+  else
+    write_atomic "$RUN/usb-mixer" "softvol $_ukey" || :
+    write_atomic "$RUN/usb-softvol" "$_ukey" || :
+  fi
+  return 0
+}
+
+# Maps percentage (0..100) to ALSA softvol integer steps (0..255) across -60.0..0.0 dB
+# matching `session-asound.sh::baseos_softvol_step` (0 = exact digital zero).
+softvol_step() { # pct
+  _pct=$1
+  if [ "$_pct" -le 0 ]; then
+    printf '0\n'
+    return 0
+  fi
+  if [ "$_pct" -ge 50 ]; then
+    _lo=$(((_pct * 31 + 50) / 100))
+    [ "$_lo" -lt 1 ] && _lo=1
+    _cdb=$((-150 * (31 - _lo)))
+  else
+    _cdb=$((-2250 - 74 * (50 - _pct)))
+  fi
+  _val=$((1 + ((6000 + _cdb) * 254 + 3000) / 6000))
+  [ "$_val" -lt 1 ] && _val=1
+  [ "$_val" -gt 255 ] && _val=255
+  printf '%s\n' "$_val"
+}
+
+# Live-updates the native session ALSA `softvol` control ("Pocket SoftVol Playback Volume" on
+# audiocodec) so Mute, Unmute, 0%, and volume steps take effect immediately on open PortMaster
+# and native PICO-8 PCM streams (HDMI, mixerless USB DACs, and digital-zero mute on HW-mixer DACs).
+softvol_level() {
+  _pct=$(effective_pct)
+  _need_softvol=0
+  if [ "$_pct" -le 0 ]; then
+    _sv=0
+    if hdmi_audio_active || usb_audio_active; then
+      _need_softvol=1
+    fi
+  elif hdmi_audio_active; then
+    _sv=$(softvol_step "$_pct")
+    _need_softvol=1
+  elif usb_audio_active; then
+    if [ -e "$RUN/usb-softvol" ] || [ ! -r "$RUN/usb-mixer" ] || ! grep -q '^hw ' "$RUN/usb-mixer" 2>/dev/null; then
+      _sv=$(softvol_step "$_pct")
+      _need_softvol=1
+    else
+      _sv=255
+    fi
+  else
+    _sv=255
+  fi
+  _has_ctl=0
+  if "$AMIXER" -c "$CARD" cget "name=Pocket SoftVol Playback Volume" >/dev/null 2>&1; then
+    _has_ctl=1
+  fi
+  if [ "$_has_ctl" -eq 0 ] && [ "$_need_softvol" -eq 0 ]; then
+    return 0
+  fi
+  if "$AMIXER" -q -c "$CARD" cset "name=Pocket SoftVol Playback Volume" "${_sv},${_sv}" 2>/dev/null \
+     || "$AMIXER" -q -c "$CARD" sset "Pocket SoftVol" "$_sv" 2>/dev/null; then
+    return 0
+  fi
+  # On a boot before any native HDMI/USB session has created the user-space softvol control,
+  # treat missing control as benign only when no softvol session exists and card control access works.
+  if [ "$_has_ctl" -eq 0 ] && [ ! -e "$RUN/softvol-session" ] \
+     && "$AMIXER" -c "$CARD" scontrols >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "volume: card $CARD failed to set Pocket SoftVol=$_sv" >&2
+  return 1
+}
+
+case "${1:-}" in
+  restore)
+    if [ -e "$STATE/baseos-muted" ]; then
+      if ! saved_pct_valid; then
+        write_atomic "$STATE/baseos-volume" "$(saved_pct)" || :
+      fi
+      pct=0
+    else
+      pct=$(saved_pct)
+      if ! saved_pct_valid; then
+        write_atomic "$STATE/baseos-volume" "$pct" || :
+      fi
+    fi
+    rc=0
+    apply_hw "$pct" || rc=1
+    bt_follow || rc=1
+    usb_level || rc=1
+    softvol_level || rc=1
+    exit "$rc"
+    ;;
+  mute)
+    write_atomic "$STATE/baseos-muted" "1" || exit 1
+    rc=0
+    apply_hw 0 || rc=1
+    bt_follow || rc=1
+    usb_level || rc=1
+    softvol_level || rc=1
+    exit "$rc"
+    ;;
+  unmute)
+    rm -f "$STATE/baseos-muted"
+    rc=0
+    apply_hw "$(effective_pct)" || rc=1
+    bt_follow || rc=1
+    usb_level || rc=1
+    softvol_level || rc=1
+    exit "$rc"
+    ;;
+  bt)
+    rc=0
+    if bt_audio_active; then
+      apply_hw 0 || rc=1
+    fi
+    usb_level || rc=1
+    softvol_level || rc=1
+    bt_level || rc=1
+    exit "$rc"
+    ;;
+  [0-9]*)
+    pct=$(clamp_pct "$1")
+    # Publish the new level BEFORE clearing the mute marker so no concurrent reader can ever
+    # observe unmuted state alongside a stale higher volume level.
+    write_atomic "$STATE/baseos-volume" "$pct" || exit 1
+    rm -f "$STATE/baseos-muted"
+    rc=0
+    apply_hw "$pct" || rc=1
+    bt_follow || rc=1
+    usb_level || rc=1
+    softvol_level || rc=1
+    exit "$rc"
+    ;;
+  *)
+    echo "usage: volume N | restore | mute | unmute | bt" >&2
+    exit 2
+    ;;
+esac

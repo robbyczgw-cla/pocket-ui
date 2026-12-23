@@ -80,12 +80,18 @@ fn shelves_bottom(h: i32) -> i32 {
 /// The cabinet's top board and its plinth.
 const TOP_H: i32 = 40;
 const PLINTH_H: i32 = 56;
+/// The empty cabinet (`paint_empty_cabinet`): its lower plinth, and the least height a compartment is worth painting at.
+const EMPTY_PLINTH: i32 = 28;
+const EMPTY_INNER_MIN: i32 = 60;
 /// The least of the next shelf that looks in under the last whole one (less is a sliver: the plinth closes the cabinet
 /// instead), and the band over which it fades into the hints' ground.
 const PEEK_MIN: i32 = 72;
 const PEEK_FADE: i32 = 40;
 /// The largest a case's front is shown: what fits between the title and the tallest shelf's top.
 const SHOW_W: f32 = 400.0;
+/// On a docked 16:9 TV (`dock_mode::dock_active`), give the pulled-out case front a wider horizontal budget so it
+/// balances the widescreen showcase cleanly without pixel-blurring or crowding the title and TV.
+const SHOW_W_DOCK: f32 = 460.0;
 const SHOW_H: f32 = 354.0;
 const SHOW_GROW: f32 = 1.4;
 
@@ -106,9 +112,10 @@ const SHOW_LEAST: f32 = 0.6;
 fn show_scale(m: Medium, room: i32) -> f32 {
     // A shelf with more room over it (a short shelf, or a taller screen) shows its cases bigger.
     let g = show_grow(room);
+    let show_w = if pocket_ui::dock_mode::dock_active() { SHOW_W_DOCK } else { SHOW_W };
     let own = |m: Medium| {
         let s = m.size();
-        (SHOW_W * g / s.front as f32).min(SHOW_H * g / s.front_h as f32)
+        (show_w * g / s.front as f32).min(SHOW_H * g / s.front_h as f32)
     };
     let common = Medium::ALL.into_iter().map(own).fold(f32::MAX, f32::min);
     let s = m.size();
@@ -165,6 +172,9 @@ pub(crate) enum Kind {
     /// ScreenScraper's photo of the real spine (`boxsides/`), stood up and kept small (`media::upright_spine`).
     Spine,
 }
+
+/// A cover cut: its file, the case it is cut for and that case's height (`CabinetUi::labels`).
+type LabelKey = (PathBuf, Medium, i32);
 
 /// What the reader thread brings back.
 enum Got {
@@ -261,8 +271,10 @@ impl SpinePhotos {
     }
 }
 
-/// The reader thread: covers asked for first, spine colours after, one at a time; then the covers the selection is
-/// heading for (`soon`, `App::cover_prefetch`), when nothing else waits and no game runs.
+/// The reader thread: covers asked for first, the newest before all, then spine colours and photos, one at a time; then
+/// the covers the selection is heading for (`soon`, `App::cover_prefetch`), when nothing else waits and no game runs.
+/// It reads for where the player is, not for where the player was: a move takes back the covers no frame wants any
+/// more (`drop_passed`), and the colours asked for since the last move go before those of spines scrolled by.
 #[derive(Clone)]
 struct Reader {
     queue: Arc<(Mutex<Jobs>, Condvar)>,
@@ -274,9 +286,37 @@ struct Reader {
 
 #[derive(Default)]
 struct Jobs {
-    now: VecDeque<(PathBuf, Kind)>,
+    /// What frames asked for, covers before the rest, each with the move it was asked in (`batch`).
+    now: VecDeque<(PathBuf, Kind, u64)>,
     soon: VecDeque<(PathBuf, Kind)>,
+    /// What is being read, and whether that is a prefetch: a frame that asks for it meanwhile makes it its own. A read
+    /// of a file changed meanwhile has no name any more (`Reader::rewritten`): nobody gets it.
+    reading: Option<(PathBuf, Kind, bool)>,
+    /// Counts the moves (`Reader::prefetch`).
+    batch: u64,
     stop: bool,
+}
+
+impl Jobs {
+    /// A cover goes first; a colour or a photo behind the covers and those of the same move, before the older ones.
+    fn place(&mut self, path: PathBuf, kind: Kind) {
+        let at = match kind {
+            Kind::Cover(..) => 0,
+            Kind::Color(_) | Kind::Spine => {
+                let covers = self.now.iter().rposition(|(_, k, _)| matches!(k, Kind::Cover(..))).map_or(0, |i| i + 1);
+                (covers..self.now.len()).find(|&i| self.now[i].2 < self.batch).unwrap_or(self.now.len())
+            }
+        };
+        self.now.insert(at, (path, kind, self.batch));
+    }
+
+    /// The next one to read: what frames wait for, then what is read ahead. It is `reading` from here on.
+    fn next(&mut self) -> Option<(PathBuf, Kind)> {
+        let asked = self.now.pop_front().map(|(path, kind, _)| (path, kind, false));
+        let (path, kind, soon) = asked.or_else(|| self.soon.pop_front().map(|(path, kind)| (path, kind, true)))?;
+        self.reading = Some((path.clone(), kind, soon));
+        Some((path, kind))
+    }
 }
 
 impl Reader {
@@ -301,7 +341,7 @@ impl Reader {
                 // The media's templates first: the first case of each kind then costs no decoding in a frame.
                 media::warm();
                 loop {
-                    let Some((job, soon)) = ({
+                    let Some(job) = ({
                         let (lock, cv) = &*worker.queue;
                         let mut q = lock.lock().unwrap();
                         loop {
@@ -312,26 +352,28 @@ impl Reader {
                                 q = cv.wait(q).unwrap();
                                 continue;
                             }
-                            if let Some(job) = q.now.pop_front() {
-                                break Some((job, false));
-                            }
-                            if let Some(job) = q.soon.pop_front() {
-                                break Some((job, true));
+                            if let Some(job) = q.next() {
+                                break Some(job);
                             }
                             q = cv.wait(q).unwrap();
                         }
                     }) else {
                         break;
                     };
-                    if let Some(got) = pocket_ui::background_io::job(|| read(&job.0, job.1, None)) {
-                        worker.done.lock().unwrap().push((job.0, job.1, got, soon));
-                        if !soon {
-                            if let Some(wake) = &worker.wake {
-                                wake();
-                            }
+                    let from = thread_cpu();
+                    let got = pocket_ui::background_io::job(|| read(&job.0, job.1, None));
+                    let cpu = thread_cpu().saturating_sub(from);
+                    let slow = READ_LOG.lock().unwrap().as_mut().map(|(slow, log)| {
+                        log.push(ReadDone { file: job.0.clone(), kind: job.1, cpu });
+                        *slow
+                    });
+                    if let Some(slow) = slow {
+                        std::thread::sleep(cpu.mul_f64(slow.times.max(1.0)).max(slow.least).saturating_sub(cpu));
+                    }
+                    if worker.finish(got) {
+                        if let Some(wake) = &worker.wake {
+                            wake();
                         }
-                    } else if !soon {
-                        worker.queue.0.lock().unwrap().now.push_back(job);
                     }
                 }
             })
@@ -347,28 +389,161 @@ impl Reader {
         }
     }
 
-    fn ask(&self, path: PathBuf, kind: Kind) {
+    /// The read under way is over (`got` None: a game or an update took the card meanwhile); true when a frame waits
+    /// for it. Asked for while it was read, it is no prefetch any more. The answer is handed over under the same lock
+    /// `ask` looks under, so a read is never missed by it and made twice.
+    fn finish(&self, got: Option<Got>) -> bool {
+        let mut q = self.queue.0.lock().unwrap();
+        let Some((file, kind, soon)) = q.reading.take() else { return false };
+        // Its file changed while it was read (`rewritten`): neither an answer nor read again under its old name.
+        if file.as_os_str().is_empty() {
+            return false;
+        }
+        match got {
+            Some(got) => {
+                self.done.lock().unwrap().push((file, kind, got, soon));
+                !soon
+            }
+            None => {
+                if !soon {
+                    q.place(file, kind);
+                }
+                false
+            }
+        }
+    }
+
+    /// A frame wants this picture. True when one more answer comes for that (`CabinetUi::pending`); false when the
+    /// same was asked for already and its one answer is still on its way.
+    #[must_use]
+    fn ask(&self, path: PathBuf, kind: Kind) -> bool {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap();
-        q.soon.retain(|(p, k)| !(*p == path && *k == kind));
-        match kind {
-            Kind::Cover(..) => q.now.push_front((path, kind)),
-            Kind::Color(_) | Kind::Spine => q.now.push_back((path, kind)),
+        // A prefetch being read or just read is the answer: it is not read a second time.
+        if let Some((_, _, soon)) = q.reading.as_mut().filter(|(p, k, _)| *p == path && *k == kind) {
+            return std::mem::replace(soon, false);
         }
+        if let Some((_, _, _, soon)) = self.done.lock().unwrap().iter_mut().find(|(p, k, ..)| *p == path && *k == kind) {
+            let first = std::mem::replace(soon, false);
+            if let Some(wake) = self.wake.as_ref().filter(|_| first) {
+                wake();
+            }
+            return first;
+        }
+        q.soon.retain(|(p, k)| !(*p == path && *k == kind));
+        let waiting = q.now.len();
+        q.now.retain(|(p, k, _)| !(*p == path && *k == kind));
+        let first = q.now.len() == waiting;
+        q.place(path, kind);
         cv.notify_one();
+        first
+    }
+
+    /// The selected case or the open box waits for this colour: right behind its own cover (its newest cut), else behind
+    /// the covers, and before every other spine's.
+    fn hurry(&self, path: &Path, kind: Kind) {
+        let mut q = self.queue.0.lock().unwrap();
+        let cover = |k: &Kind| matches!(k, Kind::Cover(..));
+        let own = q.now.iter().position(|(p, k, _)| cover(k) && p == path);
+        let first = own.map_or_else(|| q.now.iter().take_while(|(_, k, _)| cover(k)).count(), |i| i + 1);
+        if let Some(at) = q.now.iter().position(|(p, k, _)| *k == kind && p == path).filter(|&at| at > first) {
+            let (path, kind, _) = q.now.remove(at).expect("just found");
+            let batch = q.batch;
+            q.now.insert(first, (path, kind, batch));
+        }
+    }
+
+    /// Takes back the covers waiting that `wanted` does not name: the player is past them.
+    fn drop_passed(&self, wanted: &std::collections::HashSet<LabelKey>) -> Vec<LabelKey> {
+        let mut passed = Vec::new();
+        self.queue.0.lock().unwrap().now.retain(|(path, kind, _)| {
+            let Kind::Cover(m, h) = *kind else { return true };
+            let key = (path.clone(), m, h);
+            let keep = wanted.contains(&key);
+            if !keep {
+                passed.push(key);
+            }
+            keep
+        });
+        passed
+    }
+
+    /// `path` was written again or taken away: nothing asked of it before counts any more, whether it waits, is being
+    /// read or was read already. A read under way loses its file's name and is dropped when it ends (`finish`), so a
+    /// new question is read anew. Returns how many of them frames were waiting for: those answers never come.
+    #[must_use]
+    fn rewritten(&self, path: &Path) -> usize {
+        let mut q = self.queue.0.lock().unwrap();
+        let waiting = q.now.len();
+        q.now.retain(|(p, ..)| p != path);
+        let mut asked = waiting - q.now.len();
+        q.soon.retain(|(p, _)| p != path);
+        if let Some((p, _, soon)) = q.reading.as_mut().filter(|(p, ..)| p == path) {
+            asked += usize::from(!*soon);
+            (*p, *soon) = (PathBuf::new(), true);
+        }
+        self.done.lock().unwrap().retain(|(p, _, _, soon)| {
+            asked += usize::from(p == path && !soon);
+            p != path
+        });
+        asked
     }
 
     /// The covers to read in the background, nearest first, in place of the last window's not read yet.
-    fn prefetch(&self, jobs: Vec<(PathBuf, Kind)>) {
+    fn prefetch(&self, mut jobs: Vec<(PathBuf, Kind)>) {
         let (lock, cv) = &*self.queue;
-        lock.lock().unwrap().soon = jobs.into();
+        let mut q = lock.lock().unwrap();
+        q.batch += 1;
+        let done = self.done.lock().unwrap();
+        jobs.retain(|(p, k)| q.reading.as_ref().is_none_or(|r| r.0 != *p || r.1 != *k) && !done.iter().any(|d| d.0 == *p && d.1 == *k));
+        drop(done);
+        q.soon = jobs.into();
         cv.notify_one();
+    }
+
+    /// Something waits to be read or is being read, a prefetch too (the benches).
+    fn busy(&self) -> bool {
+        let q = self.queue.0.lock().unwrap();
+        !q.now.is_empty() || !q.soon.is_empty() || q.reading.is_some()
     }
 
     fn take(&self) -> Vec<(PathBuf, Kind, Got, bool)> {
         std::mem::take(&mut *self.done.lock().unwrap())
     }
 }
+
+/// One read of the reader thread, for the benches (`App::bench_browse`): the file, what for and its thread CPU time.
+struct ReadDone {
+    file: PathBuf,
+    kind: Kind,
+    cpu: Duration,
+}
+
+/// The benches' answer to "is this picture there?": read, or nothing there to read. A picture the reader found nothing
+/// in although its file has one (`empty` reads it again to see) was lost, and what waits for it is not done.
+fn settled<T>(slot: Option<&Slot<T>>, empty: impl FnOnce() -> bool) -> bool {
+    match slot {
+        Some(Slot::Ready(_)) => true,
+        Some(Slot::Missing) => empty(),
+        Some(Slot::Pending) | None => false,
+    }
+}
+
+/// Nothing comes out of `file` for `kind`: a broken picture, or one without a colour of its own.
+fn reads_empty(file: &Path, kind: Kind) -> bool {
+    matches!(read(file, kind, None), Got::Color(None) | Got::Cover(None) | Got::Spine(None))
+}
+
+/// The reader made slower for a bench, a handheld's core and card on a build computer: `times` what a read takes here
+/// (`POCKETUI_BENCH_READ_SLOW`), and `least` for each (`POCKETUI_BENCH_READ_MS`: the same on every computer).
+#[derive(Clone, Copy)]
+struct Slowed {
+    times: f64,
+    least: Duration,
+}
+
+/// Every read since the log was switched on (None: off, as outside the benches).
+static READ_LOG: Mutex<Option<(Slowed, Vec<ReadDone>)>> = Mutex::new(None);
 
 /// Reads one cover: its spine colour, or the picture cut for a case's front.
 fn read(path: &Path, kind: Kind, loaded: Option<&Image>) -> Got {
@@ -440,8 +615,16 @@ struct CaseKey {
     console: bool,
 }
 
-/// A case's big spine (built lazily if a caller only asked for the front) and front, whether the front has its cover yet, and its last-use stamp.
-type Shown = (Option<Rc<Pic>>, Rc<Pic>, bool, u64);
+/// A case's big spine (built lazily if a caller only asked for the front) and front, whether it is finished
+/// painting (no pending read), whether it actually shows its cover (or a completed series stack, not a fallback),
+/// and its last-use stamp.
+struct Shown {
+    spine: Option<Rc<Pic>>,
+    front: Rc<Pic>,
+    done: bool,
+    has_cover: bool,
+    used: u64,
+}
 
 /// Lived-in shelf: how far a lying case selected slides out of its stack, a share of its length (and the room a stack
 /// keeps on its left for it, `lay_row`).
@@ -469,8 +652,12 @@ const CABINET_WARM_COLOURS: Duration = Duration::from_secs(2);
 /// Cabinet uses these for box warming too, and never paints the Shelf that used to be their only cleanup path.
 const FRONT_KEEP: usize = 12;
 
-/// Cover cuts kept before the cache is trimmed (`App::prune_labels`).
-const LABELS_KEEP: usize = 48;
+/// Cover cuts kept (`CabinetUi::prune_labels`): the ones near the selection at two sizes and a good way back. It counts
+/// every entry of `labels`, the ones still being read too, so at most this many decoded pictures stay once trimmed;
+/// only cuts near the selection (`near`) may go over it. A frame adds the few it asks for or takes in before the next
+/// trim (`App::cabinet_poll`): 33 at most in the browse bench. Keeping 48 cost the Shelf about 9 MB more at 640x480;
+/// `tests/shelf_moves.rs` holds the browse to this number.
+const LABELS_KEEP: usize = 32;
 
 /// The case going into the console while the game starts (the launch animation, `App::launch_animation`).
 pub(crate) struct Inserting {
@@ -756,6 +943,10 @@ pub(crate) struct CabinetUi {
     homemade: Option<((PathBuf, i32, i32), Rc<Pic>)>,
     colors: HashMap<PathBuf, Slot<(u32, u32)>>,
     labels: HashMap<(PathBuf, Medium, i32), Slot<Rc<Image>>>,
+    /// The cuts in `labels` in the order they came in, the oldest first (`prune_labels`); emptied with it (`forget_cuts`).
+    label_order: VecDeque<LabelKey>,
+    /// The cuts still being read that a frame asked for since the last move (`App::cabinet_prefetch`).
+    labels_wanted: std::collections::HashSet<LabelKey>,
     /// The height of the selected case's cover cut, per medium: the size the neighbours' covers are read ahead at
     /// (`app_cover_prefetch`).
     label_h: HashMap<Medium, i32>,
@@ -764,8 +955,8 @@ pub(crate) struct CabinetUi {
     pub(crate) near: Vec<PathBuf>,
     /// The Shelf look's spines standing on the shelf, per case and (scale, title size), with the frame last used in.
     stand: HashMap<(CaseKey, i32), (Rc<Pic>, u64)>,
-    /// The Shelf look's selected case shown above the shelf: its big spine and front per case and size, whether that
-    /// front is final (has its cover, or there is none to wait for), and its last use on `front_use`'s clock.
+    /// The Shelf look's selected case shown above the shelf: its big spine and front per case and size, whether it is
+    /// finished painting and whether it shows its cover (not a fallback), and its last use on `front_use`'s clock.
     shelf_shown: HashMap<(CaseKey, i32), Shown>,
     front_use: u64,
     /// The Shelf look's row as laid out last, how far it is scrolled, its board, and the front as painted last
@@ -898,6 +1089,8 @@ impl Default for CabinetUi {
             homemade: None,
             colors: HashMap::new(),
             labels: HashMap::new(),
+            label_order: VecDeque::new(),
+            labels_wanted: Default::default(),
             label_h: HashMap::new(),
             near: Vec::new(),
             stand: HashMap::new(),
@@ -968,6 +1161,24 @@ impl Drop for CabinetUi {
 }
 
 impl CabinetUi {
+    /// Read-only O(1) lookup of an already-decoded cover main colour in `Cabinet::colors` (zero disk I/O).
+    pub(crate) fn cached_cover_color(&self, cover_path: &Path) -> Option<u32> {
+        match self.colors.get(cover_path) {
+            Some(Slot::Ready((main, _))) => Some(*main),
+            _ => None,
+        }
+    }
+
+    /// Read-only O(1) lookup of an already-discovered cover file path for `rom` (zero disk I/O).
+    pub(crate) fn cached_cover_file(&self, rom: &Path) -> Option<Option<&Path>> {
+        self.cover_files.get(rom).map(|p| p.as_deref())
+    }
+
+    /// Monotonic artwork revision used to invalidate the ambient cover colour cache without disk stat calls.
+    pub(crate) fn art_rev(&self) -> u64 {
+        self.colors_gen.wrapping_add(self.art_rev)
+    }
+
     /// Drops remembered horizontal shelf scrolls (e.g. after Shelf space changes which games stand on shelves).
     pub(crate) fn clear_scroll(&mut self) {
         self.scroll_x.clear();
@@ -983,47 +1194,151 @@ impl CabinetUi {
         self.backdrop = [None, None, None, None];
         self.era_spot = (None, None);
         if let Some(row) = self.shelf_row.as_mut() {
-            row.tiles.clear();
-            row.halves.clear();
+            row.forget_tiles();
         }
     }
 
-    fn cached_front(&mut self, key: &(CaseKey, i32), reading: bool) -> Option<(Rc<Pic>, Rc<Pic>)> {
-        let (spine, front, done, used) = self.shelf_shown.get_mut(key)?;
-        if !*done && !reading {
+    fn cached_front(&mut self, key: &(CaseKey, i32), reading: bool, allow_fallback: bool) -> Option<(Rc<Pic>, Rc<Pic>)> {
+        let entry = self.shelf_shown.get_mut(key)?;
+        let reusable = if entry.done { entry.has_cover || allow_fallback } else { reading };
+        if !reusable {
             return None;
         }
-        let spine = spine.as_ref()?.clone();
+        let spine = entry.spine.as_ref()?.clone();
         self.front_use += 1;
-        *used = self.front_use;
-        Some((spine, front.clone()))
+        entry.used = self.front_use;
+        Some((spine, entry.front.clone()))
     }
 
-    fn cached_front_only(&mut self, key: &(CaseKey, i32), reading: bool) -> Option<Rc<Pic>> {
-        let (_, front, done, used) = self.shelf_shown.get_mut(key)?;
-        if !*done && !reading {
+    fn cached_front_only(&mut self, key: &(CaseKey, i32), reading: bool, allow_fallback: bool) -> Option<Rc<Pic>> {
+        let entry = self.shelf_shown.get_mut(key)?;
+        let reusable = if entry.done { entry.has_cover || allow_fallback } else { reading };
+        if !reusable {
             return None;
         }
         self.front_use += 1;
-        *used = self.front_use;
-        Some(front.clone())
+        entry.used = self.front_use;
+        Some(entry.front.clone())
     }
 
-    fn cache_front(&mut self, key: (CaseKey, i32), spine: Rc<Pic>, front: Rc<Pic>, done: bool) {
+    /// Cover cuts are many and big: over [`LABELS_KEEP`] the oldest go, but never one being read or one of the entries
+    /// around the selection (the ones in view among them), so reading ahead never pushes out a cover in view. The rest
+    /// stay for the way back: turning round finds them here instead of reading them again.
+    fn prune_labels(&mut self) {
+        if self.labels.len() <= LABELS_KEEP {
+            return;
+        }
+        let (labels, near) = (&mut self.labels, &self.near);
+        let mut over = labels.len() - LABELS_KEEP;
+        self.label_order.retain(|key| {
+            if !matches!(labels.get(key), Some(Slot::Ready(_) | Slot::Missing)) {
+                return false;
+            }
+            if over == 0 || near.contains(&key.0) {
+                return true;
+            }
+            labels.remove(key);
+            over -= 1;
+            false
+        });
+    }
+
+    /// No cover cut kept, and none asked for either: the sizes changed. The covers waiting to be read are taken back;
+    /// the one being read still arrives and goes the way of every old cut.
+    fn forget_cuts(&mut self) {
+        self.labels.clear();
+        self.label_order.clear();
+        self.labels_wanted.clear();
+        if let Some(reader) = &self.reader {
+            self.pending = self.pending.saturating_sub(reader.drop_passed(&self.labels_wanted).len());
+        }
+    }
+
+    /// Asks the reader thread for a picture; its slot waits for the answer (`answers`).
+    fn ask(&mut self, reader: &Reader, file: &Path, kind: Kind) {
+        let file = file.to_path_buf();
+        match kind {
+            Kind::Color(_) => {
+                self.colors.insert(file.clone(), Slot::Pending);
+            }
+            Kind::Cover(m, h) => {
+                self.labels.insert((file.clone(), m, h), Slot::Pending);
+            }
+            Kind::Spine => {
+                if !self.photos.insert(file.clone(), Slot::Pending) { return; }
+            }
+        }
+        self.pending += usize::from(reader.ask(file, kind));
+    }
+
+    /// What the reader has finished, no longer waited for; None when that is nothing. A cut read ahead that is there
+    /// already is left out.
+    fn answers(&mut self) -> Option<Vec<(PathBuf, Kind, Got)>> {
+        let mut taken = self.reader.as_ref()?.take();
+        if taken.is_empty() {
+            return None;
+        }
+        self.pending = self.pending.saturating_sub(taken.iter().filter(|(_, _, _, soon)| !soon).count());
+        taken.retain(|(file, kind, _, soon)| {
+            !(*soon && matches!(*kind, Kind::Cover(m, h) if matches!(self.labels.get(&(file.clone(), m, h)), Some(Slot::Ready(_) | Slot::Missing))))
+        });
+        Some(taken.into_iter().map(|(file, kind, got, _)| (file, kind, got)).collect())
+    }
+
+    /// Keeps a picture that was read. The file again when it changes a spine, with whether it is its colour.
+    fn keep_read(&mut self, file: PathBuf, kind: Kind, got: Got) -> Option<(PathBuf, bool)> {
+        match (kind, got) {
+            (Kind::Color(_), Got::Color(c)) => {
+                let arrived = c.is_some();
+                self.colors.insert(file.clone(), c.map_or(Slot::Missing, Slot::Ready));
+                arrived.then_some((file, true))
+            }
+            (Kind::Cover(m, h), Got::Cover(img)) => {
+                let key = (file, m, h);
+                self.label_order.retain(|k| *k != key);
+                self.label_order.push_back(key.clone());
+                self.labels.insert(key, img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
+                None
+            }
+            (Kind::Spine, Got::Spine(img)) => {
+                let arrived = img.is_some();
+                self.photos.insert(file.clone(), img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
+                arrived.then_some((file, false))
+            }
+            _ => None,
+        }
+    }
+
+    /// The front of `rom`'s case with a cover cut `h` high is made with its cover and waits for nothing: its cut is not
+    /// needed again.
+    fn front_is_final(&self, rom: &Path, m: Medium, h: i32) -> bool {
+        let fh = media::front_size(m, h as f32 / m.size().h.max(1) as f32).1;
+        let fits = |key: &CaseKey, front: &Pic| key.medium == m && key.rom == rom && (front.h - fh).abs() <= 1;
+        self.shelf_shown.iter().any(|((key, _), s)| s.done && s.has_cover && fits(key, &s.front))
+            || self.shown.iter().any(|(key, (_, front, has, _))| *has && fits(key, front))
+    }
+
+    /// Whether the cover cut for `(file, m, h)` is ready in `labels`, or `rom`'s case already holds a final front with
+    /// its cover in cache.
+    fn cover_cut_ready(&self, file: &Path, rom: &Path, m: Medium, h: i32) -> bool {
+        matches!(self.labels.get(&(file.to_path_buf(), m, h)), Some(Slot::Ready(_))) || self.front_is_final(rom, m, h)
+    }
+
+    fn cache_front(&mut self, key: (CaseKey, i32), spine: Rc<Pic>, front: Rc<Pic>, done: bool, has_cover: bool) {
         self.front_use += 1;
-        self.shelf_shown.insert(key, (Some(spine), front, done, self.front_use));
+        self.shelf_shown.insert(key, Shown { spine: Some(spine), front, done, has_cover, used: self.front_use });
         self.prune_fronts();
     }
 
-    fn cache_front_only(&mut self, key: (CaseKey, i32), front: Rc<Pic>, done: bool) {
+    fn cache_front_only(&mut self, key: (CaseKey, i32), front: Rc<Pic>, done: bool, has_cover: bool) {
         self.front_use += 1;
-        self.shelf_shown.insert(key, (None, front, done, self.front_use));
+        self.shelf_shown.insert(key, Shown { spine: None, front, done, has_cover, used: self.front_use });
         self.prune_fronts();
     }
 
     fn prune_fronts(&mut self) {
         while self.shelf_shown.len() > FRONT_KEEP {
-            let key = self.shelf_shown.iter().min_by_key(|(_, (_, _, _, used))| *used).map(|(key, _)| key.clone()).unwrap();
+            let key = self.shelf_shown.iter().min_by_key(|(_, s)| s.used).map(|(key, _)| key.clone()).unwrap();
             self.shelf_shown.remove(&key);
         }
         // Dropping a cache owner must not lose the bare label of a still-active box or launch. BareFronts keeps
@@ -1052,7 +1367,8 @@ impl CabinetUi {
         self.backdrop = [None, None, None, None];
         freed += self.shelf_props.values().map(|p| p.image_bytes(false)).sum::<usize>();
         self.shelf_props.clear();
-        self.labels.clear();
+        self.labels.retain(|_, slot| matches!(slot, Slot::Pending));
+        self.label_order.clear();
         freed += self.series_fronts.values().flatten().map(|p| p.image_bytes(false)).sum::<usize>();
         self.series_fronts.clear();
         freed += self.launch_px.capacity() * 4;
@@ -1099,6 +1415,8 @@ impl CabinetUi {
         pocket_ui::dir_index::changed();
         self.colors.retain(|_, c| !matches!(c, Slot::Missing));
         self.labels.retain(|_, c| !matches!(c, Slot::Missing));
+        self.label_order.retain(|k| self.labels.contains_key(k));
+        self.shelf_shown.retain(|_, s| s.has_cover);
         // The games' own labels too: a run may have brought a label scan where only the cartridge's photo was.
         if let Some(labels) = self.real_labels.as_mut() {
             labels.forget();
@@ -1125,13 +1443,24 @@ impl CabinetUi {
         self.colors_gen += 1;
     }
 
-    /// A player's cover changed. Existing case art and colors of this game have to be read again.
-    pub(crate) fn cover_replaced(&mut self, rom: &Path) {
-        self.cover_files.remove(rom);
+    /// A player's cover changed. Existing case art and colors of this game have to be read again. `chosen` is the file
+    /// that was written or taken away, whichever cover the game showed before.
+    pub(crate) fn cover_replaced(&mut self, rom: &Path, chosen: &Path) {
+        // By its files, not only by the ROM: one chosen cover written over another keeps its name (`covers::custom`),
+        // and the old picture stayed on the case and its colours on the spine. One taken away may be chosen again
+        // later under that name, so nothing may be left that says it is missing.
+        let shown = self.cover_files.remove(rom).flatten();
         self.fan_edition.remove(rom);
         pocket_ui::dir_index::changed();
-        self.colors.remove(rom);
-        self.labels.retain(|(path, _, _), _| path != rom);
+        for file in shown.as_deref().into_iter().chain([chosen, rom]) {
+            self.colors.remove(file);
+            self.labels.retain(|(path, _, _), _| path != file);
+            self.label_order.retain(|(path, _, _)| path != file);
+            self.labels_wanted.retain(|(path, _, _)| path != file);
+            if let Some(reader) = &self.reader {
+                self.pending = self.pending.saturating_sub(reader.rewritten(file));
+            }
+        }
         self.series_changed();
         self.language_changed();
     }
@@ -1363,7 +1692,7 @@ impl App {
             },
             // Curator's boxes on its shelf (the Lens, smart shelves, stickers), coloured as Curator's rows are.
             // Their "ROM" only tells their pictures apart (and a renamed one from its old name); they have no box art.
-            Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover => {
+            Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => {
                 let title = self.curator_describe(item).0;
                 Info {
                     rom: PathBuf::from(format!("curator/{item:?}/{title}/")),
@@ -1402,7 +1731,7 @@ impl App {
             Item::Streaming => "streaming",
             Item::Favorites => "favorites",
             Item::Sticker(_) => "sticker",
-            Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::JustPlay => "curator",
+            Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox | Item::JustPlay => "curator",
             Item::Crate => "crate",
             Item::Search => "search",
             // A series in the colours of its first game's console (`app_series::series_stripe_id`).
@@ -1423,14 +1752,14 @@ impl App {
     /// The case a game (or one of Curator's boxes) stands in on the shelf (`media`).
     pub(crate) fn medium(&self, item: Item) -> Medium {
         match item {
-            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover => Medium::Keep,
+            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => Medium::Keep,
             _ => Medium::of(self.item_system(item)),
         }
     }
 
     pub(crate) fn form_factor(&self, item: Item) -> FormFactor {
         match item {
-            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover => FormFactor::DvdCase,
+            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => FormFactor::DvdCase,
             _ => FormFactor::of(self.item_system(item)),
         }
     }
@@ -1555,7 +1884,7 @@ impl App {
             let key = match (self.screen, item) {
                 _ if curator.is_some() => curator.unwrap_or(ShelfKey::Curator),
                 // Home's Curator rows: the shelf they stand for.
-                (_, Item::Curator | Item::History | Item::Review(_) | Item::Rediscover) => ShelfKey::Curator,
+                (_, Item::Curator | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => ShelfKey::Curator,
                 (_, Item::SmartShelf(i)) => ShelfKey::SmartShelf(i),
                 (_, Item::Sticker(id)) => ShelfKey::Sticker(id),
                 (_, Item::Recent(_) | Item::Streaming | Item::Search | Item::JustPlay | Item::Lens | Item::Crate | Item::OffShelf(..)) => ShelfKey::Continue,
@@ -2161,41 +2490,13 @@ impl App {
             self.cabinet_got(file.to_path_buf(), kind, got);
             return;
         }
-        match kind {
-            Kind::Color(_) => {
-                self.cabinet.colors.insert(file.to_path_buf(), Slot::Pending);
-            }
-            Kind::Cover(m, h) => {
-                self.cabinet.labels.insert((file.to_path_buf(), m, h), Slot::Pending);
-            }
-            Kind::Spine => {
-                if !self.cabinet.photos.insert(file.to_path_buf(), Slot::Pending) { return; }
-            }
-        }
-        self.cabinet.pending += 1;
-        self.reader().ask(file.to_path_buf(), kind);
+        let reader = self.reader();
+        self.cabinet.ask(&reader, file, kind);
     }
 
     fn cabinet_got(&mut self, file: PathBuf, kind: Kind, got: Got) {
-        match (kind, got) {
-            (Kind::Color(_), Got::Color(c)) => {
-                let arrived = c.is_some();
-                self.cabinet.colors.insert(file.clone(), c.map_or(Slot::Missing, Slot::Ready));
-                if arrived {
-                    self.invalidate_shelf_row_for_file(&file, true);
-                }
-            }
-            (Kind::Cover(m, h), Got::Cover(img)) => {
-                self.cabinet.labels.insert((file, m, h), img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
-            }
-            (Kind::Spine, Got::Spine(img)) => {
-                let arrived = img.is_some();
-                self.cabinet.photos.insert(file.clone(), img.map_or(Slot::Missing, |i| Slot::Ready(Rc::new(i))));
-                if arrived {
-                    self.invalidate_shelf_row_for_file(&file, false);
-                }
-            }
-            _ => {}
+        if let Some((file, is_color)) = self.cabinet.keep_read(file, kind, got) {
+            self.invalidate_shelf_row_for_file(&file, is_color);
         }
     }
 
@@ -2234,29 +2535,20 @@ impl App {
         self.cabinet.prune_fronts();
         // Here, where every look takes its covers in: Easy never paints the Shelf or the Cabinet, and its cuts were
         // never trimmed (one per game passed, 15.11.).
-        self.prune_labels();
+        self.cabinet.prune_labels();
         self.cabinet_take_read()
     }
 
     /// The covers and labels the reader has finished, taken in; true when there were any. The console deck below takes
     /// them alone (`paint_deck`), without the shelf's pruning between two of its frames.
     pub(crate) fn cabinet_take_read(&mut self) -> bool {
-        let Some(reader) = self.cabinet.reader.clone() else { return false };
-        let taken = reader.take();
+        let Some(answers) = self.cabinet.answers() else { return false };
         // The console deck below may be waiting for one of these covers (`app_console_deck`).
-        if !taken.is_empty() {
-            self.second_redraw();
-        }
-        let took = !taken.is_empty();
-        for (file, kind, got, soon) in taken {
-            if !soon {
-                self.cabinet.pending = self.cabinet.pending.saturating_sub(1);
-            } else if matches!(kind, Kind::Cover(m, h) if matches!(self.cabinet.labels.get(&(file.clone(), m, h)), Some(Slot::Ready(_) | Slot::Missing))) {
-                continue;
-            }
+        self.second_redraw();
+        for (file, kind, got) in answers {
             self.cabinet_got(file, kind, got);
         }
-        took
+        true
     }
 
     /// A case's colours: its label and band from its cover (asked for when first needed, read on the thread), its
@@ -2281,6 +2573,15 @@ impl App {
             None => None,
         };
         media::case_look(&info.system, stripe(&info.system), m, colors)
+    }
+
+    /// The colours of the selected case or the open box are read before the other spines' (`Reader::hurry`).
+    fn hurry_colour(&self, file: &Path, m: Medium) {
+        if matches!(self.cabinet.colors.get(file), Some(Slot::Pending)) {
+            if let Some(reader) = &self.cabinet.reader {
+                reader.hurry(file, Kind::Color(m));
+            }
+        }
     }
 
     /// Cached "Fan Edition" obi flag for `(system, rom)`: O(1) lookup during painting, avoiding per-frame FS calls.
@@ -2408,16 +2709,11 @@ impl App {
         }
         match self.cabinet.labels.get(&key) {
             Some(Slot::Ready(img)) => Some(img.clone()),
+            Some(Slot::Pending) => {
+                self.cabinet.labels_wanted.insert(key);
+                None
+            }
             _ => None,
-        }
-    }
-
-    /// Cover cuts are many and big: over [`LABELS_KEEP`] the cache keeps only those being read and those of the entries
-    /// around the selection (the ones in view among them), so reading ahead never pushes out a cover in view.
-    fn prune_labels(&mut self) {
-        if self.cabinet.labels.len() > LABELS_KEEP {
-            let near = &self.cabinet.near;
-            self.cabinet.labels.retain(|(file, _, _), slot| matches!(slot, Slot::Pending) || near.contains(file));
         }
     }
 
@@ -2432,7 +2728,8 @@ impl App {
     pub(crate) fn cabinet_prefetch_job(&mut self, item: Item, file: PathBuf) -> Option<(PathBuf, Kind)> {
         let m = self.medium(item);
         let h = *self.cabinet.label_h.get(&m)?;
-        (!self.cabinet.labels.contains_key(&(file.clone(), m, h))).then_some((file, Kind::Cover(m, h)))
+        let there = self.cabinet.labels.contains_key(&(file.clone(), m, h)) || self.item_rom(item).is_some_and(|(_, rom)| self.cabinet.front_is_final(&rom, m, h));
+        (!there).then_some((file, Kind::Cover(m, h)))
     }
 
     /// The covers for the reader thread to read when it has nothing else to do, in place of the last ones.
@@ -2440,10 +2737,26 @@ impl App {
         if self.cabinet.inline {
             return;
         }
+        let wanted = std::mem::take(&mut self.cabinet.labels_wanted);
         if jobs.is_empty() && self.cabinet.reader.is_none() {
             return;
         }
-        self.reader().prefetch(jobs);
+        let reader = self.reader();
+        let mut jobs = jobs;
+        // On to the next entry: the covers no frame asked for since the last one are not read any more, unless they are
+        // still close by; those wait behind the ones ahead. Each is asked for again when a frame wants it, as its slot
+        // goes too. (No jobs: reading ahead stops, `App::cover_prefetch_stop`, and what frames wait for stays.)
+        if !jobs.is_empty() {
+            for key in reader.drop_passed(&wanted) {
+                self.cabinet.labels.remove(&key);
+                self.cabinet.label_order.retain(|k| *k != key);
+                self.cabinet.pending = self.cabinet.pending.saturating_sub(1);
+                if self.cabinet.near.contains(&key.0) {
+                    jobs.push((key.0, Kind::Cover(key.1, key.2)));
+                }
+            }
+        }
+        reader.prefetch(jobs);
     }
 
     /// The cover cut `item` would show as the selected case is read (None: it has no box art, or no size is known yet).
@@ -2452,7 +2765,7 @@ impl App {
         let file = self.cover_file(&info.system, &info.rom)?;
         let m = self.medium(item);
         let h = *self.cabinet.label_h.get(&m)?;
-        Some(matches!(self.cabinet.labels.get(&(file, m, h)), Some(Slot::Ready(_))))
+        Some(self.cabinet.cover_cut_ready(&file, &info.rom, m, h))
     }
 
     /// Cover cuts in the cache (the benches).
@@ -2475,7 +2788,6 @@ impl App {
         let k = show_scale(m, self.cabinet.show_room);
         let lh = (m.size().h as f32 * k).round() as i32;
         self.note_label_h(item, m, lh);
-        let label = file.and_then(|f| self.cover_label(&f, m, lh));
         let photo = self.spine_photo(&info.system, &info.rom);
         let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
         let sealed = self.sealed(&info.rom);
@@ -2494,6 +2806,15 @@ impl App {
         };
         let frame = self.cabinet.frame;
         let fh = media::front_size(m, k).1;
+        // Finished: its cover cut may be long gone from the cache, and is not read again for a front that has it.
+        if let Some((spine, front, true, used)) = self.cabinet.shown.get_mut(&key).filter(|(_, front, ..)| front.h == fh) {
+            *used = frame;
+            return (spine.clone(), front.clone());
+        }
+        if let Some(file) = &file {
+            self.hurry_colour(file, m);
+        }
+        let label = file.and_then(|f| self.cover_label(&f, m, lh));
         if let Some((spine, front, has, used)) = self.cabinet.shown.get_mut(&key) {
             // Made for this room (another screen size or a taller shelf makes it again).
             if (*has || label.is_none()) && front.h == fh {
@@ -2502,12 +2823,17 @@ impl App {
             }
         }
         let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
-        let t0 = Instant::now();
-        let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(&info.title, item.title_is_name()), media::spine_size(m, k));
-        pocket_ui::case_patina::apply_spine(&mut spine, key.patina, Self::patina_seed(&info.rom));
-        let spine = self.stuck_spine(spine, m, k, &info.rom, key.case);
-        let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.sealed));
-        self.cabinet.made("big spine", t0);
+        // Only its cover came in: the spine beside the plain front is the one this front gets.
+        let kept = self.cabinet.shown.get(&key).filter(|(_, front, ..)| front.h == fh).map(|(spine, ..)| spine.clone());
+        let spine = kept.unwrap_or_else(|| {
+            let t0 = Instant::now();
+            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(&info.title, item.title_is_name()), media::spine_size(m, k));
+            pocket_ui::case_patina::apply_spine(&mut spine, key.patina, Self::patina_seed(&info.rom));
+            let spine = self.stuck_spine(spine, m, k, &info.rom, key.case);
+            let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.sealed));
+            self.cabinet.made("big spine", t0);
+            spine
+        });
         let t0 = Instant::now();
         let name = super::system_short(&self.systems, &info.system);
         let printed = media::printed_title(&info.title, item.title_is_name());
@@ -2604,7 +2930,7 @@ impl App {
         self.cabinet.dirty = true;
         self.cabinet.spines.clear();
         self.cabinet.shown.clear();
-        self.cabinet.labels.clear();
+        self.cabinet.forget_cuts();
         self.cabinet.shelf_shown.clear();
         self.cabinet.walls.clear();
         self.cabinet.launch_game = None;
@@ -2713,6 +3039,14 @@ impl App {
     }
 
     pub(crate) fn paint_shelf_backdrop(&mut self, c: &mut Canvas) -> bool {
+        if pocket_ui::palette::has_custom_wallpaper() {
+            self.room_sync();
+            let tallest = self.shelf_tallest();
+            let lay = shelf_layout(c.w, c.h, tallest);
+            let room = (tallest.min(TALLEST) * lay.f).round() as i32 + if self.frozen.is_empty() { 0 } else { ajar_peek(lay.f) };
+            let resting_top = (lay.floor - room).max(0);
+            return self.paint_backdrop_at(c, lay.floor, Some(resting_top), Some(resting_top));
+        }
         let Some(era) = pocket_ui::palette::era_now() else {
             return false;
         };
@@ -2731,42 +3065,68 @@ impl App {
         self.paint_backdrop_at(c, lay.floor, Some(rail), Some(rail))
     }
 
-    /// The era theme's wall (`pocket_ui::era_room`) over the whole canvas, its board at `board`, its rail at `rail`;
-    /// nothing for the other colour sets. Painted into a picture once per size, board line, page and room light, then
-    /// only copied.
+    /// The era theme's wall (`pocket_ui::era_room`) or active custom theme wallpaper (`pocket_ui::custom_theme`) over
+    /// the whole canvas, its board at `board`, its rail at `rail`; nothing for plain colour sets. Painted into a
+    /// picture once per size, board line, page and room light, then only copied.
     /// Whether it painted (else the caller fills the page as before).
     fn paint_backdrop_at(&mut self, c: &mut Canvas, board: i32, rail: Option<i32>, uniform_from: Option<i32>) -> bool {
-        let Some(era) = pocket_ui::palette::era_now() else { return false };
         let light_page = pal().t > 127;
-        let Some(spec) = pocket_ui::era_room::spec(era, light_page) else { return false };
-        // Retro paints the wall in its own coarser pixels (`retro::wall_block`).
-        let k = pocket_ui::retro::wall_block();
-        let spot = if uniform_from.is_none() { Self::era_spot_key(&self.cabinet.era_spot) } else { 0 };
-        let key = (era, light_page, c.w, c.h, board, rail, uniform_from, k, self.cabinet.room.lit.key(), spot);
         let slot = (uniform_from.is_some() as usize) * 2 + light_page as usize;
-        if self.cabinet.backdrop[slot].as_ref().is_none_or(|b| b.key != key) {
-            let mut p = pocket_ui::era_room::wall(spec, c.w, c.h, board, rail, uniform_from, k);
-            self.cabinet.room.lit.tint_all(&mut p.px);
-            // The Cabinet's lights on its wall, in the wall's picture (none is painted per frame): a warm pool round the
-            // showcase lamp's shade, and a faint glow behind the TV so a dark console or TV stands off the wood.
-            if uniform_from.is_none() {
-                // Light on the panels, the rail and the board, fading out smoothly on the plaster below the header
-                // (a third of it on the light page's pale plaster).
-                let wall = (0, 0, p.w, board);
-                let r = rail.unwrap_or(board / 2);
-                let fade = (SCENE_TOP - lift(p.h), r, if light_page { 0.32 } else { 1.0 });
-                let s = if light_page { 0.5 } else { 1.0 };
-                let lights = pocket_ui::era_room::lights(era);
-                if let Some((pic, x, y)) = &self.cabinet.era_spot.0 {
-                    let (cx, cy) = (*x as f32 + pic.w as f32 / 2.0, *y as f32 + pic.h as f32 * 0.28);
-                    pocket_ui::era_room::light(&mut p, (cx, cy), (pic.w as f32 * 2.2, pic.h as f32 * 1.1), lights.lamp, 0.55 * s, k, wall, fade);
-                }
-                if let Some((tx, ty, tw, th)) = self.cabinet.era_spot.1 {
-                    let (cx, cy) = (tx as f32 + tw as f32 / 2.0, ty as f32 + th as f32 * 0.45);
-                    pocket_ui::era_room::light(&mut p, (cx, cy), (tw as f32 * lights.tv_wide, th as f32 * 0.8), lights.tv, lights.tv_k * s, k, wall, fade);
-                }
+        if let Some(wp) = pocket_ui::palette::custom_wallpaper() {
+            let void = pal().void;
+            let key = (
+                pocket_ui::era_room::BackdropKind::Wallpaper(pocket_ui::palette::theme_gen()),
+                light_page,
+                c.w,
+                c.h,
+                board,
+                rail,
+                uniform_from,
+                0,
+                self.cabinet.room.lit.key(),
+                void as u64,
+            );
+            if self.cabinet.backdrop[slot].as_ref().is_none_or(|b| b.key != key) {
+                let mut p = pocket_ui::custom_theme::render_wallpaper(&wp, c.w, c.h, void, uniform_from);
+                self.cabinet.room.lit.tint_all(&mut p.px);
+                self.cabinet.backdrop[slot] = Some(pocket_ui::era_room::Backdrop {
+                    gen: pocket_ui::era_room::next_gen(),
+                    key,
+                    pic: Rc::new(p),
+                    screen: None,
+                });
             }
-            self.cabinet.backdrop[slot] = Some(pocket_ui::era_room::Backdrop { gen: pocket_ui::era_room::next_gen(), key, pic: Rc::new(p), screen: None });
+        } else {
+            let Some(era) = pocket_ui::palette::era_now() else { return false };
+            let Some(spec) = pocket_ui::era_room::spec(era, light_page) else { return false };
+            // Retro paints the wall in its own coarser pixels (`retro::wall_block`).
+            let k = pocket_ui::retro::wall_block();
+            let spot = if uniform_from.is_none() { Self::era_spot_key(&self.cabinet.era_spot) } else { 0 };
+            let key = (pocket_ui::era_room::BackdropKind::Era(era), light_page, c.w, c.h, board, rail, uniform_from, k, self.cabinet.room.lit.key(), spot);
+            if self.cabinet.backdrop[slot].as_ref().is_none_or(|b| b.key != key) {
+                let mut p = pocket_ui::era_room::wall(spec, c.w, c.h, board, rail, uniform_from, k);
+                self.cabinet.room.lit.tint_all(&mut p.px);
+                // The Cabinet's lights on its wall, in the wall's picture (none is painted per frame): a warm pool round the
+                // showcase lamp's shade, and a faint glow behind the TV so a dark console or TV stands off the wood.
+                if uniform_from.is_none() {
+                    // Light on the panels, the rail and the board, fading out smoothly on the plaster below the header
+                    // (a third of it on the light page's pale plaster).
+                    let wall = (0, 0, p.w, board);
+                    let r = rail.unwrap_or(board / 2);
+                    let fade = (SCENE_TOP - lift(p.h), r, if light_page { 0.32 } else { 1.0 });
+                    let s = if light_page { 0.5 } else { 1.0 };
+                    let lights = pocket_ui::era_room::lights(era);
+                    if let Some((pic, x, y)) = &self.cabinet.era_spot.0 {
+                        let (cx, cy) = (*x as f32 + pic.w as f32 / 2.0, *y as f32 + pic.h as f32 * 0.28);
+                        pocket_ui::era_room::light(&mut p, (cx, cy), (pic.w as f32 * 2.2, pic.h as f32 * 1.1), lights.lamp, 0.55 * s, k, wall, fade);
+                    }
+                    if let Some((tx, ty, tw, th)) = self.cabinet.era_spot.1 {
+                        let (cx, cy) = (tx as f32 + tw as f32 / 2.0, ty as f32 + th as f32 * 0.45);
+                        pocket_ui::era_room::light(&mut p, (cx, cy), (tw as f32 * lights.tv_wide, th as f32 * 0.8), lights.tv, lights.tv_k * s, k, wall, fade);
+                    }
+                }
+                self.cabinet.backdrop[slot] = Some(pocket_ui::era_room::Backdrop { gen: pocket_ui::era_room::next_gen(), key, pic: Rc::new(p), screen: None });
+            }
         }
         let b = self.cabinet.backdrop[slot].as_mut().unwrap();
         let (len, stride, phase) = (c.pixels().len(), c.stride(), c.cell(0, 0).3);
@@ -4628,6 +4988,9 @@ impl App {
     /// compare.
     pub(crate) fn bench_playful(&mut self, rest: &str, w: u32, h: u32) {
         let (system, what) = rest.split_once(':').unwrap_or((rest, "launch"));
+        if let Some(rest) = what.strip_prefix("browse") {
+            return self.bench_browse(system, rest.trim_start_matches(':'), w, h);
+        }
         self.shelf_snapshot(&format!("{system}:shelf:games:0"));
         // A small panel's frame as on the device (`ScaledFrame::render`: painted natively, or the design canvas and its
         // reduction with POCKETUI_PAINT=scaled), with what `draw` paints over the page. Before 14.11. this painted the
@@ -4880,6 +5243,250 @@ impl App {
         println!("{} shelf_p50_us={shelf_us:.0} pages={}", bench_line(&format!("bench-playful {system}:{what} playful={}", pocket_ui::playful::on()), &times), LAUNCH_PAGES.get() - pages);
     }
 
+    /// `--snapshot bench-playful:<system>:browse[:<look>[:<moves>[:<end>]]]`: browsing past what the caches keep, in
+    /// real time with cold covers read on their thread (docs/LATENCY.md "Browsing past the caches"). Right held for
+    /// `moves` steps (one every `REPEAT_EVERY`), turned round at once for a sixth of them, then stopped; `end`:
+    /// * `rest` (the default): the shelf stays in front,
+    /// * `open`: the game's box is opened at once,
+    /// * `paused`: opened after 1.5 s, with what `box_warm_tick` makes ahead meanwhile.
+    ///
+    /// Prints when the selected case (and the box) had its cover and its colours, when the spines around it had theirs
+    /// and when the reader was done, all from the stop, and what the reader read for that: `stale` covers were of games
+    /// no longer near the selection, `again` had been read before at the same size.
+    fn bench_browse(&mut self, system: &str, rest: &str, w: u32, h: u32) {
+        let mut parts = rest.split(':');
+        let look = parts.next().filter(|l| !l.is_empty()).unwrap_or("shelf");
+        let moves: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(60);
+        let end = parts.next().unwrap_or("rest");
+        self.shelf_snapshot(&format!("{system}:{look}:games:0"));
+        self.cabinet.inline = false;
+        let answers = self.pictures_bench_loader();
+        pocket_ui::status_corner::start(|| {});
+        self.text.prewarm();
+        self.text.finish_prewarm();
+        let panel = crate::snapshot_panel_dims();
+        let direct = pocket_ui::scaled_layout::logical_size(panel) != (w, h);
+        let mut scaler = pocket_ui::scaled_layout::ScaledFrame::default();
+        let mut buf = vec![0u32; if direct { (w * h) as usize } else { panel.0 as usize * panel.1 as usize }];
+        let mut paint = |app: &mut App| {
+            for (key, img) in answers.try_iter() {
+                app.picture_arrived(key, img);
+            }
+            let c0 = thread_cpu();
+            app.device_frame(&mut scaler, &mut buf, panel, direct.then_some((w, h)));
+            thread_cpu().saturating_sub(c0)
+        };
+        // The first screen as the player finds it: its covers and colours read.
+        let settle = Instant::now();
+        while settle.elapsed() < Duration::from_secs(30) {
+            paint(self);
+            if self.cabinet.pending == 0 && self.selected_cover_ready() != Some(false) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=10_000.0).contains(v));
+        let slow = Slowed { times: env("POCKETUI_BENCH_READ_SLOW").unwrap_or(1.0), least: Duration::from_secs_f64(env("POCKETUI_BENCH_READ_MS").unwrap_or(0.0) / 1000.0) };
+        *READ_LOG.lock().unwrap() = Some((slow, Vec::new()));
+        self.cabinet.timing.made.clear();
+
+        #[derive(Default)]
+        struct Reads {
+            seen: std::collections::HashSet<(PathBuf, Kind)>,
+            covers: usize,
+            colours: usize,
+            stale: usize,
+            again: usize,
+            cpu: Duration,
+            stale_cpu: Duration,
+        }
+        impl Reads {
+            fn take(&mut self, near: &[PathBuf]) {
+                for r in READ_LOG.lock().unwrap().as_mut().map(|(_, log)| std::mem::take(log)).unwrap_or_default() {
+                    self.cpu += r.cpu;
+                    let cover = matches!(r.kind, Kind::Cover(..));
+                    self.covers += usize::from(cover);
+                    self.colours += usize::from(matches!(r.kind, Kind::Color(_)));
+                    if cover && !near.contains(&r.file) {
+                        self.stale += 1;
+                        self.stale_cpu += r.cpu;
+                    }
+                    self.again += usize::from(!self.seen.insert((r.file, r.kind)));
+                }
+            }
+        }
+        let mut reads = Reads::default();
+        let tick = Duration::from_nanos(16_666_667);
+        let mut held = Vec::new();
+        let mut art = (0usize, 0usize);
+        let (mut most_cuts, mut most_pending) = (0, 0);
+        // The hold, there and back.
+        let back = moves / 6;
+        let start = Instant::now();
+        let (mut done, mut frames) = (0usize, 0u32);
+        while done < moves + back {
+            let due = start + tick * frames;
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            while done < moves + back && start.elapsed() >= super::REPEAT_EVERY * done as u32 {
+                self.step(if done < moves { Button::Right } else { Button::Left });
+                done += 1;
+            }
+            held.push(paint(self));
+            if let Some(ready) = self.selected_cover_ready() {
+                art = (art.0 + usize::from(ready), art.1 + 1);
+            }
+            most_cuts = most_cuts.max(self.cabinet.labels.len());
+            most_pending = most_pending.max(self.cabinet.pending);
+            reads.take(&self.cabinet.near);
+            // A slow machine drops frames, it does not catch up on them.
+            frames = (frames + 1).max((start.elapsed().as_nanos() / tick.as_nanos()) as u32);
+        }
+        let stop = Instant::now();
+        let mut made: std::collections::BTreeMap<&str, (u32, Duration)> = Default::default();
+        for (what, took) in self.cabinet.timing.made.drain(..) {
+            let m = made.entry(what).or_default();
+            *m = (m.0 + 1, m.1 + took);
+        }
+        let held_reads = (reads.covers, reads.colours, reads.stale, reads.again);
+        let item = self.items[self.sel];
+        let m = self.medium(item);
+        let info = self.case_info(item);
+        let file = self.cover_file(&info.system, &info.rom);
+        let case_h = pocket_ui::game_card::detail_case_height(w as i32, h as i32, m);
+        let box_h = (m.size().h as f32 * (case_h as f32 / m.size().front_h.max(1) as f32)).round() as i32;
+        let opens_at = match end {
+            "open" => Some(Duration::ZERO),
+            "paused" => Some(Duration::from_millis(1500)),
+            _ => None,
+        };
+        let around: Vec<PathBuf> = (self.sel.saturating_sub(8)..(self.sel + 9).min(self.items.len()))
+            .filter_map(|i| {
+                let info = self.case_info(self.items[i]);
+                self.cover_file(&info.system, &info.rom)
+            })
+            .collect();
+        let known = |app: &App, f: &PathBuf| matches!(app.cabinet.colors.get(f), Some(Slot::Ready(_) | Slot::Missing));
+        let mut warmed = 0;
+        let mut rested = Vec::new();
+        let (mut cover, mut colour, mut spines, mut idle, mut box_cover, mut box_final) = (None, None, None, None, None, None);
+        // The box's cover and colours found missing, each read again once.
+        let mut empty: HashMap<Kind, bool> = HashMap::new();
+        let mut calm = 0;
+        while stop.elapsed() < Duration::from_secs(60) {
+            let since = stop.elapsed();
+            let open = opens_at.is_some_and(|at| since >= at);
+            if open {
+                // The box in front, as `paint_card_view` asks for its front.
+                self.cabinet_poll();
+                let c0 = thread_cpu();
+                self.box_front(item, case_h);
+                rested.push(thread_cpu().saturating_sub(c0));
+                let mut empty = |f: &Path, kind: Kind| *empty.entry(kind).or_insert_with(|| reads_empty(f, kind));
+                let ready = file.as_ref().is_none_or(|f| settled(self.cabinet.labels.get(&(f.clone(), m, box_h)), || empty(f, Kind::Cover(m, box_h))));
+                let coloured = file.as_ref().is_none_or(|f| settled(self.cabinet.colors.get(f), || empty(f, Kind::Color(m))));
+                let after = stop.elapsed() - opens_at.unwrap_or_default();
+                if ready {
+                    box_cover.get_or_insert(after);
+                    if coloured {
+                        box_final.get_or_insert(after);
+                    }
+                }
+            } else {
+                rested.push(paint(self));
+                if warmed < 3 && since >= Duration::from_millis([300, 700, 1200][warmed]) {
+                    self.box_front(item, case_h);
+                    warmed += 1;
+                }
+                if self.selected_cover_ready() != Some(false) {
+                    cover.get_or_insert(stop.elapsed());
+                }
+            }
+            if file.as_ref().is_none_or(|f| known(self, f)) {
+                colour.get_or_insert(stop.elapsed());
+            }
+            if around.iter().all(|f| known(self, f)) {
+                spines.get_or_insert(stop.elapsed());
+            }
+            reads.take(&self.cabinet.near);
+            most_cuts = most_cuts.max(self.cabinet.labels.len());
+            let queued = self.cabinet.reader.as_ref().is_some_and(|r| r.busy());
+            if self.cabinet.pending == 0 && !queued {
+                calm += 1;
+                idle.get_or_insert(stop.elapsed());
+                if calm > 12 && opens_at.is_none_or(|at| box_final.is_some() && stop.elapsed() > at) && (opens_at.is_some() || warmed == 3) {
+                    break;
+                }
+            } else {
+                calm = 0;
+                idle = None;
+            }
+            std::thread::sleep(tick.saturating_sub(stop.elapsed().saturating_sub(since)));
+        }
+        reads.take(&self.cabinet.near);
+        *READ_LOG.lock().unwrap() = None;
+        let ms = |d: Option<Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
+        let peak_kb = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:")?.split_whitespace().next()?.parse::<u64>().ok()))
+            .unwrap_or(0);
+        let box_art = match file.as_ref().map(|f| self.cabinet.labels.get(&(f.clone(), m, box_h))) {
+            None => "none",
+            Some(Some(Slot::Ready(_))) => "read",
+            Some(Some(Slot::Missing)) => "missing",
+            Some(Some(Slot::Pending) | None) => "waiting",
+        };
+        let same = self.browse_same_picture(panel, direct.then_some((w, h)));
+        println!(
+            "browse look={look} moves={moves}+{back} end={end} games={} sealed={} cover_ms={:.0} colour_ms={:.0} spines_ms={:.0} box_cover_ms={:.0} box_final_ms={:.0} box_art={box_art} idle_ms={:.0} covers={} colours={} stale={} again={} held_covers={} held_colours={} held_stale={} held_again={} reader_ms={:.0} stale_reader_ms={:.0} held_art={}/{} most_cuts={most_cuts} most_pending={most_pending} peak_kb={peak_kb} same_picture={same}",
+            self.items.len(),
+            self.sealed(&info.rom),
+            ms(cover), ms(colour), ms(spines), ms(box_cover), ms(box_final), ms(idle),
+            reads.covers, reads.colours, reads.stale, reads.again,
+            held_reads.0, held_reads.1, held_reads.2, held_reads.3,
+            reads.cpu.as_secs_f64() * 1000.0,
+            reads.stale_cpu.as_secs_f64() * 1000.0,
+            art.0, art.1,
+        );
+        println!("{}", bench_line(&format!("browse-held {system}:{look}"), &held));
+        let made: Vec<String> = made.iter().map(|(what, (n, d))| format!("{what} {n}x {:.1} ms", d.as_secs_f64() * 1000.0)).collect();
+        println!("browse-made {}", made.join(", "));
+        println!("{}", bench_line(&format!("browse-after {system}:{look}:{end}"), &rested));
+    }
+
+    /// The shelf as the browse left it, and painted again with nothing kept and every cover read at once: the same
+    /// picture, or a case shows another game's cover, an old colour or a badly patched tile.
+    fn browse_same_picture(&mut self, panel: (u32, u32), design: Option<(u32, u32)>) -> bool {
+        pocket_ui::frame_clock::freeze(Instant::now() + Duration::from_secs(5));
+        let mut shot = |app: &mut App| {
+            let (w, h) = design.unwrap_or(panel);
+            let mut buf = vec![0u32; w as usize * h as usize];
+            let mut scaler = pocket_ui::scaled_layout::ScaledFrame::default();
+            for _ in 0..2 {
+                app.device_frame(&mut scaler, &mut buf, panel, design);
+            }
+            buf
+        };
+        let kept = shot(self);
+        let cab = &mut self.cabinet;
+        cab.inline = true;
+        cab.colors.clear();
+        cab.forget_cuts();
+        cab.photos.retain(|_, _| false);
+        cab.spines.clear();
+        cab.shown.clear();
+        cab.stand.clear();
+        cab.shelf_shown.clear();
+        cab.shelf_spine_only = None;
+        cab.colors_gen += 1;
+        let new = shot(self);
+        self.cabinet.inline = false;
+        pocket_ui::frame_clock::thaw();
+        kept == new
+    }
+
     /// The places `rests-launch` and `rests-eject` start a game from: each of the row's games, or in the Cabinet look
     /// (`cabinet`) the first eight cases of each shelf.
     fn rests_stops(&mut self, system: &str, cabinet: bool) -> Vec<(usize, usize)> {
@@ -5071,7 +5678,7 @@ fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
         Item::Favorites => Art::NoFavorites,
         Item::Search | Item::Lens => Art::Search,
         Item::SmartShelf(_) => Art::Sticker(Sticker::TenGames),
-        Item::History | Item::Review(_) | Item::Rediscover => Art::History,
+        Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => Art::History,
         Item::Crate => return Some(super::app_crate::crate_art()),
         Item::Recent(_) | Item::Game(..) | Item::OffShelf(..) | Item::System(_) | Item::Series(_) => return None,
     })
@@ -5432,6 +6039,8 @@ pub(crate) struct ShelfRow {
     /// Painted natively (docs/dev/native-paint.md): each tile at half size for a place within a screen pixel
     /// (`cabinet_art::half_tile`), with the tile it was made from (a new tile makes a new one).
     halves: HashMap<(i32, u8, u8), (Rc<Vec<u32>>, Rc<Vec<u32>>)>,
+    /// Tiles a cover's colour or a spine's photo came in for: right but for a few columns, painted again there only.
+    patches: HashMap<i32, PatchTile>,
     spines: Vec<(i32, i32, Medium)>,
     len: i32,
     /// The tallest case on it, in template pixels.
@@ -5447,7 +6056,43 @@ pub(crate) struct ShelfRow {
     tabs: Vec<pocket_ui::shelf_tabs::DividerTab>,
 }
 
+/// A tile of the row that only needs some of its columns painted again (`App::shelf_tile`): what `ShelfRow::tiles` and
+/// `ShelfRow::halves` held of it, and the columns, along the row.
+struct PatchTile {
+    gen: u64,
+    page_key: u32,
+    used: u64,
+    tile: Rc<Vec<u32>>,
+    halves: Vec<(u8, u8, Rc<Vec<u32>>)>,
+    spans: Vec<(i32, i32)>,
+}
+
+/// How far around a spine's place its columns are painted again: its shadow on the right (`shelf_tile`'s 8) and a
+/// few columns more. All that stands there is painted, so more than needed is never wrong.
+const PATCH_AROUND: (i32, i32) = (8, 16);
+
+/// `spans` cut to `from..to` and joined where they touch.
+fn joined_spans(spans: &[(i32, i32)], from: i32, to: i32) -> Vec<(i32, i32)> {
+    let mut cut: Vec<(i32, i32)> = spans.iter().map(|&(a, b)| (a.max(from), b.min(to))).filter(|(a, b)| a < b).collect();
+    cut.sort_unstable();
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    for (a, b) in cut {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
 impl ShelfRow {
+    /// Every painted tile goes (the room's light changed, a snapshot records what is painted).
+    fn forget_tiles(&mut self) {
+        self.tiles.clear();
+        self.halves.clear();
+        self.patches.clear();
+    }
+
     /// Invalidates only the cached spines, posed spines, tiles, and half-tiles belonging to
     /// entries matched by `matches`, leaving all other cached entries and tiles intact.
     pub(crate) fn invalidate_matching(&mut self, mut matches: impl FnMut(usize, Item) -> bool) -> usize {
@@ -5457,8 +6102,8 @@ impl ShelfRow {
                 candidates.push(i);
             }
         }
-        if !self.tiles.is_empty() {
-            let tile_xs: Vec<i32> = self.tiles.keys().map(|&t| t * TILE_W).collect();
+        if !self.tiles.is_empty() || !self.patches.is_empty() {
+            let tile_xs: Vec<i32> = self.tiles.keys().chain(self.patches.keys()).map(|&t| t * TILE_W).collect();
             for (i, &(x, w, _)) in self.spines.iter().enumerate() {
                 if tile_xs.iter().any(|&x0| !(x + w + 8 <= x0 || x >= x0 + TILE_W)) && !candidates.contains(&i) {
                     candidates.push(i);
@@ -5480,18 +6125,23 @@ impl ShelfRow {
             }
         }
         if !affected_spans.is_empty() {
-            let mut removed_tiles = Vec::new();
-            self.tiles.retain(|&t, _| {
-                let x0 = t * TILE_W;
-                let hit = affected_spans.iter().any(|&(x, w)| !(x + w + 8 <= x0 || x >= x0 + TILE_W));
-                if hit {
-                    removed_tiles.push(t);
+            // The tile stays at hand with the columns to paint again. Not a lived-in row's: a leaning case reaches past
+            // its place on the board.
+            let spans: Vec<(i32, i32)> = affected_spans.iter().map(|&(x, w)| (x - PATCH_AROUND.0, x + w + PATCH_AROUND.1)).collect();
+            let hits = |t: i32| affected_spans.iter().any(|&(x, w)| !(x + w + 8 <= t * TILE_W || x >= (t + 1) * TILE_W));
+            for (&t, patch) in self.patches.iter_mut() {
+                if hits(t) {
+                    patch.spans.extend_from_slice(&spans);
                 }
-                !hit
-            });
-            if !removed_tiles.is_empty() {
-                self.halves.retain(|(t, _, _), _| !removed_tiles.contains(t));
             }
+            if self.lived.is_empty() {
+                for (&t, (gen, page_key, used, tile)) in self.tiles.iter().filter(|(t, _)| hits(**t)) {
+                    let halves = self.halves.iter().filter(|((of, _, _), (whole, _))| *of == t && Rc::ptr_eq(whole, tile)).map(|((_, fx, fy), (_, half))| (*fx, *fy, half.clone())).collect();
+                    self.patches.insert(t, PatchTile { gen: *gen, page_key: *page_key, used: *used, tile: tile.clone(), halves, spans: spans.clone() });
+                }
+            }
+            self.tiles.retain(|&t, _| !hits(t));
+            self.halves.retain(|(t, _, _), _| !hits(*t));
         }
         invalidated
     }
@@ -5685,6 +6335,15 @@ impl App {
         let file = self.cover_file(&info.system, &info.rom);
         let fh = (m.size().h as f32 * k).round() as i32;
         self.note_label_h(item, m, fh);
+        let key = (key, (k * 1000.0) as i32);
+        // Finished with its cover (or it has no file): its cover cut may be long gone from the cache, and is not read again.
+        let done = if matches!(item, Item::Series(_)) { None } else { self.cabinet.cached_front(&key, false, file.is_none()) };
+        if let Some((spine, front)) = done {
+            return (spine, Some(front));
+        }
+        if let Some(file) = &file {
+            self.hurry_colour(file, m);
+        }
         let label = file.as_ref().and_then(|f| self.cover_label(f, m, fh));
         // A series: its games' cases stacked (`series_front`), while their covers are read its plain front.
         // Not on the first frame of a turn (`later`): only the spine shows then.
@@ -5697,8 +6356,7 @@ impl App {
                 && file
                     .as_ref()
                     .is_some_and(|f| matches!(self.cabinet.labels.get(&(f.clone(), m, fh)), Some(Slot::Pending)));
-        let key = (key, (k * 1000.0) as i32);
-        if let Some((spine, front)) = self.cabinet.cached_front(&key, reading) {
+        if let Some((spine, front)) = self.cabinet.cached_front(&key, reading, label.is_none()) {
             return (spine, Some(front));
         }
         if later {
@@ -5714,14 +6372,18 @@ impl App {
         let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
         let title = media::printed_title(if reading { "" } else { info.title.as_str() }, item.title_is_name());
         let t0 = Instant::now();
-        let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
-        let mut spine = self.spine_or_photo(photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
-        pocket_ui::case_patina::apply_spine(&mut spine, key.0.patina, Self::patina_seed(&info.rom));
-        let spine = self.stuck_spine(spine, m, k, &info.rom, key.0.case);
-        let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.0.sealed));
+        // Only its cover came in: the spine beside the plain front is the one this front gets.
+        let kept = self.cabinet.shelf_shown.get(&key).and_then(|s| s.spine.clone());
+        let spine = kept.unwrap_or_else(|| {
+            let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
+            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
+            pocket_ui::case_patina::apply_spine(&mut spine, key.0.patina, Self::patina_seed(&info.rom));
+            let spine = self.stuck_spine(spine, m, k, &info.rom, key.0.case);
+            Rc::new(self.sealed_spine(spine, k, &info.rom, key.0.sealed))
+        });
         if let Some(SeriesFront::Cases(front)) = series {
             self.cabinet.made("shown front", t0);
-            self.cabinet.cache_front(key, spine.clone(), front.clone(), true);
+            self.cabinet.cache_front(key, spine.clone(), front.clone(), true, true);
             return (spine, Some(front));
         }
         let mut front = media::front(
@@ -5741,7 +6403,7 @@ impl App {
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
-        self.cabinet.cache_front(key, spine.clone(), front.clone(), !reading);
+        self.cabinet.cache_front(key, spine.clone(), front.clone(), !reading, !reading && label.is_some());
         (spine, Some(front))
     }
 
@@ -5755,6 +6417,15 @@ impl App {
         let file = self.cover_file(&info.system, &info.rom);
         let fh = (m.size().h as f32 * k).round() as i32;
         self.note_label_h(item, m, fh);
+        let key = (key, (k * 1000.0) as i32);
+        // Finished with its cover (or it has no file): its cover cut may be long gone from the cache, and is not read again.
+        let done = if matches!(item, Item::Series(_)) { None } else { self.cabinet.cached_front_only(&key, false, file.is_none()) };
+        if done.is_some() {
+            return done;
+        }
+        if let Some(file) = &file {
+            self.hurry_colour(file, m);
+        }
         let label = file.as_ref().and_then(|f| self.cover_label(f, m, fh));
         let series = match item {
             Item::Series(i) if !later => Some(self.series_front(i, m, k)),
@@ -5765,8 +6436,7 @@ impl App {
                 && file
                     .as_ref()
                     .is_some_and(|f| matches!(self.cabinet.labels.get(&(f.clone(), m, fh)), Some(Slot::Pending)));
-        let key = (key, (k * 1000.0) as i32);
-        if let Some(front) = self.cabinet.cached_front_only(&key, reading) {
+        if let Some(front) = self.cabinet.cached_front_only(&key, reading, label.is_none()) {
             return Some(front);
         }
         if later {
@@ -5777,7 +6447,7 @@ impl App {
         let t0 = Instant::now();
         if let Some(SeriesFront::Cases(front)) = series {
             self.cabinet.made("shown front", t0);
-            self.cabinet.cache_front_only(key, front.clone(), true);
+            self.cabinet.cache_front_only(key, front.clone(), true, true);
             return Some(front);
         }
         let mut front = media::front(
@@ -5797,7 +6467,7 @@ impl App {
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
-        self.cabinet.cache_front_only(key, front.clone(), !reading);
+        self.cabinet.cache_front_only(key, front.clone(), !reading, !reading && label.is_some());
         Some(front)
     }
 
@@ -5894,6 +6564,7 @@ impl App {
             tiles: HashMap::new(),
             tile_clock: 0,
             halves: HashMap::new(),
+            patches: HashMap::new(),
             posed: RowPicCache::new(spines.len(), posed_entries, posed_bytes),
             spines,
             len: spines_end,
@@ -6306,6 +6977,33 @@ impl App {
         }
     }
 
+    /// The Cabinet look with nothing in it: one empty compartment between its top board and its plinth, above the hint bar
+    /// and under the words, whose next line would stand at `words` (`paint_empty_home_around`). A page with little room
+    /// left has a lower compartment, one with none just the board.
+    pub(crate) fn paint_empty_cabinet(&mut self, c: &mut Canvas, words: i32) {
+        self.room_sync();
+        let cab_w = c.w - 2 * CAB_X;
+        let foot = pocket_ui::kit::hint_bar_top(c.h) - 10;
+        let room = foot - words - TOP_H - EMPTY_PLINTH - pocket_ui::cabinet::BOARD;
+        let inner = room.min(c.h * 30 / 100);
+        let lit = |app: &App, w: i32, h: i32| {
+            let mut pic = art::top_board(w, h);
+            app.cabinet.room.lit.tint_all(&mut pic.px);
+            pic
+        };
+        if inner < EMPTY_INNER_MIN {
+            let board = lit(self, cab_w, EMPTY_PLINTH);
+            art::blit(c, &board, CAB_X, foot - EMPTY_PLINTH, 256, (words.min(foot - EMPTY_PLINTH), foot));
+            return;
+        }
+        let top = foot - EMPTY_PLINTH - pocket_ui::cabinet::BOARD - inner - TOP_H;
+        let wall = self.wall_pic(inner, 1, cab_w);
+        art::blit(c, &wall, CAB_X, top + TOP_H, 256, (0, foot));
+        let (board, plinth) = (lit(self, cab_w, TOP_H), lit(self, cab_w, EMPTY_PLINTH));
+        art::blit(c, &board, CAB_X, top, 256, (0, foot));
+        art::blit(c, &plinth, CAB_X, foot - EMPTY_PLINTH, 230, (0, foot));
+    }
+
     pub(crate) fn paint_shelf(&mut self, c: &mut Canvas) {
         self.shelf_media_poll();
         self.room_sync();
@@ -6385,8 +7083,7 @@ impl App {
         if pocket_ui::scene_check::recording() {
             // Every tile painted again, so its cases and props are recorded where this frame shows them; the board is
             // what they stand on, a case standing a little forward on its front (`forward_drop`).
-            row.tiles.clear();
-            row.halves.clear();
+            row.forget_tiles();
             SHELF_ORIGIN.set((lay.left - scroll, strip));
             // The board goes on under the row past the view's ends.
             let ends = (lay.left - scroll - 16, lay.left - scroll + row.len.max(view) + 16);
@@ -6395,7 +7092,7 @@ impl App {
             for t in 0..=(row.len.max(view) / TILE_W) {
                 self.shelf_tile(&mut row, t, room, view, seed, strip);
             }
-            row.tiles.clear();
+            row.forget_tiles();
         }
         let tiles: Vec<Rc<Vec<u32>>> = (first..=(scroll + view + reach - 1) / TILE_W).map(|t| self.shelf_tile(&mut row, t, room, view, seed, strip)).collect();
         if c.n() == 1 {
@@ -6877,7 +7574,9 @@ impl App {
         // An era theme's wall behind the row (`era_room`, one colour a row there): the tile starts as that wall's
         // rows, and is kept for that wall and that strip.
         let slot = 2 + pal().is_light() as usize;
-        let wall = pocket_ui::palette::era_now().and_then(|_| self.cabinet.backdrop[slot].as_ref().map(|b| (b.gen, b.pic.clone())));
+        let wall = (pocket_ui::palette::era_now().is_some() || pocket_ui::palette::has_custom_wallpaper())
+            .then(|| self.cabinet.backdrop[slot].as_ref().map(|b| (b.gen, b.pic.clone())))
+            .flatten();
         let page_key = match &wall {
             Some((gen, _)) => page ^ (*gen as u32).rotate_left(7) ^ (strip as u32).wrapping_mul(0x9e37_79b1),
             None => page,
@@ -6890,25 +7589,68 @@ impl App {
                 return tile.clone();
             }
         }
-        while row.tiles.len() >= 8 {
-            if let Some(oldest) = row.tiles.iter().min_by_key(|(_, (_, _, used, _))| *used).map(|(&k, _)| k) {
+        let t0 = Instant::now();
+        // Only some of its columns are out of date (a spine's colours came in): those are painted again and the rest is
+        // kept, the same picture as the whole tile painted new (`browse_same_picture`, tests/shelf_moves.rs).
+        let old = row.patches.remove(&t).filter(|p| (p.gen, p.page_key) == (gen, page_key) && p.tile.len() == (TILE_W * room).max(0) as usize);
+        if let Some(old) = old.filter(|_| !pocket_ui::scene_check::recording()) {
+            let x0 = t * TILE_W;
+            let spans = joined_spans(&old.spans, x0, x0 + TILE_W);
+            if spans.iter().map(|(a, b)| b - a).sum::<i32>() * 2 <= TILE_W {
+                let mut buf = Rc::try_unwrap(old.tile).unwrap_or_else(|kept| (*kept).clone());
+                for &(a, b) in &spans {
+                    let w = (b - a) as usize;
+                    let part = self.paint_row_part(row, (a, b - a), room, view, seed, strip, wall.as_deref());
+                    for (from, to) in part.chunks_exact(w).zip(buf.chunks_exact_mut(TILE_W as usize)) {
+                        to[(a - x0) as usize..][..w].copy_from_slice(from);
+                    }
+                }
+                let tile = Rc::new(buf);
+                for (fx, fy, half) in old.halves {
+                    let mut half = Rc::try_unwrap(half).unwrap_or_else(|kept| (*kept).clone());
+                    for &(a, b) in &spans {
+                        art::half_tile_cols(&tile, TILE_W as usize, fx, fy, ((a - x0) as usize, (b - x0) as usize), &mut half);
+                    }
+                    row.halves.insert((t, fx, fy), (tile.clone(), Rc::new(half)));
+                }
+                self.cabinet.made("shelf tile's columns", t0);
+                row.tile_clock += 1;
+                row.tiles.insert(t, (gen, page_key, row.tile_clock, tile.clone()));
+                return tile;
+            }
+        }
+        while row.tiles.len() + row.patches.len() >= 8 {
+            if let Some(oldest) = row.patches.iter().min_by_key(|(_, p)| p.used).map(|(&k, _)| k) {
+                row.patches.remove(&oldest);
+            } else if let Some(oldest) = row.tiles.iter().min_by_key(|(_, (_, _, used, _))| *used).map(|(&k, _)| k) {
                 row.tiles.remove(&oldest);
                 row.halves.retain(|(tile_id, _, _), _| *tile_id != oldest);
             } else {
                 break;
             }
         }
-        let t0 = Instant::now();
-        let mut buf = vec![page; (TILE_W * room) as usize];
-        if let Some(p) = &wall {
+        let buf = self.paint_row_part(row, (t * TILE_W, TILE_W), room, view, seed, strip, wall.as_deref());
+        self.cabinet.made("shelf tile", t0);
+        let tile = Rc::new(buf);
+        row.tile_clock += 1;
+        row.tiles.insert(t, (gen, page_key, row.tile_clock, tile.clone()));
+        tile
+    }
+
+    /// The row from `x0` along it, `width` wide, painted as `shelf_tile` keeps it: every part of a tile painted on its own is
+    /// what the whole tile has there.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_row_part(&mut self, row: &mut ShelfRow, (x0, width): (i32, i32), room: i32, view: i32, seed: u32, strip: i32, wall: Option<&Pic>) -> Vec<u32> {
+        let page = pal().void;
+        let mut buf = vec![page; (width * room) as usize];
+        if let Some(p) = wall {
             for yy in 0..room {
                 let y = (strip + yy).clamp(0, p.h - 1);
-                buf[(yy * TILE_W) as usize..][..TILE_W as usize].fill(p.px[(y * p.w) as usize] & 0x00ff_ffff);
+                buf[(yy * width) as usize..][..width as usize].fill(p.px[(y * p.w) as usize] & 0x00ff_ffff);
             }
         }
         {
-            let mut c = Canvas::new(&mut buf, TILE_W as u32, room as u32);
-            let x0 = t * TILE_W;
+            let mut c = Canvas::new(&mut buf, width as u32, room as u32);
             let light = pal().is_light();
             let checking = pocket_ui::scene_check::recording();
             if checking {
@@ -6916,7 +7658,7 @@ impl App {
                 pocket_ui::scene_check::set_origin(ox + x0, oy);
             }
             for &tab in &row.tabs {
-                if tab.x + tab.w + 8 <= x0 || tab.x >= x0 + TILE_W {
+                if tab.x + tab.w + 8 <= x0 || tab.x >= x0 + width {
                     continue;
                 }
                 let tx = tab.x - x0;
@@ -6927,7 +7669,7 @@ impl App {
             }
             for i in 0..row.spines.len() {
                 let (x, w, _) = row.spines[i];
-                if x + w + 8 <= x0 || x >= x0 + TILE_W {
+                if x + w + 8 <= x0 || x >= x0 + width {
                     continue;
                 }
                 let mut shade = self.cabinet.room.lit.case_shade();
@@ -6977,11 +7719,7 @@ impl App {
                 self.paint_shelf_props(&mut c, row.len - x0, view - x0, room, row.f, seed);
             }
         }
-        self.cabinet.made("shelf tile", t0);
-        let tile = Rc::new(buf);
-        row.tile_clock += 1;
-        row.tiles.insert(t, (gen, page_key, row.tile_clock, tile.clone()));
-        tile
+        buf
     }
 
     /// A bookend right after the last case at `end`, what the player earned after it (`app_room_extras::deco_for`:
@@ -7328,7 +8066,7 @@ mod shelf_tests {
         let _guard = super::super::READER_GAME_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let r = Reader::start(None);
         pocket_ui::covers::set_game_on(true);
-        r.ask(PathBuf::from("no-cabinet-cover.png"), Kind::Cover(Medium::N64, 60));
+        assert!(r.ask(PathBuf::from("no-cabinet-cover.png"), Kind::Cover(Medium::N64, 60)));
         std::thread::sleep(Duration::from_millis(300));
         let early = r.take();
         pocket_ui::covers::set_game_on(false);
@@ -7344,6 +8082,399 @@ mod shelf_tests {
         r.stop();
         assert!(early.is_empty(), "a foreground-priority cover job still belongs to the background reader");
         assert!(got, "the cover request was lost");
+    }
+
+    /// A reader without its thread: what is asked for stays where a test can see it.
+    fn still_reader() -> Reader {
+        Reader { queue: Default::default(), done: Default::default(), wake: None }
+    }
+
+    fn waiting(r: &Reader) -> Vec<String> {
+        r.queue.0.lock().unwrap().now.iter().map(|(p, _, _)| p.display().to_string()).collect()
+    }
+
+    const CUT: Kind = Kind::Cover(Medium::N64, 60);
+    const COLOUR: Kind = Kind::Color(Medium::N64);
+
+    #[test]
+    fn a_move_takes_back_the_covers_passed_and_reads_the_newest_first() {
+        let r = still_reader();
+        for (cover, colours) in [("a", ["a1", "a2"]), ("b", ["b1", "b2"]), ("c", ["c1", "c2"])] {
+            for c in colours {
+                assert!(r.ask(c.into(), COLOUR));
+            }
+            assert!(r.ask(cover.into(), CUT));
+            r.prefetch(Vec::new());
+        }
+        assert_eq!(waiting(&r), ["c", "b", "a", "c1", "c2", "b1", "b2", "a1", "a2"], "covers, then the last move's colours in their order");
+        let wanted = [(PathBuf::from("c"), Medium::N64, 60)].into_iter().collect();
+        let mut passed: Vec<_> = r.drop_passed(&wanted).into_iter().map(|k| k.0).collect();
+        passed.sort();
+        assert_eq!(passed, [PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(waiting(&r), ["c", "c1", "c2", "b1", "b2", "a1", "a2"], "a passed spine still gets its colour, later");
+        r.hurry(Path::new("a2"), COLOUR);
+        assert_eq!(waiting(&r)[..3], ["c", "a2", "c1"], "the selected case's colour before the other spines'");
+        // The box opened on "a2": its cut at the box's size, then its colours, then the shelf's.
+        assert!(r.ask("a2".into(), CUT));
+        r.hurry(Path::new("a2"), COLOUR);
+        assert_eq!(waiting(&r)[..4], ["a2", "a2", "c", "c1"]);
+        r.hurry(Path::new("a2"), COLOUR);
+        assert_eq!(waiting(&r)[..4], ["a2", "a2", "c", "c1"], "asked again every frame, it stays");
+        assert!(r.ask("d1".into(), COLOUR));
+        assert_eq!(waiting(&r).iter().position(|p| p == "d1"), Some(3), "a new spine's colour behind every cover");
+    }
+
+    #[test]
+    fn a_cover_being_read_ahead_is_not_read_again_when_a_frame_asks_for_it() {
+        let r = still_reader();
+        r.queue.0.lock().unwrap().reading = Some(("a".into(), CUT, true));
+        r.done.lock().unwrap().push(("b".into(), CUT, Got::Cover(None), true));
+        assert!(r.ask("a".into(), CUT) && r.ask("b".into(), CUT), "each has an answer to come now");
+        assert!(waiting(&r).is_empty(), "both answers are on their way");
+        assert_eq!(r.queue.0.lock().unwrap().reading, Some(("a".into(), CUT, false)), "it counts as asked for now");
+        assert!(!r.ask("a".into(), CUT) && !r.ask("b".into(), CUT), "asked twice, it is still one answer");
+        assert!(waiting(&r).is_empty());
+        assert!(r.take().iter().all(|(_, _, _, soon)| !soon));
+        // Another size of the same cover is another picture; asked for twice, it waits once.
+        assert!(r.ask("a".into(), Kind::Cover(Medium::N64, 61)));
+        assert!(!r.ask("a".into(), Kind::Cover(Medium::N64, 61)));
+        assert_eq!(waiting(&r), ["a"]);
+    }
+
+    #[test]
+    fn a_picture_read_ahead_keeps_the_reader_busy_until_it_is_read() {
+        let r = still_reader();
+        assert!(!r.busy());
+        r.prefetch(vec![("a".into(), CUT)]);
+        assert!(r.busy(), "it waits");
+        r.queue.0.lock().unwrap().next();
+        assert!(r.busy(), "it is being read, and nobody asked for it");
+        assert!(!r.finish(Some(Got::Cover(None))), "no frame is woken for it");
+        assert!(!r.busy());
+    }
+
+    /// A cabinet with a reader that has no thread, the covers `asked` for by a frame.
+    fn asking(asked: &[&Path]) -> (CabinetUi, Reader) {
+        let r = still_reader();
+        let mut cab = CabinetUi::default();
+        cab.reader = Some(r.clone());
+        for file in asked {
+            cab.ask(&r, file, CUT);
+        }
+        (cab, r)
+    }
+
+    /// Wherever the old picture's request is when its file changes, it is over with that: the count of answers to come
+    /// is right at once and after the next request, nothing old is kept, and a read cut short is not made again.
+    #[test]
+    fn a_changed_cover_ends_every_request_for_its_old_picture() {
+        let (rom, file) = (Path::new("game.gbc"), Path::new("chosen.png"));
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Old {
+            Waiting,
+            Reading,
+            CutShort,
+            Read,
+        }
+        for old in [Old::Waiting, Old::Reading, Old::CutShort, Old::Read] {
+            for ahead in [false, true] {
+                let (mut cab, r) = asking(&[file][usize::from(ahead)..]);
+                if ahead {
+                    r.prefetch(vec![(file.into(), CUT)]);
+                }
+                if old != Old::Waiting {
+                    r.queue.0.lock().unwrap().next();
+                }
+                if old == Old::Read {
+                    r.finish(Some(Got::Cover(None)));
+                }
+                cab.ask(&r, Path::new("other.png"), CUT);
+                assert_eq!(cab.pending, 1 + usize::from(!ahead));
+                cab.cover_files.insert(rom.into(), Some(file.into()));
+                cab.cover_replaced(rom, file);
+                assert_eq!(cab.pending, 1, "{old:?} ahead={ahead}: only the other cover is waited for");
+                assert_eq!(waiting(&r), ["other.png"], "{old:?} ahead={ahead}");
+                // The new picture is asked for before the old read ends, then that ends.
+                cab.ask(&r, file, CUT);
+                assert_eq!(cab.pending, 2, "{old:?} ahead={ahead}");
+                match old {
+                    Old::Reading => assert!(!r.finish(Some(Got::Cover(None)))),
+                    Old::CutShort => assert!(!r.finish(None)),
+                    Old::Waiting | Old::Read => {}
+                }
+                assert_eq!(waiting(&r), ["chosen.png", "other.png"], "{old:?} ahead={ahead}: each once");
+                assert!(cab.answers().is_none(), "{old:?} ahead={ahead}: the old picture came back");
+                while r.queue.0.lock().unwrap().next().is_some() {
+                    assert!(r.finish(Some(Got::Cover(None))));
+                }
+                assert_eq!(cab.answers().map(|a| a.len()), Some(2));
+                assert_eq!(cab.pending, 0, "{old:?} ahead={ahead}");
+            }
+        }
+        // A read of an unchanged file cut short is made again, and still is one answer.
+        let (mut cab, r) = asking(&[file]);
+        r.queue.0.lock().unwrap().next();
+        assert!(!r.finish(None));
+        assert_eq!((waiting(&r), cab.pending), (vec!["chosen.png".to_string()], 1));
+        r.queue.0.lock().unwrap().next();
+        assert!(r.finish(Some(Got::Cover(None))) && cab.answers().is_some());
+        assert_eq!(cab.pending, 0);
+    }
+
+    fn solid_png(rgb: [u8; 3]) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 64, 64);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&rgb.repeat(64 * 64)).unwrap();
+        png
+    }
+
+    /// The same with the real thread: a chosen cover is written over or reset while the old one is being read (from a
+    /// pipe, so the test says when that ends) and its colours wait; also when a game cuts the read short.
+    #[test]
+    #[cfg(unix)]
+    fn a_chosen_cover_changed_while_it_is_read_shows_the_new_one() {
+        use std::io::Write;
+        struct GameOver;
+        impl Drop for GameOver {
+            fn drop(&mut self) {
+                pocket_ui::covers::set_game_on(false);
+            }
+        }
+        fn until(what: &str, mut done: impl FnMut() -> bool) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < end, "never: {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let _guard = super::super::READER_GAME_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let rom = Path::new("game.gbc");
+        for (reset, cut_short) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("reset={reset} cut_short={cut_short}");
+            let dir = tempfile::tempdir().unwrap();
+            let (chosen, automatic) = (dir.path().join("chosen.png"), dir.path().join("automatic.png"));
+            let name = std::ffi::CString::new(chosen.as_os_str().as_encoded_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            let r = Reader::start(None);
+            let mut cab = CabinetUi::default();
+            cab.reader = Some(r.clone());
+            cab.cover_files.insert(rom.into(), Some(chosen.clone()));
+            cab.ask(&r, &chosen, CUT);
+            until("the old cover is being read", || r.queue.0.lock().unwrap().reading.is_some());
+            cab.ask(&r, &chosen, COLOUR);
+            assert_eq!(cab.pending, 2, "{case}");
+            let mut old = std::fs::OpenOptions::new().write(true).open(&chosen).unwrap();
+            std::fs::remove_file(&chosen).unwrap();
+            if !reset {
+                std::fs::write(&chosen, solid_png([20, 40, 200])).unwrap();
+            }
+            cab.cover_replaced(rom, &chosen);
+            assert_eq!(cab.pending, 0, "{case}: nothing of the old cover is waited for");
+            // The game starts only now: before, the read would be over and wait again under its name, a request like
+            // any other. Its bytes come in; a read cut short closes the pipe.
+            let _over = GameOver;
+            pocket_ui::covers::set_game_on(cut_short);
+            let _ = old.write_all(&solid_png([200, 30, 20]));
+            drop(old);
+            until("the old read ends", || r.queue.0.lock().unwrap().reading.is_none());
+            pocket_ui::covers::set_game_on(false);
+            if reset {
+                // The automatic cover is in front, and the chosen file is gone: nothing may ask for it or say so.
+                std::fs::write(&automatic, solid_png([30, 160, 40])).unwrap();
+                cab.cover_files.insert(rom.into(), Some(automatic.clone()));
+                cab.ask(&r, &automatic, CUT);
+                until("the automatic cover", || {
+                    for (file, kind, got) in cab.answers().unwrap_or_default() {
+                        cab.keep_read(file, kind, got);
+                    }
+                    cab.pending == 0 && !r.busy()
+                });
+                assert!(r.take().is_empty(), "{case}");
+                assert!(!cab.colors.contains_key(&chosen) && !cab.labels.keys().any(|(f, ..)| *f == chosen), "{case}: the removed cover is remembered as missing");
+                std::fs::write(&chosen, solid_png([20, 40, 200])).unwrap();
+                cab.cover_replaced(rom, &chosen);
+            }
+            cab.ask(&r, &chosen, CUT);
+            cab.ask(&r, &chosen, COLOUR);
+            assert_eq!(cab.pending, 2, "{case}");
+            until("the new cover", || {
+                for (file, kind, got) in cab.answers().unwrap_or_default() {
+                    cab.keep_read(file, kind, got);
+                }
+                !r.busy()
+            });
+            for (file, kind, got) in cab.answers().unwrap_or_default() {
+                cab.keep_read(file, kind, got);
+            }
+            r.stop();
+            assert_eq!(cab.pending, 0, "{case}");
+            assert!(matches!(cab.colors.get(&chosen), Some(Slot::Ready(_))), "{case}: its colours are read");
+            let Some(Slot::Ready(cut)) = cab.labels.get(&(chosen.clone(), Medium::N64, 60)) else { panic!("{case}: the new cover is not there") };
+            let px = cut.px[cut.px.len() / 2 + cut.w as usize / 2];
+            assert!(px & 0xff > (px >> 16) & 0xff, "{case}: the old picture ({px:06x})");
+        }
+    }
+
+    #[test]
+    fn a_new_size_forgets_the_cuts_and_everything_kept_about_them() {
+        let (a, b) = (Path::new("a.png"), Path::new("b.png"));
+        let (mut cab, r) = asking(&[a, b]);
+        // "b" was asked for last: it is being read, "a" waits.
+        r.queue.0.lock().unwrap().next();
+        cab.labels_wanted.extend([(a.into(), Medium::N64, 60), (b.into(), Medium::N64, 60)]);
+        cab.keep_read("old.png".into(), CUT, Got::Cover(None));
+        cab.forget_cuts();
+        assert!(cab.labels.is_empty() && cab.label_order.is_empty() && cab.labels_wanted.is_empty());
+        assert!(waiting(&r).is_empty(), "no cover is read at the old size any more");
+        assert_eq!(cab.pending, 1, "the one being read still answers");
+        // The same size after all: the read under way is its answer, counted once.
+        cab.ask(&r, b, CUT);
+        assert_eq!(cab.pending, 1);
+        assert!(r.finish(Some(Got::Cover(None))) && cab.answers().is_some());
+        assert_eq!(cab.pending, 0);
+    }
+
+    #[test]
+    fn a_bench_takes_a_cover_for_missing_only_when_its_file_has_no_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let (good, broken) = (dir.path().join("good.png"), dir.path().join("broken.png"));
+        std::fs::write(&good, solid_png([20, 40, 200])).unwrap();
+        std::fs::write(&broken, b"no picture").unwrap();
+        for kind in [CUT, COLOUR] {
+            assert!(!settled(Some(&Slot::<()>::Missing), || reads_empty(&good, kind)), "{kind:?}: a lost cover is not a finished box");
+            assert!(settled(Some(&Slot::<()>::Missing), || reads_empty(&broken, kind)), "{kind:?}: a broken file is");
+        }
+        assert!(settled(Some(&Slot::Ready(())), || panic!("not read again")));
+        assert!(!settled(Some(&Slot::<()>::Pending), || true) && !settled(None::<&Slot<()>>, || true));
+    }
+
+    #[test]
+    fn the_cover_cuts_kept_are_the_newest_and_those_near() {
+        let mut cab = CabinetUi::default();
+        let key = |i: usize| (PathBuf::from(format!("{i}.png")), Medium::N64, 60);
+        for i in 0..LABELS_KEEP + 20 {
+            cab.labels.insert(key(i), Slot::Missing);
+            cab.label_order.push_back(key(i));
+        }
+        cab.labels.insert(key(900), Slot::Pending);
+        cab.near = vec![key(0).0, key(3).0];
+        cab.prune_labels();
+        assert_eq!(cab.labels.len(), LABELS_KEEP);
+        assert!(cab.labels.contains_key(&key(0)) && cab.labels.contains_key(&key(3)), "in view");
+        assert!(cab.labels.contains_key(&key(900)), "being read");
+        assert!(!cab.labels.contains_key(&key(1)) && cab.labels.contains_key(&key(LABELS_KEEP + 19)), "the oldest go");
+        assert_eq!(cab.label_order.len(), LABELS_KEEP - 1);
+    }
+
+    /// One chosen cover written over another keeps its file's name (`covers::custom::path`).
+    #[test]
+    fn a_chosen_cover_written_over_another_shows_at_once() {
+        let mut cab = CabinetUi::default();
+        let (rom, file) = (Path::new("game.gbc"), PathBuf::from("chosen.png"));
+        cab.cover_files.insert(rom.into(), Some(file.clone()));
+        cab.colors.insert(file.clone(), Slot::Ready((1, 2)));
+        cab.labels.insert((file.clone(), Medium::Gb, 60), Slot::Missing);
+        cab.cover_replaced(rom, &file);
+        assert!(cab.colors.is_empty() && cab.labels.is_empty(), "the old picture is not kept");
+        // The game showed its automatic cover, or none, before: what was kept of the chosen file goes all the same.
+        for shown in [Some(PathBuf::from("automatic.png")), None] {
+            cab.cover_files.insert(rom.into(), shown);
+            cab.colors.insert(file.clone(), Slot::Missing);
+            cab.keep_read(file.clone(), CUT, Got::Cover(None));
+            cab.cover_replaced(rom, &file);
+            assert!(cab.colors.is_empty() && cab.labels.is_empty() && cab.label_order.is_empty(), "the chosen file is asked for anew");
+        }
+    }
+
+    #[test]
+    fn fallback_front_from_missing_cover_is_not_final_or_ready() {
+        let m = Medium::N64;
+        let k = 2.0f32;
+        let h = (m.size().h as f32 * k).round() as i32;
+        let (fw, fh) = media::front_size(m, k);
+        let rom = PathBuf::from("/roms/n64/game.z64");
+        let file = PathBuf::from("game.png");
+        let look = Look { color: 0x777777, band: 0x555555, plastic: 0x333333, tape: false };
+        let key = (CaseKey {
+            rom: rom.clone(),
+            medium: m,
+            look,
+            case: CaseStickers::default(),
+            ajar: false,
+            sealed: false,
+            photo: false,
+            fan_edition: false,
+            patina: pocket_ui::case_patina::PatinaTier::None,
+            console: true,
+        }, (k * 1000.0) as i32);
+        let spine = Rc::new(Pic::new(24, fh, 0xff11_1111));
+        let front = Rc::new(Pic::new(fw, fh, 0xff22_2222));
+
+        for only in [false, true] {
+            let mut cab = CabinetUi::default();
+            cab.keep_read(file.clone(), Kind::Cover(m, h), Got::Cover(None));
+            if only {
+                cab.cache_front_only(key.clone(), front.clone(), true, false);
+                assert!(cab.cached_front_only(&key, false, true).is_some(), "finished fallback stays cached while no cover is ready");
+                assert!(cab.cached_front_only(&key, false, false).is_none(), "fallback does not block checking or replacing with a cover");
+            } else {
+                cab.cache_front(key.clone(), spine.clone(), front.clone(), true, false);
+                assert!(cab.cached_front(&key, false, true).is_some(), "finished fallback stays cached while no cover is ready");
+                assert!(cab.cached_front(&key, false, false).is_none(), "fallback does not block checking or replacing with a cover");
+            }
+            assert!(!cab.front_is_final(&rom, m, h), "only={only}: fallback from Slot::Missing is not final");
+            assert!(!cab.cover_cut_ready(&file, &rom, m, h), "only={only}: fallback from Slot::Missing is not ready");
+
+            // Even after Slot::Missing is evicted from labels (e.g. by prune_labels), the fallback front is still not final.
+            cab.labels.remove(&(file.clone(), m, h));
+            cab.label_order.clear();
+            assert!(!cab.front_is_final(&rom, m, h), "only={only}: evicted Slot::Missing fallback is still not final");
+            assert!(!cab.cover_cut_ready(&file, &rom, m, h), "only={only}: evicted Slot::Missing fallback is still not ready");
+
+            // New box art arriving drops fallback entries so the next frame picks up the real cover.
+            cab.covers_changed();
+            assert!(cab.shelf_shown.is_empty(), "only={only}: covers_changed drops cached fallback front");
+
+            // A real decoded cover front counts as final and ready even after its cut is evicted from labels.
+            if only {
+                cab.cache_front_only(key.clone(), front.clone(), true, true);
+                assert!(cab.cached_front_only(&key, false, false).is_some());
+            } else {
+                cab.cache_front(key.clone(), spine.clone(), front.clone(), true, true);
+                assert!(cab.cached_front(&key, false, false).is_some());
+            }
+            assert!(cab.front_is_final(&rom, m, h), "only={only}: real cover front is final");
+            assert!(cab.cover_cut_ready(&file, &rom, m, h), "only={only}: real cover front is ready");
+            cab.covers_changed();
+            assert_eq!(cab.shelf_shown.len(), 1, "only={only}: covers_changed keeps a finished cover front");
+        }
+    }
+
+    #[test]
+    fn covers_changed_drops_missing_entries_from_label_order() {
+        let mut cab = CabinetUi::default();
+        let ready = (PathBuf::from("ready.png"), Medium::N64, 60);
+        let pending = (PathBuf::from("pending.png"), Medium::N64, 60);
+        cab.keep_read(ready.0.clone(), Kind::Cover(ready.1, ready.2), Got::Cover(Some(Image { w: 1, h: 1, px: vec![0xff00_ff00] })));
+        cab.labels.insert(pending.clone(), Slot::Pending);
+        for round in 0..3 {
+            for i in 0..3 {
+                let miss = PathBuf::from(format!("missing-{round}-{i}.png"));
+                cab.keep_read(miss, Kind::Cover(Medium::N64, 60), Got::Cover(None));
+            }
+            assert!(cab.labels.len() <= LABELS_KEEP, "test stays below prune_labels threshold");
+            cab.covers_changed();
+            assert_eq!(cab.label_order.len(), 1, "round {round}: missing entries must leave label_order");
+            assert_eq!(cab.label_order.front(), Some(&ready), "round {round}: ready entry stays in label_order");
+            assert!(cab.labels.contains_key(&ready) && cab.labels.contains_key(&pending));
+            assert!(cab.label_order.iter().all(|k| cab.labels.contains_key(k)));
+        }
+    }
+
+    #[test]
+    fn spans_to_paint_again_are_joined_and_stay_in_their_tile() {
+        assert_eq!(joined_spans(&[(500, 530), (90, 120), (100, 140), (140, 150), (600, 700)], 0, 512), [(90, 150), (500, 512)]);
     }
 
     /// The meta line that takes two lines breaks at its comma where both parts fit: the system, then why the game is there
@@ -7475,10 +8606,10 @@ mod shelf_tests {
                     shadow: None,
                 });
             }
-            cabinet.cache_front(key(i), spine, front, true);
+            cabinet.cache_front(key(i), spine, front, true, true);
             assert!(cabinet.shelf_shown.len() <= 12, "actual cache entries remain bounded during 100 warm misses");
             if i >= 2 {
-                let (_, held) = cabinet.cached_front(&key(2), false).expect("a repeatedly used front stays hot");
+                let (_, held) = cabinet.cached_front(&key(2), false, false).expect("a repeatedly used front stays hot");
                 assert!(Rc::ptr_eq(&held, &probes[2].1.upgrade().unwrap()));
             }
         }
@@ -7505,7 +8636,7 @@ mod shelf_tests {
         for year in 1970..2070 {
             let mut changed = key(0);
             changed.0.case.goty = Some(year);
-            cabinet.cache_front(changed, Rc::new(Pic::new(24, 200, 0xff11_1111)), Rc::new(Pic::new(140, 200, 0xff22_2222)), true);
+            cabinet.cache_front(changed, Rc::new(Pic::new(24, 200, 0xff11_1111)), Rc::new(Pic::new(140, 200, 0xff22_2222)), true, true);
         }
         assert!(old.upgrade().is_none(), "the formerly hot entry is released when sheet edits replace it");
         assert!(cabinet.shelf_shown.len() <= 12);
@@ -7772,6 +8903,7 @@ mod shelf_tests {
             tiles: HashMap::new(),
             tile_clock: 0,
             halves: HashMap::new(),
+            patches: HashMap::new(),
             spines,
             len: n as i32 * 60,
             tallest: 160.0,
@@ -7827,6 +8959,7 @@ mod shelf_tests {
             tiles: HashMap::new(),
             tile_clock: 0,
             halves: HashMap::new(),
+            patches: HashMap::new(),
             spines: (0..big_n).map(|i| (i as i32 * 50, 40, Medium::Gba)).collect(),
             len: big_n as i32 * 50,
             tallest: 160.0,
@@ -7857,6 +8990,7 @@ mod shelf_tests {
             tiles: HashMap::new(),
             tile_clock: 0,
             halves: HashMap::new(),
+            patches: HashMap::new(),
             spines: vec![(0, 48, Medium::Gba), (TILE_W + 40, 48, Medium::Gba)],
             len: TILE_W + 100,
             tallest: 160.0,

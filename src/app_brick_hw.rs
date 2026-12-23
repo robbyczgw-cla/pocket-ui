@@ -13,6 +13,15 @@ use super::{App, UserEvent};
 /// How often the Battery lights look at the battery again (it changes by the minute; a charger plugged in shows within this).
 const BATTERY_EVERY: Duration = Duration::from_secs(30);
 
+/// Output emitted by [`State::output_choice`] on the TrimUI Brick / Brick Pro.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BrickOutput {
+    /// Apply a saved or forced-Off LED config.
+    Choice(leds::Config),
+    /// Apply native hardware `Effect::Breath` warm candlelight (0% CPU, stopped by FN switch).
+    Candlelight,
+}
+
 /// What the App remembers of the Brick's hardware.
 pub(crate) struct State {
     pub(crate) keys: FKeys,
@@ -28,9 +37,9 @@ pub(crate) struct State {
     /// The look the Battery lights were last given, and when they look again.
     led_last: Option<Look>,
     led_next: Option<Instant>,
-    /// Last `(screen_dark, switch_leds_off)` applied to LED output. None until the first tick,
-    /// which writes the active choice once (so Off really clears the firmware's boot breathing).
-    led_mask: Option<(bool, bool)>,
+    /// Last `(screen_dark, switch_leds_off, desk_candle, desk_off)` applied to LED output. None until the first
+    /// tick, which writes the active choice once (so Off really clears the firmware's boot breathing).
+    led_mask: Option<(bool, bool, bool, bool)>,
     /// Last active LED mode remembered when toggled off via an F-key shortcut.
     led_restore: Option<Mode>,
     /// Last active Night light mode remembered when toggled off via an F-key shortcut.
@@ -38,6 +47,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Clears cached output mask so the next `brick_leds_tick` reconciles immediately after settings change.
+    pub(crate) fn invalidate_led_mask(&mut self) {
+        self.led_mask = None;
+        self.led_last = None;
+    }
+
     /// Toggles `cfg.mode` between Off and the remembered active mode (defaulting to Colour).
     pub(crate) fn toggle_leds_mode(&mut self, cfg: &mut leds::Config) -> bool {
         if cfg.mode == Mode::Off {
@@ -51,26 +66,64 @@ impl State {
     }
 
     /// Computes a temporary LED output choice without mutating saved light preferences (`saved`
-    /// or `self.lights`). When `switch_off` is true, ALL lights (including `Battery` and Custom
-    /// battery zones) go completely dark; when released, the exact saved choice returns.
-    fn output_choice(&mut self, saved: leds::Config, dark: bool, switch_off: bool) -> Option<leds::Config> {
-        let mask = (dark, switch_off);
+    /// or `self.lights`). Strict precedence:
+    /// 1. `switch_off` (FN switch LEDs off) -> ALWAYS `Mode::Off` (beats candlelight, battery, and custom zones).
+    /// 2. `saved.mode == Mode::Off` -> stays strictly dark (never lights up for Desk charge).
+    /// 3. `dark` (screen asleep) -> Off except battery indications.
+    /// 4. `desk_active` -> `DeskLight::Candlelight` (hardware `Effect::Breath`), `DeskLight::Off`, or `Keep`.
+    /// 5. Otherwise -> restores exact saved choice.
+    fn output_choice(
+        &mut self,
+        saved: leds::Config,
+        dark: bool,
+        switch_off: bool,
+        desk_active: bool,
+    ) -> Option<BrickOutput> {
+        let desk_candle = desk_active && saved.mode != Mode::Off && saved.desk_light == leds::DeskLight::Candlelight;
+        let desk_off = desk_active && saved.mode != Mode::Off && saved.desk_light == leds::DeskLight::Off;
+        let mask = (dark, switch_off, desk_candle, desk_off);
         if Some(mask) == self.led_mask {
             return None;
         }
-        let prev_switch_off = self.led_mask.is_some_and(|(_, s)| s);
+        let prev = self.led_mask;
+        let prev_dark = prev.is_some_and(|(d, _, _, _)| d);
+        let prev_switch_off = prev.is_some_and(|(_, s, _, _)| s);
+        let prev_desk = prev.is_some_and(|(_, _, c, o)| c || o);
         self.led_mask = Some(mask);
-        if switch_off {
-            return Some(leds::Config { mode: Mode::Off, ..saved });
+        // Waking from sleep/suspend or releasing FN-switch blackout must force an immediate
+        // battery re-sample and LED write: kernel suspend can reset LED controller registers,
+        // and CLOCK_MONOTONIC pauses while suspended so battery state may have changed.
+        if (prev_dark && !dark) || (prev_switch_off && !switch_off) {
+            self.led_last = None;
+            self.led_next = None;
         }
-        if !prev_switch_off && saved.mode == Mode::Battery {
+        if switch_off {
+            return Some(BrickOutput::Choice(leds::Config { mode: Mode::Off, ..saved }));
+        }
+        if saved.mode == Mode::Off {
+            return Some(BrickOutput::Choice(saved));
+        }
+        if dark {
+            if !prev_switch_off && !prev_desk && saved.mode == Mode::Battery {
+                return None;
+            }
+            let choice = if saved.mode != Mode::Battery && !(saved.mode == Mode::Custom && self.lights.shows_battery()) {
+                leds::Config { mode: Mode::Off, ..saved }
+            } else {
+                saved
+            };
+            return Some(BrickOutput::Choice(choice));
+        }
+        if desk_candle {
+            return Some(BrickOutput::Candlelight);
+        }
+        if desk_off {
+            return Some(BrickOutput::Choice(leds::Config { mode: Mode::Off, ..saved }));
+        }
+        if !prev_switch_off && !prev_desk && prev.is_some() && saved.mode == Mode::Battery {
             return None;
         }
-        Some(if dark && saved.mode != Mode::Battery && !(saved.mode == Mode::Custom && self.lights.shows_battery()) {
-            leds::Config { mode: Mode::Off, ..saved }
-        } else {
-            saved
-        })
+        Some(BrickOutput::Choice(saved))
     }
 
     pub(crate) fn load(data_dir: &std::path::Path) -> State {
@@ -136,6 +189,8 @@ impl App {
                 }
                 let on = self.brick.toggle_leds_mode(&mut self.leds);
                 self.leds.save(&self.data_dir);
+                self.brick.invalidate_led_mask();
+                self.ambient_leds.force_refresh();
                 leds::apply_in_background(Job::Choice(self.leds));
                 if !in_game {
                     let msg = if on { "LEDs: On" } else { "LEDs: Off" };
@@ -284,41 +339,86 @@ impl App {
     /// The Battery lights follow the charger and the level: looked at again every half minute, written only when the look changes.
     /// The time of the next look, for the loop's wake-up; None when the lights are not on Battery.
     pub(crate) fn brick_leds_tick(&mut self, now: Instant) -> Option<Instant> {
+        // BaseOS H700 stick LED rings (RG40XX H/V, RG CubeXX): extinguish cleanly in light/deep sleep
+        // and repaint the saved colour on wake (ARISC deep sleep cuts the `mcu_pwr` rail).
+        if pocket_ui::baseos::has_stick_leds() {
+            let dark = self.sleep.state() != pocket_ui::sleep::State::Awake;
+            let mask = (dark, false, false, false);
+            if self.brick.led_mask != Some(mask) {
+                let was_dark = self.brick.led_mask.is_some_and(|(d, _, _, _)| d);
+                self.brick.led_mask = Some(mask);
+                if dark {
+                    leds::apply_in_background(Job::Choice(leds::Config { mode: Mode::Off, ..self.leds }));
+                } else if was_dark {
+                    pocket_ui::baseos::stick_leds_woke();
+                    leds::apply_in_background(Job::Choice(self.leds));
+                    if matches!(self.leds.mode, Mode::Colour | Mode::Custom) && self.leds.hue == leds::Hue::Game {
+                        if let Some((sys, path)) = self.running.as_ref().map(|r| (r.system.clone(), r.path.clone())) {
+                            self.leds_game_started(&sys, &path);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         if !pocket_ui::brick_profile::board().is_some_and(|b| b.leds()) {
             return None;
         }
         let dark = self.sleep.state() != pocket_ui::sleep::State::Awake;
         let switch_off = self.brick.slider_overlay.leds_off;
+        let desk_active = self.desk_dock.is_active();
+        let desk_candle = desk_active && self.leds.mode != Mode::Off && self.leds.desk_light == leds::DeskLight::Candlelight;
+        let desk_off = desk_active && self.leds.mode != Mode::Off && self.leds.desk_light == leds::DeskLight::Off;
         let custom = self.leds.mode == Mode::Custom;
         let lights = self.brick.lights;
-        // A dark screen puts the lights out except battery indicators; the FN switch LEDs-off
-        // overlay puts ALL lights (including battery indicators and rainbow) completely dark and
-        // restores the exact saved choice on release.
-        if let Some(choice) = self.brick.output_choice(self.leds, dark, switch_off) {
-            if switch_off {
-                println!("lights: FN switch blackout, all out (effects, scale and raw picture)");
-            } else if dark && custom && lights.shows_battery() {
-                println!("lights: the screen is dark, only the battery lights stay on");
-                brick_hw::set_lights(lights.battery_only());
-            } else if !dark {
-                println!("lights: restored saved choice");
-                brick_hw::set_lights(lights);
-            } else {
-                println!("lights: the screen is dark, all out (effects, scale and the raw picture)");
-            }
-            leds::apply_in_background(Job::Choice(choice));
-            // If returning from blackout while a game cover colour is active, re-apply the running game's cover hue.
-            if !switch_off && !dark && matches!(self.leds.mode, Mode::Colour | Mode::Custom) && self.leds.hue == leds::Hue::Game {
-                if let Some(r) = self.running.as_ref() {
-                    self.leds_game_started(&r.system, &r.path);
+        // A dark screen puts the lights out except battery indicators; Desk charge mode switches to
+        // warm hardware candlelight (or Off); the FN switch LEDs-off overlay beats everything immediately
+        // and restores the exact saved choice on release.
+        if let Some(output) = self.brick.output_choice(self.leds, dark, switch_off, desk_active) {
+            match output {
+                BrickOutput::Candlelight => {
+                    println!("lights: Desk charge candlelight (hardware breath, 0% CPU)");
+                    brick_hw::set_rainbow(false, std::path::Path::new("/"));
+                    leds::apply_in_background(Job::Candlelight { step: 0 });
+                }
+                BrickOutput::Choice(choice) => {
+                    if switch_off {
+                        println!("lights: FN switch blackout, all out (effects, scale and raw picture)");
+                    } else if desk_off && !dark {
+                        println!("lights: Desk charge off, all out");
+                    } else if dark && custom && lights.shows_battery() {
+                        println!("lights: the screen is dark, only the battery lights stay on");
+                        brick_hw::set_lights(lights.battery_only());
+                    } else if !dark {
+                        println!("lights: restored saved choice");
+                        brick_hw::set_lights(lights);
+                    } else {
+                        println!("lights: the screen is dark, all out (effects, scale and the raw picture)");
+                    }
+                    leds::apply_in_background(Job::Choice(choice));
+                    // If returning from blackout or Desk charge while Cover & console ambient is active,
+                    // re-apply the running game's cover colour or refresh the shelf ambient colour.
+                    if !switch_off && !dark && !desk_candle && !desk_off
+                        && matches!(self.leds.mode, Mode::Colour | Mode::Custom)
+                        && self.leds.hue == leds::Hue::Game
+                    {
+                        if let Some((sys, rom)) = self.running.as_ref().map(|r| (r.system.clone(), r.path.clone())) {
+                            self.leds_game_started(&sys, &rom);
+                        } else {
+                            self.ambient_leds.force_refresh();
+                        }
+                    }
                 }
             }
         }
-        // The colour cycle turns while a light is on it, the screen is on, and FN blackout is off.
-        brick_hw::set_rainbow(custom && !dark && !switch_off && lights.cycling(), std::path::Path::new("/"));
+        // The colour cycle turns while a light is on it, the screen is awake, Desk charge is not overriding, and FN blackout is off.
+        brick_hw::set_rainbow(
+            custom && !dark && !switch_off && !desk_candle && !desk_off && lights.cycling(),
+            std::path::Path::new("/"),
+        );
         let st = &mut self.brick;
         let battery_lights = custom && lights.shows_battery();
-        if switch_off || (self.leds.mode != Mode::Battery && !battery_lights) {
+        if switch_off || desk_candle || desk_off || (self.leds.mode != Mode::Battery && !battery_lights) {
             st.led_last = None;
             st.led_next = None;
             return None;
@@ -352,15 +452,17 @@ mod standby_tests {
                 if battery_zone { state.lights.zones[0].glow = brick_hw::Glow::Battery; }
                 let saved = leds::Config { mode, ..leds::Config::default() };
                 let before = state.lights;
-                let dark = state.output_choice(saved, true, false);
+                let dark = state.output_choice(saved, true, false, false);
                 if mode == Mode::Battery {
                     assert_eq!(dark, None, "the chosen battery indication stays active");
                 } else {
-                    let dark = dark.expect("screen-off updates the light output");
+                    let BrickOutput::Choice(dark) = dark.expect("screen-off updates the light output") else {
+                        panic!("expected Choice on screen-off");
+                    };
                     let expected = if mode == Mode::Custom && battery_zone { mode } else { Mode::Off };
                     assert_eq!(dark.mode, expected, "default and colour lights go dark; chosen Custom battery zones stay active");
-                    assert!(state.output_choice(saved, true, false).is_none(), "no repeated output while dark");
-                    assert_eq!(state.output_choice(saved, false, false), Some(saved), "wake restores the full saved choice");
+                    assert!(state.output_choice(saved, true, false, false).is_none(), "no repeated output while dark");
+                    assert_eq!(state.output_choice(saved, false, false, false), Some(BrickOutput::Choice(saved)), "wake restores the full saved choice");
                 }
                 assert_eq!(state.lights, before, "no per-light choice is lost");
             }
@@ -379,16 +481,65 @@ mod standby_tests {
                 let saved = leds::Config { mode, hue: leds::Hue::Teal, level: 3, ..leds::Config::default() };
                 let before_lights = state.lights;
                 // Initial awake tick establishes baseline.
-                let _ = state.output_choice(saved, false, false);
+                let _ = state.output_choice(saved, false, false, false);
                 // Flipping FN switch to LEDs off forces Mode::Off EVEN for Mode::Battery & Custom battery zones.
-                let off = state.output_choice(saved, false, true).expect("FN switch blackout must emit Off");
+                let BrickOutput::Choice(off) = state.output_choice(saved, false, true, false).expect("FN switch blackout must emit Off") else {
+                    panic!("FN switch blackout must emit Choice(Off)");
+                };
                 assert_eq!(off.mode, Mode::Off, "{mode:?} (battery_zone={battery_zone}) must go completely dark");
-                assert!(state.output_choice(saved, false, true).is_none(), "no duplicate writes while held");
+                assert!(state.output_choice(saved, false, true, false).is_none(), "no duplicate writes while held");
                 // Releasing FN switch restores the exact saved config & per-light custom choices untouched.
-                let restored = state.output_choice(saved, false, false).expect("release must restore saved choice");
-                assert_eq!(restored, saved, "exact saved LED mode, hue, and brightness must return");
+                let restored = state.output_choice(saved, false, false, false).expect("release must restore saved choice");
+                assert_eq!(restored, BrickOutput::Choice(saved), "exact saved LED mode, hue, and brightness must return");
                 assert_eq!(state.lights, before_lights, "per-LED custom zones must never be mutated");
             }
+        }
+    }
+
+    #[test]
+    fn desk_charge_candlelight_respects_mode_off_and_fn_switch_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::load(dir.path());
+
+        // Mode::Off stays strictly dark even when Desk charge mode activates.
+        let off_cfg = leds::Config { mode: Mode::Off, desk_light: leds::DeskLight::Candlelight, ..Default::default() };
+        let _ = state.output_choice(off_cfg, false, false, false);
+        assert_eq!(state.output_choice(off_cfg, false, false, true), None, "Mode::Off never transitions to candlelight");
+
+        // Active Colour mode -> Desk charge enters Candlelight -> FN switch immediately forces Off -> release returns Candlelight -> wake restores saved.
+        let active_cfg = leds::Config { mode: Mode::Colour, hue: leds::Hue::Game, level: 2, desk_light: leds::DeskLight::Candlelight, ..Default::default() };
+        state.invalidate_led_mask();
+        assert_eq!(state.output_choice(active_cfg, false, false, false), Some(BrickOutput::Choice(active_cfg)));
+        assert_eq!(state.output_choice(active_cfg, false, false, true), Some(BrickOutput::Candlelight));
+        assert_eq!(state.output_choice(active_cfg, false, false, true), None, "no repeated writes while candlelight holds");
+        let BrickOutput::Choice(fn_off) = state.output_choice(active_cfg, false, true, true).expect("FN switch beats Desk charge candlelight") else {
+            panic!("FN switch must emit Choice(Off)");
+        };
+        assert_eq!(fn_off.mode, Mode::Off);
+        assert_eq!(state.output_choice(active_cfg, false, false, true), Some(BrickOutput::Candlelight), "releasing FN switch during Desk charge resumes candlelight");
+        assert_eq!(state.output_choice(active_cfg, false, false, false), Some(BrickOutput::Choice(active_cfg)), "waking from Desk charge restores saved choice");
+    }
+
+    #[test]
+    fn wake_invalidates_cached_battery_led_state_for_immediate_restore() {
+        for mode in [Mode::Battery, Mode::Custom] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::load(dir.path());
+            if mode == Mode::Custom {
+                state.lights.zones[0].glow = brick_hw::Glow::Battery;
+            }
+            let saved = leds::Config { mode, ..leds::Config::default() };
+            // Establish awake baseline with cached battery sample and future poll deadline.
+            let _ = state.output_choice(saved, false, false, false);
+            state.led_last = Some(Look::of(brick_hw::Effect::Static((0, 255, 0)), 50));
+            state.led_next = Some(Instant::now() + Duration::from_secs(30));
+            // Enter sleep (dark = true): battery indicator stays active while dark.
+            let _ = state.output_choice(saved, true, false, false);
+            // Wake from suspend (dark = false): cached battery look and timer must clear
+            // so hardware registers and changed charging state are re-applied immediately.
+            let _ = state.output_choice(saved, false, false, false);
+            assert!(state.led_last.is_none(), "{mode:?}: wake must clear led_last so hardware LEDs are re-written");
+            assert!(state.led_next.is_none(), "{mode:?}: wake must clear led_next so battery is re-polled immediately");
         }
     }
 

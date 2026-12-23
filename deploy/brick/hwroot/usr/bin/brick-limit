@@ -1,0 +1,24 @@
+# The card supplies its own watchdog. A standalone helper can use the system timeout instead.
+if [ -z "${BRICK_LIMIT:-}" ]; then
+  limit_bin=$(dirname "$(readlink -f "$0")")/../../../bin/brick-hw
+  if [ -x "$limit_bin" ]; then export BRICK_LIMIT=$limit_bin; fi
+fi
+brick_limit() {
+  if [ -n "${BRICK_LIMIT:-}" ]; then
+    "$BRICK_LIMIT" limit "$@"
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout -s KILL "$@"
+  else
+    return 125
+  fi
+}
+
+# One deadline includes lock acquisition, every child and any pipes they inherit.
+brick_limit_script() {
+  if [ "${BRICK_UNDER_LIMIT:-}" != "$0" ]; then
+    export BRICK_UNDER_LIMIT=$0
+    brick_limit "${BRICK_HELPER_SECONDS:-$1}" sh "$0" "${2-}"
+    exit $?
+  fi
+  unset BRICK_UNDER_LIMIT
+}

@@ -14,12 +14,13 @@ Settings → **Screen & sound** covers display output, audio levels, colour warm
 | **Volume** | Master volume for games and menus, synced with quick settings and the hardware volume keys. Adjust with Left/Right; stepping past the lowest audible hardware step enters seamless Night volume sub-steps (50%, 25%, 10% software gain) for pocket-ui's own player and UI sounds before muting (external Android standalone emulators manage their own mixers). On Anbernic H700 handhelds, Night volume runs over headphones, Bluetooth, USB audio and HDMI, while the built-in speaker steps directly from 5% to mute so the speaker amp powers down silently |
 | **Night light** | Warmer, low-blue evening screen colours in menus and games: **Off** (default), **On** or **Scheduled** with adjustable strength. Also in [quick settings](quick-settings.md). See [Night light](#night-light) |
 | **Lower screen** | Handhelds with two screens (the RG DS Plus, and Android handhelds with a second display such as the AYN Thor or the Retroid Pocket Duo): what the lower screen shows below your shelf. **Game info** (default): the selected game's console on a table with its cartridge, DS card or disc beside it, and a strip with when you last played, how long in all, what its save knows and its save slots; A plays the start right there, the cartridge goes into the console; the pause menu shows your game in its console with a Continue button. **Game box**: the selected game's box, large, to turn with your finger: drag sideways to turn it all the way round, up or down to tilt it, flick it to let it spin, and tap **Front**, **Spine** or **Back** (or double tap the box) to turn it there, so you can read the back with its description and screenshots; a system shows its console on the table. **Achievements**: the game's trophies, or its console on the table when it has none or you are not signed in. **Off**: the lower screen stays dark. In a game it is off, except under the pause menu and for DS games, which use both screens. Kids mode keeps it dark. Toggle with A or Left/Right. See [Two screens](library.md#two-screens-rg-ds-plus) |
-| **While playing** | Android handhelds with a built-in second screen, such as the AYN Thor or the Retroid Pocket Duo, while Lower screen is on: what that screen shows while you play a game in pocket-ui's own player. **Off** (default): it stays dark, kind to OLED screens. **Console desk**: the game's deck, with your first four save slots (Save, and Load with a second tap to confirm) and buttons for **Fast-forward**, **Screenshot**, **Mute**, **Pause menu** and **Screen off** (tap the dark screen to bring the deck back), plus tabs for the game's **Manual & notes** and its live **Achievements**. **Manual & notes**: opens on the game's manual, map, box back or your note, or on the desk when it has none. Taps there never pause the game. The pause menu shows your game with Continue and the save slots as always, and Continue brings back what you had open. DS and 3DS games keep both screens. Toggle with A or Left/Right. See [Two screens](android-mvp.md#two-screens) |
+| **While playing** | Dual-screen Linux handhelds (such as the RG DS Plus) and Android handhelds with a built-in second screen (such as the AYN Thor or the Retroid Pocket Duo), while Lower screen is on: what that screen shows while you play a game in pocket-ui's own player. **Off** (default): it stays dark, kind to OLED screens. **Console desk**: the game's deck, with your first four save slots (Save, and Load with a second tap to confirm) and buttons for **Fast-forward**, **Screenshot**, **Mute**, **Pause menu** and **Screen off** (tap the dark screen to bring the deck back), plus tabs for **Manual & notes** and live **Achievements**. **Manual & notes**: opens the live map and strategy guide reader for the game's multi-map sets, `_shared/` charts, instruction booklet, Markdown or text walkthroughs (with chapter jumps, touch zoom/pan, Screen off backlight toggle and saved bookmarks), box back or personal note, falling back to the desk when none exist. Taps there never pause the game. The pause menu shows your game with Continue and the save slots as always, and Continue brings back what you had open. DS, 3DS and GBA DS splits keep both screens. Toggle with A or Left/Right. See [Two screens](android-mvp.md#two-screens) and [Two screens (RG DS Plus)](library.md#two-screens-rg-ds-plus) |
 | **Menu sounds** | Subtle UI clicks (separate from game **Volume**). Press A to toggle On/Off, Left/Right to set click volume. See [Playing](playing.md#menu-sounds) |
 | **Case sounds** | Tactile case clicks, cartridge/disc insertion sounds and CRT switch-on hum (Shelf and Cabinet layouts only; requires Menu sounds On). Starts **On**; toggle with A or Left/Right |
 | **Mono audio** | Mixes left and right audio into one channel on both outputs in pocket-core games and pocket-ui's own sounds (helpful for one earbud or single-ear listening). Starts **Off**; toggle with A or Left/Right |
 | **Clock** | How the time in the top corner reads: **24-hour** (13:28, the default) or **12-hour** with AM and PM (1:28 PM). Switch with A or Left/Right; every corner follows at once, the pause menu's too. pocket-ui for Android has no row: it follows Android's own 12/24-hour setting |
 | **Headphone pause** | Immediately mutes and pauses the running game if wired or wireless headphones disconnect, showing a quiet notice in the pause menu. Starts **On**; toggle with A or Left/Right |
+| **TV dock mode** | Handhelds with external HDMI or USB-C DisplayPort output (and Android handhelds): switches automatically to a non-destructive TV profile with larger text, optional TV shelf layout, TV screen frames, safe area margin, external controller as Player 1 and HDMI audio routing, restoring your handheld settings when unplugged |
 
 Case sounds sits right beneath Menu sounds because it depends on it; if Menu sounds is Off, the footer reminds you.
 
@@ -128,23 +129,28 @@ rumble. Menu ticks stay under **Haptics**.
 On dArkOS the port leaves stick lights to the host.
 The R36S has a status LED. Settings and the Tour omit the stick-light controls on this device.
 
-Settings → Controls → **LEDs** manages analogue stick ring lights. ROCKNIX ships them at full blast; pocket-ui turns
-them **Off** automatically on first boot until you enable them here:
+Settings → Controls → **LEDs** (or **Lights & buttons** on TrimUI Brick and Brick Pro) manages analogue stick ring lights
+and handheld LEDs. ROCKNIX ships them at full blast; pocket-ui turns them **Off** automatically on first boot until you
+enable them here:
 
-- **Lights:** **Off** (dark), **Colour** (single chosen glow on both sticks), or **Battery** (ROCKNIX's full-brightness
-  green → orange → red battery indicator).
+- **Lights:** **Off** (dark), **Colour** (single chosen glow), **Cover & console** (ambient lighting that softly follows the
+  selected game's cover colour on the shelf and while playing, falling back to the console colour when no cover exists), or
+  **Battery** (ROCKNIX's green → orange → red battery indicator where supported).
 - **Colour** *(when set to Colour)*: calm presets: blue, warm, teal, green, violet, rose, or **The game's** (warm in
   menus, matching each console's shelf colour while playing).
-- **Brightness** *(when set to Colour)*: 25%, 50%, 75% or 100%.
+- **Brightness** *(when set to Colour or Cover & console)*: 25%, 50%, 75% or 100%.
+- **Desk charge light:** set to **Candlelight** for a gentle, warm pulsing glow while your handheld rests on your desk
+  charging. On TrimUI Brick and Brick Pro, flipping the physical side **FN switch** down when assigned to **LEDs off**
+  immediately blacks out all lights, overriding both **Cover & console** ambient LEDs and **Candlelight** until flipped back up.
 
 Adjust with Left/Right or step forward with A. Changes apply immediately and persist across reboots (including at
 ROCKNIX boot). On Retroid handhelds they also switch off cleanly during sleep.
 
-On the Anbernic RG40XX H, RG40XX V and RG CubeXX, **Lights** offers Off and Colour. These models have no battery colours
-for their rings. The power light is left alone. If an older pocket-ui turned it off, it comes back on once after the
-update.
+On the Anbernic RG40XX H, RG40XX V and RG CubeXX, **Lights** offers Off, Colour and Cover & console (plus Desk charge light).
+These models have no battery colours for their rings. The power light is left alone. If an older pocket-ui turned it off, it
+comes back on once after the update.
 
-On the experimental TrimUI Brick Pro, **Lights & buttons** has **Lights** (Off by default, Colour, or Battery & charging),
-**Colour** and **Brightness** for all its lights together (stick rings, shoulders, top bar, F1 and F2 keys), and the F1/F2
-assignments. Off puts every light out, also after a restart or waking up. **Custom** (with **Custom LEDs** per light)
-and the mute slider are on the Brick only; L3/R3 map to stick clicks.
+On the experimental TrimUI Brick Pro, **Lights & buttons** has **Lights** (Off by default, Colour, Cover & console, or Battery
+& charging), **Colour**, **Brightness**, **Desk charge light**, the physical side **FN switch** override and F1/F2
+assignments for all its lights together (stick rings, shoulders, top bar, F1 and F2 keys). Off puts every light out, also
+after a restart or waking up. **Custom** (with **Custom LEDs** per light) is on the Brick only; L3/R3 map to stick clicks.

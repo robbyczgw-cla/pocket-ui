@@ -60,21 +60,111 @@ pub(super) fn install_brick_with(
     free: &dyn Fn(&Path) -> Option<u64>,
     unpack: Unpack,
 ) -> Result<(), String> {
-    install_folder_with(tools, rel, manifest_url, card, cancel, progress, free, unpack, false)
+    install_folder_with(tools, rel, manifest_url, card, cancel, progress, free, unpack, Folder::Brick)
+}
+
+/// Which card's program folder an update replaces: each has its own required files and, for the ports, a marker file
+/// (`DARKOS-PORT`, `BASEOS-PORT`) that must say `1`, so a tarball for another system is never put in place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Folder {
+    Brick,
+    Darkos,
+    Baseos,
+}
+
+impl Folder {
+    fn required(self) -> &'static [&'static str] {
+        const DARKOS_REQUIRED: &[&str] = &["start.sh", "RELEASE", "DARKOS-PORT", "bin/pocket-ui", "bin/pocket-core", "bin/pocket-fb"];
+        // BaseOS: the hardware helpers in hwroot/ and the card's sound and system lists come only from this folder (the
+        // host has none of its own under these names), so a package without one would start into a half-working device.
+        const BASEOS_REQUIRED: &[&str] = &[
+            "start.sh", "RELEASE", "BASEOS-PORT", "bin/pocket-ui", "bin/pocket-core", "bin/pocket-fb", "bin/brick-hw",
+            "asoundrc", "es_systems.cfg",
+            "hwroot/usr/bin/baseos-hdmi", "hwroot/usr/bin/baseos-suspend", "hwroot/usr/bin/brick-bluetooth",
+            "hwroot/usr/bin/brick-bluetoothctl", "hwroot/usr/bin/brick-ssh", "hwroot/usr/bin/brick-syncthing",
+            "hwroot/usr/bin/brick-tailscale", "hwroot/usr/bin/brightness", "hwroot/usr/bin/grim", "hwroot/usr/bin/nmcli",
+            "hwroot/usr/bin/pactl", "hwroot/usr/bin/systemctl", "hwroot/usr/bin/tailscale", "hwroot/usr/bin/timedatectl",
+            "hwroot/usr/bin/volume", "hwroot/usr/bin/wifictl",
+        ];
+        match self {
+            Folder::Brick => &BRICK_REQUIRED,
+            Folder::Darkos => DARKOS_REQUIRED,
+            Folder::Baseos => BASEOS_REQUIRED,
+        }
+    }
+    /// Whether a required file is a program that must be able to run (the start script, `bin/`, the hardware helpers).
+    fn runs(self, file: &str) -> bool {
+        self == Folder::Baseos && (file == "start.sh" || file.starts_with("bin/") || file.starts_with("hwroot/usr/bin/"))
+    }
+
+    /// The marker file and the refusal when it is missing or says something else.
+    fn marker(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Folder::Brick => None,
+            Folder::Darkos => Some(("DARKOS-PORT", "This update is not a dArkOS port. Nothing was changed.")),
+            Folder::Baseos => Some(("BASEOS-PORT", "This update is not pocket-ui for BaseOS. Nothing was changed.")),
+        }
+    }
+}
+
+/// A regular file with an execute bit.
+fn runnable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// The first core the package's `es_systems.cfg` names (`<core>name</core>`) that its `cores/` folder lacks: the list and the
+/// cores must come from the same package, or a system's default would be a core that is not there.
+/// Uses the same `roxmltree` XML parser as `emu_choice` and returns an error when `es_systems.cfg` cannot be read or parsed.
+/// When a delta upgrade skips byte-identical cores verified in both the tarball and `existing_app`, they are moved into
+/// `staging` after validation (`plan.move_reused`), so a skipped core that is a real file with no symlink ancestors in
+/// `existing_app` counts as present.
+pub(super) fn missing_listed_core(
+    staging: &Path,
+    existing_app: Option<&Path>,
+    delta: &super::brick_delta::Delta,
+) -> Result<Option<String>, String> {
+    if !super::brick_delta::real_file_within(staging, "es_systems.cfg") {
+        return Err("The update's system list couldn't be read. Nothing was changed.".into());
+    }
+    let list = std::fs::read_to_string(staging.join("es_systems.cfg"))
+        .map_err(|_| "The update's system list couldn't be read. Nothing was changed.".to_string())?;
+    let doc = roxmltree::Document::parse(&list)
+        .map_err(|_| "The update's system list is invalid. Nothing was changed.".to_string())?;
+    for node in doc.descendants().filter(|n| n.has_tag_name("core")) {
+        let name = node.text().unwrap_or("").trim();
+        if name.is_empty() || name.contains(['/', '\\', '\0']) {
+            return Ok(Some(name.to_string()));
+        }
+        let rel = format!("cores/{name}_libretro.so");
+        let present = super::brick_delta::real_file_within(staging, &rel)
+            || (delta.skips(&rel)
+                && existing_app.is_some_and(|app| super::brick_delta::real_file_within(app, &rel)));
+        if !present {
+            return Ok(Some(name.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// The dArkOS port uses the same transactions and boot recovery as the Brick.
 pub fn install_darkos(rel: &Release, manifest_url: &str, card: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
     install_folder_with(&TOOLS, rel, manifest_url, card, cancel, progress,
-        &|p| crate::starter::free_bytes(p), &crate::untar::unpack_file_throttled_skipping, true)
+        &|p| crate::starter::free_bytes(p), &crate::untar::unpack_file_throttled_skipping, Folder::Darkos)
+}
+
+/// pocket-ui on BaseOS (H700) uses the same transactions and boot recovery (deploy/brick/boot.sh is the card's
+/// pocket-ui/start.sh there too).
+pub fn install_baseos(rel: &Release, manifest_url: &str, card: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
+    install_folder_with(&TOOLS, rel, manifest_url, card, cancel, progress,
+        &|p| crate::starter::free_bytes(p), &crate::untar::unpack_file_throttled_skipping, Folder::Baseos)
 }
 
 pub(super) fn install_folder_with(
     tools: &Tools, rel: &Release, manifest_url: &str, card: &Path, cancel: &Cancel,
-    progress: &dyn Fn(u64), free: &dyn Fn(&Path) -> Option<u64>, unpack: Unpack, darkos: bool,
+    progress: &dyn Fn(u64), free: &dyn Fn(&Path) -> Option<u64>, unpack: Unpack, folder: Folder,
 ) -> Result<(), String> {
-    const DARKOS_REQUIRED: &[&str] = &["start.sh", "RELEASE", "DARKOS-PORT", "bin/pocket-ui", "bin/pocket-core", "bin/pocket-fb"];
-    let required = if darkos { DARKOS_REQUIRED } else { &BRICK_REQUIRED };
+    let required = folder.required();
     cancel.boundary(super::CancelBoundary::Activation);
     if rel.version.is_empty() || rel.version.len() > 120 || rel.version.contains(['/', '\\', '\n', '\r', '\0']) {
         return Err("The update list names no usable version. Nothing was changed.".into());
@@ -85,8 +175,11 @@ pub(super) fn install_folder_with(
     if recovery {
         return Err("Restart the device to finish recovering the previous update before trying again.".into());
     }
-    let mut ram = super::brick_io::Ram::new(card)?;
-    let tarball = super::brick_io::download_path(card, &rel.version);
+    let (mut ram, tarball) = if folder == Folder::Baseos {
+        (super::brick_io::Ram::on_card(card)?, super::brick_io::card_download_path(card, &rel.version))
+    } else {
+        (super::brick_io::Ram::new(card)?, super::brick_io::download_path(card, &rel.version))
+    };
     ram.resume = Some(tarball.clone());
     // Earlier tries: another version's download goes; this version's stays to be resumed. A half unpacked folder is never reused.
     if let Ok(entries) = std::fs::read_dir(&ram.dir) {
@@ -111,15 +204,21 @@ pub(super) fn install_folder_with(
     cancel.files_known(0);
     if cancel.is_cancelled() { return Err("Download cancelled.".into()); }
     // Every network child has exited before the first update write on the card, including changed components.
-    let _idle = super::brick_io::IdleIo::enter().map_err(|e| e.to_string())?;
+    let _idle = if folder == Folder::Baseos {
+        super::brick_io::IdleIo::enter().ok()
+    } else {
+        Some(super::brick_io::IdleIo::enter().map_err(|e| e.to_string())?)
+    };
     // What the running program folder already holds, byte for byte, is moved over later instead of being unpacked again.
     cancel.set_phase(super::WorkerPhase::CheckingAssets);
     plan.delta = super::brick_delta::plan(&tarball, card, required);
     cancel.set_phase(super::WorkerPhase::Unpacking);
-    let work = card.join(".update");
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    if let Ok(entries) = std::fs::read_dir(&work) {
-        for e in entries.flatten() { let _ = std::fs::remove_file(e.path()); }
+    if folder != Folder::Baseos {
+        let work = card.join(".update");
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        if let Ok(entries) = std::fs::read_dir(&work) {
+            for e in entries.flatten() { let _ = std::fs::remove_file(e.path()); }
+        }
     }
     let staging = card.join("app.new");
     let _ = std::fs::remove_dir_all(&staging);
@@ -158,8 +257,22 @@ pub(super) fn install_folder_with(
     if let Some(missing) = required.iter().find(|f| !staging.join(f).is_file()) {
         return fail(format!("The update is missing {missing}. Nothing was changed."));
     }
-    if darkos && std::fs::read_to_string(staging.join("DARKOS-PORT")).ok().as_deref() != Some("1\n") {
-        return fail("This update is not a dArkOS port. Nothing was changed.".into());
+    if let Some(file) = required.iter().find(|f| folder.runs(f) && !runnable(&staging.join(f))) {
+        return fail(format!("The update's {file} can't run. Nothing was changed."));
+    }
+    if folder == Folder::Baseos {
+        match missing_listed_core(&staging, Some(&card.join("app")), &plan.delta) {
+            Ok(None) => {}
+            Ok(Some(core)) => {
+                return fail(format!("The update is missing the {core} core its system list names. Nothing was changed."));
+            }
+            Err(err) => return fail(err),
+        }
+    }
+    if let Some((marker, refusal)) = folder.marker() {
+        if std::fs::read_to_string(staging.join(marker)).ok().as_deref() != Some("1\n") {
+            return fail(refusal.into());
+        }
     }
     if std::fs::read_to_string(staging.join("RELEASE")).map(|v| v.trim().to_string()).ok().as_deref() != Some(rel.version.as_str()) {
         return fail(format!("The update is not version {} inside. Nothing was changed.", rel.version));

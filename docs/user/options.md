@@ -24,6 +24,11 @@ Move with Up/Down (wraps at ends), change inline values (**‹ value ›**) with
 with A, and go back with B. **Every change applies live and saves immediately** to whichever scope **Keep for** shows
 ([below](#keep-for)).
 
+**Per-game performance profiles:** Known Nintendo 64, PSP, Dreamcast (Flycast) and Linux PlayStation 2 (ARMSX2) titles start
+with built-in settings tuned for your handheld's hardware class. Supported games display a calm **Tuned for this game** note
+in Game options and the Pause menu with a **Reset to recommended** action if you want to return to the profile later. Your
+own choices always win, and external Android emulator apps stay untouched.
+
 ## Picture
 
 Pause menu → Options → **Picture** previews your tweaks live on a plain dark page (the paused game shows only in the preview,
@@ -31,7 +36,7 @@ not dimmed behind it as on the other pages):
 
 - **The whole screen**, large, as the game will show it: scaling, placement and screen frame.
 - **The 1:1 loupe** on its lower right corner: the pixels from the centre of the screen at their actual size, showing
-  scanlines, LCD grid, SimpleTex, Pixel Transparency, Old TV mask, Trinitron grille and Smooth exactly as they look in motion. A small frame on the whole screen marks
+  scanlines, LCD grid, SimpleTex, Pixel Transparency, CRT Phosphor, Old TV mask, Trinitron grille and Smooth exactly as they look in motion. A small frame on the whole screen marks
   where those pixels come from.
 
 The preview has the same size for every console: the list shows up to four rows (fewer with larger text) and scrolls when a
@@ -56,7 +61,7 @@ game leaves its other picture settings alone. Games that use both screens togeth
 ### Look
 
 Pick the vibe of your screen in one row. Handhelds include **LCD grid**, **SimpleTex** and **Pixel Transparency**; TV consoles, arcade and computers include
-**Scanlines**, **Old TV** and **Trinitron**. **Custom** unlocks manual Sharpness and Effect combos below.
+**CRT Phosphor**, **Scanlines**, **Old TV** and **Trinitron**. **Custom** unlocks manual Sharpness and Effect combos below.
 
 | Choice | What it looks like |
 |---|---|
@@ -67,19 +72,23 @@ Pick the vibe of your screen in one row. Handhelds include **LCD grid**, **Simpl
 | **LCD grid** | Handhelds: fine dark pixel grid like a classic portable screen. |
 | **SimpleTex** | Handhelds: bright matte LCD micro-texture with a fine, non-darkening pixel grid and crisp edges at any scale. |
 | **Pixel Transparency** | Handhelds: reflective LCD backing with paper grain, subtle pixel drop shadows and a fine backing-filled pixel grid, tuned per handheld (inspired by [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by SkyWalker541, MIT). |
+| **CRT Phosphor** | TV consoles, arcade and computers: lightweight CRT scanlines and energy-neutral phosphor mask designed for full 60 fps on every handheld, including H700 and TrimUI Brick. |
 | **Scanlines** | TV consoles, arcade and computers: subtle CRT scanlines that brighten naturally on light areas. |
 | **Old TV** | Scanlines plus a fine phosphor colour mask and soft glow (image only; pair with a [Screen frame](options-screen.md#screen-frame) for the TV cabinet). |
 | **Trinitron** | TV consoles, arcade and computers: bright flat CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and subtle horizontal phosphor glow. |
 
 On Anbernic H700 handhelds and the RK3326 ones (R36S and others), **Smooth**, **Scanlines**, **Old TV** and **Trinitron** are left out,
-also under Custom. Their graphics chip can't draw them at full speed, and games would run at about half speed. **Bloom**
+also under Custom. Their graphics chip can't draw them at full speed, and games would run at about half speed. **CRT Phosphor**
+is built specifically to hold full 60 fps on those GPUs and stays available on every handheld. **Bloom**
 uses Sharp there for the same reason. One of the four that you picked before keeps working and shows under **Custom**.
 
 Picking a Look sets Sharpness and Effect together without touching scaling or frames. Any custom combo (like Soft +
 Scanlines, or LCD grid on PlayStation) displays under **Custom** automatically.
 
-Quick recommendations: **Pixel Transparency**, **SimpleTex** or **LCD grid** on handhelds; **Trinitron** or **Old TV** + Integer scaling on NES, SNES, Mega Drive and PC Engine;
+Quick recommendations: **Pixel Transparency**, **SimpleTex** or **LCD grid** on handhelds; **CRT Phosphor**, **Trinitron** or **Old TV** + Integer scaling on NES, SNES, Mega Drive and PC Engine;
 **Clean** on PlayStation, Saturn, N64, PSP, Dreamcast and DS.
+
+**Pixel Transparency** *(handhelds, shown with Pixel Transparency)*: controls the strength of the reflective LCD backing, drop shadows and pixel grid. **Subtle** keeps richer colours with lighter LCD shadows, **Authentic** (default) matches the classic reflective LCD look, and **Strong** deepens the shadows, grid and backing texture.
 
 **LCD colours** *(GBA, shown with LCD grid, SimpleTex and Pixel Transparency)*: **On** applies the richer, warmer palette GBA games were tuned for (turns
 on automatically with LCD grid, SimpleTex or Pixel Transparency; hidden if the core's own colour correction is enabled under Options → Emulator).
@@ -87,7 +96,7 @@ on automatically with LCD grid, SimpleTex or Pixel Transparency; hidden if the c
 ### Custom: Sharpness and Effect
 
 Picking **Custom** reveals two sub-rows: **Sharpness** (**Sharp** hard pixels, **Crisp** balanced sub-pixels at any
-scale, **Soft** gentle blur) and **Effect** (**None**, **LCD grid**, **SimpleTex**, **Pixel Transparency**, **Scanlines**, **Old TV**, **Trinitron**, **Bloom**, **Smooth**; all
+scale, **Soft** gentle blur) and **Effect** (**None**, **LCD grid**, **SimpleTex**, **Pixel Transparency**, **CRT Phosphor**, **Scanlines**, **Old TV**, **Trinitron**, **Bloom**, **Smooth**; all
 available on any console, except the four above on H700 and RK3326 handhelds).
 
 ### Screen frame and Screen orientation
@@ -276,8 +285,10 @@ RG Rotate (pre-alpha, at your own risk), TrimUI Brick and pocket-ui for Android;
 | **Fan** | Very quiet, **Quiet**, Auto, Cool | Game cooling curve (smooth with [Smooth fan](performance.md#smooth-fan) On; hidden on fanless H700 and TrimUI Brick). |
 | **Run-ahead** | **Off**, 1 frame, 2 frames | Cuts 1 to 2 frames of internal game latency on supported 8/16-bit and handheld cores (NES, FDS, SNES, GB/GBC/GBA, Mega Drive, Master System, Game Gear, SG-1000, PC Engine, SuperGrafx, Atari 2600, WonderSwan, Virtual Boy). See [Run-ahead](#run-ahead). |
 
-- Rewind starts Off because state history uses noticeable CPU (especially on SNES); loading a state resets the rewind
-  buffer.
+- Rewind starts Off because it uses extra battery. Loading a state resets the rewind buffer. PlayStation keeps fewer
+  moments than lighter consoles, so rewinding looks a little choppier there but runs at the same speed.
+- If rewind would slow a game down on your handheld, it turns itself off for that game and tells you. It also says so
+  when a game needs too much memory for it (Dreamcast and PSP). Your setting stays on for your other games.
 - Performance and Fan reset automatically when you exit, even after a crash.
 - Games without overrides inherit Settings → System → Advanced → [Performance & fan](performance.md) (or
   [Quick settings](quick-settings.md#quick-settings)); **Restore defaults** reverts to those baselines.

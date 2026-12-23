@@ -1,0 +1,11 @@
+#!/bin/sh
+# Persist brightness level for next BaseOS boot; brick-hw updates /dev/disp live.
+STATE=${BASEOS_STATE:-${BRICK_STATE:-/tmp}}
+case "${1:-}" in
+  set)
+    case "${2:-}" in ''|*[!0-9]*) exit 2 ;; esac
+    mkdir -p "$STATE" 2>/dev/null
+    echo "$2" >"$STATE/brick-brightness"
+    ;;
+  *) exit 2 ;;
+esac

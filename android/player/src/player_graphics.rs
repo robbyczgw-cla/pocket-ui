@@ -53,6 +53,8 @@ pub(super) struct Graphics {
     /// The Look as Linux's shader variant (`pause_options::look_variant`): the picture pass is pocket-core's
     /// (`video_program`, `shaders/video.frag`), not a shader of the player's own.
     pub(super) variant: pocket_ui::video_program::Variant,
+    /// Active Pixel Transparency strength preset (`pt_strength`).
+    pub(super) pt_strength: pocket_ui::picture_fx::PtStrength,
     /// The console (its native lines for a 3D core's scanlines, `picture_fx::crt_lines`), the active core id (for
     /// `ds_dual::stacked_for`), and whether the picture comes from a 3D core rendering above them.
     pub(super) system: String,
@@ -90,6 +92,7 @@ struct Drawn {
     active_uv: (f32, f32),
     lines: f32,
     pt: pocket_ui::picture_fx::PtProfile,
+    pt_strength: pocket_ui::picture_fx::PtStrength,
     variant: pocket_ui::video_program::Variant,
 }
 impl Graphics {
@@ -167,6 +170,7 @@ impl Graphics {
                 last_clear_idle: Duration::ZERO,
                 backdrop: 0,
                 variant: pocket_ui::video_program::PLAIN,
+                pt_strength: pocket_ui::picture_fx::PtStrength::Authentic,
                 system: String::new(),
                 core: String::new(),
                 upscaled_3d: false,
@@ -203,6 +207,12 @@ impl Graphics {
     #[cfg(test)]
     pub(super) fn frame_in_background(&mut self, on: bool) {
         self.frame.set_async(on);
+    }
+    /// Hands what is drawn so far to the GPU, without waiting for it.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn flush(&self) {
+        // SAFETY: glFlush has no arguments and no other effect; the window's context is current on this thread.
+        unsafe { self.gl.flush() };
     }
     /// Non-CPU idle time blocked inside `glClear` on the last `present_frame` (e.g. Mali deferred `dequeueBuffer` wait).
     #[cfg_attr(test, allow(dead_code))]
@@ -518,7 +528,8 @@ impl Graphics {
                 gl.viewport(vx, vy, vw, vh);
                 let lines = pocket_ui::picture_fx::crt_lines(ih as u32, self.upscaled_3d, pocket_ui::picture_fx::native_lines(&self.system));
                 let pt = pocket_ui::picture_fx::pt_profile(&self.system);
-                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (sx, sy), turns: 0, bgr, lines, pt, tint: [1.0; 3] };
+                let pt_strength = self.pt_strength;
+                let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (sx, sy), turns: 0, bgr, lines, pt, pt_strength, tint: [1.0; 3] };
                 self.picture_programs.get(gl, variant).draw_region(gl, &pass, flip_y, active_uv);
                 if crop.is_some() {
                     gl.disable(glow::SCISSOR_TEST);
@@ -528,7 +539,7 @@ impl Graphics {
                     GamePicture::Shared { texture, .. } => texture,
                     _ => self.game_textures[self.game_slot],
                 };
-                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, pt, variant });
+                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, pt, pt_strength, variant });
                 if shared {
                     gl.bind_sampler(0, None);
                 }
@@ -595,7 +606,7 @@ impl Graphics {
                 gl.bind_sampler(0, sampler);
             }
             let (iw, ih) = last.size;
-            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines, pt: last.pt, tint: [1.0; 3] };
+            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines, pt: last.pt, pt_strength: last.pt_strength, tint: [1.0; 3] };
             self.picture_programs.get(gl, last.variant).draw_region(gl, &pass, last.flip_y, last.active_uv);
             if sampler.is_some() {
                 gl.bind_sampler(0, None);

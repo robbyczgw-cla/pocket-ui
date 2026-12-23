@@ -61,8 +61,14 @@ impl Section {
                 actions.push(Runner);
             }
             actions.push(Row(row.kind));
+            if row.kind == RowKind::GameOptions && d.game_profile.is_some() {
+                actions.push(Profile);
+            }
         }
         if self == Play {
+            if d.game_profile.is_some() && !actions.contains(&Profile) {
+                actions.push(Profile);
+            }
             if d.port.is_some() { actions.push(Performance); }
             if d.console_page { actions.push(Console); }
         }
@@ -81,7 +87,7 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    Launch, Runner, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, PickSeveral, Inspect, Row(RowKind),
+    Launch, Runner, Profile, Performance, Console, Slots, Description, Facts, Rating, Note, Favourite, PickSeveral, Inspect, Row(RowKind),
 }
 
 impl Action {
@@ -90,11 +96,12 @@ impl Action {
             Self::Launch if d.continue_at.is_some() && !d.hardcore => "Resume",
             Self::Launch => "Play",
             Self::Runner => "Runs on",
+            Self::Profile => "Tuned for this game",
             Self::Performance => "Performance",
             Self::Console => "Console page",
             Self::Slots => "Save states",
-            Self::Description => "Description",
-            Self::Facts => "About the game",
+            Self::Description => "Overview",
+            Self::Facts => "Full details",
             Self::Rating => "Status and rating",
             Self::Note => "Note",
             Self::Favourite if d.favorite => "Remove from Favourites",
@@ -113,11 +120,12 @@ impl Action {
             Self::Launch if d.continue_at.is_some() => words("Continue right where you stopped."),
             Self::Launch => words("Start the game."),
             Self::Runner => words("The emulator this game starts in."),
+            Self::Profile => d.game_profile.as_ref().map(|h| Say::Words(h.summary.clone())),
             Self::Performance => d.port.as_ref().map(|(line, _)| Say::Words(line.clone())),
             Self::Console => words("The console's page and its emulators."),
             Self::Slots => words("Pick up from one of your saved moments."),
-            Self::Description => words("What the game is about."),
-            Self::Facts => words("Developer, publisher, genre and more."),
+            Self::Description => words("Story, facts and game connections."),
+            Self::Facts => words("Developer, publisher, play time and more."),
             Self::Rating => words("How far you are and how much you like it."),
             Self::Note => match d.note.lines().map(str::trim).find(|l| !l.is_empty()) {
                 Some(first) => Some(Say::Name(first.to_string())),
@@ -141,6 +149,7 @@ impl Action {
         match self {
             Self::Launch => d.played.map(|(_, secs)| Say::Words(crate::recents::duration(secs))),
             Self::Runner => d.rows.iter().find(|r| r.kind == RowKind::GameOptions).filter(|r| !r.line.is_empty()).map(|r| Say::Words(r.line.clone())),
+            Self::Profile => d.game_profile.as_ref().filter(|h| h.customised).map(|_| Say::Words("Your settings win".into())),
             Self::Slots => Some(Say::Words(d.saves.as_ref().map_or_else(|| "None".to_string(), |s| s.summary().0))),
             Self::Facts => d.year.map(|y| Say::Name(y.to_string())),
             Self::Rating if !d.plain => Some(Say::Words(d.status.label().to_string())),
@@ -471,6 +480,7 @@ impl Card {
                 Out::Play
             }
             Action::Runner => Out::RunsOn,
+            Action::Profile => Out::Emulator,
             Action::Performance => Out::Emulator,
             Action::Console => Out::Console,
             Action::Slots => {
@@ -737,9 +747,8 @@ fn tile(c: &mut Canvas, text: &mut Text, a: Area, section: Section, d: &CardData
     let sizes: &[u32] = if h > 190 { &[50, 42, 37, 32, 28, 24] } else if h < 115 { &[34, 30, 26, 24, 21] } else { &[40, 37, 32, 28, 24, 21] };
     let (size, title) = text.fit_sizes(Face::Title, sizes, section.title(), room);
     let sub = if h > 190 { 32 } else if h < 115 { 24 } else { 28 };
-    let gap = if h >= 125 { 18 } else { 6 };
-    let dy = (type_scale::line(size, gap) + type_scale::line(sub, gap)) / 2;
-    let two = h >= dy * 2 + 8;
+    let gap = if h >= 125 { 18 } else { 12 };
+    let two = h >= type_scale::px(size) as i32 + type_scale::px(sub) as i32 + gap + 8;
     let mid = y + h / 2;
     let title_y = mid + type_scale::mid(size) - if two { type_scale::line(sub, gap) / 2 } else { 0 };
     text.draw(c, Face::Title, size, tx, title_y, color, &title);
@@ -750,19 +759,48 @@ fn tile(c: &mut Canvas, text: &mut Text, a: Area, section: Section, d: &CardData
     // Add complete translated phrases only. A shorter preview still opens the same actions.
     let mut labels = section.actions(d);
     match section {
-        Play => labels.retain(|a| *a != Action::Runner),
+        Play => labels.retain(|a| !matches!(a, Action::Runner | Action::Profile)),
         Extras => labels.sort_by_key(|a| match a { Action::Row(RowKind::Echoes | RowKind::Stickers) => 0, _ => 1 }),
         Media => labels.sort_by_key(|a| *a != Action::Row(RowKind::Manual)),
         Info => labels.sort_by_key(|a| *a != Action::Row(RowKind::Achievements)),
         _ => {}
     }
+    let translating = text.translating();
+    let tr = |label: &str| if translating { crate::i18n::tr(label) } else { label.to_string() };
     let mut line = String::new();
-    for action in labels.into_iter().filter(|a| !matches!(a, Action::Row(RowKind::Delete | RowKind::Hide | RowKind::Crate))).take(4) {
-        let label = action.label(d);
-        let part = if text.translating() { crate::i18n::tr(label) } else { label.to_string() };
-        let next = if line.is_empty() { part } else { format!("{line} · {part}") };
-        if text.literal(|t| t.width(Face::Body, sub, &next)) > room { break; }
-        line = next;
+    if section == Extras {
+        let mut tail = String::new();
+        for (kind, short) in [(RowKind::Hide, "Hide"), (RowKind::Delete, "Delete")] {
+            if labels.contains(&Action::Row(kind)) {
+                let part = tr(short);
+                let next = if tail.is_empty() { part } else { format!("{tail} · {part}") };
+                if text.literal(|t| t.width(Face::Body, sub, &next)) <= room {
+                    tail = next;
+                }
+            }
+        }
+        let mut head = String::new();
+        let limit = if tail.is_empty() { 4 } else { 3 };
+        for action in labels.into_iter().filter(|a| !matches!(a, Action::Row(RowKind::Delete | RowKind::Hide | RowKind::Crate))).take(limit) {
+            let part = tr(action.label(d));
+            let cand = if head.is_empty() { part } else { format!("{head} · {part}") };
+            let full = if tail.is_empty() { cand.clone() } else { format!("{cand} · {tail}") };
+            if text.literal(|t| t.width(Face::Body, sub, &full)) > room { break; }
+            head = cand;
+        }
+        line = match (head.is_empty(), tail.is_empty()) {
+            (false, false) => format!("{head} · {tail}"),
+            (false, true) => head,
+            (true, false) => tail,
+            (true, true) => String::new(),
+        };
+    } else {
+        for action in labels.into_iter().filter(|a| !matches!(a, Action::Row(RowKind::Delete | RowKind::Hide | RowKind::Crate))).take(4) {
+            let part = tr(action.label(d));
+            let next = if line.is_empty() { part } else { format!("{line} · {part}") };
+            if text.literal(|t| t.width(Face::Body, sub, &next)) > room { break; }
+            line = next;
+        }
     }
     if !line.is_empty() {
         let base = mid + type_scale::line(size, gap) / 2 + type_scale::mid(sub);
@@ -922,7 +960,7 @@ mod tests {
         assert!(matches!(card.mode, Mode::Section { section: Info, sel: 2, .. }));
     }
 
-    /// Info › About the game shows the record, not a second way to the sections' actions: no Game options, no
+    /// Info › Full details shows the record, not a second way to the sections' actions: no Game options, no
     /// Artwork & match, no Stickers or Delete there, and Down on it never lands on such a row.
     #[test]
     fn about_the_game_lists_no_action_that_belongs_to_a_section_page() {
@@ -931,13 +969,13 @@ mod tests {
         card.press(Button::East);
         card.press(Button::Down);
         card.press(Button::East);
-        assert!(card.overview.as_ref().is_some_and(|v| v.report), "About the game is open");
+        assert!(card.overview.as_ref().is_some_and(|v| v.report), "Full details is open");
         let mut text = Text::builtin();
         let mut buf = vec![0; 1280 * 960];
         let (_, drawn) = crate::text::boxes::capture_drawn(|| card.paint(&mut Canvas::new(&mut buf, 1280, 960), &mut text, None, None));
         assert!(drawn.iter().any(|(_, _, s)| s == "Your game"), "the record is painted");
         for row in &card.data.rows {
-            assert!(!drawn.iter().any(|(_, _, s)| *s == row.title), "About the game repeats {:?}", row.kind);
+            assert!(!drawn.iter().any(|(_, _, s)| *s == row.title), "Full details repeats {:?}", row.kind);
         }
         for _ in 0..4 { card.press(Button::Down); }
         assert_eq!(card.focus, None, "Down scrolls the record, it picks no action row");
@@ -1163,13 +1201,13 @@ mod tests {
         card.press(Button::South);
         assert!(matches!(card.mode, Mode::View) && card.on_grid());
 
-        // Info: Description, About the game, and Status return to Info at the same row.
+        // Info: Overview, Full details, and Status return to Info at the same row.
         card.press(Button::Down);
         card.press(Button::East);
         assert!(matches!(card.mode, Mode::Section { section: Info, sel: 0, .. }));
         card.press(Button::East);
         assert!(card.info.is_some());
-        // A nested modal inside Description returns to Description first, then B returns to Info.
+        // A nested modal inside Overview returns to Overview first, then B returns to Info.
         card.press(Button::West);
         assert!(matches!(card.mode, Mode::Status { .. }));
         card.press(Button::South);
@@ -1250,5 +1288,131 @@ mod tests {
         card.press(Button::East);
         assert_eq!(card.press(Button::East), Out::Play);
         assert!(matches!(card.mode, Mode::View));
+    }
+
+    #[test]
+    fn info_section_names_overview_and_full_details_and_routes_both() {
+        use crate::type_scale::{self, TextSize};
+        let mut d = CardData { title: "Chrono Trigger".into(), system: "SNES".into(), year: Some(1995), ..Default::default() };
+        d.rows.push(CuratorRow { kind: RowKind::Achievements, title: "Achievements".into(), line: String::new() });
+        let mut card = Card::new(d);
+        card.show_details();
+
+        // The Info tile preview on the 5-card overview names Overview and Full details, not Description or About the game.
+        let (grid, _) = painted(&mut card, 1280, 720);
+        let info_area = card.overview.as_ref().unwrap().areas.iter().find(|(s, _)| *s == Info).unwrap().1;
+        let info_preview = grid.iter()
+            .filter(|((x0, y0, x1, y1), s)| *x0 >= info_area.x && *x1 <= info_area.x + info_area.w && *y0 >= info_area.y && *y1 <= info_area.y + info_area.h && s != "Info")
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(info_preview.contains("Overview") && info_preview.contains("Full details"), "Info tile preview: {info_preview:?}");
+        assert!(!info_preview.contains("Description") && !info_preview.contains("About the game"), "Info tile preview: {info_preview:?}");
+
+        // Open Info section page and verify rendered rows across layouts and text sizes.
+        card.press(Button::Down);
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Section { section: Info, sel: 0, .. }));
+        for size in [TextSize::Normal, TextSize::Large] {
+            type_scale::set(size);
+            for (w, h) in [(1280, 720), (1024, 768), (1280, 960), (1920, 1080)] {
+                let (page, _) = painted(&mut card, w, h);
+                assert!(shows(&page, "Overview"), "{size:?} {w}x{h}: missing Overview in {page:?}");
+                assert!(shows(&page, "Full details"), "{size:?} {w}x{h}: missing Full details in {page:?}");
+                assert!(!shows(&page, "Description") && !shows(&page, "About the game"), "{size:?} {w}x{h}: old label in {page:?}");
+                let joined = page.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join(" ");
+                assert!(joined.contains("Story, facts and game connections."), "{size:?} {w}x{h}: missing Overview subtitle in {joined:?}");
+                assert!(joined.contains("Developer, publisher, play time and more."), "{size:?} {w}x{h}: missing Full details subtitle in {joined:?}");
+            }
+        }
+        type_scale::set(TextSize::Normal);
+
+        // Row 0 (Overview) still opens InfoView; B returns to Info row 0.
+        card.press(Button::East);
+        assert!(card.info.is_some() && !card.overview.as_ref().is_some_and(|v| v.report), "Overview must open InfoView");
+        card.press(Button::South);
+        assert!(card.info.is_none() && matches!(card.mode, Mode::Section { section: Info, sel: 0, .. }));
+
+        // Row 1 (Full details) still opens show_record(); B returns to Info row 1.
+        card.press(Button::Down);
+        card.press(Button::East);
+        assert!(card.overview.as_ref().is_some_and(|v| v.report) && card.info.is_none(), "Full details must open show_record()");
+        card.press(Button::South);
+        assert!(!card.overview.as_ref().is_some_and(|v| v.report) && matches!(card.mode, Mode::Section { section: Info, sel: 1, .. }));
+    }
+
+    #[test]
+    fn cozy_extras_tile_preview_shows_hide_and_delete_when_present_and_omits_delete_without_row() {
+        use crate::type_scale::{self, TextSize};
+
+        let make_card = |rows: &[RowKind]| {
+            let mut d = CardData { title: "Chrono Trigger".into(), system: "SNES".into(), pick_several: true, ..Default::default() };
+            for &kind in rows {
+                let title = match kind {
+                    RowKind::Echoes => "Similar games",
+                    RowKind::Stickers => "Stickers",
+                    RowKind::Crate => "Into the crate",
+                    RowKind::Delete => "Delete from the card",
+                    RowKind::Hide => "Hide from the shelf",
+                    _ => "Row",
+                };
+                d.rows.push(CuratorRow { kind, title: title.into(), line: String::new() });
+            }
+            let mut c = Card::new(d);
+            c.show_details();
+            c
+        };
+
+        let preview_in_extras = |card: &mut Card, w: u32, h: u32| -> String {
+            let (grid, _) = painted(card, w, h);
+            let a = card.overview.as_ref().unwrap().areas.iter().find(|(s, _)| *s == Extras).unwrap().1;
+            grid.iter()
+                .filter(|((x0, y0, x1, y1), s)| *x0 >= a.x && *x1 <= a.x + a.w && *y0 >= a.y && *y1 <= a.y + a.h && s != "Cozy extras")
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Full Linux game: Hide and Delete appear compactly in the Cozy extras tile preview across common layouts.
+        let mut linux_card = make_card(&[RowKind::Echoes, RowKind::Stickers, RowKind::Crate, RowKind::Delete, RowKind::Hide]);
+        for size in [TextSize::Normal, TextSize::Large] {
+            type_scale::set(size);
+            for (w, h) in [(1280, 720), (1920, 1080), (1280, 960), (1024, 768)] {
+                let preview = preview_in_extras(&mut linux_card, w, h);
+                let parts: Vec<&str> = preview.split(" · ").collect();
+                assert!(parts.contains(&"Hide"), "{size:?} {w}x{h}: missing Hide in {preview:?}");
+                assert!(parts.contains(&"Delete"), "{size:?} {w}x{h}: missing Delete in {preview:?}");
+                assert!(!preview.contains("Delete from the card") && !preview.contains("Hide from the shelf") && !preview.contains("Into the crate"),
+                    "{size:?} {w}x{h}: long or excluded label in {preview:?}");
+            }
+        }
+        type_scale::set(TextSize::Normal);
+
+        // Inside the Cozy extras section page, the full row labels stay unchanged.
+        linux_card.press(Button::Down);
+        linux_card.press(Button::Down);
+        linux_card.press(Button::East);
+        assert!(matches!(linux_card.mode, Mode::Section { section: Extras, .. }));
+        let Mode::Section { actions, .. } = &linux_card.mode else { panic!() };
+        let labels: Vec<&str> = actions.iter().map(|a| a.label(&linux_card.data)).collect();
+        assert!(labels.contains(&"Delete from the card") && labels.contains(&"Hide from the shelf"), "{labels:?}");
+        // Jump to the bottom rows so they are scrolled into view and painted with their full labels.
+        linux_card.press(Button::Up);
+        let (page, _) = painted(&mut linux_card, 1280, 960);
+        assert!(shows(&page, "Delete from the card") && shows(&page, "Hide from the shelf"), "{page:?}");
+
+        // Android parity: without RowKind::Delete, the Cozy extras preview shows Hide and never Delete.
+        let mut android_card = make_card(&[RowKind::Echoes, RowKind::Stickers, RowKind::Hide]);
+        for (w, h) in [(1280, 720), (1920, 1080), (1280, 960), (1024, 768)] {
+            let preview = preview_in_extras(&mut android_card, w, h);
+            let parts: Vec<&str> = preview.split(" · ").collect();
+            assert!(parts.contains(&"Hide"), "Android {w}x{h}: missing Hide in {preview:?}");
+            assert!(!parts.contains(&"Delete"), "Android {w}x{h}: unexpected Delete in {preview:?}");
+        }
+
+        // Card without Hide or Delete shows neither.
+        let mut minimal_card = make_card(&[RowKind::Stickers]);
+        let preview = preview_in_extras(&mut minimal_card, 1280, 720);
+        assert!(!preview.contains("Hide") && !preview.contains("Delete"), "minimal: {preview:?}");
     }
 }

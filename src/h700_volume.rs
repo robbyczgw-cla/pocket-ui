@@ -1251,7 +1251,9 @@ pub struct Keeper {
 }
 impl Keeper {
     pub fn start() -> Option<Self> {
-        if std::env::var_os("POCKETUI_MOCK").is_some() || !crate::device::current().model.is_some_and(|m| m.is_h700()) {
+        // ROCKNIX's H616 UCM and PipeWire only: BaseOS on the same H700 boards has neither (its `volume` shim owns the
+        // chip's controls there).
+        if std::env::var_os("POCKETUI_MOCK").is_some() || !crate::device::current().model.is_some_and(|m| m.is_h700()) || crate::device::baseos_host() {
             return None;
         }
         let (tx, rx) = mpsc::channel();

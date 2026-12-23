@@ -77,6 +77,10 @@ pub struct Switches {
     pub lower_play: crate::lower_deck::LowerPlayMode,
     /// Settings › Screen & sound › Headphone pause (settings.json's `headphone_pause_off` inverted): On by default.
     pub headphone_pause: bool,
+    /// Settings › Look › Layout (settings.json's `theme`): how Home shows the games.
+    pub theme: crate::look_settings::Theme,
+    /// Settings › Look › Cozy extras › Pocket TV: Off until the player chooses it.
+    pub pocket_tv: crate::pocket_tv::Mode,
 }
 
 impl Default for Switches {
@@ -107,6 +111,8 @@ impl Default for Switches {
             desk_charge: false,
             lower_play: crate::lower_deck::LowerPlayMode::Off,
             headphone_pause: true,
+            theme: crate::look_settings::Theme::default(),
+            pocket_tv: crate::pocket_tv::Mode::Off,
         }
     }
 }
@@ -1578,7 +1584,191 @@ pub static FEATURES: &[Feature] = &[
         todo: None,
         try_it: None,
     },
+    Feature {
+        id: "look_100",
+        title: "Your look",
+        plain: "how your games are shown",
+        line: "Pick how your games stand on Home. Your current look stays until you change it.",
+        place: "Settings › Look › Layout",
+        guide: "settings.md#choose-a-look",
+        since: "1.0.0",
+        switch: None,
+        // In `Theme::ALL`'s order.
+        values: Some(Values {
+            names: &["Cabinet", "Shelf", "Easy", "Split"],
+            preview_value: None,
+            get: |s| crate::look_settings::Theme::ALL.iter().position(|t| *t == s.theme).unwrap_or(0),
+            set: |s, i| s.theme = crate::look_settings::Theme::ALL.get(i).copied().unwrap_or(s.theme),
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::look_choice,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "pocket_tv_100",
+        title: "Pocket TV",
+        plain: "a little retro TV while your handheld rests",
+        line: "Turn your idle handheld into a cozy little TV. It is off until you choose it.",
+        place: "Settings › Look › Cozy extras › Pocket TV",
+        guide: "settings.md#cozy-extras",
+        since: "1.0.0",
+        switch: None,
+        // In `pocket_tv::Mode::ALL`'s order.
+        values: Some(Values {
+            names: &["Off", "While charging", "Always"],
+            preview_value: None,
+            get: |s| crate::pocket_tv::Mode::ALL.iter().position(|m| *m == s.pocket_tv).unwrap_or(0),
+            set: |s, i| s.pocket_tv = crate::pocket_tv::Mode::ALL.get(i).copied().unwrap_or(s.pocket_tv),
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::pocket_tv,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "box_backs_100",
+        title: "Living Box Backs",
+        plain: "Living Box Backs",
+        line: "Turn a box to see your progress in over 70 games.",
+        place: "Game details › SELECT",
+        guide: "library.md#the-game-box",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::spin_the_box,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "cabinet_art_100",
+        title: "Arcade cabinet & clear cases",
+        plain: "Arcade cabinet & clear cases",
+        line: "In Cabinet, arcade games get their own machine and PlayStation games clear cases.",
+        place: "Settings › Look › Layout › Cabinet",
+        guide: "playing.md#the-tv-on-the-cabinet",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::era_rooms,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "custom_themes_100",
+        title: "Your own themes",
+        plain: "Your own themes",
+        line: "Upload colour themes and screen frames in the Web companion.",
+        place: "Settings › Connections › Web companion",
+        guide: "web-companion.md#what-you-can-do",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::frames,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "mystery_box_100",
+        title: "Mystery Box",
+        plain: "Mystery Box",
+        line: "Press Y on Just Play and try an unplayed game for five minutes.",
+        place: "Curator › Mystery Box",
+        guide: "curator.md#just-play",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::lens,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "pixel_looks_100",
+        title: "Pixel Transparency strength",
+        plain: "Pixel Transparency strength",
+        line: "Choose Subtle, Authentic or Strong for your handheld games.",
+        place: "Pause menu › Options › Picture",
+        guide: "options.md#look",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::frames,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "migrate_100",
+        title: "Import existing library",
+        plain: "Import existing library",
+        line: "Bring over saves and favourites. Your original files stay as they are.",
+        place: "Settings › System › Advanced › Import existing library",
+        guide: "settings-system.md#advanced",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::card_import,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "ambient_leds_100",
+        title: "Lights that match your game",
+        plain: "Lights that match your game",
+        line: "Choose Cover & console and the lights follow your game.",
+        place: "Settings › Controls › Lights & buttons",
+        guide: "settings-sound.md#leds",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::leds,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "dock_mode_100",
+        title: "TV dock mode",
+        plain: "TV dock mode",
+        line: "Connect a TV for bigger text and a wireless controller as Player 1.",
+        place: "Settings › Screen & sound › TV dock mode",
+        guide: "settings-sound.md#screen--sound",
+        since: "1.0.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::tools,
+        todo: None,
+        try_it: None,
+    },
 ];
+
+/// The Settings row a card stands or falls with, where the card's id is not the row's own key: hidden there, the card is
+/// too (`device::hides`).
+fn row_key(id: &'static str) -> &'static str {
+    match id {
+        "pixel_looks_100" => "frames",
+        "custom_themes_100" => "web",
+        "migrate_100" => "migrate",
+        "dock_mode_100" => "dock_mode",
+        id => id,
+    }
+}
 
 /// The wired entries this device offers, as in Settings: no Stick lights without sticks, and services owned by
 /// NextUI stay hidden (`device::hides`).
@@ -1589,7 +1779,7 @@ pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
 
 #[cfg(feature = "brick")]
 pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
-    FEATURES.iter().enumerate().filter(|(_, f)| f.todo.is_none() && !crate::device::hides_here(f.id))
+    FEATURES.iter().enumerate().filter(|(_, f)| f.todo.is_none() && !crate::device::hides_here(row_key(f.id)))
 }
 
 pub fn available_on(sticks: bool, nextui_owned: bool) -> impl Iterator<Item = (usize, &'static Feature)> {
@@ -1598,7 +1788,7 @@ pub fn available_on(sticks: bool, nextui_owned: bool) -> impl Iterator<Item = (u
 
 /// [`available_on`] with Android's profile given.
 pub fn available_in(sticks: bool, nextui_owned: bool, android: bool) -> impl Iterator<Item = (usize, &'static Feature)> {
-    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !crate::device::hides_in(f.id, sticks, nextui_owned, android))
+    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !crate::device::hides_in(row_key(f.id), sticks, nextui_owned, android))
 }
 
 pub fn by_id(id: &str) -> Option<usize> {
@@ -1765,6 +1955,7 @@ pub fn in_this_build_for(
     lower_play: bool,
     two_screens_linux: bool,
     has_bluetooth: bool,
+    trimui_leds: bool,
 ) -> bool {
     match f.id {
         "screenscraper" => crate::screenscraper::shown(),
@@ -1788,6 +1979,11 @@ pub fn in_this_build_for(
         "android_media_012" => android,
         // In-game Pause menu › Options › Bluetooth applies only to Linux handhelds with a Bluetooth radio.
         "bluetooth" => !android && has_bluetooth,
+        // One line of 1.0 per platform. The lights follow the game on the TrimUI handhelds with lights of their own; TV dock
+        // mode is Android's; the other Linux handhelds hear about bringing an older setup over.
+        "ambient_leds_100" => !android && trimui_leds,
+        "dock_mode_100" => android,
+        "migrate_100" => !android && !trimui_leds,
         _ => true,
     }
 }
@@ -1804,6 +2000,7 @@ pub fn in_this_build(f: &Feature) -> bool {
         crate::second_display::lower_play_available() || (android && mock_second),
         crate::device::current().model.is_some_and(|m| m.two_screens()) || (!android && mock_second),
         !crate::system_ctl::no_bluetooth(),
+        crate::device::trimui_leds(),
     )
 }
 
@@ -1905,7 +2102,7 @@ pub fn check_release_has_tour(version: &str) -> Result<(), String> {
                     && !newer(f.since, core)
                     // Build/hardware-gated entries that do not appear on every handheld of this platform do not count
                     // toward the guaranteed minimum.
-                    && in_this_build_for(f, android, false, false, false, false)
+                    && in_this_build_for(f, android, false, false, false, false, false)
                     && f.id != "armgba"
             })
             .map(|(i, _)| i)
@@ -2682,15 +2879,16 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
     // so descriptions stay uncut.
     let pw = if c.w < 1100 { 256 } else { PROFILE_PREVIEW_W };
     let ph = pw * c.h / c.w.max(1);
-    let preview = c.w >= 1000 && (c.h >= 1000 || short) && previews.len() >= 2;
+    let default_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::default()).unwrap_or(0);
+    let easy_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::Big).unwrap_or(2);
+    let preview = c.w >= 1000 && (c.h >= 1000 || short) && previews.len() > default_idx.max(easy_idx);
     let (px, py) = (c.w - MARGIN - pw - 8, first + 8);
     let width = if preview { full - (pw + 16) - 24 } else { full };
     if preview {
         crate::retro::pill(c, px - 8, py - 8, pw + 16, ph + 16, 12, pal().keycap);
         match profiles[sel.min(profiles.len() - 1)] {
-            // Look order: Shelf, Easy, ... (`Theme::ALL`).
-            Profile::JustPlay => c.blit_scaled(&previews[1], px, py, pw, ph),
-            Profile::Simple | Profile::Enthusiast => c.blit_scaled(&previews[0], px, py, pw, ph),
+            Profile::JustPlay => c.blit_scaled(&previews[easy_idx], px, py, pw, ph),
+            Profile::Simple | Profile::Enthusiast => c.blit_scaled(&previews[default_idx], px, py, pw, ph),
             // Nothing to show for these two: the choice's own name, not an empty frame.
             other => {
                 c.rect(px, py, pw, ph, pal().spine);
@@ -3399,30 +3597,35 @@ mod tests {
     fn profiles_page_renders_distinct_shelf_and_easy_previews_at_1024x768() {
         let mut text = Text::new();
         let profiles = Profile::offered();
-        let shelf_col = 0xff22_8844;
+        let cabinet_col = 0xff22_8844;
+        let shelf_col = 0xff33_66aa;
         let easy_col = 0xffcc_5522;
+        let split_col = 0xff88_44aa;
+        // Previews are supplied in `Theme::ALL` order: Cabinet, Shelf, Easy, Split.
         let previews = vec![
+            Image { w: 64, h: 48, px: vec![cabinet_col; 64 * 48] },
             Image { w: 64, h: 48, px: vec![shelf_col; 64 * 48] },
             Image { w: 64, h: 48, px: vec![easy_col; 64 * 48] },
+            Image { w: 64, h: 48, px: vec![split_col; 64 * 48] },
         ];
-        // On TrimUI Brick (1024x768) and Smart Pro (1280x720), both Shelf and Easy previews render inside the frame.
+        // On TrimUI Brick (1024x768) and Smart Pro (1280x720), both default (Cabinet) and Easy previews render inside the frame.
         for (w, h, pw, first) in [(1024i32, 768i32, 256i32, 162i32), (1280, 720, PROFILE_PREVIEW_W, 150)] {
             let ph = pw * h / w;
             let (px_x, px_y) = (w - MARGIN - pw - 8, first + 8);
             let sample_idx = ((px_y + ph / 2) * w + (px_x + pw / 2)) as usize;
 
-            let mut buf_shelf = vec![0u32; (w * h) as usize];
-            let hits_shelf = paint_profiles(&mut Canvas::new(&mut buf_shelf, w as u32, h as u32), &mut text, 0, &profiles, false, &previews);
+            let mut buf_default = vec![0u32; (w * h) as usize];
+            let hits_default = paint_profiles(&mut Canvas::new(&mut buf_default, w as u32, h as u32), &mut text, 0, &profiles, false, &previews);
             let mut buf_easy = vec![0u32; (w * h) as usize];
             let hits_easy = paint_profiles(&mut Canvas::new(&mut buf_easy, w as u32, h as u32), &mut text, 1, &profiles, false, &previews);
 
-            assert_eq!(buf_shelf[sample_idx], shelf_col, "{w}x{h}: Shelf preview must paint previews[0]");
-            assert_eq!(buf_easy[sample_idx], easy_col, "{w}x{h}: Easy preview must paint previews[1]");
+            assert_eq!(buf_default[sample_idx], cabinet_col, "{w}x{h}: default profile preview must paint Cabinet (Theme::ALL[0])");
+            assert_eq!(buf_easy[sample_idx], easy_col, "{w}x{h}: Easy preview must paint Easy (Theme::ALL[2])");
             assert!(
-                hits_shelf.choices[0].0.x + hits_shelf.choices[0].0.w <= px_x - 8,
+                hits_default.choices[0].0.x + hits_default.choices[0].0.w <= px_x - 8,
                 "{w}x{h}: rows must stay clear of the preview frame"
             );
-            assert_eq!(hits_shelf.choices[0].0.w, hits_easy.choices[0].0.w);
+            assert_eq!(hits_default.choices[0].0.w, hits_easy.choices[0].0.w);
         }
 
         // Compact panels (raw 640x480 and 640x480's 1280x960 scaled canvas) keep full-width rows so descriptions never clip.
@@ -3438,7 +3641,7 @@ mod tests {
         // Guards Cargo.toml's current version automatically whenever it is bumped to a minor/major X.Y.0 release.
         check_release_has_tour(env!("CARGO_PKG_VERSION")).expect("current package version must satisfy release tour guard");
         // All shipped/planned minor releases from 0.9.0 onwards have entries on Linux and Android.
-        for v in ["0.9.0", "0.10.0", "0.11.0", "0.12.0"] {
+        for v in ["0.9.0", "0.10.0", "0.11.0", "0.12.0", "1.0.0"] {
             check_release_has_tour(v).unwrap_or_else(|e| panic!("{e}"));
         }
         // Patch releases are optional and never fail the minor/major guard.
@@ -3462,7 +3665,7 @@ mod tests {
                 .filter(|(_, f)| {
                     newer(f.since, seen)
                         && !newer(f.since, current)
-                        && in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt)
+                        && in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt, false)
                 })
                 .map(|(_, f)| f.id)
                 .collect()
@@ -3552,6 +3755,70 @@ mod tests {
             for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
                 let tr_line = crate::i18n::tr_in(lang, f.line);
                 assert_ne!(tr_line, f.line, "{} missing {lang:?} translation for line", f.id);
+            }
+        }
+    }
+
+    /// 1.0's news per platform: the two choices first, then at most six lines, the last one the platform's own.
+    #[test]
+    fn the_1_0_update_is_platform_filtered_across_all_handhelds() {
+        let due_for = |seen: &str, android: bool, trimui_leds: bool| -> Vec<&'static str> {
+            available_in(true, false, android)
+                .filter(|(_, f)| newer(f.since, seen) && !newer(f.since, "1.0.0") && in_this_build_for(f, android, false, false, false, true, trimui_leds))
+                .map(|(_, f)| f.id)
+                .collect()
+        };
+        let all = ["look_100", "pocket_tv_100", "box_backs_100", "cabinet_art_100", "custom_themes_100", "mystery_box_100", "pixel_looks_100"];
+        // Linux (ROCKNIX, pocket-ui OS, dArkOS, the Smart Pro without lights of ours), TrimUI with lights, Android.
+        for (platform, android, leds, own) in [("Linux", false, false, "migrate_100"), ("TrimUI lights", false, true, "ambient_leds_100"), ("Android", true, false, "dock_mode_100")] {
+            let mut want: Vec<&str> = all.to_vec();
+            want.push(own);
+            let got: Vec<&str> = due_for("0.12.1", android, leds).into_iter().filter(|id| id.ends_with("_100")).collect();
+            // (a build without the GPU picture path has no Pixel Transparency row, a brick build no TV dock mode)
+            want.retain(|id| available_in(true, false, android).any(|(_, f)| f.id == *id));
+            assert_eq!(got, want, "{platform}");
+            let lines = got.iter().filter(|id| !matches!(**id, "look_100" | "pocket_tv_100")).count();
+            assert!((4..=crate::update_tour::MAX_ALSO).contains(&lines), "{platform}: {lines} lines");
+            for other in ["migrate_100", "ambient_leds_100", "dock_mode_100"].into_iter().filter(|o| *o != own) {
+                assert!(!got.contains(&other), "{platform} shows {other}");
+            }
+        }
+        #[cfg(not(feature = "brick"))]
+        assert_eq!(due_for("0.12.1", true, false).len(), 8, "Android has all six lines, the arcade machine too");
+
+        for f in FEATURES.iter().filter(|f| f.since == "1.0.0") {
+            assert_eq!((f.simple, f.enthusiast), (Pick::Keep, Pick::Keep), "{}: a profile must not choose it", f.id);
+            assert!(f.switch.is_none(), "{}: a choice of 1.0 has values, the rest are lines", f.id);
+            assert!(f.line.len() <= 120, "{}: line too long ({})", f.id, f.line.len());
+            for text in [f.title, f.plain, f.line, f.place] {
+                assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "{}: dash in {text:?}", f.id);
+            }
+            for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
+                assert_ne!(crate::i18n::tr_in(lang, f.line), f.line, "{} has no {lang:?} line", f.id);
+            }
+        }
+    }
+
+    /// A card whose id is not its Settings row's key goes with that row.
+    #[test]
+    fn a_1_0_card_is_hidden_where_its_settings_row_is() {
+        for (id, key) in [("pixel_looks_100", "frames"), ("custom_themes_100", "web"), ("migrate_100", "migrate"), ("dock_mode_100", "dock_mode")] {
+            assert_eq!(row_key(id), key);
+            for android in [false, true] {
+                let there = available_in(true, false, android).any(|(_, f)| f.id == id);
+                assert_eq!(there, !crate::device::hides_in(key, true, false, android), "{id}, android {android}");
+            }
+        }
+    }
+
+    /// A tester's beta or release candidate shows the 1.0 tour once: the release after it does not repeat it.
+    #[test]
+    fn the_1_0_tour_shows_once_from_the_first_beta_on() {
+        assert!(!due_all(Some("0.12.1"), "1.0.0-beta.1").is_empty(), "the beta shows it");
+        assert!(!due_all(Some("0.12.1"), "1.0.0").is_empty(), "the release shows it to everyone else");
+        for seen in ["1.0.0-beta.1", "1.0.0-rc.2", "1.0.0-android.1", "1.0.0"] {
+            for now in ["1.0.0-beta.2", "1.0.0", "1.0.0-android.2"] {
+                assert!(due_all(Some(seen), now).is_empty(), "{seen} -> {now} shows it again");
             }
         }
     }

@@ -25,21 +25,22 @@ use crate::text::{Face, Text};
 use crate::touch::Area;
 
 /// The feature shown large on the first page when it is among the new ones, in priority order.
-pub const SHOWPIECE: &[&str] = &["while_playing", "headphone_pause", "companion", "lower_screen", "tv_played", "seasons"];
+pub const SHOWPIECE: &[&str] = &["look_100", "pocket_tv_100", "while_playing", "headphone_pause", "companion", "lower_screen", "tv_played", "seasons"];
 
 /// Choices of the registry the tour names as a line only: ScreenScraper is switched on with what it sends in view, on its
 /// own page (Settings › Games › Box art & downloads, the first start's Your games).
 pub const LINE_ONLY: &[&str] = &["screenscraper"];
 
 /// Choices whose preview is the player's own Home with the value chosen, painted by the App (`App::tour_live_preview`),
-/// not a picture of the registry: Seasons shows exactly what the shelf will show, in the look, style and library in use
+/// not a picture of the registry: Your look shows that Home in the look chosen; Seasons shows exactly what the shelf will show, in the look, style and library in use
 /// (on the Mini V2: "the Seasons preview doesn't go along correctly": it showed the decorated sample
 /// cabinet for Off, Lights only and On alike). Without the App's picture (a look Seasons doesn't decorate) the registry's.
-pub const LIVE: &[&str] = &["seasons"];
+pub const LIVE: &[&str] = &["look_100", "seasons"];
 
 /// Choices whose picture shows the value chosen, painted here (`value_picture` / direct adaptive painter): Room
-/// companion's pet, While playing's three lower-screen modes, and Headphone pause's On/Off state.
-pub const BY_VALUE: &[&str] = &["companion", "while_playing", "headphone_pause"];
+/// companion's pet, While playing's three lower-screen modes, Headphone pause's On/Off state, Pocket TV's three modes, and
+/// Your look where the App has no picture of Home.
+pub const BY_VALUE: &[&str] = &["look_100", "pocket_tv_100", "companion", "while_playing", "headphone_pause"];
 
 /// Choices painted directly into the available preview rectangle at native pixels (proportional to every screen
 /// aspect ratio instead of fixed to 620x540).
@@ -72,6 +73,16 @@ pub const MAX_ALSO: usize = 6;
 
 /// What each value of a choice does, one short line under its pills, by feature id (the values' order).
 pub const VALUE_LINES: &[(&str, &[&str])] = &[
+    (
+        "look_100",
+        &[
+            "Cases lined up on a wooden shelf. Pull any case out to see its box art.",
+            "Games lined up on a shelf, showing the selected game's box art.",
+            "One big case at a time, zero clutter.",
+            "List on the left, details on the right.",
+        ],
+    ),
+    ("pocket_tv_100", &["Your handheld sleeps as usual.", "Starts when idle on the charger.", "Starts when idle, on battery for a short while too."]),
     ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens.", "Shows the selected game's box below, to turn with your finger.", "Shows the selected game's achievements."]),
     ("tv_played", &["Shows your saved screenshot on the cabinet TV.", "Shows gameplay previews on the cabinet TV, like unplayed games."]),
     ("seasons", &["Your room stays as it is.", "Only the warm lights, no decorations.", "Lights, a wreath and candles for the season."]),
@@ -106,6 +117,22 @@ pub fn value_picture(f: &Feature, v: usize, light: bool) -> Option<Image> {
     let (w, h) = features::SCREEN;
     let mut px = vec![0u32; (w * h) as usize];
     match f.id {
+        "look_100" => {
+            let theme = *crate::look_settings::Theme::ALL.get(v)?;
+            let mut text = Text::builtin();
+            crate::palette::scoped(if light { 255 } else { 0 }, || {
+                let mut c = Canvas::new(&mut px, w, h);
+                crate::feature_previews::look_choice_with(&mut c, &mut text, theme);
+            });
+        }
+        "pocket_tv_100" => {
+            let mode = *crate::pocket_tv::Mode::ALL.get(v)?;
+            let mut text = Text::builtin();
+            crate::palette::scoped(if light { 255 } else { 0 }, || {
+                let mut c = Canvas::new(&mut px, w, h);
+                crate::feature_previews::pocket_tv_with(&mut c, &mut text, mode);
+            });
+        }
         "companion" => {
             let pet = crate::room_props::Pet::CHOICES.get(v)?.animal();
             crate::palette::scoped(if light { 255 } else { 0 }, || {
@@ -489,6 +516,8 @@ impl UpdateTour {
         let limit = crate::kit::hint_bar_top(c.h) - 16;
         match page {
             Page::Big(i) => self.paint_big(c, text, i, limit, &mut hits),
+            // Alone on a square screen a row left the lower half of the page empty: the choice stands large there too.
+            Page::Pair(l) if l.len() == 1 && c.h >= c.w => self.paint_big(c, text, l[0], limit, &mut hits),
             Page::Pair(l) => self.paint_pair(c, text, &l, limit, &mut hits),
             Page::Also(l) => paint_also(c, text, &l, limit, "Also new"),
         }
@@ -525,7 +554,18 @@ impl UpdateTour {
         let gap_below = if short { 14 } else { 20 };
         let under = gap_below + pill_h + if short { 10 } else { 14 } + note.len() as i32 * note_step + if short { 6 } else { 8 } + place_lines.len() as i32 * crate::type_scale::line(22, if short { 6 } else { 8 });
         let room_h = (limit - under - top).max(0);
-        let (px, py, pw, ph) = big_preview_rect(c.w, top, limit, under, f.id);
+        // The player's own Home keeps its screen's shape and takes the whole room: in the previews' box a wide one was small.
+        let own_home = match self.live.get(&(i, now, pal().is_light())) {
+            Some(Some(full)) if f.id == "look_100" && full.w > 0 && full.h > 0 => Some((full.w as i32, full.h as i32)),
+            _ => None,
+        };
+        let (px, py, pw, ph) = match own_home {
+            Some((sw, sh)) if room_h >= 120 => {
+                let (pw, ph) = if w * sh > room_h * sw { (room_h * sw / sh, room_h) } else { (w, w * sh / sw) };
+                (MARGIN + (w - pw) / 2, top + (room_h - ph) / 3, pw, ph)
+            }
+            _ => big_preview_rect(c.w, top, limit, under, f.id),
+        };
         crate::shares::mark("tour-preview-room", MARGIN, top, w, room_h);
         if ph > 0 {
             crate::shares::mark("tour-preview", px, py, pw, ph);
@@ -539,8 +579,13 @@ impl UpdateTour {
         } else if ph > 0 && f.id == "headphone_pause" {
             crate::feature_previews::headphone_pause_in(c, text, (px, py, pw, ph), now != 0);
         } else if ph > 0 {
-            let img = self.preview(i, text, pw, ph, false).clone();
-            c.blit_scaled(&img, px, py, pw, ph);
+            // Home has the page's own ground: a frame says where that screen ends.
+            let edge = if own_home.is_some() { 3 } else { 0 };
+            if edge > 0 {
+                c.rect(px, py, pw, ph, pal().quiet);
+            }
+            let img = self.preview(i, text, pw - 2 * edge, ph - 2 * edge, false).clone();
+            c.blit_scaled(&img, px + edge, py + edge, pw - 2 * edge, ph - 2 * edge);
         }
         if let Some(label) = preview_label(f, now).filter(|_| ph > 0 && !self.shows_live(i)) {
             let badge = format!("Preview: {label}");
@@ -650,7 +695,7 @@ impl UpdateTour {
                 }
                 let place = format!("Change it later in {}.", f.place_here());
                 let pstep = crate::type_scale::line(20, 6);
-                let plines = text.wrap_prose_at_most(Face::Body, 20, &place, tw, 2);
+                let plines = text.wrap_prose_at_most(Face::Body, 20, &place, tw, 3);
                 if ny + plines.len() as i32 * pstep <= limit {
                     for l in &plines {
                         ny += pstep;
@@ -1175,7 +1220,7 @@ mod tests {
                 .filter(|(_, f)| {
                     newer(f.since, "0.11.2")
                         && !newer(f.since, "0.12.0")
-                        && features::in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt)
+                        && features::in_this_build_for(f, android, android_second, lower_play, two_screens_linux, has_bt, false)
                 })
                 .map(|(i, _)| i)
                 .collect()
@@ -1287,6 +1332,67 @@ mod tests {
             t.lower_preview(),
             LowerTourPreview::Companion { feature_id: None, title: "Also new", step: 2, total: 3, .. }
         ));
+    }
+
+    /// 0.12 to 1.0: Your look large, Pocket TV as the row, six lines at most; every choice starts on what is set and A through
+    /// every page changes nothing, so a Shelf stays a Shelf.
+    #[test]
+    fn upgrade_to_1_0_0_keeps_the_look_and_pocket_tv_until_they_are_changed() {
+        use crate::look_settings::Theme;
+        use crate::pocket_tv::Mode;
+        let due = features::due_all(Some("0.12.1"), "1.0.0");
+        let p = pages(&due);
+        assert_eq!(p[..2], [Page::Big(idx("look_100")), Page::Pair(vec![idx("pocket_tv_100")])], "{:?}", ids(&due));
+        assert!(matches!(&p[2..], [Page::Also(l)] if (4..=MAX_ALSO).contains(&l.len())), "{p:?}");
+        for (theme, tv, want) in [
+            (Theme::Shelf, Mode::Off, ["Shelf", "Off"]),
+            (Theme::Split, Mode::Charging, ["Split", "While charging"]),
+            (Theme::Big, Mode::Always, ["Easy", "Always"]),
+            (Theme::Cabinet, Mode::Off, ["Cabinet", "Off"]),
+        ] {
+            let s = Switches { theme, pocket_tv: tv, ..Switches::default() };
+            let mut t = UpdateTour::new("1.0.0", &due, s.clone()).expect("the 1.0.0 tour");
+            assert_eq!([shown(&t, "look_100"), shown(&t, "pocket_tv_100")], want);
+            assert_eq!([t.press(Button::East), t.press(Button::East), t.press(Button::East)], [Out::Stay, Out::Stay, Out::Done]);
+            assert!(t.take_switches().is_none(), "A alone switched something");
+            assert_eq!(t.switches, s);
+        }
+        // A choice changes only itself, and the ends stay.
+        let mut t = UpdateTour::new("1.0.0", &due, Switches { theme: Theme::Shelf, ..Switches::default() }).unwrap();
+        t.press(Button::Left);
+        assert_eq!(t.take_switches().map(|s| (s.theme, s.pocket_tv)), Some((Theme::Cabinet, Mode::Off)));
+        t.press(Button::Left);
+        assert!(t.take_switches().is_none(), "Cabinet is the first look");
+        t.press(Button::East);
+        t.press(Button::Left);
+        assert!(t.take_switches().is_none(), "Off is Pocket TV's first value");
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| (s.theme, s.pocket_tv)), Some((Theme::Cabinet, Mode::Charging)));
+        // Coming from an older version the two still lead, and there are never more than three choices.
+        let old = pages(&features::due_all(Some("0.8.3"), "1.0.0"));
+        assert_eq!(old[0], Page::Big(idx("look_100")));
+        assert!(matches!(&old[1], Page::Pair(l) if l.len() == 2 && l[0] == idx("pocket_tv_100")), "{old:?}");
+    }
+
+    /// The names and lines of the 1.0 choices are those of their Settings pages, in their order, and each value has a picture
+    /// of its own.
+    #[test]
+    fn the_1_0_choices_say_and_show_what_their_settings_do() {
+        use crate::look_settings::Theme;
+        use crate::pocket_tv::Mode;
+        let (look, tv) = (&FEATURES[idx("look_100")], &FEATURES[idx("pocket_tv_100")]);
+        assert_eq!(names(look), Theme::ALL.map(|t| t.name()));
+        assert_eq!((0..4).filter_map(|i| value_line(look, i)).collect::<Vec<_>>(), Theme::ALL.map(|t| t.blurb()));
+        assert_eq!(names(tv), Mode::ALL.map(|m| m.label()));
+        for f in [look, tv] {
+            for light in [false, true] {
+                let pics: Vec<Image> = (0..names(f).len()).map(|v| value_picture(f, v, light).expect("a picture")).collect();
+                for (a, b) in (0..pics.len()).flat_map(|a| (0..a).map(move |b| (a, b))) {
+                    let differ = pics[a].px.iter().zip(&pics[b].px).filter(|(p, q)| p != q).count();
+                    assert!(differ > pics[a].px.len() / 200, "{}: {} and {} look alike ({differ} pixels)", f.id, names(f)[a], names(f)[b]);
+                }
+            }
+        }
     }
 
     /// Geometry & pixel guard: on 1920x1080 and 1280x720, the adaptive previews for `while_playing` and

@@ -12,6 +12,11 @@ pocket-ui/{s} ({s}){s} rcheevos/{s}
 raRequest
 raDownload
 
+# src/achievements/lookup.rs, src/app_achievements.rs: why a lookup got no answer (`Miss::Unanswered`), never painted
+no progress list
+can't read the file: {s}
+signed in as someone else
+
 # src/achievements/rocknix.rs
 Enabled = False
 the RetroAchievements mark
@@ -90,6 +95,8 @@ shown front
 series cover's cases
 film halves
 shelf tile
+shelf tile's columns
+{s} {s}x {s} ms
 posed spine
 
 # src/app_curator.rs
@@ -337,6 +344,9 @@ Button W
 Button N
 
 # src/fan_curve.rs
+cooling {s} {s}
+no thermal sensors for the fan
+the cooling device can't be written
 park {s} {s}
 trip {s} {s}
 off-below {s} {s} {s}
@@ -419,6 +429,13 @@ systemList
 <systemList>
 missing system name or ROM folder
 
+# src/rewind_recorder.rs: log lines
+rewind: {s}
+its thread ended
+no memory for its history
+no thread for it: {s}
+rewind check: {s} frames came back identical, {s} differed
+rewind: {s} states ({s} from run-ahead), serialize {s} ms each (max {s} ms), on its own thread {s} ms (max {s} ms), every {s}. refresh, left out {s} (game heavy) + {s} (thread busy), history {s} states over {s} refreshes in {s} MB{s}
 # src/library_cache.rs: a log line (the rescan that kept the list on screen)
 the system list can't be read
 
@@ -506,6 +523,7 @@ no record of how the last game ended
 ROCKNIX 20261001
 ROCKNIX main 8b70f69
 ROCKNIX 20261001 and main 8b70f69
+ROCKNIX next (kwin-env)
 {s} of the new system can't be read to check it
 glibc {s} in the new system
 no {s} core in the new system; the copy in /storage/cores plays {s}
@@ -595,6 +613,24 @@ the lid is open
 input during the transition
 input during failed suspend
 sleep: cancelled {s} before command
+sleep: saved {s}
+sleep: synced
+sleep: synced (the card didn't finish in time)
+none (no game)
+none (this emulator has no save for sleep)
+failed (the game stays in memory; a power loss falls back to its last save)
+state saved
+no state saved
+pocket_quiet on
+pocket_quiet off
+baseos-suspend --recover
+sleep: not suspended, the screen bridge didn't confirm that it stopped drawing; {s}
+sleep: not suspended, bridge quiet expired before command; {s}
+sleep: the screen, lights and radios of the suspend that failed are on
+sleep: the recovery after the suspend that failed ended with {s}: {s}
+sleep: the recovery after the suspend that failed: {s}
+sleep: suspend blocked by a logind sleep inhibitor
+sleep: couldn't run suspend: {s}
 back from deep sleep
 @DEFAULT_SINK@
 a stick
@@ -731,6 +767,16 @@ Enhancements
 # src/play_log.rs
 not a play log
 version {s} (this pocket-ui reads {s})
+earlier sessions could not be written yet
+the card took no more
+larger than a play log gets
+not a play log this version reads
+damaged at byte {s}
+the play log's writer is gone
+the play log is still being written
+more in it than a play log holds
+number {s} is out of range
+{s} is a link or no file
 
 # src/port_perf.rs
 ; performance {s} not applied
@@ -889,6 +935,8 @@ re:^The panel shows {s} pictures a second at {s}×{s}\. {s} draws
 # More log lines, other programs' words, and what goes to the browser
 other (marquee, toast, OSD, ...)
 no time left
+not a socket's path
+nobody took the connection in time
 pocket-ui was started before in this boot (a crash, an update or a restart)
 {s}'s libraries could not be read ({s}), they were not checked
 {s} {s} {s}, which the new system doesn't have
@@ -1065,6 +1113,7 @@ Only pocket-ui itself can restart pocket-ui.
 Not charging
 
 # src/report.rs (the report's own files, never painted)
+pocket_ui = {s} (commit {s})
 Alias
 from the Store
 versions, device, uptime, battery, temperatures, free space, the last crash
@@ -1126,6 +1175,8 @@ lid {s}  src {s}
 the lid
 the swivel
 something must not be interrupted
+on the charger
+a download is under way
 the setup is open
 the power menu is open
 a save is being written
@@ -1571,7 +1622,7 @@ invalid BIOS data release
 # 0.3.1 release check: log/report and command-line texts, never painted
 TrimUI Smart Pro (NextUI)
 usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null]
-usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take] [--turn cw|ccw] [--panel WxH]
+usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH]
 the screen is {s}x{s}, this board's panel is {s}x{s}
 
 # src/app_where.rs, app_curator.rs, app_kids.rs, game_card.rs: stable page/painter
@@ -1774,6 +1825,8 @@ ppsspp-no-xbrz.patch, ppsspp-pause-drain.patch
 unmuted: {s} sound(s) waited {s} ms for the mute answer
 open: kept warm
 close: muted
+close: audio route changed
+open: route changed
 open: ring changed
 close: quiet
 cut: {s}
@@ -1978,8 +2031,9 @@ unknown converter
 (no dump)
 re:^Plug PCM: Soft volume PCM
 re:^Plug PCM: Rate conversion PCM \(44100, sformat=S16_LE\)
-# src/update/brick.rs: a file name the dArkOS update must hold (checked, never shown)
+# src/update/brick.rs: file names the dArkOS and BaseOS updates must hold (checked, never shown)
 DARKOS-PORT
+BASEOS-PORT
 # …and in French.
 Accept-Language: fr-FR,fr;q=0.9,en;q=0.7
 # French: the Brick wording tests and the time zone cities (src/i18n.rs, src/timezone.rs).
@@ -2375,6 +2429,49 @@ SM8250
 # src/brick_gl.rs (log lines of the vendor's EGL)
 pbuffer: EGL error 0x{s}
 eglMakeCurrent: EGL error 0x{s}
+libraries loaded ({s}, {s})
+DRM/GBM display
+GBM render device
+eglGetPlatformDisplayEXT
+no eglGetPlatformDisplayEXT display; eglGetDisplay(gbm device)
+no config with the native visual of {s}
+GBM format {s}
+no pbuffer config; surfaceless
+no pbuffer ({s}); surfaceless
+context current on a {s} {s}
+context without a surface
+
+# src/brick_gbm.rs (log lines and the symbol names of libdrm and libgbm)
+no connected connector with a mode among {s}
+no CRTC for connector {s}
+the panel's mode is {s}x{s}, portrait for a {s}x{s} screen: the panel is not turned
+the panel's mode is {s}x{s}, the screen {s}x{s}: the surface takes the mode's size
+gbm_surface_lock_front_buffer: no buffer
+drmModeSetCrtc: errno {s}
+drmModePageFlip: errno {s}, then drmModeSetCrtc: errno {s}
+drmModePageFlip: errno {s}
+drmModeGetResources
+drmModeFreeResources
+drmModeGetConnector
+drmModeFreeConnector
+drmModeGetEncoder
+drmModeFreeEncoder
+drmModeGetCrtc
+drmModeFreeCrtc
+drmModeSetCrtc
+drmModeAddFB
+drmModeRmFB
+drmModePageFlip
+drmHandleEvent
+drmSetMaster
+drmDropMaster
+drmModeGetResources: {s}
+GBM from {s}
+drmSetMaster: {s} (another program may hold the display)
+gbm_surface_create {s}x{s} {s}
+drmModeAddFB {s}x{s} {s}: errno {s}
+{s}; using {s} without the display
+GBM render device from {s}
 
 # src/brick_gles.rs (the direct way's log lines and pocket-fb's IPC commands)
 pocket_port end {s}
@@ -2428,6 +2525,8 @@ not inside the manuals' folder
 
 # src/app_screenscraper.rs
 pictures shown changed
+pending rerun
+after box art download
 
 # src/startup.rs (the N64 start watch: a phase name in the log)
 process start
@@ -2733,6 +2832,7 @@ MINILOONG
 Monsters
 Mini
 Flip
+Duo
 Nova
 Two
 Demo
@@ -2994,7 +3094,6 @@ Pixel Aspect
 Uncorrected
 6 button pad
 # src/android_save_mirror.rs: internal emulator path fragments and io::Error reasons
-SAVEDATA
 sdmc/Nintendo 3DS
 symlink at root
 root is not a directory
@@ -3044,6 +3143,11 @@ save pair length changed
 non-UTF8 save name
 invalid PSP relative file
 PSP save file size mismatch
+PSP save slot too deep
+non-UTF-8 entry in PSP save slot
+PSP save slot directory loop
+unsupported entry in PSP save slot
+PSP save slot changed since scan
 missing name
 
 # src/fsutil.rs (dirfd internal io::Error reasons, never shown)
@@ -3112,3 +3216,432 @@ the copy of {s} differs
 ff-switch on
 ff-switch off
 glDiscardFramebufferEXT
+ANBERNIC-keys
+hdmi output(
+# BaseOS log lines: pocket-fb's screen geometry check, the start time mark, and the first failed ALSA open with its reason
+line length {s} is shorter than a row ({s}), and {s} rows of {s} bytes at offset {s}x{s} do not fit {s} bytes
+{s}: unusable screen geometry: {s}
+at uptime {s}s
+set up
+(busy: another program has the sound chip)
+(not implemented by this kernel)
+(no such device or ALSA config)
+audio: ALSA could not {s} "{s}": error {s}{s}
+the screen is {s}x{s}
+{s} bits per pixel, the copy writes {s}
+{s} rows of {s} bytes at offset {s}x{s} do not fit {s} bytes
+usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]
+# The report's README.txt lines for the card's own logs (English file in the zip, never shown)
+the card's start log: the start, sound, Wi-Fi and TV output before and around pocket-ui
+every step of Bluetooth's start and stop, with the reason when it did not start
+# blueMSX BIOS relative paths checked on disk (src/brick_profile.rs)
+Machines/Shared Roms/MSX.rom
+Machines/COL - ColecoVision/coleco.rom
+
+# Living Box Backs: snapshot proper names, PS1 serials, internal pip codes
+Cloud
+Blaziken
+Swampert
+Gardevoir
+Metagross
+Ampharos
+Gyarados
+Marle
+Frog
+Paula
+Jeff
+Poo
+Locke
+Edgar
+Celes
+Tifa
+Barret
+Cosmo Canyon
+SCUS94163
+SCUS94164
+SCUS94165
+SCES00867
+SCES10867
+SCES20867
+Final Fantasy VII (Europe)
+Fi
+Sp
+Sh
+Go
+Gy
+Ch
+Ic
+Wa
+Pl
+Va
+Gr
+Lo
+Guides
+lowerMaps
+lowerGuideFiles
+lowerBookmark
+lowerGameKey
+< {s}
+no connector
+closed ahead of a full queue
+closed ahead of queued messages
+missing asoundrc
+missing the gpsp core
+not runnable
+hwroot/usr/bin/volume can't run
+missing hwroot/usr/bin/
+usb (alsa)
+hasWood
+hasWallpaper
+activeCustom
+activeLabel
+maxThemes
+maxFrames
+{s}.{s} on {s}: {s} -> {s} ({s}:1)
+{s}.spine under chalk: {s} -> {s} ({s}:1)
+{s}.select under ink: {s} -> {s} ({s}:1)
+{s}.pill under dust: {s} -> {s} ({s}:1)
+cabinet.card_ink on card: {s} -> {s} ({s}:1)
+{s}.keycap on void: {s} -> {s} ({s}:1)
+{s}.band on void: {s} -> {s} ({s}:1)
+{s}.split_bg on void: {s} -> {s} ({s}:1)
+DP-1
+DockMode
+# src/pocket_tv.rs
+awakeHold
+Advance Wars 2: Black Hole Rising
+pair publish aborted
+pocket-ui library migration
+invalid cover size
+source cover length changed
+unreadable jpeg cover
+existing library
+scanLibrary
+readPickedSave
+invalid staging path
+SAF read bridge failed: {s}
+empty SAF save
+SAF permission lost
+SAF save too large
+staging target already existed
+SAF read failed: {s}
+Android JNI SAF reader is unavailable on this platform
+root directory identity changed
+subdirectory identity changed
+destination directory identity changed
+missing source filename
+missing SRAM filename
+missing RTC filename
+PSP unit has no SRAM
+path must be absolute
+non-normal path component
+destination ancestor identity changed
+ancestor prefix mismatch
+non-plain relative destination
+missing card save filename
+Target data file {s} is not a regular file.
+Could not inspect data folder: {s}
+Could not back up {s}: {s}
+Could not write {s}: {s}
+The browser did not say how large the bundle is.
+The uploaded migration bundle is empty.
+The migration bundle is too large (maximum 64 MiB).
+Could not stage the uploaded bundle: {s}
+Could not save uploaded bundle: {s}
+Could not flush uploaded bundle: {s}
+Could not open storage folder: {s}
+Could not open saves folder: {s}
+Could not create staging folder: {s}
+Could not open staging folder: {s}
+Existing saves could not be backed up, so nothing was changed: {s}
+Existing saves could not be backed up completely, so nothing was changed.
+A game started during restore.
+Could not prepare save folder: {s}
+Could not restore save pair for {s}.
+Could not restore save {s}.
+Could not open data folder: {s}
+Could not prepare data folder: {s}
+That file is not a valid ZIP archive.
+Could not read the uploaded bundle: {s}
+Split ZIP archives are not supported.
+Unsupported ZIP archive format.
+The bundle contains too many files (limit is {s}).
+The ZIP directory is damaged.
+The bundle contains a non-UTF-8 file name.
+Encrypted ZIP archives are not supported.
+Unsupported ZIP compression method.
+ZIP64 archives are not supported.
+Symlinks are not allowed in a migration bundle.
+Special file entries are not allowed in a migration bundle.
+A ZIP entry header is out of bounds.
+A ZIP entry header is damaged.
+A ZIP entry header does not match the directory.
+A ZIP entry extends past the end of the archive.
+A file inside the bundle is too large.
+Unpacked bundle size exceeds the safety limit.
+A compressed file in the bundle is damaged.
+A file inside the bundle does not match its declared size.
+A file inside the bundle failed its checksum.
+Restore stopped before applying any changes.
+Refused path outside migration allowlist: {s}
+Malformed directory entry in bundle.
+Duplicate entry in bundle: {s}
+Refused save path outside allowlist: {s}
+Refused data path outside allowlist: {s}
+Entry {s} exceeds the maximum allowed file size.
+Unpacked bundle size exceeds the 256 MiB safety limit.
+Unsupported migration bundle version ({s}).
+data/{s} is not valid JSON.
+Could not inspect save folder: {s}
+Target {s} is not a regular file.
+Could not read existing {s}: {s}
+Existing {s} is unexpectedly large.
+Could not open folder: {s}
+Target folder is invalid or unsafe: {s}
+Could not create uploads folder: {s}
+Could not access uploads folder: {s}
+Uploads folder is not a regular directory.
+Could not resolve uploads folder: {s}
+Could not inspect destination folder: {s}
+Non-UTF-8 destination filename.
+Could not stage existing save {s}: {s}
+Could not stage save file: {s}
+Could not flush staged save: {s}
+Could not finalize staged save: {s}
+Could not stage data file: {s}
+Could not flush staged data file: {s}
+Could not finalize staged data file: {s}
+Could not validate staged data/{s}: {s}
+Existing data file {s} exceeds the 4 MiB safety limit and cannot be backed up safely.
+Could not stage rollback for {s}: {s}
+Could not record rollback handle: {s}
+Another migration restore is already running.
+Could not read staged data/{s}: {s}
+Files were restored on disk, but pocket-ui could not reload them live ({s}). Restart pocket-ui before changing settings.
+Could not open the data folder for export: {s}
+Could not inspect the data folder for {s}: {s}
+Could not open data/{s} for export: {s}
+data/{s} exceeds the 4 MiB migration bundle file limit.
+Refused symlinked data/{s} folder during export.
+Could not verify data/{s}: {s}
+Could not read data/{s}: {s}
+Refused symlinked folder data/{s} during export.
+Could not open data/{s}: {s}
+Some save folders could not be read, so the migration bundle was not exported.
+Could not open save folder: {s}
+Refused symlinked folder while exporting saves/{s}.
+Could not open folder for saves/{s}: {s}
+Could not inspect saves/{s}: {s}
+Could not open saves/{s} for export: {s}
+saves/{s} exceeds the 64 MiB migration bundle file limit.
+Could not build the migration manifest.
+The migration manifest exceeds the maximum allowed size.
+Your migration bundle has too many files ({s}; limit is {s}).
+Your migration bundle is too large for one ZIP.
+Your migration bundle exceeds the 256 MiB unpacked import limit.
+Your migration bundle exceeds the 64 MiB import size limit (including ZIP headers).
+data/{s} is invalid: {s}
+not valid UTF-8
+contains NUL byte
+does not match core-options schema
+expected a JSON object
+volume is out of range
+haptics step is out of range
+shelf limit is out of range
+not on the migration data allowlist
+A file inside the bundle is truncated.
+Could not stage bundle entry: {s}
+A compressed file in the bundle is truncated.
+ZIP entry name too long
+pinned entry is not a regular file
+file grew while streaming ZIP
+file size changed while streaming ZIP
+{s} must be a JSON object
+Could not prepare rollback handle: {s}
+Could not publish {s}: {s}
+Could not sync folder for {s}: {s}
+{s} exceeds the 4 MiB migration bundle file limit.
+Could not read {s} for export: {s}
+{s} changed while preparing the migration bundle.
+Could not rewind {s} for export: {s}
+unsupported game setting key '{s}'
+invalid value for game setting '{s}'
+invalid core name in CoreOptionsFile
+invalid rom path in CoreOptionsFile
+unsupported core option underlay key '{s}'
+an address in CoreOptionsFile
+unsupported core option key '{s}'
+a value the core doesn't offer for '{s}'
+unsupported control mapping key '{s}'
+path is outside allowed game-settings/core-options layout
+unsupported settings subdirectory
+Could not read {s}: {s}
+Could not parse {s}: {s}
+# Classic save readers (serials, release names, pip codes)
+SLUS00067
+SLUS00067GHA
+SLES00524
+SLUS00892
+SLUS00908
+SLUS00909
+SLUS00910
+SLES02080
+SLES12080
+SLES22080
+SLES32080
+SCES02080
+SCES12080
+SCES22080
+SCES32080
+SLES02081
+SLES12081
+SLES22081
+SLES32081
+SLES02082
+SLES12082
+SLES22082
+SLES32082
+SLES02083
+SLES12083
+SLES22083
+SLES32083
+SLES02084
+SLES12084
+SLES22084
+SLES32084
+SLUS01251
+SLUS01295
+SLUS01296
+SLUS01297
+SLES02965
+SLES12965
+SLES22965
+SLES32965
+SLES02966
+SLES12966
+SLES22966
+SLES32966
+SLES02967
+SLES12967
+SLES22967
+SLES32967
+SLES02968
+SLES12968
+SLES22968
+SLES32968
+SLES02969
+SLES12969
+SLES22969
+SLES32969
+SCUS94221
+SCUS94154
+SCES00967
+SCUS94228
+SCUS94228CE
+SCES01438
+SLUS00594
+SLUS00776
+SLUS80594
+SLES01370
+SLES11370
+SLES01506
+SLES11506
+SLES01507
+SLES11507
+SLES01508
+SLES11508
+SLES01734
+SLES11734
+SLUS00421
+SLUS00592
+SLUS00748
+SLUS00756
+SLES00972
+SLES10972
+SLES00973
+SLES10973
+SLES00974
+SLES10974
+SLES00975
+SLES10975
+SLES00976
+SLES10976
+Wi
+Ma
+Tu
+Castlevania - Symphony of the Night (USA)
+Castlevania - Symphony of the Night (Europe)
+Final Fantasy VIII (USA)
+Final Fantasy VIII (Europe, Australia)
+Final Fantasy VIII (France)
+Final Fantasy VIII (Germany)
+Final Fantasy VIII (Italy)
+Final Fantasy VIII (Spain)
+Final Fantasy IX (USA)
+Final Fantasy IX (Europe)
+Final Fantasy IX (France)
+Final Fantasy IX (Germany)
+Final Fantasy IX (Italy)
+Final Fantasy IX (Spain)
+Final Fantasy Tactics (USA)
+Crash Bandicoot 2 - Cortex Strikes Back (USA)
+Crash Bandicoot 2 - Cortex Strikes Back (Europe) (En,Fr,De,Es,It)
+Spyro the Dragon (USA)
+Spyro the Dragon (Europe) (En,Fr,De,Es,It)
+Metal Gear Solid (Europe)
+Metal Gear Solid (France)
+Metal Gear Solid (Germany)
+Metal Gear Solid (Italy)
+Metal Gear Solid (Spain)
+Resident Evil 2 (USA)
+Resident Evil 2 (USA) (DualShock Ver.)
+Resident Evil 2 (Europe)
+Resident Evil 2 (France)
+Resident Evil 2 (Germany)
+Resident Evil 2 (Italy)
+Resident Evil 2 (Spain)
+Sonic & Knuckles + Sonic The Hedgehog 3 (USA) (Lock-On)
+Sonic & Knuckles + Sonic 3 (Europe) (Lock-On)
+Sonic & Knuckles + Sonic The Hedgehog 3 (Japan, Korea) (En) (Lock-On)
+Castlevania - Aria of Sorrow (USA)
+Castlevania - Aria of Sorrow (Europe) (En,Fr,De)
+Secret of Mana (USA)
+Secret of Mana (Europe)
+Secret of Mana (Europe) (Rev 1)
+Secret of Mana (Germany)
+Secret of Mana (France)
+Secret of Mana (France) (Rev 1)
+Legend of Zelda, The (USA)
+Legend of Zelda, The (USA) (iNES)
+Legend of Zelda, The (USA) (Rev 1)
+Legend of Zelda, The (USA) (Rev 1) (iNES)
+Legend of Zelda, The (Europe)
+Legend of Zelda, The (Europe) (iNES)
+Legend of Zelda, The (Europe) (Rev 1)
+Legend of Zelda, The (Europe) (Rev 1) (iNES)
+Super Mario Land 2 - 6 Golden Coins (USA, Europe)
+Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 1)
+Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 2)
+Advance Wars (USA)
+Advance Wars (USA) (Rev 1)
+Advance Wars (Europe) (En,Fr,De,Es)
+
+# src/web/migration_bundle.rs
+Could not read the PSP save {s}: {s}
+The PSP save {s} holds more than plain files.
+Target {s} is not a folder.
+Could not restore the PSP save {s}: {s}
+Could not restore the PSP save {s}.
+Target {s} is not a regular {s}.
+{s} on this device is a link, so nothing was changed.
+Could not stage data/{s}: {s}
+The play history can't be added to the one here, so nothing was changed: {s}
+Could not add the play history: {s}
+
+# src/migration_data.rs
+a JSON value
+a key is there twice
+
+# src/shutdown_log.rs
+the card hangs and enough lines wait for it
+the log's writer ended

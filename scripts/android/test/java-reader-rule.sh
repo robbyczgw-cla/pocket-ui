@@ -21,8 +21,8 @@ Path(sys.argv[1]).write_text('\n'.join(sources) + '\n')
 PYTHON
 javac --release 8 -d "$reader_test_dir/classes" "@$reader_test_dir/java-sources" \
   android/java/xyz/pocketui/app/{GameCopy,GameDirect,SaveBackup,SaveCopy,UpdateInstaller,Views,NetworkRule}.java \
-  android/java/xyz/pocketui/app/{PadChord,PadMenu,HandheldProfile,EmulatorKeys,EmulatorIntents,PressGate,FrontApp,TargetKey,LaunchNote,PressSlot,ExtrasJournal,RunningGame,RootMark,FileAccess,ContinueFeed,DisplayGuard,BackDedupe,PlayerSlot}.java \
-  scripts/android/test/{GameDirectTest,GameCopySetTest,JavaReaderRule,ViewsTest,ExtrasKeysTest,EmulatorIntentsTest,ContinueFeedTest,UpdateSignerTest,DisplayGuardTest,BackDedupeTest,PlayerSlotTest}.java
+  android/java/xyz/pocketui/app/{PadChord,PadMenu,HandheldProfile,EmulatorKeys,EmulatorIntents,PressGate,FrontApp,TargetKey,LaunchNote,PressSlot,ExtrasJournal,RunningGame,RootMark,FileAccess,ContinueFeed,DisplayGuard,BackDedupe,PlayerSlot,InputRoster}.java \
+  scripts/android/test/{GameDirectTest,GameCopySetTest,JavaReaderRule,ViewsTest,ExtrasKeysTest,EmulatorIntentsTest,ContinueFeedTest,UpdateSignerTest,DisplayGuardTest,BackDedupeTest,PlayerSlotTest,InputRosterTest}.java
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.JavaReaderRule --seeds "$reader_test_dir/seeds"
 "$reader_test_dir/corpus" "$reader_test_dir/faults" "$reader_test_dir/seeds"
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.GameDirectTest
@@ -43,6 +43,8 @@ java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.DisplayGuardTest
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.BackDedupeTest
 # Android :player lifecycle: relaunching a game tears down a parked background PlayerActivity and releases its lock.
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.PlayerSlotTest
+# Android 8/9 (API 26-28): gamepad roster formatting must not call InputDevice.isExternal() below API 29.
+java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.InputRosterTest
 # The lower screen companion while playing (LowerManualView): its rules, page folders and translated words.
 bash scripts/android/test/lower-manual-pager.sh
 python3 -I scripts/android/test/run-java-reader-rule.py "$reader_test_dir/classes" "$reader_test_dir/faults"

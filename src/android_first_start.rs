@@ -9,7 +9,7 @@
 //!   has a system's folder by a name ES-DE, Daijisho or ROCKNIX use (`document_library::system`). Without the right to
 //!   read files there (no All files access) Android still lists the folders: the systems are known, their games not
 //!   (`games: None`).
-//! - **Apps** (`app_offers`): for each system pocket-ui's player doesn't have (PS2, GameCube / Wii, 3DS, Xbox), the
+//! - **Apps** (`app_offers`): for each system pocket-ui's player doesn't have (PS2, GameCube / Wii, 3DS, Xbox, arcade), the
 //!   first installed app that takes it, unless one is chosen already. Taking an offer is the same choice as Settings →
 //!   Plays with (`take_offers`, `plays_with` in launcher.json).
 //! - **BIOS** (`missing_bios`): Saturn needs one; PlayStation and Dreamcast play without and only say where one goes.
@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(rows, ["Azahar (Nintendo 3DS)", "ARMSX2 (PlayStation 2)", "Dolphin Emulator (GameCube)"]);
         // Systems without games get no offer, however many apps are installed (RetroArch takes many).
         assert!(app_offers(&p, &Map::new(), &["gba"]).is_empty());
-        let ra = phone(r#"{"retroarch:clownmdemu": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}], "retroarch:mame": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}]}"#);
+        let ra = phone(r#"{"retroarch:clownmdemu": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}], "retroarch:fbneo": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}]}"#);
         assert!(app_offers(&ra, &Map::new(), &["segacd"]).is_empty(), "Sega CD plays in pocket-ui via PicoDrive");
         let neogeo = app_offers(&ra, &Map::new(), &["neogeo"]);
         assert_eq!(neogeo.len(), 1);

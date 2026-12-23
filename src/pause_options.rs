@@ -457,8 +457,14 @@ pub fn picture_max_rows_for(system: &str, core: Option<&str>, range: Option<crat
     let Some(group) = GROUPS.iter().find(|g| g.name == "Picture") else { return 0 };
     let shown: Vec<_> = group.settings.iter().filter(|s| picture_row_shown(s.key, system, core, range)).collect();
     let mut under: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for s in shown.iter().filter_map(|s| s.shown_when) {
-        *under.entry(s).or_default() += 1;
+    for s in &shown {
+        if let Some(when) = s.shown_when {
+            *under.entry(when).or_default() += 1;
+        }
+        // On GBA, LCD colours also shows alongside pt_strength under Look = Pixel Transparency.
+        if s.key == "lcd_colour" {
+            *under.entry((crate::option_table::LOOK, "pixeltrans")).or_default() += 1;
+        }
     }
     // Rows under different rows show together (LCD colours under the Look, a finish under the frame): the largest set
     // under each row, added up.
@@ -611,13 +617,14 @@ mod tests {
         assert_eq!(keys("gb", &[("frame", "pocket")]), ["scaling", "look", "frame", "frame_pocket"]);
         assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "grid")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
         assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "simpletex")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
-        assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "pixeltrans")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
+        assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "pixeltrans")]), ["scaling", "look", "pt_strength", "lcd_colour", "frame", "frame_clamshell"]);
+        assert_eq!(keys("gb", &[("frame", "brick"), ("effect", "pixeltrans")]), ["scaling", "look", "pt_strength", "frame", "frame_brick"]);
         assert_eq!(keys("snes", &[("effect", "grid")]), ["scaling", "look", "frame"], "no LCD grid on a TV console");
         assert_eq!(keys("snes", &[("effect", "simpletex")]), ["scaling", "look", "frame"], "no SimpleTex on a TV console");
         assert_eq!(keys("snes", &[("effect", "pixeltrans")]), ["scaling", "look", "frame"], "no Pixel Transparency on a TV console");
         let looks = |system: &str| setting_choices(crate::option_table::LOOK, system, None).iter().map(|c| c.value).collect::<Vec<_>>();
         assert_eq!(looks("gba"), ["clean", "smooth", "soft", "bloom", "lcd", "simpletex", "pixeltrans"]);
-        assert_eq!(looks("snes"), ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "trinitron"]);
+        assert_eq!(looks("snes"), ["clean", "smooth", "soft", "bloom", "phosphor", "scanlines", "oldtv", "trinitron"]);
         for system in ["gba", "gb", "snes", "psx", "nds"] {
             for key in ["scaling", crate::option_table::LOOK, "frame"] {
                 let mut values = BTreeMap::new();
@@ -640,7 +647,7 @@ mod tests {
             }
         }
         let mut values = BTreeMap::new();
-        for (k, v) in setting_step(crate::option_table::LOOK, "snes", None, &values, 5) {
+        for (k, v) in setting_step(crate::option_table::LOOK, "snes", None, &values, 6) {
             values.insert(k.to_string(), v);
         }
         assert_eq!((values["sharpness"].as_str(), values["effect"].as_str()), ("crisp", "crt"), "Old TV writes Linux's pair");
@@ -1010,7 +1017,9 @@ mod tests {
         let cases: Vec<(&str, Vec<(&str, &str)>, Option<crate::render_scale::Range>)> = vec![
             ("gba", vec![("frame", "clamshell"), ("effect", "grid"), ("lcd_colour", "on")], None),
             ("gba", vec![("frame", "clamshell"), ("effect", "simpletex"), ("lcd_colour", "on")], None),
+            ("gba", vec![("frame", "clamshell"), ("effect", "pixeltrans"), ("pt_strength", "authentic"), ("lcd_colour", "on")], None),
             ("snes", vec![("effect", "trinitron")], None),
+            ("snes", vec![("effect", "phosphor")], None),
             ("gba", vec![("frame", "wide")], None),
             ("gb", vec![("frame", "pocket")], None),
             ("gb", vec![("frame", "brick")], None),

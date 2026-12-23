@@ -542,6 +542,7 @@ mod watch {
             let mut state = State::new(SETTLE);
             state.lines = tv_lines_for(crate::device::current().model);
             state.on_panel_return = schedule_audio_recovery;
+            state.on_tv_connect = schedule_hdmi_audio_route;
             let mut wait = Duration::from_secs(1);
             loop {
                 match listen(&path, &mut state, &send) {
@@ -581,6 +582,9 @@ mod watch {
         /// Hook run off-thread when returning from an external display to the built-in panel.
         /// Receives whether the external display carried audio (`Tv::sound`).
         pub(super) on_panel_return: fn(bool),
+        /// Hook run off-thread when an external TV/monitor connects.
+        /// Receives whether the handheld hardware supports HDMI/DisplayPort audio (`Tv::sound`).
+        pub(super) on_tv_connect: fn(bool),
     }
 
     impl State {
@@ -598,6 +602,7 @@ mod watch {
                 panel_owed: false,
                 retry_every: RETRY_EVERY,
                 on_panel_return: |_| {},
+                on_tv_connect: |_| {},
             }
         }
     }
@@ -695,6 +700,33 @@ mod watch {
         });
     }
 
+    /// Switches PipeWire to HDMI/DisplayPort audio off the UI thread after `SETTLE` so ROCKNIX's
+    /// `output_monitor` goes first, while strictly preserving wired headphone and Bluetooth audio priority
+    /// and never touching PipeWire on H700 hardware without HDMI audio (`tv_sound == false`).
+    fn schedule_hdmi_audio_route(tv_sound: bool) {
+        if !tv_sound {
+            return;
+        }
+        let gen = RECOVERY_GEN.load(Ordering::Acquire);
+        let _ = std::thread::Builder::new().name("audio-dock-hdmi".into()).spawn(move || {
+            std::thread::sleep(SETTLE);
+            if RECOVERY_GEN.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let auto = crate::dock_mode::dock_audio_auto();
+            if !auto {
+                return;
+            }
+            let res = crate::audio_route::route_hdmi_on_dock(tv_sound, auto, "display-dock-hdmi");
+            if matches!(res, crate::audio_route::HdmiRouteResult::Switched | crate::audio_route::HdmiRouteResult::AlreadyOnHdmi) {
+                // Wake any running pocket-core AudioRoute keeper immediately so graph quantum matches.
+                if crate::background_io::game_on() {
+                    control::pocket_core("audio-route");
+                }
+            }
+        });
+    }
+
     /// `tv_sound` from the kernel's lists of sound cards and devices (two small files, read on this thread).
     fn sound_cards() -> bool {
         let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
@@ -782,6 +814,7 @@ mod watch {
                         if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" },
                         mode_list(&o.modes)
                     );
+                    (state.on_tv_connect)(t.sound);
                 }
                 _ => {
                     let had_tv_sound = state.told.as_ref().is_some_and(|t| t.sound);

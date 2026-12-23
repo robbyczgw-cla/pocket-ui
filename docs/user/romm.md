@@ -92,7 +92,7 @@ Two rows on the RomM page keep a big library from filling your SD card:
 | **Box art for** | All games, Downloaded games | **All games** downloads box art, screenshots and title screens for every RomM game. **Downloaded games** gets them only for games on this Pocket. A game that isn't here gets its pictures when you open its card. |
 
 With **Show games** on **Downloaded**, your RomM library is still one press away: in [search](playing.md#finding-a-game),
-press **SELECT** (**All RomM**) to find every RomM game, downloaded or not. Pick one and press A to download and play it,
+press **R2** (**All RomM**) to find every RomM game, downloaded or not. Pick one and press A to download and play it,
 or X for its card. You can also switch **Show games** from the shelf: tap HOME and change **RomM games** in
 [Quick settings](quick-settings.md). Both places change the same setting.
 

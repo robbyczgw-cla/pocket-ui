@@ -408,11 +408,18 @@ impl App {
         });
         // The pause menu over the game (not an app); also after its Quit while the game saves and ends (`quit`), so the
         // screen stays lit and the eject follows straight on.
+        let live_lower = self.live_guide_sync(now);
         let paused = (self.menu.is_some() || self.quit.is_some()) && self.running.as_ref().is_some_and(|r| !r.is_app());
         let no_game = self.running.is_none();
         let running = self.running.as_ref().map(|r| second_screen::running_key(&r.system, r.hosted()));
-        let power = second_screen::power_now(running, self.second_screen_wanted(),
-            self.sleep.state() == pocket_ui::sleep::State::Awake, starting, paused);
+        let power = second_screen::power_now(
+            running,
+            self.second_screen_wanted(),
+            self.sleep.state() == pocket_ui::sleep::State::Awake,
+            starting,
+            paused,
+            live_lower,
+        );
         if let Some(control) = self.second_control.as_mut() { control.set_power(power); }
         let ran = self.running.as_ref().filter(|r| !r.is_app() && !r.path.as_os_str().is_empty()).map(|r| r.path.clone());
         // Screenshots and the pause menu's picture: both screens while the game's emulator has both (DraStic), from the
@@ -447,6 +454,32 @@ impl App {
             sec.window.request_redraw();
             return Some(now + FRAME);
         }
+        let sec_paused = sec.paused;
+        let sec_powered = sec.powered;
+        let sec_eject_none = sec.eject.is_none();
+        let sec_start_none = sec.start.is_none();
+        // Live map & strategy guide reader on Linux dual-screen while a one-screen game runs (or is paused above):
+        // stays calmly readable, flushes bookmarks when pause opens, and idles at 0 Hz when no fling/flush is pending.
+        if self.live_guide_active() {
+            let pause_changed = {
+                let sec = self.second.as_mut()?;
+                let changed = sec.paused != paused;
+                sec.paused = paused;
+                sec.eject = None;
+                sec.eject_wait_surface = false;
+                sec.start = None;
+                changed
+            };
+            if pause_changed {
+                if paused {
+                    self.live_guide_flush_now();
+                }
+                if let Some(sec) = self.second.as_ref() {
+                    sec.window.request_redraw();
+                }
+            }
+            return self.live_guide_tick(now);
+        }
         // The pause menu: the game in its console, made once as the menu opens.
         if paused {
             let front = self.second_pause_in_front();
@@ -473,10 +506,12 @@ impl App {
             return self.second_again(now);
         }
         // The game ended with the screen dark, under the emulator or paused: its medium comes back out (`eject`).
-        let ended = self.running.is_none() && (sec.paused || matches!(was, Power::Off | Power::Emulator) && sec.powered);
-        if ended && sec.eject.is_none() && sec.start.is_none() {
-            let played = sec.played.take();
-            sec.paused = false;
+        let ended = self.running.is_none() && (sec_paused || matches!(was, Power::Off | Power::Emulator) && sec_powered);
+        if ended && sec_eject_none && sec_start_none {
+            let played = self.second.as_mut().and_then(|s| {
+                s.paused = false;
+                s.played.take()
+            });
             if let Some(item) = played.as_deref().and_then(|p| self.second_item_of(p)) {
                 let cozy = pocket_ui::cabinet::starts_cozy(self.cozy(), pocket_ui::motion::level());
                 let deck = self.make_deck(Some(item));
@@ -593,7 +628,7 @@ impl App {
 
     /// The pause menu's main page is what the upper screen shows, nothing over it (the switcher, quick settings, a
     /// notice): the Continue card below may show and resume the game.
-    fn second_pause_in_front(&self) -> bool {
+    pub(crate) fn second_pause_in_front(&self) -> bool {
         let w = self.where_now();
         // `Pause(None)`: the Big look's own pause, its main screen.
         matches!(w.place, super::app_where::Place::Pause(Some(super::Page::Main) | None)) && w.covers.is_empty()
@@ -614,6 +649,17 @@ impl App {
     /// On the deck of the shelf's game: that game's card above (X). With a card open: closed (B). Under the pause menu's
     /// main page: Continue, on its pill only. Anything else, a game or a dark screen: dropped, as before.
     pub(crate) fn second_touch(&mut self, el: &ActiveEventLoop, ev: TouchEvent) -> Option<touch::Ignored> {
+        // Wake the Linux live guide reader when the player taps the darkened lower panel after tapping `Off`.
+        if self.live_guide_is_screen_off()
+            && !self.kids_live()
+            && !self.sys.is_open()
+            && self.setup.is_none()
+            && !self.tour.is_open()
+            && self.sleep.touched()
+        {
+            self.live_guide_touch(ev, 0.0, 0.0);
+            return None;
+        }
         let lit = self.second.as_ref().is_some_and(|s| s.power == Power::Lit && s.start.is_none() && s.eject.is_none());
         // A start fading above (`launch_at`) counts only off a game: it stays set while the game it started runs.
         let launching = self.launch_at.is_some() && self.running.is_none();
@@ -627,6 +673,10 @@ impl App {
         let size = sec.window.inner_size();
         let (x, y) = second_touch_px((ev.x, ev.y), (size.width, size.height), sec.logical);
         let paused = sec.paused;
+        // Live map & strategy guide reader on the lower touch screen while playing or paused.
+        if self.live_guide_active() && self.live_guide_touch(ev, x, y) {
+            return None;
+        }
         // The search typed above: its keys are here (`app_lower_keys`).
         if self.lower_keys_on() {
             self.lower_keys_touch(ev.phase, (x, y));
@@ -726,7 +776,7 @@ impl App {
             Some(super::SettingsPage::Tabs(g)) => {
                 super::SETTINGS_GROUPS.get(g).is_some_and(|c| c.0.trim_end_matches('\u{200b}') == "Look")
             }
-            Some(super::SettingsPage::CozyExtras(_)) => true,
+            Some(super::SettingsPage::CozyExtras(_) | super::SettingsPage::PocketTv(_)) => true,
             _ => false,
         }
     }
@@ -735,6 +785,17 @@ impl App {
     /// millimetres of the `panel` it is shown on where that display's density is known (Android's lower panel).
     /// When non-Look Settings or menus cover the upper screen, the desk rests softly dimmed instead of frozen bright.
     pub(crate) fn paint_second(&mut self, c: &mut Canvas, deck: &mut Option<Deck>, scene: Scene, panel: (u32, u32)) {
+        // Live map & strategy guide reader on Linux dual-screen while a one-screen game runs or is paused above.
+        if self.live_guide_active() {
+            let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
+            self.box_spin.buttons = None;
+            self.paint_live_guide(c, panel, matches!(scene, Scene::Paused(_)));
+            if let Some(sec) = self.second.as_mut() {
+                sec.pill = None;
+                sec.logical = Some(logical);
+            }
+            return;
+        }
         // A rescan or a card taken out can renumber the shelf while something keeps the deck on screen: made again.
         if deck.as_ref().is_some_and(|d| d.item.is_some_and(|i| d.path.is_some() && self.card_game(i).map(|g| g.2) != d.path)) {
             *deck = None;
@@ -909,6 +970,9 @@ impl App {
         }
         if parts.first() == Some(&"companion") {
             return self.companion_snapshot(&parts, c);
+        }
+        if parts.first() == Some(&"live") {
+            return self.live_guide_snapshot(&parts, c);
         }
         // `second:tour:<off|desk|manual|headphone|headphone-off|also|lower>` or
         // `second:tour-live:<ids>[:<keys>]`: the live lower-screen preview painted while the update tour is open

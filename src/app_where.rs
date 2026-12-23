@@ -25,11 +25,15 @@ use super::{app_settings_groups, App, Page, Screen, SettingsPage, FADE, SETTINGS
 pub(crate) enum Place {
     /// "Saving…", "Switching off…" over everything (`Sleep::overlay`).
     PoweringOff,
+    /// Full-screen Pocket TV screensaver stage (`pocket_tv`, `app_pocket_tv`).
+    PocketTv,
+    /// Desk stand & nightstand charging clock (`desk_dock`).
+    DeskDock,
     /// Kids Mode's own screens (`app_kids::KidsView`).
     Kids(&'static str),
     /// A tool or PC streaming is starting: its window is not up yet.
     AppStarting,
-    /// A Settings page; the Manual also over the first start (`over_setup`), Controllers also over the pause menu
+    /// A Settings page; the Manual and Move from another card also over the first start (`over_setup`), Controllers also over the pause menu
     /// (`over_pause`): B goes back there.
     Settings { page: SettingsPage, over_setup: bool, over_pause: bool },
     /// The feature cards (Settings → Tour, "New in this version").
@@ -39,6 +43,8 @@ pub(crate) enum Place {
     PortFiles,
     /// A Curator page over the shelf or the card.
     Curator(&'static str),
+    /// Mystery Box reveal or post-game 3-way sheet (`app_mystery_box`).
+    MysteryBox,
     /// "Runs on", over the card or the console page.
     RunsOn,
     ThisGame,
@@ -126,7 +132,9 @@ fn settings_name(page: SettingsPage) -> String {
         Pockets => "Pockets",
         Leds(_) => "Leds",
         NightLight(_) => "NightLight",
+        DockMode(_) => "DockMode",
         CozyExtras(_) => "CozyExtras",
+        PocketTv(_) => "PocketTv",
         Buttons(_) => "Buttons",
         Controllers(_) => "Controllers",
         Tailscale => "Tailscale",
@@ -151,6 +159,7 @@ fn settings_name(page: SettingsPage) -> String {
         SaveBackup => "Save backup",
         MediaPlace => "Artwork storage",
         CardImport => "Card import",
+        Migrate => "Import existing library",
         SleepPower => "SleepPower",
     }
     .into()
@@ -251,6 +260,8 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Place::PoweringOff => f.write_str("powering off"),
+            Place::PocketTv => f.write_str("pocket tv"),
+            Place::DeskDock => f.write_str("desk charge"),
             Place::Kids(view) => write!(f, "kids:{view}"),
             Place::AppStarting => f.write_str("app"),
             Place::Settings { page, over_setup, over_pause } => {
@@ -276,6 +287,7 @@ impl fmt::Display for Place {
             }
             Place::PortFiles => f.write_str("port files"),
             Place::Curator(page) => write!(f, "curator:{page}"),
+            Place::MysteryBox => f.write_str("mystery box"),
             Place::RunsOn => f.write_str("runs on"),
             Place::ThisGame => f.write_str("this game"),
             Place::GameManual => f.write_str("game manual"),
@@ -315,6 +327,7 @@ impl fmt::Display for Where {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Painter {
     PoweringOff,
+    PocketTv,
     DeskDock,
     Kids,
     AppStarting,
@@ -324,6 +337,7 @@ pub(crate) enum Painter {
     Settings,
     PortFiles,
     Curator,
+    MysteryBox,
     RunsOn,
     ThisGame,
     GameManual,
@@ -348,6 +362,7 @@ impl Painter {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Painter::PoweringOff => "powering off",
+            Painter::PocketTv => "pocket tv",
             Painter::DeskDock => "desk charge",
             Painter::Kids => "kids",
             Painter::AppStarting => "app starting",
@@ -357,6 +372,7 @@ impl Painter {
             Painter::Settings => "settings",
             Painter::PortFiles => "port files",
             Painter::Curator => "curator",
+            Painter::MysteryBox => "mystery box",
             Painter::RunsOn => "runs on",
             Painter::ThisGame => "this game",
             Painter::GameManual => "game manual",
@@ -383,6 +399,8 @@ impl Place {
     pub(crate) fn painter(&self) -> Painter {
         match self {
             Place::PoweringOff => Painter::PoweringOff,
+            Place::PocketTv => Painter::PocketTv,
+            Place::DeskDock => Painter::DeskDock,
             Place::Kids(_) => Painter::Kids,
             Place::AppStarting => Painter::AppStarting,
             Place::Settings { page: SettingsPage::Manual, .. } => Painter::Manual,
@@ -391,6 +409,7 @@ impl Place {
             Place::Setup { .. } => Painter::Setup,
             Place::PortFiles => Painter::PortFiles,
             Place::Curator(_) => Painter::Curator,
+            Place::MysteryBox => Painter::MysteryBox,
             Place::RunsOn => Painter::RunsOn,
             Place::ThisGame => Painter::ThisGame,
             Place::GameManual => Painter::GameManual,
@@ -418,8 +437,14 @@ impl App {
         if self.sleep.overlay().is_some() {
             return Place::PoweringOff;
         }
+        if self.pocket_tv.is_visible() && self.pocket_tv.zoom_progress(pocket_ui::frame_clock::now()) >= 0.999 {
+            return Place::PocketTv;
+        }
+        if self.desk_dock.is_active() && !self.desk_dock_kids() {
+            return Place::DeskDock;
+        }
         if let Some(view) = self.kids_view() {
-            return Place::Kids(kids_name(view));
+            return if self.pocket_tv.is_visible() { Place::PocketTv } else { Place::Kids(kids_name(view)) };
         }
         if self.running.as_ref().is_some_and(|r| r.is_app()) && self.launch_at.is_some_and(|t| t.elapsed() >= FADE) {
             return Place::AppStarting;
@@ -427,6 +452,9 @@ impl App {
         let over_pause = self.menu.is_some();
         if self.settings_page == Some(SettingsPage::Manual) {
             return Place::Settings { page: SettingsPage::Manual, over_setup: self.setup.is_some(), over_pause };
+        }
+        if self.card_import_over_setup() {
+            return Place::Settings { page: SettingsPage::CardImport, over_setup: true, over_pause };
         }
         if self.tour.is_open() {
             return Place::Tour;
@@ -443,6 +471,9 @@ impl App {
         }
         if let Some(page) = self.curator.page.as_ref().filter(|_| shelf) {
             return Place::Curator(curator_name(page));
+        }
+        if self.mystery_box_open() {
+            return Place::MysteryBox;
         }
         if self.emu_choice_on_shelf() {
             return Place::RunsOn;
@@ -498,6 +529,8 @@ impl App {
         }
         if self.running.is_some() {
             Place::Game
+        } else if self.pocket_tv.is_visible() {
+            Place::PocketTv
         } else {
             Place::Shelf(self.screen)
         }
@@ -622,7 +655,7 @@ impl App {
         }
         // Values the rows show (Settings, the quick settings, a card's facts), and the toast an input may say.
         (self.theme, self.frames, self.over_game, self.pixel_path, pocket_ui::rumble::menu_haptics(), self.sound, self.sleep.config).hash(&mut h);
-        (app_settings_groups::Switches::now(self.appearance, self.button_layout), self.cozy_extras_mark(), self.toast.as_ref().map(|t| t.1)).hash(&mut h);
+        (app_settings_groups::Switches::now(self.appearance, self.button_layout), self.cozy_extras_mark(), self.pocket_tv_settings_mark(), self.toast.as_ref().map(|t| t.1)).hash(&mut h);
         let overlay = if self.sys.power_menu_open() {
             Overlay::PowerMenu
         } else if matches!(w.place, Place::Switcher { .. }) {
@@ -642,7 +675,7 @@ impl App {
     fn page_mark(&self, place: &Place, h: &mut std::collections::hash_map::DefaultHasher) {
         use std::hash::Hash;
         match place {
-            Place::PoweringOff | Place::AppStarting | Place::Game => {}
+            Place::PoweringOff | Place::PocketTv | Place::DeskDock | Place::AppStarting | Place::Game => {}
             Place::Kids(_) => (self.kids_view(), self.sel, self.kids.stop_selected).hash(h),
             Place::Settings { page, .. } => {
                 page.hash(h);
@@ -660,6 +693,7 @@ impl App {
             Place::Setup { .. } => self.setup.as_ref().map(|s| s.ui_mark()).hash(h),
             Place::PortFiles => self.port_files.as_ref().map(|(page, _)| (&page.dir, page.scroll())).hash(h),
             Place::Curator(_) => self.curator_mark().hash(h),
+            Place::MysteryBox => self.mystery_box_mark().hash(h),
             Place::RunsOn => self.emu_choice_mark().hash(h),
             Place::ThisGame => {
                 self.this_game_mark().hash(h);

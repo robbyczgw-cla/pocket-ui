@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=pocket-ui (Desktop)
+GenericName=Retro Game Launcher
+Comment=Launch pocket-ui in KDE Plasma 6 Desktop Mode
+Exec=@EXEC@
+Path=@WORKDIR@
+Icon=applications-games
+Terminal=false
+Categories=Game;Amusement;
+StartupWMClass=pocket-ui

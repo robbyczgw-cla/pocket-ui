@@ -10,7 +10,7 @@ folders hold the Brick's and dArkOS' component packages (`assets/` beside the li
 package the signed tarball's `asset-packages.json` names that is found there goes in, so the device needs no server for
 it. A package that isn't found is listed and, with `--all-assets`, fails the run.
 
-Writes `pocket-ui-update-<version>-<rocknix|trimui|darkos>.zip` (stored, not compressed: the device reads the tarball
+Writes `pocket-ui-update-<version>-<rocknix|trimui|darkos|baseos>.zip` (stored, not compressed: the device reads the tarball
 straight from the card; the same bytes for the same input) and prints its name, size and SHA-256. Nothing is signed or
 published here: the list and its signature are the channel's own, byte for byte. With `--verify` the signature is checked
 first with a built store-tool (`store-tool verify`).
@@ -32,6 +32,7 @@ Copy this file onto the SD card as it is. Do not unpack it.
 - pocket-ui OS cards: into roms/pocket-ui/updates/ (or onto the GAMES drive, the small first part, or your TF2 games card).
 - TrimUI Brick: into Roms/pocket-ui/updates/ or pocket-ui/updates/ (the card root also works).
 - dArkOS: into ports/pocket-ui/updates/ (or ports/pocket-ui/; on single-card setups EASYROMS/pocket-ui/updates/ also works).
+- BaseOS (Anbernic H700): into Roms/pocket-ui/updates/ on the first card, or on the second card that holds your games.
 Put the card back and switch on: pocket-ui asks "Update to pocket-ui {version} found on the card". Press A.
 Your games, saves and settings stay. More: https://pocketui.xyz/install
 """
@@ -48,7 +49,9 @@ def sha256(path):
 def target_of(listing):
     """The same rule as `update::card::target_of`."""
     if "target" in listing:
-        return "darkos" if listing["target"] == "darkos-port" and not listing.get("os") else None
+        if listing.get("os"):
+            return None
+        return {"darkos-port": "darkos", "baseos-h700": "baseos"}.get(listing["target"])
     name = listing["app"]["url"].rsplit("/", 1)[-1]
     if name.startswith("pocket-ui-brick-"):
         return "trimui"

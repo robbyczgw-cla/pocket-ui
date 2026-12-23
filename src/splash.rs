@@ -1044,7 +1044,7 @@ pub fn run(scene: &mut Scene, screen: &mut dyn Screen, fmt: &Format, turn: Turn,
 /// before the frame buffer appeared at 3.50 s.
 fn is_sway_comm(comm: &str) -> bool {
     let name = comm.trim().strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or_else(|| comm.trim());
-    matches!(name, "sway" | "sway.sh" | "sway-config")
+    matches!(name, "sway" | "sway.sh" | "sway-config" | "kwin_wayland" | "kwin-session")
 }
 
 /// Whether a process of sway's unit runs. Reads `<proc>/*/comm`.
@@ -1673,12 +1673,12 @@ mod tests {
         std::fs::create_dir_all(root.join("self")).unwrap();
         std::fs::create_dir_all(root.join("sys")).unwrap();
         assert!(!sway_starting(&root));
-        for comm in ["(sway-config)", "sway-config", "sway.sh", "sway"] {
+        for comm in ["(sway-config)", "sway-config", "sway.sh", "sway", "kwin_wayland", "(kwin_wayland)", "kwin-session", "(kwin-session)"] {
             proc("900", comm);
             assert!(sway_starting(&root), "{comm}");
         }
         // ROCKNIX's sway-touch.sh runs from rocknix.target, long before sway.service: in a name, but not sway.
-        for comm in ["sway-touch.sh", "swaymsg", "swaybar", "swayidle"] {
+        for comm in ["sway-touch.sh", "swaymsg", "swaybar", "swayidle", "kwin-helper", "kwin_rules"] {
             proc("900", comm);
             assert!(!sway_starting(&root), "{comm} is not sway starting");
         }
@@ -2009,7 +2009,7 @@ mod tests {
     #[test]
     fn the_brick_start_pictures_are_the_current_picture() {
         let msg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/brick/msg");
-        for (file, (w, h), name) in [("starting.png", (1024, 768), "TrimUI Brick"), ("starting-brickpro.png", (1024, 768), "TrimUI Brick Pro"), ("starting-wide.png", (1280, 720), "TrimUI Smart Pro")] {
+        for (file, (w, h), name) in [("starting.png", (1024, 768), "TrimUI Brick"), ("starting-brickpro.png", (1024, 768), "TrimUI Brick Pro"), ("starting-wide.png", (1280, 720), "TrimUI Smart Pro"), ("starting-smartpros.png", (1280, 720), "TrimUI Smart Pro S")] {
             let px = first_frame(w, h, Some(&format!("for {name}")), false);
             let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
             let disk = std::fs::read(msg.join(file)).unwrap();
@@ -2025,7 +2025,7 @@ mod tests {
         }
         #[cfg(feature = "brick")]
         for b in crate::brick_profile::Board::ALL {
-            assert!(["TrimUI Brick", "TrimUI Brick Pro", "TrimUI Smart Pro"].contains(&b.name()), "{}", b.name());
+            assert!(["TrimUI Brick", "TrimUI Brick Pro", "TrimUI Smart Pro", "TrimUI Smart Pro S"].contains(&b.name()), "{}", b.name());
         }
     }
 

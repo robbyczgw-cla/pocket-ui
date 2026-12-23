@@ -857,6 +857,7 @@ case " $* " in
     *" nextest --version "*) echo "cargo-nextest 0.9.150"; exit 0 ;;
     *" nextest run "*)
         printf 'QUICK=%s ALL=%s %s\n' "${POCKETUI_TEST_QUICK:-}" "${POCKETUI_TEST_ALL_LANGS:-}" "$*" >>"$FF_NEXTEST_LOG"
+        [ -z "${FF_THREADS_LOG:-}" ] || printf '%s %s\n' "${NEXTEST_TEST_THREADS:-}" "$*" >>"$FF_THREADS_LOG"
         if [ "${FF_NEXTEST_FAIL:-0}" = 1 ]; then
             echo '        FAIL [   0.010s] (1/2) pocket-ui::user_journeys simulated_red_test'
             echo '     Summary [   0.020s] 1 tests run: 0 passed, 1 failed'
@@ -990,4 +991,62 @@ GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.nt
     || { echo "FAIL red fast-brick must exit 1 with GATE: Brick tests FAILED (rc=$rc)"; cat "$T/ff.outb"; exit 1; }
 pass=$((pass + 1))
 echo 'ok GATE_SHARD=fast-brick and GATE_SKIP_BRICK=1 guard rails, batched nextest and red verdict work'
+# 5. Conditional --lib prebuild (GATE_BRICK_SERIAL_LIB_PREBUILD=1): prebuilds --lib ONLY when brick_full=1,
+#    NEVER when brick_full=0 (brick_text=1 or Brick check only), preserving 100% of selected Brick tests.
+: >"$T/ff/src/settings_visibility_snapshot.rs"
+mkdir -p "$T/ff/assets/i18n"
+printf 'Hello\tHallo\n' >"$T/ff/assets/i18n/de.tsv"
+# 5a. brick_full=1: --lib prebuild runs before batched --no-run.
+printf 'src/brick_hw.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargob"; : >"$T/ff.ntb"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.ntb" \
+    GATE_SHARD=fast-brick GATE_BRICK_SERIAL_LIB_PREBUILD=1 GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.outb" 2>&1 || { echo 'FAIL fast-brick serial lib prebuild (full)'; cat "$T/ff.outb"; exit 1; }
+grep -qE -- '^test --no-run .*--features brick --lib$' "$T/ff.cargob" \
+    && grep -q -- '--features brick --bin pocket-ui --lib --test brick_settings_walk --test text_size' "$T/ff.cargob" \
+    || { echo 'FAIL GATE_BRICK_SERIAL_LIB_PREBUILD=1 did not prebuild --lib when brick_full=1'; cat "$T/ff.cargob"; exit 1; }
+# 5b. brick_full=0, brick_text=1 (translation change): --lib is NEVER prebuilt, text-fit suites still run.
+printf 'assets/i18n/de.tsv\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargob"; : >"$T/ff.ntb"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.ntb" \
+    GATE_SHARD=fast-brick GATE_BRICK_SERIAL_LIB_PREBUILD=1 GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.outb" 2>&1 || { echo 'FAIL fast-brick serial lib prebuild (text)'; cat "$T/ff.outb"; exit 1; }
+! grep -q -- '--lib' "$T/ff.cargob" \
+    && grep -q -- '--features brick --bin pocket-ui --test brick_settings_walk --test text_size' "$T/ff.ntb" \
+    || { echo 'FAIL GATE_BRICK_SERIAL_LIB_PREBUILD=1 built --lib when brick_full=0 (brick_text=1)'; cat "$T/ff.cargob"; cat "$T/ff.ntb"; exit 1; }
+# 5c. brick_full=0, brick_text=0 (Brick check only): --lib is NEVER prebuilt, settings_visibility_by_profile still runs.
+printf 'src/sleep.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargob"; : >"$T/ff.ntb"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargob" FF_NEXTEST_LOG="$T/ff.ntb" \
+    GATE_SHARD=fast-brick GATE_BRICK_SERIAL_LIB_PREBUILD=1 GATE_PARALLEL=0 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.outb" 2>&1 || { echo 'FAIL fast-brick serial lib prebuild (check)'; cat "$T/ff.outb"; exit 1; }
+! grep -q -- '--lib' "$T/ff.cargob" \
+    && grep -q -- '--features brick --bin pocket-ui' "$T/ff.ntb" \
+    && grep -q -- 'settings_visibility_by_profile' "$T/ff.ntb" \
+    || { echo 'FAIL GATE_BRICK_SERIAL_LIB_PREBUILD=1 built --lib or dropped Brick check when brick_full=0'; cat "$T/ff.cargob"; cat "$T/ff.ntb"; exit 1; }
+pass=$((pass + 1))
+echo 'ok GATE_BRICK_SERIAL_LIB_PREBUILD=1 builds --lib only when brick_full=1, never when brick_full=0'
+# 6. Brick check only (brick_full=0 && brick_text=0) keeps brick_parallel=0 so main nextest retains full threads
+#    and Brick check still executes serially after runner.done (0% coverage loss).
+printf 'src/sleep.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo"; : >"$T/ff.nextest"; : >"$T/ff.threads"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" FF_THREADS_LOG="$T/ff.threads" \
+    GATE_EXCLUSIVE=1 GATE_PARALLEL=1 GATE_BRICK_PARALLEL=auto GATE_TEST_THREADS=8 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || { echo 'FAIL brick check serial path'; cat "$T/ff.out"; exit 1; }
+! grep -q 'parallel Brick lane started' "$T/ff.out" \
+    && grep -q '^8 nextest run --cargo-profile gate --lib --bins' "$T/ff.threads" \
+    && grep -q -- '--features brick --bin pocket-ui' "$T/ff.nextest" \
+    && grep -q -- 'settings_visibility_by_profile' "$T/ff.nextest" \
+    || { echo 'FAIL Brick check only did not stay serial with full nextest threads'; cat "$T/ff.out"; cat "$T/ff.threads"; cat "$T/ff.nextest"; exit 1; }
+# Contrast: brick_full=1 enables parallel Brick lane and reserves 2 threads from main nextest (8 -> 6).
+printf 'src/brick_hw.rs\n' >"$T/ff/.gate-changed"
+: >"$T/ff.cargo"; : >"$T/ff.nextest"; : >"$T/ff.threads"
+GATE_FIXTURE_BIN="$T/ffbin" FF_CARGO_LOG="$T/ff.cargo" FF_NEXTEST_LOG="$T/ff.nextest" FF_THREADS_LOG="$T/ff.threads" \
+    GATE_EXCLUSIVE=1 GATE_PARALLEL=1 GATE_BRICK_PARALLEL=auto GATE_TEST_THREADS=8 GATE_RUNNER=nextest \
+    sh "$T/ff/scripts/gate.sh" "$T/ff" >"$T/ff.out" 2>&1 || { echo 'FAIL brick full parallel path'; cat "$T/ff.out"; exit 1; }
+grep -q 'parallel Brick lane started' "$T/ff.out" \
+    && grep -q '^6 nextest run --cargo-profile gate --lib --bins' "$T/ff.threads" \
+    || { echo 'FAIL brick_full=1 did not activate parallel Brick lane with 6 main threads'; cat "$T/ff.out"; cat "$T/ff.threads"; exit 1; }
+pass=$((pass + 1))
+echo 'ok Brick check only stays serial with full nextest threads while brick_full=1 activates parallel Brick lane'
 echo "$pass gate path-selection checks passed"

@@ -227,6 +227,8 @@ struct BackKey {
     cover: Option<u64>,
     /// The real back's picture: one that arrives later repaints the back.
     back: Option<u64>,
+    /// Fingerprint of the Living Box Back progress card: one that arrives or changes repaints the back.
+    progress_card_fp: Option<u64>,
 }
 
 struct BackPixels {
@@ -1075,6 +1077,7 @@ impl BoxView {
             saved_ago: d.saves.as_ref().and_then(|s| s.newest).map(crate::recents::ago),
             cover: inp.cover.map(Image::fingerprint),
             back: inp.back.map(Image::fingerprint),
+            progress_card_fp: d.progress_card.as_ref().map(|card| card.fingerprint),
         }
     }
 
@@ -1168,10 +1171,10 @@ impl BoxView {
         });
         let real = real.and_then(|_| self.back_scaled.as_ref().map(|(_, img)| img));
         self.real_back_shown = real.is_some();
-        let height = {
+        let (height, clean_bottom) = {
             let mut body = c.rows(top, bot);
             let links = (self.link, &mut self.link_at);
-            paint_back_body(&mut body, text, d, pictures, inp, real, (px - 0, pw, pad), -self.scroll, ink, soft, paper, links)
+            paint_back_body(&mut body, text, d, pictures, inp, real, (px - 0, pw, pad), -self.scroll, bar, ink, soft, paper, links)
         };
         let _ = full_w;
         self.max_scroll = (height - view_h).max(0);
@@ -1188,7 +1191,7 @@ impl BoxView {
         if self.scroll > 0 {
             c.shade_rows(px, top, pw, paper, &down);
         }
-        if self.scroll < self.max_scroll {
+        if self.scroll < self.max_scroll && !clean_bottom {
             let up: Vec<u8> = down.iter().rev().copied().collect();
             c.shade_rows(px, bot - fade.max(0), pw, paper, &up);
         }
@@ -1241,9 +1244,10 @@ fn paint_zoom(c: &mut Canvas, img: &Image, up: bool, (ax, ay): (f32, f32)) {
 }
 
 /// The scrolling part of the back, `y0` the top (negative when scrolled), inside the paper from `x` `w` wide; returns
-/// its height.
+/// `(height, clean_bottom)` where `clean_bottom` is true when a non-scrolling 3D back ends cleanly above the footer
+/// strip without any cut text needing the bottom scroll fade.
 #[allow(clippy::too_many_arguments)]
-fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs, real: Option<&Image>, (x, w, pad): (i32, i32, i32), y0: i32, ink: u32, soft: u32, paper: u32, (link, link_at): (Option<usize>, &mut Vec<(i32, i32)>)) -> i32 {
+fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs, real: Option<&Image>, (x, w, pad): (i32, i32, i32), y0: i32, bar: bool, ink: u32, soft: u32, paper: u32, (link, link_at): (Option<usize>, &mut Vec<(i32, i32)>)) -> (i32, bool) {
     let inner_x = x + pad;
     let inner_w = w - 2 * pad - 10;
     let line = type_scale::line(28, 8);
@@ -1260,7 +1264,9 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     }
     // Where the player is, read from the game's own save (`case_knows`): right under the title, across the back, seen
     // without scrolling, like a label with the save written on it. Already in the interface's language: painted as it is.
-    if let Some(progress) = &d.progress {
+    if let Some(card) = &d.progress_card {
+        y = crate::case_knows_card_paint::paint_card(c, text, card, d.case_art.as_deref(), (inner_x, y, inner_w), (ink, soft, paper));
+    } else if let Some(progress) = &d.progress {
         y = paint_progress(c, text, progress, d, (inner_x, y + type_scale::grow(28) + 22, inner_w), ink, soft, paper);
     }
     // Two pictures: the screenshot and the title screen, or a plain screen in their place.
@@ -1273,12 +1279,32 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
         .map(|label| (*label, pictures.iter().find(|p| p.label == *label).and_then(|p| p.image.as_deref())))
         .collect();
     let mut shots_bottom = y;
+    let mut clean_bottom = false;
     if slots.iter().all(|(_, img)| img.is_none()) {
         // Neither picture exists: one screen with the console and what to do, not the same clip-art twice.
         let w = if wide { shot_w } else { inner_w };
-        let h = if wide { shot_h } else { shot_h * 2 / 3 };
-        paint_shot(c, text, (inner_x, y, w, h), None, inp.console, paper, crate::platform::screenshot_hint());
-        shots_bottom = y + h + caption;
+        let want_h = if wide { shot_h } else { shot_h * 2 / 3 };
+        let hint = crate::platform::screenshot_hint();
+        let margin = (pad / 2).clamp(6, 12);
+        let avail = c.h - y - margin;
+        if !bar && !wide && y0 == 0 && avail < want_h {
+            // Non-scrolling 3D box back: fit the empty-artwork placeholder cleanly into the remaining height above the
+            // footer strip so its text is never clipped or washed out by the scroll fade.
+            if fit_shot_text(text, hint, w, avail).is_some() {
+                paint_shot(c, text, (inner_x, y, w, avail), None, inp.console, paper, hint);
+                shots_bottom = y + avail + caption;
+            } else {
+                shots_bottom = c.h + type_scale::px(28) as i32;
+            }
+            clean_bottom = y <= c.h;
+        } else {
+            paint_shot(c, text, (inner_x, y, w, want_h), None, inp.console, paper, hint);
+            shots_bottom = y + want_h + caption;
+            let desc_top = shots_bottom + pad + type_scale::grow(28) + 22 - type_scale::px(28) as i32;
+            if !bar && !wide && y0 == 0 && y + want_h <= c.h - margin && desc_top >= c.h {
+                clean_bottom = true;
+            }
+        }
     } else {
         for (i, (label, img)) in slots.iter().enumerate() {
             let (sx, sy) = if wide { (inner_x + if i == 1 { pad } else { 0 }, y + i as i32 * (shot_h + caption + pad)) } else { (inner_x + i as i32 * (shot_w + pad), y) };
@@ -1461,7 +1487,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
             }
         }
     }
-    ly.max(ry).max(shots_bottom + row) - row + line + pad - y0 + type_scale::grow(28)
+    (ly.max(ry).max(shots_bottom + row) - row + line + pad - y0 + type_scale::grow(28), clean_bottom)
 }
 
 /// The case-knows line at `y` (its first baseline) and the team, badges or measure under it (`case_knows_art`); returns
@@ -1500,6 +1526,48 @@ pub(crate) fn about(d: &CardData) -> (Option<String>, Option<String>) {
     (about.filter(|a| !a.trim().is_empty()), credit)
 }
 
+struct ShotTextLayout {
+    sz: u32,
+    lines: Vec<String>,
+    asc: i32,
+    desc: i32,
+    step: i32,
+    block: i32,
+}
+
+/// Measures the largest body text size (`24`, `20`, `18`, `16`) at which `none` wraps completely inside `(w, h)`
+/// without ellipsis truncation or vertical overflow. Prefers a size that also leaves room above the text for the
+/// console sprite; falls back to the largest size that fits all wrapped lines cleanly inside `(w, h)`.
+fn fit_shot_text(text: &mut Text, none: &str, w: i32, h: i32) -> Option<ShotTextLayout> {
+    if none.is_empty() || w < 24 || h < 16 {
+        return None;
+    }
+    let max_w = (w - 16).max(20);
+    let bot_pad = (h / 10).clamp(6, 14);
+    let measure = |text: &mut Text, sz: u32| -> ShotTextLayout {
+        let lines = text.wrap_prose(Face::Body, sz, none, max_w);
+        let asc = type_scale::px(sz) as i32;
+        let desc = (asc / 4).max(4);
+        let step = type_scale::line(sz, 6);
+        let block = asc + (lines.len() as i32 - 1).max(0) * step + desc;
+        ShotTextLayout { sz, lines, asc, desc, step, block }
+    };
+    for sz in [24u32, 20, 18, 16] {
+        let layout = measure(text, sz);
+        let room = h - bot_pad - layout.block - 10;
+        if layout.lines.len() <= 2 && room >= 18 {
+            return Some(layout);
+        }
+    }
+    for sz in [24u32, 20, 18, 16] {
+        let layout = measure(text, sz);
+        if layout.block + 8 <= h {
+            return Some(layout);
+        }
+    }
+    None
+}
+
 /// A picture of the game on the back in a dark screen's bezel; without one, the screen stays dark with its console on
 /// it and a word.
 fn paint_shot(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32), img: Option<&Image>, console: Option<&Sprite>, paper: u32, none: &str) {
@@ -1512,21 +1580,42 @@ fn paint_shot(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32
             c.blit_scaled(img, x + (w - fw) / 2, y + (h - fh) / 2, fw, fh);
         }
         None => {
-            let lines = text.wrap_at_most(Face::Body, 24, none, w - 16, 2);
-            let step = type_scale::line(24, 6);
+            if none.is_empty() || w < 24 || h < 16 {
+                if let Some(s) = console.filter(|_| w >= 24 && h >= 16) {
+                    let s = s.fitted(w * 3 / 5, (h - 8).max(8));
+                    c.blit_sprite(&s, x + (w - s.w as i32) / 2, y + (h - s.h as i32) / 2, 40);
+                }
+                return;
+            }
+            let max_w = (w - 16).max(20);
+            let bot_pad = (h / 10).clamp(6, 14);
+            let layout = fit_shot_text(text, none, w, h).unwrap_or_else(|| {
+                let sz = 16u32;
+                let asc = type_scale::px(sz) as i32;
+                let desc = (asc / 4).max(4);
+                let step = type_scale::line(sz, 6);
+                let max_lines = (((h - 8 - asc - desc) / step.max(1)) + 1).max(1) as usize;
+                let lines = text.wrap_prose_at_most(Face::Body, sz, none, max_w, max_lines);
+                let block = asc + (lines.len() as i32 - 1).max(0) * step + desc;
+                ShotTextLayout { sz, lines, asc, desc, step, block }
+            });
             // The console above the words, never behind them: on a short place (a small back) it is smaller and higher.
-            let words_top = y + h - 16 - (lines.len() as i32 - 1).max(0) * step - type_scale::px(24) as i32;
-            if let Some(s) = console {
-                let room = words_top - 6 - (y + 4);
-                if room >= 12 {
+            let last_base = y + h - bot_pad - layout.desc;
+            let words_top = last_base - (layout.lines.len() as i32 - 1).max(0) * layout.step - layout.asc;
+            let room = words_top - 6 - (y + 4);
+            let first_base = if room >= 18 && words_top >= y + 4 {
+                if let Some(s) = console {
                     let s = s.fitted(w * 3 / 5, (h / 2).min(room));
                     let top = (y + h / 2 - s.h as i32 / 2 - 14).min(words_top - 6 - s.h as i32).max(y + 4);
                     c.blit_sprite(&s, x + (w - s.w as i32) / 2, top, 40);
                 }
-            }
-            for (i, l) in lines.iter().enumerate() {
-                let ww = text.width(Face::Body, 24, l);
-                text.draw(c, Face::Body, 24, x + (w - ww) / 2, y + h - 16 - (lines.len() - 1 - i) as i32 * step, 0x8a8f99, l);
+                last_base - (layout.lines.len() as i32 - 1).max(0) * layout.step
+            } else {
+                y + ((h - layout.block) / 2).max(2) + layout.asc
+            };
+            for (i, l) in layout.lines.iter().enumerate() {
+                let ww = text.width(Face::Body, layout.sz, l).min(w - 4);
+                text.draw(c, Face::Body, layout.sz, x + (w - ww) / 2, first_base + i as i32 * layout.step, 0x8a8f99, l);
             }
         }
     }
@@ -1563,6 +1652,206 @@ mod tests {
                 assert!(drawn.len() as i32 > h / 5, "{w}x{h}: the console is there and not tiny ({} rows)", drawn.len());
             }
         }
+    }
+
+    /// Empty-artwork placeholder text must never truncate with an ellipsis or clip outside its dark bezel across
+    /// Normal and Large text, Retro and Barlow, and longer English/German/Android hint strings.
+    #[test]
+    fn empty_shot_placeholder_fits_without_clipping_or_truncation_in_large_text_and_german() {
+        let console = crate::system_art::get("snes").expect("the SNES art");
+        let full_hints = [
+            "No pictures yet. HOME + A in the game takes one.",
+            "No pictures yet. Take one from the game's pause menu.",
+            "Noch keine Bilder. Nimm eines im Pausenmenü des Spiels auf.",
+        ];
+        let full_boxes = [(360, 82), (400, 82), (440, 92), (500, 110)];
+        let half_hints = ["No picture yet", "Noch kein Bild"];
+        let half_boxes = [(180, 64), (240, 74)];
+        for (style, letters) in [
+            (crate::font_style::FontStyle::Barlow, crate::font_style::RetroLetters::Departure),
+            (crate::font_style::FontStyle::Retro, crate::font_style::RetroLetters::Departure),
+            (crate::font_style::FontStyle::Retro, crate::font_style::RetroLetters::Pixelify),
+        ] {
+            let _font_guard = crate::font_style::for_this_thread(style, letters);
+            let mut text = Text::builtin().pinned_to(style);
+            for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                type_scale::set(size);
+                let groups: &[(&[&str], &[(i32, i32)])] = &[(&full_hints, &full_boxes), (&half_hints, &half_boxes)];
+                for &(hints, boxes) in groups {
+                for &hint in hints {
+                    for &(w, h) in boxes {
+                        let layout = fit_shot_text(&mut text, hint, w, h)
+                            .unwrap_or_else(|| panic!("{style:?}/{letters:?} {size:?} {w}x{h}: failed to fit '{hint}'"));
+                        for line in &layout.lines {
+                            assert!(!line.contains('…'), "{style:?}/{letters:?} {size:?} {w}x{h}: truncated line '{line}'");
+                        }
+                        let joined = layout.lines.join(" ");
+                        assert_eq!(joined, hint, "{style:?}/{letters:?} {size:?} {w}x{h}: words dropped from '{hint}'");
+
+                        let (cw, ch) = (w + 40, h + 40);
+                        let mut paint = |sprite: Option<&Sprite>, words: &str| {
+                            let mut px = vec![0x443322u32; (cw * ch) as usize];
+                            let mut c = Canvas::new(&mut px, cw as u32, ch as u32);
+                            paint_shot(&mut c, &mut text, (20, 20, w, h), None, sprite, 0x806040, words);
+                            px
+                        };
+                        let base = paint(None, "");
+                        let words = paint(None, hint);
+                        let both = paint(Some(console), hint);
+                        let diff_coords = |a: &[u32], b: &[u32]| -> Vec<(i32, i32)> {
+                            (0..ch)
+                                .flat_map(|y| (0..cw).filter_map(move |x| (a[(y * cw + x) as usize] != b[(y * cw + x) as usize]).then_some((x, y))))
+                                .collect()
+                        };
+                        let text_px = diff_coords(&words, &base);
+                        assert!(!text_px.is_empty(), "{style:?}/{letters:?} {size:?} {w}x{h}: placeholder painted no text");
+                        let min_x = text_px.iter().map(|&(x, _)| x).min().unwrap();
+                        let max_x = text_px.iter().map(|&(x, _)| x).max().unwrap();
+                        let min_y = text_px.iter().map(|&(_, y)| y).min().unwrap();
+                        let max_y = text_px.iter().map(|&(_, y)| y).max().unwrap();
+                        assert!(
+                            min_x >= 20 && max_x < 20 + w && min_y >= 20 && max_y < 20 + h,
+                            "{style:?}/{letters:?} {size:?} {w}x{h} '{hint}': text pixels ({min_x}..={max_x}, {min_y}..={max_y}) escaped box (20..{}, 20..{})",
+                            20 + w,
+                            20 + h
+                        );
+                        let art_px = diff_coords(&both, &words);
+                        if let Some(art_bottom) = art_px.iter().map(|&(_, y)| y).max() {
+                            assert!(
+                                art_bottom < min_y,
+                                "{style:?}/{letters:?} {size:?} {w}x{h}: console reached row {art_bottom}, words start at {min_y}"
+                            );
+                        }
+                    }
+                }
+                }
+            }
+        }
+        type_scale::set(type_scale::TextSize::Normal);
+    }
+
+    /// A 3D box back (`paint_back_only`) carrying a rich Living Box Back `ProgressCard` in Large text must never
+    /// clip the empty-artwork placeholder box at the footer strip or wash out its bottom line with the scroll fade.
+    #[test]
+    fn three_d_box_back_with_progress_card_never_clips_or_fades_placeholder_in_large_text() {
+        use crate::case_knows_card::{CardSection, CheckItem, CheckStyle, PartyMember, ProgressCard};
+
+        let ff7 = ProgressCard::new(
+            Some("Slot 1".into()),
+            vec!["Cloud Lv. 36".into(), "game clock 24:18".into()],
+            Some((24, 18)),
+            vec![
+                CardSection::Party(vec![
+                    PartyMember { name: "Cloud".into(), level: 36, hp: Some((1840, 1920)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Tifa".into(), level: 34, hp: Some((1580, 1620)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Barret".into(), level: 35, hp: Some((2040, 2180)), is_egg: false, icon_index: None },
+                ]),
+                CardSection::Stats(vec![("Gil", "28,450".into()), ("Place", "Cosmo Canyon".into())]),
+            ],
+        );
+        let pokemon = ProgressCard::new(
+            None,
+            vec!["6 badges".into(), "Charizard Lv. 45".into(), "game clock 31:12".into()],
+            Some((31, 12)),
+            vec![
+                CardSection::Party(vec![
+                    PartyMember { name: "Charizard".into(), level: 45, hp: Some((134, 148)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Pikachu".into(), level: 42, hp: Some((92, 92)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Blaziken".into(), level: 44, hp: Some((131, 138)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Swampert".into(), level: 43, hp: Some((152, 152)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Gardevoir".into(), level: 41, hp: Some((114, 114)), is_egg: false, icon_index: None },
+                    PartyMember { name: "Metagross".into(), level: 45, hp: Some((140, 140)), is_egg: false, icon_index: None },
+                ]),
+                CardSection::Checklist {
+                    title: None,
+                    items: (0..8).map(|i| CheckItem { code: "", got: i < 6, color: Some(0x64b4ff) }).collect(),
+                    style: CheckStyle::Badges,
+                },
+                CardSection::Stats(vec![("Pokédex", "118/386".into())]),
+            ],
+        );
+
+        let cases = [
+            ("psx", Medium::Ps1, (540i32, 492i32), &ff7, crate::font_style::FontStyle::Barlow, true),
+            ("gba", Medium::Gba, (532, 532), &pokemon, crate::font_style::FontStyle::Retro, true),
+            ("gba", Medium::Gba, (560, 560), &pokemon, crate::font_style::FontStyle::Retro, true),
+            ("psx", Medium::Ps1, (480, 430), &ff7, crate::font_style::FontStyle::Barlow, false),
+        ];
+        type_scale::set(type_scale::TextSize::Large);
+        for (sys, medium, (w, h), card, style, expect_placeholder) in cases {
+            let _font_guard = crate::font_style::for_this_thread(style, crate::font_style::RetroLetters::Departure);
+            let mut text = Text::builtin().pinned_to(style);
+            let data = CardData {
+                title: "Living Box Test".into(),
+                system: sys.into(),
+                year: Some(1997),
+                summary: Summary::Gamelist("A long story follows below the screenshot box.".into()),
+                progress_card: Some(std::sync::Arc::new(card.clone())),
+                ..Default::default()
+            };
+            let look = Look { color: 0x3a4a5e, band: 0x8090a0, plastic: 0x202020, tape: false };
+            let inp = Inputs {
+                medium,
+                kind: medium.game(),
+                look,
+                front: None,
+                game: None,
+                cover: None,
+                console: crate::system_art::get(sys),
+                back: None,
+                back_zoom: None,
+                moving: &[],
+            };
+            let mut px = vec![pal().void; (w * h) as usize];
+            let mut c = Canvas::new(&mut px, w as u32, h as u32);
+            let mut view = BoxView::default();
+            view.paint_back_only(&mut c, &mut text, &data, &[], &inp);
+
+            let hull = Hull::of(medium);
+            let b = BoxView::band_px(hull, false, h);
+            let ph = h - 2 * b;
+            let small = ph < 520;
+            let foot_h = type_scale::row(if small { 38 } else { 48 }, 24);
+            let foot_y = b + ph - foot_h;
+
+            // Find rows inside the body belonging to the dark empty-screenshot screen (`0x15171b`).
+            let dark_rows: Vec<i32> = (b..foot_y)
+                .filter(|&y| {
+                    let hits = (b..w - b).filter(|&x| (px[(y * w + x) as usize] & 0xffffff) == 0x15171b).count();
+                    hits > (w - 2 * b) as usize / 3
+                })
+                .collect();
+            if expect_placeholder {
+                assert!(!dark_rows.is_empty(), "{sys} {w}x{h} {style:?}: expected empty-artwork placeholder box");
+            }
+            if !dark_rows.is_empty() {
+                let shot_top = *dark_rows.first().unwrap();
+                let shot_bot = *dark_rows.last().unwrap();
+                // The placeholder box must end strictly above the footer strip (never sliced off at `foot_y`),
+                // and its bottom row must still hold the unfaded dark screen color `0x15171b` (not washed out by fade).
+                assert!(
+                    shot_bot <= foot_y - 6,
+                    "{sys} {w}x{h} {style:?}: placeholder bottom {shot_bot} ran into footer strip at {foot_y}"
+                );
+                // Verify there are crisp, unfaded text pixels inside the lower portion of the placeholder box.
+                let mid_y = (shot_top + shot_bot) / 2;
+                let mut bright_text_px = 0usize;
+                for y in mid_y..=shot_bot {
+                    for x in (b + 20)..(w - b - 20) {
+                        let p = px[(y * w + x) as usize] & 0xffffff;
+                        let (r, g, b_ch) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+                        if r >= 0x60 && g >= 0x64 && b_ch >= 0x6c {
+                            bright_text_px += 1;
+                        }
+                    }
+                }
+                assert!(
+                    bright_text_px >= 40,
+                    "{sys} {w}x{h} {style:?}: placeholder lower text looks faded or missing ({bright_text_px} bright px in rows {mid_y}..={shot_bot})"
+                );
+            }
+        }
+        type_scale::set(type_scale::TextSize::Normal);
     }
 
     #[test]

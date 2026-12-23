@@ -1,0 +1,156 @@
+# PlayStation 2 automatic standalone ARMSX2 profiles (Linux handhelds).
+# Edit this file and run `scripts/game-profiles-gen.py` to regenerate `src/game_profiles_data.rs`.
+
+[meta]
+system = "ps2"
+schema = 1
+
+[[profile]]
+id = "ssx-3"
+title = "SSX 3"
+serials = ["SLUS20772", "SLES51808", "SLPM65423"]
+titles = ["ssx 3", "ssx3"]
+ini_files = ["SLUS-20772_D32955A6.ini", "SLES-51808_41B842F6.ini", "SLPM-65423_442C60F4.ini"]
+summary = "Keeps snow effects smooth and frame pacing steady."
+why = "SSX 3 stalls heavily on synchronous snow and particle readbacks; unsynchronized hardware downloads with a mild EE underclock keep 60 fps steady on Mid and High handhelds."
+source = "PCSX2 GameIndex + SM8250 testing"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::EECycleRate" = "-1" }
+
+[[profile]]
+id = "shadow-of-the-colossus"
+title = "Shadow of the Colossus"
+serials = ["SCUS97472", "SCES53326"]
+titles = ["shadow of the colossus", "wander and the colossus"]
+ini_files = ["SCUS-97472_C19A374E.ini", "SCES-53326_0F0C4A9C.ini"]
+summary = "Stabilises frame rate in open fields and colossus battles."
+why = "ARMSX2's OPHFlagHack prevents unnecessary pipeline flushes and yields roughly 30 percent higher emulation speed on Mid and High handhelds."
+source = "Measured on hardware + ARMSX2 overrides"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["low", "mid", "high"]
+options = { "EmuCore/Gamefixes::OPHFlagHack" = "true" }
+
+[[profile]]
+id = "god-of-war"
+title = "God of War"
+serials = ["SCUS97399", "SCES53133"]
+titles = ["god of war"]
+ini_files = ["SCUS-97399_2F123FD8.ini", "SCES-53133_0D0425C2.ini"]
+summary = "Smooths combat and reduces slowdowns in large arenas."
+why = "Threaded VU1 and unsynchronized hardware downloads ease heavy draw stalls on Mid and High handhelds."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::vuThread" = "true" }
+
+[[profile]]
+id = "god-of-war-2"
+title = "God of War II"
+serials = ["SCUS97481", "SCES54206"]
+titles = ["god of war ii", "god of war 2"]
+ini_files = ["SCUS-97481_990B3D12.ini", "SCES-54206_97856623.ini"]
+summary = "Keeps large boss battles and effects running smoothly."
+why = "Threaded VU1 with a mild EE underclock keeps demanding outdoor areas playable on Mid and High handhelds."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/Speedhacks::EECycleRate" = "-1", "EmuCore/Speedhacks::vuThread" = "true" }
+
+[[profile]]
+id = "burnout-3-takedown"
+title = "Burnout 3: Takedown"
+serials = ["SLUS21050", "SLES52584"]
+titles = ["burnout 3", "burnout 3 takedown"]
+ini_files = ["SLUS-21050_278742D0.ini", "SLES-52584_42937F2C.ini"]
+summary = "Keeps high-speed crashes and traffic smooth."
+why = "Unsynchronized downloads avoid stalls during spark and debris bursts, while threaded VU1 helps hold 60 fps."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::vuThread" = "true" }
+
+[[profile]]
+id = "jak-2"
+title = "Jak II"
+serials = ["SCUS97265", "SCES51608"]
+titles = ["jak ii", "jak 2"]
+ini_files = ["SCUS-97265_B18824B7.ini", "SCES-51608_41B29F45.ini"]
+summary = "Steadies open-city speed and reduces audio stutter."
+why = "Haven City stresses the Emotion Engine heavily; mild underclocking and threaded VU1 keep pacing steady on Mid and High tiers."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/Speedhacks::EECycleRate" = "-1", "EmuCore/Speedhacks::vuThread" = "true" }
+
+[[profile]]
+id = "ratchet-and-clank"
+title = "Ratchet & Clank"
+serials = ["SCUS97199", "SCES50916"]
+titles = ["ratchet and clank", "ratchet clank"]
+ini_files = ["SCUS-97199_1A85F2D9.ini", "SCES-50916_D1CE6859.ini"]
+summary = "Keeps busy planets and weapon effects running smoothly."
+why = "Unsynchronized downloads and threaded VU1 reduce dips when many crates and particles are on screen."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::vuThread" = "true" }
+
+[[profile]]
+id = "gran-turismo-4"
+title = "Gran Turismo 4"
+serials = ["SCUS97328", "SCES51719"]
+titles = ["gran turismo 4"]
+ini_files = ["SCUS-97328_77E7245F.ini", "SCES-51719_6C0E46A0.ini"]
+summary = "Reduces race slowdowns from sun glare and track lighting."
+why = "Sun lens flare readbacks cause severe slowdowns unless hardware downloads are unsynchronized; a mild EE underclock steadies full-grid races."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::EECycleRate" = "-1" }
+
+[[profile]]
+id = "need-for-speed-underground-2"
+title = "Need for Speed: Underground 2"
+serials = ["SLUS21065", "SLES52725"]
+titles = ["need for speed underground 2"]
+ini_files = ["SLUS-21065_5522F428.ini", "SLES-52725_E9E8B24B.ini"]
+summary = "Keeps night street races and neon reflections smooth."
+why = "Unsynchronized hardware downloads and a mild EE underclock reduce stalls from wet road reflections."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/GS::HWDownloadMode" = "2", "EmuCore/Speedhacks::EECycleRate" = "-1" }
+
+[[profile]]
+id = "metal-gear-solid-3"
+title = "Metal Gear Solid 3: Snake Eater"
+serials = ["SLUS20915", "SLES82013"]
+titles = ["metal gear solid 3", "snake eater"]
+ini_files = ["SLUS-20915_C179B8A3.ini", "SLES-82013_51C258C4.ini"]
+summary = "Steadies jungle foliage scenes and cutscenes."
+why = "Dense foliage and depth effects benefit from threaded VU1 and a mild EE underclock on Mid and High handhelds."
+source = "PCSX2 GameIndex"
+
+[[profile.rule]]
+core = "armsx2"
+tiers = ["mid", "high"]
+options = { "EmuCore/Speedhacks::EECycleRate" = "-1", "EmuCore/Speedhacks::vuThread" = "true" }

@@ -199,6 +199,12 @@ impl App {
         // Settings › Screen & sound › While playing: only for a built-in panel with Lower screen on.
         sd::set_lower_play_available(sd::lower_play_for(pair.as_ref(), on));
         let plan = sd::plan(pair.as_ref(), on);
+        // Auto-Dock mode on Android: strictly `!pair.built_in && pair.place == Place::Beside && !self.second_screen_external`,
+        // so built-in dual-screen handhelds (Retroid Pocket Duo, AYN Thor, Anbernic RG DS Plus) and clamped add-ons
+        // (`Place::Above`) NEVER trigger TV Dock Mode.
+        let dock_tv = pair.as_ref().and_then(|p| pocket_ui::dock_mode::TvDisplay::from_android_pair(p, self.second_screen_external));
+        pocket_ui::type_scale::set_external_output(dock_tv.is_some());
+        self.apply_dock_transition(dock_tv);
         let mut line = sd::log_line(&panels, &device, pair.as_ref(), plan);
         if own_display >= 0 && own_display != sd::DEFAULT {
             line.push_str(&format!(" (own display {own_display})"));

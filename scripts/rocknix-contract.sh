@@ -165,12 +165,23 @@ contract_check() {
         fi
         ;;
       grep)
-        if ! mapped "$path"; then say n/a "$label" "not in the source mapping" "$code"; continue; fi
-        f=$(rp "$path")
-        if [ ! -f "$f" ]; then say MISSING "$label" "/${path#/}" "$code"; continue; fi
-        line=$(grep -n -E -- "$arg" "$f" | head -n 1)
-        if [ -n "$line" ]; then say ok "$label" "/${path#/}:$(printf '%s' "$line" | short)"
-        else say CHANGED "$label" "/${path#/} has no line matching /$arg/" "$code"
+        any_mapped= found_file= matched_path= matched_line= checked_files=
+        old_ifs=$IFS; IFS=';'
+        for p in $path; do
+          mapped "$p" || continue
+          any_mapped=1
+          f=$(rp "$p")
+          [ -f "$f" ] || continue
+          found_file=1
+          checked_files="${checked_files:+$checked_files, }/${p#/}"
+          line=$(grep -n -E -- "$arg" "$f" | head -n 1)
+          if [ -n "$line" ]; then matched_path=$p matched_line=$line; break; fi
+        done
+        IFS=$old_ifs
+        if [ -z "$any_mapped" ]; then say n/a "$label" "not in the source mapping" "$code"
+        elif [ -n "$matched_path" ]; then say ok "$label" "/${matched_path#/}:$(printf '%s' "$matched_line" | short)"
+        elif [ -z "$found_file" ]; then say MISSING "$label" "$(printf '%s' "/${path#/}" | sed 's#;#, /#g')" "$code"
+        else say CHANGED "$label" "$checked_files has no line matching /$arg/" "$code"
         fi
         ;;
       fn)

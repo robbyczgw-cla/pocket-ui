@@ -245,6 +245,10 @@ pub struct Settings {
     /// Settings > Look → Theme (`palette::Colours`, shared across Barlow and Retro); Cocoa when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub colours: crate::palette::Colours,
+    /// Settings > Look → Theme: slug of an active custom theme from `<data>/themes/` (`custom_theme`);
+    /// unset when using a built-in `Colours` set (older versions ignore this field and use `colours`).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub custom_theme: Option<String>,
     /// Settings > Look → Style: Barlow or Retro (`font_style`, `retro`); Barlow when unset, wrong
     /// or from before it.
     #[serde(default, deserialize_with = "lenient")]
@@ -340,6 +344,13 @@ pub struct Settings {
     /// is, and each at its start when unset, so a settings.json from before them keeps every extra as it was.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::cozy_extras::Extras::is_default")]
     pub extras: crate::cozy_extras::Extras,
+    /// Settings › Screen & sound › TV dock mode (`dock_mode::DockConfig`): non-destructive TV profile overlay.
+    /// Left out while at defaults so older settings.json files stay byte-compatible.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::dock_mode::DockConfig::is_default")]
+    pub dock: crate::dock_mode::DockConfig,
+    /// Pocket TV screensaver (`pocket_tv`): Off by default and omitted from settings.json until changed.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::pocket_tv::PocketTvConfig::is_default")]
+    pub pocket_tv: crate::pocket_tv::PocketTvConfig,
     /// Never written: the file said one of the looks that went with 0.4 (Minimal, Cards), which `Theme` reads as
     /// Split. pocket-ui says so once at the start and saves, so the file says "split" from then on (`retired_look`).
     #[serde(skip)]
@@ -432,6 +443,38 @@ impl Settings {
             }
             s
         })
+    }
+
+    /// Strictly loads `settings.json` directly without ever falling back to `settings.json.bak` or
+    /// default values. Returns `Ok(None)` when `settings.json` does not exist on disk, `Ok(Some(_))`
+    /// when it was read and parsed cleanly, and `Err(_)` on any I/O or JSON error.
+    pub fn load_strict(data_dir: &Path) -> Result<Option<Self>, String> {
+        let path = data_dir.join(FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Could not read {FILE}: {e}")),
+        };
+        let val: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Could not parse {FILE}: {e}"))?;
+        if !val.is_object() {
+            return Err(format!("{FILE} must be a JSON object"));
+        }
+        let mut s: Settings =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Could not parse {FILE}: {e}"))?;
+        if std::mem::take(&mut s.big_shelf) {
+            s.theme = Theme::Big;
+        } else {
+            s.retired_look = s.theme == Theme::Split
+                && val
+                    .get("theme")
+                    .and_then(|t| t.as_str())
+                    .is_some_and(|t| RETIRED_LOOKS.contains(&t));
+        }
+        if let Some(legacy) = s.retro_colours.take() {
+            s.colours = crate::palette::Colours::resolve_saved(s.font, Some(s.colours), Some(legacy));
+        }
+        Ok(Some(s))
     }
 
     pub fn save(&self, data_dir: &Path) {
@@ -735,6 +778,7 @@ mod tests {
             button_layout: crate::button_layout::ButtonLayout::Xbox,
             prompts: crate::button_prompts::PromptStyle::PlayStation,
             colours: crate::palette::Colours::GreyBrick,
+            custom_theme: None,
             font: crate::font_style::FontStyle::Barlow,
             retro_colours: None,
             retro_letters: crate::font_style::RetroLetters::Pixelify,
@@ -762,6 +806,15 @@ mod tests {
             open_case_told: true,
             year_told: 2026,
             extras: crate::cozy_extras::Extras { cabinet_tv: false, ..Default::default() },
+            dock: crate::dock_mode::DockConfig::default(),
+            pocket_tv: crate::pocket_tv::PocketTvConfig {
+                mode: crate::pocket_tv::Mode::Always,
+                delay_secs: 300,
+                pool: crate::pocket_tv::Pool::Unplayed,
+                interval_secs: 30,
+                battery_cap_mins: 15,
+                live_demos: false,
+            },
             game_buttons: crate::pad::android::GameButtons::Nintendo,
             seasons: crate::seasons::Mode::On,
             retired_look: false,
@@ -1621,16 +1674,34 @@ mod tests {
         let s = Settings::load(&d);
         assert!(s.onboarded);
         assert_eq!(s.update_url.as_deref(), Some("https://example.test/u.json"));
-        assert_eq!(s.theme, Theme::Shelf);
+        assert_eq!(s.theme, Theme::Cabinet);
     }
 
     #[test]
-    fn the_cabinet_is_the_last_of_four_looks_and_is_kept() {
-        assert_eq!(Theme::ALL.len(), 4);
-        assert_eq!((Theme::ALL[0], Theme::ALL[1]), (Theme::Shelf, Theme::Big), "Easy second, after the shop window");
-        assert_eq!(Theme::ALL[3], Theme::Cabinet);
+    fn cabinet_is_the_default_and_first_of_four_looks_while_saved_themes_are_kept() {
+        assert_eq!(Theme::default(), Theme::Cabinet);
+        assert_eq!(Settings::default().theme, Theme::Cabinet);
+        assert_eq!(Animations::default_for(Theme::Cabinet), Animations::Cozy);
+        assert_eq!(Theme::ALL, [Theme::Cabinet, Theme::Shelf, Theme::Big, Theme::Split]);
+        assert_eq!(Theme::PHONE, Theme::ALL);
         assert_eq!(Theme::Cabinet.name(), "Cabinet");
         assert!(!Theme::Cabinet.blurb().is_empty());
+
+        // A missing settings.json starts on Cabinet with Cozy launch animations.
+        let fresh = dir("cabinet-fresh");
+        let loaded_fresh = Settings::load(&fresh);
+        assert_eq!(loaded_fresh.theme, Theme::Cabinet);
+        assert_eq!(loaded_fresh.animations_or_default(), Animations::Cozy);
+
+        // Existing settings.json files with an explicit theme keep their saved look unchanged.
+        for (raw, want) in [("shelf", Theme::Shelf), ("split", Theme::Split), ("big", Theme::Big), ("cabinet", Theme::Cabinet)] {
+            let d = dir(&format!("keep-theme-{raw}"));
+            std::fs::write(d.join(FILE), format!(r#"{{"theme": "{raw}", "onboarded": true}}"#)).unwrap();
+            let s = Settings::load(&d);
+            assert_eq!(s.theme, want, "saved theme {raw} must stay {want:?}");
+            assert!(s.onboarded);
+        }
+
         let d = dir("cabinet");
         let chosen = Settings { theme: Theme::Cabinet, onboarded: true, ..Default::default() };
         chosen.save(&d);
@@ -1726,6 +1797,72 @@ mod tests {
         assert_eq!(bad.clock_format, crate::status_corner::ClockFormat::default());
         assert!(bad.mono_audio);
         assert!(bad.headphone_pause);
+    }
+
+    #[test]
+    fn pocket_tv_settings_roundtrip_and_backward_compatibility() {
+        use crate::pocket_tv::{Mode, PocketTvConfig, Pool};
+
+        let d = dir("pocket-tv-settings");
+        // Older settings.json without `pocket_tv`: loads with default (Off) and writes zero diff for it.
+        std::fs::write(d.join(FILE), r#"{"onboarded":true}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!(s.pocket_tv, PocketTvConfig::default());
+        s.save(&d);
+        let raw = std::fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!raw.contains("pocket_tv"), "default PocketTvConfig must be omitted for backward compatibility: {raw}");
+
+        // Custom Pocket TV config persists and round-trips cleanly.
+        let mut s = Settings::load(&d);
+        s.pocket_tv = PocketTvConfig {
+            mode: Mode::Always,
+            delay_secs: 300,
+            pool: Pool::Unplayed,
+            interval_secs: 20,
+            battery_cap_mins: 10,
+            live_demos: false,
+        };
+        s.save(&d);
+        let loaded = Settings::load(&d);
+        assert_eq!(loaded.pocket_tv, s.pocket_tv);
+
+        // Corrupt pocket_tv value falls back to default without breaking neighbouring settings.
+        std::fs::write(d.join(FILE), r#"{"onboarded":true,"pocket_tv":"broken"}"#).unwrap();
+        let recovered = Settings::load(&d);
+        assert!(recovered.onboarded);
+        assert_eq!(recovered.pocket_tv, PocketTvConfig::default());
+    }
+
+    #[test]
+    fn load_strict_refuses_silent_backup_or_default_fallback_on_corrupt_settings() {
+        let d = dir("load-strict");
+        // Missing file -> Ok(None)
+        assert_eq!(Settings::load_strict(&d).unwrap(), None);
+
+        // Valid settings.json -> Ok(Some(_))
+        let mut s = Settings::default();
+        s.mono_audio = true;
+        s.save(&d);
+        let loaded = Settings::load_strict(&d).unwrap().expect("valid settings loaded");
+        assert!(loaded.mono_audio);
+
+        // Corrupt settings.json WITH a valid settings.json.bak right beside it:
+        // `Settings::load` falls back to `.bak`, whereas `load_strict` MUST return Err.
+        assert!(fsutil::backup_path(&d.join(FILE)).is_file());
+        std::fs::write(d.join(FILE), b"{truncated").unwrap();
+        assert!(
+            Settings::load_strict(&d).is_err(),
+            "load_strict must report Err instead of silently falling back to settings.json.bak"
+        );
+
+        // Non-object JSON (`[]`) must also return Err.
+        std::fs::write(d.join(FILE), b"[]").unwrap();
+        assert!(Settings::load_strict(&d).is_err());
+
+        // Empty 0-byte file with no backup must return Err instead of silently falling back to defaults.
+        let _ = std::fs::remove_file(fsutil::backup_path(&d.join(FILE)));
+        std::fs::write(d.join(FILE), b"").unwrap();
+        assert!(Settings::load_strict(&d).is_err());
     }
 }
 

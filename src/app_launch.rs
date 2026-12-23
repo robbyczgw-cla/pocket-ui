@@ -11,6 +11,10 @@ enum Outcome {
     Cancelled(String),
     Missing(String),
     Empty(String),
+    /// BaseOS native PICO-8 validation failed during launch preparation for a normal cart:
+    /// retry once as a full hosted `pocket-core` (`fake08`) session instead of aborting.
+    #[cfg(target_os = "linux")]
+    RetryHostedPico8(String),
     /// `note`: the start plays with something else than chosen or usual, and says so (`swap_note`).
     /// `controls`: a standalone emulator's saved controls for another controller were set aside (`stale_controls`).
     Ready { at: frozen::AtLaunch, wait: bool, resumable: bool, preview: bool, env: Vec<(&'static str, String)>, note: Option<String>, controls: Option<String> },
@@ -76,7 +80,14 @@ impl App {
         // Android (a phone, `play_route`): our player is always there, it is the APK's.
         let host = std::path::Path::new(super::host_bin()).exists() || pocket_ui::play_route::phone().is_some();
         // The route, and a saved choice it had to pass over: said at the start, never kept quiet (`swap_note`).
-        let (resolved, dropped) = self.resolve_noting(sys, &path, host);
+        // A one-shot BaseOS native PICO-8 failure retry for a normal cart resolves directly to full hosted FAKE-08.
+        let (resolved, dropped) = if let Some(forced) =
+            super::baseos_pico8_forced_hosted_runner(&system, &path, self.pico8_force_hosted.as_deref())
+        {
+            (forced, None)
+        } else {
+            self.resolve_noting(sys, &path, host)
+        };
         let swap = (resolved.from, dropped.map(|d| pocket_ui::swap_note::dropped(&d, &resolved.runner)));
         let (emulator, core) = (resolved.runner.emulator, resolved.runner.core);
         // Android's handheld view: a core to download first, or no app for the system, is told here instead of started.
@@ -133,14 +144,19 @@ impl App {
         self.romm.get_mut().fetch = romm.clone();
         let run = Run { name: name.clone(), player, system: system.clone(), core, path: path.clone() };
         pocket_ui::motion::set_cozy(self.cozy());
-        pocket_ui::ui_sound::stop_for(!hosted);
-        // A on the Cabinet's playing TV: the game goes on from there, its picture growing out of the TV, no insertion
-        // (`App::showcase_hand_over`); pocket-core holds it still until the picture has grown.
-        let grow = hosted && !port && self.showcase_hand_over(&path, &run.core);
+        let baseos_native_pico8 = system == "pico-8" && !hosted && pocket_ui::device::baseos_host();
+        // BaseOS has no ALSA dmix: pocket-ui's stream is closed before any game (pocket-core, a port, PICO-8) wants the chip,
+        // and again right before the spawn (`launch_prepared`) for what the start's own sounds opened meanwhile.
+        if !pocket_ui::ui_sound::release_chip_for_game() {
+            pocket_ui::ui_sound::stop_for(!hosted);
+        }
+        // A on Pocket TV or the Cabinet's playing TV: the game goes on from there, no insertion
+        // (`App::pocket_tv_hand_over` / `App::showcase_hand_over`); pocket-core holds it still until ready.
+        let grow = hosted && !port && (self.pocket_tv_hand_over(&path, &run.core) || self.showcase_hand_over(&path, &run.core));
         // An Android game (Ports & apps) starts like a game: its case goes into the crate that stands in for a console
         // (`insert_scene::STAND_IN`), and Android opens the app when the scene lets it (`app_android::spawn_android_game`).
         let app_game = system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile();
-        let animation = if port { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
+        let animation = if port || baseos_native_pico8 { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
         // Android with a second display: the display a one-screen game opens on (`app_android_second`).
         // Any 17 MiB `PUILOW04` deck file is handed to the launch-prep worker thread below so the UI thread never blocks on flash I/O.
         #[cfg(all(target_os = "android", feature = "handheld"))]
@@ -167,6 +183,7 @@ impl App {
         // The Cabinet's TV stops playing before the game starts (prototype, `pocket_ui::showcase`), unless A just
         // took its game over (`grow`): then the run is ending by itself.
         self.cabinet.tv.showcase_stop();
+        self.pocket_tv_ui.showcase_stop();
         if !grow {
             self.cabinet.tv.grow = None;
         }
@@ -239,44 +256,73 @@ impl App {
                 };
                 self.launch_prepared(p, at, wait, resumable, preview, env, note, controls)
             }
+            #[cfg(target_os = "linux")]
+            Outcome::RetryHostedPico8(fallback_msg) => {
+                let already_retried = self.pico8_native_retried.as_deref() == Some(p.run.path.as_path());
+                let host_available = pocket_ui::proc::mock() || std::path::Path::new(super::host_bin()).exists();
+                if can_retry_hosted_pico8_from_prepare(&p.run.path, already_retried, host_available) {
+                    let Run { system, path, .. } = p.run;
+                    println!("pico-8: native check failed during preparation, retrying {} in hosted fake08", path.display());
+                    self.pico8_force_hosted = Some(path.clone());
+                    self.queue_launch(system.clone(), p.name.clone(), path.clone());
+                    self.pico8_force_hosted = None;
+                    if self.pending_launch.is_some() {
+                        self.pico8_native_retried = Some(path);
+                        return;
+                    }
+                    self.finish_failed_launch(p.name, system, path, Outcome::Empty(fallback_msg));
+                } else {
+                    let Run { system, path, .. } = p.run;
+                    self.finish_failed_launch(p.name, system, path, Outcome::Empty(fallback_msg));
+                }
+            }
             outcome => {
-                // The start never began: a RomM save sync that stopped waiting for it may write again.
-                self.romm_saves_no_game();
-                pocket_ui::covers::set_game_on(self.running.is_some());
-                // A start that never began: how far its animation had got, for the way back out (`begin_failed_start`).
-                let ran = self.launch_at.map_or(Duration::ZERO, |t| t.elapsed());
-                self.launch_at = None;
-                self.end_insert();
-                pocket_ui::ui_sound::forget_waiting();
                 let Run { system, path, .. } = p.run;
-                match outcome {
-                    Outcome::Cancelled(msg) => {
-                        self.loading = Default::default();
-                        self.toast = Some((msg, Instant::now()));
-                    }
-                    Outcome::Missing(msg) => {
-                        self.notice = Some(Notice::new(msg).more(pocket_ui::notice::more::START_FAILED));
-                        self.library_rescan("a game's file was missing");
-                        #[cfg(feature = "brick")]
-                        self.rebuild();
-                        self.begin_failed_start(&path, &system, &p.name, ran);
-                    }
-                    Outcome::Empty(msg) => {
-                        self.notice = Some(pocket_ui::start_failed::lead_on(Notice::new(msg), &p.name, &system, &path));
-                        self.big_note_failure(&path, &system, &p.name);
-                        self.begin_failed_start(&path, &system, &p.name, ran);
-                    }
-                    Outcome::Ready { .. } => unreachable!(),
-                }
-                if self.identify.due() || self.cover_run.resume_due() {
-                    self.auto_covers("after a cancelled start");
-                }
-                if self.text_run.resume_due() {
-                    self.auto_texts("after a cancelled start");
-                }
-                self.request_redraw();
+                self.finish_failed_launch(p.name, system, path, outcome);
             }
         }
+    }
+
+    fn finish_failed_launch(&mut self, name: String, system: String, path: PathBuf, outcome: Outcome) {
+        // The start never began: a RomM save sync that stopped waiting for it may write again.
+        self.romm_saves_no_game();
+        pocket_ui::covers::set_game_on(self.running.is_some());
+        // A start that never began: how far its animation had got, for the way back out (`begin_failed_start`).
+        let ran = self.launch_at.map_or(Duration::ZERO, |t| t.elapsed());
+        self.launch_at = None;
+        self.end_insert();
+        pocket_ui::ui_sound::forget_waiting();
+        self.pico8_native_retried = None;
+        match outcome {
+            Outcome::Cancelled(msg) => {
+                self.loading = Default::default();
+                self.toast = Some((msg, Instant::now()));
+            }
+            Outcome::Missing(msg) => {
+                self.notice = Some(Notice::new(msg).more(pocket_ui::notice::more::START_FAILED));
+                self.library_rescan("a game's file was missing");
+                #[cfg(feature = "brick")]
+                self.rebuild();
+                self.begin_failed_start(&path, &system, &name, ran);
+            }
+            Outcome::Empty(msg) => {
+                if self.notice.is_none() && self.toast.is_none() {
+                    self.notice = Some(pocket_ui::start_failed::lead_on(Notice::new(msg), &name, &system, &path));
+                }
+                self.big_note_failure(&path, &system, &name);
+                self.begin_failed_start(&path, &system, &name, ran);
+            }
+            Outcome::Ready { .. } => unreachable!(),
+            #[cfg(target_os = "linux")]
+            Outcome::RetryHostedPico8(_) => unreachable!(),
+        }
+        if self.identify.due() || self.cover_run.resume_due() {
+            self.auto_covers("after a cancelled start");
+        }
+        if self.text_run.resume_due() {
+            self.auto_texts("after a cancelled start");
+        }
+        self.request_redraw();
     }
 }
 
@@ -286,9 +332,69 @@ impl App {
 pub(crate) static TEST_PREPARE_RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) static TEST_PREPARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(target_os = "linux")]
+fn prepare_problem_outcome(
+    system: &str,
+    emulator: &str,
+    path: &std::path::Path,
+    baseos_host: bool,
+    message: String,
+) -> Outcome {
+    if baseos_host && system == "pico-8" && emulator == "pico-8" && !pocket_ui::hostsys::is_splore(path) {
+        Outcome::RetryHostedPico8(message)
+    } else {
+        Outcome::Empty(message)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn can_retry_hosted_pico8_from_prepare(
+    path: &std::path::Path,
+    already_retried: bool,
+    host_available: bool,
+) -> bool {
+    !already_retried && host_available && !pocket_ui::hostsys::is_splore(path)
+}
+
 fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, pixel: bool,
     shared: bool, shown: bool, drains: Vec<i32>, java: Option<&pocket_ui::j2me_java::Fetch>, romm: Option<&super::app_romm::RommFetch>,
     swap: (pocket_ui::emu_choice::From, Option<String>), fan: impl FnOnce(bool) -> pocket_ui::perf_fan::FanKeeper) -> (Outcome, pocket_ui::perf_fan::FanKeeper) {
+    prepare_with_external_check(
+        name,
+        game,
+        data,
+        kids,
+        pixel,
+        shared,
+        shown,
+        drains,
+        java,
+        romm,
+        swap,
+        fan,
+        #[cfg(target_os = "linux")]
+        |runner, system| (!pocket_ui::proc::mock()).then(|| super::app_emu_choice::rocknix_problem(runner, system)).flatten(),
+        #[cfg(target_os = "linux")]
+        pocket_ui::device::baseos_host(),
+    )
+}
+
+fn prepare_with_external_check(
+    name: &str,
+    game: &frozen::Game,
+    data: &std::path::Path,
+    kids: bool,
+    pixel: bool,
+    shared: bool,
+    shown: bool,
+    drains: Vec<i32>,
+    java: Option<&pocket_ui::j2me_java::Fetch>,
+    romm: Option<&super::app_romm::RommFetch>,
+    swap: (pocket_ui::emu_choice::From, Option<String>),
+    fan: impl FnOnce(bool) -> pocket_ui::perf_fan::FanKeeper,
+    #[cfg(target_os = "linux")] external_problem: impl FnOnce(&pocket_ui::emu_choice::Runner, &str) -> Option<String>,
+    #[cfg(target_os = "linux")] baseos_host: bool,
+) -> (Outcome, pocket_ui::perf_fan::FanKeeper) {
     pocket_ui::trace::step("launch preparation begin");
     if pocket_ui::proc::mock() {
         if let Some(ms) = std::env::var("POCKETUI_TEST_PREPARE_MS").ok().and_then(|s| s.parse::<u64>().ok()) {
@@ -313,10 +419,10 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     if let Some(msg) = pocket_ui::library_cache::empty_game(name, path) { return (Outcome::Empty(msg), fan(false)); }
     pocket_ui::trace::step("launch files checked");
     #[cfg(target_os = "linux")]
-    if !pocket_ui::proc::mock() {
+    {
         let runner = pocket_ui::emu_choice::Runner::new(emulator, core);
-        if let Some(message) = super::app_emu_choice::rocknix_problem(&runner, system) {
-            return (Outcome::Empty(message), fan(false));
+        if let Some(message) = external_problem(&runner, system) {
+            return (prepare_problem_outcome(system, emulator, path, baseos_host, message), fan(false));
         }
     }
     // What plays instead of the chosen or usual emulator, said at the start (`swap_note`): the saved choice the resolver
@@ -326,9 +432,9 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     let note = dropped.or_else(|| platform_note(system, path, emulator, core, from, data));
     #[cfg(not(all(target_os = "linux", not(target_os = "android"))))]
     let note = { let _ = from; dropped };
-    // The official PICO-8: an empty aarch64 folder would send start_pico8.sh to a program that isn't there (`hostsys`).
+    // The official PICO-8 on ROCKNIX: an empty aarch64 folder would send start_pico8.sh to a program that isn't there (`hostsys`).
     #[cfg(target_os = "linux")]
-    if system == "pico-8" && emulator == "pico-8" && !pocket_ui::proc::mock() {
+    if system == "pico-8" && emulator == "pico-8" && !pocket_ui::proc::mock() && !pocket_ui::device::baseos_host() {
         if let Some(roms) = pocket_ui::hostsys::bios_dir().parent() { pocket_ui::hostsys::pico8_tidy(roms); }
     }
     if let Some(fetch) = java {
@@ -389,6 +495,8 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     emu_settings::launch(emu_settings::launch_emu(standalone::session().map(|s| s.emu), system, emulator, core), system, path);
     if pixel { pocket_ui::pixel_standalone::prefetch(); }
     let mut env = emu_settings::launch_env(system, path);
+    // Non-destructive fill_only per-game profiles for standalone ARMSX2 (PS2) on Linux handhelds (`standalone_profiles`).
+    if !hosted { pocket_ui::standalone_profiles::before_start(data, system, standalone::session().map(|s| s.emu), path); }
     // The RG556's ARMSX2/Dolphin defaults, each switchable in <data>/rg556-tuning (`rg556_tuning`); nothing elsewhere.
     if !hosted { env.extend(pocket_ui::rg556_tuning::before_start(data, system, standalone::session().map(|s| s.emu), path)); }
     pocket_ui::trace::step("launch environment ready");
@@ -407,8 +515,110 @@ fn platform_note(system: &str, path: &std::path::Path, emulator: &str, core: &st
         bios_dir: &bios,
         h700,
         gpsp_bundled: h700 && pocket_ui::h700_gba::bundled_path().is_file(),
-        pico8_launcher: std::path::Path::new("/usr/bin/start_pico8.sh").is_file() || std::env::var_os("POCKETUI_TEST_PICO8_LAUNCHER").is_some(),
+        pico8_launcher: std::path::Path::new("/usr/bin/start_pico8.sh").is_file()
+            || (pocket_ui::device::baseos_host() && pocket_ui::pico8_splore::baseos_launcher_path().is_file())
+            || std::env::var_os("POCKETUI_TEST_PICO8_LAUNCHER").is_some(),
         mode7_without_core: &mode7,
     };
     pocket_ui::swap_note::platform(system, &pocket_ui::emu_choice::Runner::new(emulator, core), from, &here)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod baseos_pico8_prepare_fallback_tests {
+    use super::*;
+    use pocket_ui::emu_choice::{From, Runner};
+
+    #[test]
+    fn baseos_native_pico8_prepare_problem_retries_normal_cart_as_hosted_fake08_and_keeps_splore_native() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let roms = dir.path().join("roms/pico-8");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&roms).unwrap();
+
+        let cart = roms.join("Celeste.p8.png");
+        let splore_png = roms.join("Splore.png");
+        let splore_p8 = roms.join("Splore.p8");
+        let splore_zzz = roms.join("zzzsplore.p8");
+        std::fs::write(&cart, b"\x89PNG\r\n\x1a\ncartdata").unwrap();
+        std::fs::write(&splore_png, b"\x89PNG\r\n\x1a\nsplore").unwrap();
+        // ROCKNIX/BaseOS .p8 Splore triggers are 0-byte files (`hostsys::is_splore`).
+        std::fs::write(&splore_p8, b"").unwrap();
+        std::fs::write(&splore_zzz, b"").unwrap();
+
+        let missing_msg = "PICO-8 is missing. Update your system or choose another emulator under Runs on.";
+        let run_prepare = |path: &std::path::Path, emulator: &str, core: &str, baseos: bool, problem: Option<&str>| {
+            let game = frozen::Game {
+                system: "pico-8".into(),
+                path: path.to_path_buf(),
+                emulator: emulator.into(),
+                core: core.into(),
+                mark: None,
+                patches: Vec::new(),
+            };
+            prepare_with_external_check(
+                "Celeste",
+                &game,
+                &data,
+                false,
+                false,
+                false,
+                false,
+                Vec::new(),
+                None,
+                None,
+                (From::Default, None),
+                |_| pocket_ui::perf_fan::FanKeeper::system(),
+                |_, _| problem.map(str::to_string),
+                baseos,
+            )
+            .0
+        };
+
+        // 1. BaseOS native PICO-8 validation failure for a normal cart yields RetryHostedPico8, never Empty.
+        let cart_out = run_prepare(&cart, "pico-8", "", true, Some(missing_msg));
+        assert!(
+            matches!(&cart_out, Outcome::RetryHostedPico8(m) if m == missing_msg),
+            "normal BaseOS PICO-8 cart must transition to hosted fake08 retry on prepare failure"
+        );
+
+        // 2. Splore triggers MUST stay strictly native and report an honest Empty error (both in prepare() and directly).
+        for splore in [&splore_png, &splore_p8, &splore_zzz] {
+            let splore_out = run_prepare(splore, "pico-8", "", true, Some(missing_msg));
+            assert!(
+                matches!(&splore_out, Outcome::Empty(_)),
+                "Splore ({}) must never fall back to hosted fake08 in prepare()",
+                splore.display()
+            );
+            let direct = prepare_problem_outcome("pico-8", "pico-8", splore, true, missing_msg.into());
+            assert!(
+                matches!(&direct, Outcome::Empty(m) if m == missing_msg),
+                "prepare_problem_outcome must keep Splore ({}) as Outcome::Empty",
+                splore.display()
+            );
+            assert!(!can_retry_hosted_pico8_from_prepare(splore, false, true));
+        }
+
+        // 3. Non-BaseOS hosts keep the existing Empty error behavior.
+        let non_baseos_out = run_prepare(&cart, "pico-8", "", false, Some(missing_msg));
+        assert!(matches!(non_baseos_out, Outcome::Empty(_)));
+
+        // 4. Retry guard permits one hosted retry when pocket-core is present, never loops, and resolves to Hosted fake08.
+        assert!(can_retry_hosted_pico8_from_prepare(&cart, false, true));
+        assert!(!can_retry_hosted_pico8_from_prepare(&cart, true, true));
+        assert!(!can_retry_hosted_pico8_from_prepare(&cart, false, false));
+
+        let forced = crate::baseos_pico8_forced_hosted_runner("pico-8", &cart, Some(&cart))
+            .expect("retry must resolve to hosted fake08");
+        assert_eq!(forced.runner, Runner::new("pocket-core", "fake08"));
+        assert_eq!(forced.from, From::Fallback);
+        assert_eq!(Player::of("pico-8", &forced.runner.emulator, &forced.runner.core), Player::Hosted);
+
+        // 5. The subsequent hosted fake08 preparation succeeds cleanly with Outcome::Ready.
+        let hosted_out = run_prepare(&cart, &forced.runner.emulator, &forced.runner.core, true, None);
+        assert!(
+            matches!(hosted_out, Outcome::Ready { .. }),
+            "hosted fake08 retry preparation must succeed with Outcome::Ready"
+        );
+    }
 }

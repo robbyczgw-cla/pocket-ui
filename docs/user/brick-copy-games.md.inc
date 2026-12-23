@@ -9,8 +9,8 @@ states stay on the card (`Saves/savestates` for the states). Don't pull the card
 Each system has its folder in `Roms`: `gb`, `gbc`, `gba`, `nes`, `snes`, `psx`, `megadrive`, `mastersystem` and `gamegear`,
 and also `ngp` / `ngpc` for Neo Geo Pocket/Color,
 `wonderswan` / `wonderswancolor`, `pcengine`, `atarilynx`, `atari2600`, and `atari7800`.
-Arcade games go in `fbn`, `neogeo`, `cps1`, `cps2`, or `cps3`: keep their ZIP archives intact and
-use FinalBurn Neo ROM sets ([Arcade games](arcade.md)). Neo Geo also needs `neogeo.zip` alongside its games or in
+Arcade games go in `fbneo`, `arcade`, `fbn`, `neogeo`, `cps1`, `cps2`, or `cps3` (folder names in lowercase): keep their
+ZIP archives intact and use FinalBurn Neo ROM sets, also in `arcade` ([Arcade games](arcade.md)). Neo Geo also needs `neogeo.zip` alongside its games or in
 `Roms/bios`. The card includes no games or BIOS. N64, PSP and Dreamcast games go in `n64`, `psp` and `dreamcast`; Dreamcast BIOS files (`dc_boot.bin`, `dc_flash.bin`, optional) go in `bios/dc`.
 
 Additional folders: `fds`, `sg-1000`, `segacd`, `sega32x`, `pcenginecd`, `supergrafx`, `pokemini`,

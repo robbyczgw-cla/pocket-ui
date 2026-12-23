@@ -74,6 +74,8 @@ impl App {
             desk_charge: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::DeskCharge),
             lower_play: self.lower_play,
             headphone_pause: self.headphone_pause,
+            theme: self.theme,
+            pocket_tv: self.pocket_tv.config().mode,
         }
     }
 
@@ -201,6 +203,31 @@ impl App {
         if s.headphone_pause != self.headphone_pause {
             self.headphone_pause = s.headphone_pause;
             pocket_ui::audio::set_headphone_pause(s.headphone_pause);
+            settings = true;
+        }
+        // As Settings › Look does it (`finish_setup`): Home in the new look from its first row, kept.
+        if s.theme != self.theme {
+            self.theme = s.theme;
+            if self.dock_active() {
+                let _ = self.dock.edit_theme(&mut self.dock_cfg, self.theme);
+            }
+            self.cases_look_changed();
+            // Easy has no per-console or crate screens on top of Home.
+            if self.big_on() {
+                self.screen = super::Screen::Home;
+            }
+            self.rebuild();
+            if self.screen == super::Screen::Home {
+                self.sel = super::Item::first_row(&self.items);
+                self.prev_sel = self.sel;
+            }
+            settings = true;
+        }
+        // As Settings › Look › Cozy extras › Pocket TV does it: from the next idle minutes on, kept.
+        let mut tv = self.pocket_tv.config();
+        if s.pocket_tv != tv.mode {
+            tv.mode = s.pocket_tv;
+            self.pocket_tv.set_config(tv, std::time::Instant::now());
             settings = true;
         }
         if settings {
@@ -335,6 +362,8 @@ impl App {
     fn tour_offers(&self, i: usize) -> bool {
         features::FEATURES.get(i).is_some_and(|f| match f.id {
             "seasons" => self.theme == super::Theme::Cabinet,
+            // For a handheld from before the Cabinet was the start look: one that has it already is not asked.
+            "look_100" => self.theme != super::Theme::Cabinet,
             // Already on Firefly (a test build of this version): nothing to choose.
             "firefly" => pocket_ui::palette::colours() != pocket_ui::palette::Colours::Firefly,
             _ => true,

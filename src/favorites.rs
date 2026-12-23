@@ -104,6 +104,44 @@ impl Favorites {
     pub fn save_now(&self) -> std::io::Result<()> {
         crate::fsutil::write_json(&self.file, &self.list)
     }
+
+    /// Rewrites matching ROM paths atomically (for example when an Android folder upgrades from document placeholders to
+    /// direct paths), deduplicating any path that is already starred. Restores the list on write failure.
+    pub fn remap_paths(&mut self, remap: &std::collections::HashMap<PathBuf, PathBuf>) -> std::io::Result<bool> {
+        if remap.is_empty() {
+            return Ok(false);
+        }
+        let before = self.list.clone();
+        let mut changed = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut next = Vec::with_capacity(self.list.len());
+        for mut fav in self.list.drain(..) {
+            if let Some(target) = remap.get(&fav.path) {
+                if fav.path != *target {
+                    fav.path = target.clone();
+                    changed = true;
+                }
+            }
+            if seen.insert(fav.path.clone()) {
+                next.push(fav);
+            } else {
+                changed = true;
+            }
+        }
+        if !changed {
+            self.list = before;
+            return Ok(false);
+        }
+        next.sort_by_key(|f| f.name.to_lowercase());
+        self.list = next;
+        match self.save_now() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.list = before;
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

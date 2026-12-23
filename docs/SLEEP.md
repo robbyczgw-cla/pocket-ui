@@ -85,8 +85,7 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   Setting it to `deep` requests the riskier kernel mode but still serializes driver callbacks.
 - `no-autosuspend` in either the active data directory or `/storage/.config/pocket-ui` blocks the idle transition
   into deep sleep, even when a test redirects `POCKETUI_DATA`. Manual sleep and low-battery power-off keep working.
-  On handhelds that support idle deep sleep (not screen-off-only devices such as the Brick, whose remote-access marker
-  stays on purpose, and not env-only `POCKETUI_NO_AUTOSUSPEND` test runs), pocket-ui shows `"Sleep is off for testing."`
+  On handhelds that support idle deep sleep (the TrimUI handhelds on their own card too; not screen-off-only devices, and not env-only `POCKETUI_NO_AUTOSUSPEND` test runs), pocket-ui shows `"Sleep is off for testing."`
   as a one-line notice at start and in Settings → System → Sleep & power, and logs it on idle light sleep, so a
   forgotten marker cannot silently drain the battery. The marker counts only for 24 hours after it was last touched
   (`sleep::MARKER_FRESH`): test sessions `touch` it at their start, and one nobody touched for a day is ignored with one
@@ -94,7 +93,9 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   holds light sleep, the timers look again every 15 minutes, so one that stops counting on a dark screen still leads on
   to the suspend. An age that can't be known still counts: a clock not set yet, a marker dated before the clock was set
   (until it is touched again or removed), one dated ahead (until the clock passes it), a file system without
-  modification times. The Brick never reads it (it never suspends from idle).
+  modification times.
+- While something is under way (`Ctx::busy`: an update, install, download, backup or an upload through the web companion), idle sleep waits;
+  already dark, the timers look again every minute (`HOLD_RECHECK`).
 - The power key is ours only while a logind `handle-power-key` inhibitor is held (`systemd-inhibit … cat`);
   otherwise logind suspends as before and pocket-ui only repairs volume and quantum afterwards (it notices
   the suspend from CLOCK_BOOTTIME − CLOCK_MONOTONIC).
@@ -216,6 +217,49 @@ A systemctl request needs kernel evidence of sleep. The three-second threshold a
 command, never to the poll loop. An inconclusive request wakes normally and drops its plan. Report a problem
 includes the handoff in `shutdown.log`, synced before calling the command. Match its `seq` and attempt number
 to the returned counters, RTC readings and clock deltas in `pocket-ui.log`.
+
+Every step of the way into deep sleep leaves a line in `shutdown.log`, on the card before the next step starts
+(`DeepSteps::trail`). A Pocket that freezes or loses its power on the way down leaves the last step it reached:
+
+| Line | Written when | What it says |
+|---|---|---|
+| `sleep: requested` | the screen is dark, before the save | who asked (`origin`), `seq`, `menu_open`, and `running`: the system and the kind of player, never the game's name |
+| `sleep: saved` | the save ended | `ok`, `none (no game)`, `none (this emulator has no save for sleep)`, or `failed` |
+| `sleep: synced` | the filesystems were flushed | whether the card finished in time |
+| `sleep: suspending` | right before the suspend command | the handoff above; on BaseOS also `bridge=quiet`, `bridge=none` or `bridge=no-answer` |
+| `sleep: not suspended` | only when the screen bridge didn't confirm that it stopped drawing | the `seq` |
+| `sleep: stopped the suspend command` | only when the command ran into its 60 s limit | the limit and the `seq` |
+| `sleep: returned` | the screen is on again | the result and how long the command took by the monotonic clock |
+
+A line may take the card 3 s at most (`TRAIL_LIMIT`), then the sleep goes on without it. The power key's own answer, the
+dark screen, comes before the first line, and the last line comes after the wake, so neither waits for the card. One thread
+writes them all: while a card hangs, it and at most 32 lines wait for it, and further lines are dropped (`shutdown_log`).
+A save that failed is said in the log and the Pocket sleeps all the same: the game stays in memory, and only a power
+loss during that sleep falls back to its last save. The switch-off after sleeping still needs a confirmed save.
+
+**BaseOS (Anbernic H700).** There the suspend command is our own script (`baseos-suspend`), which switches the screen, the
+lights, the sound and the radios off itself. Four things keep a sleep that goes wrong from leaving a dark Pocket:
+
+- *The screen bridge is quiet first.* `pocket-fb` gets `pocket_quiet on`, finishes its frame, waits for the scan-out and
+  answers. Until `pocket_quiet off` it draws nothing and keeps what would use the GPU or the panel for later: a port that
+  ends, a game's picture settings and texts, the panel's own switch. pocket-ui waits 3 s for the answer (`BRIDGE_LIMIT`,
+  the connection included). A bridge that is there and doesn't confirm it stops the suspend (`bridge=no-answer`): the panel
+  must not go off under the GPU. One that is gone (`bridge=none`) draws nothing, and the Pocket sleeps. The bridge draws
+  again by itself when the one who asked is gone, or after 90 s awake. Time asleep doesn't count, also where the monotonic
+  clock runs on through it.
+- *A suspend that failed is undone.* Before the first thing goes off, the script notes in `$RUN/suspend-recovery.env` how the
+  screen, the lights, the sound and the radios were. Without that note it doesn't go on. Once screen and sound are back the
+  note becomes `restore-radios.want` by a rename, so a kill at any point leaves one of the two. After every suspend command
+  that ended without success, stopped by pocket-ui or killed by anyone else, pocket-ui runs `baseos-suspend --recover`
+  (10 s at most) before it says that the system is awake. It lights the screen first, from the note in RAM, before it asks
+  for the lock and without waiting for a log on the card. Without a note, or while the suspend that wrote it is still at
+  work, it does nothing. The next suspend reads a note left behind as well.
+- *The lid opened again on the way down.* The script skips the sleep, brings everything back and ends with exit code 90. That
+  is a wake at once, with no wait for the kernel's suspend counter.
+- *Power off and radios never overlap.* `systemctl poweroff` and `reboot` first set `$RUN/power-off`, which stays until the
+  boot ends. From then on no radio starts, and Bluetooth writes nothing to the card. Then the radios still coming back from a
+  sleep and Bluetooth itself (`brick-bluetooth halt`) end with their whole process groups, before the cards are let go. A
+  start and `halt` take the same lock, so a start is either found or sees the mark.
 
 On some H700 systems both CLOCK_BOOTTIME and CLOCK_MONOTONIC advance during `s2idle`.
 If both advance for more than two seconds and BOOTTIME agrees with the RTC within two seconds,

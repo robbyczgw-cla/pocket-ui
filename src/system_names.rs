@@ -86,6 +86,8 @@ mod tests {
             assert!(!short.contains('('), "{id}: {short}");
             assert_eq!(spine_name(id, &format!("{full} (experimental)")), short, "{id}: a note never decides the spine");
         }
+        // Two folders that often stand side by side are told apart.
+        assert_eq!((short("arcade"), short("fbneo")), (Some("Arcade"), Some("FBNeo")));
         // The shelf the review saw: short and long names were mixed.
         for (id, full, want) in [("gbc", "Game Boy Color", "GBC"), ("mastersystem", "Sega Master System", "Master System"), ("ps3", "PlayStation 3", "PS3"), ("3ds", "Nintendo 3DS", "3DS"), ("dreamcast", "Sega Dreamcast (experimental)", "Dreamcast"), ("pc-9800", "PC-9800", "PC-98"), ("pc98", "PC98", "PC-98")] {
             assert_eq!(spine_name(id, full), want);

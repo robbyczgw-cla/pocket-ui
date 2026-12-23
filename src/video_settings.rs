@@ -141,6 +141,8 @@ pub struct VideoSettings {
     pub frame_clamshell: crate::bezel::ClamFinish,
     /// The Game Boy model the Console frame draws for Game Boy and Game Boy Color games (`frame_gb`).
     pub frame_gb: crate::frames_v2::GbModel,
+    /// Optical strength of `Effect::PixelTransparency` (`pt_strength`: `subtle`, `authentic`, `strong`).
+    pub pt_strength: crate::picture_fx::PtStrength,
     /// LCD grid with the Game Boy Advance screen's colours (`lcd_colour`; offered for the GBA only, see
     /// `options::applies`).
     pub lcd_colour: bool,
@@ -165,6 +167,7 @@ impl VideoSettings {
             frame_pocket: crate::bezel::SlimFinish::parse(get("frame_pocket")),
             frame_clamshell: crate::bezel::ClamFinish::parse(get("frame_clamshell")),
             frame_gb: crate::frames_v2::GbModel::parse(get("frame_gb")),
+            pt_strength: crate::picture_fx::PtStrength::parse(get("pt_strength")),
             lcd_colour: get("lcd_colour") == "on",
             core_colour: false,
             orientation: Orientation::parse(get("orientation")),
@@ -184,6 +187,7 @@ impl VideoSettings {
             "frame_pocket" => self.frame_pocket = crate::bezel::SlimFinish::parse(value),
             "frame_clamshell" => self.frame_clamshell = crate::bezel::ClamFinish::parse(value),
             "frame_gb" => self.frame_gb = crate::frames_v2::GbModel::parse(value),
+            "pt_strength" => self.pt_strength = crate::picture_fx::PtStrength::parse(value),
             "lcd_colour" => self.lcd_colour = value == "on",
             "orientation" => self.orientation = Orientation::parse(value),
             _ => return false,
@@ -290,6 +294,20 @@ mod tests {
         assert_eq!(FrameMode::parse("auto"), FrameMode::Auto);
         assert_eq!(FrameMode::parse("console"), FrameMode::Console);
         assert_eq!(FrameMode::parse("none"), FrameMode::None);
+    }
+
+    #[test]
+    fn pt_strength_defaults_to_authentic_and_parses_live_set() {
+        use crate::picture_fx::PtStrength;
+        let empty = BTreeMap::new();
+        let mut vs = VideoSettings::from_values(&empty);
+        assert_eq!(vs.pt_strength, PtStrength::Authentic, "missing key defaults to Authentic");
+        assert!(vs.set("pt_strength", "subtle"));
+        assert_eq!(vs.pt_strength, PtStrength::Subtle);
+        assert!(vs.set("pt_strength", "strong"));
+        assert_eq!(vs.pt_strength, PtStrength::Strong);
+        assert!(vs.set("pt_strength", "bogus"));
+        assert_eq!(vs.pt_strength, PtStrength::Authentic, "unknown value falls back to Authentic");
     }
 }
 

@@ -110,6 +110,11 @@ impl EmuMenu {
         !self.file.options.is_empty()
     }
 
+    /// Player-friendly summary of the active per-game performance/compatibility profile, if any.
+    pub fn profile_summary(&self) -> Option<&str> {
+        self.file.profile_summary.as_deref()
+    }
+
     /// Lines of the Emulator page: at the top level the categories, then the options that have none;
     /// inside a category its options.
     pub fn entries(&self, cat: Option<usize>) -> Vec<Entry> {
@@ -314,6 +319,7 @@ mod tests {
             ],
             controls: controls::ControlsFile::default(),
             retroarch_underlay: Default::default(),
+            profile_summary: None,
         }
     }
 
@@ -549,6 +555,7 @@ mod tests {
                 options,
                 controls: controls::ControlsFile::default(),
                 retroarch_underlay: underlay.clone(),
+                profile_summary: None,
             };
             assert!(file.write(&core_options::file_path(&dir, system)));
 
@@ -673,6 +680,7 @@ mod tests {
                 options,
                 controls: controls::ControlsFile::default(),
                 retroarch_underlay,
+                profile_summary: resolved.profile.map(|p| p.summary.to_string()),
             }
         };
 

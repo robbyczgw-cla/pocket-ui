@@ -19,6 +19,7 @@ pub enum Look {
     LcdGrid,
     SimpleTex,
     PixelTransparency,
+    CrtPhosphor,
     Scanlines,
     OldTv,
     Trinitron,
@@ -27,7 +28,7 @@ pub enum Look {
 }
 
 /// The order of the Look row's choices, one axis from clean and modern to heavily worked and retro, Custom last.
-pub const ALL: [Look; 11] = [Look::Clean, Look::Smooth, Look::Soft, Look::Bloom, Look::LcdGrid, Look::SimpleTex, Look::PixelTransparency, Look::Scanlines, Look::OldTv, Look::Trinitron, Look::Custom];
+pub const ALL: [Look; 12] = [Look::Clean, Look::Smooth, Look::Soft, Look::Bloom, Look::LcdGrid, Look::SimpleTex, Look::PixelTransparency, Look::CrtPhosphor, Look::Scanlines, Look::OldTv, Look::Trinitron, Look::Custom];
 
 impl Look {
     /// The value of the Look row's choice (never saved).
@@ -40,6 +41,7 @@ impl Look {
             Look::LcdGrid => "lcd",
             Look::SimpleTex => "simpletex",
             Look::PixelTransparency => "pixeltrans",
+            Look::CrtPhosphor => "phosphor",
             Look::Scanlines => "scanlines",
             Look::OldTv => "oldtv",
             Look::Trinitron => "trinitron",
@@ -56,6 +58,7 @@ impl Look {
             Look::LcdGrid => "LCD grid",
             Look::SimpleTex => "SimpleTex",
             Look::PixelTransparency => "Pixel Transparency",
+            Look::CrtPhosphor => "CRT Phosphor",
             Look::Scanlines => "Scanlines",
             Look::OldTv => "Old TV",
             Look::Trinitron => "Trinitron",
@@ -87,6 +90,8 @@ impl Look {
             Look::SimpleTex => Some(("crisp", "simpletex")),
             Look::PixelTransparency if small_gpu => Some(("sharp", "pixeltrans")),
             Look::PixelTransparency => Some(("crisp", "pixeltrans")),
+            Look::CrtPhosphor if small_gpu => Some(("sharp", "phosphor")),
+            Look::CrtPhosphor => Some(("crisp", "phosphor")),
             Look::Scanlines => Some(("crisp", "scanlines")),
             Look::OldTv => Some(("crisp", "crt")),
             Look::Trinitron => Some(("crisp", "trinitron")),
@@ -100,7 +105,7 @@ impl Look {
 pub enum Kind {
     /// The handhelds (`options::HANDHELDS`), DS, 3DS, PSP and PS Vita: LCD grid, SimpleTex and Pixel Transparency.
     Handheld,
-    /// Everything else (TV consoles, arcade, computers): Scanlines, Old TV and Trinitron.
+    /// Everything else (TV consoles, arcade, computers): CRT Phosphor, Scanlines, Old TV and Trinitron.
     Tv,
 }
 
@@ -144,7 +149,7 @@ pub fn offered(look: Look, system: Option<&str>) -> bool {
 /// `offered` for a GPU of the kind given.
 pub fn offered_for(look: Look, system: Option<&str>, small_gpu: bool) -> bool {
     let full_speed = look.canonical_for(small_gpu).is_none_or(|(_, effect)| effect_full_speed(effect, small_gpu));
-    full_speed && !matches!((look, system.map(kind)), (Look::LcdGrid | Look::SimpleTex | Look::PixelTransparency, Some(Kind::Tv)) | (Look::Scanlines | Look::OldTv | Look::Trinitron, Some(Kind::Handheld)))
+    full_speed && !matches!((look, system.map(kind)), (Look::LcdGrid | Look::SimpleTex | Look::PixelTransparency, Some(Kind::Tv)) | (Look::CrtPhosphor | Look::Scanlines | Look::OldTv | Look::Trinitron, Some(Kind::Handheld)))
 }
 
 /// The Look that shows for the values in use. Sharp and Crisp count as the same (they are, at Integer scaling and under
@@ -159,6 +164,7 @@ pub fn derive(sharpness: &str, effect: &str, system: Option<&str>) -> Look {
         ("sharp" | "crisp", "grid") => Look::LcdGrid,
         ("sharp" | "crisp", "simpletex") => Look::SimpleTex,
         ("sharp" | "crisp", "pixeltrans") => Look::PixelTransparency,
+        ("sharp" | "crisp", "phosphor") => Look::CrtPhosphor,
         ("sharp" | "crisp", "scanlines") => Look::Scanlines,
         ("sharp" | "crisp", "crt") => Look::OldTv,
         ("sharp" | "crisp", "trinitron") => Look::Trinitron,
@@ -184,6 +190,7 @@ pub fn explain(look: Look, gba_colours: bool) -> &'static str {
         Look::SimpleTex => "Bright LCD texture and fine pixel grid, sharp at any scale.",
         Look::PixelTransparency if gba_colours => "Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.",
         Look::PixelTransparency => "Reflective LCD backing with soft pixel shadows and a fine grid.",
+        Look::CrtPhosphor => "Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.",
         Look::Scanlines => "Dark lines between the rows, like a TV. Fades out in hi-res menus.",
         Look::OldTv => "Scanlines plus the glow of a tube TV. The TV around it is a Screen frame.",
         Look::Trinitron => "Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.",
@@ -191,14 +198,24 @@ pub fn explain(look: Look, gba_colours: bool) -> &'static str {
     }
 }
 
-/// The four Looks cycled by the Brick F1/F2 "Switch Look" shortcut (Clean -> LCD grid -> Pixel Transparency -> Old TV).
-pub const SHORTCUT_LOOKS: [Look; 4] = [Look::Clean, Look::LcdGrid, Look::PixelTransparency, Look::OldTv];
+/// The Looks cycled by the Brick F1/F2 "Switch Look" shortcut when no console kind is given.
+pub const SHORTCUT_LOOKS: [Look; 5] = [Look::Clean, Look::LcdGrid, Look::PixelTransparency, Look::CrtPhosphor, Look::OldTv];
+/// Console-aware shortcut cycle for handheld consoles (Clean -> LCD grid -> Pixel Transparency).
+pub const SHORTCUT_LOOKS_HANDHELD: [Look; 3] = [Look::Clean, Look::LcdGrid, Look::PixelTransparency];
+/// Console-aware shortcut cycle for TV, arcade and computer consoles (Clean -> CRT Phosphor -> Old TV).
+pub const SHORTCUT_LOOKS_TV: [Look; 3] = [Look::Clean, Look::CrtPhosphor, Look::OldTv];
 
-/// Cycles to the next Look in [`SHORTCUT_LOOKS`] (skipping heavy CRT effects on `small_gpu`), returning the chosen Look
+/// Cycles to the next shortcut Look for `system` (skipping heavy CRT effects on `small_gpu`), returning the chosen Look
 /// and its canonical `(sharpness, effect)` pair.
-pub fn next_shortcut(sharpness: &str, effect: &str, small_gpu: bool) -> (Look, &'static str, &'static str) {
-    let available: Vec<Look> = SHORTCUT_LOOKS
-        .into_iter()
+pub fn next_shortcut_for(sharpness: &str, effect: &str, system: Option<&str>, small_gpu: bool) -> (Look, &'static str, &'static str) {
+    let pool: &[Look] = match system.map(kind) {
+        Some(Kind::Handheld) => &SHORTCUT_LOOKS_HANDHELD,
+        Some(Kind::Tv) => &SHORTCUT_LOOKS_TV,
+        None => &SHORTCUT_LOOKS,
+    };
+    let available: Vec<Look> = pool
+        .iter()
+        .copied()
         .filter(|l| l.canonical_for(small_gpu).is_some_and(|(_, e)| effect_full_speed(e, small_gpu)))
         .collect();
     let current = derive(sharpness, effect, None);
@@ -210,12 +227,18 @@ pub fn next_shortcut(sharpness: &str, effect: &str, small_gpu: bool) -> (Look, &
     (next, s, e)
 }
 
+/// Cycles to the next Look in [`SHORTCUT_LOOKS`] (skipping heavy CRT effects on `small_gpu`), returning the chosen Look
+/// and its canonical `(sharpness, effect)` pair.
+pub fn next_shortcut(sharpness: &str, effect: &str, small_gpu: bool) -> (Look, &'static str, &'static str) {
+    next_shortcut_for(sharpness, effect, None, small_gpu)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SHARPNESS: [&str; 3] = ["sharp", "crisp", "soft"];
-    const EFFECTS: [&str; 9] = ["none", "grid", "simpletex", "pixeltrans", "scanlines", "crt", "trinitron", "softglow", "smooth"];
+    const EFFECTS: [&str; 10] = ["none", "grid", "simpletex", "pixeltrans", "phosphor", "scanlines", "crt", "trinitron", "softglow", "smooth"];
 
     #[test]
     fn every_look_but_custom_has_its_canonical_pair_and_derives_back_to_itself() {
@@ -268,9 +291,9 @@ mod tests {
         for system in ["nes", "snes", "megadrive", "psx", "n64", "dreamcast", "arcade", "fbneo", "scummvm"] {
             assert_eq!(kind(system), Kind::Tv, "{system}");
             let offered: Vec<_> = ALL.into_iter().filter(|l| offered(*l, Some(system))).map(Look::value).collect();
-            assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "trinitron", "custom"], "{system}");
+            assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "phosphor", "scanlines", "oldtv", "trinitron", "custom"], "{system}");
         }
-        assert_eq!(ALL.into_iter().filter(|l| offered(*l, None)).count(), 11, "no console: all of them");
+        assert_eq!(ALL.into_iter().filter(|l| offered(*l, None)).count(), 12, "no console: all of them");
     }
 
     /// Most SNES Looks ran at half speed on an RG40XXV. On a Mali-G31 only what held 60 fps on the
@@ -279,7 +302,7 @@ mod tests {
     fn a_small_gpu_is_offered_only_the_looks_that_hold_full_speed() {
         for system in ["gb", "gba", "nds", "psp", "nes", "snes", "megadrive", "psx", "n64", "arcade"] {
             let offered: Vec<_> = ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)).map(Look::value).collect();
-            let want: &[&str] = if kind(system) == Kind::Handheld { &["clean", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "custom"] } else { &["clean", "soft", "bloom", "custom"] };
+            let want: &[&str] = if kind(system) == Kind::Handheld { &["clean", "soft", "bloom", "lcd", "simpletex", "pixeltrans", "custom"] } else { &["clean", "soft", "bloom", "phosphor", "custom"] };
             assert_eq!(offered, want, "{system}");
             for look in ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)) {
                 if let Some((sharpness, effect)) = look.canonical_for(true) {
@@ -292,14 +315,17 @@ mod tests {
         assert_eq!(Look::Bloom.canonical_for(false), Some(("crisp", "softglow")), "elsewhere as before");
         assert_eq!(Look::PixelTransparency.canonical_for(true), Some(("sharp", "pixeltrans")), "small GPU uses Sharp nearest for Pixel Transparency");
         assert_eq!(Look::PixelTransparency.canonical_for(false), Some(("crisp", "pixeltrans")));
+        assert_eq!(Look::CrtPhosphor.canonical_for(true), Some(("sharp", "phosphor")), "small GPU uses Sharp non-dependent tap for CRT Phosphor");
+        assert_eq!(Look::CrtPhosphor.canonical_for(false), Some(("crisp", "phosphor")));
+        assert!(!HEAVY_EFFECTS.contains(&"phosphor"), "CRT Phosphor must stay outside HEAVY_EFFECTS");
         for effect in HEAVY_EFFECTS {
             assert!(!effect_full_speed(effect, true) && effect_full_speed(effect, false), "{effect}");
         }
-        for effect in ["none", "grid", "simpletex", "pixeltrans", "softglow"] {
+        for effect in ["none", "grid", "simpletex", "pixeltrans", "phosphor", "softglow"] {
             assert!(effect_full_speed(effect, true), "{effect}");
         }
         // Other GPUs keep every Look of their kind.
-        assert_eq!(ALL.into_iter().filter(|l| offered_for(*l, Some("snes"), false)).count(), 8);
+        assert_eq!(ALL.into_iter().filter(|l| offered_for(*l, Some("snes"), false)).count(), 9);
     }
 
     #[test]
@@ -307,6 +333,7 @@ mod tests {
         assert_eq!(derive("sharp", "grid", Some("psx")), Look::Custom, "an LCD grid on a PlayStation");
         assert_eq!(derive("crisp", "simpletex", Some("psx")), Look::Custom, "SimpleTex on a PlayStation");
         assert_eq!(derive("crisp", "pixeltrans", Some("psx")), Look::Custom, "Pixel Transparency on a PlayStation");
+        assert_eq!(derive("crisp", "phosphor", Some("gba")), Look::Custom, "CRT Phosphor on a Game Boy Advance");
         assert_eq!(derive("crisp", "crt", Some("gba")), Look::Custom, "Old TV on a Game Boy Advance");
         assert_eq!(derive("crisp", "trinitron", Some("gba")), Look::Custom, "Trinitron on a Game Boy Advance");
         assert_eq!(derive("crisp", "scanlines", Some("gb")), Look::Custom);
@@ -314,6 +341,8 @@ mod tests {
         assert_eq!(derive("crisp", "simpletex", Some("gba")), Look::SimpleTex);
         assert_eq!(derive("crisp", "pixeltrans", Some("gba")), Look::PixelTransparency);
         assert_eq!(derive("sharp", "pixeltrans", Some("gb")), Look::PixelTransparency);
+        assert_eq!(derive("sharp", "phosphor", Some("snes")), Look::CrtPhosphor);
+        assert_eq!(derive("crisp", "phosphor", Some("snes")), Look::CrtPhosphor);
         assert_eq!(derive("crisp", "trinitron", Some("snes")), Look::Trinitron);
     }
 
@@ -321,21 +350,46 @@ mod tests {
     fn shortcut_cycles_clean_lcd_pixel_transparency_and_old_tv() {
         let mut pair = ("crisp", "none");
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             let (look, s, e) = next_shortcut(pair.0, pair.1, false);
             seen.push(look);
             pair = (s, e);
         }
-        assert_eq!(seen, [Look::LcdGrid, Look::PixelTransparency, Look::OldTv, Look::Clean]);
-        // Small GPUs skip Old TV automatically.
+        assert_eq!(seen, [Look::LcdGrid, Look::PixelTransparency, Look::CrtPhosphor, Look::OldTv, Look::Clean]);
+        // Small GPUs skip Old TV automatically but keep CRT Phosphor.
         let mut small = ("crisp", "none");
         let mut small_seen = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             let (look, s, e) = next_shortcut(small.0, small.1, true);
             small_seen.push(look);
             small = (s, e);
         }
-        assert_eq!(small_seen, [Look::LcdGrid, Look::PixelTransparency, Look::Clean]);
+        assert_eq!(small_seen, [Look::LcdGrid, Look::PixelTransparency, Look::CrtPhosphor, Look::Clean]);
+        // Console-aware cycles: TV consoles cycle Clean -> CRT Phosphor -> Old TV; handhelds cycle Clean -> LCD grid -> Pixel Transparency.
+        let mut tv = ("crisp", "none");
+        let mut tv_seen = Vec::new();
+        for _ in 0..3 {
+            let (look, s, e) = next_shortcut_for(tv.0, tv.1, Some("snes"), false);
+            tv_seen.push(look);
+            tv = (s, e);
+        }
+        assert_eq!(tv_seen, [Look::CrtPhosphor, Look::OldTv, Look::Clean]);
+        let mut tv_small = ("crisp", "none");
+        let mut tv_small_seen = Vec::new();
+        for _ in 0..2 {
+            let (look, s, e) = next_shortcut_for(tv_small.0, tv_small.1, Some("snes"), true);
+            tv_small_seen.push(look);
+            tv_small = (s, e);
+        }
+        assert_eq!(tv_small_seen, [Look::CrtPhosphor, Look::Clean]);
+        let mut hh = ("crisp", "none");
+        let mut hh_seen = Vec::new();
+        for _ in 0..3 {
+            let (look, s, e) = next_shortcut_for(hh.0, hh.1, Some("gba"), false);
+            hh_seen.push(look);
+            hh = (s, e);
+        }
+        assert_eq!(hh_seen, [Look::LcdGrid, Look::PixelTransparency, Look::Clean]);
         // Any custom or unrelated look steps cleanly to Clean.
         assert_eq!(next_shortcut("soft", "scanlines", false).0, Look::Clean);
     }

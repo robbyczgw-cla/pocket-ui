@@ -18,8 +18,8 @@ The same shelf, real boxes and instant Continue as an app: keep Android, install
   doesn't find by itself, also without access to all files.
 - **Made for the pad:** one view for handhelds with a built-in pad or a controller, with full button control; the hints at
   the bottom can be tapped too ([pocket-ui on your Android handheld](android-index.md.inc)).
-- **Emulators built in:** Nintendo DS, PSP, Nintendo 64 and Dreamcast start right away. PS2, GameCube, Wii and 3DS start in
-  emulator apps such as ARMSX2, NetherSX2, Dolphin or Azahar ([Games in other emulator apps](android-mvp.md#games-in-other-emulator-apps)).
+- **Emulators built in:** Nintendo DS, PSP, Nintendo 64 and Dreamcast start right away. PS2, GameCube, Wii, 3DS, Xbox and
+  arcade games start in emulator apps you install yourself, such as ARMSX2, Dolphin, Azahar, hakuX or RetroArch ([Games in other emulator apps](android-mvp.md#games-in-other-emulator-apps)).
 - **Updates:** the shelf tells you when a new version is out, or Settings → System → **Updates**
   ([Android updates](updates.md#android)).
 

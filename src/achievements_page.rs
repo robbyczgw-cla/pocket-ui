@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use crate::achievements::account::Account;
+use crate::achievements::lookup::Miss;
 use crate::achievements::snapshot::{GameSet, Snapshot, State, Summary};
 use crate::keyboard::{Keyboard, Outcome};
 use crate::pad::Button;
@@ -44,10 +45,10 @@ pub enum Action {
 pub enum Event {
     /// The login finished: the account (already saved), or why not.
     LoggedIn(Result<Account, String>),
-    /// A game's tally was looked up for its card (`achievements::lookup`); None when that didn't work out.
-    Tally { system: String, rom: PathBuf, summary: Option<Summary> },
+    /// A game's tally was looked up for its card (`achievements::lookup`), or why that brought nothing.
+    Tally { system: String, rom: PathBuf, result: Result<Summary, Miss> },
     /// A game's full achievement list was fetched for the trophy browser or dual-screen lower panel.
-    GameSet { system: String, rom: PathBuf, result: Result<GameSet, String> },
+    GameSet { system: String, rom: PathBuf, result: Result<GameSet, Miss> },
 }
 
 pub struct AchievementsPage {

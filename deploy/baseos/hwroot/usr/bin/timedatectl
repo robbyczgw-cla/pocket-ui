@@ -1,0 +1,27 @@
+#!/bin/sh
+# Adapter over BaseOS's /usr/bin/timedatectl so `show -p NTP -p NTPSynchronized` returns
+# systemd-style KEY=value lines expected by pocket-ui.
+set -u
+HOST_TD=${BASEOS_TIMEDATECTL:-/usr/bin/timedatectl}
+case "${1:-}" in
+  show)
+    ntp="no"
+    synced="no"
+    if [ -x "$HOST_TD" ]; then
+      v=$("$HOST_TD" show -p NTP --value 2>/dev/null)
+      [ "$v" = "yes" ] && ntp="yes"
+      v=$("$HOST_TD" show -p NTPSynchronized --value 2>/dev/null)
+      [ "$v" = "yes" ] && synced="yes"
+    elif [ -e /run/baseos-ntp-synchronized ]; then
+      ntp="yes"; synced="yes"
+    fi
+    echo "NTP=$ntp"
+    echo "NTPSynchronized=$synced"
+    ;;
+  set-timezone|set-ntp)
+    exec "$HOST_TD" "$@"
+    ;;
+  *)
+    exec "$HOST_TD" "$@"
+    ;;
+esac

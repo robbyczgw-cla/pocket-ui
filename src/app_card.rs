@@ -154,6 +154,30 @@ impl App {
         println!("infos-warm games={games} cold={cold} warmed={warmed} renamed={renamed}");
     }
 
+    /// Resolves whether a per-game performance/compatibility profile is genuinely active for this game on the
+    /// current runner and platform. Returns `None` for external Android emulator apps.
+    fn card_game_profile(&self, system: &str, path: &Path) -> Option<pocket_ui::game_card_model::GameProfileHint> {
+        let subject = self.this_game_subject(system, "", path)?;
+        let tier = pocket_ui::device_tier::here();
+        let android_profile = pocket_ui::device::android_profile();
+        let profile = pocket_ui::this_game_page::resolve_subject_profile(&subject, &self.data_dir, tier, android_profile)?;
+        let customised = if profile.standalone_armsx2 {
+            pocket_ui::standalone_profiles::has_custom_overrides(&self.data_dir, path)
+        } else {
+            let s = pocket_ui::options::GameSettings::load(&self.data_dir, &subject.system, path);
+            s.level == pocket_ui::options::Level::Game
+                || profile.game_options.iter().any(|(k, v)| {
+                    s.values
+                        .get(&format!("{}{k}", pocket_ui::core_options::KEY_PREFIX))
+                        .is_some_and(|sv| sv != v)
+                })
+        };
+        Some(pocket_ui::game_card_model::GameProfileHint {
+            summary: profile.summary,
+            customised,
+        })
+    }
+
     /// X on a game: its card.
     pub(crate) fn open_card(&mut self) {
         let Some(item) = self.items.get(self.sel).copied() else { return };
@@ -571,6 +595,7 @@ impl App {
             progress_achievements: false,
             case_art: None,
             case_meter: None,
+            progress_card: None,
             // The facts that lead to the player's other games (`show_card`, `app_connections`).
             links: Vec::new(),
             plain: false,
@@ -578,6 +603,7 @@ impl App {
             pick_several: false,
             // The photos in its case (`app_album`): one small file read; none at all while Photos of big moments is off.
             album: self.moment_photos.then(|| self.card_album(system, path)),
+            game_profile: self.card_game_profile(system, path),
         };
         pocket_ui::trace::step("card base ready");
         if data.play_evidence().files {
@@ -1020,6 +1046,7 @@ impl App {
         let progress = line.map(|(l, _)| l);
         let meter = self.card.as_ref().and_then(|o| self.case_progress(&o.system, &o.path)).and_then(|p| p.meter());
         let art = self.card.as_ref().and_then(|o| self.case_art(&o.path));
+        let progress_card = self.card.as_ref().and_then(|o| self.case_card(&o.system, &o.path));
         // The case's empty sentence follows the case-knows answer, which may come after the card opened.
         let reads = self.card.as_ref().is_some_and(|o| self.case_progress(&o.system, &o.path).is_some());
         if let Some(open) = self.card.as_mut() {
@@ -1030,6 +1057,7 @@ impl App {
             // The game's own pictures (A Link to the Past's pendants) take the place of the plain marks.
             open.card.data.case_meter = progress.as_ref().and(meter).filter(|_| art.is_none());
             open.card.data.case_art = progress.as_ref().and(art);
+            open.card.data.progress_card = progress_card;
             open.card.data.progress = progress;
             open.card.data.progress_achievements = from_achievements;
         }

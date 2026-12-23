@@ -215,12 +215,24 @@ pub(crate) fn departure_wide() -> bool {
 }
 
 /// Departure Mono 1.500, the Retro style's letters (`RetroLetters::Departure`).
+#[cfg(not(feature = "latin-fonts"))]
 pub(crate) const DEPARTURE: &[u8] = include_bytes!("../assets/fonts/DepartureMono-Regular.otf");
+/// The `latin-fonts` feature: the faces cut down to the Latin letters (assets/fonts/latin/, scripts/latin-fonts.sh),
+/// for a handheld with little memory that offers only Latin-script languages; the font library keeps every glyph's
+/// outline from the start.
+#[cfg(feature = "latin-fonts")]
+pub(crate) const DEPARTURE: &[u8] = include_bytes!("../assets/fonts/latin/DepartureMono-Regular.otf");
 /// One font pixel of Departure Mono in ems: 50 of its 550 units, the 11-pixel grid it is drawn on (capitals eight high).
 pub(crate) const DEPARTURE_PIXEL: f32 = 50.0 / 550.0;
 
+#[cfg(not(feature = "latin-fonts"))]
 pub(crate) const BARLOW_TITLE: &[u8] = include_bytes!("../assets/fonts/BarlowCondensed-SemiBold.ttf");
+#[cfg(not(feature = "latin-fonts"))]
 pub(crate) const BARLOW_BODY: &[u8] = include_bytes!("../assets/fonts/Barlow-Medium.ttf");
+#[cfg(feature = "latin-fonts")]
+pub(crate) const BARLOW_TITLE: &[u8] = include_bytes!("../assets/fonts/latin/BarlowCondensed-SemiBold.ttf");
+#[cfg(feature = "latin-fonts")]
+pub(crate) const BARLOW_BODY: &[u8] = include_bytes!("../assets/fonts/latin/Barlow-Medium.ttf");
 
 /// One font pixel of Pixelify Sans in ems: its capitals stand seven pixels high (an "H" spans 643 of 1000 units).
 pub(crate) const PIXELIFY_PIXEL: f32 = 643.0 / 7.0 / 1000.0;

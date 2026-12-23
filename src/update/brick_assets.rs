@@ -22,13 +22,7 @@ fn matches(path: &Path, asset: &Asset) -> bool {
 }
 fn safe_old(card: &Path, asset: &Asset) -> bool {
     let app = card.join("app");
-    let old = app.join(&asset.path);
-    let mut parent = old.parent();
-    while let Some(p) = parent.filter(|p| p.starts_with(&app)) {
-        if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) { return false; }
-        parent = p.parent();
-    }
-    matches(&old, asset)
+    super::brick_delta::real_file_within(&app, &asset.path) && matches(&app.join(&asset.path), asset)
 }
 
 pub(super) struct Plan {
@@ -152,10 +146,16 @@ impl Plan {
     /// the first asset moves; a power loss restores the old app or completes/rolls back the new version.
     pub(super) fn move_reused(&self, card: &Path, staging: &Path, cancel: &Cancel) -> Result<(), String> {
         if self.reused.is_empty() && self.delta.moves.is_empty() { return Ok(()); }
-        if self.entries.iter().any(|(asset, archive)| archive.is_none() && !safe_old(card, asset)) { return Err(DAMAGED.into()); }
         let app = card.join("app");
-        // The planned parts are still there (nothing writes into app/ meanwhile) and nothing is in their way in app.new.
-        if self.delta.moves.iter().any(|m| !delta_still_there(&app.join(m), &staging.join(m))) { return Err(DAMAGED.into()); }
+        if !std::fs::symlink_metadata(&app).is_ok_and(|m| m.is_dir())
+            || !std::fs::symlink_metadata(staging).is_ok_and(|m| m.is_dir())
+        {
+            return Err(DAMAGED.into());
+        }
+        if self.entries.iter().any(|(asset, archive)| archive.is_none() && !safe_old(card, asset)) { return Err(DAMAGED.into()); }
+        // The planned parts are still real entries inside `app/` (no symlinked `app/` or parent folders)
+        // and nothing is in their way in `app.new`.
+        if self.delta.moves.iter().any(|m| !delta_still_there(&app, staging, m)) { return Err(DAMAGED.into()); }
         crate::fsutil::write_atomic(&card.join("start.sh"), include_bytes!("../../deploy/brick/boot.sh")).map_err(|e| e.to_string())?;
         let lines: Vec<String> = self.reused.iter().cloned().chain(self.delta.moves.iter().map(|m| format!("move:{m}"))).collect();
         crate::fsutil::write_atomic(&app.join(".asset-moves"), format!("{}\n", lines.join("\n")).as_bytes()).map_err(|e| e.to_string())?;
@@ -163,6 +163,9 @@ impl Plan {
         // before a single old asset is removed from its original path.
         crate::fsutil::flush_all();
         for path in self.reused.iter().chain(self.delta.moves.iter()) {
+            if !super::brick_delta::real_entry_within(&app, path) {
+                return Err(DAMAGED.into());
+            }
             let to = staging.join(path);
             if self.delta.moves.contains(path) {
                 std::fs::create_dir_all(to.parent().ok_or(DAMAGED)?).map_err(|e| e.to_string())?;
@@ -170,7 +173,7 @@ impl Plan {
             std::fs::rename(app.join(path), &to).map_err(|e| e.to_string())?;
             if path.starts_with("bin/") {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&to).map_err(|e| e.to_string())?.permissions().mode();
+                let mode = std::fs::symlink_metadata(&to).map_err(|e| e.to_string())?.permissions().mode();
                 if mode & 0o111 == 0 {
                     std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
                 }
@@ -197,9 +200,27 @@ impl Plan {
     }
 }
 
-/// A planned move still has its source in place (no link) and nothing in its way at the destination.
-fn delta_still_there(from: &Path, to: &Path) -> bool {
-    std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file() || m.is_dir()) && std::fs::symlink_metadata(to).is_err()
+/// A planned delta move still has its source and every ancestor including `app/` as real entries (no symlinks),
+/// contains no symlinks if moving a folder, has no symlinked destination ancestors, and nothing is in its way in `staging`.
+fn delta_still_there(app: &Path, staging: &Path, rel: &str) -> bool {
+    if !super::brick_delta::plain_path(rel)
+        || !super::brick_delta::real_entry_within(app, rel)
+        || !super::brick_delta::has_no_symlinks_recursive(&app.join(rel))
+        || !std::fs::symlink_metadata(staging).is_ok_and(|m| m.is_dir())
+    {
+        return false;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut dest_parent = staging.to_path_buf();
+    for dir in &parts[..parts.len() - 1] {
+        dest_parent.push(dir);
+        match std::fs::symlink_metadata(&dest_parent) {
+            Ok(m) if m.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            _ => return false,
+        }
+    }
+    std::fs::symlink_metadata(staging.join(rel)).is_err()
 }
 
 #[cfg(test)]
@@ -444,5 +465,31 @@ head -c "$h" "$f" > "$out"; sleep 0.25; tail -c "+$((h + 1))" "$f" >> "$out"; sl
             Command::new(staging.join("bin/curl")).status().unwrap().success(),
             "the inherited network helper starts"
         );
+    }
+
+    #[test]
+    fn delta_move_refuses_symlinked_parent_or_app_root_and_leaves_outside_file_untouched() {
+        let dir = TestDir::new("asset-delta-symlink-parent");
+        let card = dir.join("card");
+        let app = card.join("app");
+        let staging = card.join("app.new");
+        let outside = dir.join("outside_cores");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_core = outside.join("gpsp_libretro.so");
+        let payload = vec![0x77u8; 80_000];
+        std::fs::write(&outside_core, &payload).unwrap();
+        std::os::unix::fs::symlink(&outside, app.join("cores")).unwrap();
+
+        let plan = Plan {
+            entries: Vec::new(),
+            reused: Vec::new(),
+            delta: Delta { moves: vec!["cores/gpsp_libretro.so".into()] },
+        };
+        let err = plan.move_reused(&card, &staging, &Cancel::new()).unwrap_err();
+        assert_eq!(err, DAMAGED);
+        assert_eq!(std::fs::read(&outside_core).unwrap(), payload, "outside file must stay untouched");
+        assert!(!staging.join("cores/gpsp_libretro.so").exists());
     }
 }

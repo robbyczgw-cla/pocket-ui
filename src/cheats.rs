@@ -92,7 +92,7 @@ pub fn folder(system: &str) -> Option<&'static str> {
         "saturn" => "Sega - Saturn",
         "pc" => "DOS",
         "tic-80" => "TIC-80",
-        "fbn" | "neogeo" | "cps1" | "cps2" | "cps3" => "FBNeo - Arcade Games",
+        "fbn" | "fbneo" | "neogeo" | "cps1" | "cps2" | "cps3" => "FBNeo - Arcade Games",
         _ => return None,
     })
 }

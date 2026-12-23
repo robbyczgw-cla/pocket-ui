@@ -47,7 +47,10 @@ SKIP_FILES = {"doc_checks.rs", "bin/store_tool.rs", "manual.rs", "curator/tests.
               # Android Vulkan FFI loader & EGLImage bridge: Vulkan symbol names and log diagnostics, never painted.
               "platform/android_vulkan.rs",
               # Declarative game-profile data and startup resolver: ROM identifiers, core option values and log lines, not UI text.
-              "game_profiles_data.rs", "game_profiles.rs"}
+              "game_profiles_data.rs", "game_profiles.rs",
+              # KWin Sway-IPC bridge daemon: D-Bus/Wayland/kscreen keys and diagnostic errors, never painted.
+              "bin/pocket_kwin/main.rs", "bin/pocket_kwin/backend.rs", "bin/pocket_kwin/wayland.rs",
+              "bin/pocket_kwin/kwin_script.rs", "bin/pocket_kwin/dbus_shot.rs", "bin/pocket_kwin/fake.rs"}
 # Calls whose strings are for a log, a developer or the machine.
 SKIP_CALLS = {
     "println", "eprintln", "print", "eprint", "panic", "assert", "assert_eq", "assert_ne", "debug_assert",

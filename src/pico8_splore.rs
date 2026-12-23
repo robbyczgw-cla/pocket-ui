@@ -7,7 +7,7 @@
 //! while deduplicating against carts already placed manually in `roms/pico-8`.
 
 use std::collections::HashSet;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -395,11 +395,13 @@ pub fn find_binary(roms_dir: Option<&Path>) -> Option<PathBuf> {
         }
     }
     if let Some(roms) = roms_dir {
-        let pico = roms.join("pico-8");
-        for rel in ["aarch64/pico8_64", "pico8_64", "pico8", "pico8_dyn"] {
-            let cand = pico.join(rel);
-            if cand.is_file() {
-                return Some(cand);
+        for folder in ["pico-8", "pico8"] {
+            let pico = roms.join(folder);
+            for rel in ["aarch64/pico8_64", "pico8_64", "pico8", "pico8_dyn"] {
+                let cand = pico.join(rel);
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
@@ -416,6 +418,296 @@ pub fn find_binary(roms_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Official PICO-8 executable, matching non-empty `pico8.dat`, and verified SHA-256 digest
+/// computed from the exact validated file descriptor for BaseOS native launch binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseosInstall {
+    pub bin: PathBuf,
+    pub dat: PathBuf,
+    pub sha256: String,
+}
+
+/// Dedicated exit code emitted by `deploy/baseos/pico8-run.sh` when runtime validation of the
+/// native `pico8_64` installation fails (invalid/mismatched SHA-256, symlink/traversal, missing
+/// binary/`pico8.dat`, or non-executable staging). Normal carts retry once as full hosted
+/// `pocket-core` (`fake08`); Splore stays native.
+pub const BASEOS_INVALID_BINARY_EXIT: i32 = 78;
+
+/// ELF64 little-endian v1 identification prefix (`\x7fELF`, ELFCLASS64=2, ELFDATA2LSB=1, EV_CURRENT=1).
+const ELF64_LE_IDENT: [u8; 7] = [0x7f, b'E', b'L', b'F', 2, 1, 1];
+/// ELF `e_machine` constant for AArch64 (`EM_AARCH64 = 183`).
+const EM_AARCH64: u16 = 183;
+/// Minimum valid ELF64 header size in bytes.
+const ELF64_HEADER_BYTES: u64 = 64;
+/// Exact ELF64 program header entry size (`sizeof(Elf64_Phdr) = 56`).
+const ELF64_PHDR_BYTES: u16 = 56;
+/// Sanity cap on ELF64 program header count (`e_phnum`).
+const ELF64_MAX_PHNUM: u16 = 4096;
+/// ELF program header type `PT_LOAD`.
+const PT_LOAD: u32 = 1;
+/// ELF program header executable flag (`PF_X`).
+const PF_X: u32 = 0x1;
+/// Upper size bound for a valid native `pico8_64` executable (256 MiB).
+const MAX_PICO8_ELF_BYTES: u64 = 256 << 20;
+
+/// Rejects any `..` traversal or symlink along `path` or any of its parent directories.
+fn has_no_symlink_ancestors(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => return false,
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::Normal(part) => {
+                cur.push(part);
+                let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+                    return false;
+                };
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+            }
+        }
+    }
+    !cur.as_os_str().is_empty()
+}
+
+/// Validates that `path` has no symlink ancestors, is a regular (non-symlink) AArch64 ELF64
+/// executable with exact `e_phentsize == 56`, a valid in-bounds program header table (`e_phoff`,
+/// `e_phnum >= 1`), at least one executable `PT_LOAD` segment (`PF_X`, `p_filesz > 0`,
+/// `p_memsz >= p_filesz`) within file bounds, and `e_entry` inside an executable `PT_LOAD` segment
+/// (`p_vaddr .. p_vaddr + p_memsz`), and computes the SHA-256 hex digest from the exact same open
+/// file descriptor.
+pub fn validate_aarch64_elf_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    if !has_no_symlink_ancestors(path) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() < ELF64_HEADER_BYTES || meta.len() > MAX_PICO8_ELF_BYTES {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).ok()?;
+    let fd_meta = file.metadata().ok()?;
+    let file_len = fd_meta.len();
+    if !fd_meta.is_file() || file_len < ELF64_HEADER_BYTES || file_len > MAX_PICO8_ELF_BYTES {
+        return None;
+    }
+
+    let mut hdr = [0u8; 64];
+    file.read_exact(&mut hdr).ok()?;
+    if hdr[..7] != ELF64_LE_IDENT {
+        return None;
+    }
+    let e_type = u16::from_le_bytes([hdr[16], hdr[17]]);
+    let e_machine = u16::from_le_bytes([hdr[18], hdr[19]]);
+    let e_version = u32::from_le_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+    let e_entry = u64::from_le_bytes(hdr[24..32].try_into().ok()?);
+    let e_phoff = u64::from_le_bytes(hdr[32..40].try_into().ok()?);
+    let e_ehsize = u16::from_le_bytes([hdr[52], hdr[53]]);
+    let e_phentsize = u16::from_le_bytes([hdr[54], hdr[55]]);
+    let e_phnum = u16::from_le_bytes([hdr[56], hdr[57]]);
+
+    if !matches!(e_type, 2 | 3)
+        || e_machine != EM_AARCH64
+        || e_version != 1
+        || u64::from(e_ehsize) < ELF64_HEADER_BYTES
+        || e_phentsize != ELF64_PHDR_BYTES
+        || !(1..=ELF64_MAX_PHNUM).contains(&e_phnum)
+        || e_phoff < u64::from(e_ehsize)
+    {
+        return None;
+    }
+    let ph_table_bytes = u64::from(e_phentsize).checked_mul(u64::from(e_phnum))?;
+    if e_phoff.checked_add(ph_table_bytes)? > file_len {
+        return None;
+    }
+
+    file.seek(SeekFrom::Start(e_phoff)).ok()?;
+    let mut phdrs = vec![0u8; usize::try_from(ph_table_bytes).ok()?];
+    file.read_exact(&mut phdrs).ok()?;
+    let mut has_exec_load = false;
+    let mut entry_in_exec_load = false;
+    for entry in phdrs.chunks_exact(usize::from(ELF64_PHDR_BYTES)) {
+        let p_type = u32::from_le_bytes(entry[0..4].try_into().ok()?);
+        if p_type != PT_LOAD {
+            continue;
+        }
+        let p_flags = u32::from_le_bytes(entry[4..8].try_into().ok()?);
+        let p_offset = u64::from_le_bytes(entry[8..16].try_into().ok()?);
+        let p_vaddr = u64::from_le_bytes(entry[16..24].try_into().ok()?);
+        let p_filesz = u64::from_le_bytes(entry[32..40].try_into().ok()?);
+        let p_memsz = u64::from_le_bytes(entry[40..48].try_into().ok()?);
+        if p_memsz < p_filesz || p_offset.checked_add(p_filesz)? > file_len {
+            return None;
+        }
+        let vaddr_end = p_vaddr.checked_add(p_memsz)?;
+        if (p_flags & PF_X) != 0 && p_filesz > 0 {
+            has_exec_load = true;
+            if e_entry >= p_vaddr && e_entry < vaddr_end {
+                entry_in_exec_load = true;
+            }
+        }
+    }
+    if !has_exec_load || !entry_in_exec_load {
+        return None;
+    }
+
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 << 10];
+    let mut hashed = 0u64;
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        hashed = hashed.checked_add(n as u64)?;
+        if hashed > MAX_PICO8_ELF_BYTES {
+            return None;
+        }
+    }
+    if hashed != file_len {
+        return None;
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Verifies `path` is a regular (non-symlink, no symlink ancestors) AArch64 ELF64 executable with
+/// a valid program header table and at least one non-empty in-bounds `PT_LOAD` segment.
+pub fn is_valid_aarch64_elf(path: &Path) -> bool {
+    validate_aarch64_elf_sha256(path).is_some()
+}
+
+/// Whether `path` is a compressed archive cart (`.zip` / `.7z`) that must stay on FAKE-08
+/// (native `pico8_64 -run` does not unpack `.zip`/`.7z` archives).
+pub fn is_archive_cart(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z"))
+}
+
+fn valid_baseos_pair(bin: PathBuf) -> Option<BaseosInstall> {
+    let sha256 = validate_aarch64_elf_sha256(&bin)?;
+    let dat = bin.parent()?.join("pico8.dat");
+    if !has_no_symlink_ancestors(&dat) {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let ok = opts.open(&dat).and_then(|f| f.metadata()).is_ok_and(|m| m.is_file() && m.len() > 0);
+    ok.then_some(BaseosInstall { bin, dat, sha256 })
+}
+
+/// Locates official `pico8_64` alongside a non-empty `pico8.dat` in `<roms>/{pico-8,pico8}`
+/// (checking `aarch64/pico8_64` before the top-level folder, or `POCKETUI_PICO8_BIN` when set).
+pub fn find_baseos_install(roms_dir: &Path) -> Option<BaseosInstall> {
+    if let Some(over) = std::env::var_os("POCKETUI_PICO8_BIN").filter(|v| !v.is_empty()) {
+        return valid_baseos_pair(PathBuf::from(over));
+    }
+    for rel in [
+        "pico-8/aarch64/pico8_64",
+        "pico-8/pico8_64",
+        "pico8/aarch64/pico8_64",
+        "pico8/pico8_64",
+    ] {
+        if let Some(found) = valid_baseos_pair(roms_dir.join(rel)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Path to the BaseOS native PICO-8 wrapper script (`BRICK_PICO8_RUN` or `$BRICK_APP/bin/pico8-run`).
+pub fn baseos_launcher_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("BRICK_PICO8_RUN").filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
+    }
+    if let Some(app) = std::env::var_os("BRICK_APP").filter(|v| !v.is_empty()) {
+        return PathBuf::from(app).join("bin/pico8-run");
+    }
+    PathBuf::from("/mnt/sdcard/pocket-ui/app/bin/pico8-run")
+}
+
+/// Whether both the official PICO-8 files (`pico8_64` + `pico8.dat`) and the BaseOS wrapper are present.
+pub fn baseos_native_ready(roms_dir: &Path) -> bool {
+    find_baseos_install(roms_dir).is_some() && baseos_launcher_path().is_file()
+}
+
+/// Builds the BaseOS native PICO-8 command (`sh <pico8-run> --sha256 <hex> <pico8_64> splore` or `run <cart>`).
+/// Binds the exact SHA-256 computed during Rust ELF validation so `pico8-run` verifies the staged copy
+/// before `exec`. Uses `sh` directly so FAT32/exFAT mounts without execute bits work reliably.
+/// Refuses `.zip`/`.7z` archive carts (those stay on FAKE-08).
+pub fn baseos_launch_command(path: &Path, roms_dir: &Path) -> Option<Command> {
+    let splore = crate::hostsys::is_splore(path);
+    if !splore && is_archive_cart(path) {
+        return None;
+    }
+    let install = find_baseos_install(roms_dir)?;
+    let launcher = baseos_launcher_path();
+    if !launcher.is_file() {
+        return None;
+    }
+    let mut cmd = Command::new("sh");
+    cmd.arg(&launcher)
+        .arg("--sha256")
+        .arg(&install.sha256)
+        .arg(&install.bin)
+        .env("PICO8_EXPECTED_SHA256", &install.sha256);
+    if splore {
+        cmd.arg("splore");
+    } else {
+        cmd.arg("run").arg(path);
+    }
+    Some(cmd)
+}
+
+/// Whether a failed BaseOS native PICO-8 launch should retry exactly once as a full hosted
+/// `pocket-core` (`fake08`) session.
+///
+/// Never retries Splore (Splore always stays native), never retries a run that was already hosted
+/// or already retried once, and requires `StartOutcome::NativeBinaryInvalid` plus an installed
+/// hosted `pocket-core` + `fake08` core.
+pub fn should_retry_hosted_fake08(
+    system: &str,
+    path: &Path,
+    was_hosted: bool,
+    start: crate::fallback::StartOutcome,
+    quit_requested: bool,
+    already_retried: bool,
+    fake08_ready: bool,
+) -> bool {
+    system == "pico-8"
+        && !was_hosted
+        && start == crate::fallback::StartOutcome::NativeBinaryInvalid
+        && !quit_requested
+        && !crate::hostsys::is_splore(path)
+        && !already_retried
+        && fake08_ready
+}
+
 /// Builds the 1-click launch command `pico8 -run <cart.p8.png>` when an official PICO-8 binary is present.
 pub fn launch_command(cart: &Path, roms_dir: Option<&Path>) -> Option<Command> {
     let bin = find_binary(roms_dir)?;
@@ -425,7 +717,7 @@ pub fn launch_command(cart: &Path, roms_dir: Option<&Path>) -> Option<Command> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
@@ -648,5 +940,304 @@ bare_cart-1
         let _ = std::fs::remove_file(&valid_cart);
         assert_eq!(cart_cover(&valid_cart), None);
         assert!(!is_valid_png(&valid_cart));
+    }
+
+    /// Minimal valid AArch64 ELF64 executable with 64-byte header, one 56-byte executable `PT_LOAD`
+    /// program header (`p_vaddr = 0x400000`, `p_offset = 0`, `p_filesz = p_memsz = 136`, `PF_R | PF_X`),
+    /// `e_entry = 0x400078` inside that executable segment, and a 16-byte AArch64 payload (`nop; ret`).
+    pub(crate) fn fake_aarch64_elf() -> Vec<u8> {
+        let mut buf = vec![0u8; 64 + 56 + 16];
+        let total = buf.len() as u64;
+        let base_vaddr: u64 = 0x0040_0000;
+        let entry_vaddr: u64 = base_vaddr + 120;
+        buf[..7].copy_from_slice(&ELF64_LE_IDENT);
+        buf[16..18].copy_from_slice(&2u16.to_le_bytes()); // e_type = ET_EXEC
+        buf[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes()); // e_machine = EM_AARCH64
+        buf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = EV_CURRENT
+        buf[24..32].copy_from_slice(&entry_vaddr.to_le_bytes()); // e_entry inside executable PT_LOAD
+        buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+        buf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize = 64
+        buf[54..56].copy_from_slice(&ELF64_PHDR_BYTES.to_le_bytes()); // e_phentsize = 56
+        buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum = 1
+        // Elf64_Phdr at offset 64: executable PT_LOAD mapping the full 136-byte image at 0x400000
+        buf[64..68].copy_from_slice(&PT_LOAD.to_le_bytes()); // p_type = PT_LOAD
+        buf[68..72].copy_from_slice(&(0x4u32 | PF_X).to_le_bytes()); // p_flags = PF_R | PF_X
+        buf[72..80].copy_from_slice(&0u64.to_le_bytes()); // p_offset = 0
+        buf[80..88].copy_from_slice(&base_vaddr.to_le_bytes()); // p_vaddr = 0x400000
+        buf[88..96].copy_from_slice(&base_vaddr.to_le_bytes()); // p_paddr = 0x400000
+        buf[96..104].copy_from_slice(&total.to_le_bytes()); // p_filesz = 136
+        buf[104..112].copy_from_slice(&total.to_le_bytes()); // p_memsz = 136
+        buf[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align = 4096
+        buf[120..136].copy_from_slice(&[0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6, 0, 0, 0, 0, 0, 0, 0, 0]);
+        buf
+    }
+
+    #[test]
+    fn find_baseos_install_checks_all_three_folders_and_requires_valid_aarch64_elf_and_pico8_dat() {
+        let dir = TestDir::new("pico8-baseos-install");
+        let roms = dir.join("roms");
+        std::fs::create_dir_all(roms.join("pico-8")).unwrap();
+        assert_eq!(find_baseos_install(&roms), None);
+
+        let valid_elf = fake_aarch64_elf();
+        let valid_sha = crate::store::sha256_hex(&valid_elf);
+        let top_bin = roms.join("pico-8/pico8_64");
+        let top_dat = roms.join("pico-8/pico8.dat");
+        std::fs::write(&top_dat, b"pico8data").unwrap();
+
+        // 0. Empty file, shell script, 64-byte dummy header (no phdr/PT_LOAD), truncated phdr/PT_LOAD,
+        //    wrong-arch x86_64 ELF, symlinked binary/dat, and symlinked parent folders MUST ALL be rejected!
+        std::fs::write(&top_bin, b"").unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "empty pico8_64 must be rejected");
+        std::fs::write(&top_bin, b"#!/bin/sh\necho pwn\n").unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "shell script pico8_64 must be rejected");
+
+        let mut dummy64 = vec![0u8; 64];
+        dummy64[..7].copy_from_slice(&ELF64_LE_IDENT);
+        dummy64[16..18].copy_from_slice(&2u16.to_le_bytes());
+        dummy64[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        std::fs::write(&top_bin, &dummy64).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "64-byte dummy ELF header without PT_LOAD must be rejected");
+
+        let mut zero_filesz = valid_elf.clone();
+        zero_filesz[96..104].copy_from_slice(&0u64.to_le_bytes());
+        std::fs::write(&top_bin, &zero_filesz).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "PT_LOAD with p_filesz == 0 must be rejected");
+
+        let mut trunc_load = valid_elf.clone();
+        trunc_load[96..104].copy_from_slice(&512u64.to_le_bytes());
+        trunc_load[104..112].copy_from_slice(&512u64.to_le_bytes());
+        std::fs::write(&top_bin, &trunc_load).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "truncated PT_LOAD past EOF must be rejected");
+
+        let mut bad_phentsize = valid_elf.clone();
+        bad_phentsize[54..56].copy_from_slice(&32u16.to_le_bytes());
+        std::fs::write(&top_bin, &bad_phentsize).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "e_phentsize < 56 must be rejected");
+
+        let mut oversize_phentsize = valid_elf.clone();
+        oversize_phentsize.resize(64 + 64 + 16, 0);
+        oversize_phentsize[54..56].copy_from_slice(&64u16.to_le_bytes());
+        std::fs::write(&top_bin, &oversize_phentsize).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "e_phentsize != 56 (e.g. 64) must be rejected");
+
+        let mut non_exec_load = valid_elf.clone();
+        non_exec_load[68..72].copy_from_slice(&0x4u32.to_le_bytes()); // PF_R only, missing PF_X
+        std::fs::write(&top_bin, &non_exec_load).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "non-executable PT_LOAD (missing PF_X) must be rejected");
+
+        let mut entry_zero = valid_elf.clone();
+        entry_zero[24..32].copy_from_slice(&0u64.to_le_bytes());
+        std::fs::write(&top_bin, &entry_zero).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "e_entry outside PT_LOAD (0) must be rejected");
+
+        let mut entry_at_end = valid_elf.clone();
+        let exclusive_end = 0x0040_0000u64 + valid_elf.len() as u64;
+        entry_at_end[24..32].copy_from_slice(&exclusive_end.to_le_bytes());
+        std::fs::write(&top_bin, &entry_at_end).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "e_entry at exclusive p_vaddr + p_memsz end must be rejected");
+
+        // Multi-segment ELF: one executable PT_LOAD and one data-only PT_LOAD, with e_entry in the
+        // non-executable data segment -> must be rejected!
+        let mut two_seg = vec![0u8; 64 + 56 * 2 + 32];
+        let tlen = two_seg.len() as u64;
+        two_seg[..7].copy_from_slice(&ELF64_LE_IDENT);
+        two_seg[16..18].copy_from_slice(&2u16.to_le_bytes());
+        two_seg[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        two_seg[20..24].copy_from_slice(&1u32.to_le_bytes());
+        two_seg[24..32].copy_from_slice(&0x0050_0004u64.to_le_bytes()); // points into non-exec data segment!
+        two_seg[32..40].copy_from_slice(&64u64.to_le_bytes());
+        two_seg[52..54].copy_from_slice(&64u16.to_le_bytes());
+        two_seg[54..56].copy_from_slice(&ELF64_PHDR_BYTES.to_le_bytes());
+        two_seg[56..58].copy_from_slice(&2u16.to_le_bytes());
+        // Phdr 0: executable PT_LOAD at 0x400000
+        two_seg[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
+        two_seg[68..72].copy_from_slice(&(0x4u32 | PF_X).to_le_bytes());
+        two_seg[72..80].copy_from_slice(&0u64.to_le_bytes());
+        two_seg[80..88].copy_from_slice(&0x0040_0000u64.to_le_bytes());
+        two_seg[96..104].copy_from_slice(&tlen.to_le_bytes());
+        two_seg[104..112].copy_from_slice(&tlen.to_le_bytes());
+        // Phdr 1: non-executable RW PT_LOAD at 0x500000
+        let p1 = 64 + 56;
+        two_seg[p1..p1 + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+        two_seg[p1 + 4..p1 + 8].copy_from_slice(&0x6u32.to_le_bytes()); // PF_R | PF_W, no PF_X
+        two_seg[p1 + 8..p1 + 16].copy_from_slice(&0u64.to_le_bytes());
+        two_seg[p1 + 16..p1 + 24].copy_from_slice(&0x0050_0000u64.to_le_bytes());
+        two_seg[p1 + 32..p1 + 40].copy_from_slice(&16u64.to_le_bytes());
+        two_seg[p1 + 40..p1 + 48].copy_from_slice(&16u64.to_le_bytes());
+        std::fs::write(&top_bin, &two_seg).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "e_entry inside non-executable PT_LOAD must be rejected");
+
+        let mut x86_elf = valid_elf.clone();
+        x86_elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        std::fs::write(&top_bin, &x86_elf).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "x86_64 ELF must be rejected on AArch64 BaseOS");
+
+        let outside_elf = dir.join("outside_elf");
+        std::fs::write(&outside_elf, &valid_elf).unwrap();
+        std::fs::remove_file(&top_bin).unwrap();
+        std::os::unix::fs::symlink(&outside_elf, &top_bin).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "symlinked pico8_64 must be rejected");
+        std::fs::remove_file(&top_bin).unwrap();
+
+        // Symlinked parent directory (`roms/pico-8/aarch64 -> outside_dir`) MUST be rejected!
+        let outside_dir = dir.join("outside_arch");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join("pico8_64"), &valid_elf).unwrap();
+        std::fs::write(outside_dir.join("pico8.dat"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside_dir, roms.join("pico-8/aarch64")).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "symlinked parent directory must be rejected");
+        std::fs::remove_file(roms.join("pico-8/aarch64")).unwrap();
+
+        // Symlinked pico8.dat beside a valid binary must also be rejected.
+        std::fs::write(&top_bin, &valid_elf).unwrap();
+        let outside_dat = dir.join("outside_dat");
+        std::fs::write(&outside_dat, b"data").unwrap();
+        std::fs::remove_file(&top_dat).unwrap();
+        std::os::unix::fs::symlink(&outside_dat, &top_dat).unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "symlinked pico8.dat must be rejected");
+        std::fs::remove_file(&top_dat).unwrap();
+
+        // 1. roms/pico-8/pico8_64 WITHOUT pico8.dat -> None
+        assert_eq!(find_baseos_install(&roms), None, "missing pico8.dat must not qualify");
+        // Empty 0-byte pico8.dat -> still None
+        std::fs::write(&top_dat, b"").unwrap();
+        assert_eq!(find_baseos_install(&roms), None, "empty pico8.dat must not qualify");
+        // Valid regular AArch64 ELF + non-empty pico8.dat -> found (even if an empty aarch64 dir exists)
+        std::fs::write(&top_dat, b"pico8data").unwrap();
+        std::fs::create_dir_all(roms.join("pico-8/aarch64")).unwrap();
+        assert_eq!(
+            find_baseos_install(&roms),
+            Some(BaseosInstall { bin: top_bin.clone(), dat: top_dat.clone(), sha256: valid_sha.clone() })
+        );
+
+        // 2. roms/pico-8/aarch64/pico8_64 + pico8.dat takes priority over top-level
+        let arch_bin = roms.join("pico-8/aarch64/pico8_64");
+        let arch_dat = roms.join("pico-8/aarch64/pico8.dat");
+        std::fs::write(&arch_bin, &valid_elf).unwrap();
+        assert_eq!(
+            find_baseos_install(&roms),
+            Some(BaseosInstall { bin: top_bin.clone(), dat: top_dat.clone(), sha256: valid_sha.clone() }),
+            "aarch64 without pico8.dat falls back to complete top-level install"
+        );
+        std::fs::write(&arch_dat, b"archdata").unwrap();
+        assert_eq!(
+            find_baseos_install(&roms),
+            Some(BaseosInstall { bin: arch_bin.clone(), dat: arch_dat.clone(), sha256: valid_sha.clone() })
+        );
+
+        // 3. roms/pico8/pico8_64 + pico8.dat (alias folder without hyphen)
+        let dir2 = TestDir::new("pico8-baseos-alias");
+        let roms2 = dir2.join("roms");
+        std::fs::create_dir_all(roms2.join("pico8")).unwrap();
+        let alias_bin = roms2.join("pico8/pico8_64");
+        let alias_dat = roms2.join("pico8/pico8.dat");
+        std::fs::write(&alias_bin, &valid_elf).unwrap();
+        assert_eq!(find_baseos_install(&roms2), None);
+        std::fs::write(&alias_dat, b"data").unwrap();
+        assert_eq!(
+            find_baseos_install(&roms2),
+            Some(BaseosInstall { bin: alias_bin, dat: alias_dat, sha256: valid_sha })
+        );
+    }
+
+    #[test]
+    fn baseos_launch_command_builds_splore_and_run_commands() {
+        const CHILD: &str = "POCKETUI_TEST_BASEOS_PICO8_CMD";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let roms = dir.join("roms");
+            let bin = roms.join("pico-8/pico8_64");
+            let cart = roms.join("pico-8/Celeste.p8.png");
+            let zip_cart = roms.join("pico-8/Packed.zip");
+            let seven_z_cart = roms.join("pico-8/Packed.7z");
+            let splore = roms.join("pico-8/Splore.png");
+            let launcher = dir.join("pico8-run");
+            let expected_sha = crate::store::sha256_file(&bin).unwrap();
+
+            let cmd_splore = baseos_launch_command(&splore, &roms).expect("splore command");
+            assert_eq!(cmd_splore.get_program(), "sh");
+            let args: Vec<_> = cmd_splore.get_args().collect();
+            assert_eq!(
+                args,
+                [
+                    launcher.as_os_str(),
+                    std::ffi::OsStr::new("--sha256"),
+                    std::ffi::OsStr::new(&expected_sha),
+                    bin.as_os_str(),
+                    std::ffi::OsStr::new("splore"),
+                ]
+            );
+
+            let cmd_run = baseos_launch_command(&cart, &roms).expect("run command");
+            assert_eq!(cmd_run.get_program(), "sh");
+            let args: Vec<_> = cmd_run.get_args().collect();
+            assert_eq!(
+                args,
+                [
+                    launcher.as_os_str(),
+                    std::ffi::OsStr::new("--sha256"),
+                    std::ffi::OsStr::new(&expected_sha),
+                    bin.as_os_str(),
+                    std::ffi::OsStr::new("run"),
+                    cart.as_os_str(),
+                ]
+            );
+
+            // Archive carts (.zip / .7z) must NEVER be handed to native pico8-run.
+            assert!(baseos_launch_command(&zip_cart, &roms).is_none(), ".zip cart must stay on FAKE-08");
+            assert!(baseos_launch_command(&seven_z_cart, &roms).is_none(), ".7z cart must stay on FAKE-08");
+            return;
+        }
+        let dir = TestDir::new("pico8-baseos-cmd");
+        let roms = dir.join("roms");
+        std::fs::create_dir_all(roms.join("pico-8")).unwrap();
+        std::fs::write(roms.join("pico-8/pico8_64"), fake_aarch64_elf()).unwrap();
+        std::fs::write(roms.join("pico-8/pico8.dat"), b"data").unwrap();
+        std::fs::write(roms.join("pico-8/Celeste.p8.png"), fake_png_cart()).unwrap();
+        std::fs::write(roms.join("pico-8/Packed.zip"), b"PK\x03\x04").unwrap();
+        std::fs::write(roms.join("pico-8/Packed.7z"), b"7z\xbc\xaf").unwrap();
+        let launcher = dir.join("pico8-run");
+        std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["pico8_splore::tests::baseos_launch_command_builds_splore_and_run_commands", "--exact"])
+            .env(CHILD, &*dir)
+            .env("BRICK_PICO8_RUN", &launcher)
+            .env_remove("POCKETUI_PICO8_BIN")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn hosted_fake08_retry_policy_only_retries_normal_carts_once_and_keeps_splore_native() {
+        use crate::fallback::StartOutcome;
+        let dir = TestDir::new("pico8-retry-policy");
+        let cart = dir.join("Celeste.p8.png");
+        let text_cart = dir.join("Hello.p8");
+        let splore_png = dir.join("Splore.png");
+        let splore_p8 = dir.join("zzzsplore.p8");
+        std::fs::write(&cart, fake_png_cart()).unwrap();
+        std::fs::write(&text_cart, b"pico-8 cartridge\n").unwrap();
+        std::fs::write(&splore_p8, b"").unwrap(); // 0-byte Splore trigger file
+
+        assert!(should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::NativeBinaryInvalid, false, false, true));
+        assert!(should_retry_hosted_fake08("pico-8", &text_cart, false, StartOutcome::NativeBinaryInvalid, false, false, true));
+
+        // Splore must NEVER fall back to FAKE-08 (both synthesized Splore.png and 0-byte zzzsplore.p8).
+        assert!(!should_retry_hosted_fake08("pico-8", &splore_png, false, StartOutcome::NativeBinaryInvalid, false, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &splore_p8, false, StartOutcome::NativeBinaryInvalid, false, false, true));
+
+        // Strictly one-shot, never on already-hosted runs, user Quit, other outcomes, missing fake08, or other systems.
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::NativeBinaryInvalid, false, true, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, true, StartOutcome::NativeBinaryInvalid, false, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::NativeBinaryInvalid, true, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::Unknown, false, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::NoFrame, false, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::Rejected, false, false, true));
+        assert!(!should_retry_hosted_fake08("pico-8", &cart, false, StartOutcome::NativeBinaryInvalid, false, false, false));
+        assert!(!should_retry_hosted_fake08("gba", &cart, false, StartOutcome::NativeBinaryInvalid, false, false, true));
     }
 }

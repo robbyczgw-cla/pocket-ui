@@ -442,16 +442,44 @@ fn stamp(rom: &Path) -> Option<(u64, u64)> {
     Some((m.len(), mtime))
 }
 
+/// Whether `rom` is an Android SAF placeholder whose on-disk bytes are not the game's contents.
+fn is_placeholder(rom: &Path) -> bool {
+    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+    {
+        crate::android_handheld::picked::is_placeholder(rom)
+    }
+    #[cfg(all(target_os = "android", not(feature = "handheld")))]
+    {
+        let _ = rom;
+        false
+    }
+}
+
+/// The game file's logical byte size: the Android-listed document size for SAF placeholders, else the file's size on disk.
+fn logical_size(rom: &Path) -> Option<u64> {
+    if is_placeholder(rom) {
+        #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+        {
+            return Some(crate::android_handheld::picked::placeholder_size(rom).unwrap_or(0));
+        }
+    }
+    stamp(rom).map(|(size, _)| size)
+}
+
 /// The identity of a game file: from `rom_id`'s cache when it has the file, else worked out here (the same reading).
-/// None for what has no checksum (a disc system, a rar, a zip of several games, a file over `rom_id::MAX_HASH`).
+/// None for what has no checksum (a disc system, a rar, a zip of several games, a file over `rom_id::MAX_HASH`, or an
+/// Android SAF placeholder whose bytes are not on disk).
 /// An arcade set has none that counts (its zip's packing is the packer's): it is asked for by its set's name only
 /// ([`Client::game_by_name`]), its size keeps the index line to this file (`crc` 0).
 pub fn identity(system: &str, rom: &Path, sums: Option<&crate::rom_id::Cache>) -> Option<Identity> {
     let name = rom.file_name()?.to_str()?.to_string();
     if crate::arcade_names::is_arcade(system) {
         crate::arcade_names::set_of(rom)?;
-        let (size, _) = stamp(rom)?;
+        let size = logical_size(rom)?;
         return Some(Identity { crc: 0, size, alt: None, name });
+    }
+    if is_placeholder(rom) {
+        return None;
     }
     // A console's other folder names are checked as the console ("gg" as "gamegear": its list, its copier header).
     let system = crate::covers::art_system(system);
@@ -459,7 +487,7 @@ pub fn identity(system: &str, rom: &Path, sums: Option<&crate::rom_id::Cache>) -
     crate::rom_id::dat_name(system)?;
     if matches!(ext.as_str(), "zip" | "7z") {
         // The game inside, as the zip's directory states it: its CRC and its unpacked size.
-        let (crc, size) = crate::archive::rom_crc(rom, &[])?;
+        let (crc, size) = crate::archive::rom_crc(rom, crate::rom_id::archive_extensions(system))?;
         return Some(Identity { crc, size, alt: None, name });
     }
     let (size, mtime) = stamp(rom)?;
@@ -1718,12 +1746,19 @@ impl<'a> Client<'a> {
     /// the day's limits (a guest's first look-ups) only the day's first request: the few probes of such a day
     /// ([`PROBES`]) are not spent on guesses that bring no limits back.
     pub fn misses_to_spare(&self) -> bool {
+        self.misses_to_spare_for(false)
+    }
+
+    /// Like [`misses_to_spare`], but when `allow_probe` is true (a pure Android SAF library with no hashable files to
+    /// save probes for) allows up to [`PROBES`] attempts while the day's limits are still unknown so a single miss on
+    /// the first game does not lock out the rest of the library.
+    fn misses_to_spare_for(&self, allow_probe: bool) -> bool {
         let l = &self.ledger;
         if l.day != french_day(self.clock.unix()) {
             return true;
         }
         if l.per_day == 0 {
-            return l.probes == 0;
+            return if allow_probe { l.probes < PROBES } else { l.probes == 0 };
         }
         l.ko_per_day == 0 || l.ko < l.ko_per_day / 2
     }
@@ -1909,7 +1944,7 @@ pub fn prioritize_recognized(games: &mut [(String, PathBuf)], names: &crate::rom
     games.sort_by_key(|(system, rom)| {
         if crate::arcade_names::is_arcade(system) {
             3
-        } else if crate::rom_id::dat_name(system).is_some() && names.contains_key(rom) {
+        } else if crate::rom_id::dat_name(crate::covers::art_system(system)).is_some() && names.contains_key(rom) {
             0
         } else if (disc::is_disc(system) || crate::disc_serial::family(system).is_some()) && serials.has_serial(rom) {
             1
@@ -1934,22 +1969,26 @@ pub fn games_for_pass<'a>(
 
 /// Whether a cartridge game whose checksum was not worked out should fall back to serial-and-name lookup
 /// (`disc::ask_for`, strictly checked by `disc::judge`). Limited strictly to intended cases: Android SAF placeholders
-/// of supported systems and loose large Nintendo DS ROMs over `MAX_HASH` (128-512 MB). Archives (`.rar`, `.zip`, `.7z`)
-/// and unsupported systems stay skipped.
+/// of supported systems (including `.zip` and `.7z` placeholders whose central directory is not on disk) and loose
+/// large Nintendo DS ROMs over `MAX_HASH` (128-512 MB). Non-placeholder archives (`.rar`, `.zip`, `.7z`), `.rar`
+/// placeholders, and unsupported systems stay skipped.
 fn fallback_to_serial_or_name(system: &str, rom: &Path) -> bool {
     if system_id(system).is_none() {
         return false;
     }
+    let art_sys = crate::covers::art_system(system);
     let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    if matches!(ext.as_str(), "rar" | "zip" | "7z") {
+    if ext == "rar" {
         return false;
     }
-    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
-    if crate::android_handheld::picked::is_placeholder(rom) {
-        return crate::rom_id::dat_name(system).is_some() || disc::is_disc(system);
+    if is_placeholder(rom) {
+        return crate::rom_id::dat_name(art_sys).is_some() || disc::is_disc(art_sys);
+    }
+    if matches!(ext.as_str(), "zip" | "7z") {
+        return false;
     }
     // Large loose Nintendo DS cartridge images over MAX_HASH (128-512 MB).
-    system == "nds" && matches!(ext.as_str(), "nds" | "dsi") && stamp(rom).is_some_and(|(size, _)| size > crate::rom_id::MAX_HASH)
+    art_sys == "nds" && matches!(ext.as_str(), "nds" | "dsi") && stamp(rom).is_some_and(|(size, _)| size > crate::rom_id::MAX_HASH)
 }
 
 /// The preferred and secondary support label faces for a game, matching `real_label::Target::faces`.
@@ -2155,6 +2194,7 @@ pub fn run_until(
     let mut sets: Option<Option<HashMap<String, String>>> = None;
     let mut arcade_misses: HashMap<String, usize> = HashMap::new();
     let mut present: HashMap<String, HashMap<String, u64>> = HashMap::new();
+    let has_real_non_arcade = todo.iter().any(|(s, r)| !crate::arcade_names::is_arcade(s) && !is_placeholder(r));
     let total = todo.len();
     for (done, (sys, rom)) in todo.into_iter().enumerate() {
         if stop() {
@@ -2212,7 +2252,7 @@ pub fn run_until(
         // failed read must not hold the folder back for the day).
         let held_back = guess && known.is_none() && {
             let here = present.entry(sys.clone()).or_insert_with(|| {
-                games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), stamp(r)?.0))).collect()
+                games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), logical_size(r)?))).collect()
             });
             arcade_misses.get(sys).is_some_and(|&n| n >= ARCADE_MISSES) || indexes.get(sys).only_misses(ARCADE_HOLD, here)
         };
@@ -2221,6 +2261,7 @@ pub fn run_until(
             progress(Progress { done: done + 1, total, pictures: run.pictures });
             continue;
         }
+        let allow_probe = !by_name && is_placeholder(rom) && !has_real_non_arcade;
         let entry = match known {
             Some(e) => e,
             None => {
@@ -2232,7 +2273,7 @@ pub fn run_until(
                 // The account's counts are read now (`ssuserInfos`): a day already half spent on unknown games asks no
                 // arcade set or disc by its name alone, and no disc at all once its limits are known (a disc's chain
                 // ends in names; its serial alone, asked again each run, would spend a miss every time).
-                if (guess || (ask.is_some() && client.limit_known())) && !client.misses_to_spare() {
+                if (guess || (ask.is_some() && client.limit_known())) && !client.misses_to_spare_for(allow_probe) {
                     run.no_checksum += 1;
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
                     continue;
@@ -2248,7 +2289,7 @@ pub fn run_until(
                     // while the day has unknown games to spare. An answer that isn't surely this disc keeps nothing.
                     for (i, step) in disc::steps(ask).into_iter().enumerate() {
                         // A question left for a day with misses to spare: nothing is noted, it is asked again then.
-                        if step.by != disc::By::Serial && !client.misses_to_spare() {
+                        if step.by != disc::By::Serial && !client.misses_to_spare_for(allow_probe) {
                             if asked == Some(Entry::Missing) {
                                 asked = None;
                             }

@@ -35,6 +35,65 @@ pub(super) fn plain_path(path: &str) -> bool {
         && path != "storage" && !path.starts_with("storage/")
 }
 
+/// Verifies `root` itself and every intermediate parent directory of `rel` below `root` are real
+/// directories using `symlink_metadata` (never following a symlinked `app/` or parent folder).
+pub(super) fn real_ancestors_within(root: &Path, rel: &str) -> bool {
+    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['\\', '\0']))
+    {
+        return false;
+    }
+    let mut cur = root.to_path_buf();
+    for dir in &parts[..parts.len() - 1] {
+        cur.push(dir);
+        if !std::fs::symlink_metadata(&cur).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Verifies `root/rel` is a regular file with no symlink on `root`, any intermediate parent, or the leaf.
+pub(super) fn real_file_within(root: &Path, rel: &str) -> bool {
+    real_ancestors_within(root, rel)
+        && std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file())
+}
+
+/// Verifies `root/rel` is a real file or directory with no symlink on `root`, any parent, or the leaf.
+pub(super) fn real_entry_within(root: &Path, rel: &str) -> bool {
+    real_ancestors_within(root, rel)
+        && std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file() || m.is_dir())
+}
+
+/// Verifies `path` (and, if a directory, every descendant) contains only real files and directories.
+pub(super) fn has_no_symlinks_recursive(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.is_file() {
+        return true;
+    }
+    if !meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        if !has_no_symlinks_recursive(&entry.path()) {
+            return false;
+        }
+    }
+    true
+}
+
 struct TarFile {
     size: u64,
     /// The same bytes (and a mode no weaker) as the file at that path in `app/`.
@@ -48,7 +107,7 @@ pub(super) fn plan(archive: &Path, card: &Path, keep: &[&str]) -> Delta {
 }
 
 fn scan(archive: &Path, app: &Path, keep: &[&str]) -> Option<Delta> {
-    if !app.join("start.sh").is_file() {
+    if !real_file_within(app, "start.sh") {
         return None;
     }
     let mut files: BTreeMap<String, TarFile> = BTreeMap::new();
@@ -65,13 +124,15 @@ fn scan(archive: &Path, app: &Path, keep: &[&str]) -> Option<Delta> {
         let old = app.join(&e.path);
         let mut same = false;
         let mut size = 0;
-        if let Some(m) = std::fs::symlink_metadata(&old).ok().filter(|m| m.is_file()) {
-            use std::os::unix::fs::PermissionsExt;
-            let (hash, n) = hash_reader(data)?;
-            same = m.len() == n
-                && (mode & 0o111 == 0 || m.permissions().mode() & 0o111 != 0)
-                && crate::store::sha256_file(&old).is_ok_and(|h| h == hash);
-            size = n;
+        if real_file_within(app, &e.path) {
+            if let Some(m) = std::fs::symlink_metadata(&old).ok().filter(|m| m.is_file()) {
+                use std::os::unix::fs::PermissionsExt;
+                let (hash, n) = hash_reader(data)?;
+                same = m.len() == n
+                    && (mode & 0o111 == 0 || m.permissions().mode() & 0o111 != 0)
+                    && crate::store::sha256_file(&old).is_ok_and(|h| h == hash);
+                size = n;
+            }
         }
         files.insert(e.path.clone(), TarFile { size, same });
         Ok(())
@@ -104,7 +165,7 @@ fn scan(archive: &Path, app: &Path, keep: &[&str]) -> Option<Delta> {
     // From the top: an unchanged folder goes whole; otherwise look inside, where a big unchanged file goes by itself.
     let mut todo: Vec<String> = dirs.iter().filter(|d| !d.contains('/')).cloned().collect();
     while let Some(dir) = todo.pop() {
-        if !plain_path(&dir) {
+        if !plain_path(&dir) || !old.dirs.contains(&dir) {
             continue;
         }
         if whole(&dir) {
@@ -113,12 +174,20 @@ fn scan(archive: &Path, app: &Path, keep: &[&str]) -> Option<Delta> {
         }
         let prefix = format!("{dir}/");
         for sub in dirs.range(prefix.clone()..).take_while(|k| k.starts_with(&prefix)) {
-            if !sub[prefix.len()..].contains('/') {
+            if !sub[prefix.len()..].contains('/') && old.dirs.contains(sub) {
                 todo.push(sub.clone());
             }
         }
         for (k, f) in files.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
-            if !k[prefix.len()..].contains('/') && f.same && f.size >= MIN_FILE && plain_path(k) && !kept(k) && !old.odd.contains(k) {
+            if !k[prefix.len()..].contains('/')
+                && f.same
+                && f.size >= MIN_FILE
+                && plain_path(k)
+                && !kept(k)
+                && old.files.contains(k)
+                && !old.odd.contains(k)
+                && real_file_within(app, k)
+            {
                 moves.push(k.clone());
             }
         }
@@ -152,6 +221,9 @@ struct Listing {
 
 impl Listing {
     fn of(app: &Path) -> Option<Self> {
+        if !std::fs::symlink_metadata(app).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
         let mut l = Listing { files: BTreeSet::new(), dirs: BTreeSet::new(), odd: BTreeSet::new() };
         l.walk(app, "")?;
         Some(l)
@@ -204,6 +276,7 @@ mod tests {
             }
         };
         write(&card.join("app"), now);
+        std::fs::create_dir_all(card.join("app")).unwrap();
         std::fs::write(card.join("app/start.sh"), "exit 0\n").unwrap();
         write(&dir.join("src"), then);
         tar_of(&dir.join("src"), &dir.join("app.tar.gz"));
@@ -283,5 +356,33 @@ mod tests {
         std::os::unix::fs::symlink("a", card.join("app/d/sub/link")).unwrap();
         // The folder stays; the big files that are the same still go on their own, the link stays behind with `d/sub`.
         assert_eq!(plan(&tar, &card, &[]).moves, ["d/a", "d/sub/b"]);
+    }
+
+    #[test]
+    fn symlinked_parent_folder_or_app_root_never_reuses_files_outside_app() {
+        let dir = TestDir::new("delta-symlink-parent");
+        let files = [("cores/gpsp_libretro.so", 80_000, 0o644)];
+        let (card, tar) = card_and_tar(&dir, &[], &files);
+        let outside = dir.join("outside_cores");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("gpsp_libretro.so"), vec![(80_000usize % 251) as u8; 80_000]).unwrap();
+        std::os::unix::fs::symlink(&outside, card.join("app/cores")).unwrap();
+        assert_eq!(
+            plan(&tar, &card, &[]),
+            Delta::default(),
+            "a symlinked parent folder inside app/ must never schedule files outside app/ for delta reuse"
+        );
+
+        // Symlinked `app/` root itself must also return an empty delta plan.
+        let dir2 = TestDir::new("delta-symlink-app");
+        let (card2, tar2) = card_and_tar(&dir2, &files, &files);
+        let real_app = dir2.join("outside_app");
+        std::fs::rename(card2.join("app"), &real_app).unwrap();
+        std::os::unix::fs::symlink(&real_app, card2.join("app")).unwrap();
+        assert_eq!(
+            plan(&tar2, &card2, &[]),
+            Delta::default(),
+            "a symlinked app/ root must never schedule delta moves"
+        );
     }
 }

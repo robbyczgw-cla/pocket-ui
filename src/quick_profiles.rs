@@ -375,7 +375,7 @@ fn probe_for(root: &Path, has_fan: bool) -> Caps {
         .any(|e| e.file_name().to_string_lossy().starts_with("policy"));
     Caps {
         cpufreq,
-        fan: has_fan && crate::power::fan_zone(root).is_some(),
+        fan: has_fan && (crate::power::fan_zone(root).is_some() || crate::perf_fan::cooling_fan_dir(root).is_some()),
     }
 }
 

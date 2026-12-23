@@ -133,6 +133,15 @@ its notes must direct other handhelds to their unchanged ROCKNIX release; the st
 `updates/darkos/` (releases) and `updates/darkos-test/` (betas): the Brick card's component format with `target: darkos-port`,
 no `os` entry and an app carrying `DARKOS-PORT`. Channels, versions and how a release fills both lists: [DARKOS.md](DARKOS.md#channels-and-versions-from-05).
 
+## BaseOS (Anbernic H700)
+
+`updates/baseos/` (`update::BASEOS_DEFAULT_URL`) and its opt-in beta twin `beta-feeds/baseos-update.json`: the Brick card's
+component format with `target: baseos-h700`, no `os` entry and an app carrying `BASEOS-PORT` (`1`). The device installs it with
+`update::install_baseos`: the same download checks, `app.new` → `app` swap with `app.previous` kept, `update-pending` and
+`known-good` as on the Brick card. The card's `pocket-ui/start.sh` is the shared boot script (`deploy/brick/boot.sh`), which
+`System/launch_frontend.sh` runs: it finishes an interrupted swap and takes back a version that does not show its first picture
+or keeps ending before it ran two minutes. A private test card names its own list in `pocket-ui/update-url`.
+
 ## Android APK channel
 
 Android reads its own signed list at `https://pocketui.xyz/updates/android/update.json`, plus
@@ -216,6 +225,7 @@ Settings → System → Updates has a single opt-in switch, **Update channel**, 
 | ROCKNIX / Linux handhelds | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/stable-update.json` | `update::BETA_URL_STABLE` |
 | TrimUI Brick / Smart Pro | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/brick-update.json` | `update::BETA_URL_BRICK` |
 | dArkOS port | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/darkos-update.json` | `update::BETA_URL_DARKOS` |
+| BaseOS (H700) | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/baseos-update.json` | `update::BETA_URL_BASEOS` |
 | Android APK | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/android-update.json` | `update::BETA_URL_ANDROID` |
 
 Custom `update_url` overrides (including `file://` fixtures, private development cards, and Android QA launch extras)

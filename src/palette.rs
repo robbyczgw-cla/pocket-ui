@@ -12,6 +12,7 @@
 //!   art and the systems' stripes keep theirs.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use crate::gfx::mix;
 
@@ -181,38 +182,58 @@ impl Palette {
 }
 
 thread_local! {
-    /// The palette in use and the colours (`Colours as u8`) it was mixed from.
-    static CURRENT: Cell<(Palette, u8)> = const { Cell::new((DARK, 0)) };
+    /// The palette in use and the cache stamp (`cache_stamp`) it was mixed from.
+    static CURRENT: Cell<(Palette, u64)> = const { Cell::new((DARK, 0)) };
+    /// The active scheme and the cache stamp it was resolved from (lock-free hit path).
+    static CACHED_SCHEME: Cell<(Scheme, u64)> = const { Cell::new((WARM, 0)) };
+}
+
+/// Lock-free cache stamp combining theme generation, custom-theme flag, Retro/Barlow style, and built-in `Colours`.
+#[inline]
+fn cache_stamp() -> u64 {
+    let gen = theme_gen() as u64;
+    let custom = u64::from(has_custom_theme());
+    let retro = u64::from(crate::retro::on());
+    let c = colours() as u64;
+    (gen << 17) | (custom << 16) | (retro << 8) | c
+}
+
+/// Resolves the active `Scheme` on a thread-local cache miss.
+fn resolve_scheme() -> Scheme {
+    if has_custom_theme() {
+        if let Some(ct) = custom_theme() {
+            return ct.scheme;
+        }
+    }
+    let c = colours();
+    if crate::retro::on() {
+        *crate::retro::scheme(c)
+    } else {
+        *c.scheme()
+    }
 }
 
 /// The palette in use. Dark until `set_blend` says otherwise (and always in pocket-core); mixed again from the new
-/// colours' when Settings → Look → Theme changed them (one atomic load a call otherwise).
+/// colours' when Settings → Look → Theme changed them (lock-free atomic generation check on every hit).
 pub fn pal() -> Palette {
+    let stamp = cache_stamp();
     CURRENT.with(|c| {
         let (p, made) = c.get();
-        let (now, s) = active();
-        if made == now {
+        if made == stamp {
             return p;
         }
+        let s = scheme();
         let p = Palette::mixed(&s.dark, &s.light, p.t);
-        c.set((p, now));
+        c.set((p, stamp));
         p
     })
 }
 
 /// Sets the palette in use: 0 dark, 255 light, anything between while crossfading.
 pub fn set_blend(t: u8) {
-    let (now, s) = active();
-    CURRENT.with(|c| c.set((Palette::mixed(&s.dark, &s.light, t), now)));
-}
-
-/// The colours in use and their number for `CURRENT`: Retro's scheme for the active theme (from 100 on), else Barlow's.
-fn active() -> (u8, &'static Scheme) {
-    let c = colours();
-    if crate::retro::on() {
-        return (100 + c as u8, crate::retro::scheme(c));
-    }
-    (c as u8, c.scheme())
+    let stamp = cache_stamp();
+    let s = scheme();
+    CURRENT.with(|c| c.set((Palette::mixed(&s.dark, &s.light, t), stamp)));
 }
 
 /// Runs `f` with the palette at `t` (0 dark, 255 light) and puts the one in use back afterwards.
@@ -409,9 +430,42 @@ impl Colours {
 /// The active theme, shared across Barlow and Retro (process wide; per thread in unit tests). Cocoa until settings.json is read.
 #[cfg(not(test))]
 static COLOURS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(not(test))]
+static THEME_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+#[cfg(not(test))]
+static HAS_CUSTOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(test))]
+static ACTIVE_CUSTOM: std::sync::RwLock<Option<Arc<crate::custom_theme::CustomTheme>>> = std::sync::RwLock::new(None);
+
 #[cfg(test)]
 thread_local! {
     static COLOURS: std::sync::atomic::AtomicU8 = const { std::sync::atomic::AtomicU8::new(0) };
+    static THEME_GEN: std::sync::atomic::AtomicU32 = const { std::sync::atomic::AtomicU32::new(1) };
+    static HAS_CUSTOM: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+    static ACTIVE_CUSTOM: std::cell::RefCell<Option<Arc<crate::custom_theme::CustomTheme>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Monotonic generation counter incremented whenever the active custom theme changes or reloads.
+pub fn theme_gen() -> u32 {
+    #[cfg(not(test))]
+    { THEME_GEN.load(std::sync::atomic::Ordering::Acquire) }
+    #[cfg(test)]
+    { THEME_GEN.with(|v| v.load(std::sync::atomic::Ordering::Acquire)) }
+}
+
+/// True when a custom JSON theme is currently active.
+pub fn has_custom_theme() -> bool {
+    #[cfg(not(test))]
+    { HAS_CUSTOM.load(std::sync::atomic::Ordering::Acquire) }
+    #[cfg(test)]
+    { HAS_CUSTOM.with(|v| v.load(std::sync::atomic::Ordering::Acquire)) }
+}
+
+fn bump_theme_gen() {
+    #[cfg(not(test))]
+    THEME_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+    #[cfg(test)]
+    THEME_GEN.with(|v| v.fetch_add(1, std::sync::atomic::Ordering::Release));
 }
 
 pub fn set_colours(c: Colours) {
@@ -419,10 +473,85 @@ pub fn set_colours(c: Colours) {
     COLOURS.store(c as u8, std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     COLOURS.with(|v| v.store(c as u8, std::sync::atomic::Ordering::Relaxed));
+    if has_custom_theme() {
+        set_custom_theme(None);
+    }
 }
 
-/// The room in use (`era_room`): shared across Barlow and Retro.
+/// Activates or clears a custom JSON theme (`themes/*.json`). Bumps the lock-free generation stamp so every
+/// thread's palette, scheme, wood, and backdrop caches refresh cleanly on the next call.
+pub fn set_custom_theme(theme: Option<Arc<crate::custom_theme::CustomTheme>>) {
+    if let Some(ref t) = theme {
+        #[cfg(not(test))]
+        COLOURS.store(t.base as u8, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        COLOURS.with(|v| v.store(t.base as u8, std::sync::atomic::Ordering::Relaxed));
+    }
+    let is_some = theme.is_some();
+    #[cfg(not(test))]
+    {
+        *ACTIVE_CUSTOM.write().unwrap_or_else(|e| e.into_inner()) = theme;
+        HAS_CUSTOM.store(is_some, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(test)]
+    {
+        ACTIVE_CUSTOM.with(|slot| *slot.borrow_mut() = theme);
+        HAS_CUSTOM.with(|v| v.store(is_some, std::sync::atomic::Ordering::Release));
+    }
+    bump_theme_gen();
+}
+
+/// Returns the active custom theme if one is installed and selected.
+pub fn custom_theme() -> Option<Arc<crate::custom_theme::CustomTheme>> {
+    if !has_custom_theme() {
+        return None;
+    }
+    #[cfg(not(test))]
+    { ACTIVE_CUSTOM.read().unwrap_or_else(|e| e.into_inner()).clone() }
+    #[cfg(test)]
+    { ACTIVE_CUSTOM.with(|slot| slot.borrow().clone()) }
+}
+
+/// Returns the active custom theme's slug, if any.
+pub fn custom_theme_slug() -> Option<String> {
+    custom_theme().map(|t| t.slug.clone())
+}
+
+/// Display label for Settings › Look › Theme: custom theme's name when active, else the built-in label.
+pub fn active_theme_label() -> String {
+    if let Some(t) = custom_theme() {
+        return t.name.clone();
+    }
+    colours().label().to_string()
+}
+
+/// Optional custom cabinet wood texture (`wood.png`) of the active custom theme.
+pub fn custom_wood_texture() -> Option<Arc<crate::cabinet_art::Pic>> {
+    custom_theme().and_then(|t| t.wood_texture.clone())
+}
+
+/// Optional custom shelf/cabinet wallpaper (`wallpaper.png`) of the active custom theme.
+pub fn custom_wallpaper() -> Option<Arc<crate::custom_theme::WallpaperPic>> {
+    custom_theme().and_then(|t| t.wallpaper.clone())
+}
+
+/// True when the active custom theme provides its own wallpaper.
+pub fn has_custom_wallpaper() -> bool {
+    custom_wallpaper().is_some()
+}
+
+/// `POCKETUI_CUSTOM_THEME=<slug>`: overrides settings.json for snapshots and tests.
+pub fn custom_theme_from_env() -> Option<String> {
+    let v = std::env::var("POCKETUI_CUSTOM_THEME").ok()?;
+    let slug = v.trim().to_ascii_lowercase();
+    crate::custom_theme::valid_slug(&slug).then_some(slug)
+}
+
+/// The room in use (`era_room`): shared across Barlow and Retro. Disabled when a custom wallpaper replaces the wall.
 pub fn era_now() -> Option<crate::era_room::Era> {
+    if has_custom_wallpaper() {
+        return None;
+    }
     colours().era()
 }
 
@@ -434,20 +563,35 @@ pub fn colours() -> Colours {
     Colours::from_u8(v)
 }
 
-/// The colours in use: their palettes and what they give the Cabinet.
-pub fn scheme() -> &'static Scheme {
-    active().1
+/// The colours in use: their palettes and what they give the Cabinet (lock-free thread-local generation cache).
+pub fn scheme() -> Scheme {
+    let stamp = cache_stamp();
+    CACHED_SCHEME.with(|c| {
+        let (s, made) = c.get();
+        if made == stamp {
+            return s;
+        }
+        let s = resolve_scheme();
+        c.set((s, stamp));
+        s
+    })
 }
 
-/// Cache key combining the active colour scheme ID and the current blended page colour (`void`),
-/// so two schemes sharing true `#000000` (Warm dark and OLED Black dark) never reuse each other's
-/// stained wood or room light caches.
+/// Cache key combining the active colour scheme ID (or custom theme generation) and the current blended page colour
+/// (`void`), so two schemes sharing true `#000000` (Cocoa dark and OLED Black dark) or reloaded custom themes never
+/// reuse each other's stained wood or room light caches.
 pub fn page_key() -> u32 {
-    ((active().0 as u32) << 24) | (pal().void & 0x00ff_ffff)
+    let id = if has_custom_theme() {
+        128 + ((theme_gen().wrapping_mul(2) + u32::from(crate::retro::on())) % 127)
+    } else {
+        let c = colours() as u32;
+        if crate::retro::on() { 100 + c } else { c }
+    };
+    (id << 24) | (pal().void & 0x00ff_ffff)
 }
 
 /// One set of colours: the dark and the light palette, and the Cabinet's.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Scheme {
     pub dark: Palette,
     pub light: Palette,

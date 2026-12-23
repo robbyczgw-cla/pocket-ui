@@ -543,6 +543,12 @@ impl App {
             let targets = mirror::storage_targets(&root);
             let Some(target) = mirror::resolve_target(&prefs, &targets) else { return };
             let standalone_roots: Vec<PathBuf> = targets.iter().map(|t| t.root.clone()).collect();
+            // The first pass of an installation that finds an earlier one's mirror brings back what is missing here first.
+            if mirror::first_access_due(&files, &view_data) {
+                if let Some(restored) = mirror::restore_on_first_access(&files, &view_data, &root, &known, now) {
+                    let _ = proxy.send_event(UserEvent::SaveMirror(MirrorEvent::AutoRestore(restored)));
+                }
+            }
             if let Some(report) = mirror::try_mirror_now(
                 &files,
                 &view_data,
@@ -557,23 +563,27 @@ impl App {
         });
     }
 
-    /// When All files access becomes available on a fresh install, checks for an existing
-    /// `pocket-ui/` mirror and restores saves and settings safely on a background thread.
-    pub(crate) fn android_save_mirror_check_fresh_restore(&self) {
+    /// The first time this installation can read the files, on a fresh install or after games were played without the
+    /// access: looks for an existing `pocket-ui/` mirror and brings back what is missing here, on a background thread.
+    pub(crate) fn android_save_mirror_check_first_access(&self) {
         if !pocket_ui::device::android_profile() || super::snapshot_run() || !has_files_access() || self.save_backup.importing() {
             return;
         }
         let files = app_data();
-        if !mirror::is_fresh_install(&files, &self.data_dir) {
+        if !mirror::first_access_due(&files, &self.data_dir) {
             return;
         }
         let root = storage_root();
+        // Without such a folder there is nothing to look up the games for (this runs at every start until one exists).
+        if !mirror::storage_targets(&root).iter().any(|t| t.mirror_dir.is_dir()) {
+            return;
+        }
         let view_data = self.data_dir.clone();
         let known = self.save_backup_known();
         let proxy = self.proxy.clone();
         let now = pocket_ui::recents::now_secs();
-        let _ = std::thread::Builder::new().name("save-mirror-fresh".into()).spawn(move || {
-            if let Some(restored) = mirror::startup_restore_if_fresh(&files, &view_data, &root, &known, now) {
+        let _ = std::thread::Builder::new().name("save-mirror-first".into()).spawn(move || {
+            if let Some(restored) = mirror::restore_on_first_access(&files, &view_data, &root, &known, now) {
                 let _ = proxy.send_event(UserEvent::SaveMirror(MirrorEvent::AutoRestore(restored)));
             }
         });
@@ -625,14 +635,23 @@ impl App {
             }
             MirrorEvent::AutoRestore(restored) => {
                 println!(
-                    "save mirror (fresh restore): from {} games={} settings={}",
+                    "save mirror (first access): from {} games={} settings={} held={} kept={}",
                     restored.target.mirror_dir.display(),
                     restored.report.restored_games,
-                    restored.report.settings_files
+                    restored.report.settings_files,
+                    restored.report.held_games,
+                    restored.report.kept_earlier
                 );
+                let mut said = Vec::new();
                 if restored.report.copied_files > 0 {
                     self.apply_restored_data(restored.report.settings_files > 0);
-                    self.toast = Some((pocket_ui::i18n::tr(STARTUP_RESTORED), std::time::Instant::now()));
+                    said.push(pocket_ui::i18n::tr(STARTUP_RESTORED));
+                }
+                if restored.report.kept_earlier > 0 {
+                    said.push(pocket_ui::i18n::tr(mirror::EARLIER_KEPT));
+                }
+                if !said.is_empty() {
+                    self.toast = Some((said.join(" "), std::time::Instant::now()));
                 }
             }
         }
@@ -1071,6 +1090,7 @@ mod tests {
                     "Updated pocket-ui/ mirror folder.",
                     "Your pocket-ui/ folder is already up to date.",
                     "Protected standalone saves for 1 emulator app.",
+                    mirror::EARLIER_KEPT,
                     "Kept 2 newer or conflicting files in pocket-ui/ untouched.",
                     "Some files could not be mirrored. Check storage space and permissions.",
                     "Restored saves for 1 game from pocket-ui/.",

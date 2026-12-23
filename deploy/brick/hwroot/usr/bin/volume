@@ -1,8 +1,16 @@
 #!/bin/sh
 # Brick volume: gentler low steps, unchanged upper half. Mute keeps the exact remembered level.
 AMIXER=${BRICK_AMIXER:-amixer}
+if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+  . "$(dirname "$0")/brick-limit"
+  brick_limit_script 8 "${1:-}"
+fi
 STATE=${BRICK_STATE:-/tmp}
 . "$(dirname "$0")/brick-volume-profile"
+# Smart Pro S (A523): the speaker's power amplifier (1 = off, 0 = on) and the headphone jack's state
+# (1 = plugged in; kept by `brick-hw jack-watch`).
+SPEAKER=${BRICK_SPEAKER:-/sys/class/speaker/mute}
+HEADPHONES=${BRICK_HEADPHONES:-$STATE/brick-headphones}
 mkdir -p "$STATE" || exit 1
 # Keys and slider share one transaction: a key queued behind mute must not change its restore level.
 exec 9>"$STATE/brick-volume.lock"
@@ -38,6 +46,48 @@ switches() {
   set_ctl 'Headphone Switch' "$1" || failed=1
   return "$failed"
 }
+# A523 'DAC Volume' is 0..63 (63 = 0 dB, 1.16 dB a step, 0 = silent). 1..99% maps onto 24..63 so
+# the lowest steps stay audible and 100% is the codec's full level.
+a523_raw() {
+  if [ "$1" -le 0 ]; then echo 0
+  elif [ "$1" -ge 100 ]; then echo 63
+  else echo $(( 24 + ($1 * 39 + 50) / 100 )); fi
+}
+# The codec's DAPM pin switches carry the " Switch" suffix. The channel swap stays off and the
+# line-out gain at the firmware's level; neither may fail an enable.
+a523_switches() {
+  failed=0
+  if [ "$1" = on ]; then
+    set_ctl 'DACL DACR Swap' Off || failed=1
+    set_ctl 'LINEOUT Gain' 23 || failed=1
+  fi
+  set_ctl 'SPK Switch' "$1" || failed=1
+  set_ctl 'HPOUT Switch' "$1" || failed=1
+  set_ctl 'LINEOUTL Switch' "$1" || failed=1
+  set_ctl 'LINEOUTR Switch' "$1" || failed=1
+  return "$failed"
+}
+a523_dac() {
+  ramp 'DAC Volume' "$1" 63 2 || set_ctl 'DAC Volume' "$1"
+}
+# The amplifier file may be missing (another kernel) or read-only: that is never an error.
+speaker() {
+  [ -w "$SPEAKER" ] || return 0
+  # The jack watcher or a volume key must not re-enable the amp during suspend.
+  [ "$1" != 0 ] || [ ! -e "${BRICK_SUSPEND_RUN:-${BRICK_SUSPEND_ROOT:-}/tmp}/brick-suspend.lock/amp-off" ] || return 0
+  echo "$1" >"$SPEAKER" 2>/dev/null || :
+}
+headphones_in() {
+  if [ -e "$HEADPHONES" ]; then
+    [ "$(cat "$HEADPHONES" 2>/dev/null)" = 1 ]
+    return
+  fi
+  [ -n "${BRICK_HW:-}" ] && [ "$("$BRICK_HW" jack-get 2>/dev/null)" = 1 ]
+}
+# Speaker amplifier on only while sound is wanted and the headphones are out.
+speaker_follow() {
+  if [ -e "$STATE/brick-muted" ] || [ "$(volume_saved)" -eq 0 ] || headphones_in; then speaker 1; else speaker 0; fi
+}
 bt() {
   pct=$(volume_saved)
   [ ! -e "$STATE/brick-muted" ] || pct=0
@@ -45,6 +95,14 @@ bt() {
   ramp 'BT Volume' "$target" 255 5
 }
 silence() {
+  if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+    # Amplifier off first: the DAC ramp and the pin switches then make no sound on the speaker.
+    speaker 1
+    a523_dac 0 || :
+    a523_switches off || :
+    bt || :
+    return 0
+  fi
   # Attenuate BEFORE switching the amplifier paths. DAC=0 alone is not a lasting mute:
   # the vendor driver restores DAC 160 on PCM open. Output switches enforce mute across opens.
   ramp 'digital volume' 63 63 || :
@@ -55,6 +113,17 @@ silence() {
 enable() {
   pct=$(volume_saved)
   if [ "$pct" -eq 0 ] || [ -e "$STATE/brick-muted" ]; then silence; return; fi
+  if [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+    speaker 1
+    a523_dac 0 || return 1
+    a523_switches on || return 1
+    pause
+    a523_dac "$(a523_raw "$pct")" || return 1
+    # The amplifier last, at the final level; plugged-in headphones keep it off (HPOUT stays on).
+    if headphones_in; then speaker 1; else speaker 0; fi
+    bt || :
+    return 0
+  fi
   # Establish zero before the first amp enable; never enable at the old live gain.
   ramp 'digital volume' 63 63 || return 1
   set_ctl 'DAC volume' 0,0 || return 1
@@ -110,22 +179,35 @@ migrate() {
   fi
   remember "$target"
 }
+sync_slider_mute() {
+  # Read the physical slider before enabling any amp.
+  # Whitelist empty/mute only: any other FN switch mode (nothing, fast_forward, night_light,
+  # leds_off) must never silence audio.
+  slider_cfg=""
+  [ -r "${BRICK_SLIDER_CFG:-}" ] && slider_cfg=$(tr -d '\r\n ' <"$BRICK_SLIDER_CFG" 2>/dev/null)
+  case "$slider_cfg" in
+    ''|mute)
+      if [ -n "${BRICK_HW:-}" ] && [ -z "${BRICK_NO_SLIDER:-}" ]; then
+        pin=$("$BRICK_HW" slider-get 2>/dev/null)
+        if [ "$pin" = "${BRICK_SLIDER_MUTED:-1}" ]; then : >"$STATE/brick-muted"; fi
+      fi
+      ;;
+  esac
+}
 case "${1:-}" in
   restore)
+    [ "${POCKETUI_DEVICE:-}" != smartpros ] || speaker 1
     migrate || exit 1
-    # Read the physical slider before any sound, rather than waiting for slider-watch's first poll.
-    # Whitelist empty/mute only: any other FN switch mode (nothing, fast_forward, night_light,
-    # leds_off) must never silence boot audio.
-    slider_cfg=""
-    [ -r "${BRICK_SLIDER_CFG:-}" ] && slider_cfg=$(tr -d '\r\n ' <"$BRICK_SLIDER_CFG" 2>/dev/null)
-    case "$slider_cfg" in
-      ''|mute)
-        if [ -n "${BRICK_HW:-}" ] && [ -z "${BRICK_NO_SLIDER:-}" ]; then
-          pin=$("$BRICK_HW" slider-get 2>/dev/null)
-          if [ "$pin" = "${BRICK_SLIDER_MUTED:-1}" ]; then : >"$STATE/brick-muted"; fi
-        fi
-        ;;
-    esac
+    sync_slider_mute
+    safe_enable
+    ;;
+  suspend)
+    # Silence the amplifier paths smoothly before kernel suspend without modifying brick-muted.
+    silence
+    ;;
+  resume)
+    migrate || exit 1
+    sync_slider_mute
     safe_enable
     ;;
   mute) migrate || exit 1; : >"$STATE/brick-muted"; silence ;;
@@ -136,7 +218,9 @@ case "${1:-}" in
     safe_enable
     ;;
   bt) migrate && bt ;;
-  ''|*[!0-9]*) echo 'usage: volume N | restore | mute | unmute | bt' >&2; exit 2 ;;
+  # The headphone jack changed (`brick-hw jack-watch`): only the speaker amplifier follows, no mixer ramps.
+  jack) [ "${POCKETUI_DEVICE:-}" != smartpros ] || speaker_follow ;;
+  ''|*[!0-9]*) echo 'usage: volume N | restore | suspend | resume | mute | unmute | bt | jack' >&2; exit 2 ;;
   *)
     # The usual handheld default: the physical mute holds; keys cannot secretly change the restore level.
     [ ! -e "$STATE/brick-muted" ] || exit 0
@@ -145,6 +229,9 @@ case "${1:-}" in
     remember "$pct" || exit 1
     if [ "$pct" -eq 0 ]; then silence
     elif [ "$old" -eq 0 ]; then safe_enable
+    elif [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
+      a523_dac "$(a523_raw "$pct")" || { : >"$STATE/brick-muted"; silence; exit 1; }
+      bt || :
     else
       ramp 'digital volume' "$(volume_raw "$pct")" 63 || { : >"$STATE/brick-muted"; silence; exit 1; }
       bt || :

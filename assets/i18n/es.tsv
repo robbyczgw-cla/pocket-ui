@@ -758,6 +758,9 @@ REWIND	RETROCESO
 The graphics couldn't start: {s}	No se pudieron iniciar los gráficos: {s}
 The graphics couldn't start: no EGL configuration.	No se pudieron iniciar los gráficos: sin configuración EGL.
 Rewind is off. Switch it on under Speed, rumble, fan.	El retroceso está desactivado. Actívalo en Velocidad, vibración, ventilador.
+Rewind is too slow for this game on this handheld. It stays off for now.	El retroceso es demasiado lento para este juego en esta consola. Por ahora queda desactivado.
+This game needs too much memory for rewind.	Este juego necesita demasiada memoria para el retroceso.
+Rewind stopped working. It is back the next time you start the game.	El retroceso ha dejado de funcionar. Volverá la próxima vez que inicies el juego.
 In-game save is newer: not resumed	La partida del juego es más reciente: no se reanudó
 Took over the DraStic save	Se importó la partida de DraStic
 Saved to slot {n}	Guardado en la ranura {n}
@@ -1459,6 +1462,7 @@ Multiplayer	Multijugador
 No save states for ScummVM: START opens its own Save and Load	Sin estados guardados en ScummVM: START abre su propio Guardar y Cargar
 No save states for PICO-8: carts keep their own saves	Sin estados guardados en PICO-8: los cartuchos guardan sus partidas
 No save states for TIC-80: games keep their own saves	Sin estados guardados en TIC-80: los juegos guardan sus partidas
+No save states for PC-98: games keep their own saves	Sin estados guardados en PC-98: los juegos guardan sus partidas
 {s} needs a BIOS file in roms/bios: {s2} or {s3}	{s} necesita un archivo BIOS en roms/bios: {s2} o {s3}
 {s} needs a BIOS file in roms/bios: {s2}	{s} necesita un archivo BIOS en roms/bios: {s2}
 
@@ -6784,6 +6788,8 @@ Game Boy Advance runs lighter	Game Boy Advance más ligero
 Lighter than mGBA, with the same picture and in-game saves.	Más ligero que mGBA, con la misma imagen y partidas del juego.
 Settings › Look › Text size	Ajustes › Aspecto › Tamaño de texto
 Settings › Look › Layout › Cabinet	Ajustes › Aspecto › Disposición › Vitrina
+Settings › Look › Layout	Ajustes › Aspecto › Disposición
+Settings › Look › Cozy extras › Pocket TV	Ajustes › Aspecto › Extras acogedores › Pocket TV
 Settings › Playing › Emulators › Game Boy Advance	Ajustes › Jugando › Emuladores › Game Boy Advance
 Old computer games start on disk	Ordenadores clásicos en disquete
 Disks slide into the drive, ZX Spectrum tapes into the deck.	Disquetes a la disquetera, cintas de ZX Spectrum al casete.
@@ -7485,6 +7491,7 @@ Protected standalone saves for 1 emulator app.	Se protegieron las partidas indep
 Protected standalone saves for {n} emulator apps.	Se protegieron las partidas independientes de {n} apps emuladoras.
 Kept 1 newer or conflicting file in pocket-ui/ untouched.	Se dejó intacto 1 archivo más reciente o en conflicto en pocket-ui/.
 Kept {n} newer or conflicting files in pocket-ui/ untouched.	Se dejaron intactos {n} archivos más recientes o en conflicto en pocket-ui/.
+Earlier versions are kept in pocket-ui/earlier-saves/.	Las versiones anteriores se guardan en pocket-ui/earlier-saves/.
 Some files could not be mirrored. Check storage space and permissions.	No se pudieron reflejar algunos archivos. Comprueba el espacio y los permisos.
 Restored saves for 1 game from pocket-ui/.	Se restauraron las partidas de 1 juego desde pocket-ui/.
 Restored saves for {n} games from pocket-ui/.	Se restauraron las partidas de {n} juegos desde pocket-ui/.
@@ -7680,3 +7687,374 @@ Look: {s}	Aspecto: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	Juegos de muestra. Con X retomas la partida al encender.
 Pick how your shelf looks with your own games. X enables auto-resume.	Vista previa con tus juegos. Con X retomas la partida al encender.
 Easy + Quick	Fácil + Rápido
+{s} in {s2} is a link or a folder, not a game file	{s} en {s2} es un enlace o una carpeta. Elige un archivo de juego.
+Subtle	Sutil
+Authentic	Auténtico
+Strong	Fuerte
+Richer colours with lighter LCD shadows and a softer grid.	Colores más vivos con sombras LCD suaves y rejilla ligera.
+Balanced reflective LCD backing, drop shadows and pixel grid.	Fondo LCD reflectante equilibrado, sombras y rejilla de píxeles.
+Deeper LCD shadows, firmer grid and richer backing texture.	Sombras LCD más profundas, rejilla marcada y textura de fondo intensa.
+Strength of the reflective LCD backing, drop shadows and pixel grid.\nSubtle keeps richer colours with lighter LCD shadows.\nAuthentic matches the classic reflective LCD look.\nStrong deepens the shadows, grid and backing texture.	Intensidad del fondo LCD reflectante, las sombras y la rejilla.\nSutil mantiene colores más vivos con sombras LCD ligeras.\nAuténtico reproduce el aspecto clásico de LCD reflectante.\nFuerte profundiza las sombras, la rejilla y la textura del fondo.
+CRT Phosphor	CRT fósforo
+Lightweight CRT scanlines and phosphor mask, tuned for 60 fps on every handheld.	Líneas de barrido CRT ligeras y máscara de fósforo, afinadas para 60 fps en cualquier portátil.
+Lightweight CRT scanlines and an energy-neutral phosphor mask in one texture fetch, built for full 60 fps on every handheld. It looks like a TV, not like the console's own pixels.	Líneas de barrido CRT ligeras y máscara de fósforo sin pérdida de brillo en una sola lectura de textura, pensadas para 60 fps en cualquier portátil. Se parece a una tele, no a los píxeles propios de la consola.
+# Living Box Backs progress card labels
+Pokédex	Pokédex
+Money	Dinero
+File {n}	Archivo {n}
+Rupees	Rupias
+Sword	Espada
+Lv. {n}	Nv. {n}
+Armor	Armadura
+Heart pieces	Piezas de corazón
+Skulltulas	Skulltulas
+Masks	Máscaras
+Owl	Búho
+Exits	Salidas
+Switches	Interruptores
+Caps	Gorras
+Courses	Cursos
+Secret	Secreto
+Items	Objetos
+Gear	Equipo
+E-Tanks	Tanques E
+Missiles	Misiles
+Supers	Súper misiles
+P. Bombs	Bombas de poder
+Cash	Efectivo
+Gil	Guiles
+Espers	Espers
+Egg	Huevo
+Progress	Progreso
+Hard	Difícil
+Cover & console	Carátula y consola
+Follows the selected game's cover on the shelf and while playing, or the console colour when there is no cover.	Sigue la carátula del juego elegido en el estante y al jugar, o el color de la consola si no hay carátula.
+Desk charge light	Luz de carga de escritorio
+Candlelight	Luz de vela
+Keep as is	Mantener
+Warm slow candlelight glow while Desk charge mode is on.	Suave brillo cálido de vela mientras el modo de carga de escritorio está activo.
+Keeps your chosen stick light while Desk charge mode is on.	Mantiene la luz elegida de los sticks mientras el modo de carga de escritorio está activo.
+Turns the stick lights off while Desk charge mode is on, and restores them when you wake the shelf.	Apaga las luces de los sticks en el modo de carga de escritorio y las recupera al despertar el estante.
+Direct file access loads games faster and unlocks full box art, spines and saves. pocket-ui only reads your games and pictures there.	El acceso directo a archivos carga los juegos más rápido y desbloquea carátulas, lomos y partidas completos. pocket-ui solo lee tus juegos e imágenes ahí.
+Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.	Pulsa primero A para permitir el acceso a todos los archivos (recomendado). ¿Prefieres solo una carpeta? Pulsa X para elegirla.
+Allow all files access	Permitir acceso a todos los archivos
+Recommended for direct files	Recomendado para archivos directos
+Direct file access loads games faster and unlocks full box art, spines and saves. You can still pick a folder instead.	El acceso directo a archivos carga los juegos más rápido y desbloquea carátulas, lomos y partidas completos. También puedes elegir una carpeta.
+Walkthrough	Guía paso a paso
+Prev section	Sección anterior
+Next section	Siguiente sección
+< Sec	< Sec.
+Sec >	Sec. >
+No strategy guide found for this game.	No se encontró ninguna guía para este juego.
+Loading guide...	Cargando guía...
+Guide file is too large.	El archivo de la guía es demasiado grande.
+Could not open this guide.	No se pudo abrir esta guía.
+No note saved for this game yet.	Aún no hay ninguna nota guardada para este juego.
+Loading map...	Cargando mapa...
+Loading page...	Cargando página...
+Map image is too large.	La imagen del mapa es demasiado grande.
+Page image is too large.	La imagen de la página es demasiado grande.
+This image format is not supported here.	Este formato de imagen no es compatible aquí.
+Could not open this map.	No se pudo abrir este mapa.
+Could not open this page.	No se pudo abrir esta página.
+1 unplayed	1 sin jugar
+{n} unplayed	{n} sin jugar
+All played	Todos jugados
+Mystery Box	Caja misteriosa
+Try an unplayed game for 5 minutes	Prueba un juego sin jugar durante 5 minutos
+From your unplayed shelf · 5-minute try	De tu estantería sin jugar · Prueba de 5 minutos
+Start 5-minute try	Empezar prueba de 5 minutos
+Play with a gentle reminder at 5 minutes. Never forces you out.	Juega con un aviso suave a los 5 minutos. Nunca te saca del juego.
+Draw another	Sacar otro
+Pick a different unplayed game from your shelf.	Elige otro juego sin jugar de tu estantería.
+Back to shelf	Volver a la estantería
+Next Mystery Box	Siguiente caja misteriosa
+Add to Favourites and keep it on your shelf.	Añádelo a Favoritos y guárdalo en tu estantería.
+Jump right back in with no timer.	Vuelve enseguida sin temporizador.
+Draw another unplayed game for 5 minutes.	Saca otro juego sin jugar durante 5 minutos.
+5 minutes up. Quit anytime to favourite or try the next Mystery Box.	Pasaron 5 minutos. Sal cuando quieras para marcarlo como favorito o probar la siguiente caja misteriosa.
+You've tried every unplayed game on your shelf!	¡Ya probaste todos los juegos sin jugar de tu estantería!
+Under 1 min played	Menos de 1 min jugado
+1 min played	1 min jugado
+{n} min played	{n} min jugados
+Tuned for this game	Ajustado para este juego
+Your settings win	Prevalecen tus ajustes
+Tuned for this game · Your settings win	Ajustado para este juego · Prevalecen tus ajustes
+Reset to recommended	Restablecer a lo recomendado
+Clears your changes and restores the recommended settings for this game.	Borra tus cambios y restaura los ajustes recomendados para este juego.
+Restored the recommended settings for this game.	Se restauraron los ajustes recomendados para este juego.
+Keeps snow effects smooth and frame pacing steady.	Mantiene fluidos los efectos de nieve y estable el ritmo de fotogramas.
+Enables accurate photo detection and camera framing.	Activa la detección precisa de fotos y el encuadre de la cámara.
+A game is running. Try again after quitting.	Hay un juego en marcha. Inténtalo de nuevo tras salir.
+Bezel PNG must be under 8 MB.	El PNG del marco debe pesar menos de 8 MB.
+File is not a valid PNG.	El archivo no es un PNG válido.
+Bezel PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	Las dimensiones del marco PNG ({s}x{s2}) superan el límite ({s3}x{s4}).
+Could not decode bezel PNG.	No se pudo decodificar el PNG del marco.
+No transparent game window found in this PNG.	No se encontró ninguna ventana de juego transparente en este PNG.
+Could not encode bezel PNG.	No se pudo codificar el PNG del marco.
+Could not write bezel PNG data.	No se pudieron escribir los datos del PNG del marco.
+Re-encoded bezel PNG exceeds 8 MB.	El PNG del marco recodificado supera los 8 MB.
+Unknown base theme '{s}'.	Tema base desconocido '{s}'.
+Invalid hex colour for '{s}': expected #RRGGBB.	Color hexadecimal no válido para '{s}': se esperaba #RRGGBB.
+Theme name must use lowercase letters, numbers, hyphens or underscores (1 to 48 characters).	El nombre del tema debe usar letras minúsculas, números, guiones o guiones bajos (1 a 48 caracteres).
+Theme JSON must be under 64 KB.	El JSON del tema debe pesar menos de 64 KB.
+Invalid theme JSON: {s}	JSON de tema no válido: {s}
+Unsupported theme version {s}.	Versión de tema no compatible {s}.
+Theme JSON needs a non-empty name.	El JSON del tema necesita un nombre no vacío.
+wallpaper.dim must be between 0.0 and 0.85.	wallpaper.dim debe estar entre 0.0 y 0.85.
+Invalid hex colour for 'cabinet.wood_dark': expected #RRGGBB.	Color hexadecimal no válido para 'cabinet.wood_dark': se esperaba #RRGGBB.
+Invalid hex colour for 'cabinet.wood_light': expected #RRGGBB.	Color hexadecimal no válido para 'cabinet.wood_light': se esperaba #RRGGBB.
+PNG file is too large.	El archivo PNG es demasiado grande.
+PNG dimensions {s}x{s2} exceed the limit ({s3}x{s4}).	Las dimensiones del PNG ({s}x{s2}) superan el límite ({s3}x{s4}).
+Could not decode PNG image.	No se pudo decodificar la imagen PNG.
+Could not encode PNG.	No se pudo codificar el PNG.
+Could not write PNG data.	No se pudieron escribir los datos PNG.
+Re-encoded wood PNG exceeds 1 MB.	El PNG de madera recodificado supera 1 MB.
+Re-encoded wallpaper PNG exceeds 4 MB.	El PNG de fondo recodificado supera los 4 MB.
+Wood texture PNG exceeds 1 MB.	El PNG de textura de madera supera 1 MB.
+Wallpaper PNG exceeds 4 MB.	El PNG de fondo supera los 4 MB.
+Themes & bezels	Temas y marcos
+Custom JSON & PNG	JSON y PNG propios
+Upload failed.	Error al subir.
+Theme slug	Identificador del tema
+Enter a theme slug first.	Introduce primero un identificador de tema.
+Choose a theme JSON file.	Elige un archivo JSON de tema.
+Theme saved with automatic contrast fixes.	Tema guardado con ajustes automáticos de contraste.
+Theme uploaded.	Tema subido.
+Upload theme	Subir tema
+Active	Activo
+Custom wood	Madera propia
+Wallpaper	Fondo de pantalla
+Theme removed.	Tema eliminado.
+No custom themes uploaded yet.	Aún no se han subido temas propios.
+Choose a bezel PNG file.	Elige un archivo PNG de marco.
+Bezel uploaded.	Marco subido.
+Upload bezel	Subir marco
+Bezel removed.	Marco eliminado.
+No custom bezels uploaded yet.	Aún no se han subido marcos propios.
+Custom themes	Temas propios
+Upload a JSON colour theme with optional wood texture and wallpaper PNGs. Low contrast text is adjusted automatically.	Sube un tema de color JSON con textura de madera y fondo PNG opcionales. El texto de bajo contraste se ajusta automáticamente.
+Optional wood PNG	PNG de madera opcional
+Optional wallpaper PNG	PNG de fondo opcional
+Activate right away	Activar al momento
+Community bezels	Marcos de la comunidad
+Upload a transparent PNG bezel for a console. The gameplay window is detected automatically.	Sube un marco PNG transparente para una consola. La ventana de juego se detecta automáticamente.
+Bezel PNG	PNG del marco
+TV dock mode	Modo dock TV
+Switch to a TV profile when plugged into a TV or monitor, keeping your handheld settings untouched.	Cambia a un perfil de TV al conectar un televisor o monitor, sin tocar tus ajustes portátiles.
+TV profile	Perfil TV
+On TV	En TV
+Auto-dock on TV	Modo dock automático en TV
+External controller as Player 1	Mando externo como Jugador 1
+Larger text on TV	Texto más grande en TV
+TV layout	Vista de TV
+TV screen frames	Marcos de pantalla en TV
+TV safe area	Margen seguro de TV
+TV audio	Audio de TV
+Automatically switches to your TV profile when plugged into a TV or monitor. Unplugging restores your handheld settings.	Cambia automáticamente a tu perfil de TV al conectar un televisor o monitor. Al desconectar vuelve a tus ajustes portátiles.
+Makes a connected wireless or USB controller Player 1 on TV. Built-in controls take over if none is connected.	Asigna un mando inalámbrico o USB conectado como Jugador 1 en TV. Los controles integrados toman el mando si no hay ninguno conectado.
+Uses larger couch text when playing on a TV so menus stay easy to read from across the room.	Usa texto más grande en TV para que los menús se lean con claridad desde el sofá.
+Shelf layout used while docked on a TV. Your handheld layout stays unchanged.	Vista de estantería usada al jugar en TV. Tu vista portátil no cambia.
+Screen frames used while docked on a TV. Your handheld frame setting stays unchanged.	Marcos de pantalla usados al jugar en TV. Tu ajuste portátil no cambia.
+Adds an edge margin for TVs that trim the outer picture.	Añade un margen en los bordes para televisores que recortan la imagen.
+Sends sound to the TV when supported. Headphones and wireless audio always keep priority.	Envía el sonido al televisor si es compatible. Los auriculares y el audio inalámbrico siempre tienen prioridad.
+Same as handheld	Igual que portátil
+Auto (TV)	Auto (TV)
+Keep on handheld	Mantener en portátil
+{s} is now Player 1 (TV mode)	{s} es ahora el Jugador 1 (modo TV)
+While charging	Al cargar
+Always	Siempre
+Only unplayed	Solo sin jugar
+Pocket TV	Pocket TV
+Shows games from your shelf while idle, muted and capped on battery.	Muestra juegos de tu estantería en reposo, sin sonido y con límite en batería.
+Start after	Iniciar tras
+Game pool	Selección de juegos
+Battery limit	Límite en batería
+Live gameplay demos	Demos jugables en vivo
+All games played, showing full library	Todos los juegos jugados, mostrando toda la biblioteca
+Fav	Fav
+Screen off is shorter than Pocket TV, so the screen turns off first.	Apagar pantalla es más corto que Pocket TV, así que la pantalla se apaga antes.
+Start Pocket TV now	Iniciar Pocket TV ahora
+How long the shelf stays still before Pocket TV begins.	Cuánto tiempo queda quieta la estantería antes de iniciar Pocket TV.
+Choose all visible games or only games you have not played yet.	Elige todos los juegos visibles o solo los que aún no has jugado.
+Stops Pocket TV on battery after this time so auto-sleep works as usual. Plugged in caps at 30 min.	Detiene Pocket TV con batería tras este tiempo para que la suspensión funcione con normalidad. Enchufado tiene un límite de 30 min.
+Runs supported classic games live without sound. Heavy consoles and low battery use the CRT slideshow.	Ejecuta clásicos compatibles en vivo y sin sonido. Las consolas exigentes y la batería baja usan la presentación CRT.
+Preview Pocket TV right now on your shelf.	Prueba Pocket TV ahora mismo en tu estantería.
+Add a game to your shelf first to preview Pocket TV.	Añade primero un juego a tu estantería para probar Pocket TV.
+Pocket TV pauses below 20% battery. Plug in to preview.	Pocket TV se pausa por debajo del 20 % de batería. Conéctalo para probarlo.
+LIVE	EN VIVO
+Existing library found	Biblioteca existente encontrada
+Your original files stay untouched. Nothing is moved or replaced.	Tus archivos originales quedan intactos. Nada se mueve ni se reemplaza.
+Save states only work in the exact emulator build that made them, so pocket-ui leaves them where they are. Your in-game saves come across safely.	Los estados guardados solo funcionan en la versión exacta del emulador que los creó, así que pocket-ui los deja donde están. Tus partidas guardadas en el juego pasan de forma segura.
+Import selected & continue	Importar selección y continuar
+Skip for now	Omitir por ahora
+Copy from second card	Copiar desde segunda tarjeta
+Import existing library	Importar biblioteca existente
+Bring saves, favourites, ratings, play log and artwork from your existing folders. Originals stay untouched.	Trae partidas, favoritos, valoraciones, historial y carátulas de tus carpetas existentes. Los originales quedan intactos.
+Existing game lists	Listas de juegos existentes
+Favourites and ratings from your existing game lists.	Favoritos y valoraciones de tus listas de juegos existentes.
+No game list found	No se encontró ninguna lista de juegos
+pocket-ui reads gamelist.xml from each system's ROM folder, like roms/gba/gamelist.xml, and from your existing game list folders. Copy yours there, then open this page again.	pocket-ui lee gamelist.xml de la carpeta de ROMs de cada sistema, como roms/gba/gamelist.xml, y de tus carpetas de listas existentes. Copia las tuyas allí y vuelve a abrir esta página.
+Your list favourites: {s}	Favoritos en tus listas: {s}
+No game on your shelf is marked as a favourite in your game lists.	Ningún juego de tu estantería está marcado como favorito en tus listas.
+Your list ratings: {s}	Valoraciones en tus listas: {s}
+No game on your shelf has a rating in your game lists.	Ningún juego de tu estantería tiene valoración en tus listas.
+In-game saves	Partidas guardadas
+In-game saves ({n})	Partidas guardadas ({n})
+Favourites & ratings	Favoritos y valoraciones
+Favourites ({n})	Favoritos ({n})
+Ratings ({n})	Valoraciones ({n})
+Favourites ({n}) & ratings ({m})	Favoritos ({n}) y valoraciones ({m})
+Play history ({n})	Historial ({n})
+Missing BIOS files	Archivos BIOS faltantes
+Missing BIOS files ({n})	Archivos BIOS faltantes ({n})
+Existing covers ({n})	Carátulas existentes ({n})
+Existing pocket-ui settings	Ajustes existentes de pocket-ui
+Existing pocket-ui data	Datos existentes de pocket-ui
+Scanning your folders…	Analizando tus carpetas…
+Importing {n} of {m} items…	Importando {n} de {m} elementos…
+Importing {n} of {m} items{s}	Importando {n} de {m} elementos{s}
+{n} games across {m} systems, {k} covers ready in place.	{n} juegos en {m} sistemas, {k} carátulas listas en su sitio.
+{n} games across {m} systems, 1 cover ready in place.	{n} juegos en {m} sistemas, 1 carátula lista en su sitio.
+{n} games across {m} systems ready in place.	{n} juegos en {m} sistemas listos en su sitio.
+Everything on this card is already ready in place.	Todo en esta tarjeta ya está listo en su sitio.
+{n} old save states found, left untouched.	{n} estados guardados antiguos encontrados, sin tocar.
+{n} ready	{n} listos
+{n} favs, {m} ratings	{n} fav., {m} val.
+{n} favourites	{n} favoritos
+{n} ratings	{n} valoraciones
+1 favourite	1 favorito
+1 rating	1 valoración
+{n} play log entries	{n} entradas de historial
+details for {n} games	datos de {n} juegos
+details for 1 game	datos de 1 juego
+Import	Importar
+Imported 1 save safely. Originals stayed untouched.	1 partida importada de forma segura. Los originales quedaron intactos.
+Imported {n} saves safely. Originals stayed untouched.	{n} partidas importadas de forma segura. Los originales quedaron intactos.
+Could not import saves. Check free space and storage access.	No se pudieron importar las partidas. Revisa el espacio libre y el acceso al almacenamiento.
+Your existing pocket-ui saves stayed untouched.	Tus partidas existentes de pocket-ui quedaron intactas.
+All found saves are already in pocket-ui.	Todas las partidas encontradas ya están en pocket-ui.
+No extra battery saves found.	No se encontraron más partidas guardadas.
+Could not finish importing. Your original files stayed untouched.	No se pudo terminar la importación. Tus archivos originales quedaron intactos.
+Nothing new to import. Your library is ready in place.	Nada nuevo que importar. Tu biblioteca ya está lista en su sitio.
+Stopped after importing {s}. Originals stayed untouched.	Detenido tras importar {s}. Los originales quedaron intactos.
+Imported {s}. Originals stayed untouched.	{s} importados. Los originales quedaron intactos.
+Migration bundle	Paquete de migración
+Move your in-game saves, favourites, play history and settings to a new SD card in one file. Secrets and logins are never included.	Lleva tus partidas guardadas, favoritos, historial de juego y ajustes a una nueva tarjeta SD en un solo archivo. Nunca incluye claves ni inicios de sesión.
+Download migration bundle	Descargar paquete de migración
+Restore migration bundle	Restaurar paquete de migración
+Existing saves are backed up automatically before anything is replaced.	Las partidas existentes se copian de seguridad automáticamente antes de reemplazar nada.
+Restoring migration bundle…	Restaurando paquete de migración…
+Could not restore the migration bundle.	No se pudo restaurar el paquete de migración.
+Restored {n} saves and {m} data files.	Se restauraron {n} partidas y {m} archivos de datos.
+Not restored, as their folder is read-only on this device: {n}.	Sin restaurar porque su carpeta es de solo lectura en este dispositivo: {n}.
+Existing saves were backed up first.	Primero se hizo copia de seguridad de las partidas existentes.
+Connection lost while restoring. Reload the page and check your saves before trying again.	Se perdió la conexión durante la restauración. Recarga la página y revisa tus partidas antes de volver a intentarlo.
+How your games stand: Cabinet, Shelf, Easy or Split, with a live preview.	Cómo se colocan tus juegos: Vitrina, Estante, Fácil o Dividida, con vista previa.
+Real box art for your games, fetched free online. No account, only game titles sent.	El frente de la caja de cada juego, de una colección libre en línea. Sin cuenta, solo se envía el nombre del juego.
+# Living Box Backs classic save readers
+Disc {n}	Disco {n}
+Castle cleared	Castillo completado
+{n} of {m} souls	{n} de {m} almas
+{n}% map	{n} % del mapa
+{n} of {m} bosses	{n} de {m} jefes
+{n} of {m} gems	{n} de {m} gemas
+{n} of {m} eggs	{n} de {m} huevos
+{n} of {m} dragons	{n} de {m} dragones
+Clear run	Partida completada
+Card Lv. {n}	Tarjeta Nv. {n}
+Cleared	Completado
+{n} of {m} super emeralds	{n} de {m} Super Esmeraldas
+{n} of {m} emeralds	{n} de {m} esmeraldas
+Zone {n}	Zona {n}
+{n} of {m} stages	{n} de {m} fases
+1 perfect stage	1 fase perfecta
+{n} perfect stages	{n} fases perfectas
+{n} of {m} mana seeds	{n} de {m} semillas de Maná
+1st Quest	1.ª aventura
+2nd Quest	2.ª aventura
+{n} of {m} Triforce	{n} de {m} Trifuerza
+{n} of {m} golden coins	{n} de {m} monedas de oro
+Advance Clear	Campaña Advance completada
+Campaign Clear	Campaña completada
+Field Training Clear	Entrenamiento completado
+{n} of {m} War Room	{n} de {m} War Room
+{n} of {m} COs	{n} de {m} OJ
+1 mission	1 misión
+{n} missions	{n} misiones
+{n} of {m} training	{n} de {m} entrenamientos
+Rank #{n} {s}	Rango #{n} {s}
+1 coin	1 moneda
+{n} coins	{n} monedas
+1 unit	1 unidad
+{n} units	{n} unidades
+Lives	Vidas
+Continues	Continuaciones
+Emeralds	Esmeraldas
+Zones	Zonas
+Castle	Castillo
+Souls	Almas
+Stages	Fases
+100-Point Stages	Fases de 100 pts
+Worlds	Mundos
+Mana Seeds	Semillas de Maná
+Quest	Aventura
+Wooden	Madera
+Magical	Mágica
+Deaths	Muertes
+Coins	Monedas
+Golden Coins	Monedas de oro
+Field Training	Entrenamiento
+{n} cleared	{n} completadas
+Rank	Rango
+Campaign	Campaña
+Crystals	Cristales
+Gems	Gemas
+Dragons	Dragones
+Eggs	Huevos
+Homeworlds	Mundos
+Extreme	Extremo
+Keycard	Tarjeta
+Rations	Raciones
+Stealth + Bandana	Camuflaje + Bandana
+Stealth	Camuflaje
+Bandana	Bandana
+Scenario	Escenario
+Healthy	Bien
+Caution	Precaución
+Danger	Peligro
+Health	Salud
+Guardian Forces	Guardian Forces
+Units	Unidades
+Bosses	Jefes
+Overview	Resumen
+Full details	Detalles completos
+Story, facts and game connections.	Historia, datos y conexiones entre juegos.
+Developer, publisher, play time and more.	Desarrollador, editor, tiempo de juego y más.
+
+# The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
+how your games are shown	cómo se muestran tus juegos
+Pick how your games stand on Home. Your current look stays until you change it.	Elige cómo se ven tus juegos en Home. Tu vista actual se queda hasta que la cambies.
+a little retro TV while your handheld rests	un pequeño televisor retro mientras tu portátil descansa
+Turn your idle handheld into a cozy little TV. It is off until you choose it.	Tu portátil en reposo se vuelve una pequeña TV. Apagada hasta que la elijas.
+Living Box Backs	Contraportadas vivas
+Turn a box to see your progress in over 70 games.	Gira una caja y mira tu progreso en más de 70 juegos.
+Game details › SELECT	Detalles del juego › SELECT
+Arcade cabinet & clear cases	Máquina arcade y cajas transparentes
+In Cabinet, arcade games get their own machine and PlayStation games clear cases.	En Vitrina, los juegos arcade tienen su propia máquina y los de PlayStation, cajas transparentes.
+Your own themes	Tus propios temas
+Upload colour themes and screen frames in the Web companion.	Sube temas de color y marcos de pantalla en el Compañero web.
+Press Y on Just Play and try an unplayed game for five minutes.	Pulsa Y en Jugar ya y prueba cinco minutos un juego que aún no has jugado.
+Pixel Transparency strength	Intensidad de la transparencia píxel
+Choose Subtle, Authentic or Strong for your handheld games.	Elige Sutil, Auténtico o Fuerte para tus juegos de consola portátil.
+Bring over saves and favourites. Your original files stay as they are.	Trae tus partidas y favoritos. Tus archivos originales se quedan como están.
+Lights that match your game	Luces a juego con tu juego
+Choose Cover & console and the lights follow your game.	Elige Carátula y consola y las luces siguen a tu juego.
+Connect a TV for bigger text and a wireless controller as Player 1.	Conecta un televisor para ver el texto más grande y usar un mando inalámbrico como jugador 1.
+Your ROCKNIX card is in slot 2. Copy its games, BIOS files, covers and saves from there. Your old card stays untouched.	Tu tarjeta de ROCKNIX está en la ranura 2. Copia desde ahí sus juegos, archivos BIOS, carátulas y partidas. Tu tarjeta antigua no se modifica.
+Copies from your ROCKNIX card to slot 1. Once your games are here, you can bring over favourites and play time too.	Copia de tu tarjeta ROCKNIX a la ranura 1. Cuando tus juegos estén aquí, también podrás traer favoritos y tiempo de juego.
+Your handheld sleeps as usual.	Tu portátil se duerme como siempre.
+Starts when idle on the charger.	Empieza en reposo mientras carga.
+Starts when idle, on battery for a short while too.	Empieza en reposo; con batería, solo un rato.
+Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST necesita una ROM TOS en Roms/bios: tos.img
+Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 necesita archivos Kickstart en Roms/bios: kick40060.CD32 y kick40060.CD32.ext

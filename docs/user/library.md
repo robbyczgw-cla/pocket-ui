@@ -18,9 +18,9 @@ details with that section still picked. When you close something you opened from
 
 - **Play & options** lets you play or resume, choose an emulator under **Runs on**, and open **Game options**.
 - **Saves** shows your save states. When available, **Sync saves**, **Older saves** and save conflicts appear here too.
-- **Info** opens the description, the full record under **About the game**, your status and rating, and achievements.
+- **Info** opens the **Overview**, the full record under **Full details**, your status and rating, and achievements.
 - **Manual & media** has [Artwork & match](#artwork--match), the [3D Box](#the-game-box), plus the game's manual and screenshots when available.
-- **Cozy extras** has your note and favourite switch. Look here for Similar games, Stickers, Hide and Delete.
+- **Cozy extras** has your note, favourite switch, Similar games, Stickers, Hide and Delete (with **Hide** and **Delete** shown right on the tile preview; **Delete** stays hidden on Android where ROMs live in shared storage).
 
 If a ROM file is empty and can't launch, a **Problem** notice on the info page, box front/back and full card explains
 why and tells you to recopy it (scrolling cleanly even with Large text or long titles).
@@ -38,7 +38,7 @@ why and tells you to recopy it (scrolling cleanly even with Large text or long t
 
 ## The info page (Split)
 
-Choose **Info** and then **Description** in any look. On the left: cover art
+Choose **Info** and then **Overview** in any look. On the left: cover art
 (or a console title card), status, play time, last played, star rating, achievements, **Save slots** ("3 of 8" or "All
 empty" shown on the console's cartridge/memory card for pocket-core games, just like the
 [pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)), plus speed and "Update available, in Extras"
@@ -98,16 +98,27 @@ and title screen beside the blurb, metadata and your play stats underneath, and 
 description is cached yet, it tells you why ("No Wikipedia article for this game" vs "Offline: the description comes
 with Wi-Fi", which fetches automatically next time you're online).
 
+### PlayStation 1 clear jewel cases
+
+PlayStation games now sit in clear jewel cases with a smoked-acrylic ribbed translucent hinge on the left, matching real
+retail CD cases for both NTSC and PAL releases, with covers up to 19% larger and no double black bar on NTSC ScreenScraper
+covers.
+
 ## Where you are in the game
 
-Flip the box over and, for supported games, pocket-ui reads your actual in-game save right beneath the title: *"8 badges ·
-Charizard Lv. 45 · game clock 31:12"* in Pokémon, *"62% items · game clock 4:31"* in Super Metroid, *"43 of 96 exits"*
-in Super Mario World, or *"2 of 3 pendants · 9 hearts"* in A Link to the Past. Under that sits real visual art pulled
-from your own ROM: your Pokémon party sprites and earned badges (Gold/Silver/Crystal, Ruby/Sapphire/Emerald,
-FireRed/LeafGreen, and party icons through DS SoulSilver), progress bars for Super Metroid and Super Mario World, or
-A Link to the Past's pendants and crystals. The same live progress shows beside **Continue** on the shelf and on
-[Where was I?](continue.md#where-was-i), 100% offline with no account needed. Turn off Settings → Look → Cozy extras →
-**Progress from saves** to disable save reading completely.
+Flip any supported 2D or **3D Box** over (**SELECT** in Game details, **L1** or **R1** to turn, **Y** for **Full back**)
+and **Living Box Backs** upgrades your real in-game save into a structured visual party and progress card right on the back
+of the box, completely offline with no account needed:
+
+- **Progress cards across 70+ games (including 16 new classics):** Pokémon party sprites and earned badges (Gold/Silver/Crystal,
+  Ruby/Sapphire/Emerald, FireRed/LeafGreen and party icons through DS SoulSilver), **9 PlayStation 1 memory card classics**
+  (*Final Fantasy VII*, *VIII*, *IX*, *Tactics*, *Crash Bandicoot 2*, *Spyro the Dragon*, *Metal Gear Solid*, *Castlevania:
+  Symphony of the Night* and *Resident Evil 2*), our first Sega Mega Drive (*Sonic the Hedgehog 3 & Knuckles*) and NES (*The
+  Legend of Zelda*) classics, progress bars for Super Metroid, Super Mario World, Super Mario 64 and Yoshi's Island, plus
+  pendants, crystals, Triforce pieces, emeralds, souls, hearts, medallions and switches across supported hits.
+- **Everywhere you check your progress:** The same live summary shows beside **Continue** on the shelf and on
+  [Where was I?](continue.md#where-was-i). Turn off Settings → Look → Cozy extras → **Progress from saves** any time if you
+  prefer plain box backs without save reading.
 
 For games whose save format isn't supported yet, your [RetroAchievements](achievements.md) step in when signed in
 (*"34 of 60 achievements · 56%"*, shown once you've unlocked at least one; cached offline and refreshed on Wi-Fi at most
@@ -115,9 +126,9 @@ once an hour after play; hidden if **Progress from saves** is Off).
 
 ![The back of the Super Metroid box: "62% items · game clock 4:31" with its bar at the top, then a picture from the game and the description](pictures/case-back.webp)
 
-Progress always reads the game's real save file (`.srm`, `.sav`, `.dsv`), never a save state, so it matches across every
-Pocket and emulator. The game clock is the game's own internal timer (separate from pocket-ui's Played counter; imported
-saves from another handheld read "Played: Not here yet" until you play here).
+Progress always reads the game's real save file (`.srm`, `.sav`, `.dsv`, `.eep`, `.mcr`, `.mcd`), never a save state, so it
+matches across every Pocket and emulator. The game clock is the game's own internal timer (separate from pocket-ui's Played
+counter; imported saves from another handheld read "Played: Not here yet" until you play here).
 
 | Games | Versions |
 |---|---|
@@ -130,6 +141,14 @@ saves from another handheld read "Played: Not here yet" until you play here).
 | Final Fantasy III (VI), EarthBound, Chrono Trigger, Fire Emblem, The Sacred Stones, Kirby & the Amazing Mirror | USA |
 | Role-playing games: Super Mario RPG, Lufia II, Pokémon Mystery Dungeon: Red Rescue Team, Final Fantasy VI Advance, Tactics Ogre: The Knight of Lodis, Breath of Fire II, Mario & Luigi: Superstar Saga | USA |
 | Banjo-Kazooie, Metroid Fusion, GoldenEye 007 | USA |
+| PlayStation 1: Final Fantasy VII, Castlevania: Symphony of the Night, Crash Bandicoot 2: Cortex Strikes Back, Spyro the Dragon | USA, Europe |
+| PlayStation 1 RPGs: Final Fantasy VIII, Final Fantasy IX | USA, Europe, Germany |
+| PlayStation 1 stealth: Metal Gear Solid | USA, Europe, Spain |
+| PlayStation 1 tactics & survival: Final Fantasy Tactics, Resident Evil 2 | USA |
+| Sega Mega Drive: Sonic the Hedgehog 3 & Knuckles | USA, Europe |
+| Game Boy & GBA classics: Advance Wars, Castlevania: Aria of Sorrow, Super Mario Land 2: 6 Golden Coins | USA, Europe |
+| NES & SNES classics: The Legend of Zelda (NES), Super Mario World 2: Yoshi's Island | USA |
+| SNES RPGs: Secret of Mana | USA, Europe, Germany |
 | Mother 3 | English fan translation 1.3a (HQ Sound) |
 
 Games are matched strictly by ROM content and verified with real save checksums. Unrecognised hacks, other revisions or
@@ -154,9 +173,11 @@ With the 80s, 90s, 2000s or Firefly theme both screens are one room: the lower s
 lamp at the back and the lamp's warm light on both. With Seasons on, the lower screen gets the season's touch too.
 
 Press **A** and the cartridge goes into the console on the lower screen, the slot lights up, and the game starts on the
-upper screen as soon as it is ready; nothing waits for the lower screen. While you play, the lower screen is off to save
-battery. DS games use both screens, as on a real DS. Settings → Screen & sound → [Lower screen](settings-sound.md#screen--sound) turns
-the lower screen off; Kids mode keeps it dark too.
+upper screen as soon as it is ready; nothing waits for the lower screen. By default the lower screen turns off while you
+play to save battery, or you can set Settings → Screen & sound → **While playing** to **Console desk** or **Manual & notes**
+for a live map, shared chart, manual and Markdown walkthrough reader with touch zoom, chapter jumps, Screen off backlight
+toggle and saved bookmarks right beside the game. DS games use both screens, as on a real DS. Settings → Screen & sound →
+[Lower screen](settings-sound.md#screen--sound) turns the lower screen off; Kids mode keeps it dark too.
 
 When you open a game's card (**X**) or the recent games (hold **SELECT**), the lower screen shows that game's console. Press
 **HOME** in a game and the lower screen comes on with your game in its console and a **Continue** button; when you quit,
