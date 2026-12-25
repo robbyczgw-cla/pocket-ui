@@ -1,6 +1,6 @@
 [package]
 name = "pocket-ui"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
@@ -40,6 +40,7 @@ path = "src/bin/brick_egl.rs"
 required-features = ["brick"]
 
 [dependencies]
+zeroize = { version = "1", features = ["std"] }
 font8x8 = { version = "0.3", default-features = false }
 fontdue = "0.9"
 # The system's CJK font for the letters Barlow lacks (`text_fallback`): mapped, and one glyph outlined at a time.

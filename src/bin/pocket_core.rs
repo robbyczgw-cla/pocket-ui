@@ -1760,6 +1760,13 @@ impl App {
             }
             return;
         }
+        // The pause menu's From the start, with core options that need a new start (`core_reload`): this process is that start.
+        // The moment stays on the card until the next Quit replaces it, as when `restart` starts over in the running core.
+        if std::env::var_os(pocket_ui::frozen::START_OVER_ENV).is_some() {
+            self.hold = false;
+            println!("started over in a new start: {} stays until the next quit", path.display());
+            return;
+        }
         let resumed = self.core.resume(&path);
         remember_resumed_moment(&self.core, resumed);
         // A stale preview can outlive its state, or the core can refuse it / keep a newer battery save. A reminder
@@ -2097,24 +2104,31 @@ impl App {
 
     /// The end of a session that pocket-ui (or SIGTERM, the window, SELECT + START) asked for: the exit save of its kind,
     /// then its receipt for pocket-ui (`exit_receipt`). True when the process goes on to end; false when `quit confirm`
-    /// found the save not confirmed and keeps the game, paused, for pocket-ui's question (`sleep`, the power off).
+    /// found the save not confirmed and keeps the game, paused, for pocket-ui's question (`sleep`, the power off), or
+    /// `quit relaunch` has no moment the next start would come back to (`core_reload`).
     fn end_session(&mut self, exit: Quit) -> bool {
+        let asks = matches!(exit, Quit::Confirm | Quit::Relaunch);
         let outcome = match exit {
+            // A new start would lose what was played since the last in-game save: nothing is written, the game stays.
+            Quit::Relaunch if self.hardcore() || self.core.saves_blocked() || !self.core.has_states() => {
+                Err(exit_receipt::Verdict::Failed(self.hud.save_trouble))
+            }
             Quit::Save => Ok(self.save_exit()),
             Quit::SkipResume => Err(self.exit_without_saving()),
             Quit::ForSwitch => Ok(self.save_for_handoff()),
-            Quit::Confirm => Ok(self.save_exit_moment()),
+            Quit::Confirm | Quit::Relaunch => Ok(self.save_exit_moment()),
         };
         let verdict = match outcome {
             // The power off's quit of a game that looked frozen: the Continue before it stays, and the player is asked (a
             // Quit from the pause menu goes as it always did, the shelf saying the Continue stayed).
-            Ok(o) if exit == Quit::Confirm && o.moment == MomentSaved::Kept => exit_receipt::Verdict::Frozen,
+            Ok(o) if asks && o.moment == MomentSaved::Kept => exit_receipt::Verdict::Frozen,
+            Ok(o) if exit == Quit::Relaunch && o.moment != MomentSaved::Written => exit_receipt::Verdict::Failed(o.battery.or(self.hud.save_trouble)),
             Ok(o) if o.complete() => exit_receipt::Verdict::Saved,
             // Why, as far as the player can act on it (the line over the game says the same).
             Ok(o) => exit_receipt::Verdict::Failed(o.battery.or(self.hud.save_trouble)),
             Err(v) => v,
         };
-        let keep = exit == Quit::Confirm && verdict != exit_receipt::Verdict::Saved;
+        let keep = asks && verdict != exit_receipt::Verdict::Saved;
         if keep {
             println!("exit save not confirmed ({verdict:?}): the game stays, paused, for pocket-ui's answer");
             // Paused for real now: a Hardcore pause still waiting (`pause_wait`) would take the next `resume` for itself and
@@ -2123,7 +2137,7 @@ impl App {
             self.paused = true;
             self.paused_at.get_or_insert_with(Instant::now);
             self.timeline.stop();
-        } else if exit == Quit::Confirm {
+        } else if asks {
             self.end_undo();
         }
         exit_receipt::write_to(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: keep });
@@ -3757,7 +3771,8 @@ fn main() {
     let boot_missing = match pocket_ui::boot_screen::for_start(&pocket_ui::boot_screen::Start {
         on: launch_cfg.boot_screen,
         auto: &auto,
-        skip_resume: std::env::var_os(pocket_ui::frozen::SKIP_RESUME_ENV).is_some(),
+        skip_resume: std::env::var_os(pocket_ui::frozen::SKIP_RESUME_ENV).is_some()
+            || std::env::var_os(pocket_ui::frozen::START_OVER_ENV).is_some(),
         handed_over: std::env::var_os(pocket_ui::showcase::STATE_ENV).is_some(),
         core: &core_id,
         system: &system,

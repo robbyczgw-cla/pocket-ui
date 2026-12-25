@@ -258,6 +258,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKET_LAUNCH_HOLD_PAUSE=1`, `POCKET_CORE_SHOWCASE_STATE=<file>`, `POCKET_CORE_FADE_IN_MS=<ms>` | Set by pocket-ui for A on the Cabinet's playing TV ([`showcase.rs`](../../src/showcase.rs)): the game stands still through the hold until the picture has grown, goes on from the state the TV's run handed over, and its sound comes up over that many ms |
 | `POCKET_LAUNCH_HOLD_READY` | Optional reminder-ready file: pocket-ui creates it when the decoded launch picture arrives; if it is still missing when pocket-core starts, the game plays immediately rather than waiting for an invisible card |
 | `POCKET_SKIP_RESUME` | Set by pocket-ui (`frozen::at_launch`): pocket-core starts fresh and moves the auto state aside for Load: it was made for another version of the file |
+| `POCKET_START_OVER` | Set by pocket-ui: From the start with changed core options that only a start applies (`core_reload`): pocket-core begins the game again and leaves the auto state in its place |
 | `POCKET_START_NOTE` | Set by pocket-ui: a line pocket-core shows over the game's first moments (`frozen::at_launch`) |
 | `POCKET_LAUNCH_CRT` | `1`: pocket-core plays the old-TV power-on (`crt_on`) over the game's first 300 ms after the hold; `lcd`: a handheld's game (no TV, `eject::Screen::Lcd`): its picture comes up out of the dark in 200 ms (the launch scene already lit the console's display), without the tube's sound; set by pocket-ui only for Cozy with Motion Full. pocket-core prints `crt-on` (and traces it) when it starts: the hook for the sound |
 | `POCKET_LAUNCH_CRT_SILENT` | `1`: the old-TV power-on without its sound; set by pocket-ui beside `POCKET_LAUNCH_CRT` when Settings → Screen & sound → Case sounds is off (`crt_on::silent`) |
@@ -277,7 +278,8 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_ANDROID_APPS=<json>` | Tests and the Linux build in Android's profile: Android's list of apps, as the app drawer writes it (`android_games`) |
 | `POCKETUI_ANDROID_FILES=<dir>` | Tests and the Linux build in Android's profile: the player's data folder with `saves/<key>` and `states/<key>` for Save backup and the save mirror (`app_save_backup`; on Android the app's own data folder) |
 | `POCKETUI_ANDROID_FILES_DENIED=1` | Headless test driver only: All files access counts as not granted, for the pages that explain it (`app_android_files`, `app_save_backup`) |
-| `POCKETUI_ANDROID_STORAGE=<dir>` | Tests and the Linux build in Android's profile: root storage directory for Android's visible save mirror (`android_save_mirror`, default `/storage`) |
+| `POCKETUI_ANDROID_STORAGE=<dir>` | Tests and the Linux build in Android's profile: root storage directory for Android's visible save mirror (`android_save_mirror`) and Artwork storage (`media_place`), default `/storage` |
+| `POCKETUI_ANDROID_VOLUMES=<path per line>` | Tests and the Linux build in Android's profile: the memory cards Android reports as mounted (`android_volumes`; on Android its `StorageManager`) |
 | `POCKETUI_FIRST_START_STORAGE=<dir>` | Tests and snapshots: the device storage Android's first start looks through (a folder laid out like /storage) |
 | `POCKETUI_META_LINES=<file>` | tests/meta_line.rs: write the meta line under a game's name in the Shelf and Cabinet looks to this file |
 | `POCKETUI_SHARES=<file>` | tests/brick_proportions.rs: write where a page's main pictures stand (`shares`) |

@@ -1,8 +1,8 @@
 //! Part of the pocket-ui binary: the lower screen's Game box (`pocket_ui::box_spin`, Settings › Screen & sound › Lower
 //! screen: Game box, docs/DUAL-SCREEN.md). While the shelf above rests on a game, the screen below shows that game's case
 //! as a box in the hand: its front with the cover (`box_front`, the shelf's own case), its spine (the shelf's, with the
-//! real spine photo where there is one) and its back as the game card lays it out (`game_box`, the description and the
-//! screenshots), at the case's own proportions. A finger turns it; Front, Spine and Back under it turn it there.
+//! real spine photo where there is one) and the original back or a generated back with progress and screenshots,
+//! at the case's own proportions. A finger turns it; Front, Spine and Back under it turn it there.
 //!
 //! The pictures are made once per game and size and again when one of them arrives (a cover, a screenshot, the real
 //! back); a turn only maps them. A system or a row that is no game keeps the console desk (`app_console_deck`). The
@@ -54,6 +54,8 @@ fn progress_fingerprint(card: Option<&pocket_ui::case_knows_card::ProgressCard>,
 pub(crate) struct BoxSpin {
     pub(crate) spin: Spin,
     made: Option<(MadeKey, Rc<Faces>)>,
+    /// Independent of the textures: a save arriving under a scan only changes the hint bar.
+    offer_save: bool,
     /// The game's card as its back shows it: made once per game.
     data: Option<(PathBuf, CardData)>,
     /// The calm background at one size and palette.
@@ -320,6 +322,9 @@ impl App {
         let area = (c.w, pocket_ui::kit::hint_bar_top(c.h));
         self.paint_box_stage(c, &mut bs, item, &path, area, (0, LABEL_MAIN), turn);
         bs.retained_clean = true;
+        if let Some(insp) = self.card.as_mut().and_then(|o| o.card.inspect_mut()) {
+            insp.offer_save_card(bs.offer_save);
+        }
         self.box_inspect = bs;
         if let Some(open) = self.card.as_ref() {
             open.card.paint_inspect_hints(c, &mut self.text);
@@ -392,7 +397,15 @@ impl App {
             self.paint_inspect(c);
             return Rows::All;
         };
+        let offered = bs.offer_save;
         let faces = self.box_spin_faces(&mut bs, item, &path, room, moves);
+        // A late scan or save changes both the pills and their touch targets.
+        if offered != bs.offer_save {
+            self.box_inspect = bs;
+            self.hits.clear();
+            self.paint_card(c);
+            return Rows::All;
+        }
         let fw = faces.as_ref().map_or(1.0, |f| f.size.0 / f.size.1.max(1.0));
         let extent = faces.as_ref().map(|f| bs.extent_for(f.size));
         let scale = extent.map_or(room.3 as f32 / 2.0, |ext| box_spin::fit_for_extent(ext, room));
@@ -447,8 +460,14 @@ impl App {
                 if let Some((_, px)) = bs.backdrop.as_ref() {
                     restore_backdrop_rect(c, px, c.w as usize, hint_rect);
                 }
+                // Changing the label can also move the other pills.
+                self.hits.clear();
+                pocket_ui::kit::record_painted_hints();
                 if let Some(open) = self.card.as_ref() {
                     open.card.paint_inspect_hints(c, &mut self.text);
+                }
+                for (area, button) in pocket_ui::kit::take_painted_hints() {
+                    self.hits.button(area, button);
                 }
                 add_rect_rows(&mut dirty, hint_rect, c.h);
             }
@@ -524,11 +543,14 @@ impl App {
         self.cabinet_poll();
         let (m, look, front) = self.box_front(item, case_h);
         let photo = self.spine_photo(&system, path);
-        let card_w = room.2;
-        let pictures = self.card_pictures(item, card_w);
-        let real_back = self.real_back(&system, path, room.2, room.3);
-        let progress_line = self.case_or_achievements(&system, path);
-        let progress_card = self.case_card(&system, path);
+        let real_back = self.real_back(&system, path, room.2, room.3).filter(|b| b.w > 0 && b.h > 0);
+        let (pictures, progress_line, progress_card) = if real_back.is_some() {
+            bs.offer_save = self.case_card(&system, path).is_some() || self.case_progress(&system, path).is_some();
+            (Vec::new(), None, None)
+        } else {
+            bs.offer_save = false;
+            (self.card_pictures(item, room.2), self.case_or_achievements(&system, path), self.case_card(&system, path))
+        };
         let case_art = progress_line.as_ref().and_then(|_| self.case_art(path));
         let key = MadeKey {
             path: path.to_path_buf(),
@@ -565,19 +587,20 @@ impl App {
         let spine = self.spine_or_photo(photo.as_deref(), m, k, look, &title, 37.0 * k.max(1.0));
         let spine_tex = Tex::new(spine.w, spine.h, spine.px.clone());
         let edge = pocket_ui::cabinet::spine_color(&spine.px).unwrap_or(look.band);
-        // The back: the card's back at the case's own size and proportions.
-        if bs.data.as_ref().is_none_or(|(p, _)| p != path) {
-            bs.data = Some((path.to_path_buf(), self.box_spin_card(&system, &name, path)));
-        }
-        if let Some((_, data)) = bs.data.as_mut() {
+        // A scan is the entire printed face. Map its original pixels directly,
+        // keeping the physical dimensions of the case and all four edges.
+        let back_tex = if let Some(scan) = real_back {
+            Tex::solid(scan.w as i32, scan.h as i32, scan.px.clone())
+        } else {
+            if bs.data.as_ref().is_none_or(|(p, _)| p != path) {
+                bs.data = Some((path.to_path_buf(), self.box_spin_card(&system, &name, path)));
+            }
+            let data = &mut bs.data.as_mut().expect("just made").1;
             self.apply_box_spin_progress(data, &system, path);
-        }
-        let back_tex = {
-            let data = &bs.data.as_ref().expect("just made").1;
             let console = pocket_ui::system_art::get(&system);
             let kind = pocket_ui::media::Game::of(&system, &path.to_string_lossy());
             let inputs = pocket_ui::game_box::Inputs {
-                medium: m, kind, look, front: front.as_deref(), game: None, cover: None, console, back: real_back.as_deref(), back_zoom: None, moving: &[],
+                medium: m, kind, look, front: front.as_deref(), game: None, cover: None, console, back: None, back_zoom: None, moving: &[],
             };
             let mut px = vec![pal().void; (fw * fh) as usize];
             let mut canvas = Canvas::new(&mut px, fw as u32, fh as u32);
@@ -613,7 +636,6 @@ impl App {
         if let (Some(text), Some(title)) = (cached, article) {
             data.summary = pocket_ui::game_card_model::Summary::Wikipedia { text, title };
         }
-        self.apply_box_spin_progress(&mut data, system, path);
         data
     }
 
@@ -756,7 +778,7 @@ impl App {
 
     /// Step two: `moves` (comma separated) played from `now` through the same paths as a player's keys and finger, each
     /// run on to rest at 60 Hz (simulated time): `right=<ms>`, `left=`, `up=`, `down=` a direction held that long and let
-    /// go, `l1`, `r1`, `a`, `b` a press, `deg=<d>` and `tilt=<d>` set it straight there, `drag=<x0>-<x1>` a finger across
+    /// go, `l1`, `r1`, `l2`, `a`, `b` a press, `deg=<d>` and `tilt=<d>` set it straight there, `drag=<x0>-<x1>` a finger across
     /// (shares of the width) lifted after it stopped, `flick=<x0>-<x1>` one let go moving, `tap=front|spine|back` its
     /// button. A line for each move says where it is. When the moves end (simulated).
     pub(crate) fn spin_snapshot_moves(&mut self, moves: &str, mut now: Instant) -> Instant {
@@ -790,6 +812,7 @@ impl App {
             }
             match what {
                 "l1" => self.card_input_at(Button::L1, step(16)),
+                "l2" => self.card_input_at(Button::L2, step(16)),
                 "r1" => self.card_input_at(Button::R1, step(16)),
                 "a" => self.card_input_at(Button::East, step(16)),
                 "b" => self.card_input_at(Button::South, step(16)),

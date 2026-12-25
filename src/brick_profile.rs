@@ -316,13 +316,15 @@ pub fn card_bluetooth() -> bool {
 }
 
 /// Whether the card carries an SMB server for file sharing: its `smbd` stand-in lies in the fake root (`POCKETUI_HW_ROOT`, `usr/bin/smbd`).
-/// Without it Add games offers no file sharing tile (a switch that cannot work is worse than none); the phone page does not need it.
+/// Without it no page offers file sharing (a switch that cannot work is worse than none); the phone page does not need it.
+/// Looked at once: pages ask while they paint, and the card's start script puts the stand-in there before pocket-ui starts.
 pub fn file_sharing() -> bool {
-    std::env::var_os("POCKETUI_HW_ROOT").is_some_and(|r| Path::new(&r).join("usr/bin/smbd").is_file())
+    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *THERE.get_or_init(|| std::env::var_os("POCKETUI_HW_ROOT").is_some_and(|r| Path::new(&r).join("usr/bin/smbd").is_file()))
 }
 
-/// A card of our own (the Brick's, BaseOS's) without an SMB server (`file_sharing`): no file sharing tile, and the switch
-/// and the background keeper never ask for a server that isn't there. BaseOS ships none.
+/// A card of our own (the Brick's, BaseOS's) without an SMB server (`file_sharing`): the switch and the background keeper
+/// never ask for a server that isn't there. BaseOS ships none. Pages ask `wifi::has_file_sharing`, which includes this.
 pub fn sharing_missing() -> bool {
     (crate::device::brick() || crate::baseos::host()) && !file_sharing()
 }

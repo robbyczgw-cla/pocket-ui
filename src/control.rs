@@ -33,6 +33,10 @@ pub fn quit_retroarch() -> bool {
 /// new auto-resume state.
 pub const QUIT_WITHOUT_SAVING: &str = "quit nosave";
 
+/// pocket-core's command before the same game starts again with other core options (`core_reload`): the exit save, confirmed,
+/// or the game stays.
+pub const QUIT_TO_RELAUNCH: &str = "quit relaunch";
+
 /// Sends a command line ("save 3", "load 3", "slot 3", "set <key> <value>", "reload", "quit") to the running pocket-core.
 pub fn pocket_core(cmd: &str) -> bool {
     use std::io::Write;

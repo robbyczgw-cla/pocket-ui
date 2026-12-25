@@ -54,32 +54,69 @@ impl App {
 
     /// The start's answer: an offer or a refusal not said before waits for the free shelf; nothing else is said.
     pub(crate) fn card_update_found_at_start(&mut self, look: Look) {
+        if let Look::System(offer) = &look {
+            if self.updates.is_busy() || self.updates.confirming() { return; }
+            self.updates.offline_system = Some(offer.clone());
+        }
         let id = match &look {
+            Look::System(_) => {
+                self.updates.card_pending = Some(look);
+                self.card_update_tick();
+                return;
+            }
             Look::Offer(found) => found.id.clone(),
             Look::Refused { id, .. } => id.clone(),
             Look::Nothing | Look::NotNewer { .. } => return,
         };
-        if seen(&self.data_dir).as_deref() == Some(id.as_str()) {
-            return;
-        }
+        let already_said = seen(&self.data_dir).as_deref() == Some(id.as_str());
+        if already_said && !pocket_ui::device::baseos_host() { return; }
         if let Look::Offer(found) = &look {
             if !self.updates.is_busy() {
+                if self.updates.system_question { self.updates.set_confirmation(false); }
                 self.updates.hakux_repair_needed = found.manifest.app.as_ref().is_some_and(|a| a.version == update::shown_version());
                 self.updates.manifest = Some(found.manifest.clone());
                 self.updates.card = Some(found.clone());
             }
         }
+        if already_said { return; }
         self.updates.card_pending = Some(look);
         self.card_update_tick();
     }
 
     /// Says the start's find once the shelf is free, never over a game, a page or another notice, not in Kids Mode.
     pub(crate) fn card_update_tick(&mut self) {
-        if self.updates.card_pending.is_none() || self.running.is_some() || self.notice.is_some() || !self.shelf_notice_free() || self.kids_live() {
+        if self.updates.card_pending.is_none() && self.updates.conclusion.is_none() { return; }
+        if self.running.is_some() || self.notice.is_some() || !self.shelf_notice_free() || self.kids_live() {
             return;
+        }
+        if !self.updates.is_busy() {
+            if let Some(result) = self.updates.conclusion.take() {
+                match result {
+                    update::system::Outcome::Message(s) => {
+                        self.notice = Some(Notice::new(s));
+                        self.notice_painted = false;
+                    }
+                    update::system::Outcome::Restart(o) => {
+                        self.updates.offline_system = Some(o);
+                        if self.updates.system_available().is_some() {
+                            self.settings_page = Some(SettingsPage::Updates);
+                            self.updates.ask_system(true);
+                        }
+                    }
+                }
+                self.request_redraw();
+                return;
+            }
         }
         let Some(look) = self.updates.card_pending.take() else { return };
         let (id, notice) = match look {
+            Look::System(_) => {
+                if let Some(v) = self.updates.system_available().and_then(|o|
+                    pocket_ui::update_hint::system_due(o.version(), &self.update_hint.state)) {
+                    self.say_update_ready(&v, std::time::Instant::now());
+                }
+                return;
+            }
             Look::Offer(found) => (found.id.clone(), Notice::card_update(found.version())),
             Look::Refused { id, why } => (id, Notice::new(why).more(pocket_ui::notice::more::CARD_UPDATE)),
             Look::Nothing | Look::NotNewer { .. } => return,
@@ -109,7 +146,14 @@ impl App {
     /// `offline`: a check found no network and looked here next; with nothing on the card, a handheld whose Wi-Fi
     /// pocket-ui sets up says that it isn't connected, so the player knows the check never reached the internet (beginner journeys 05.12.2026).
     pub(crate) fn card_update_looked(&mut self, look: Look, offline: bool) -> UpdateOutcome {
+        self.updates.offline_system = None;
         match look {
+            Look::System(offer) => {
+                if self.updates.card.take().is_some() { self.updates.manifest = None; }
+                self.updates.offline_system = Some(offer);
+                self.updates.message = None;
+                UpdateOutcome::Checked
+            }
             Look::Offer(found) => {
                 self.updates.hakux_repair_needed = found.manifest.app.as_ref().is_some_and(|a| a.version == update::shown_version());
                 self.updates.manifest = Some(found.manifest.clone());
@@ -127,7 +171,9 @@ impl App {
                 }
                 // `offline` is only set where pocket-ui sets Wi-Fi up (not dArkOS or a ConnMan card, `UpdateAction::Check`).
                 let nothing_offline = offline && matches!(other, Look::Nothing);
-                self.updates.message = Some(if nothing_offline { update::card::NOTHING_OFFLINE.to_string() } else { other.message() });
+                self.updates.message = Some(if matches!(other, Look::Nothing) && update::system::running_version().is_some() {
+                    pocket_ui::update_page::UNCHECKED.to_string()
+                } else if nothing_offline { update::card::NOTHING_OFFLINE.to_string() } else { other.message() });
                 UpdateOutcome::Checked
             }
         }

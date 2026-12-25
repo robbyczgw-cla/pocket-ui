@@ -1,0 +1,90 @@
+{
+  "rg28xx": {
+    "size": 67973120,
+    "sha256": "d154d9d8e16926b1ac25ec8cd61e830bee83f0dadd9e9b4bee96476c0726276c",
+    "uboot": {
+      "1.6.0": "5e786f05147e1550927a4ba87cd3add5a88eba71ee07ac60256a50ad4cf5ecf3",
+      "1.6.1": "5e786f05147e1550927a4ba87cd3add5a88eba71ee07ac60256a50ad4cf5ecf3"
+    }
+  },
+  "rg34xx": {
+    "size": 67973120,
+    "sha256": "0af00f41f0aa8689f5f5f6c2163a37035e050681cc41f8a177b59b6517c5d5eb",
+    "uboot": {
+      "1.6.0": "e6c20e3a54c51b9336c798e3a4fa1ca6c45b28c6f70456e2db9c252aa4ba4604",
+      "1.6.1": "e6c20e3a54c51b9336c798e3a4fa1ca6c45b28c6f70456e2db9c252aa4ba4604"
+    }
+  },
+  "rg34xxsp": {
+    "size": 68014080,
+    "sha256": "b7b0cdbdec24e5cb929d12ec6063fef85b94c3e669855d597383204ab8175543",
+    "uboot": {
+      "1.6.0": "3f60d7ba60287a57443bdeb0c4f575eb0f17523e4c88af90eb5ccf0dd4b84f16",
+      "1.6.1": "3f60d7ba60287a57443bdeb0c4f575eb0f17523e4c88af90eb5ccf0dd4b84f16"
+    }
+  },
+  "rg35xxh": {
+    "size": 67993600,
+    "sha256": "e649776aa660c07fdf16094e98e78b94670fc4bf7683c76005d69cdd6cea42ec",
+    "uboot": {
+      "1.6.0": "de377acbdcb47d2d4a38e0db24c84dd85367c0aa0064b63a955939ebee1e3178",
+      "1.6.1": "de377acbdcb47d2d4a38e0db24c84dd85367c0aa0064b63a955939ebee1e3178"
+    }
+  },
+  "rg35xxplus": {
+    "size": 68321280,
+    "sha256": "58f23a0703a75b43e521b0354d3d7e508ce7fef389558e66baed030a9edbe840",
+    "uboot": {
+      "1.6.0": "8a307222f26849d1868342dce7aefea9e68333797832add1a038f53450bebcac",
+      "1.6.1": "8a307222f26849d1868342dce7aefea9e68333797832add1a038f53450bebcac"
+    }
+  },
+  "rg35xxpro": {
+    "size": 67993600,
+    "sha256": "3c423d86ee457b0b469d27c4ad60ddc45adbb7198fd58db26c2c1675bedd8123",
+    "uboot": {
+      "1.6.0": "a7cefd3fcc6a7323f452ab80612a302a0cf24190cf698cf59117a4bb06dc4e9b",
+      "1.6.1": "a7cefd3fcc6a7323f452ab80612a302a0cf24190cf698cf59117a4bb06dc4e9b"
+    }
+  },
+  "rg35xxsp": {
+    "size": 67983360,
+    "sha256": "2e38def62ceda97448caaadcc5c1a8f13c555dcf1ff379114947fb993417b592",
+    "uboot": {
+      "1.6.0": "59625b47152f680b3c538dd306774aa46bcbb7a9ebba00330eb060d66b9eaa0d",
+      "1.6.1": "59625b47152f680b3c538dd306774aa46bcbb7a9ebba00330eb060d66b9eaa0d"
+    }
+  },
+  "rg40xxh": {
+    "size": 68014080,
+    "sha256": "b6ff68ae106a5fd6fc0c7b3862e1e1d4b7ef658f7cf5206885a6358baab7318d",
+    "uboot": {
+      "1.6.0": "36bac9b1b236ec3e9bd694eb1747196343c1008df0e6280d872bd77678fdbfd7",
+      "1.6.1": "36bac9b1b236ec3e9bd694eb1747196343c1008df0e6280d872bd77678fdbfd7"
+    }
+  },
+  "rg40xxv": {
+    "size": 68014080,
+    "sha256": "5ea919fe4d0ff8516d050c30869b52b3d89f47d56756fa2cecb40fa57ac861b9",
+    "uboot": {
+      "1.6.0": "19d7deae768a4cb386fe27a5bc91468bf536d09acc981c752a6f9ce57f31bd28",
+      "1.6.1": "19d7deae768a4cb386fe27a5bc91468bf536d09acc981c752a6f9ce57f31bd28"
+    }
+  },
+  "rgcubexx": {
+    "size": 67993600,
+    "sha256": "385fab413edc9a7296d67ce975c825a9b4b7ba990fcdfce0515756543c27e62f",
+    "uboot": {
+      "1.6.0": "24f0f1748b60e733c0343d75644c87d5ab6695778744a0d829a3cbbf89e3fdaf",
+      "1.6.1": "24f0f1748b60e733c0343d75644c87d5ab6695778744a0d829a3cbbf89e3fdaf"
+    }
+  },
+  "rgsp": {
+    "size": 68003840,
+    "sha256": "f7690d9b7599ef017660742b87815b81a0326d640a1ca44663bd1ddb56abdc43",
+    "uboot": {
+      "1.6.0": "300be7092a4151ebfad89845ef29ab1b14619c9229d86c5112220248970da0ef",
+      "1.6.1": "300be7092a4151ebfad89845ef29ab1b14619c9229d86c5112220248970da0ef"
+    }
+  }
+}

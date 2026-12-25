@@ -1728,6 +1728,185 @@ fn a_disc_is_found_by_its_serial_and_gets_its_spine_its_face_and_its_facts() {
     assert!(matches!(Index::load(&c.data, "psx").files.get("SLES_556.73"), Some((k, _, Entry::Found { .. })) if *k == crc));
 }
 
+/// A playlist beside its discs' folders, each disc a `.cue` with its `.bin`: "FF7.m3u" → "discs/ff7/… (Disc 1).cue".
+fn playlist(c: &Card, cnf: &str) -> (String, PathBuf) {
+    for n in [1, 2] {
+        let disc_name = format!("discs/ff7/Final Fantasy VII (USA) (Disc {n})");
+        disc(c, "psx", &format!("{disc_name}.bin"), &crate::disc_serial::test_image(cnf, 2352));
+        let cue = format!("FILE \"Final Fantasy VII (USA) (Disc {n}).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+        disc(c, "psx", &format!("{disc_name}.cue"), cue.as_bytes());
+    }
+    disc(c, "psx", "FF7.m3u", b"discs\\ff7\\Final Fantasy VII (USA) (Disc 1).cue\r\ndiscs\\ff7\\Final Fantasy VII (USA) (Disc 2).cue\r\n")
+}
+
+/// A `jeuInfos` answer for a set whose disc pictures hang on the ROM, one numbered type per disc.
+fn set_found() -> String {
+    let mut body: Value = serde_json::from_str(include_str!("../testdata/screenscraper/jeuInfos-disc-psx.json")).unwrap();
+    let medias = body["response"]["jeu"]["medias"].as_array_mut().unwrap();
+    medias.retain(|m| !m["type"].as_str().unwrap().starts_with("support"));
+    for (kind, region) in [("support-2D-2", "us"), ("support-2D-1", "eu"), ("support-2D-1", "us")] {
+        medias.push(serde_json::json!({ "type": kind, "parent": "rom", "region": region, "format": "jpg" }));
+    }
+    body.to_string()
+}
+
+/// A photo of a disc as a JPEG: a red print on white.
+fn jpeg_bytes() -> Vec<u8> {
+    let (w, h) = (64u16, 64u16);
+    let px: Vec<u8> = (0..h as i32)
+        .flat_map(|y| (0..w as i32).map(move |x| if (x - 32).pow(2) + (y - 32).pow(2) <= 31 * 31 { [208, 32, 32] } else { [255; 3] }))
+        .flatten()
+        .collect();
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 90).encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+    out
+}
+
+/// The same disc as a PNG with a palette, clear round the print.
+fn palette_png_bytes() -> Vec<u8> {
+    let px: Vec<u8> = (0..64i32).flat_map(|y| (0..64i32).map(move |x| u8::from((x - 32).pow(2) + (y - 32).pow(2) <= 31 * 31))).collect();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, 64, 64);
+    enc.set_color(png::ColorType::Indexed);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_palette(vec![0, 0, 0, 208, 32, 32]);
+    enc.set_trns(vec![0, 255]);
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    out
+}
+
+/// From the playlist to the printed disc: its first disc, two folders down, gives the serial; the picture ScreenScraper has
+/// only for the ROM's disc 1 is fetched, in whatever format it comes, and is what the shelf's disc is printed with.
+#[test]
+fn a_playlist_with_its_discs_in_folders_gets_its_first_discs_print() {
+    for (label, picture) in [("jpeg", jpeg_bytes()), ("palette", palette_png_bytes())] {
+        let c = card(&format!("playlist-{label}"));
+        let game = playlist(&c, "BOOT = cdrom:\\SCUS_941.63;1\r\n");
+        let server = Server::new(move |a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" if a.query.get("serialnum").is_some_and(|s| s == "SCUS-94163") => Say::Json(200, set_found()),
+            "mediaJeu.php" => Say::Bytes(picture.clone()),
+            other => panic!("{label}: {other} {:?}", a.query),
+        });
+        let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::SupportTexture, Face::Support], &never);
+        assert_eq!((r.found, r.pictures, r.ended), (1, 1, Ended::Done), "{label}: {r:?}");
+        assert_eq!(server.media(), ["support-2D-1(us)"], "{label}");
+        let kept = path(&c.data, Face::Support, "psx", &game.1);
+        assert!(crate::image::png_size(&kept).is_some(), "{label}: kept as a PNG");
+        let target = crate::real_label::Target::of("psx", "FF7.m3u").unwrap();
+        let print = crate::real_label::make(&kept, Face::Support, target).expect(label);
+        let p = print.px[(print.h / 4 * print.w + print.w / 2) as usize];
+        assert!((p >> 16 & 0xff) > 180 && (p >> 8 & 0xff) < 60 && (p & 0xff) < 60, "{label}: the print is red, not {p:06x}");
+        // Nothing left to ask.
+        let again = Server::new(|a, _| panic!("{} asked again", a.endpoint));
+        assert_eq!(run(&again, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::SupportTexture, Face::Support], &never).pictures, 0);
+    }
+}
+
+/// A playlist whose discs say no serial is asked for by its first disc's name; the playlist's own name, which only its
+/// owner knows, comes last. An index line from before that was so doesn't keep it from being asked.
+#[test]
+fn a_playlist_without_a_serial_is_asked_by_its_first_discs_name() {
+    let c = card("playlist-name");
+    let game = playlist(&c, "");
+    let bin = c.roms.join("psx/discs/ff7/Final Fantasy VII (USA) (Disc 1).bin");
+    // An audio disc's worth of nothing: no file system, so no serial.
+    std::fs::write(&bin, [0u8; 4096]).unwrap();
+    let mut old = Index::default();
+    old.set("FF7", &Identity { crc: 0, size: 4096, alt: None, name: "FF7.m3u".into() }, Entry::Missing);
+    old.save(&c.data, "psx").unwrap();
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" if a.query["romnom"] == "Final Fantasy VII (USA) (Disc 1).cue" => Say::Json(200, set_found()),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+    let asked: Vec<String> = server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php").map(|a| a.query["romnom"].clone()).collect();
+    assert_eq!(asked, ["Final Fantasy VII (USA) (Disc 1).bin", "Final Fantasy VII (USA) (Disc 1).cue"], "{r:?}");
+    assert_eq!((r.found, r.pictures), (1, 1), "{r:?}");
+}
+
+/// A disc read for the first time in this run goes by the Redump list like one read earlier.
+#[test]
+fn a_serial_read_in_the_run_is_named_by_the_list_on_the_card() {
+    let c = card("disc-fresh-list");
+    let game = playlist(&c, "BOOT = cdrom:\\SCUS_941.63;1\r\n");
+    let list = c.data.join("identify").join(format!("{}.serials.tsv", crate::disc_serial::dat("psx").unwrap()));
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(&list, "SCUS94163\tFinal Fantasy VII (USA) (Disc 1)\n").unwrap();
+    // The serial brings another game: the list's name says so, and is the name asked by next.
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" if a.query.contains_key("serialnum") => Say::Json(200, disc_found(57, "", "Crash Bandicoot")),
+        "jeuInfos.php" => Say::Status(404),
+        _ => panic!("no picture of another game"),
+    });
+    let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+    let last = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").last().unwrap();
+    assert_eq!((r.found, last.query["romnom"].as_str()), (0, "Final Fantasy VII (USA) (Disc 1).bin"), "{r:?}");
+}
+
+#[test]
+fn a_disc_picture_is_taken_by_type_then_region_and_a_numbered_one_only_without_a_plain_one() {
+    let media = |kind: &str, parent: &str, region: &str| serde_json::json!({ "type": kind, "parent": parent, "region": region, "format": "png" });
+    let pick = |medias: Vec<Value>, face: Face| {
+        let mut body: Value = serde_json::from_str(FOUND).unwrap();
+        body["response"]["jeu"]["medias"] = Value::Array(medias);
+        let (game, _) = parse_game(body.to_string().as_bytes()).unwrap();
+        pick_media(&game.medias, face, &["us".to_string(), "eu".to_string()]).map(media_text)
+    };
+    let (rom, jeu) = ("rom", "jeu");
+    // The plain type first, whatever its region; then the lowest number; a region only orders those of one type.
+    assert_eq!(pick(vec![media("support-2D-1", rom, "us"), media("support-2D", jeu, "jp")], Face::Support).as_deref(), Some("support-2D(jp).png"));
+    assert_eq!(pick(vec![media("support-2D-10", rom, "us"), media("support-2D-2", rom, "eu"), media("support-2D-2", rom, "us")], Face::Support).as_deref(), Some("support-2D-2(us).png"));
+    assert_eq!(pick(vec![media("support-2D", rom, "us"), media("support-2D", jeu, "eu")], Face::Support).as_deref(), Some("support-2D(us).png"));
+    assert_eq!(pick(vec![media("support-texture-1", rom, "eu")], Face::SupportTexture).as_deref(), Some("support-texture-1(eu).png"));
+    // Not one face for another, not an unknown ending, and of a ROM's pictures only the disc's own.
+    assert_eq!(pick(vec![media("support-texture-1", rom, "us"), media("support-2D-back", rom, "us"), media("support-2D-", rom, "us")], Face::Support), None);
+    assert_eq!(pick(vec![media("box-2D", rom, "us"), media("box-2D", jeu, "eu")], Face::Cover).as_deref(), Some("box-2D(eu).png"));
+    assert_eq!(pick(vec![media("support-2D", "editeur", "us")], Face::Support), None);
+}
+
+/// A ROM's disc picture without a region is asked for by its type alone, as ScreenScraper names it.
+#[test]
+fn a_disc_picture_of_no_region_is_asked_by_its_type() {
+    let c = card("disc-no-region");
+    let game = disc(&c, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => {
+            let mut body: Value = serde_json::from_str(&disc_found(57, "SLES-55673", "Disc Game")).unwrap();
+            body["response"]["jeu"]["medias"] = serde_json::json!([{ "type": "support-2D", "parent": "rom", "format": "png" }]);
+            Say::Json(200, body.to_string())
+        }
+        _ => Say::Png,
+    });
+    let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+    assert_eq!((server.media(), r.pictures), (vec!["support-2D".to_string()], 1));
+}
+
+/// What isn't a whole picture is not kept, whatever it starts as: a JPEG cut short, one with a header only, an error page.
+#[test]
+fn a_broken_jpeg_is_no_picture() {
+    let whole = jpeg_bytes();
+    let mut huge = whole.clone();
+    let sof = huge.windows(2).position(|w| w == [0xFF, 0xC0]).expect("a baseline JPEG");
+    huge[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+    for (label, bytes) in [("cut", whole[..whole.len() / 2].to_vec()), ("header", whole[..20].to_vec()), ("magic", vec![0xFF, 0xD8, 0xFF]), ("huge", huge), ("page", b"<html>".to_vec())] {
+        let c = card(&format!("jpeg-{label}"));
+        let game = disc(&c, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+        let server = Server::new(move |a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" => Say::Json(200, disc_found(57, "SLES-55673", "Disc Game")),
+            _ => Say::Bytes(bytes.clone()),
+        });
+        let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+        assert_eq!(r.pictures, 0, "{label}");
+        assert!(!path(&c.data, Face::Support, "psx", &game.1).exists(), "{label}");
+    }
+}
+
 #[test]
 fn a_wrong_game_for_a_disc_leaves_nothing_on_the_card() {
     let c = card("disc-wrong");

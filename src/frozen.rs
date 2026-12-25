@@ -18,6 +18,9 @@ pub const MOST: usize = 5;
 
 /// pocket-core: don't load the auto state, keep it where Load finds it ([`at_launch`]).
 pub const SKIP_RESUME_ENV: &str = "POCKET_SKIP_RESUME";
+/// pocket-core: start the game from its beginning and leave the auto state where it is until the next Quit replaces it: the
+/// pause menu's From the start when changed core options need a new start (`core_reload`).
+pub const START_OVER_ENV: &str = "POCKET_START_OVER";
 /// pocket-core: a line to show over the game's first moments.
 pub const NOTE_ENV: &str = "POCKET_START_NOTE";
 

@@ -1210,6 +1210,7 @@ dependencies = [
  "softbuffer",
  "ttf-parser",
  "winit",
+ "zeroize",
 ]
 
 [[package]]

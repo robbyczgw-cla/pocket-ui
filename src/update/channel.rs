@@ -103,16 +103,67 @@ impl Release {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SystemTarget {
+    pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) mirrors: Vec<String>,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
+    pub(crate) image_sha256: String,
+    pub(crate) native_generation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SystemFeed {
+    pub(crate) kind: String,
+    pub(crate) version: String,
+    pub(crate) build: String,
+    pub(crate) min_app: String,
+    pub(crate) from: Vec<String>,
+    #[serde(default)]
+    pub(crate) notes: String,
+    pub(crate) targets: std::collections::BTreeMap<String, SystemTarget>,
+    // Only the signed reader can attest a feed. Never trust a cached or reserialized list.
+    #[serde(skip)]
+    verified: bool,
+    #[serde(skip)]
+    pub(crate) selected: Option<String>,
+}
+
+impl SystemFeed {
+    pub(crate) fn verified(&self) -> bool { self.verified }
+}
+
+pub(crate) fn system_number(version: &str) -> Option<[u32; 4]> {
+    let parts: Vec<_> = version.split('.').collect();
+    if !(3..=4).contains(&parts.len()) { return None; }
+    let mut number = [0; 4];
+    for (i, part) in parts.iter().enumerate() {
+        number[i] = part.parse().ok()?;
+        if number[i].to_string() != *part { return None; }
+    }
+    Some(number)
+}
+
+// A malformed optional extension must not suppress a valid app update.
+fn read_system<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SystemFeed>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(raw).ok())
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Manifest {
     pub format: u32,
     #[serde(default)]
     pub app: Option<Release>,
+    #[serde(default, deserialize_with = "read_system", skip_serializing_if = "Option::is_none")]
+    pub system: Option<SystemFeed>,
     /// Optional hakuX Xbox core package for ROCKNIX handhelds that can run Xbox (`hakux::supported`).
     /// Weak devices ignore it; capable devices download and install it when missing, damaged or older.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hakux: Option<Release>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<Release>,
     /// The SD card image and the install package for a ROCKNIX card, for people (the website's download page, a
     /// checksum to compare); a device ignores both. docs/UPDATE-CHANNEL.md.
@@ -285,13 +336,30 @@ where
     E: AsRef<str>,
     F: FnMut(&str) -> Result<Manifest, E>,
 {
+    // Resolve each system source against its own list before choosing the app's base URL.
+    let mut fetch = |url: &str| fetch(url).map(|mut list| {
+        if let Some(feed) = &mut list.system {
+            for target in feed.targets.values_mut() {
+                for src in std::iter::once(&mut target.url).chain(&mut target.mirrors) {
+                    *src = resolve(url, src);
+                }
+            }
+        }
+        list
+    });
     let Some(b_url) = (channel == UpdateChannel::Beta).then_some(beta_url).flatten() else {
         return fetch(stable_url).map(|m| (m, stable_url.to_string()));
     };
     let stable = fetch(stable_url);
     let beta = fetch(b_url);
     match (stable, beta) {
-        (Ok(s), Ok(b)) => Ok(select_newer((s, stable_url.to_string()), (b, b_url.to_string()))),
+        (Ok(mut s), Ok(mut b)) => {
+            let system = [b.system.take(), s.system.take()].into_iter().flatten()
+                .filter(|f| f.verified()).max_by_key(|f| system_number(&f.version));
+            let (mut list, source) = select_newer((s, stable_url.to_string()), (b, b_url.to_string()));
+            list.system = system;
+            Ok((list, source))
+        }
         (Ok(s), Err(be)) => {
             if is_integrity_error(be.as_ref()) { Err(be) } else { Ok((s, stable_url.to_string())) }
         }
@@ -322,9 +390,20 @@ pub fn resolve(manifest_url: &str, url: &str) -> String {
 
 pub fn parse_manifest(json: &[u8], sig_b64: &str, key: &[u8; 32]) -> Result<Manifest, String> {
     crate::signed_data::verify_signed(json, sig_b64, key).map_err(|_| NOT_SIGNED.to_string())?;
-    let manifest: Manifest = serde_json::from_slice(json).map_err(|e| format!("update list: {e}"))?;
+    let mut manifest: Manifest = serde_json::from_slice(json).map_err(|e| format!("update list: {e}"))?;
     if manifest.format != 1 {
         return Err(format!("update list: unsupported format {}", manifest.format));
+    }
+    if let Some(feed) = &mut manifest.system {
+        #[derive(Deserialize)]
+        struct Header { target: Option<String> }
+        let baseos = serde_json::from_slice::<Header>(json).is_ok_and(|h| h.target.as_deref() == Some("baseos-h700"));
+        if baseos && manifest.os.is_none() && feed.kind == "baseos-bosupd/1"
+            && system_number(&feed.version).is_some_and(|v| v[3] > 0) {
+            feed.verified = true;
+        } else {
+            manifest.system = None;
+        }
     }
     Ok(manifest)
 }

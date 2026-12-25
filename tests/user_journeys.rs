@@ -2901,6 +2901,159 @@ sleep 30
         eprintln!("game start rule: {:?}", started.elapsed());
     }
 
+    /// Emulator options marked "(Restart)" changed in the pause menu, through the real pocket-core and a core that reads its
+    /// option only at its start: a soft reset or a resumed game never applied them, only Save & quit and a new start did.
+    /// Now going back to the game ends that core with its moment saved and starts a new one on it, with the new value; the
+    /// frame count and the battery save go on, picture and sound come back, the old process is gone. Without a change the
+    /// same core goes on. From the start with a change waiting begins the game in the new start, its moment kept.
+    #[test]
+    fn a_changed_restart_option_starts_the_core_again_on_the_same_moment() {
+        let runtime = tempfile::Builder::new().prefix("pui-reload-").tempdir().unwrap();
+        let r = runtime.path();
+        std::fs::set_permissions(r, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let display_log = r.join("compositor.log");
+        let log = std::fs::File::create(&display_log).unwrap();
+        let mut compositor = Stub { path: r.join("wayland-test"), child: Command::new("python3")
+            .args(["-I", &format!("{ROOT}/scripts/wayland-player.py")]).arg(r.join("wayland-test"))
+            .stdout(log.try_clone().unwrap()).stderr(log).spawn().expect("python3 for real player journeys") };
+        test_clock::wait_for(|| compositor.path.exists() || compositor.child.try_wait().unwrap().is_some(), Duration::from_secs(5), "software EGL compositor");
+        assert!(compositor.path.exists() && compositor.child.try_wait().unwrap().is_none(), "{}", std::fs::read_to_string(&display_log).unwrap());
+        for (source, output) in [("restart_option_stub.c", "gambatte_libretro.so"), ("audio_sink.c", "libpulse-simple.so.0")] {
+            let out = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-DFPS=60", "-DRATE=48000", "-o"]).arg(r.join(output))
+                .arg(format!("{ROOT}/tests/fixtures/{source}")).arg("-lm").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let mut d = Driver::start("core-reload", true, |tmp, cmd| {
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"split","motion":"off","art":"off"}"#).unwrap();
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            cmd.env("POCKETUI_TEST_REAL_CORE", "1").env("POCKET_CORE_TEST", "1").env("TMPDIR", tmp).env("POCKETUI_HOST_BIN", env!("CARGO_BIN_EXE_pocket-core"))
+                .env("POCKETUI_CORES", r).env("POCKETUI_STATES", tmp.join("states"))
+                .env("POCKETUI_NAV_PROBE", tmp.join("nav.txt")).env("POCKETUI_TRACE", tmp.join("trace.txt"))
+                .env("WAYLAND_DISPLAY", &compositor.path).env("XDG_RUNTIME_DIR", r)
+                .env("LIBGL_ALWAYS_SOFTWARE", "1").env("vblank_mode", "0").env("LD_LIBRARY_PATH", r)
+                .env("POCKET_CORE_AUDIO", "pulse").env("POCKET_TEST_AUDIO_OUT", tmp.join("audio.out"))
+                .env("POCKET_TEST_STARTS", tmp.join("starts.txt"));
+        });
+        let tmp = d.card.tmp.clone();
+        // The core's own words: every line that starts with `what`, its fields.
+        let told = |what: &str| -> Vec<Vec<String>> {
+            std::fs::read_to_string(tmp.join("starts.txt")).unwrap_or_default().split_inclusive('\n').filter(|l| l.ends_with('\n'))
+                .map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>()).filter(|v| v[0] == what).collect()
+        };
+        let now = || pocket_ui::trace::now_us() as f64 / 1e6;
+        // Picture and sound from `from` on: the game plays, whichever process it is.
+        let plays = |d: &mut Driver, from: f64| d.wait(|_| {
+            presented_frames(&tmp.join("trace.txt")).iter().filter(|(t, _)| *t >= from).count() >= 45
+                && whole_rows(&tmp.join("audio.out"), 3).iter().filter(|v| v[0] >= from && v[2] > 0.0).count() > 10
+        });
+        let focus = |d: &mut Driver, at: &str, row: &str| {
+            let ready = |q: &Record| q.at == at && q.placed.iter().any(|(_, s)| s == "‹nav:focus›");
+            for _ in 0..16 {
+                let Some(q) = record_until(d, ready) else { break };
+                if q.selected().iter().any(|s| s == row) { return; }
+                d.send("down");
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            panic!("{row} on {at}\n{}", nav_record(d));
+        };
+        let menu = |d: &mut Driver| { d.send("home"); d.sees("Continue"); };
+        // Options › Emulator, the option's row in focus; what the page says about it.
+        let option_row = |d: &mut Driver| -> String {
+            focus(d, "pause:Main", "Options");
+            d.send("a");
+            focus(d, "pause:Options", "Emulator");
+            d.send("a");
+            d.sees("Stub size")
+        };
+        let running = |pid: &str| Path::new("/proc").join(pid).exists() && !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default().contains(") Z ");
+
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Tobu Tobu Girl");
+        d.send("a");
+        plays(&mut d, 0.0);
+        // A second of play at least: the game has written to its battery save.
+        d.wait(|_| presented_frames(&tmp.join("trace.txt")).last().is_some_and(|(_, n)| *n > 90));
+        assert_eq!(told("start").iter().map(|v| v[2].as_str()).collect::<Vec<_>>(), ["1x"]);
+
+        // Looked at and left as it is: the same core goes on.
+        menu(&mut d);
+        let page = option_row(&mut d);
+        assert!(page.split_whitespace().collect::<Vec<_>>().join(" ").contains("it restarts where you are"), "{page}");
+        d.send("right");
+        d.sees("2x");
+        d.send("left");
+        d.sees("1x");
+        d.send("b\nb\nb");
+        let from = now();
+        plays(&mut d, from);
+        assert_eq!(told("start").len(), 1, "nothing changed, nothing to start again");
+
+        // Changed: a new start with the new value, on the moment the menu was opened at.
+        menu(&mut d);
+        option_row(&mut d);
+        d.send("right");
+        d.sees("2x");
+        let from = now();
+        d.send("b\nb\nb");
+        d.wait(|_| told("start").len() == 2 && told("moment").len() == 1);
+        plays(&mut d, from);
+        let (starts, moments) = (told("start"), told("moment"));
+        assert_eq!(starts[1][2], "2x", "the new core got the value");
+        assert_ne!(starts[0][1], starts[1][1], "a new process");
+        assert_eq!(moments[0][1], starts[1][1]);
+        let (frame, saved): (u32, u32) = (moments[0][2].parse().unwrap(), moments[0][3].parse().unwrap());
+        assert!(frame > 90 && saved > 0, "played on from frame {frame}, {saved} bytes of the battery save");
+        let gone = starts[0][1].clone();
+        d.wait(|_| !running(&gone));
+        assert!(status_of(&d).contains("game=playing"), "{}", status_of(&d));
+        let battery = std::fs::read(tmp.join("gb/Tobu Tobu Girl (World).srm")).expect("the battery save is on the card");
+        assert!(battery.iter().any(|b| *b != 0));
+
+        // The menu shows the value the core has, and leaving it starts nothing again.
+        menu(&mut d);
+        option_row(&mut d);
+        d.sees("2x");
+        d.send("b\nb\nb");
+        let from = now();
+        plays(&mut d, from);
+        assert_eq!(told("start").len(), 2);
+
+        // Another value and Load › From the start: the new start begins the game; the moment stays for the next Quit.
+        menu(&mut d);
+        option_row(&mut d);
+        d.send("right");
+        d.sees("4x");
+        d.send("b\nb");
+        focus(&mut d, "pause:Main", "Load");
+        for _ in 0..12 {
+            if d.frame().contains("Starts over") { break; }
+            d.send("right");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        d.sees("Starts over");
+        let from = now();
+        d.send("a");
+        d.wait(|_| told("start").len() == 3);
+        plays(&mut d, from);
+        assert_eq!(told("start")[2][2], "4x");
+        assert_eq!(told("moment").len(), 1, "from the start: no moment loaded");
+        assert!(told("reset").is_empty(), "the new start is the restart, no reset of the old core");
+        assert!(pocket_ui::state_file::exists(&pocket_ui::slots::auto_path(&tmp.join("states/gb/Tobu Tobu Girl (World)"))), "the moment waits until the next Quit");
+
+        // Nothing changed since: From the start is the running core's reset again.
+        menu(&mut d);
+        focus(&mut d, "pause:Main", "Load");
+        for _ in 0..12 {
+            if d.frame().contains("Starts over") { break; }
+            d.send("right");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        d.send("a");
+        d.wait(|_| told("reset").len() == 1);
+        assert_eq!(told("start").len(), 3);
+    }
+
     /// Live-process sleep and wake during active play (`pocket-ui` + `pocket-core` + stub core + audio sink +
     /// software-GL compositor): a synthetic power press darkens the screen, silences game audio, writes the
     /// auto-resume save state before entering suspend, and upon wake restores brightness, resumes frames and audio,

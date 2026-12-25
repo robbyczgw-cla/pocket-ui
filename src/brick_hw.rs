@@ -544,10 +544,13 @@ pub enum FKey {
     Favorites,
     Search,
     QuickSettings,
+    Brightness,
+    /// The Settings page itself (nothing over a game).
+    Settings,
 }
 
 impl FKey {
-    pub const ALL: [FKey; 14] = [
+    pub const ALL: [FKey; 16] = [
         FKey::Save,
         FKey::Load,
         FKey::FastForward,
@@ -556,11 +559,13 @@ impl FKey {
         FKey::Screenshot,
         FKey::Leds,
         FKey::NightLight,
+        FKey::Brightness,
         FKey::Recent,
         FKey::Pause,
         FKey::Favorites,
         FKey::Search,
         FKey::QuickSettings,
+        FKey::Settings,
         FKey::Nothing,
     ];
 
@@ -580,6 +585,8 @@ impl FKey {
             FKey::Favorites => "Favourites",
             FKey::Search => "Search",
             FKey::QuickSettings => "Quick settings",
+            FKey::Brightness => "Brightness",
+            FKey::Settings => "Settings",
         }
     }
 
@@ -598,6 +605,8 @@ impl FKey {
             FKey::Favorites => "On the shelf: jump to Favourites.",
             FKey::Search => "On the shelf: open Search.",
             FKey::QuickSettings => "Anywhere: open Quick settings.",
+            FKey::Brightness => "Anywhere: brighter with each press, then back to the lowest.",
+            FKey::Settings => "On the shelf: open Settings.",
             FKey::Nothing => "Does nothing.",
         }
     }

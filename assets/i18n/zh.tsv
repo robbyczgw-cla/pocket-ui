@@ -2121,6 +2121,8 @@ File sharing needs Wi-Fi. Connect first, then turn it on.	文件共享需要 Wi-
 File sharing is off. Press X to turn it on.	文件共享已关闭。按 X 开启。
 File sharing is off. Turn it on in Settings, Add games (X).	文件共享已关闭。请在“设置 › 游戏 › 添加游戏”中按 X 开启。
 Then put {t} into games-roms\{s}.	然后将{t}放入 games-roms\{s}。
+Put {t} into Roms/{s} on the SD card.	将{t}放入 SD 卡的 Roms/{s}。
+Or send them over Wi-Fi with Settings › Connections › Web companion.	也可以通过 Wi-Fi 发送：设置 › 连接 › 网页助手。
 PortMaster says	PortMaster 提示
 
 # --- PortMaster
@@ -2151,6 +2153,7 @@ Time zone: {s}	时区：{s}
 Left and right change it. On the shelf and in games: START + Vol+ or Vol-.	左右键调节。在书架和游戏中可按 START + Vol+ / Vol-。
 Left and right change it. Vol+ and Vol- work everywhere.	左右键调节。Vol+ 和 Vol- 在任意界面均可用。
 Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.	按 A 开关 Wi-Fi。文件共享与更新需要开启 Wi-Fi。
+Press A to toggle Wi-Fi. Updates need Wi-Fi on.	按 A 开关 Wi-Fi。更新需要开启 Wi-Fi。
 Press A to toggle Bluetooth for wireless pads and headphones.	按 A 开关蓝牙，用于连接无线手柄和耳机。
 Screen off, the game stays where it is. Press the power button to wake the device.	关闭屏幕，游戏保持当前状态。按电源键唤醒设备。
 Shuts the device down.	关闭设备电源。
@@ -2453,6 +2456,9 @@ ssh root@(not connected)	ssh root@(未连接)
 Press X to enable. Any PC on your Wi-Fi can then drop games straight into these folders until you turn it off.	按 X 开启。开启后，同一 Wi-Fi 下的任意电脑都可以直接将游戏复制到这些文件夹中，直到你关闭为止。
 Any computer on your Wi-Fi can then drop games straight into these folders.	同一 Wi-Fi 下的任意电脑都可以直接将游戏复制到这些文件夹中。
 Copy from a computer	从电脑复制
+Copy games over Wi-Fi	通过 Wi-Fi 复制游戏
+Press Y for From your phone. It also works in a computer's browser.	按 Y 打开“从手机发送”，电脑浏览器也能用。
+Or copy them into Roms on the SD card.	也可以复制到 SD 卡的 Roms 文件夹。
 Use a second card	使用第二张卡
 Pop the card into a computer and copy games into the GAMES drive's roms folder.	将存储卡插入电脑，把游戏复制到 GAMES 分区的 roms 文件夹中。
 Copy games to a second SD card (over 8 GB) in a roms folder, then pop it into slot 2.	在电脑上将游戏复制到第二张 SD 卡（8 GB 以上）的 roms 文件夹中，再插入卡槽 2。
@@ -3837,6 +3843,7 @@ No hidden games	没有已隐藏的游戏
 Hide one from its card: X on a game, then Hide from the shelf.	可在游戏卡片中隐藏：在游戏上按 X，然后选择“从书架隐藏”。
 No games on the SD card	SD 卡上没有游戏
 Add games over file sharing: Settings › Games › Add games.	可通过文件共享添加游戏：设置 › 游戏 › 添加游戏。
+Add some in Settings › Games › Add games.	可在设置 › 游戏 › 添加游戏中添加。
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	按体积从大到小排列。要删除游戏，请打开其卡片（按 X）并选择“从存储卡删除”。
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	隐藏的游戏不会出现在书架、列表、搜索、Curator 和网页助手中。
 Press A to restore it to the shelf, lists, search, Curator and web companion.	按 A 将其恢复显示到书架、列表、搜索、Curator 和网页助手。
@@ -4486,6 +4493,7 @@ BIOS files come from your own console.	BIOS 文件请从你自己的主机提取
 Copy them into the bios folder over file sharing (Settings › Games › Add games).	请通过文件共享将它们复制到 bios 文件夹（设置 › 游戏 › 添加游戏）。
 Or copy them into roms/bios on a second SD card in your computer.	或者在电脑上复制到第二张 SD 卡的 roms/bios 中。
 Copy them into roms/bios on a second SD card in your computer.	请在电脑上将它们复制到第二张 SD 卡的 roms/bios 中。
+Copy them into Roms/bios on the SD card in your computer.	请在电脑上将它们复制到 SD 卡的 Roms/bios 中。
 Copy them into roms/bios.	请将它们复制到 roms/bios。
 BIOS files go in the bios folder	BIOS 文件应放入 bios 文件夹
 Discs missing a file	缺少文件的光盘镜像
@@ -7693,6 +7701,7 @@ Save slots are off in Kids mode	儿童模式下存档槽已关闭
 Tap Load again to go back to slot {n}.	再次点按“读取”以回到槽位 {n}。
 Tap Save again to replace slot {n}.	再次点按“保存”以替换槽位 {n}。
 {n} of {n2} points	{n}/{n2} 分
+Save card	存档卡
 Full back	全屏背面
 Look: {s}	画面风格：{s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	示例游戏预览。按 X 可在开机时继续上次的游戏。
@@ -8069,3 +8078,31 @@ Starts when idle on the charger.	充电且闲置时启动。
 Starts when idle, on battery for a short while too.	闲置时启动，使用电池时只播放一小会儿。
 Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST 需要在 Roms/bios 中放置 TOS ROM：tos.img
 Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 需要在 Roms/bios 中放置 Kickstart 文件：kick40060.CD32 和 kick40060.CD32.ext
+Update system to BaseOS {s}	更新系统至 BaseOS {s}
+This file is for the {s}.	此文件适用于 {s}。
+Your handheld will restart. Keep it on for a few minutes. Your games, saves and settings stay.	设备将重启。请保持开机几分钟。游戏、存档和设置都会保留。
+Unplug it from your computer first. If the screen stays dark after restart, press RESET once.	请先断开与电脑的连接。重启后若仍黑屏，请按一次 RESET。
+Charge to 50% or plug in the charger, then try again.	请充电至 50% 或连接充电器后重试。
+Battery level unknown. Plug in the charger and try again.	无法读取电量。请连接充电器后重试。
+System updated to BaseOS {s}.	系统已更新至 BaseOS {s}。
+The system update did not finish. You can try again.	系统更新未完成。可以重试。
+Your handheld went back to the previous system because the new one failed to start.	新系统启动失败，设备已恢复到原来的系统。
+Could not check for system updates.	无法检查系统更新。
+Restart now	立即重启
+This card has no compatible system slots.	此卡没有兼容的系统槽位。
+The system needs a writable data partition with 24 MB free.	系统需要可写的数据分区，且至少有 24 MB 可用空间。
+The boot loader could not be verified.	无法验证引导程序。
+Finish the previous update first.	请先完成上次更新。
+Free up space on the system card and try again.	请清理系统卡空间后重试。
+BaseOS could not select this update.	BaseOS 无法选择此更新。
+Accounts	账号
+Username	用户名
+Signing out…	正在退出…
+Signed out	已退出
+Check your username and password.	请检查你的用户名和密码。
+Could not save the account change.	无法保存账号更改。
+Could not connect. Try again later.	无法连接。请稍后再试。
+Wi-Fi sign-ins are unencrypted. Only use a network you trust.	通过 Wi-Fi 登录时，登录信息不会加密。请只使用你信任的网络。
+ScreenScraper is off.	ScreenScraper 已关闭。
+ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper 已关闭。请在掌机上前往「{s}」，开启 ScreenScraper。
+Another sign-in is in progress.	另一个账号正在登录。

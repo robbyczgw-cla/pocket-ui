@@ -100,7 +100,7 @@ pub fn focused_output(json: &[u8]) -> Option<String> {
 }
 
 /// A connector that leads out of the device: USB-C DisplayPort (`DP-1`), or HDMI on other handhelds.
-/// `POCKETUI_TV_OUTPUT` names one more (the virtual device's second headless output, docs/DISPLAY-OUT.md).
+/// `POCKETUI_TV_OUTPUT` names one more, such as BaseOS's FB-0 while HDMI is active.
 pub fn is_external(name: &str) -> bool {
     name.starts_with("DP-") || name.starts_with("HDMI-") || name.starts_with("DisplayPort-") || std::env::var("POCKETUI_TV_OUTPUT").is_ok_and(|n| !n.is_empty() && n == name)
 }
@@ -148,8 +148,8 @@ pub struct Tv {
     pub w: u32,
     pub h: u32,
     pub mhz: u32,
-    /// The handheld can send sound to the TV (`tv_sound`). False on the Anbernic H700 handhelds today: their kernel
-    /// has no driver for the HDMI sound path, so the sound stays on the speaker or the headphones.
+    /// The handheld can send sound to the TV (`tv_sound`). H700 support depends on the kernel:
+    /// BaseOS exposes an HDMI playback card, while a codec-only system keeps sound on the handheld.
     pub sound: bool,
 }
 
@@ -263,7 +263,7 @@ pub fn tv_lines(small_chip: bool) -> u32 {
 /// Whether this handheld can send sound to a TV, from `/proc/asound/cards` and `/proc/asound/pcm`: a playback device
 /// with HDMI or DisplayPort in its name (the Mini V2's "DisplayPort Playback"), or one on a card with HDMI in its name
 /// (an H700 kernel with the H616 audio hub driver names its card HDMI). A capture-only device (a USB HDMI grabber)
-/// doesn't count. The Anbernic H700s list only their codec today, so the sound stays on the handheld. The device list
+/// doesn't count. With only a codec the sound stays on the handheld. The device list
 /// unreadable or empty: not known, taken as yes (no note about something nobody checked).
 pub fn tv_sound(cards: &str, pcm: &str) -> bool {
     if pcm.trim().is_empty() {
@@ -546,7 +546,7 @@ mod watch {
             let mut wait = Duration::from_secs(1);
             loop {
                 match listen(&path, &mut state, &send) {
-                    // pocket-ui is going away (the UI no longer takes messages).
+                    // The UI is gone or the fixed framebuffer has reported its output.
                     Ok(()) => return,
                     Err(e) => {
                         eprintln!("display: sway events lost ({e}), listening again in {wait:?}");
@@ -741,8 +741,17 @@ mod watch {
     }
 
     /// One subscription to the sway at `path`: the outputs read once, then again a moment after every burst of
-    /// events. `Ok` only when the UI is gone.
+    /// events. A fixed framebuffer needs just the initial snapshot.
     pub(super) fn listen(path: &Path, state: &mut State, send: &impl Fn(Option<Tv>) -> bool) -> io::Result<()> {
+        // BaseOS restarts the UI on each switch. Its launcher owns the mode and ALSA route,
+        // and blanking FB-0 for sleep is not an unplug.
+        if crate::device::baseos_host() {
+            let json = ipc::request_at(path, ipc::GET_OUTPUTS, "", control::SWAY_TIMEOUT)?;
+            if let Some(tv) = Screens::from_outputs(parse_outputs(&json)).shown_tv() {
+                send(Some(Tv { sound: (state.sound)(), ..tv }));
+            }
+            return Ok(());
+        }
         let mut s = UnixStream::connect(path)?;
         write_msg(&mut s, ipc::SUBSCRIBE, r#"["output"]"#)?;
         let (kind, body) = read_msg(&mut s, Some(control::SWAY_TIMEOUT))?;
@@ -1532,6 +1541,99 @@ mod tests {
             let (rx, _h) = start(path.clone(), Duration::from_millis(50));
             assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().map(|t| t.name), Some("DP-1".to_string()));
             let _ = std::fs::remove_file(&path);
+        }
+
+        #[cfg(feature = "brick")]
+        #[test]
+        fn baseos_fb_dock_profile_and_game_inputs_follow_the_launcher() {
+            use crate::audio_route::{route_hdmi_with, HdmiRouteResult, PactlRouteControl};
+            use crate::dock_mode::{DisplaySource, DockConfig, DockSession, HandheldSnapshot, TvDisplay};
+            use crate::pad::{Button, Controller, PadEvent, BUILTIN};
+            use crate::players::{EffectiveOrder, EffectiveOrderWriter, Inputs, Order};
+            use crate::settings::{Frames, TextSize, Theme};
+
+            // Separate launches keep the real output override process-local, as on a cable change.
+            const CHILD: &str = "POCKETUI_TEST_FB_SCREEN";
+            let Ok(screen) = std::env::var(CHILD) else {
+                for screen in ["hdmi", "lcd"] {
+                    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                    cmd.args(["--exact", "display_out::tests::watcher::baseos_fb_dock_profile_and_game_inputs_follow_the_launcher"])
+                        .env(CHILD, screen).env("POCKETUI_HOST", "baseos").env_remove("POCKETUI_TV_OUTPUT");
+                    if screen == "hdmi" {
+                        cmd.env("POCKETUI_TV_OUTPUT", "FB-0");
+                    }
+                    let out = cmd.output().unwrap();
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    assert!(out.status.success() && stdout.contains("1 passed"), "{screen}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+                }
+                return;
+            };
+            let hdmi = screen == "hdmi";
+            // Even the same resolution on a framebuffer is not evidence of an external display.
+            let outputs = r#"[{"name":"FB-0","active":true,"power":true,"modes":[],
+                "current_mode":{"width":1280,"height":720,"refresh":60000}}]"#;
+            let screens = Screens::from_outputs(parse_outputs(outputs.as_bytes()));
+            assert_eq!(screens.shown_tv().is_some(), hdmi);
+            assert!(plan(&Screens::default(), &screens, Some("FB-0"), None).is_empty());
+
+            let (dir, path, server) = fake_sway("baseos", outputs);
+            server.lock().unwrap().workspaces = r#"[{"focused":true,"output":"FB-0"}]"#.into();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let mut state = State::new(Duration::ZERO);
+                state.sound = || tv_sound(" 2 [ahubhdmi ]: ahubhdmi", "02-00: audio : playback 1");
+                state.on_tv_connect = |_| panic!("BaseOS already routed ALSA");
+                let received = std::cell::Cell::new(None);
+                listen(&path, &mut state, &|tv| {
+                    received.set(tv);
+                    false
+                }).unwrap();
+                tx.send(received.take()).unwrap();
+            });
+            let tv = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap();
+            assert_eq!(tv.as_ref().map(|t| (t.name.as_str(), t.w, t.h, t.sound)), hdmi.then_some(("FB-0", 1280, 720, true)));
+            assert_eq!(server.lock().unwrap().asked, [ipc::GET_OUTPUTS], "no sway repairs or subscription");
+            // Auto is the default even on a native ALSA host. A PipeWire probe would return Unreachable.
+            let ctl = PactlRouteControl::with_program_probe("/bin/false", None, None);
+            assert_eq!(route_hdmi_with(&ctl, true, true, "dock", 1, Duration::ZERO, None), HdmiRouteResult::KeptOnDevice);
+
+            let mut session = DockSession::new();
+            let cfg = DockConfig { safe_margin_percent: 5, tv_theme: Some(Theme::Split), ..Default::default() };
+            let base = HandheldSnapshot { theme: Theme::Shelf, text_size: TextSize::Normal, frames: Frames::Off };
+            let profile = session.update(tv.as_ref().map(|t| TvDisplay::from_linux(t, DisplaySource::Sway)), &cfg, base).effective;
+            assert_eq!(session.is_active(&cfg), hdmi);
+            assert_eq!(profile.couch_mode, hdmi);
+            assert_eq!(profile.text_size, if hdmi { TextSize::Large } else { TextSize::Normal });
+            assert_eq!(profile.theme, if hdmi { Theme::Split } else { base.theme });
+            assert_eq!(profile.safe_margin_percent, if hdmi { 5 } else { 0 });
+            assert_eq!(session.effective_sleep_secs(&cfg, 120), if hdmi { 900 } else { 120 });
+
+            let saved = Order { order: vec![BUILTIN.into()] };
+            saved.save(&dir).unwrap();
+            let path = dir.join("effective-players.json");
+            let writer = EffectiveOrderWriter::for_path(path.clone());
+            writer.submit_dock_auto(dir.to_path_buf(), session.prefer_external_p1(&cfg), None);
+            writer.flush();
+            let eff = EffectiveOrder::load_at(&path, &dir);
+            assert_eq!(eff.dock_prefer_external, hdmi);
+            let inputs = Inputs::new_with_dock(eff.order, eff.dock_prefer_external, None);
+            inputs.feed(PadEvent::Connected { source: 1, controller: Controller::builtin() }, |_| {});
+            inputs.arrange();
+            assert!(inputs.is_pocket(0));
+            for key in ["bt:xbox", "usb:xbox"] {
+                let controller = Controller { key: key.into(), name: "Xbox Wireless Controller".into(), gamepad: true, node: String::new() };
+                inputs.feed(PadEvent::Connected { source: 2, controller }, |_| {});
+                assert_eq!(inputs.seats().keys()[0], if hdmi { key } else { BUILTIN });
+                inputs.feed(PadEvent::Button { source: 2, button: Button::South, pressed: true }, |_| {});
+                assert_eq!(inputs.buttons(0) != 0, hdmi);
+                inputs.feed(PadEvent::Disconnected { source: 2 }, |_| {});
+                assert!(inputs.is_pocket(0));
+                assert_eq!(inputs.buttons(0), 0);
+                inputs.feed(PadEvent::Button { source: 1, button: Button::East, pressed: true }, |_| {});
+                assert_ne!(inputs.buttons(0), 0);
+                inputs.feed(PadEvent::Button { source: 1, button: Button::East, pressed: false }, |_| {});
+            }
+            assert_eq!(Order::load(&dir), saved);
         }
 
         /// An Anbernic H700 (RG40XX V) started with the TV plugged in, as ROCKNIX sets it up: the panel disabled, the TV

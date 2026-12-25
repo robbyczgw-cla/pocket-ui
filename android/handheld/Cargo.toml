@@ -24,6 +24,7 @@ crate-type = ["cdylib"]
 test = false
 
 [dependencies]
+zeroize = { version = "1", features = ["std"] }
 font8x8 = { version = "0.3", default-features = false }
 fontdue = "0.9"
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

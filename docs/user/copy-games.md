@@ -17,6 +17,9 @@ tile shows **On** or **Off**, with your File sharing address and password on the
 **File sharing** jumps straight to Wi-Fi settings. Pressing X toggles File sharing from anywhere on the page, and B goes
 back. Non-Wi-Fi handhelds hide those tiles and explain how a second card or the GAMES drive works instead.
 
+BaseOS H700 Edition and the TrimUI card have no File sharing. Add games shows only **From your phone** there (**Y**), which
+opens in a computer's browser too. You can also put the card in your computer and copy into its `Roms` folder.
+
 ## With a second SD card
 
 On handhelds with a second SD slot (all Anbernic H700 models), a second card is the easiest way to copy games offline:

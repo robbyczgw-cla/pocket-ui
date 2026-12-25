@@ -324,6 +324,10 @@ many.
 
 ### Over Wi-Fi (file sharing)
 
+BaseOS H700 Edition and the TrimUI card have no file sharing. Press **Y** (**From your phone**) there: the page opens on your
+phone or in a computer's browser. Or put the card in your computer and copy into its `Roms` folder. The steps below are for
+pocket-ui OS on ROCKNIX.
+
 1. Open Settings → Games → **Add games** (or the "Add your games" step of the first start). Without a network, the
    right side names the way that works on your card. With Wi-Fi but sharing off, it says "File sharing is off" and how
    to turn it on, without an address yet.
@@ -350,7 +354,8 @@ password can add or change files there, so keep it to yourself.
 
 The ready-to-flash RG28XX and RG35XX 2024 cards, 16 GB or bigger, have a **GAMES** drive: put the card in your computer and drag your games
 in ([The GAMES drive](games-drive.md)). On other cards, use file sharing, or a second card on a handheld with a second
-slot: Windows and macOS can't write to the card's STORAGE part. The R36S plays from your original card in TF2, so its games go there.
+slot: Windows and macOS can't write to the card's STORAGE part. BaseOS H700 Edition and the TrimUI card open on any
+computer: copy into their `Roms` folder. The R36S plays from your original card in TF2, so its games go there.
 
 Without Wi-Fi there's also a second card on a handheld with two slots: [Second card](copy-games.md).
 

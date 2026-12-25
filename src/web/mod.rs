@@ -22,6 +22,7 @@
 //!   Tailscale address changed, one `getifaddrs`); while a game runs, everything except the status, the session and
 //!   the screenshot (rate-limited) answers "playing", and an upload under way waits until the game ends.
 
+pub mod accounts;
 pub mod api;
 pub mod assets;
 pub mod auth;
@@ -142,6 +143,8 @@ pub enum Edit {
     ThemeChanged { slug: Option<String>, activate: bool },
     /// A community bezel was uploaded or deleted in `<data>/frames/` (`web::customize`).
     FramesChanged,
+    /// An account verified by a worker, committed only when the App takes the edit.
+    Account(Box<accounts::Change>),
     /// A migration bundle finished restoring saves and allowlisted data files: reload live state.
     MigrationBundleRestored,
 }
@@ -267,6 +270,10 @@ pub struct Shared {
     pub requests: AtomicU64,
     /// The Pocket shows something private (any Settings page, the first-start steps): no screenshot is taken.
     pub screen_private: AtomicBool,
+    /// Odd while enabled. Each toggle invalidates checks already in flight, even across a quick Off and On.
+    screenscraper_epoch: AtomicU64,
+    /// At most one service sign-in can occupy a worker. Sign-out never waits for it.
+    account_check: Mutex<()>,
     /// Counts changes of "Your Tailscale devices": the server forgets what tailscaled said about each peer.
     pub trust_epoch: AtomicU64,
     /// Counts games hidden, shown again or deleted on the Pocket: the server reads its game list again at the next request.
@@ -300,6 +307,8 @@ impl Shared {
             tailnet_name: Mutex::new(None),
             requests: AtomicU64::new(0),
             screen_private: AtomicBool::new(false),
+            screenscraper_epoch: AtomicU64::new(0),
+            account_check: Mutex::new(()),
             trust_epoch: AtomicU64::new(0),
             library_epoch: AtomicU64::new(0),
             update: Mutex::new(updates::UpdateSnapshot::initial()),
@@ -309,6 +318,18 @@ impl Shared {
 
     pub fn prefs(&self) -> Prefs {
         *self.prefs.lock().unwrap()
+    }
+
+    /// Only the App changes this, at server start and when it applies Settings.
+    pub fn set_screenscraper_enabled(&self, on: bool) {
+        if self.screenscraper_permission().is_some() != on {
+            self.screenscraper_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn screenscraper_permission(&self) -> Option<u64> {
+        let epoch = self.screenscraper_epoch.load(Ordering::SeqCst);
+        (epoch % 2 == 1).then_some(epoch)
     }
 
     pub fn playing(&self) -> bool {

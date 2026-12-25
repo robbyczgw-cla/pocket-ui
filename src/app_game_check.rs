@@ -444,7 +444,7 @@ impl App {
         self.hits.list(sel, rows.len(), 0.0, row as f32);
     }
 
-    /// `--snapshot game-check[:running|:offer|:green|:none|:failed|:real[:<row>]|:group[:<row>]|:detail[:<row>]]`: the page
+    /// `--snapshot game-check[:running|:offer|:green|:none|:failed|:real[:<row>[:open]]|:group[:<row>]|:detail[:<row>]]`: the page
     /// with a made-up result (`real`: the check of the library in use, on this thread). `:group:<row>` opens the row's group; `:detail:<row>` the first game of the row's group.
     pub(crate) fn game_check_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("game-check") else { return false };
@@ -471,6 +471,11 @@ impl App {
                 report.note_system_list(&self.es_systems);
                 page.event(Event::Done(report));
                 page.group_sel = row.min(page.groups().len().saturating_sub(1));
+                // The row's first game, with what to do about it.
+                if parts.next() == Some("open") {
+                    page.press(CONFIRM, CONFIRM, CANCEL);
+                    page.press(CONFIRM, CONFIRM, CANCEL);
+                }
             }
             _ => page.event(Event::Done(game_check::demo(false))),
         }

@@ -1649,6 +1649,83 @@ fn textfit_031_port_files_heading_stays_inside_the_page() {
     check_settings_setup_textfit(&["port-files:on:wargus.zip", "port-files:off:wargus.zip:6", "setup:ports-shared:rx"]);
 }
 
+/// "Copy your game files" stopped after two lines of its first paragraph and three of its steps: at Large on small screens
+/// German lost "nicht herunter." and said the opposite. Every word of both is on the page, clear of the lines around them.
+#[test]
+fn textfit_101_port_files_page_keeps_every_word() {
+    const NEEDS: &str = "{s} needs files from your own copy of the game. pocket-ui doesn't download them.";
+    const CANT: &str = "{s} can't start yet: it needs files from your own copy of the game, and they aren't there.";
+    const OFF: &str = "File sharing is off. Turn it on in Settings › Games › Add games (X).";
+    const OFF_HERE: &str = "File sharing is off. Press X to turn it on.";
+    const NO_WIFI: &str = "File sharing needs Wi-Fi. Connect first, then turn it on.";
+    // The state, what its first paragraph is, and what its steps start with: one of these (the settings' page asks this
+    // machine for its Wi-Fi), none with file sharing on (an address each).
+    let states: [(&str, &str, &[&str]); 4] = [("port-files:off:sprout.zip", CANT, &[OFF]), ("port-files:on:sprout.zip", CANT, &[]),
+        ("setup:ports:rx", NEEDS, &[OFF_HERE, NO_WIFI]), ("setup:ports-shared:rx", NEEDS, &[])];
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let stub = wayland(tmp.path());
+    let squeezed = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let mut jobs = Vec::new();
+    for screen in [("rg35xx-plus", "640x480"), ("rgcubexx", "720x720"), ("", "1024x768"), ("miniv2", "1240x1080"), ("", "1280x720")] {
+        for look in [("off", "barlow"), ("cocoa", "retro")] {
+            for size in ["normal", "large"] {
+                for lang in ["en", "de", "es", "pt", "fr", "it"] {
+                    jobs.extend(states.map(|state| (screen, look, size, lang, state)));
+                }
+            }
+        }
+    }
+    let count = jobs.len();
+    let (work, bad) = (Mutex::new(jobs.into_iter().enumerate()), Mutex::new(Vec::new()));
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) {
+            scope.spawn(|| loop {
+                let Some((i, ((device, screen), (retro, font), size, lang, (state, lead, steps)))) = work.lock().unwrap().next() else { break };
+                let data = tmp.path().join(format!("data-{i}"));
+                copy_dir(&tmp.path().join("data"), &data);
+                let (png, boxes, seen) = (data.join("p.png"), data.join("p.box"), data.join("p.txt"));
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                if let Some(stub) = stub.as_ref() {
+                    cmd.env("WAYLAND_DISPLAY", &stub.path);
+                }
+                if !device.is_empty() {
+                    cmd.env("POCKETUI_DEVICE", device);
+                }
+                let out = cmd.args(["--snapshot", state]).arg(&png)
+                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                    .env("POCKETUI_SNAPSHOT_SIZE", screen).env("POCKETUI_SNAPSHOT_PNG", "0")
+                    .env("POCKETUI_RETRO", retro).env("POCKETUI_FONT", font).env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", size)
+                    .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg")).env("POCKETUI_DATA", &data)
+                    .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &seen)
+                    .output().expect("run pocket-ui");
+                let what = format!("{screen} {font} {size} {lang} {state}");
+                assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+                let shown = squeezed(&std::fs::read_to_string(&seen).unwrap());
+                let l = pocket_ui::i18n::Lang::from_locale(lang);
+                let mut faults = Vec::new();
+                for lines in [&[lead][..], steps] {
+                    let whole: Vec<String> = lines.iter().map(|line| pocket_ui::i18n::tr_in(l, line).replace("{s}", "")).collect();
+                    if !whole.is_empty() && !whole.iter().any(|w| shown.contains(&squeezed(w))) {
+                        faults.push(format!("{what}: not all of {whole:?}"));
+                    }
+                }
+                // The steps end with the folder the files go into.
+                if !steps.is_empty() && !shown.contains("games-roms\\ports\\") {
+                    faults.push(format!("{what}: the folder on the computer is missing"));
+                }
+                faults.extend(std::fs::read_to_string(&boxes).unwrap().lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
+                bad.lock().unwrap().extend(faults);
+                let _ = std::fs::remove_dir_all(&data);
+            });
+        }
+    });
+    assert_eq!(count, 5 * 2 * 2 * 6 * 4);
+    let mut bad = bad.into_inner().unwrap();
+    bad.sort();
+    assert!(bad.is_empty(), "\"Copy your game files\":\n{}", bad.join("\n"));
+}
+
 /// PortMaster games from the card (no Wi-Fi, 23.11.2026): its three steps, the list with its reasons, the long
 /// install line and an error stay inside the page in every language, at Large too.
 #[test]

@@ -850,8 +850,8 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
         "leds" => !sticks,
         // The TrimUI build draws games in software (`brick_picture`): no photo moment over them; its photos go into the case.
         "moment_in_play" => cfg!(feature = "brick"),
-        // TrimUI Brick / Smart Pro and dArkOS lack external HDMI/DP TV dock output.
-        "dock_mode" => cfg!(feature = "brick"),
+        // The framebuffer build also runs on BaseOS, where H700 handhelds have HDMI.
+        "dock_mode" => cfg!(feature = "brick") && !baseos_host() && !android,
         "haptics" | "sync" | "tailscale" | "tools" | "perf_fan" | "radios" | "time" | "updates" | "kids" => nextui_owned,
         _ => false,
     }
@@ -860,11 +860,12 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
 /// The Tour cards a TrimUI Brick must not show because the page they send to is not there (the gap list: "the Tour promises switches that
 /// do nothing"): Screen frames without the GPU's picture path, RetroAchievements with NextUI's card, Players (no second controller), and on
 /// NextUI's card Over the game. Settings rows come from `app_settings_groups::brick_hides_with`; this is the Tour's side of it.
+/// `pictures_out`: no GPU picture path (`brick_profile::picture_rows_out`).
 #[cfg(feature = "brick")]
-pub fn brick_card_hidden(key: &str, standalone: bool) -> bool {
+pub fn brick_card_hidden(key: &str, standalone: bool, pictures_out: bool) -> bool {
     match key {
-        // Screen frames come with the GPU's picture path (`brick_profile::picture_rows_out`); RetroAchievements on the card's own Settings.
-        "frames" => crate::brick_profile::picture_rows_out(),
+        // Screen frames come with the GPU's picture path; RetroAchievements on the card's own Settings.
+        "frames" => pictures_out,
         "achievements" => !standalone,
         "players" => true,
         // The Web companion's row is on the card's own Settings too.
@@ -883,23 +884,28 @@ pub fn hides_here(key: &str) -> bool {
 
 #[cfg(feature = "brick")]
 pub fn hides_here(key: &str) -> bool {
-    let d = current();
-    #[cfg(feature = "brick")]
-    if matches!(d.model, Some(Model::Brick(_))) && brick_card_hidden(key, crate::brick_profile::standalone()) {
+    hides_on(current(), key, crate::brick_profile::standalone(), crate::brick_profile::picture_rows_out())
+}
+
+/// [`hides_here`] for device `d`: on a TrimUI Brick with the card's own Settings or NextUI's (`standalone`), and with or without
+/// the GPU's picture path (`pictures_out`).
+#[cfg(feature = "brick")]
+pub fn hides_on(d: &Device, key: &str, standalone: bool, pictures_out: bool) -> bool {
+    let brick = matches!(d.model, Some(Model::Brick(_)));
+    if brick && brick_card_hidden(key, standalone, pictures_out) {
         return true;
     }
     // The Brick's own card (no NextUI) keeps what `brick_standalone_keeps` names (Wi-Fi, the clock, Tailscale, Updates, Sync, Kids mode,
     // the fan page; docs/TRIMUI-BRICK-STANDALONE.md, docs/TRIMUI-BRICK-MORE.md).
     // On every Brick the motor and the lights are its own (`brick_hw`): Haptics and LEDs and their Tour cards stay, though it has no sticks.
-    #[cfg(feature = "brick")]
     if let Some(Model::Brick(b)) = d.model {
         // The Smart Pro's lights are not mapped yet (`Board::leds`): no page, no card, until they are.
         if key == "leds" && !b.leds() { return true; }
-        if brick_standalone_keeps(key, crate::brick_profile::standalone()) || matches!(key, "haptics" | "leds") {
+        if brick_standalone_keeps(key, standalone) || matches!(key, "haptics" | "leds") {
             return false;
         }
     }
-    hides(key, d.offers_stick_lights(), { #[cfg(feature = "brick")] { matches!(d.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } })
+    hides(key, d.offers_stick_lights(), brick)
 }
 
 /// The pages the Brick's own card (no NextUI) keeps though NextUI's card leaves them out: the radios (Wi-Fi, Bluetooth,
@@ -1037,12 +1043,12 @@ mod tests {
         for id in ["frames", "achievements", "players"] {
             assert!(crate::features::FEATURES.iter().any(|f| f.id == id), "{id} is a card");
         }
-        assert!(brick_card_hidden("players", true) && brick_card_hidden("players", false), "no second controller");
-        assert!(brick_card_hidden("achievements", false) && !brick_card_hidden("achievements", true), "RetroAchievements on the card's own Settings");
-        assert_eq!(brick_card_hidden("frames", true), crate::brick_profile::picture_rows_out(), "Screen frames with the GPU's picture path");
-        assert!(brick_card_hidden("pixel_path_live", false) && !brick_card_hidden("pixel_path_live", true), "Over the game is on the card's own Settings");
+        assert!(brick_card_hidden("players", true, false) && brick_card_hidden("players", false, false), "no second controller");
+        assert!(brick_card_hidden("achievements", false, false) && !brick_card_hidden("achievements", true, false), "RetroAchievements on the card's own Settings");
+        assert!(brick_card_hidden("frames", true, true) && !brick_card_hidden("frames", true, false), "Screen frames with the GPU's picture path");
+        assert!(brick_card_hidden("pixel_path_live", false, false) && !brick_card_hidden("pixel_path_live", true, false), "Over the game is on the card's own Settings");
         for id in ["tailscale", "kids", "sounds", "lens"] {
-            assert!(!brick_card_hidden(id, true), "{id}");
+            assert!(!brick_card_hidden(id, true, false), "{id}");
         }
     }
 

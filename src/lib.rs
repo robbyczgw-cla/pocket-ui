@@ -128,6 +128,8 @@ pub mod play_evidence;
 pub mod storage_space;
 /// Where downloaded artwork is kept: the data folder, or a removable card on Android (`media_place`).
 pub mod media_place;
+/// Android's removable cards: what `/storage` lists and what Android reports, one list (`android_volumes`).
+pub mod android_volumes;
 #[cfg(unix)]
 pub mod stdio_log;
 

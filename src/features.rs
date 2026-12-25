@@ -1779,7 +1779,13 @@ pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
 
 #[cfg(feature = "brick")]
 pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
-    FEATURES.iter().enumerate().filter(|(_, f)| f.todo.is_none() && !crate::device::hides_here(row_key(f.id)))
+    available_with(crate::device::current(), crate::brick_profile::standalone(), crate::brick_profile::picture_rows_out())
+}
+
+/// [`available`] for device `d` (`device::hides_on`).
+#[cfg(feature = "brick")]
+pub fn available_with(d: &crate::device::Device, standalone: bool, pictures_out: bool) -> impl Iterator<Item = (usize, &'static Feature)> + '_ {
+    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !crate::device::hides_on(d, row_key(f.id), standalone, pictures_out))
 }
 
 pub fn available_on(sticks: bool, nextui_owned: bool) -> impl Iterator<Item = (usize, &'static Feature)> {
@@ -1864,7 +1870,8 @@ pub const ANDROID_BASICS: &[(&str, &str, &str)] = &[
 ];
 
 /// The basics that promise Wi-Fi, as they read on a handheld without it (`device::no_wifi_chip`): no Wi-Fi tile in the
-/// quick settings, no file sharing in Add games.
+/// quick settings, no file sharing in Add games. The Add games line also on a card with Wi-Fi and no SMB server
+/// (`wifi::has_file_sharing`).
 pub const NO_WIFI_BASICS: &[(&str, &str)] = &[
     ("quick", "Brightness, volume, performance and power in one overlay, on Home or in-game."),
     ("add_games", "Drop games in each system's folder on the SD card. Add games lists the folders and BIOS files."),
@@ -1875,7 +1882,7 @@ pub const NO_WIFI_BASICS: &[(&str, &str)] = &[
 pub fn basic_in(b: &Basic, android: bool) -> Basic {
     match ANDROID_BASICS.iter().find(|(id, _, _)| *id == b.id).filter(|_| android) {
         Some((_, text, place)) => Basic { text: *text, place: *place, ..*b },
-        None => match NO_WIFI_BASICS.iter().find(|(id, _)| *id == b.id).filter(|_| !android && crate::device::no_own_wifi()) {
+        None => match NO_WIFI_BASICS.iter().find(|(id, _)| *id == b.id).filter(|(id, _)| !android && if *id == "add_games" { !crate::wifi::has_file_sharing() } else { crate::device::no_own_wifi() }) {
             Some((_, text)) => Basic { text: *text, ..*b },
             None => *b,
         },
@@ -2543,6 +2550,7 @@ impl Cards {
             c.rect(x, y, lw, row, if selected { pal().label } else { pal().spine });
             if selected {
                 crate::game_card::lift_shadow(c, x, y + row, lw, pal().t);
+                crate::nav_probe::focus(c, (x, y, lw, row));
             }
             let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
             let bw = box_w(label_px);
@@ -2715,6 +2723,7 @@ impl Cards {
                 c.rect(x, y, w, row, if selected { pal().label } else { pal().spine });
                 if selected {
                     crate::game_card::lift_shadow(c, x, y + row, w, pal().t);
+                    crate::nav_probe::focus(c, (x, y, w, row));
                 }
                 let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
                 text.draw(c, Face::Title, 37, x + 28, y + row / 2 + crate::type_scale::base(13, 37), fg, label);

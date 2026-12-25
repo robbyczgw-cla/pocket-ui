@@ -1595,6 +1595,14 @@ impl App {
 
     // ---- painting -----------------------------------------------------------------------------------------------
 
+    /// The keyboard of the page that names a shelf or a sticker, while it is open.
+    pub(crate) fn curator_keyboard(&mut self) -> Option<&mut Keyboard> {
+        match self.curator.page.as_mut()? {
+            Page::Name(n) => Some(&mut n.kb),
+            _ => None,
+        }
+    }
+
     pub(crate) fn paint_curator(&mut self, c: &mut Canvas) {
         let Some(page) = self.curator.page.take() else { return };
         match &page {
@@ -1634,6 +1642,7 @@ impl App {
                 let title = self.text.fit(Face::Title, 50, &n.title, c.w - 2 * MARGIN);
                 self.text.draw(c, Face::Title, 50, MARGIN, 110, pal().chalk, &title);
                 pocket_ui::setup::paint_keyboard_with(c, &mut self.text, &n.kb, "Save");
+                pocket_ui::keyboard::register_touch(&mut self.hits, &n.kb, (c.w, c.h), false);
                 self.paint_hint_row(c, &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Save")]);
             }
         }

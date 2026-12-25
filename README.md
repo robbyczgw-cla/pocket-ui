@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://pocketui.xyz/try"><img src="docs/media/hero.webp" width="600" alt="The pocket-ui shelf with Axelay beside a Super Nintendo and a small TV, above a row of game boxes."></a><br>
   <a href="https://pocketui.xyz/try"><strong>Try it in your browser</strong></a> ·
-  <a href="https://pocketui.xyz/#watch-trailer">Watch the trailer</a> ·
+  <a href="https://pocketui.xyz/#watch-trailer">Watch the trailer (2:45)</a> ·
   <a href="https://discord.gg/sDqUV4M49g">Join Discord</a>
 </p>
 
@@ -34,19 +34,19 @@ Want real spines and box backs? Turn on ScreenScraper in **Settings → Games �
 
 ## Install notes
 
-- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 1.0.**
+- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 1.0.1.**
   Choose your exact model. For [Anbernic H700](https://pocketui.xyz/install.html#anbernic), flash the matching image to a spare microSD card.
   For [TrimUI Brick](https://pocketui.xyz/install.html#brick), unzip the whole package onto an empty FAT32 card, including the hidden `.tmp_update` folder.
   Insert the card and power on. Some models need [extra boot steps](docs/INSTALL-DUAL-BOOT.md).
-- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [1.0](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.0-android.1).**
+- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [1.0.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.1-android.1).**
   On Android 8 or later with a 64-bit ARM chip and built-in controls, install `pocket-ui-android.apk` or **[install with Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522xyz.pocketui.app%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Frobbyczgw-cla%252Fpocket-ui%2522%252C%2522author%2522%253A%2522robbyczgw-cla%2522%252C%2522name%2522%253A%2522pocket-ui%2522%252C%2522preferredApkIndex%2522%253A0%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255Epocket-ui%2520for%2520Android%2520%255C%2522%252C%255C%2522filterReleaseNotesByRegEx%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522verifyLatestTag%255C%2522%253Afalse%252C%255C%2522dontSortReleasesList%255C%2522%253Afalse%252C%255C%2522useLatestAssetDateAsReleaseDate%255C%2522%253Afalse%252C%255C%2522trackOnly%255C%2522%253Afalse%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522matchGroupToUse%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522releaseDateAsVersion%255C%2522%253Afalse%252C%255C%2522useVersionCodeAsOSVersion%255C%2522%253Afalse%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522%255Epocket-ui-android%255C%255C%255C%255C.apk%2524%255C%2522%252C%255C%2522invertAPKFilter%255C%2522%253Afalse%252C%255C%2522autoApkFilterByArch%255C%2522%253Afalse%252C%255C%2522appName%255C%2522%253A%255C%2522pocket-ui%255C%2522%252C%255C%2522shizukuPretendToBeGooglePlay%255C%2522%253Afalse%252C%255C%2522allowInsecure%255C%2522%253Afalse%252C%255C%2522exemptFromBackgroundUpdates%255C%2522%253Afalse%252C%255C%2522skipUpdateNotifications%255C%2522%253Afalse%252C%255C%2522about%255C%2522%253A%255C%2522Cozy%2520retro%2520handheld%2520frontend%2520and%2520built-in%2520player%2520for%2520Android%255C%2522%257D%2522%257D)** for automatic updates.
   Grant All files access (or pick a games folder) and press A to play. The app includes a built-in player for classic consoles. Arcade, Neo Geo, PS2, GameCube, Wii, 3DS and Xbox games open in emulator apps you install yourself.
 - **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 1.0](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v1.0.0).**
-  Runs on the Miyoo Mini Flip, Plus and v4 (check the [install guide](https://pocketui.xyz/install.html#miyoo-mini) for compatible setups).
+  Use Allium on the Mini Flip, Plus or v4, or OnionOS on the Plus or v4.
   Unzip `pocket-ui-mini-1.0.0.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
   New installs start with the built-in player turned on, with four save slots, screenshots and 60 fps **Pixel Transparency** (**Subtle**, **Authentic** and **Strong**). Change it any time in Settings under **Games & player → Built-in player**.
 
-**Anbernic H700:** start with the stable image for your model and hardware revision, or try **BaseOS H700 Edition (New in 1.0)** on a spare microSD card, covering 12 Anbernic H700 handhelds with 11 images (RG35XX 2024 and Plus share one).
+**Anbernic H700:** start with the stable image for your model, or try **BaseOS H700 Edition (New in 1.0)** on a spare microSD card, with one image per model for 12 Anbernic H700 handhelds (RG35XX 2024 and Plus share one). Built-in BaseOS system update support arrives in 1.0.1 (**Settings → System → Updates**, over Wi-Fi or offline `.bosupd`).
 
 **Pre-alpha builds:** TrimUI Smart Pro S and the OS images for RG556, RG Rotate and RG Vita Pro are test builds. Use them at your own risk, with no warranty, on a spare microSD card.
 
@@ -60,30 +60,30 @@ Want real spines and box backs? Turn on ScreenScraper in **Settings → Games �
   <img src="docs/media/readme-manual-gba.webp" width="260" alt="The Metroid Fusion instruction booklet, open to page one of 44.">
 </p>
 
-On **Linux and Android**, press **SELECT** in Game details to turn any game's **3D Box**, turn it with **L1** or **R1**, then press **Y** to read the back at full width.
+On **Linux and Android**, press **SELECT** in Game details to turn any game's **3D Box**, then press **Y** to read the back at full width. When a game has a scanned ScreenScraper back, it fills the back cleanly; press **L2** (or tap the save card hint) to switch to your Living Box Back save card.
 With **Living Box Backs**, 70+ games show your progress straight from your in-game save, even offline. 16 new classics join in 1.0, across PlayStation, Mega Drive, NES and more. [See all supported games](docs/CASE-KNOWS.md).
 PlayStation games now sit in clear jewel cases. Arcade games get their own **Arcade Cabinet** in Cabinet view, on Linux and Android.
 
 - **Fill the shelf.** Turn on ScreenScraper in **Settings → Games → Box art & downloads** for original spines, cartridge labels, box backs and manuals where available.
-- **Looks designed for 60 fps & tuned profiles.** Pick **CRT Phosphor** on 4:3 home consoles, or pick **Pixel Transparency** under **Pause menu → Options → Picture → Look** (then set its strength to **Subtle**, **Authentic** or **Strong** on the separate **Pixel Transparency** row). Built-in per-game performance profiles tune N64, PSP, Dreamcast and Linux PS2 games automatically while always letting your choices win.
-- **Cozy extras & ambient lighting.** Press **Y** on Just Play for a 5-minute **Mystery Box** surprise, let an idle shelf play **Pocket TV** (muted CRT demos with artwork fallback on supported Linux; CRT artwork on Android), and on Linux and TrimUI match LEDs to your game's cover with **Cover & console** or enable **Desk charge mode**, LEDs and **Candlelight** (the TrimUI FN switch overrides it).
-- **Make it yours in Web companion.** Turn on **Settings → Connections → Web companion** on Linux or Android to browse your library, rate games, upload games, and install **custom JSON themes** (with automatic WCAG AA contrast protection) and **community PNG bezels**. On Linux handhelds (ROCKNIX, BaseOS H700 and TrimUI Brick), Web companion also exports your in-game saves, favourites, play history and supported settings in a **Migration bundle** (copy games separately; keep the old card for save states).
+- **Sharp 60 fps looks & tuned profiles.** Pick **CRT Phosphor** on 4:3 home consoles or **Pixel Transparency** (**Subtle**, **Authentic**, **Strong**) on handhelds under **Pause menu → Options → Picture → Look**. Built-in per-game performance profiles tune N64, PSP, Dreamcast and Linux PS2 games automatically while always letting your choices win.
+- **Cozy extras & ambient lighting.** Press **Y** on Just Play for a 5-minute **Mystery Box** surprise, let an idle shelf play **Pocket TV** (muted CRT gameplay screensaver), and match stick rings or handheld LEDs to your game's cover with **Cover & console** ambient LEDs and **Desk charge candlelight** on Linux and TrimUI.
+- **Make it yours in Web companion.** Turn on **Settings → Connections → Web companion** on Linux or Android to browse your library, rate games, upload games, and install **custom JSON themes** (with automatic WCAG AA contrast protection) and **community PNG bezels**. On Linux handhelds (ROCKNIX, BaseOS H700 and TrimUI Brick), Web companion also exports your in-game saves, favourites, play history and supported settings in a **Migration bundle** (copy games and save states separately). Sign in to **RetroAchievements** and optional **ScreenScraper** from your browser under **More → Accounts**.
 - **Save the moment & sync.** Eight screenshot save slots, **Earlier** moments, and **Pocket Sync** between handhelds (plus Syncthing and RomM).
 
 ### Two screens, TV mode and fan translations
 
 - **Live maps & guides on two screens.** On dual-screen **Android and Linux** handhelds, play Nintendo DS across both screens or open **Settings → Screen & sound → While playing → Manual & notes** to browse multi-map sets, shared charts, booklets, notes and Markdown walkthroughs with touch zoom and bookmarks right beside the game.
-- **Auto-Dock TV mode.** On supported outputs, plug into a TV or monitor to switch automatically to larger text, TV layout, optional frame and safe area, an external wireless or USB controller as Player 1 when connected, and HDMI audio on Linux when detected (ROCKNIX H700 keeps audio on the handheld; **Settings → Screen & sound → TV dock mode**). Unplugging restores your handheld settings.
+- **Auto-Dock TV mode.** Plug into a TV or monitor to switch automatically to larger text, TV layout, external wireless or USB controller as Player 1, and HDMI audio on supported Linux outputs (**Settings → Screen & sound → TV dock mode**). BaseOS H700 and Android manage HDMI audio automatically; ROCKNIX H700 keeps audio on the handheld. Unplugging restores your handheld settings untouched.
 - **Fan translations and ROM hacks.** Keep [separate saves for each patch](docs/user/patches-msu1.md) so your original game keeps its own progress.
 
-[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.0) · [Changelog](CHANGELOG.md)
+[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.1) · [Changelog](CHANGELOG.md)
 
 ## Quick answers
 
 - **Do I lose my stock system?** No. On the TrimUI Brick and Anbernic H700 models, put your original card back in.
   On compatible Retroid and AYN handhelds, choose Android in the boot menu. Some models need a bootloader change for Linux.
   Read the [boot and backup instructions](docs/INSTALL-DUAL-BOOT.md) first.
-- **Moving from another card or system?** Back up your cards first. On BaseOS H700, put your old ROCKNIX system card in Slot 2 (mounted read-only) and choose **Your games → Move from another card** during setup or **Settings → Games → Move from another card** later to copy games, BIOS files, covers and saves; then run **Settings → System → Advanced → Import existing library** for favourites and play history. A regular TF2 games card is writable for saves. On Android, **Import existing library** reads from folders you grant access to. On Linux handhelds (ROCKNIX, BaseOS H700 and TrimUI Brick), download a **Migration bundle** ZIP in **Web companion → Saves** (in-game saves, favourites, play history and supported settings; copy games separately and keep the old card for save states). Existing saves that would be replaced are backed up first; keep a separate backup of your card. On Android, **Settings → System → Save backup** keeps a visible `pocket-ui/` mirror for reinstalls.
+- **Moving from another card or system?** Put your old card in Slot 2 for a read-only first-start scan (or run **Settings → System → Advanced → Import existing library** on Linux or Android) to bring over in-game saves, favourites, ratings, missing BIOS files and covers while your games stay where they are and the original card stays untouched. On Linux handhelds (ROCKNIX, BaseOS H700 and TrimUI Brick), download a **Migration bundle** ZIP in **Web companion → Saves** (in-game saves, favourites, play history and supported settings; copy games and save states separately) and restore it onto a fresh card with automatic **Before restore** backups. On Android, **Settings → System → Save backup** keeps a visible `pocket-ui/` mirror for reinstalls.
 - **Missing a game?** On Linux or Android, open **Settings → Games → Game check** to look for missing files.
 - **Updating over Wi-Fi?** Open **Settings → System → Updates** on Linux or Android. In mini's Settings, choose **System & updates → Updates**.
 - **Privacy.** On Linux and Android, you can turn off the default [anonymous device count](https://pocketui.xyz/legal.html#app-online) in **Settings → System → Updates**.

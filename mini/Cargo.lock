@@ -1541,6 +1541,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "winit",
+ "zeroize",
 ]
 
 [[package]]

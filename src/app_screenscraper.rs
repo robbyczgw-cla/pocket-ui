@@ -47,7 +47,7 @@ pub(crate) enum ScreenScraperEvent {
     /// The sign-in's answer: the account's numbers, or why not (None: no answer).
     /// The login is kept only when this is still the newest sign-in or out (`generation`), on the UI's side.
     /// `answer`: the account's numbers and the day's count as the limits use it (`Client::day_count`).
-    SignedIn { answer: Result<(screenscraper::Quota, (u32, u32)), Option<Refusal>>, login: screenscraper::Login, generation: u64 },
+    SignedIn { answer: screenscraper::LoginAnswer, login: screenscraper::Login, generation: u64 },
     /// A card's facts, read on a thread (`screenscraper_card_facts`): for the card of `path`, if it is still open.
     Facts { path: PathBuf, facts: Box<pocket_ui::screenscraper_facts::Facts> },
 }
@@ -118,6 +118,23 @@ impl ScreenScraperUi {
             self.row.alert = false;
         }
         refused
+    }
+
+    /// Discard work from the previous account before showing the new quota.
+    pub(crate) fn account_changed(&mut self, user: Option<String>, today: (u32, u32)) {
+        self.stop();
+        self.row.user = user;
+        self.row.line = None;
+        self.row.today = today;
+        self.row.alert = false;
+    }
+
+    fn sign_out(&mut self, data: &std::path::Path) -> bool {
+        if !screenscraper::forget_login(data) {
+            return false;
+        }
+        self.account_changed(None, (0, 0));
+        true
     }
 
     /// Queue one follow-up run when a new trigger arrives while a worker is still active.
@@ -199,13 +216,13 @@ impl App {
     pub(crate) fn screenscraper_row_state(&self) -> RowState {
         let mut row = self.screenscraper.row.clone();
         if row.user.is_none() && screenscraper::shown() {
-            row.user = screenscraper::login(&self.data_dir).map(|l| l.user);
+            row.user = screenscraper::login(&self.data_dir).map(|l| l.user.clone());
         }
         row
     }
 
     /// The page, while it is open, shows the row as it is now.
-    fn screenscraper_show(&mut self) {
+    pub(crate) fn screenscraper_show(&mut self) {
         let row = self.screenscraper.row.clone();
         if let Some(setup) = self.setup.as_mut() {
             setup.set_screenscraper(row);
@@ -215,6 +232,7 @@ impl App {
 
     /// The row was switched (Settings): kept; On starts a run, Off stops one after the picture it is on.
     pub(crate) fn screenscraper_switched(&mut self, on: bool) {
+        self.web_screenscraper_changed(on);
         self.screenscraper.row.on = on;
         self.save_settings();
         if on {
@@ -396,42 +414,21 @@ impl App {
         std::thread::spawn(move || {
             let login = screenscraper::Login { user, password };
             let stop = || cancel.load(Ordering::Relaxed);
-            let answer = match screenscraper::dev() {
-                None => Err(None),
-                Some(dev) => {
-                    let net = pocket_ui::romm_net::system();
-                    let clock = screenscraper::RealClock::new();
-                    match screenscraper::Client::new(net.as_ref(), &clock, screenscraper::API, dev, Some(login.clone())) {
-                        None => Err(None),
-                        Some(mut client) => {
-                            // Booked in the account's day like every request, and not sent when its day is over.
-                            client.keep_day(&data_dir);
-                            match client.user_info(&stop) {
-                                Ok(Some(q)) => Ok((q, client.day_count())),
-                                Ok(None) => Err(None),
-                                // A day's end is in the day's file already (`Client::answered`).
-                                Err(why) => Err(Some(why)),
-                            }
-                        }
-                    }
-                }
-            };
+            let answer = screenscraper::verify_login(&data_dir, &login, &stop);
             let _ = proxy.send_event(UserEvent::ScreenScraper(ScreenScraperEvent::SignedIn { answer, login, generation }));
         });
     }
 
     /// X on the row of a signed-in account: the login goes, the pictures stay.
     pub(crate) fn screenscraper_sign_out(&mut self) {
-        // A run with the account stops now; its end no longer speaks for it.
-        self.screenscraper_stop();
-        self.screenscraper.generation += 1;
-        screenscraper::forget_login(&self.data_dir);
-        self.screenscraper.sign_in_refused = false;
-        self.screenscraper.row.user = None;
-        self.screenscraper.row.line = None;
-        self.screenscraper.row.today = (0, 0);
-        self.screenscraper.row.progress = None;
-        self.screenscraper.row.alert = false;
+        if self.screenscraper.sign_out(&self.data_dir) {
+            self.screenscraper_show();
+        } else {
+            pocket_ui::ui_sound::refuse();
+            self.toast = Some((pocket_ui::i18n::tr("Could not save the account change."), Instant::now()));
+            self.toast_over_page = true;
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn screenscraper_event(&mut self, e: ScreenScraperEvent) {
@@ -499,12 +496,8 @@ impl App {
                     self.screenscraper.row.line = Some(Refusal::Unreachable.message().to_string());
                     self.screenscraper.row.alert = true;
                 } else {
-                    self.screenscraper.row.user = Some(q.user.clone()).filter(|u| !u.is_empty()).or(Some(login.user.clone()));
-                    self.screenscraper.row.line = None;
-                    self.screenscraper.row.alert = false;
-                    if today.1 > 0 {
-                        self.screenscraper.row.today = today;
-                    }
+                    let name = if q.user.is_empty() { login.user.clone() } else { q.user };
+                    self.screenscraper.account_changed(Some(name), today);
                     self.auto_screenscraper("signed in");
                 }
             }
@@ -559,6 +552,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_sign_out_keeps_the_account_and_quota_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = dir.path().join("screenscraper/login");
+        std::fs::create_dir_all(&login).unwrap();
+        let mut ui = ScreenScraperUi::default();
+        ui.account_changed(Some("Player".into()), (3, 500));
+        assert!(!ui.sign_out(dir.path()));
+        assert_eq!(ui.row.user.as_deref(), Some("Player"));
+        assert_eq!(ui.row.today, (3, 500));
+        std::fs::remove_dir(&login).unwrap();
+        std::fs::write(&login, "Player\nexample\n").unwrap();
+        assert!(ui.sign_out(dir.path()));
+        assert!(ui.row.user.is_none() && !login.exists());
+        assert_eq!(ui.row.today, (0, 0));
+    }
 
     #[test]
     fn a_run_ends_with_a_line_the_player_reads() {

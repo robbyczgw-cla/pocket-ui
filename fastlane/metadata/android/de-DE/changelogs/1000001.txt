@@ -1,5 +1,5 @@
-• pocket-ui 1.0: Cabinet als Standard mit klaren PS1-Hüllen und Arcade-Automaten
-• Living Box Backs für 70+ Spiele, neu für 16 Klassiker auf PS1, NES und Mega Drive
-• Dual-Screen-Reader für Karten und Guides mit Zoom sowie Console desk
-• 60-fps-CRT-Phosphor, Pixel-Transparency-Stufen, eigene Themes und PNG-Bezels
-• Arcade- und Neo-Geo-Regale (via RetroArch), Mystery Box und viele Fixes
+• Living Box Backs mit Party- und Fortschrittskarten (70+ Spiele, 16 neue Klassiker) und PS1-Clear-Jewel-Case
+• 60-fps-CRT-Phosphor und Pixel-Transparency-Stufen (Subtle, Authentic, Strong)
+• Eigene JSON-Themes und Community-PNG-Bezels über den Web Companion
+• Dual-Screen Live-Maps & Guides, Auto-Dock-TV-Modus, Pocket TV, Mystery Box und Spiel-Profile
+• Einfacher Bibliotheksimport, klarerer Speicher-Start und ScreenScraper-Archiv-Fixes

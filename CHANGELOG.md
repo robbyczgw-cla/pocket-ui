@@ -5,6 +5,35 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-25
+
+### Highlights
+
+- **Web Companion accounts** · In your paired browser, open **More → Accounts** to sign in to RetroAchievements and optional ScreenScraper (if ScreenScraper is **Off**, it stays off). Credentials stay locally in `0600` files, and Web Companion never sends passwords back to the browser or into logs or diagnostics.
+- **Take Player 1 to the couch (BaseOS H700)** · Connect an Anbernic H700 running BaseOS over HDMI and **TV dock mode** switches in automatically with your Bluetooth or USB controller as Player 1, larger text, TV layout, safe area and TV sleep settings. BaseOS handles HDMI audio. Unplug to restore handheld settings.
+- **Read the box, then check your progress** · A scanned ScreenScraper back cover now fills the back of the **3D Box** without a title bar covering the artwork. Press **L2** (or tap the hint) to switch between the scan and your **Living Box Back** save card. Games without a scan show the card automatically.
+- **Any mounted drive and full touch on Android** · **Artwork storage**, ROM scans and **Save backup** now offer any microSD card or USB drive Android has mounted. Touch works throughout setup, **Updates**, **Import existing library**, **Artwork storage**, **Pockets** and the on-screen keyboards.
+
+### New features
+
+- **Two new shortcuts on TrimUI Brick and Brick Pro** · Choose from 16 actions for **F1** and **F2** under **Settings → Controls → Lights & buttons**. Pick **Brightness** to cycle through five levels or **Settings** to jump straight to the settings menu from the shelf.
+- **Change a core option and keep playing** · On Linux, when a core option change needs a restart, pocket-ui saves your spot, restarts the core and puts you right back in the game. If save states are off or unavailable, the change takes effect the next time you launch the game.
+- **Built-in support for BaseOS system updates** · On Anbernic H700 handhelds booting from TF1, **Settings → System → Updates** can install signed system updates when available for your model over Wi-Fi or from an offline `.bosupd` file in `Roms/pocket-ui/updates/`. Install any pocket-ui update first.
+
+### Fixes & polish
+
+- **BaseOS H700 audio** · Muting or turning the volume down to 0% keeps the audio clock running so games do not stall.
+- **TrimUI Brick mute switch** · When the FN switch is assigned to something other than **Mute**, restarting your Brick no longer unmutes it.
+- **PS1 disc art** · ScreenScraper now finds disc art for multi-disc `.m3u` playlists even when each disc lives in its own folder.
+- **Save states on ROCKNIX** · Save state hotkeys work again in standalone Dolphin and ARMSX2 after you leave the pause menu.
+- **Second cards on BaseOS** · A `System/` folder alone no longer makes BaseOS mistake a regular games card in TF2 for a system card.
+- **Copying games** · **Add games** and **Copy your game files** only suggest **File sharing** on cards that support it. On BaseOS and TrimUI, use **From your phone** over Wi-Fi or copy games directly to the card.
+- **Bluetooth on BaseOS** · Disconnecting a controller successfully no longer triggers an error. Sony controllers appear as **DualShock 4** or **DualSense** unless you have given them a custom name.
+- **Web Companion themes** · Theme previews show all three colour swatches again after fixing the browser Content Security Policy rule that blocked them.
+- **Fresh library scans** · **Restart pocket-ui** now scans every game folder again so newly copied games show up on the shelf.
+
+**Thank you** to kubrick89 for the browser sign-in idea, DigitalPhantom for catching the TV Player 1 mix-up, slutman for the Android storage and touch reports, thaBadfish for the PS1 disc art, Bluetooth and TF2 reports, thebrain2u for spotting the File sharing instructions and `_P_T_S_D_` on r/trimui for the Brick Pro shortcuts and restart feedback.
+
 ## [1.0.0] - 2026-12-23
 
 ### Highlights

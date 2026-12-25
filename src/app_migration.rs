@@ -477,6 +477,7 @@ impl App {
                             self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, if selected { pal().ink } else { pal().dust }, &value);
                         }
                     }
+                    self.hits.list(self.migration.sel, rows.len(), 0.0, row_h as f32);
                     y += rows.len() as i32 * row_h + 12;
                 }
 

@@ -2122,6 +2122,8 @@ File sharing needs Wi-Fi. Connect first, then turn it on.	ファイル共有に�
 File sharing is off. Press X to turn it on.	ファイル共有はオフです。X でオンにできます。
 File sharing is off. Turn it on in Settings, Add games (X).	ファイル共有はオフです。設定 › ゲームを追加（X）でオンにしてください。
 Then put {t} into games-roms\{s}.	次に、{t}を games-roms\{s} に配置してください。
+Put {t} into Roms/{s} on the SD card.	{t}を SD カードの Roms/{s} に配置してください。
+Or send them over Wi-Fi with Settings › Connections › Web companion.	または、設定 › 接続 › Web コンパニオンを使って Wi-Fi で送信できます。
 PortMaster says	PortMaster からのメッセージ
 
 # --- PortMaster
@@ -2152,6 +2154,7 @@ Time zone: {s}	タイムゾーン：{s}
 Left and right change it. On the shelf and in games: START + Vol+ or Vol-.	左右で変更します。棚やゲーム中では START + Vol+ または Vol- で変更できます。
 Left and right change it. Vol+ and Vol- work everywhere.	左右で変更します。Vol+ と Vol- はどこでも使えます。
 Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.	A で Wi-Fi を切り替えます。ファイル共有とアップデートには Wi-Fi が必要です。
+Press A to toggle Wi-Fi. Updates need Wi-Fi on.	A で Wi-Fi を切り替えます。アップデートには Wi-Fi が必要です。
 Press A to toggle Bluetooth for wireless pads and headphones.	A で Bluetooth を切り替えます。ワイヤレスコントローラーやヘッドホンに使います。
 Screen off, the game stays where it is. Press the power button to wake the device.	画面を消し、ゲームはその場で待機します。電源ボタンを押すと復帰します。
 Shuts the device down.	デバイスの電源を切ります。
@@ -2454,6 +2457,9 @@ ssh root@(not connected)	ssh root@(未接続)
 Press X to enable. Any PC on your Wi-Fi can then drop games straight into these folders until you turn it off.	X で有効にします。オフにするまで、同じ Wi-Fi 上の PC からこれらのフォルダへ直接ゲームをコピーできます。
 Any computer on your Wi-Fi can then drop games straight into these folders.	同じ Wi-Fi 上の PC からこれらのフォルダへ直接ゲームをコピーできます。
 Copy from a computer	PC からコピー
+Copy games over Wi-Fi	Wi-Fi でゲームをコピー
+Press Y for From your phone. It also works in a computer's browser.	Y で「スマホから」を開きます。PC のブラウザでも使えます。
+Or copy them into Roms on the SD card.	または、SD カードの Roms にコピーしてください。
 Use a second card	2 枚目のカードを使う
 Pop the card into a computer and copy games into the GAMES drive's roms folder.	カードを PC に挿し、GAMES ドライブの roms フォルダにゲームをコピーしてください。
 Copy games to a second SD card (over 8 GB) in a roms folder, then pop it into slot 2.	8 GB 超の 2 枚目の SD カードの roms フォルダにゲームをコピーし、スロット 2 に挿してください。
@@ -3838,6 +3844,7 @@ No hidden games	非表示のゲームなし
 Hide one from its card: X on a game, then Hide from the shelf.	ゲームカードから隠せます：ゲーム上で X を押し「棚から隠す」を選択。
 No games on the SD card	SD カードにゲームがありません
 Add games over file sharing: Settings › Games › Add games.	ファイル共有でゲームを追加できます：設定 › ゲーム › ゲームを追加。
+Add some in Settings › Games › Add games.	設定 › ゲーム › ゲームを追加 から追加できます。
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	サイズが大きい順です。削除するにはゲームカード（ゲーム上で X）から「カードから削除」を選びます。
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	非表示のゲームは棚、一覧、検索、Curator、Web コンパニオンから隠れます。
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A で棚、一覧、検索、Curator、Web コンパニオンに再表示します。
@@ -4487,6 +4494,7 @@ BIOS files come from your own console.	BIOS ファイルはお持ちのゲーム
 Copy them into the bios folder over file sharing (Settings › Games › Add games).	ファイル共有で bios フォルダにコピーしてください（設定 › ゲーム › ゲームを追加）。
 Or copy them into roms/bios on a second SD card in your computer.	または、PC で 2 枚目の SD カードの roms/bios にコピーしてください。
 Copy them into roms/bios on a second SD card in your computer.	PC で 2 枚目の SD カードの roms/bios にコピーしてください。
+Copy them into Roms/bios on the SD card in your computer.	PC で SD カードの Roms/bios にコピーしてください。
 Copy them into roms/bios.	roms/bios にコピーしてください。
 BIOS files go in the bios folder	BIOS ファイルは bios フォルダに入れます
 Discs missing a file	ファイルが不足しているディスク
@@ -7695,6 +7703,7 @@ Save slots are off in Kids mode	キッズモードではセーブ枠がオフで
 Tap Load again to go back to slot {n}.	もう一度「ロード」をタップしてスロット {n} に戻ります。
 Tap Save again to replace slot {n}.	もう一度「セーブ」をタップしてスロット {n} を上書きします。
 {n} of {n2} points	{n} / {n2} ポイント
+Save card	セーブ記録
 Full back	裏面を拡大
 Look: {s}	見た目: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	サンプルのゲームです。Xで電源を入れたときに前回の続きから遊べます。
@@ -8071,3 +8080,31 @@ Starts when idle on the charger.	充電中、操作がないと始まります�
 Starts when idle, on battery for a short while too.	操作がないと始まります。バッテリーでは短時間だけです。
 Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST には Roms/bios 内に TOS ROM（tos.img）が必要です
 Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 には Roms/bios 内に Kickstart ファイル（kick40060.CD32 と kick40060.CD32.ext）が必要です
+Update system to BaseOS {s}	BaseOS {s} に更新
+This file is for the {s}.	このファイルは {s} 用です。
+Your handheld will restart. Keep it on for a few minutes. Your games, saves and settings stay.	再起動します。数分間は電源を切らないでください。ゲーム、セーブデータ、設定は保持されます。
+Unplug it from your computer first. If the screen stays dark after restart, press RESET once.	先にパソコンから外してください。再起動後も画面が暗い場合は、RESET を一度押してください。
+Charge to 50% or plug in the charger, then try again.	50% まで充電するか、充電器を接続してから再試行してください。
+Battery level unknown. Plug in the charger and try again.	電池残量が不明です。充電器を接続してから再試行してください。
+System updated to BaseOS {s}.	BaseOS {s} に更新しました。
+The system update did not finish. You can try again.	システムの更新が完了しませんでした。もう一度お試しください。
+Your handheld went back to the previous system because the new one failed to start.	新しいシステムが起動しなかったため、以前のシステムに戻りました。
+Could not check for system updates.	システムの更新を確認できませんでした。
+Restart now	今すぐ再起動
+This card has no compatible system slots.	このカードには対応するシステムスロットがありません。
+The system needs a writable data partition with 24 MB free.	書き込み可能で 24 MB の空きがあるデータ領域が必要です。
+The boot loader could not be verified.	ブートローダーを確認できませんでした。
+Finish the previous update first.	前の更新を先に完了してください。
+Free up space on the system card and try again.	システムカードの空き容量を増やしてから再試行してください。
+BaseOS could not select this update.	BaseOS がこの更新を選択できませんでした。
+Accounts	アカウント
+Username	ユーザー名
+Signing out…	サインアウト中…
+Signed out	サインアウトしました
+Check your username and password.	ユーザー名とパスワードを確認してね。
+Could not save the account change.	アカウントの変更を保存できませんでした。
+Could not connect. Try again later.	接続できませんでした。あとでもう一度試してね。
+Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 経由のログインは暗号化されません。信頼できるネットワークだけを使ってね。
+ScreenScraper is off.	ScreenScraper はオフです。
+ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper はオフです。携帯ゲーム機の「{s}」でオンにしてください。
+Another sign-in is in progress.	別のログイン処理が進行中です。

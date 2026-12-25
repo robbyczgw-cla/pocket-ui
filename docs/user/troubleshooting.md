@@ -19,9 +19,10 @@ testing, so save before putting the handheld away ([Settings](quick-settings.md#
 been rotated since, though it still needs fresh confirmation on real hardware. Report any mirrored or rotated taps;
 developers can override rotation with `POCKETUI_TOUCH_ROTATE` ([DEVELOPING.md](../DEVELOPING.md)).
 
-**TV output is still being tested.** On Anbernic handhelds with HDMI the sound stays on the handheld, because the
-system doesn't support HDMI sound there yet. On the Retroid Pocket Mini V2 the sound should switch to the TV (even
-with headphones plugged in), which hasn't been tested on real hardware yet. Sleep leaves the TV signal active
+**TV output is still being tested.** On ROCKNIX H700 handhelds with HDMI, the sound stays on the handheld because the
+system doesn't support HDMI sound there yet. BaseOS H700 and Android manage HDMI audio automatically (the TV audio
+setting is hidden there). On the Retroid Pocket Mini V2 the sound should switch to the TV (even with headphones plugged
+in), which hasn't been tested on real hardware yet. Sleep leaves the TV signal active
 ([Playing on a TV](playing.md#playing-on-a-tv)).
 
 **Options, shortcuts and run-ahead apply to pocket-ui's own player**, while visual save slots work there plus PS2,

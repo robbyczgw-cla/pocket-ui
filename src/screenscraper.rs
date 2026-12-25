@@ -282,6 +282,12 @@ pub struct Login {
     pub password: String,
 }
 
+impl Drop for Login {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+
 impl std::fmt::Debug for Login {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Login").field("user", &self.user).finish_non_exhaustive()
@@ -294,7 +300,8 @@ fn dir(data_dir: &Path) -> PathBuf {
 
 /// The login the player gave, if any.
 pub fn login(data_dir: &Path) -> Option<Login> {
-    let text = crate::secret::load(&dir(data_dir).join(LOGIN_FILE))?;
+    // Only strip the file's line ending. Spaces can be part of a password.
+    let text = zeroize::Zeroizing::new(std::fs::read_to_string(dir(data_dir).join(LOGIN_FILE)).ok()?);
     let (user, password) = text.split_once('\n')?;
     let (user, password) = (user.trim(), password.trim_end_matches(['\r', '\n']));
     (!user.is_empty() && !password.is_empty()).then(|| Login { user: user.to_string(), password: password.to_string() })
@@ -309,12 +316,30 @@ pub fn save_login(data_dir: &Path, login: &Login) -> std::io::Result<()> {
     if login.password.is_empty() || login.password.contains('\n') {
         return Err(bad("password"));
     }
-    crate::secret::write_private(&dir(data_dir).join(LOGIN_FILE), format!("{}\n{}\n", login.user.trim(), login.password).as_bytes())
+    let text = zeroize::Zeroizing::new(format!("{}\n{}\n", login.user.trim(), login.password));
+    crate::secret::write_private(&dir(data_dir).join(LOGIN_FILE), text.as_bytes())
 }
 
 /// Signs out: the login goes; the pictures and the index stay.
-pub fn forget_login(data_dir: &Path) {
-    let _ = std::fs::remove_file(dir(data_dir).join(LOGIN_FILE));
+pub fn forget_login(data_dir: &Path) -> bool {
+    match std::fs::remove_file(dir(data_dir).join(LOGIN_FILE)) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The account's quota and the day's count, or a refusal (None if there was no answer).
+pub type LoginAnswer = Result<(Quota, (u32, u32)), Option<Refusal>>;
+
+/// One check for Settings and the web companion. Book the request against the same daily limits as a scan.
+pub fn verify_login(data_dir: &Path, login: &Login, stop: &(dyn Fn() -> bool + Sync)) -> LoginAnswer {
+    let dev = dev().ok_or(None)?;
+    let net = crate::romm_net::system();
+    let clock = RealClock::new();
+    let mut client = Client::new(net.as_ref(), &clock, API, dev, Some(login.clone())).ok_or(None)?;
+    client.keep_day(data_dir);
+    let quota = client.user_info(stop).map_err(Some)?.ok_or(None)?;
+    Ok((quota, client.day_count()))
 }
 
 // ---- systems ------------------------------------------------------------------------------------------------------
@@ -671,10 +696,25 @@ pub struct Media {
     pub format: String,
 }
 
-/// The picture of `face` to fetch from what a game has: the first region of `order` that has one, else any.
+/// The picture of `face` to fetch from what a game has: the first region of `order` that has one, else any. A disc's or
+/// cartridge's picture listed only by number (`support-2D-1`, `support-2D-2`: one for each disc of a set) is the lowest
+/// numbered one, disc 1's; a picture of the plain type always comes before it.
 pub fn pick_media<'m>(medias: &'m [Media], face: Face, order: &[String]) -> Option<&'m Media> {
-    let of_kind: Vec<&Media> = medias.iter().filter(|m| m.kind == face.media()).collect();
-    order.iter().find_map(|r| of_kind.iter().find(|m| &m.region == r).copied()).or_else(|| of_kind.first().copied())
+    let by_region = |of_kind: Vec<&'m Media>| order.iter().find_map(|r| of_kind.iter().find(|m| &m.region == r).copied()).or_else(|| of_kind.first().copied());
+    by_region(medias.iter().filter(|m| m.kind == face.media()).collect()).or_else(|| {
+        let first = medias.iter().filter_map(|m| support_number(&m.kind, face)).min()?;
+        by_region(medias.iter().filter(|m| support_number(&m.kind, face) == Some(first)).collect())
+    })
+}
+
+/// The number in a numbered support picture's type: 2 for `support-2D-2` asked as [`Face::Support`]. None for the plain
+/// type, another type, and every face that isn't a disc's or cartridge's own.
+fn support_number(kind: &str, face: Face) -> Option<u32> {
+    if !matches!(face, Face::Support | Face::SupportTexture) {
+        return None;
+    }
+    let number = kind.strip_prefix(face.media())?.strip_prefix('-')?;
+    number.bytes().all(|b| b.is_ascii_digit()).then(|| number.parse().ok())?
 }
 
 // ---- answers -----------------------------------------------------------------------------------------------------
@@ -809,11 +849,23 @@ pub fn parse_game(body: &[u8]) -> Option<(Game, Option<Quota>)> {
         .get("medias")
         .and_then(Value::as_array)
         .map(|list| {
-            list.iter()
-                .filter(|m| text(m, "parent").is_empty() || text(m, "parent") == "jeu")
-                .map(|m| Media { kind: text(m, "type"), region: text(m, "region").to_ascii_lowercase(), format: text(m, "format") })
-                .filter(|m| !m.kind.is_empty())
-                .collect()
+            let of_parent = |wanted: &dyn Fn(&str) -> bool| -> Vec<Media> {
+                list.iter()
+                    .filter(|m| wanted(&text(m, "parent")))
+                    .map(|m| Media { kind: text(m, "type"), region: text(m, "region").to_ascii_lowercase(), format: text(m, "format") })
+                    .filter(|m| !m.kind.is_empty())
+                    .collect()
+            };
+            let mut medias = of_parent(&|p| p.is_empty() || p == "jeu");
+            // A disc's or cartridge's own picture may hang on the ROM instead of the game. The game's come first, so
+            // one of the same type and region is still the one taken; nothing else of a ROM's is.
+            for m in of_parent(&|p| p == "rom") {
+                let support = [Face::Support, Face::SupportTexture].iter().any(|f| m.kind == f.media() || support_number(&m.kind, *f).is_some());
+                if support && !medias.iter().any(|g| (&g.kind, &g.region) == (&m.kind, &m.region)) {
+                    medias.push(m);
+                }
+            }
+            medias
         })
         .unwrap_or_default();
     let quota = response.get("ssuser").map(Quota::from_ssuser);
@@ -892,10 +944,13 @@ impl Refusal {
         }
     }
 
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Busy, Self::DevRefused, Self::LoginRefused, Self::Closed, Self::Outdated,
+        Self::QuotaToday, Self::UnknownToday, Self::DayDone, Self::PicturesRefused, Self::Unreachable,
+    ];
+
     fn from_code(code: &str) -> Option<Refusal> {
-        [Refusal::Busy, Refusal::DevRefused, Refusal::LoginRefused, Refusal::Closed, Refusal::Outdated, Refusal::QuotaToday, Refusal::UnknownToday, Refusal::DayDone, Refusal::PicturesRefused, Refusal::Unreachable]
-            .into_iter()
-            .find(|r| r.code() == code)
+        Self::ALL.into_iter().find(|r| r.code() == code)
     }
 }
 
@@ -1525,20 +1580,19 @@ impl<'a> Client<'a> {
     }
 
     /// The ids every request carries. Only ever in an address handed to `Net` (stdin for curl), never logged.
-    fn auth(&self) -> String {
-        let mut q = format!("devid={}&devpassword={}&softname={}&output=json", enc(&self.dev.id), enc(&self.dev.password), enc(&self.dev.softname));
-        if let Some(l) = &self.login {
-            q.push_str(&format!("&ssid={}&sspassword={}", enc(&l.user), enc(&l.password)));
-        }
-        q
-    }
-
-    fn url(&self, endpoint: &str, params: &[(&str, String)]) -> String {
-        let mut url = format!("{}/{endpoint}?{}", self.base, self.auth());
+    fn url(&self, endpoint: &str, params: &[(&str, String)]) -> zeroize::Zeroizing<String> {
+        use zeroize::Zeroizing;
+        let dev_password = Zeroizing::new(enc(&self.dev.password));
+        let mut url = format!("{}/{endpoint}?devid={}&devpassword={}&softname={}&output=json",
+            self.base, enc(&self.dev.id), dev_password.as_str(), enc(&self.dev.softname));
         for (k, v) in params {
             url.push_str(&format!("&{k}={}", enc(v)));
         }
-        url
+        if let Some(l) = &self.login {
+            url.push_str(&format!("&ssid={}&sspassword=", enc(&l.user)));
+            url.push_str(&Zeroizing::new(enc(&l.password)));
+        }
+        Zeroizing::new(url)
     }
 
     /// Counts this quota's day in `data_dir` (`Ledger`): what earlier runs, starts and cards used today counts on.
@@ -1764,7 +1818,7 @@ impl<'a> Client<'a> {
     }
 
     /// Downloads one picture into `dest` (by way of `<dest>.part`) unless something is there; kept only as a PNG
-    /// pocket-ui will decode. Paced like every request, and no faster than the account's download speed. `Ok(None)`:
+    /// pocket-ui will decode (a JPEG sent in spite of `outputformat=png` is made into one, `image::settle_as_png`). Paced like every request, and no faster than the account's download speed. `Ok(None)`:
     /// stopped (Off, a game started), the download given up at once; [`Got::Nothing`] only for ScreenScraper's own
     /// "none" (`NOMEDIA`, 404), never for a stop or a card that refused the file (those are tried again).
     pub fn download(&mut self, system_id: u32, game: u64, face: Face, media: &Media, dest: &Path, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Got>, Refusal> {
@@ -1775,7 +1829,8 @@ impl<'a> Client<'a> {
         let params = [
             ("systemeid", system_id.to_string()),
             ("jeuid", game.to_string()),
-            ("media", format!("{}({})", media.kind, media.region)),
+            // A picture of no region is asked for by its type alone.
+            ("media", if media.region.is_empty() { media.kind.clone() } else { format!("{}({})", media.kind, media.region) }),
             ("outputformat", "png".to_string()),
             ("maxwidth", edge.clone()),
             ("maxheight", edge),
@@ -1839,7 +1894,7 @@ impl<'a> Client<'a> {
                     }
                     // Decoded whole before it is kept: a PNG whose header is right and whose picture is broken would
                     // otherwise stay on the card as "there" and never show.
-                    if crate::image::png_size(&part).is_some() && crate::image::load_png(&part).is_some() {
+                    if crate::image::settle_as_png(&part) {
                         // A card that refuses the name: tried again on the next run, the picture stays listed.
                         if std::fs::rename(&part, dest).is_ok() { Got::Saved } else { Got::NoAnswer }
                     } else if std::fs::read(&part).is_ok_and(|b| b.trim_ascii().starts_with(b"NOMEDIA")) {
@@ -2189,6 +2244,8 @@ pub fn run_until(
     let sums = crate::rom_id::Cache::load(data_dir);
     // Discs (`disc`): the serials read off them and the names their lists give, loaded at the first disc.
     let mut discs: Option<(crate::disc_serial::Cache, crate::rom_id::Names)> = None;
+    // The same lists, for a disc whose serial is first read here.
+    let mut lists = crate::disc_serial::KnownCache::default();
     let mut indexes = IndexBatch::new(data_dir);
     // Arcade sets asked for by name (`arcade_names`): the FBNeo list once, and each folder's misses in a row this run.
     let mut sets: Option<Option<HashMap<String, String>>> = None;
@@ -2207,9 +2264,9 @@ pub fn run_until(
         // a checksum. A cartridge game that has no checksum (a large > 64 MB DS ROM, an Android SAF placeholder, or a
         // supported system without a No-Intro list; never a `.rar` or multi-game archive) falls back to the same
         // serial-and-name lookup, strictly verified by `disc::judge`.
-        let ask_by_disc = |discs: &mut Option<(crate::disc_serial::Cache, crate::rom_id::Names)>| {
+        let mut ask_by_disc = |discs: &mut Option<(crate::disc_serial::Cache, crate::rom_id::Names)>| {
             let (serials, names) = discs.get_or_insert_with(|| (crate::disc_serial::Cache::load(data_dir), crate::disc_serial::known(data_dir, games)));
-            match disc::ask_for(sys, rom, serials, names, stop) {
+            match disc::ask_for(sys, rom, serials, names, &mut |serial| lists.name(data_dir, sys, serial), stop) {
                 Some((id, ask)) => (Some(id), Some(ask)),
                 None => (None, None),
             }

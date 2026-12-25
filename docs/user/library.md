@@ -66,7 +66,9 @@ Press **SELECT** in Game details, tap the case beside the title, or choose **3D 
 the game's case in your hands. It can be a cardboard cartridge box (horizontal for SNES), PS1/Saturn jewel case,
 colour-coded PS2/GameCube/Wii/Xbox DVD case, Mega Drive clamshell, PSP UMD case, DS case, or pocket-ui's signature case.
 The whole case stands on a calm page, and you can turn it all the way round to see its front, its spine and its back.
-With [ScreenScraper](extras.md#screenscraper) on and **Real box backs** enabled, turning the box shows its real back.
+With [**Real box backs**](extras.md#screenscraper) on, the original artwork fills the entire back of the case,
+including on the lower screen. If the game has a supported save, press **L2** or tap **Save card** in 3D Box
+to read your progress separately. Press **L2** again or **B** to return to the original artwork.
 
 | Button | In 3D Box |
 |---|---|
@@ -74,6 +76,7 @@ With [ScreenScraper](extras.md#screenscraper) on and **Real box backs** enabled,
 | D-pad Up / Down | Hold to tilt the box and see its top or its bottom. |
 | L1 / R1 | Step to the previous or next side: front, spine, back. |
 | A | Show the back, or the front again when the box is turned away. |
+| L2 | Open or close the **Save card** when both the original back and your save progress are available. |
 | Y | Open the fullscreen readable back (press **Y** or **B** to return to the 3D Box). |
 | X | Open the photo album when saved milestone photos exist (with [Photos of big moments](#photos-of-big-moments) On), or open the **More** menu otherwise. |
 | START | Open [Game options](options.md#game-options), with **Runs on** for this game's emulator. |
@@ -106,9 +109,10 @@ covers.
 
 ## Where you are in the game
 
-Flip any supported 2D or **3D Box** over (**SELECT** in Game details, **L1** or **R1** to turn, **Y** for **Full back**)
-and **Living Box Backs** upgrades your real in-game save into a structured visual party and progress card right on the back
-of the box, completely offline with no account needed:
+**Living Box Backs** reads your party and progress from supported in-game saves. It works offline without an account.
+Open **3D Box** with **SELECT** in Game details. If the game has original back artwork, press **L2** for your
+**Save card**. Otherwise, turn the box over with **A** to see your progress on the back, or press **Y** to read it
+at full width.
 
 - **Progress cards across 70+ games (including 16 new classics):** Pokémon party sprites and earned badges (Gold/Silver/Crystal,
   Ruby/Sapphire/Emerald, FireRed/LeafGreen and party icons through DS SoulSilver), **9 PlayStation 1 memory card classics**

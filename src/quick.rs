@@ -49,6 +49,13 @@ const REFRESH_EVERY: Duration = Duration::from_millis(2000);
 const WARM_AFTER: Duration = Duration::from_millis(1500);
 /// How long the OSD of a step taken before its level was known waits for the worker's answer.
 const PENDING_FOR: Duration = Duration::from_millis(1500);
+/// The levels a key set to Brightness goes round (`Sys::cycle_brightness`): few enough to reach any with a few presses.
+const BRIGHTNESS_STOPS: [u8; 5] = [MIN_BRIGHTNESS, 25, 50, 75, 100];
+
+/// The stop after level `v`: the next brighter one, from full on the lowest.
+fn next_brightness_stop(v: u8) -> u8 {
+    BRIGHTNESS_STOPS.into_iter().find(|s| *s > v).unwrap_or(BRIGHTNESS_STOPS[0])
+}
 pub const TOAST_FOR: Duration = Duration::from_millis(2200);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -831,7 +838,26 @@ impl Sys {
         if self.step_dim(dir, self.brightness_now(now), game) {
             return Some(self.brightness_now(now).unwrap_or(MIN_BRIGHTNESS));
         }
-        let step = move |v: u8| (v as i32 + dir * STEP as i32).clamp(MIN_BRIGHTNESS as i32, 100) as u8;
+        self.move_brightness(move |v| (v as i32 + dir * STEP as i32).clamp(MIN_BRIGHTNESS as i32, 100) as u8, now)
+    }
+
+    /// One press of a key set to Brightness (`brick_hw::FKey::Brightness`): up to the next of [`BRIGHTNESS_STOPS`], from
+    /// full on to the lowest, with the OSD the brightness keys show. A picture on extra dim comes out of it first.
+    pub fn cycle_brightness(&mut self, ctx: &Ctx, now: Instant) {
+        if !crate::system_ctl::brightness_available() {
+            return;
+        }
+        if self.look.dim > 0 {
+            self.step_dim(self.look.dim as i32, None, ctx.game);
+        }
+        match self.move_brightness(next_brightness_stop, now) {
+            Some(v) => self.show(self.brightness_data(v), ctx, now),
+            None => self.pending_osd = Some((What::Brightness, now + PENDING_FOR)),
+        }
+    }
+
+    /// Sets the backlight to what `step` makes of the level it has now; the answer as for [`Self::step_brightness`].
+    fn move_brightness(&mut self, step: impl Fn(u8) -> u8 + Send + 'static, now: Instant) -> Option<u8> {
         self.persist_at = Some(now + PERSIST_AFTER);
         // A level from before a game moved it: read where it is now, off this thread, and step from there; every press does,
         // until a fresh level is in (`take_polled`), so a second press never steps from the old one.
@@ -3047,6 +3073,58 @@ mod tests {
         assert_eq!(hw.state().persisted_brightness, None);
         s.tick(&SHELF, now + Duration::from_secs(1));
         assert_eq!(hw.state().persisted_brightness, Some(5));
+    }
+
+    /// A key set to Brightness (TrimUI F1/F2): brighter with each press, from full round to the lowest, every press shown.
+    #[test]
+    fn a_brightness_key_goes_round_the_levels_and_shows_each_one() {
+        let (mut s, hw) = sys();
+        let now = Instant::now();
+        assert_eq!(hw.brightness(), Some(60));
+        for want in [75, 100, MIN_BRIGHTNESS, 25, 50, 75] {
+            s.cycle_brightness(&SHELF, now);
+            assert_eq!(hw.brightness(), Some(want));
+            assert_eq!(s.osd.as_ref().unwrap().data, Data::percent("Brightness", want));
+        }
+        s.tick(&SHELF, now + Duration::from_secs(1));
+        assert_eq!(hw.state().persisted_brightness, Some(75), "kept for the next start");
+    }
+
+    /// From extra dim the key makes the picture brighter, never darker, and the dimming is gone.
+    #[test]
+    fn a_brightness_key_leaves_extra_dim() {
+        let (mut s, hw) = sys();
+        let now = Instant::now();
+        key(&mut s, Button::Start, true, &SHELF, now);
+        for _ in 0..20 {
+            tap(&mut s, Button::VolDown, &SHELF, now);
+        }
+        key(&mut s, Button::Start, false, &SHELF, now);
+        assert!(s.dim() > 0);
+        s.cycle_brightness(&SHELF, now);
+        assert_eq!((s.dim(), hw.brightness()), (0, Some(25)));
+        assert_eq!(s.osd.as_ref().unwrap().data, Data::percent("Brightness", 25));
+    }
+
+    /// Over a game the level goes to pocket-core's own bar, and a level a game changed meanwhile is read first.
+    #[test]
+    fn a_brightness_key_over_a_game_shows_in_the_game_and_steps_from_the_real_level() {
+        let (mut s, hw) = sys();
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = told.clone();
+        s.set_game_osd(move |l| {
+            sink.lock().unwrap().push(l.to_string());
+            true
+        });
+        let game = Ctx { shelf: false, game: Game::PocketCore };
+        let now = Instant::now();
+        hw.set_brightness(25);
+        s.brightness_changed_elsewhere();
+        s.cycle_brightness(&game, now);
+        s.tick(&game, now + Duration::from_millis(100));
+        assert_eq!(hw.brightness(), Some(50));
+        let want = format!("osd {}", Data::percent("Brightness", 50).to_wire());
+        assert!(told.lock().unwrap().contains(&want), "{:?}", told.lock().unwrap());
     }
 
     #[test]

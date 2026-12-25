@@ -38,12 +38,14 @@ games, saves and settings stay safe just like an online update:
 
 1. Grab the matching offline update zip from [pocketui.xyz/install](https://pocketui.xyz/install.html):
    - `pocket-ui-update-<version>-rocknix.zip` for pocket-ui OS cards
+   - `pocket-ui-update-<version>-baseos.zip` for BaseOS H700 cards
    - `pocket-ui-update-<version>-trimui.zip` for TrimUI Brick / Smart Pro cards
    - `pocket-ui-update-<version>-darkos.zip` for pocket-ui beta for dArkOS
    Keep it zipped; don't unpack it.
 2. Power off, plug the SD card into your computer and copy the zip into the tidy `pocket-ui/updates` folder inside your games partition (dropping it straight into `pocket-ui/` or the previous root locations still works):
    - **RG28XX and RG35XX 2024:** `roms/pocket-ui/updates` on the **GAMES** drive ([The GAMES drive](games-drive.md)) (or the root of **GAMES**)
    - **Other pocket-ui OS cards:** `roms/pocket-ui/updates` on the games share or TF2 games card (like on R36S), `/storage/pocket-ui/updates` over SSH, or the small first partition
+   - **BaseOS H700:** `Roms/pocket-ui/updates` on the first card or the games card
    - **TrimUI Brick:** `Roms/pocket-ui/updates` or `pocket-ui/updates` on the card (the card root beside `pocket-ui` still works)
    - **dArkOS:** `ports/pocket-ui/updates` inside the port folder on your **EASYROMS** partition (works on both single-card `/roms` and second-card `/roms2` setups; `ports/pocket-ui`, plus `pocket-ui/updates` or the **EASYROMS** root on single-card `/roms`, also work)
 3. Slide the card back in and boot up. A banner on the shelf announces "Update to pocket-ui … found on the card. Your
@@ -151,6 +153,31 @@ for two minutes (if everything fails, pocket-ui drops into [safe mode](safe-mode
 
 On ROCKNIX, the installer stages all new files before switching, so even a power cut mid-install leaves a bootable
 interface. Re-running the installer finishes any interrupted install cleanly.
+
+## BaseOS system updates (Anbernic H700)
+
+On Anbernic H700 handhelds running BaseOS from TF1, Settings → System → **Updates** also handles signed BaseOS system
+updates once pocket-ui itself is up to date. App updates always come first, and system updates never pop up on the
+shelf.
+
+1. Open Settings → System → **Updates** (your current BaseOS version appears beside your pocket-ui version once the app
+   is current).
+2. When a newer system release is ready, choose **Update system to BaseOS …** and confirm **Install now**.
+3. pocket-ui verifies the signature, stages the update and restarts into the inactive A/B system slot. Keep the
+   handheld powered on for a few minutes until it finishes and returns to your shelf ("System updated to BaseOS ….").
+
+**Offline card updates:** download the matching `pocket-ui-system-<version>-<model>.bosupd` file, copy it into
+`Roms/pocket-ui/updates` on your card without unpacking it, and choose **Look on the card**.
+
+**Requirements and safety:**
+- Battery must be at least 50% or connected to a charger, with enough free space on the system card.
+- In-app system updates only run when pocket-ui is running from TF1, where the boot guard can recover a failed start.
+- Your games, saves and settings stay untouched. If the new system fails to start, BaseOS automatically returns to the
+  previous slot ("Your handheld went back to the previous system because the new one failed to start.").
+- On the RG40XX V, unplug the handheld from your computer before restarting; if the screen stays dark after restart,
+  press RESET once.
+- Reflashing a full BaseOS `.img` onto TF1 from a computer overwrites that card's games partition, so prefer in-app
+  updates or back up your saves and games first.
 
 ## Android
 

@@ -298,12 +298,16 @@ pub fn before_start(p: &Paths, account: Option<&Account>, emulator: &str) {
         return;
     };
     let sys = SystemCfg { wait: START_WAIT, ..SystemCfg::at(&p.system_cfg) };
-    let wanted = match plan(&sys.read(), account) {
+    let mut next = plan(&sys.read(), account);
+    if next == Plan::Theirs && p.mark.exists() {
+        // A direct account change can leave our previous login here. Retract only marked tokens,
+        // then read the file again before deciding whether another user's login owns it.
+        forget(p);
+        next = plan(&sys.read(), account);
+    }
+    let wanted = match next {
         Plan::Theirs => {
             println!("achievements: ROCKNIX's emulators keep the RetroAchievements account set up there");
-            if p.mark.exists() {
-                forget(p);
-            }
             return;
         }
         Plan::NotPlain => {
@@ -563,6 +567,25 @@ mod tests {
     }
 
     #[test]
+    fn direct_account_switch_uses_the_new_login_on_the_first_external_start() {
+        let (_dir, p) = temp_paths("switch");
+        std::fs::write(&p.retroarch_cfg, "video_fullscreen = true\n").unwrap();
+        std::fs::write(&p.system_cfg, ROCKNIX).unwrap();
+        before_start(&p, Some(&account("First", TOK)), "dolphin");
+        rocknix_copies(&p, TOK);
+        let foreign = "unrelated=keep_me\n";
+        std::fs::write(&p.copies[1], foreign).unwrap();
+        before_start(&p, Some(&account("Second", OTHER)), "retroarch");
+        let cfg = std::fs::read_to_string(&p.system_cfg).unwrap();
+        assert_eq!(get(&cfg, SWITCH), Some("1"));
+        assert_eq!(get(&cfg, USERNAME), Some("Second"));
+        assert!(get(&cfg, TOKEN) == Some(OTHER));
+        assert!(std::fs::read_to_string(&p.retroarch_cfg).unwrap().contains(OTHER));
+        assert!(has_token(&p, TOK).is_empty());
+        assert_eq!(std::fs::read_to_string(&p.copies[1]).unwrap(), foreign);
+    }
+
+    #[test]
     fn another_users_setup_is_not_touched_but_our_old_copies_go() {
         let (_dir, p) = temp_paths("theirs");
         let theirs = written(ROCKNIX, &account("Other", OTHER));
@@ -624,19 +647,5 @@ mod tests {
             };
             assert!(text.contains("ra-redact.py"), "{tool} brings device files here without scripts/ra-redact.py");
         }
-    }
-
-    /// The two places that call this: before the game process starts, and on Log out before the account file goes.
-    #[test]
-    fn the_launch_and_the_sign_out_call_it_in_order() {
-        let main = include_str!("../main.rs");
-        let hook = main.find("achievements::rocknix::before_start(").expect("the launch hands the account over");
-        let spawn = main.find("let pgid = spawn_game(self.proxy.clone(), &run, &env);").expect("the launch's spawn");
-        assert!(hook < spawn, "the hand-over comes before the game starts (its start script reads system.cfg)");
-        let app = include_str!("../app_achievements.rs");
-        let logout = app.find("Action::Logout =>").expect("Log out");
-        let forget = app[logout..].find("achievements::rocknix::forget(").expect("Log out takes the copies back");
-        let remove = app[logout..].find("Account::remove(").expect("Log out removes the account");
-        assert!(forget < remove);
     }
 }

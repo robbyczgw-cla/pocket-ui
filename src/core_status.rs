@@ -41,7 +41,8 @@ impl Snapshot {
         let mut line = Line::new();
         line.field("play", self.play().code());
         line.field("quit", match self.quit { None => "none", Some(Quit::Save) => "save",
-            Some(Quit::SkipResume) => "skip-resume", Some(Quit::ForSwitch) => "for-switch", Some(Quit::Confirm) => "confirm" });
+            Some(Quit::SkipResume) => "skip-resume", Some(Quit::ForSwitch) => "for-switch", Some(Quit::Confirm) => "confirm",
+            Some(Quit::Relaunch) => "relaunch" });
         line.field("menu", if self.paused { "paused" } else { "none" });
         line.field("asleep", if self.sleeping { "on" } else { "off" });
         line.field("screen", if self.dark { "dark" } else { "on" });

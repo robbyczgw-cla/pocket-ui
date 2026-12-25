@@ -462,6 +462,9 @@ fn pair_buttons(key: &str) -> Option<(Button, Button)> {
     if key == "< >" {
         return Some((Button::Left, Button::Right));
     }
+    if key == "Up/Down" {
+        return Some((Button::Up, Button::Down));
+    }
     let parts: Vec<&str> = key.split([' ', '/']).filter(|p| !p.is_empty()).collect();
     match parts[..] {
         [a, b] => Some((hint_button(a)?, hint_button(b)?)),

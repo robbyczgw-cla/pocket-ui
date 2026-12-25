@@ -48,6 +48,8 @@ mod app_switcher;
 mod app_pick;
 /// Switching between pocket-core games without waiting for the old process to end (`pocket_ui::fast_switch`).
 mod app_fast_switch;
+/// Changed core options that need a new start: the running game saves, ends and starts again (`pocket_ui::core_reload`).
+mod app_core_reload;
 /// The touch screen: taps and swipes on the shelf, the game lists, Settings and the switcher.
 mod app_touch;
 /// Playing on a TV through USB-C: the thread that listens to sway's outputs, and what the UI does with it.
@@ -725,6 +727,7 @@ enum UserEvent {
     Curator(app_curator::Event),
     /// RetroAchievements: a login finished, a game's tally was looked up (`app_achievements.rs`).
     Achievements(pocket_ui::achievements_page::Event),
+    AchievementsLogin(u64, Result<pocket_ui::achievements::account::Account, String>),
     /// pocket-core's Pixel Path report changed while its page is open (`app_pixel_path.rs`).
     PixelPath(Box<pocket_ui::pixel_path::Report>),
     /// A standalone game's settings, read for Pixel Path when the pause menu opened (`app_pixel_path`).
@@ -1141,6 +1144,8 @@ const THEME_LINE: &str = "Press left or right for colours, Firefly or an 80s, 90
 
 #[derive(Debug)]
 enum UpdateEvent {
+    SystemBoot(update::system::Outcome),
+    SystemDone(Result<(), String>),
     Checked { result: Result<Manifest, String>, source_url: Option<String>, hakux_repair: bool },
     CheckingCard,
     Progress(u64),
@@ -1248,6 +1253,13 @@ struct Updates {
     card: Option<update::card::Found>,
     /// What the start's look on the card found, waiting for a free shelf to say it.
     card_pending: Option<update::card::Look>,
+    online_system: Option<update::system::Offer>,
+    offline_system: Option<update::system::Offer>,
+    system_question: bool,
+    restart_question: bool,
+    conclusion: Option<update::system::Outcome>,
+    // Snapshot presentation only. Never creates an installable offer.
+    system_preview: Option<bool>,
 }
 
 /// Runs off the UI thread (in the update/hint check worker) to decide whether a same-version manifest
@@ -1286,6 +1298,22 @@ impl Updates {
         None
     }
 
+    fn system_available(&self) -> Option<&update::system::Offer> {
+        if self.app_available().is_some() || !self.release_build() || !pocket_ui::device::baseos_host() { return None; }
+        match (&self.offline_system, &self.online_system) {
+            (Some(a), Some(b)) if update::newer(b.version(), a.version()) => Some(b),
+            _ => self.offline_system.as_ref().or(self.online_system.as_ref()),
+        }
+    }
+
+    fn ask_system(&mut self, restart: bool) {
+        self.set_confirmation(true);
+        self.system_question = true;
+        self.restart_question = restart;
+        self.sel = 0;
+        self.message = None;
+    }
+
     fn network_offer_is_fresh(&self, now: std::time::SystemTime) -> bool {
         const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
         self.manifest.is_some() && self.manifest_checked_at
@@ -1294,6 +1322,7 @@ impl Updates {
     }
 
     fn remember_manifest(&mut self, manifest: Manifest, manifest_url: Option<String>, now: std::time::SystemTime, hakux_repair: bool) {
+        self.online_system = manifest.system.as_ref().and_then(update::system::network);
         self.manifest = Some(manifest);
         self.manifest_url = manifest_url;
         self.hakux_repair_needed = hakux_repair;
@@ -1301,6 +1330,7 @@ impl Updates {
     }
 
     fn clear_network_offer(&mut self) {
+        self.online_system = None;
         if self.card.is_none() {
             self.manifest = None;
             self.manifest_url = None;
@@ -1330,6 +1360,8 @@ impl Updates {
     fn is_busy(&self) -> bool { matches!(self.phase, UpdatePhase::Running(_)) }
     fn confirming(&self) -> bool { matches!(self.phase, UpdatePhase::Confirming) }
     fn set_confirmation(&mut self, on: bool) {
+        self.system_question = false;
+        self.restart_question = false;
         if on { self.phase = UpdatePhase::Confirming; } else if self.confirming() { self.phase = UpdatePhase::Idle; }
     }
     fn busy_since(&self) -> Option<Instant> { match &self.phase { UpdatePhase::Running(j) => Some(j.since), _ => None } }
@@ -1595,12 +1627,17 @@ struct Running {
     pgid: Option<i32>,
     /// pocket-core: the Options as the pause menu last left them, saved or not; the menu opens on them again.
     options: options::Session,
+    /// pocket-core: the options only a start applies, as this one had them (`core_reload`).
+    started_with: pocket_ui::core_reload::Started,
 }
 
-/// Applying PS2, GameCube, Wii or 3DS options that need a new start (`emu_settings::Restart`), and the game to start again.
+/// Applying options that need a new start (`emu_settings::Restart`; pocket-core's: `app_core_reload`), and the game to start
+/// again.
 struct Reapply {
     restart: emu_settings::Restart,
     game: (String, String, PathBuf),
+    /// pocket-core: From the start was chosen, so the new start begins the game instead of going on from the moment.
+    from_start: bool,
 }
 
 /// Systems played with our own host instead of RetroArch, and the libretro core they use (in the library, so that the
@@ -3201,7 +3238,7 @@ impl App {
         let pgid = spawn_app(self.proxy.clone(), cmd);
         control::note_game(pgid);
         let emulator = pocket_ui::moonlight::EMULATOR.to_string();
-        self.running = Some(Running { system: emulator.clone(), name, path: PathBuf::new(), emulator, core: String::new(), started: Instant::now(), pgid, options: Default::default() });
+        self.running = Some(Running { system: emulator.clone(), name, path: PathBuf::new(), emulator, core: String::new(), started: Instant::now(), pgid, options: Default::default(), started_with: Default::default() });
         self.launch_at = Some(Instant::now());
         self.loading_start();
         self.held = None;
@@ -3256,8 +3293,8 @@ impl App {
     }
 
     pub(crate) fn launch_prepared(&mut self, pending: app_launch::Pending, at: pocket_ui::frozen::AtLaunch,
-        wait: bool, resumable: bool, preview: bool, mut env: Vec<(&'static str, String)>, note: Option<String>, controls: Option<String>) {
-        let app_launch::Pending { run, name, asked, animation, skipped, .. } = pending;
+        wait: bool, mut resumable: bool, preview: bool, mut env: Vec<(&'static str, String)>, note: Option<String>, controls: Option<String>) {
+        let app_launch::Pending { run, name, asked, animation, skipped, from_start, .. } = pending;
         let (system, path, emulator, core) = (run.system.clone(), run.path.clone(), run.player.name().to_string(), run.core.clone());
         #[cfg(target_os = "linux")]
         match self.recover_pending_save_history() {
@@ -3310,6 +3347,12 @@ impl App {
         self.sync_game_started(&system);
         env.push((pocket_ui::startup::LAUNCHED_AT, format!("{asked:.1}")));
         env.extend(frozen_env);
+        // The pause menu's From the start, by a new start (`app_core_reload`): said as when the running core starts over.
+        if from_start && hosted {
+            resumable = false;
+            env.push((pocket_ui::frozen::START_OVER_ENV, "1".into()));
+            env.push((pocket_ui::frozen::NOTE_ENV, pocket_ui::pause_list::FROM_START_DONE.into()));
+        }
         // Kids Mode: pocket-core's HOME shortcuts are off (`extras::NO_SHORTCUTS`).
         // Easy: no FPS or CPU numbers over the game, whatever Over the game says (`extras::NO_OVER_GAME`).
         if self.big_on() {
@@ -3462,7 +3505,7 @@ impl App {
         // The battery per game: this game's stretches on battery go to its ledger (`battery_games`).
         pocket_ui::battery_history::set_game(pocket_ui::battery_games::Key::recorded(&system, &path, &emulator));
         pocket_ui::trace::step("launch bookkeeping ready");
-        self.running = Some(Running { system, name, path, emulator, core, started: Instant::now(), pgid, options: Default::default() });
+        self.running = Some(Running { system, name, path, emulator, core, started: Instant::now(), pgid, options: Default::default(), started_with: Default::default() });
         #[cfg(target_os = "linux")]
         if !pocket_ui::proc::mock() {
             let proxy = self.proxy.clone();
@@ -3494,11 +3537,7 @@ impl App {
         let to_shelf = self.menu.as_ref().is_some_and(|m| m.to_shelf);
         let signalled = self.quit.as_ref().is_some_and(|q| q.signalled());
         // Options applied by a restart: the emulator closed after writing the resume state.
-        let reapply = self
-            .reapply
-            .take()
-            .filter(|_| self.running.is_some())
-            .and_then(|mut r| (r.restart.on(emu_settings::Event::Exited) == Some(emu_settings::Cmd::Relaunch)).then_some(r));
+        let reapply = self.reapply_after_exit();
         let Some(run) = self.running.take() else { return };
         #[cfg(target_os = "linux")]
         {
@@ -3821,6 +3860,9 @@ impl App {
             println!("options: starting {} again to apply them", path.display());
             self.toast = Some(("Applying options…".into(), Instant::now()));
             self.launch(system, name, path);
+            if let Some(p) = self.pending_launch.as_mut() {
+                p.from_start = r.from_start;
+            }
             // LoadResume: the start loads the resume state (standalone.rs, as on every start after Quit).
             let _ = r.restart.on(emu_settings::Event::Started);
         }
@@ -4110,6 +4152,7 @@ impl App {
             table_row,
             table_summary,
         });
+        self.core_reload_note();
         self.menu_shot = app_menu_open::MenuShot::asked(shot);
         // The battery in this game, from memory (`battery_games`): microseconds, no file or sysfs read.
         self.menu_battery = self.running.as_ref().and_then(|r| {
@@ -4649,6 +4692,13 @@ impl App {
     }
 
     fn resume_game(&mut self, action: Option<SaveAction>) {
+        if !self.core_reload(action) {
+            self.back_to_game(action);
+        }
+    }
+
+    /// The running game goes on, without a new start of its core for changed options (`core_reload`).
+    fn back_to_game(&mut self, action: Option<SaveAction>) {
         pocket_ui::trace::step("continue begin");
         use pocket_ui::ra_state::Action as RetroArchAction;
         let retroarch_action = match action {
@@ -4774,7 +4824,7 @@ impl App {
         }
         let (restart, first) = emu_settings::Restart::start();
         debug_assert_eq!(first, emu_settings::Cmd::SaveAndClose);
-        self.reapply = Some(Reapply { restart, game: (run.system.clone(), run.name.clone(), run.path.clone()) });
+        self.reapply = Some(Reapply { restart, game: (run.system.clone(), run.name.clone(), run.path.clone()), from_start: false });
         let proxy = self.proxy.clone();
         let frame = menu.frame.as_ref().map(|f| Image { w: f.w, h: f.h, px: f.px.clone() });
         standalone::save_and_close(pgid, frame, move |saved| {
@@ -4786,10 +4836,18 @@ impl App {
     fn options_saved(&mut self, saved: bool) {
         let Some(r) = self.reapply.as_mut() else { return };
         match r.restart.on(emu_settings::Event::Saved(saved)) {
+            // pocket-core is ending by itself, its time to do so set when it was asked (`app_core_reload`).
+            None if self.running.as_ref().is_some_and(Running::hosted) => {}
             // Saved: the emulator is closing; stopped like after Quit if it hangs.
             None => self.quit = Some(Escalation::new(Instant::now(), quit::grace(How::Standalone))),
             Some(emu_settings::Cmd::BackToGame) => {
                 self.reapply = None;
+                // pocket-core stayed, paused under the menu: Continue goes on in it, the options wait for the next start.
+                if let Some(run) = self.running.as_mut().filter(|r| r.hosted()) {
+                    run.started_with.refuse();
+                    self.quit = None;
+                    self.stay_after_quit();
+                }
                 if let Some(menu) = self.menu.as_mut() {
                     menu.quitting = false;
                     menu.applying = false;
@@ -5171,6 +5229,10 @@ impl App {
     fn paint_options(&mut self, c: &mut Canvas) {
         let Some(menu) = self.menu.as_ref() else { return };
         let accent = self.running.as_ref().map_or(DUST, |r| stripe(&r.system));
+        // Going back to the game starts it again for options only a start applies (`core_reload`): their lines say so, the
+        // Picture's once such a row is changed.
+        let reload = self.running.as_ref().filter(|r| Self::core_reload_possible(r, menu)).map(|r| &r.started_with);
+        let reload_applies = |key: &str| reload.zip(menu.settings.as_ref()).is_some_and(|(started, now)| started.row_changed(key, now));
         // (name, value or ">" for a submenu, explanation), the selected row, a confirmation replacing the
         // explanation, and a heading for pages below the options list
         let (rows, sel, footer, heading): (Vec<(String, String, String)>, usize, Option<String>, Option<String>) = match menu.page {
@@ -5210,7 +5272,8 @@ impl App {
                 (rows, sel, menu.note.map(str::to_string), Some("Options".to_string()))
             }
             Page::Emulator { cat, sel } => {
-                let rows = menu.emu.as_ref().map(|e| e.rows(cat)).unwrap_or_default();
+                let restart_note = if reload.is_some() { pocket_ui::core_reload::NOTE } else { pocket_ui::core_options::RESTART_NOTE };
+                let rows = menu.emu.as_ref().map(|e| e.rows_noting(cat, restart_note)).unwrap_or_default();
                 let rows = rows.into_iter().map(|Row { name, value, desc }| (name, value, desc)).collect();
                 let heading = match (cat, menu.emu.as_ref()) {
                     (Some(c), Some(e)) => e.category_label(c).map(|l| format!("Emulator   {l}")),
@@ -5246,7 +5309,7 @@ impl App {
                     .into_iter()
                     .map(|s| {
                         let i = menu.settings.as_ref().map_or(s.default, |v| v.index(s));
-                        let desc = if preview { options::picture_help(s, menu.settings.as_ref()).to_string() } else { options::describe(s, menu.settings.as_ref()) };
+                        let desc = if reload_applies(s.key) { pocket_ui::core_reload::NOTE.to_string() } else if preview { options::picture_help(s, menu.settings.as_ref()).to_string() } else { options::describe(s, menu.settings.as_ref()) };
                         (s.name.to_string(), s.choices[i].label.to_string(), desc)
                     })
                     .collect();
@@ -5262,7 +5325,7 @@ impl App {
                     .map(|s| {
                         let i = menu.settings.as_ref().map_or(s.default, |v| v.index(s));
                         let label = pocket_ui::brick_profile::labelled(s.key, s.choices[i].value, s.choices[i].label);
-                        let desc = if preview { options::picture_help(s, menu.settings.as_ref()).to_string() } else { options::describe(s, menu.settings.as_ref()) };
+                        let desc = if reload_applies(s.key) { pocket_ui::core_reload::NOTE.to_string() } else if preview { options::picture_help(s, menu.settings.as_ref()).to_string() } else { options::describe(s, menu.settings.as_ref()) };
                         (s.name.to_string(), label, desc)
                     })
                     .collect();
@@ -6663,6 +6726,7 @@ impl App {
         self.language = settings.language;
         self.pictures = app_pictures::PicturesUi::new(!settings.box_art_only && !settings.art_off);
         self.art_off = settings.art_off;
+        self.web_screenscraper_changed(settings.screenscraper);
         self.screenscraper = app_screenscraper::ScreenScraperUi::new(
             settings.screenscraper,
             settings.screenscraper_show(),
@@ -6732,7 +6796,7 @@ impl App {
         self.updates.set_confirmation(false);
         if pocket_ui::device::no_wifi_chip() {
             self.update_action(UpdateAction::Card);
-        } else if self.updates.card.is_none() && !self.updates.network_offer_is_fresh(std::time::SystemTime::now()) {
+        } else if self.updates.card.is_none() && self.updates.offline_system.is_none() && !self.updates.network_offer_is_fresh(std::time::SystemTime::now()) {
             self.update_action(UpdateAction::Check);
         }
         SettingsPage::Updates
@@ -6742,7 +6806,10 @@ impl App {
     fn update_actions(&self) -> Vec<UpdateAction> {
         let (available, confirming) = (self.updates.app_available().is_some(), self.updates.confirming());
         if pocket_ui::device::android_profile() { pocket_ui::update_page::actions(available, confirming) }
-        else { pocket_ui::update_page::actions_with_card(available, confirming, !pocket_ui::device::no_wifi_chip()) }
+        else {
+            let system = self.updates.system_available().is_some() || self.updates.system_preview == Some(true);
+            pocket_ui::update_page::device_actions(available, system, confirming, !pocket_ui::device::no_wifi_chip())
+        }
     }
 
     /// Starts `action` on a worker thread; results come back as `UserEvent::Update`.
@@ -6810,6 +6877,13 @@ impl App {
                     }
                 });
             }
+            UpdateAction::InstallSystem => {
+                if self.updates.system_available().is_none() { return; }
+                match update::system::check_power() {
+                    Ok(()) => self.updates.ask_system(false),
+                    Err(e) => self.updates.message = Some(e.into()),
+                }
+            }
             UpdateAction::InstallApp => {
                 if self.updates.app_available().is_none() { return; }
                 self.updates.set_confirmation(true);
@@ -6823,6 +6897,19 @@ impl App {
             UpdateAction::Card => {
                 self.updates.start(UpdateTask::CheckCard);
                 std::thread::spawn(move || send(UpdateEvent::CardLooked { at_start: false, offline: false, look: update::card::look() }));
+            }
+            UpdateAction::InstallNow if self.updates.system_question && self.updates.confirming() => {
+                let offer = self.updates.system_available().cloned();
+                self.updates.set_confirmation(false);
+                let Some(offer) = offer else { return };
+                let cancel = update::Cancel::new();
+                self.updates.start(UpdateTask::System { version: update::system::short(offer.version()).into(),
+                    total: offer.size(), cancel: cancel.clone() });
+                self.observe_update_worker(&cancel);
+                std::thread::spawn(move || {
+                    let result = update::system::install(&offer, &cancel, &|n| send(UpdateEvent::Progress(n)));
+                    send(UpdateEvent::SystemDone(result));
+                });
             }
             UpdateAction::InstallNow => {
                 self.updates.set_confirmation(false);
@@ -6867,6 +6954,19 @@ impl App {
 
     fn update_event(&mut self, e: UpdateEvent) {
         let outcome = match e {
+            UpdateEvent::SystemBoot(result) => {
+                self.updates.conclusion = Some(result);
+                self.card_update_tick();
+                return;
+            }
+            UpdateEvent::SystemDone(Ok(())) => {
+                self.updates.message = Some("Restarting…".into());
+                UpdateOutcome::OsStaged
+            }
+            UpdateEvent::SystemDone(Err(e)) => {
+                self.updates.message = Some(e);
+                UpdateOutcome::Failed
+            }
             UpdateEvent::Inspected(inspection) => { self.update_inspection = inspection; return; }
             UpdateEvent::Progress(n) => {
                 self.updates.progress(n);
@@ -6899,11 +6999,18 @@ impl App {
             }
             UpdateEvent::CardLooked { at_start: false, offline, look } => self.card_update_looked(look, offline),
             UpdateEvent::Checked { result: Ok(m), source_url, hakux_repair } => {
+                if pocket_ui::device::baseos_host() && self.updates.card.is_some() && self.updates.app_available().is_some()
+                    && pocket_ui::update_page::available(Some(&m), update::shown_version(), self.updates.release_build()).is_none() {
+                    self.updates.finish(UpdateOutcome::Checked);
+                    self.updates.sel = 0;
+                    self.resume_shelf_after_update();
+                    return;
+                }
                 self.updates.card = None;
                 let channel = source_url.unwrap_or_else(|| if app_update_hint::ANDROID_APK { self.hint_url() } else { self.manifest_url() });
                 self.updates.remember_manifest(m, Some(channel.clone()), std::time::SystemTime::now(), hakux_repair);
                 self.maybe_dispatch_usage_ping(&channel);
-                let none = !self.update_actions().iter().any(|a| matches!(a, UpdateAction::InstallApp));
+                let none = !self.update_actions().iter().any(|a| matches!(a, UpdateAction::InstallApp | UpdateAction::InstallSystem));
                 self.updates.message = none.then(|| if self.updates.release_build() { "Everything is up to date." } else { update::DEVELOPMENT_BUILD }.to_string());
                 UpdateOutcome::Checked
             }
@@ -6953,6 +7060,16 @@ impl App {
             Some(a) => format!("{}, {} available", update::brick_short(update::app_version()), update::brick_short(&a.version)),
             _ => update::brick_short(update::app_version()),
         };
+        let system = self.updates.system_available();
+        let system_question = self.updates.confirming() && self.updates.system_question;
+        let vertical = system_question && (system.is_some_and(|o| o.vertical()) || self.updates.system_preview == Some(true));
+        let sys_version = system.map(|o| update::system::short(o.version())).unwrap_or("1.7.2");
+        let system_size = system.map_or(68, |o| o.size().div_ceil(1_000_000));
+        let running = update::system::running_version().or(self.updates.system_preview.map(|_| "1.6.0"));
+        let app_line = match running {
+            Some(v) if self.updates.app_available().is_none() => format!("{app_line}   ·   BaseOS {}", update::system::short(v)),
+            _ => app_line,
+        };
         let actions = self.update_actions();
         let busy = self.updates.is_busy();
         // Bottom: progress while busy, else the last result, else the notes of the selected action.
@@ -6991,6 +7108,7 @@ impl App {
             Some((label, _)) => format!("{label}…"),
             // Installed: the bar stays full and the line says what comes next until the new version is up.
             None if app_step.is_some_and(|(step, _)| step == update::Step::Restarting) => { bar(c, 1.0); update::Step::Restarting.line(100) }
+            None if self.updates.confirming() && self.updates.system_question => pocket_ui::update_page::SYSTEM_CONFIRM.into(),
             None if self.updates.confirming() => {
                 // Under a fifth and not on the charger: the charger first (a flat battery in the middle of an install is the
                 // one way this goes wrong).
@@ -7003,6 +7121,7 @@ impl App {
                 }
             }
             None => self.updates.message.clone().unwrap_or_else(|| match actions.get(self.updates.sel) {
+                Some(UpdateAction::InstallSystem) => system.map_or_else(String::new, |o| o.notes().into()),
                 Some(UpdateAction::InstallApp) => m.as_ref().and_then(|m| m.app.as_ref()).map(|a| a.notes.clone()).unwrap_or_default(),
                 Some(UpdateAction::Usage) => if pocket_ui::device::android_profile() { pocket_ui::update_page::ANDROID_USAGE_NOTE } else { pocket_ui::update_page::USAGE_NOTE }.to_string(),
                 Some(UpdateAction::Channel) => pocket_ui::update_page::CHANNEL_NOTE.to_string(),
@@ -7022,7 +7141,8 @@ impl App {
         // With the anonymous count and channel switches the page has extra rows: Large text on 720 lines can draw rows snug or compact.
         let snug = (pocket_ui::type_scale::px(font) as i32 + 12).min(close);
         let compact = (pocket_ui::type_scale::px(font) as i32 + 6).min(snug);
-        let layouts = [(row, NU_SMALL), (close, NU_SMALL), (close, NU_SMALL * 7 / 8), (close, NU_SMALL * 3 / 4), (snug, NU_SMALL * 3 / 4), (compact, NU_SMALL * 3 / 4)];
+        let first_size = if system_question { font } else { NU_SMALL };
+        let layouts = [(row, first_size), (close, NU_SMALL), (close, NU_SMALL * 7 / 8), (close, NU_SMALL * 3 / 4), (snug, NU_SMALL * 3 / 4), (compact, NU_SMALL * 3 / 4)];
         let mut chosen = None;
         for (i, &(r, px)) in layouts.iter().enumerate() {
             let mut lines: Vec<String> = Vec::new();
@@ -7036,12 +7156,17 @@ impl App {
                     _ => lines.push(word.to_string()),
                 }
             }
+            let warning = lines.len();
+            if vertical {
+                lines.extend(self.text.wrap_prose(Face::Body, px, pocket_ui::update_page::VERTICAL, max_w));
+            }
             let actions_end = top + (actions.len() as i32 + 1) * r + r / 3 + if tight { 0 } else { r } + 8;
             // The design's step, or more where the lines' letters would meet (`Text::line_step`: the square's page at Large),
             // measured on the lines as `draw` shows them.
             let shown: Vec<String> = lines.iter().map(|l| self.text.translated(l).to_string()).collect();
             let step = self.text.line_step(Face::Body, px, &shown, (if tight { 36 } else { 40 }) * px as i32 / NU_SMALL as i32);
-            let fit = (((pocket_ui::kit::hint_bar_top(c.h) - 30) - actions_end - 30) / step + 1).max(1) as usize;
+            let gap = if vertical { step / 2 } else { 0 };
+            let fit = (((pocket_ui::kit::hint_bar_top(c.h) - 30) - actions_end - 30 - gap) / step + 1).max(1) as usize;
             if lines.len() <= fit || i + 1 == layouts.len() {
                 if lines.len() > fit {
                     lines.truncate(fit);
@@ -7049,23 +7174,39 @@ impl App {
                         *last = self.text.fit(Face::Body, px, &format!("{last} …"), max_w);
                     }
                 }
-                chosen = Some((r, px, step, lines));
+                chosen = Some((r, px, step, lines, warning, gap));
                 break;
             }
         }
-        let (row, note_px, step, lines) = chosen.expect("the last layout is always taken");
-        let versions = [("pocket-ui", app_line)];
-        for (i, (name, value)) in versions.iter().enumerate() {
-            let base = top + i as i32 * row + row / 2 + pocket_ui::type_scale::mid(font);
-            self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, pal().dust, name);
-            self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, pal().text, value);
+        let (row, note_px, step, lines, warning, gap) = chosen.expect("the last layout is always taken");
+        let mid = top + row / 2;
+        let base = mid + pocket_ui::type_scale::mid(font);
+        let edge = right - NU_BTN_PAD;
+        if system_question {
+            let previous = update::system::short(running.unwrap_or_default());
+            self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, pal().dust, "BaseOS");
+            self.text.draw_right(c, Face::Body, font, edge, base, pal().text, sys_version);
+            let tip = edge - self.text.width(Face::Body, font, sys_version) - 16;
+            pocket_ui::kit::chevron(c, tip, mid, row / 3, true, pal().dust);
+            self.text.draw_right(c, Face::Body, font, tip - row / 6 - 16, base, pal().text, previous);
+        } else {
+            self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, pal().dust, "pocket-ui");
+            self.text.draw_right(c, Face::Body, font, edge, base, pal().text, &app_line);
         }
         let android = pocket_ui::device::android_profile();
         for (i, action) in actions.iter().enumerate() {
-            let label = action.label_in(m.as_ref().and_then(|m| m.app.as_ref()).map(|a| a.version.as_str()), android);
+            let label = match action {
+                UpdateAction::InstallSystem => action.label(Some(sys_version)),
+                UpdateAction::InstallNow if self.updates.restart_question => pocket_ui::update_page::RESTART.into(),
+                _ => action.label_in(m.as_ref().and_then(|m| m.app.as_ref()).map(|a| a.version.as_str()), android),
+            };
             let y = top + (i as i32 + 1) * row + row / 3;
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
             let selected = i == self.updates.sel && !busy;
+            // While a check or a download runs no row is selected and A means Cancel: only the hints take a finger then.
+            if !busy {
+                self.hits.row(Area::new(pad, y, right - pad, row), i);
+            }
             if selected {
                 pocket_ui::kit::selection(c, pad, y, right - pad, row);
             }
@@ -7090,12 +7231,28 @@ impl App {
                 self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, ink, &label);
                 self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, ink, &value);
                 self.text.set_translate(was);
+            } else if *action == UpdateAction::InstallSystem {
+                let size = format!("{system_size} MB");
+                let room = right - pad - NU_BTN_PAD * 2 - self.text.width(Face::Body, NU_SMALL, &size) - 24;
+                let (px, shown) = self.text.fit_sizes(Face::Body, &[font, font * 9 / 10, font * 4 / 5, font * 7 / 10], &label, room);
+                let mid = y + row / 2;
+                self.text.draw(c, Face::Body, px, pad + NU_BTN_PAD, mid + pocket_ui::type_scale::mid(px), ink, &shown);
+                self.text.draw_right(c, Face::Body, NU_SMALL, right - NU_BTN_PAD, mid + pocket_ui::type_scale::mid(NU_SMALL), ink, &size);
             } else {
                 self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, ink, &label);
             }
         }
+        if !busy {
+            self.hits.list(self.updates.sel, actions.len(), 0.0, row as f32);
+        }
         let mut y = pocket_ui::kit::hint_bar_top(c.h) - 30 - step * (lines.len() as i32 - 1).max(0);
-        for line in &lines {
+        y -= gap;
+        if system_question {
+            let below = top + (actions.len() as i32 + 1) * row + row / 3 + step;
+            y = y.min((y + below) / 2);
+        }
+        for (i,line) in lines.iter().enumerate() {
+            if i == warning { y += gap; }
             let w = self.text.width(Face::Body, note_px, line);
             self.text.draw(c, Face::Body, note_px, (c.w - w) / 2, y, pal().text, line);
             y += step;
@@ -8632,10 +8789,16 @@ fn snapshot_tmp() -> std::path::PathBuf {
 }
 
 /// tests/android_handheld_pages.rs: what a finger can tap in the snapshot's frame (`x y w h target` a line), when
-/// `POCKETUI_HITS_OUT` names a file.
+/// `POCKETUI_HITS_OUT` names a file; the on-screen keyboard's keys as `x y w h Key(row, column)`.
 fn write_snapshot_hits(app: &App) {
     if let Some(path) = std::env::var_os("POCKETUI_HITS_OUT") {
-        let lines: String = app.hits.targets().iter().map(|(a, t)| format!("{} {} {} {} {:?}\n", a.x, a.y, a.w, a.h, t)).collect();
+        let mut lines: String = app.hits.targets().iter().map(|(a, t)| format!("{} {} {} {} {:?}\n", a.x, a.y, a.w, a.h, t)).collect();
+        // A list's swipe, along x and y: `x y selected length Pitch`.
+        if let Some((sel, len)) = app.hits.list_state() {
+            let (px, py) = app.hits.pitch();
+            lines += &format!("{px:.0} {py:.0} {sel} {len} Pitch\n");
+        }
+        lines.extend(app.hits.keys().iter().map(|(a, row, col)| format!("{} {} {} {} Key({row}, {col})\n", a.x, a.y, a.w, a.h)));
         let _ = std::fs::write(path, lines);
     }
 }
@@ -9684,6 +9847,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             bx.snapshot_settle();
         }
         app.paint(&mut snap_canvas(&mut buf, w, h));
+        write_snapshot_hits(app);
         write_png(&buf, w, h, out);
         // POCKETUI_BENCH_FRAMES=<n>: that many frames of the box as it stands (its disc turning, Playful animations),
         // 16 ms apart, their thread CPU time on stdout (docs/LATENCY.md "Playful animations").
@@ -9800,6 +9964,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         started: Instant::now(),
         pgid: None,
         options: Default::default(),
+        started_with: Default::default(),
     });
     let frame = args.get(2).and_then(|p| image::load_image(std::path::Path::new(p)));
     // The pause menu's "Paused here · played 42 min today" (`pause_page::paused_here`): this morning's 40 minutes of the
@@ -9963,6 +10128,15 @@ fn snapshot(app: &mut App, args: &[String]) {
             }
             ":card-refused" => app.updates.message = Some(update::card::OTHER_TARGET.into()),
             ":card-none" => app.updates.message = Some(update::card::NOTHING.into()),
+            ":system" | ":system-confirm" | ":system-low" | ":system-offline" => {
+                app.updates = Updates { system_preview: Some(kind != ":system-offline"), release_build: Some(true), ..Default::default() };
+                match kind {
+                    ":system-confirm" => app.updates.ask_system(false),
+                    ":system-low" => app.updates.message = Some(update::system::LOW.into()),
+                    ":system-offline" => app.updates.message = Some(pocket_ui::update_page::UNCHECKED.into()),
+                    _ => {}
+                }
+            }
             ":card-none-offline" => app.updates.message = Some(update::card::NOTHING_OFFLINE.into()),
             ":card-older" => app.updates.message = Some(update::card::not_newer("0.4.2")),
             ":no-wifi" => app.updates.message = Some(update::NO_WIFI_HERE.into()),
@@ -10037,6 +10211,13 @@ fn snapshot(app: &mut App, args: &[String]) {
         EmuMenu::load(&app.data_dir, controls_system, std::path::Path::new("/storage/roms/gbc/uCity.gbc"), &mut settings)
             .or_else(|| state.starts_with("controls").then(|| EmuMenu::offline(controls_system, &settings)))
     };
+    // "picture-dc:<row>:changed": Widescreen changed since the game started, so going back to it starts it again (`core_reload`).
+    if state.split(':').any(|p| p == "changed") {
+        if let (Some(run), Some(row)) = (app.running.as_mut(), options::setting(pocket_ui::dc_widescreen::KEY)) {
+            run.started_with.note(pocket_ui::core_reload::values(Some(&settings), emu.as_ref()));
+            settings.step(row, 1);
+        }
+    }
     // "name:a:b" selects rows: controls:<row>, emulator:<row>, category:<category>:<row>.
     let mut parts = state.split(':');
     let name = parts.next().unwrap_or_default();
@@ -10136,7 +10317,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         _ => None,
     };
     if let Some((system, name, path, emulator)) = guest {
-        app.running = Some(Running { system: system.into(), name: name.into(), path: PathBuf::from(path), emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default() });
+        app.running = Some(Running { system: system.into(), name: name.into(), path: PathBuf::from(path), emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default() });
     }
     if game_standalone {
         let xbox = menu_kind == Some("xbox");
@@ -10149,6 +10330,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             started: Instant::now(),
             pgid: None,
             options: Default::default(),
+            started_with: Default::default(),
         });
     }
     // "hardcore-menu", or ":hardcore" / ":hardcore-ask" after a state: RetroAchievements' Hardcore holds (`app_achievements`).
@@ -10558,6 +10740,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             panel.0, panel.1, paint_us[50], frame_us[50], frame_us[95]);
         print_design_sites();
     }
+    write_snapshot_hits(app);
     write_snapshot_hits(app);
     write_png(&buf, w, h, out);
 }
@@ -11123,6 +11306,11 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 "start" => Button::Start,
                 // The right stick's click: the game's 3D box from the shelf (`box_key`).
                 "r3" => Button::R3,
+                // The two keys of a TrimUI, for their journeys (`app_brick_hw`).
+                #[cfg(feature = "brick")]
+                "f1" if test_driver_dir().is_some() => Button::F1,
+                #[cfg(feature = "brick")]
+                "f2" if test_driver_dir().is_some() => Button::F2,
                 "power" => Button::Power,
                 "volup" => Button::VolUp,
                 "voldown" => Button::VolDown,
@@ -11782,6 +11970,10 @@ impl App {
             UserEvent::Gallery(e) => self.gallery_event(e),
             UserEvent::AlbumPicture(file, img) => self.album_picture(file, img),
             UserEvent::Curator(e) => self.curator_event(e),
+            UserEvent::AchievementsLogin(generation, result) => {
+                self.achievements_login(generation, result);
+                return;
+            }
             UserEvent::Achievements(e) => {
                 self.achievements_event(e);
                 return;
@@ -12529,7 +12721,16 @@ impl ApplicationHandler<UserEvent> for App {
         // A frame is on screen and the loop has turned since: a freshly installed version works, and the launcher's
         // black screen guard is told (`rescue::note_first_frame`, once, off this thread).
         if self.drew_first && test_driver_dir().is_none() {
+            let first = !update::frame_presented();
             update::mark_frame_presented();
+            if first && pocket_ui::device::baseos_host() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    if let Some(result) = update::system::after_frame() {
+                        let _ = proxy.send_event(UserEvent::Update(UpdateEvent::SystemBoot(result)));
+                    }
+                });
+            }
             pocket_ui::rescue::note_first_frame();
             // Easy's moment list waited for this (`big_moments_refresh`).
             self.big_first_frame_noted();
@@ -12664,7 +12865,11 @@ impl ApplicationHandler<UserEvent> for App {
         if self.sleep.take_restart() {
             println!("power menu: Restart pocket-ui");
             // A dArkOS return to ES uses the same save/quit worker and keeps its requested exit code 77.
-            if self.exit_code != pocket_ui::rescue::OPEN_ES_CODE { self.exit_code = 0; }
+            if self.exit_code != pocket_ui::rescue::OPEN_ES_CODE {
+                self.exit_code = 0;
+                // Games copied onto the card since are found, whatever their folders' times say.
+                pocket_ui::library_cache::forget_dir_scans(&self.data_dir);
+            }
             el.exit();
             return;
         }

@@ -401,7 +401,7 @@ impl App {
                 self.text.draw_right(c, Face::Body, 26, when_right, base, dim, &r.when);
                 self.text.draw_right(c, Face::Body, 26, right, base, dim, &r.size);
             }
-            self.hits.list(p.sel, rows.len(), first as f32, row_h as f32);
+            self.hits.list(p.sel, rows.len(), 0.0, row_h as f32);
 
             let (kind, text) = p.footer();
             if !text.is_empty() {

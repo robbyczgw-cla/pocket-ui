@@ -156,7 +156,11 @@ fn split_id(id: &str) -> Option<(&str, &str)> {
 /// Where a storage document is on the device ("primary:ROMs" → /storage/emulated/0/ROMs, "1234-ABCD:" → /storage/1234-ABCD).
 pub fn real_path(id: &str) -> Option<PathBuf> {
     let (volume, inner) = split_id(id)?;
-    let top = if volume == "primary" { PathBuf::from("/storage/emulated/0") } else { Path::new("/storage").join(volume) };
+    let top = match volume {
+        "primary" => PathBuf::from("/storage/emulated/0"),
+        // A card Android mounts outside /storage is where Android says it is.
+        card => crate::android_volumes::root_named(card).unwrap_or_else(|| Path::new("/storage").join(card)),
+    };
     Some(if inner.is_empty() { top } else { top.join(inner) })
 }
 

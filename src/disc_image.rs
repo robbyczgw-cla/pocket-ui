@@ -279,7 +279,7 @@ fn sheet_text(file: std::fs::File, meta: &std::fs::Metadata, stop: &impl Fn() ->
     if bytes.len() as u64 > SHEET_MAX_BYTES {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(crate::library::sheet_text(bytes))
 }
 
 /// A direct regular file whose extension is in `allowed_exts` (no sheet parsing, for loose card/cartridge ROMs),
@@ -335,6 +335,18 @@ pub fn resolve_of(rom: &Path, track3: bool, stop: &impl Fn() -> bool) -> io::Res
 /// high-density area's first track.
 pub fn source_of(rom: &Path, track3: bool, stop: &impl Fn() -> bool) -> Option<Source> {
     resolve_of(rom, track3, stop).ok().flatten().map(|r| r.source)
+}
+
+/// The file name of the first disc an `.m3u` lists ("Some Game (Disc 1).chd"), whether or not that disc can be read;
+/// None for any other file, an empty list, or a first entry that leaves the playlist's folder.
+pub fn first_disc_name(rom: &Path, stop: &impl Fn() -> bool) -> Option<String> {
+    if ext_of(rom) != "m3u" {
+        return None;
+    }
+    let parent = rom.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (_, file, meta) = ConfinedRoot::open(parent)?.open_regular(Path::new(rom.file_name()?), stop)?;
+    let first = crate::library::sheet_references("m3u", &sheet_text(file, &meta, stop)?).into_iter().next()?;
+    clean_relative(&join_sheet_rel(Path::new(""), &first)?)?.pop()?.into_string().ok()
 }
 
 fn resolve_sheet_at(root: &ConfinedRoot, rel: &Path, track3: bool, depth: u8, stop: &impl Fn() -> bool) -> Option<ResolvedSource> {

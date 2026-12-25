@@ -111,8 +111,8 @@ pocket-ui OS and pocket-ui for Android), and for the Nintendo DS on the same han
 rendering sharpness: **Original** (N64 320×240, PSP 480×272, Dreamcast 640×480, PS1 ~320×240, DS 256×192 per screen) up to
 **2x**, **3x** or **4x**, offering only multipliers verified to run full speed on your hardware.
 
-- **Takes effect on next launch** (just like PS2/GameCube/Wii/Xbox; see [their Options](options-big.md)), saved per
-  console or per game via [Keep for](#keep-for) → This game.
+- **Applies when you go back to the game:** it restarts where you are ([Emulator](#emulator) has the details). In pocket-ui for
+  Android it takes effect on next launch. Saved per console or per game via [Keep for](#keep-for) → This game.
 - Defaults to the sharpest full-speed tier per console:
 
 | Handheld | Nintendo 64 | PSP | Dreamcast | PlayStation | Nintendo DS |
@@ -123,7 +123,7 @@ rendering sharpness: **Original** (N64 320×240, PSP 480×272, Dreamcast 640×48
   *(Other Android chips, H700, RK3566 and RK3326 omit this row: H700/Rockchip use ROCKNIX's emulators for N64/Dreamcast,
   PSP plays at its own 480×272 there, and PS1 Enhanced Resolution stays under [Emulator](#emulator).)*
 - The TrimUI Brick has no Resolution row either: N64 starts at its own 320×240 there, for full speed. For a sharper 640×480 picture
-  set **Native Resolution Factor** to 2x under [Emulator](#emulator) (busy scenes run slower).
+  set **Native Resolution Factor** to 2x under [Emulator](#emulator) (busy scenes run slower). It applies as soon as you go back to the game.
 - PS1 defaults to Original because 2x (Enhanced Resolution) can black out pause menus in a few titles (like Crash
   Bandicoot 2).
 - When this row is present, the duplicate resolution switch under Emulator is hidden to keep one clear place.
@@ -162,8 +162,8 @@ Shows more of the game at the sides, in 16:9:
 - The picture takes the 16:9 shape by itself (with the Dreamcast's starting scaling, Aspect). On a 4:3 or nearly square
   screen like the Mini V2's it gets black bars above and below instead.
 - Vertical arcade-style games stay as they are.
-- **Takes effect on next launch**, saved per console or per game via [Keep for](#keep-for) → This game. The Emulator
-  page's own widescreen switches are hidden to keep one clear place.
+- **Applies when you go back to the game**, like [Resolution](#resolution), saved per console or per game via
+  [Keep for](#keep-for) → This game. The Emulator page's own widescreen switches are hidden to keep one clear place.
 
 ### Starting values per console
 
@@ -188,7 +188,10 @@ Every console starts clean with no effect or frame. Turn on [Settings → Playin
 
 Pause menu → Options → **Emulator** exposes the active core's own tweaks (palettes, colour correction, accuracy hacks)
 while hiding desktop clutter. Open groups with A/Right, adjust with Left/Right, skip 5 values on long lists with L1/R1.
-Settings needing a restart note it right below; others apply when you resume.
+Most settings apply when you resume. A few are read by the core only when it starts, like the N64's internal resolution; their
+note says so. When you go back to the game, pocket-ui saves where you are, restarts the core and continues from there in a few
+seconds. **Load → From the start** begins the game again with the new settings. In RetroAchievements Hardcore, for games
+without save states, and in pocket-ui for Android, these settings apply the next time you start the game.
 For the Nintendo DS with melonDS, the renderer isn't listed: melonDS plays with its software renderer at its own size,
 because its OpenGL renderer draws some 3D textures wrong (an OpenGL renderer you picked there before stays). For sharper DS
 3D, use DSperate and

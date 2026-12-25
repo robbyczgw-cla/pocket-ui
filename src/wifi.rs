@@ -135,6 +135,16 @@ pub const SHARE_UID: u32 = 65534;
 /// Password, smbpasswd and username map, all written by pocket-ui.
 pub const SHARE_DIR: &str = "/storage/.config/pocket-ui/share";
 
+/// Whether this device has file sharing at all: Wi-Fi of ours, not Android, and on a card of our own an SMB server on it
+/// (`brick_profile::sharing_missing`). The one answer for every page, hint and button that names it or switches it.
+pub fn has_file_sharing() -> bool {
+    #[cfg(feature = "brick")]
+    if crate::brick_profile::sharing_missing() {
+        return false;
+    }
+    crate::device::current().has_wifi() && !crate::device::android_profile()
+}
+
 /// Exists in `SHARE_DIR` while the player wants file sharing on: it stays on across restarts and comes back by itself
 /// once Wi-Fi is up (`keep_sharing_on`), until it is switched off. pocket-ui's own setting; ROCKNIX's `samba.enabled`
 /// stays 0, as ROCKNIX would start its own Samba configuration before ours is in place.

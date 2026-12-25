@@ -789,8 +789,8 @@ impl BoxView {
         (self.painted, self.cost) = (Some(t0), t0.elapsed());
     }
 
-    /// The back alone, laid out into the whole of `c` without its scroll bar: the box's back at the case's own size, for
-    /// the box a finger turns on the lower screen (`box_spin`).
+    /// The generated 3D back, laid out without a scroll bar. A real print
+    /// goes directly into the texture instead of through this reader.
     pub fn paint_back_only(&mut self, c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs) {
         let rect = (0, 0, c.w, c.h);
         self.paint_back(c, text, d, pictures, inp, rect, false);
@@ -1262,14 +1262,23 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     if let Some(why) = &d.broken {
         y = crate::game_card::paint_problem(c, text, why, (inner_x, y + type_scale::grow(28) + 22, inner_w));
     }
-    // Where the player is, read from the game's own save (`case_knows`): right under the title, across the back, seen
-    // without scrolling, like a label with the save written on it. Already in the interface's language: painted as it is.
-    if let Some(card) = &d.progress_card {
-        y = crate::case_knows_card_paint::paint_card(c, text, card, d.case_art.as_deref(), (inner_x, y, inner_w), (ink, soft, paper));
-    } else if let Some(progress) = &d.progress {
-        y = paint_progress(c, text, progress, d, (inner_x, y + type_scale::grow(28) + 22, inner_w), ink, soft, paper);
+    // A printed back has a separate save insert. A generated back carries
+    // the same progress directly above its screenshots.
+    if real.is_none() || d.progress_achievements {
+        if let Some(card) = &d.progress_card {
+            y = crate::case_knows_card_paint::paint_card(c, text, card, d.case_art.as_deref(), (inner_x, y, inner_w), (ink, soft, paper));
+        } else if let Some(progress) = &d.progress {
+            y = paint_progress(c, text, progress, d, (inner_x, y + type_scale::grow(28) + 22, inner_w), ink, soft, paper);
+        }
     }
     // Two pictures: the screenshot and the title screen, or a plain screen in their place.
+    // A Living Box Back has no scroll. Keep photos and whole lines above
+    // the footer, leaving the full description and facts to the reader.
+    let fixed = !bar && y0 == 0;
+    let print = fixed && d.progress_card.is_some();
+    let margin = (pad / 2).clamp(6, 12);
+    let bottom = c.h - margin;
+    let fits = |baseline: i32| !print || baseline + pad <= bottom;
     let wide = inner_w >= 900;
     let shot_w = if wide { inner_w * 3 / 8 } else { (inner_w - pad) / 2 };
     let shot_h = shot_w * 3 / 4;
@@ -1285,9 +1294,8 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
         let w = if wide { shot_w } else { inner_w };
         let want_h = if wide { shot_h } else { shot_h * 2 / 3 };
         let hint = crate::platform::screenshot_hint();
-        let margin = (pad / 2).clamp(6, 12);
-        let avail = c.h - y - margin;
-        if !bar && !wide && y0 == 0 && avail < want_h {
+        let avail = bottom - y;
+        if (print || (fixed && !wide)) && avail < want_h {
             // Non-scrolling 3D box back: fit the empty-artwork placeholder cleanly into the remaining height above the
             // footer strip so its text is never clipped or washed out by the scroll fade.
             if fit_shot_text(text, hint, w, avail).is_some() {
@@ -1301,11 +1309,18 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
             paint_shot(c, text, (inner_x, y, w, want_h), None, inp.console, paper, hint);
             shots_bottom = y + want_h + caption;
             let desc_top = shots_bottom + pad + type_scale::grow(28) + 22 - type_scale::px(28) as i32;
-            if !bar && !wide && y0 == 0 && y + want_h <= c.h - margin && desc_top >= c.h {
+            if fixed && !wide && desc_top >= c.h {
                 clean_bottom = true;
             }
         }
     } else {
+        let shot_h = if print {
+            let room = if wide { (bottom - y - pad) / 2 } else { bottom - y };
+            shot_h.min(room - caption)
+        } else { shot_h };
+        if print && shot_h < type_scale::line(24, 8) {
+            return (c.h, true);
+        }
         for (i, (label, img)) in slots.iter().enumerate() {
             let (sx, sy) = if wide { (inner_x + if i == 1 { pad } else { 0 }, y + i as i32 * (shot_h + caption + pad)) } else { (inner_x + i as i32 * (shot_w + pad), y) };
             paint_shot(c, text, (sx, sy, shot_w, shot_h), *img, inp.console, paper, "No picture yet");
@@ -1317,6 +1332,9 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     let (tx, tw, mut ty) = if wide { (inner_x + shot_w + 2 * pad, inner_w - shot_w - 2 * pad, y) } else { (inner_x, inner_w, shots_bottom + pad) };
     let (about, credit) = about(d);
     ty += type_scale::grow(28) + 22;
+    if !fits(ty) {
+        return (c.h, true);
+    }
     // ScreenScraper's descriptions run long (up to 4000 characters): on a wide back they stop where the pictures do (six
     // lines at least; three under them on a narrow back), the whole text is on the page (SELECT), and the facts follow across the back, so they are in view
     // and nothing stands empty beside them when it scrolls. Other descriptions keep the back as it was.
@@ -1328,11 +1346,12 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
             let cut = compact && lines.len() > room as usize;
             let shown = if cut { room as usize } else { lines.len() };
             for (i, l) in lines.iter().take(shown).enumerate() {
+                if !fits(ty) { return (c.h, true); }
                 let l = if cut && i + 1 == shown { text.fit(Face::Body, 28, &format!("{l} …"), tw) } else { l.clone() };
                 text.draw(c, Face::Body, 28, tx, ty, ink, &l);
                 ty += line;
             }
-            if cut {
+            if cut && fits(ty) {
                 let more = text.fit(Face::Body, 24, "The whole text: SELECT", tw);
                 text.draw(c, Face::Body, 24, tx, ty, soft, &more);
                 ty += type_scale::line(24, 8);
@@ -1346,6 +1365,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     }
     if let Some(credit) = credit {
         for l in text.wrap(Face::Body, 24, &credit, tw) {
+            if !fits(ty) { return (c.h, true); }
             text.draw(c, Face::Body, 24, tx, ty, soft, &l);
             ty += type_scale::line(24, 8);
         }
@@ -1356,9 +1376,12 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     let across = !wide || compact;
     let (inner_x, inner_w) = if across { (inner_x, inner_w) } else { (tx, tw) };
     y = if across { ty.max(shots_bottom) + pad } else { ty + pad };
+    if !fits(y + pad + type_scale::grow(37) + 30 + row) {
+        return (c.h, true);
+    }
     c.rect(inner_x, y, inner_w, 2, mix(paper, ink, 50));
     y += pad + type_scale::grow(37);
-    let two = across && inner_w >= type_scale::wide(760, 28);
+    let two = !print && across && inner_w >= type_scale::wide(760, 28);
     let col_w = if two { (inner_w - pad) / 2 } else { inner_w };
     let key_w = type_scale::wide(170, 28).min(col_w / 2);
     let mut ly = y + 30;
@@ -1382,11 +1405,13 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     };
     if facts.is_empty() {
         for l in text.wrap(Face::Body, 28, "Not in the offline game list, so there are no facts to show.", col_w) {
+            if !fits(ly) { return (c.h, true); }
             text.draw(c, Face::Body, 28, inner_x, ly, soft, &l);
             ly += line;
         }
     }
     for (i, (k, v)) in facts.into_iter().enumerate() {
+        if !fits(ly) { return (c.h, true); }
         draw_key(c, text, inner_x, ly, key_w - gap, k);
         // A developer, series or genre the player has other games of: one line, its arrow, a pill when selected.
         if let Some(l) = i.checked_sub(first_fact).and_then(|f| d.links.iter().position(|(x, _)| *x == f)) {
@@ -1396,7 +1421,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
             ly += row;
             continue;
         }
-        let lines = text.wrap(Face::Body, 28, &v, col_w - key_w);
+        let lines = if print { vec![v] } else { text.wrap(Face::Body, 28, &v, col_w - key_w) };
         for (i, l) in lines.iter().take(2).enumerate() {
             // A word longer than the column (a long name) is shortened, not cut by the paper's edge.
             let l = if i == 1 && lines.len() > 2 { lines[1..].join(" ") } else { l.clone() };
@@ -1408,9 +1433,13 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     // Facts from ScreenScraper name it under them, unless its description above did already (`screenscraper_facts`).
     if d.from_screenscraper && !matches!(d.summary, Summary::ScreenScraper(_)) {
         for l in text.wrap(Face::Body, 24, crate::game_card_model::SCREENSCRAPER_CREDIT, col_w) {
+            if !fits(ly) { return (c.h, true); }
             text.draw(c, Face::Body, 24, inner_x, ly, soft, &l);
             ly += type_scale::line(24, 8);
         }
+    }
+    if print {
+        return (c.h, true);
     }
     let (rx, mut ry) = if two { (inner_x + col_w + pad, y + 30) } else { (inner_x, ly + pad) };
     text.draw(c, Face::Title, 37, rx, ry, soft, "Your game");
@@ -1772,7 +1801,8 @@ mod tests {
         );
 
         let cases = [
-            ("psx", Medium::Ps1, (540i32, 492i32), &ff7, crate::font_style::FontStyle::Barlow, true),
+            ("snes", Medium::Snes, (1232i32, 896i32), &ff7, crate::font_style::FontStyle::Barlow, true),
+            ("psx", Medium::Ps1, (540, 492), &ff7, crate::font_style::FontStyle::Barlow, true),
             ("gba", Medium::Gba, (532, 532), &pokemon, crate::font_style::FontStyle::Retro, true),
             ("gba", Medium::Gba, (560, 560), &pokemon, crate::font_style::FontStyle::Retro, true),
             ("psx", Medium::Ps1, (480, 430), &ff7, crate::font_style::FontStyle::Barlow, false),
@@ -1813,6 +1843,15 @@ mod tests {
             let small = ph < 520;
             let foot_h = type_scale::row(if small { 38 } else { 48 }, 24);
             let foot_y = b + ph - foot_h;
+
+            // A wide back also has facts beside the picture. No half line
+            // or faded glyph may touch the strip below either column.
+            if medium == Medium::Snes {
+                let paper = mix(look.color, 0x0c0c0e, 165);
+                for y in foot_y - 5..foot_y {
+                    assert!((b..w - b).all(|x| px[(y * w + x) as usize] == paper), "ink in the footer margin at {y}");
+                }
+            }
 
             // Find rows inside the body belonging to the dark empty-screenshot screen (`0x15171b`).
             let dark_rows: Vec<i32> = (b..foot_y)

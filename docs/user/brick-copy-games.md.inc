@@ -40,12 +40,14 @@ without the note are ones where games normally run fine; a handheld pocket-ui do
 
 ## The ways on Add games
 
-Settings → Games → **Add games** (and the first start's last step) has a row of tiles under the grid, one for each way your
-handheld can take games: **File sharing** and **From your phone**. Press Down from the last row of systems (or tap), choose with
-Left and Right, and press A to switch the one you chose on or off. Each tile says **On** or **Off**; the right side shows
-the address and password of file sharing. Without a connection, A on **File sharing** takes you to the Wi-Fi
-page. X still switches file sharing from anywhere on the page, and B goes back. A handheld without Wi-Fi has no file sharing
-or phone tile.
+Settings → Games → **Add games** (and the first start's last step) has the tile **From your phone** under the grid. Press **Y**
+anywhere on the page, or press Down from the last row of systems and then A, and scan the code with your phone. The page works in
+a computer's browser on the same Wi-Fi too. Without a connection, A takes you to the Wi-Fi page. B goes back. A handheld
+without Wi-Fi has no tile.
+
+This card has no file sharing, so your computer won't find a network folder for it. Copy BIOS files and the files of PortMaster
+games into `Roms` with the card in your computer, or send them with the [web companion](web-companion.md) (Settings →
+Connections → **Web companion**).
 
 On the Brick, phone and web transfers write at a limited speed to keep large wireless copies stable.
 For a large game collection, copying to the card from your computer is faster.

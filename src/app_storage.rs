@@ -664,7 +664,8 @@ impl App {
             // Never an empty list: what it would hold, in words.
             let (head, line) = match page.view {
                 View::Hidden => ("No hidden games", "Hide one from its card: X on a game, then Hide from the shelf."),
-                _ => ("No games on the SD card", "Add games over file sharing: Settings › Games › Add games."),
+                _ if pocket_ui::wifi::has_file_sharing() => ("No games on the SD card", "Add games over file sharing: Settings › Games › Add games."),
+                _ => ("No games on the SD card", "Add some in Settings › Games › Add games."),
             };
             self.text.draw(c, Face::Title, 37, pad + NU_BTN_PAD, top + 60 + type_scale::grow(37), pal().text, head);
             let mut y = top + 110 + type_scale::grow(37) + type_scale::grow(NU_SMALL);
@@ -737,7 +738,7 @@ impl App {
 
     // ---- snapshots ------------------------------------------------------------------------------------------------
 
-    /// `--snapshot storage[:<row>][:confirm|:health-wait|:health-errors|:health-readonly|:health-unknown|:low|:counting|:updating|:systems|:hidden|:hidden-empty|:done|:unreadable]`: the page
+    /// `--snapshot storage[:<row>][:confirm|:health-wait|:health-errors|:health-readonly|:health-unknown|:low|:counting|:updating|:systems|:systems-empty|:hidden|:hidden-empty|:done|:unreadable]`: the page
     /// with a made-up card (64 GB, 812 MB free with `low`), that row selected (0 = Free on the card), the second-A
     /// question, a list, or the line after a clean-up.
     pub(crate) fn storage_snapshot(&mut self, state: &str) -> bool {
@@ -762,7 +763,11 @@ impl App {
         };
         let mut page = StoragePage::new(roots.clone(), Vec::new(), hidden, storage::now());
         if mode != "counting" {
-            page.event(PageEvent::Measured(Box::new(demo_usage(&roots, mode == "low", mode == "unreadable"))));
+            let mut usage = demo_usage(&roots, mode == "low", mode == "unreadable");
+            if mode == "systems-empty" {
+                usage.systems.clear();
+            }
+            page.event(PageEvent::Measured(Box::new(usage)));
         }
         page.sel = row.min(page.rows().len() - 1);
         match mode {
@@ -773,6 +778,7 @@ impl App {
                 page.view = View::Systems;
                 page.sub_sel = 1;
             }
+            "systems-empty" => page.view = View::Systems,
             "hidden" | "hidden-empty" => page.view = View::Hidden,
             "done" => page.event(PageEvent::Cleaned(Cleanup::OldStates(6), Ok(2_140_000_000))),
             // The numbers of an earlier visit, a new walk out.

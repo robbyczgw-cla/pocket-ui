@@ -250,7 +250,7 @@ pub fn paint(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, rows: &[Row], s
         kit::row_value(c, text, value_px, c.w - left, base, &value, i == sel);
         hits.row(crate::touch::Area::new(kit::PAD, y, width, row_h - 4), i);
     }
-    hits.list(sel, rows.len(), 0.0, 0.0);
+    hits.list(sel, rows.len(), 0.0, row_h as f32);
     kit::scrollbar(c, top, visible as i32 * row_h, first, visible, rows.len());
 }
 

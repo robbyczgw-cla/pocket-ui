@@ -1,7 +1,8 @@
 //! Part of the pocket-ui binary: the App's half of the navigation explorer's record (`pocket_ui::nav_probe`,
 //! tests/nav_explorer.rs). After the test driver's `frame` or `nav` has painted a frame and `text::boxes::finish` has
 //! written its strings and marks, this adds where the App is (`@where`), the list the frame registered for touch (`@list`
-//! selected row and length, `@hit` each row's area), a fingerprint of the picture (`@hash`) and `@end`, which the
+//! selected row, length and pitch along x and y, `@hit` each row's area, `@press` an area that is a button's press, `@key` a key of the
+//! on-screen keyboard, `@screen` the size they are measured in), a fingerprint of the picture (`@hash`) and `@end`, which the
 //! explorer waits for. Only with `--test-driver` and `POCKETUI_NAV_PROBE`; nothing here runs otherwise.
 //!
 //! `@where` names the page as a player would point at it, without the selection: "settings:List Look", "setup:look
@@ -49,17 +50,31 @@ impl App {
         if self.settings_page == Some(super::SettingsPage::CardImport) && self.card_import_busy() {
             out += "@busy\tcard_import\n";
         }
+        if self.settings_page == Some(super::SettingsPage::Migrate)
+            && matches!(self.migration.step, super::app_migration::PageStep::Scanning | super::app_migration::PageStep::Importing { .. })
+        {
+            out += "@busy\tmigration\n";
+        }
         // The quick settings, the power menu and the Date and time page keep their own touch map: the App's is the covered
         // page's (the explorer took the Settings list's row under Date and time for the page's own, 2026-11-08).
         let covered = self.sys.is_open();
         if let Some((sel, len)) = self.hits.list_state().filter(|_| !covered) {
-            out += &format!("@list\t{sel}\t{len}\n");
+            let (px, py) = self.hits.pitch();
+            out += &format!("@list\t{sel}\t{len}\t{px:.0}\t{py:.0}\n");
         }
         for (a, t) in self.hits.targets().iter().filter(|_| !covered) {
-            if let Target::Row(i) = t {
-                out += &format!("@hit\t{}\t{}\t{}\t{}\t{i}\n", a.x, a.y, a.x + a.w, a.y + a.h);
-            }
+            let rect = format!("{}\t{}\t{}\t{}", a.x, a.y, a.x + a.w, a.y + a.h);
+            out += &match t {
+                Target::Row(i) => format!("@hit\t{rect}\t{i}\n"),
+                Target::Button(b) => format!("@press\t{rect}\t{b:?}\n"),
+                Target::Presses(b, n) => format!("@press\t{rect}\t{b:?} {n}\n"),
+            };
         }
+        for (a, row, col) in self.hits.keys().iter().filter(|_| !covered) {
+            out += &format!("@key\t{}\t{}\t{}\t{}\t{row}-{col}\n", a.x, a.y, a.x + a.w, a.y + a.h);
+        }
+        let screen = self.screen_size();
+        out += &format!("@screen\t{}\t{}\n", screen.0, screen.1);
         // FNV-1a over the pixels: whether two frames look the same.
         let hash = buf.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, p| (h ^ u64::from(*p)).wrapping_mul(0x0100_0000_01b3));
         out += &format!("@hash\t{hash:016x}\n@end\n");

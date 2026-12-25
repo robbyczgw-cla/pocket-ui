@@ -27,6 +27,7 @@ use crate::remote;
 use crate::settings::{Animations, Appearance, Art, Motion, ShelfOrder};
 use crate::system_ctl::SharedHw;
 use crate::timezone::{self, Guess};
+use crate::touch::{Area, HitMap, TapAction, Target};
 use crate::net_state::{NetState, Notice, NoticeKind, Radio, Scan, ScanError, Snapshot};
 use crate::wifi::{self, Entry, Network, Saved, Saving};
 
@@ -576,8 +577,6 @@ pub struct Setup {
     /// transfer being switched, and its last attempt having failed.
     ways_sel: usize,
     ways_focus: bool,
-    /// What the last Add games frame offers to touch (`register_touch`).
-    touch: std::cell::RefCell<Vec<(crate::touch::Area, Touch)>>,
     /// A thread is looking at file sharing (`look_sharing`): never `systemctl` on the UI thread.
     share_looking: bool,
     /// This device's file sharing password, once it exists.
@@ -656,9 +655,8 @@ pub struct Setup {
     pictures_painted: bool,
     cheat_data: Option<crate::cheat_data::Page>,
     extras_demo_online: Option<bool>,
-    extras_touch: std::cell::RefCell<crate::touch::HitMap>,
-    /// The rows of the last "Your games", "Your handheld", Real box pictures or "How cozy" frame, for a finger (`register_touch`, `row_taps`).
-    stage_touch: std::cell::RefCell<crate::touch::HitMap>,
+    /// The current step's rows, buttons and keyboard, in the coordinates it painted in.
+    stage_touch: std::cell::RefCell<HitMap>,
     /// Android's Home app row (`with_home_app`): None where there is no such row (Linux, an app without it); whether
     /// pocket-ui is the Home app now; and A on its row, once for the app, which asks Android (`take_home_app_ask`).
     home_app: Option<bool>,
@@ -975,10 +973,8 @@ impl Setup {
     fn press_screenscraper(&mut self, b: Button) {
         match b {
             Button::North if self.screenscraper.user.is_some() => {
+                // Keep showing the saved account until the App confirms the file was removed.
                 self.screenscraper_logout = true;
-                self.screenscraper.user = None;
-                self.screenscraper.line = None;
-                self.screenscraper.today = (0, 0);
             }
             // Off sends nothing, a sign-in neither: switch it on first.
             Button::North if self.screenscraper.on => self.step = Step::ScreenScraperLogin { user: None, kb: Keyboard::default() },
@@ -1093,9 +1089,12 @@ impl Setup {
         let streaming = self.streaming.map(|on| (ShelfSystem { id: "streaming".into(), name: "PC streaming".into(), games: 0 }, on));
         let fav_first = self.has_favourites_first().then(|| (ShelfSystem { id: "favourites_first".into(), name: "Favourites first".into(), games: 0 }, self.favourites_first.unwrap_or(false)));
         let rows = self.shelf.iter().map(|s| (s.clone(), !self.hidden.contains(&s.id))).chain(streaming).chain(fav_first);
+        let mut touch = self.stage_touch.borrow_mut();
+        touch.list(sel, self.shelf_rows(), 0.0, row as f32);
         for (k, (sys, shown)) in rows.enumerate().skip(first).take(visible) {
             let y = top + (k - first) as i32 * row;
             let selected = k == sel;
+            touch.row(Area::new(MARGIN, y, width, row - 8), k);
             crate::kit::shelf_row(c, MARGIN, y, width, row - 8, selected);
             let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else if shown { (pal().chalk, pal().dust) } else { (pal().dust, pal().off) };
             // The tick box.
@@ -1272,9 +1271,8 @@ impl Setup {
         match unread.as_slice() {
             [] => {
                 text.draw(c, Face::Title, 67, MARGIN, 140 - up, pal().chalk, "Add your games");
-                let d = crate::device::current();
-                let about = if !d.has_wifi() || crate::card_health::games_drive() || crate::device::android_profile() {
-                    // File sharing isn't the way, or not the only one (Android has none of ours): the right side says which is.
+                let about = if !wifi::has_file_sharing() || crate::card_health::games_drive() {
+                    // File sharing isn't the way, or not the only one: the right side says which is.
                     "One folder per system in roms."
                 } else {
                     "One folder per system in roms, or copy over Wi-Fi via file sharing."
@@ -1302,17 +1300,20 @@ impl Setup {
         let ways = self.ways();
         let ways_h = if ways.is_empty() { 0 } else { WAY_H + 10 };
         let grid_rows = ((c.h + up - 228 - 336 - ways_h) / (GRID_TILE_H + GRID_GAP)).clamp(1, 3) as usize;
-        self.touch.borrow_mut().clear();
         // The tiles are drawn to a fixed size: their type as on any other screen, also where a wide screen's page is
         // larger (`type_scale::wide_page`; their names ran into their folders).
-        if let Some(grid) = &self.grid {
+        let tiles = if let Some(grid) = &self.grid {
             let _tiles = crate::type_scale::drawing();
-            self.paint_grid(c, text, grid, 228 - up, width, grid_rows);
-        }
+            self.paint_grid(c, text, grid, 228 - up, width, grid_rows)
+        } else {
+            0
+        };
+        let selected = if self.ways_focus { tiles + self.ways_sel } else { self.grid.as_ref().map_or(0, |g| g.sel) };
+        self.stage_touch.borrow_mut().list(selected, tiles + ways.len(), 0.0, (GRID_TILE_H + GRID_GAP) as f32);
         let mut top = 228 - up + grid_rows as i32 * (GRID_TILE_H + GRID_GAP) + 6;
         if !ways.is_empty() {
             let _tiles = crate::type_scale::drawing();
-            self.paint_ways(c, text, &ways, top - 6, width, dots);
+            self.paint_ways(c, text, &ways, tiles, top - 6, width, dots);
             top += ways_h;
         }
         c.rect(MARGIN, top, width, 2, pal().keycap);
@@ -1323,27 +1324,33 @@ impl Setup {
         match ways.get(self.ways_sel).filter(|_| self.ways_focus) {
             // Android has no file sharing of ours: where the games go there, and the folder picker.
             _ if crate::device::android_profile() => self.paint_android_way(c, text, MARGIN + col_w + 40, top, col_w),
+            // Wi-Fi without an SMB server on the card: the phone page and the card, never a switch that does nothing.
+            _ if !wifi::has_file_sharing() && crate::phone_upload_page::offered() => self.paint_phone_way(c, text, MARGIN + col_w + 40, top, col_w),
             _ => self.paint_share(c, text, MARGIN + col_w + 40, top, col_w, dots),
         }
         // The "All systems" tile selected (not while the row of ways has the focus: then A is the way's, and a second
         // A pill pushed "Y From your phone" out of the bar before 0.9): whether its list is open.
         let more = all_systems_hint(self.grid.as_ref().and_then(Grid::selected), self.ways_focus, self.grid.as_ref().is_some_and(|g| g.expanded));
-        // Android has no file sharing of ours (the panel says where games go there, `paint_android_way`): no X for it.
-        let android = crate::device::android_profile();
-        let mut bar = games_hints(more, self.sharing && !android, self.ip.is_some() && !android);
+        // Without file sharing (Android, a card without an SMB server) the panel says where games go: no X for it.
+        let can_share = wifi::has_file_sharing();
+        let mut bar = games_hints(more, self.sharing && can_share, self.ip.is_some() && can_share);
         // A on the row of ways: what it does to the one selected.
         if let Some(label) = ways.get(self.ways_sel).filter(|_| self.ways_focus).map(|w| self.way_action(*w)) {
             bar.insert(0, ("A", label));
         }
-        let areas = hints(c, text, &bar);
-        self.touch.borrow_mut().extend(areas.into_iter().map(|(a, b)| (a, Touch::Hint(b))));
+        hints(c, text, &bar);
     }
 
     /// The row of ways under the grid: a tile each, the grid's own look; the selected one when the focus is here.
-    fn paint_ways(&self, c: &mut Canvas, text: &mut Text, ways: &[Way], y: i32, width: i32, dots: &str) {
+    fn paint_ways(&self, c: &mut Canvas, text: &mut Text, ways: &[Way], tiles: usize, y: i32, width: i32, dots: &str) {
         let n = ways.len() as i32;
         // Two columns of the grid wide while there are one or two, else the row shared out.
         let tile_w = if n <= 2 { (width - GRID_GAP * 3) / 4 * 2 + GRID_GAP } else { (width - GRID_GAP * (n - 1)) / n };
+        // One alone whose line is longer than that takes the whole row, which is free.
+        let tile_w = match ways {
+            [one] if text.width(Face::Body, 21, &self.way_state(*one, dots).1) > tile_w - 32 => width,
+            _ => tile_w,
+        };
         for (i, way) in ways.iter().enumerate() {
             let x = MARGIN + i as i32 * (tile_w + GRID_GAP);
             let selected = self.ways_focus && i == self.ways_sel;
@@ -1358,7 +1365,7 @@ impl Setup {
             if on {
                 tick(c, x + tile_w - 16 - 22, y + 14, 22, fg);
             }
-            self.touch.borrow_mut().push((crate::touch::Area::new(x, y, tile_w, WAY_H), Touch::Way(i)));
+            self.stage_touch.borrow_mut().row(Area::new(x, y, tile_w, WAY_H), tiles + i);
         }
     }
 
@@ -1390,7 +1397,7 @@ impl Setup {
     }
 
 
-    fn paint_grid(&self, c: &mut Canvas, text: &mut Text, grid: &Grid, top: i32, width: i32, rows_shown: usize) {
+    fn paint_grid(&self, c: &mut Canvas, text: &mut Text, grid: &Grid, top: i32, width: i32, rows_shown: usize) -> usize {
         const GAP: i32 = GRID_GAP;
         const TILE_H: i32 = GRID_TILE_H;
         let cols = grid.cols;
@@ -1404,6 +1411,7 @@ impl Setup {
             let (r, col) = ((i / cols - first_row) as i32, (i % cols) as i32);
             let (x, y) = (MARGIN + col * (tile_w + GAP), top + r * (TILE_H + GAP));
             let selected = i == grid.sel && !self.ways_focus;
+            self.stage_touch.borrow_mut().row(Area::new(x, y, tile_w, TILE_H), i);
             crate::kit::shelf_row(c, x, y, tile_w, TILE_H, selected);
             let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
             match tile {
@@ -1457,6 +1465,7 @@ impl Setup {
             let at = (track_h - thumb) * first_row as i32 / (rows - rows_shown) as i32;
             c.rect(x, top + at, 4, thumb, pal().dust);
         }
+        tiles.len()
     }
 
     /// Under the grid on the left: the selected system's folder, file types and BIOS.
@@ -1577,6 +1586,34 @@ impl Setup {
         }
     }
 
+    /// Under the grid on the right, where there is Wi-Fi but no file sharing (`wifi::has_file_sharing`): the phone page, which
+    /// a computer's browser opens too, and the card in a computer.
+    fn paint_phone_way(&self, c: &mut Canvas, text: &mut Text, x: i32, top: i32, w: i32) {
+        let (px, title) = text.fit_sizes(Face::Title, &[37, 32, 28, 24], PHONE_WAY_TITLE, w);
+        text.draw(c, Face::Title, px, x, top + 50, pal().chalk, &title);
+        // Both sentences whole and clear of the hint bar, the first line level with the folder's on the left: closer lines,
+        // then a smaller size, before the text comes near the bar.
+        let (first, bottom) = (top + 86, crate::kit::hint_bar_top(c.h) - 8);
+        let tries = [(24, 8), (24, 5), (22, 5), (20, 5), (18, 4)];
+        for (i, (px, lead)) in tries.into_iter().enumerate() {
+            let mut lines = text.wrap_prose(Face::Body, px, PHONE_WAY, w);
+            let second = lines.len();
+            lines.extend(text.wrap_prose(Face::Body, px, CARD_WAY, w));
+            let step = text.line_step(Face::Body, px, &lines, px as i32 + lead);
+            let gap = (bottom - 14 - first - (lines.len() as i32 - 1) * step).min(12);
+            if gap < 4 && i + 1 < tries.len() {
+                continue;
+            }
+            for (i, l) in lines.iter().enumerate() {
+                let y = first + i as i32 * step + if i >= second { gap.max(0) } else { 0 };
+                if y <= bottom {
+                    text.draw(c, Face::Body, px, x, y, pal().dust, l);
+                }
+            }
+            return;
+        }
+    }
+
     /// Under the grid on the right: file sharing, its address and login.
     fn paint_share(&self, c: &mut Canvas, text: &mut Text, x: i32, top: i32, w: i32, dots: &str) {
         let (status, color) = if self.sharing_busy {
@@ -1636,6 +1673,11 @@ impl Setup {
     }
 }
 
+
+/// Add games with Wi-Fi on a card without an SMB server (`Setup::paint_phone_way`): the ways that work there.
+const PHONE_WAY_TITLE: &str = "Copy games over Wi-Fi";
+const PHONE_WAY: &str = "Press Y for From your phone. It also works in a computer's browser.";
+const CARD_WAY: &str = "Or copy them into Roms on the SD card.";
 
 /// Add games without Wi-Fi and no other way, under "Connect to Wi-Fi first": what file sharing will do once there is an address.
 const SHARE_OFFLINE: &str = "Any computer on your Wi-Fi can then drop games straight into these folders.";
@@ -1851,34 +1893,10 @@ enum HandheldRow {
     Continue,
 }
 
-/// What a touch on Add games does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Touch {
-    Way(usize),
-    Hint(Button),
-}
-
-/// The ways on a `brick` build: as everywhere, without file sharing on a card that has no SMB server (the Brick's without
-/// one, BaseOS: `brick_profile::sharing_missing`).
-#[cfg(feature = "brick")]
-fn card_ways() -> Vec<Way> {
-    let mut ways = ways_for(crate::device::current().has_wifi());
-    if crate::brick_profile::sharing_missing() {
-        ways.retain(|w| *w != Way::Sharing);
-    }
-    ways
-}
-
-/// The ways this device offers: file sharing where there is Wi-Fi (connected or not: unconnected, it leads to the Wi-Fi
-fn ways_for(wifi: bool) -> Vec<Way> {
-    let mut ways = Vec::new();
-    if wifi {
-        ways.push(Way::Sharing);
-        if crate::phone_upload_page::offered() {
-            ways.push(Way::Phone);
-        }
-    }
-    ways
+/// The ways a Linux handheld offers: file sharing (`wifi::has_file_sharing`) and the phone page (`phone_upload_page::offered`),
+/// connected or not (unconnected, both lead to the Wi-Fi page).
+fn ways_for(sharing: bool, phone: bool) -> Vec<Way> {
+    [(Way::Sharing, sharing), (Way::Phone, phone)].into_iter().filter(|(_, there)| *there).map(|(w, _)| w).collect()
 }
 
 /// The first start's "Your games" without games, on a handheld with Wi-Fi and a second card slot. A computer can't read
@@ -2360,7 +2378,6 @@ impl Setup {
             sharing_busy: false,
             ways_sel: 0,
             ways_focus: false,
-            touch: Default::default(),
             share_looking: false,
             share_password: None,
             share_read_only: false,
@@ -2427,7 +2444,6 @@ impl Setup {
             pictures_painted: false,
             cheat_data: None,
             extras_demo_online: None,
-            extras_touch: Default::default(),
             stage_touch: Default::default(),
             home_app: None,
             home_app_ask: false,
@@ -4077,9 +4093,7 @@ impl Setup {
         Share { on: self.sharing, ip: self.ip.clone(), password: self.share_password.clone() }
     }
 
-    #[cfg(not(feature = "brick"))]
     fn ways(&self) -> Vec<Way> {
-        let d = crate::device::current();
         // Android's handheld view: no file sharing or phone page of ours (Android has its own ways in; the games are
         // read where they are), and Android's folder picker for a folder it doesn't find or can't read.
         if crate::device::android_profile() {
@@ -4089,14 +4103,8 @@ impl Setup {
                 vec![Way::Pick]
             };
         }
-        ways_for(d.has_wifi())
+        ways_for(wifi::has_file_sharing(), crate::phone_upload_page::offered())
     }
-
-    #[cfg(feature = "brick")]
-    fn ways(&self) -> Vec<Way> {
-        card_ways()
-    }
-
 
     /// The grid moves; Down from its last row goes on to the row of ways. True when the button was used.
     fn press_grid(&mut self, b: Button) -> bool {
@@ -4199,54 +4207,58 @@ impl Setup {
     }
 
 
-    /// A tap on a tile of the row of ways moves the selection there by `n` (0: the one that is, now with the focus).
-    pub fn ways_steps(&mut self, n: i32) {
-        self.wifi_pin = false;
-        if let Step::Extras { sel } = &mut self.step {
-            *sel = (*sel as i32 + n).clamp(0, extras_rows() as i32 - 1) as usize;
-            return;
-        }
-        // The first start's rows ("Your games", "Your handheld", "How cozy"): a tap selects the row.
-        if self.row_taps() {
-            let len = self.stage_touch.borrow().list_state().map_or(0, |(_, len)| len);
-            // "How cozy": the row under the levels is the list's last (`paint_cozy_extra`).
-            if let (Step::Cozy { sel }, Some(_)) = (&mut self.step, self.cozy_extra) {
-                let levels = crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now) + 1;
-                let at = if self.cozy_on_extra { levels } else { *sel };
-                let to = (at as i32 + n).clamp(0, levels as i32) as usize;
-                self.cozy_on_extra = to == levels;
-                *sel = if to == levels { self.cozy_start } else { to };
-                return;
-            }
-            if let Step::Found { sel } | Step::Handheld { sel } | Step::Cozy { sel } = &mut self.step {
-                *sel = (*sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
-            }
-            if let Step::Migrate(m) = &mut self.step {
-                if !m.running {
-                    m.sel = (m.sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
+    /// A list takes ordinary Up/Down steps. A grid needs the exact tile, and a pill changes
+    /// the row under the finger even when a different row had focus. Return the remaining
+    /// button action so the app applies previews, settings and confirmations as for the pad.
+    pub fn touch_tap(&mut self, hits: &HitMap, x: f32, y: f32) -> TapAction {
+        let action = hits.tap(x, y);
+        match self.step {
+            Step::Games => {
+                if let TapAction::Steps(n) = action {
+                    let Some((at, len)) = hits.list_state() else { return TapAction::Nothing };
+                    let tile = (at as i32 + n) as usize;
+                    let grid_len = len.saturating_sub(self.ways().len());
+                    if tile < grid_len {
+                        if let Some(grid) = &mut self.grid {
+                            grid.sel = tile;
+                            self.ways_focus = false;
+                        }
+                    } else {
+                        self.ways_sel = tile - grid_len;
+                        self.ways_focus = true;
+                    }
+                    return TapAction::Nothing;
                 }
             }
-            if let Step::Cards(cards) = &mut self.step {
-                cards.select((cards.choice() as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize);
+            Step::Look | Step::Welcome => {
+                // A button inside a row lies above it. Tapping the label or the active
+                // value only moves focus. Keep and Next have their own hint buttons.
+                for &(area, target) in hits.targets() {
+                    if let Target::Row(i) = target {
+                        if area.contains(x, y) {
+                            if matches!(self.step, Step::Look) {
+                                self.look_row = i;
+                            } else {
+                                self.welcome_row = i as u8;
+                            }
+                            if matches!(action, TapAction::Activate | TapAction::Steps(_)) {
+                                return TapAction::Nothing;
+                            }
+                            break;
+                        }
+                    }
+                }
             }
-            return;
+            _ => {}
         }
-        let len = self.ways().len();
-        if len > 0 {
-            self.ways_sel = (self.ways_sel as i32 + n).clamp(0, len as i32 - 1) as usize;
-            self.ways_focus = true;
-        }
+        action
     }
 
-    /// Whether the focus is on the row of ways (a tap on the selected tile then does it).
-    pub fn ways_focused(&self) -> bool {
-        self.ways_focus || matches!(self.step, Step::Extras { .. }) || self.row_taps()
-    }
-
-    /// The first start's pages whose rows a finger picks (`stage_touch`, on Android with the hint pills): "Your games" and
-    /// "Your handheld", the Real box pictures page and "How cozy should it be?".
-    fn row_taps(&self) -> bool {
-        self.only.is_none() && (matches!(self.step, Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } | Step::Cozy { .. }) || self.on_pictures_page())
+    pub fn keyboard(&mut self) -> Option<&mut Keyboard> {
+        match &mut self.step {
+            Step::ScreenScraperLogin { kb, .. } => Some(kb),
+            _ => None,
+        }
     }
 
     /// Your games › Real box pictures (`Mode::Pictures`) is open.
@@ -4254,81 +4266,50 @@ impl Setup {
         matches!(&self.step, Step::Cards(c) if c.mode == features::Mode::Pictures)
     }
 
-    /// Add games takes touch: its tiles of ways and its hints. On Android every step takes it (a phone or
-    /// a handheld without a pad couldn't leave the welcome): its hint pills are its buttons.
+    /// Android takes touch throughout setup. On Linux the games and downloads
+    /// pages and their children also take touch.
     pub fn takes_touch(&self) -> bool {
         self.takes_touch_on(crate::device::android_profile())
     }
 
     fn takes_touch_on(&self, android: bool) -> bool {
-        android || self.ways_take_touch()
+        android || matches!(self.step, Step::Games | Step::Extras { .. } | Step::ScreenScraperLogin { .. }
+            | Step::Ports | Step::PortsCard | Step::PortFiles(_))
     }
 
-    /// The steps with touch targets of their own (Add games' tiles of ways).
-    fn ways_take_touch(&self) -> bool {
-        matches!(self.step, Step::Games | Step::Extras { .. })
-    }
-
-    /// The last frame's touch targets, into the app's map: the ways as rows of a list, the hints as buttons.
-    pub fn register_touch(&self, hits: &mut crate::touch::HitMap) {
+    pub fn register_touch(&self, hits: &mut HitMap) {
         self.register_touch_on(hits, crate::device::android_profile());
     }
 
-    fn register_touch_on(&self, hits: &mut crate::touch::HitMap, android: bool) {
-        // Taken first, on every step: the keeping ends here (`kit::record_painted_hints`).
+    fn register_touch_on(&self, hits: &mut HitMap, android: bool) {
         let painted = crate::kit::take_painted_hints();
-        if let Step::Extras { sel } = self.step {
-            for &(area, target) in self.extras_touch.borrow().targets() {
-                match target {
-                    crate::touch::Target::Row(i) => hits.row(area, i),
-                    crate::touch::Target::Button(b) => hits.button(area, b),
-                    crate::touch::Target::Presses(b, n) => hits.presses(area, b, n),
+        if self.takes_touch_on(android) {
+            // The whole map belongs to this frame, including its swipe pitch and keys.
+            std::mem::swap(hits, &mut self.stage_touch.borrow_mut());
+            // The downloads page registers its own footer with the list.
+            if !matches!(self.step, Step::Extras { .. }) {
+                for (area, button) in painted {
+                    hits.button(area, button);
                 }
             }
-            hits.list(sel, extras_rows(), 0.0, 0.0);
-            return;
         }
-        // Only the step that takes touch: the other steps' frames would keep Add games' tiles in the map. On Android the
-        // other steps' hint pills, as this frame painted them, are their buttons.
-        if !self.ways_take_touch() {
-            if self.takes_touch_on(android) {
-                for (area, b) in painted {
-                    hits.button(area, b);
-                }
-                // "Your games" and "Your handheld": a tap on a row selects it, a second does it (`row_taps`).
-                if self.row_taps() {
-                    let rows = self.stage_touch.borrow();
-                    for &(area, target) in rows.targets() {
-                        if let crate::touch::Target::Row(i) = target {
-                            hits.row(area, i);
-                        }
-                    }
-                    // Keys inside a row ("How cozy"'s values on its row under the levels): after the rows, so a finger on
-                    // a value is that value's key and not the row's A (the map takes the newest target first).
-                    for &(area, target) in rows.targets() {
-                        if let crate::touch::Target::Button(b) = target {
-                            hits.button(area, b);
-                        }
-                    }
-                    if let Some((sel, len)) = rows.list_state() {
-                        hits.list(sel, len, 0.0, 0.0);
-                    }
-                }
-            }
-            return;
-        }
-        for (area, t) in self.touch.borrow().iter() {
-            match t {
-                Touch::Way(i) => hits.row(*area, *i),
-                Touch::Hint(b) => hits.button(*area, *b),
-            }
-        }
-        hits.list(self.ways_sel, self.ways().len(), 0.0, 0.0);
     }
 
-    /// X on the games step and on "Copy your game files": file sharing on or off, on a thread.
+    fn register_choices(&self, hits: features::Hits) {
+        let mut touch = self.stage_touch.borrow_mut();
+        if !hits.choices.is_empty() {
+            let pitch = hits.choices.get(1).map_or(0, |(area, _)| area.y - hits.choices[0].0.y);
+            touch.list(hits.sel, hits.choices.len(), 0.0, pitch as f32);
+            for (area, i) in hits.choices {
+                touch.row(area, i);
+            }
+        }
+    }
+
+    /// X on the games step and on "Copy your game files": file sharing on or off, on a thread. Nothing where the device has
+    /// none (`wifi::has_file_sharing`): the page said "Switching file sharing…" and fell back to off.
     fn switch_sharing(&mut self) {
-        if self.sharing_busy || self.share_looking || !(self.sharing || self.ip.is_some()) {
+        if !wifi::has_file_sharing() || self.sharing_busy || self.share_looking || !(self.sharing || self.ip.is_some()) {
             return;
         }
         self.sharing_busy = true;
@@ -4345,8 +4326,11 @@ impl Setup {
 
     /// File sharing and its password, looked at on a thread (`systemctl is-active smbd` and a file): a page that shows
     /// them opens at once and says "Looking at file sharing…" until the answer (`SetupEvent::Sharing`). A share that
-    /// is on is rebound to the current address there too.
+    /// is on is rebound to the current address there too. Nothing to look at where the device has none.
     fn look_sharing(&mut self) {
+        if !wifi::has_file_sharing() {
+            return;
+        }
         self.share_looking = true;
         let notify = self.notify.clone();
         std::thread::spawn(move || {
@@ -4360,6 +4344,9 @@ impl Setup {
 
     /// `--snapshot`: what `look_sharing` and `look_remote` would find, read here at once (never so in the running app).
     pub fn looked_now(&mut self) {
+        if matches!(self.step, Step::Games | Step::PortFiles(_)) {
+            self.ip = wifi::ip_now();
+        }
         if std::mem::take(&mut self.share_looking) {
             self.sharing = wifi::sharing_enabled();
             self.share_read_only = wifi::share_read_only();
@@ -4451,7 +4438,7 @@ impl Setup {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match &self.step {
             Step::Welcome => (0u8, crate::i18n::current(), self.welcome_row, self.welcome_lang_before, self.kids_wanted, crate::type_scale::get()).hash(&mut h),
-            Step::Look => (1u8, self.appearance, self.motion, self.look_row, self.animations_shown(), self.theme).hash(&mut h),
+            Step::Look => (1u8, self.appearance, self.motion, self.order, self.look_row, self.animations_shown(), self.theme).hash(&mut h),
             Step::Play { sel } => (15u8, sel).hash(&mut h),
             Step::Cozy { sel } => (16u8, sel, self.cozy_on_extra, self.cozy_extra.map(|i| crate::update_tour::value(&features::FEATURES[i], &self.switches))).hash(&mut h),
             Step::Buttons { .. } => (22u8, crate::type_scale::get(), crate::button_prompts::get(), crate::i18n::current()).hash(&mut h),
@@ -4468,7 +4455,7 @@ impl Setup {
             Step::Ports => (6u8, self.port_tab).hash(&mut h),
             Step::PortFiles(page) => (12u8, page.scroll()).hash(&mut h),
             Step::PortsCard => (20u8, self.card_sel).hash(&mut h),
-            Step::Games => (7u8, self.needs_android_files_access()).hash(&mut h),
+            Step::Games => (7u8, self.needs_android_files_access(), self.grid.as_ref().map(|g| (g.sel, g.expanded))).hash(&mut h),
             Step::Found { sel } => (19u8, sel, self.art == Art::Off, self.games_counted, self.screenscraper.on, self.needs_android_files_access()).hash(&mut h),
             Step::Migrate(m) => (
                 22u8,
@@ -5957,7 +5944,7 @@ impl Setup {
             // The grid moves and opens All systems; X switches file sharing; Y sends games from a phone.
             Step::Games if self.grid.as_mut().is_some_and(|g| g.press(b)) => {}
             Step::Games => match b {
-                Button::North if !crate::device::android_profile() => self.switch_sharing(),
+                Button::North => self.switch_sharing(),
                 Button::West if crate::phone_upload_page::offered() => self.open_phone(),
                 // The first start: Add more… is a page of "Your games", which counts again.
                 // Back on Add more…, the row it was opened from.
@@ -6069,16 +6056,10 @@ impl Setup {
         self.stage_touch.borrow_mut().clear();
         if let Step::Cards(cards) = &mut self.step {
             let hits = cards.paint(c, text);
-            // The Real box pictures page's rows take a finger as Your games' rows do (`row_taps`): a tap selects a kind,
-            // a second ticks it.
             if cards.mode == features::Mode::Pictures {
                 self.pictures_painted = true;
-                let mut touch = self.stage_touch.borrow_mut();
-                for &(area, i) in &hits.choices {
-                    touch.row(area, i);
-                }
-                touch.list(hits.sel, hits.choices.len(), 0.0, 0.0);
             }
+            self.register_choices(hits);
             return;
         }
         c.clear(pal().void);
@@ -6164,12 +6145,19 @@ impl Setup {
                 } else {
                     "You can change it later in Settings."
                 };
-                pill_row(c, text, top, "Language", &names, on, lang_note, label_w);
+                {
+                    let mut touch = self.stage_touch.borrow_mut();
+                    touch.list(self.welcome_row as usize, rows as usize, 0.0, 0.0);
+                    for i in 0..rows {
+                        touch.row(Area::new(MARGIN, top + i * (pill_h() + 15), c.w - 2 * MARGIN, pill_h()), i as usize);
+                    }
+                }
+                pill_row(c, text, &mut self.stage_touch.borrow_mut(), top, "Language", &names, on, lang_note, label_w);
                 self.paint_text_size(c, text, top + pill_h() + 15, label_w);
                 // Kids Mode: only the wish; its steps come after your games.
                 if kids_offered() {
                     let line = if self.kids_wanted { "Kids Mode is set up right after your games." } else { "A simple shelf for a child, set up after your games." };
-                    pill_row(c, text, top + 2 * (pill_h() + 15), "For a child", &["Off", "On"], usize::from(self.kids_wanted), line, label_w);
+                    pill_row(c, text, &mut self.stage_touch.borrow_mut(), top + 2 * (pill_h() + 15), "For a child", &["Off", "On"], usize::from(self.kids_wanted), line, label_w);
                 }
                 // The row Left/Right change: a bar in the margin beside it.
                 focus_bar(c, top + i32::from(self.welcome_row) * (pill_h() + 15), pill_h());
@@ -6198,21 +6186,18 @@ impl Setup {
                 // The row under the levels (`COZY_EXTRA`): its room is kept above the hint bar, the level's lines give it.
                 let thumb_h = crate::type_scale::row(44, 24) * 2;
                 let extra_h = if self.cozy_extra.is_some() { thumb_h + 8 } else { 0 };
-                // Its rows take a finger as Your games' rows do (`row_taps`): a tap selects a level, a second takes it.
+                // Its rows take a finger as Your games' rows do: a tap selects a level, a second takes it.
                 // With the focus on the row under them no level is lit (one focus on the page; A there takes no level).
                 let lit = if self.cozy_on_extra { usize::MAX } else { *sel };
-                let (hits, extra_top) = crate::cozy_level::paint(c, text, lit, self.cozy_as_now, extra_h);
-                let mut touch = self.stage_touch.borrow_mut();
-                for &(area, i) in &hits.choices {
-                    touch.row(area, i);
-                }
-                // The row under the levels takes a finger too: the list's last row.
-                let n = hits.choices.len();
+                let (mut hits, extra_top) = crate::cozy_level::paint(c, text, lit, self.cozy_as_now, extra_h);
                 if self.cozy_extra.is_some() {
-                    touch.row(crate::touch::Area::new(MARGIN, extra_top, c.w - 2 * MARGIN, thumb_h), n);
+                    let n = hits.choices.len();
+                    hits.choices.push((Area::new(MARGIN, extra_top, c.w - 2 * MARGIN, thumb_h), n));
+                    if self.cozy_on_extra {
+                        hits.sel = n;
+                    }
                 }
-                touch.list(if self.cozy_on_extra { n } else { hits.sel }, n + usize::from(self.cozy_extra.is_some()), 0.0, 0.0);
-                drop(touch);
+                self.register_choices(hits);
                 if let Some(i) = self.cozy_extra {
                     let (pills, now) = self.paint_cozy_extra(c, text, i, extra_top, thumb_h);
                     // With the row in focus a finger on a value is Left or Right (one step) and on the chosen one nothing
@@ -6234,7 +6219,7 @@ impl Setup {
                 self.paint_buttons(c, text);
             }
             Step::Play { sel } => {
-                features::paint_profiles(c, text, *sel, &self.profiles(), self.only == Some(Only::Play), &self.play_previews);
+                self.register_choices(features::paint_profiles(c, text, *sel, &self.profiles(), self.only == Some(Only::Play), &self.play_previews));
             }
             Step::ShelfSystems { sel } => self.paint_shelf_systems(c, text, *sel),
             Step::Wifi => {
@@ -6352,6 +6337,7 @@ impl Setup {
                 } else {
                     paint_keyboard_noted(c, text, kb, "Next", SCREENSCRAPER_ACCOUNT_NOTE);
                 }
+                crate::keyboard::register_touch(&mut self.stage_touch.borrow_mut(), kb, (c.w, c.h), user.is_none());
                 hints(c, text, &screenscraper_login_hints(user.is_some(), kb.text.is_empty(), kb.text.trim().is_empty()));
             }
             Step::Ports => self.paint_ports(c, text, &dots),
@@ -6939,7 +6925,7 @@ impl Setup {
             for i in first..first + visible {
                 touch.row(crate::touch::Area::new(MARGIN, top + (i - first) as i32 * row, width, row - 8), i);
             }
-            touch.list(sel, rows.len(), 0.0, 0.0);
+            touch.list(sel, rows.len(), 0.0, row as f32);
         }
         crate::kit::scrollbar(c, top, visible as i32 * row - 8, first, visible, rows.len());
         for (i, r) in rows.iter().enumerate().skip(first).take(visible) {
@@ -7116,7 +7102,7 @@ impl Setup {
             for i in first..first + visible {
                 touch.row(crate::touch::Area::new(MARGIN, rows_top + (i - first) as i32 * row, width, row - 8), i);
             }
-            touch.list(sel, rows.len(), 0.0, 0.0);
+            touch.list(sel, rows.len(), 0.0, row as f32);
         }
         crate::kit::scrollbar(c, rows_top, visible as i32 * row - 8, first, visible, rows.len());
 
@@ -7274,7 +7260,7 @@ impl Setup {
                 crate::kit::row_value(c, text, 24, MARGIN + width - 28, ry + (row - 8) / 2 + crate::type_scale::base(10, 24), &value, selected);
             }
         }
-        touch.list(sel, rows.len(), 0.0, 0.0);
+        touch.list(sel, rows.len(), 0.0, row as f32);
         drop(touch);
         let action = if rows.get(sel) == Some(&HandheldRow::HomeApp) { "Switch" } else { "Next" };
         hints(c, text, &[("A", action), ("B", "Back"), ("START", "Skip the rest")]);
@@ -7338,7 +7324,7 @@ impl Setup {
         }
         let north = (on_ss && (self.screenscraper.on || self.screenscraper.user.is_some())).then_some(if self.screenscraper.user.is_some() { "Sign out" } else { "Sign in" });
         let status = screenscraper_row().then(|| self.screenscraper_status_card(online));
-        crate::extras_page::paint(c, text, &mut self.extras_touch.borrow_mut(), &rows, at, (!online).then_some(offline),
+        crate::extras_page::paint(c, text, &mut self.stage_touch.borrow_mut(), &rows, at, (!online).then_some(offline),
             crate::extras_page::Footer { action, alert, remove, north,
                 // On ScreenScraper and the rows under it, all five stay in view together.
                 keep_to: (on_ss || on_picture.is_some()).then_some(SCREENSCRAPER_ROW + PICTURE_ROWS.len()),
@@ -7489,6 +7475,9 @@ impl Setup {
             let label = if self.ports.is_empty() { tab.label().to_string() } else { format!("{}  {}", tab.label(), self.tab_count(tab)) };
             let w = text.width(Face::Body, PORT_TAB, &label) + 40;
             let on = tab == self.port_tab;
+            if !on {
+                self.stage_touch.borrow_mut().button(Area::new(x, 152, w, tab_h), Button::Right);
+            }
             crate::retro::pill(c, x, 152, w, tab_h, tab_h / 2, if on { pal().label } else { pal().spine });
             text.draw(c, Face::Body, PORT_TAB, x + 20, 152 + tab_h / 2 + crate::type_scale::mid(PORT_TAB), if on { pal().ink } else { pal().dust }, &label);
             x += w + 12;
@@ -7527,10 +7516,12 @@ impl Setup {
         let visible = ((c.h - 130 - top) / row).max(1) as usize;
         let sel = self.port_sel[self.port_tab.index()].min(list.len() - 1);
         let first = sel.saturating_sub(visible / 2).min(list.len().saturating_sub(visible));
+        self.stage_touch.borrow_mut().list(sel, list.len(), 0.0, row as f32);
         for (k, &i) in list.iter().enumerate().skip(first).take(visible) {
             let port = &self.ports[i];
             let y = top + (k - first) as i32 * row;
             let selected = k == sel;
+            self.stage_touch.borrow_mut().row(Area::new(MARGIN, y, list_w, row - 6), k);
             crate::kit::shelf_row(c, MARGIN, y, list_w, row - 6, selected);
             let fg = if selected { pal().ink } else { pal().chalk };
             let side = if self.update_for(port) {
@@ -7662,9 +7653,15 @@ impl Setup {
         let sel = self.card_sel.min(items.len() - 1);
         let first = sel.saturating_sub(visible / 2).min(items.len().saturating_sub(visible));
         let w = c.w - 2 * MARGIN;
+        if self.card_busy.is_none() {
+            self.stage_touch.borrow_mut().list(sel, items.len(), 0.0, row as f32);
+        }
         for (k, item) in items.iter().enumerate().skip(first).take(visible) {
             let ry = top + (k - first) as i32 * row;
             let selected = k == sel;
+            if self.card_busy.is_none() {
+                self.stage_touch.borrow_mut().row(Area::new(MARGIN, ry, w, row - 6), k);
+            }
             crate::kit::shelf_row(c, MARGIN, ry, w, row - 6, selected);
             let side = match (item.ready(), selected) { (false, _) => pal().alert, (true, true) => pal().label_dust, (true, false) => pal().dust };
             paint_port_row(c, text, (MARGIN, ry, w, row - 6), &item.title(), item.label(), (if selected { pal().ink } else { pal().chalk }, side));
@@ -7728,6 +7725,7 @@ impl Setup {
         let toggle = port_files::Toggle::Here { busy: self.sharing_busy, dots: dots.to_string() };
         let Step::PortFiles(page) = &mut self.step else { return };
         page.paint(c, text, &share, &toggle);
+        page.register_scroll(&mut self.stage_touch.borrow_mut());
         let items = page.hints(&share, &toggle);
         hints(c, text, &items);
     }
@@ -8032,6 +8030,18 @@ impl Setup {
         };
         // The layouts focused: the bar beside their name, as beside a row of pills. For the navigation explorer the
         // layouts are one row from the pictures to the name.
+        {
+            let mut touch = self.stage_touch.borrow_mut();
+            touch.list(self.look_row, self.look_rows().len(), 0.0, 0.0);
+            touch.row(Area::new(0, y - 8, c.w, ph + 16), 0);
+            touch.row(Area::new(MARGIN, y + ph + 8, layouts_w, base + 4 - y - ph), 0);
+            // The neighbouring previews can be partly outside the screen.
+            for (left, right, button) in [(0, x - 28, Button::Left), (x + pw + 28, c.w, Button::Right)] {
+                if right > left {
+                    touch.button(Area::new(left, y - 8, right - left, ph + 16), button);
+                }
+            }
+        }
         crate::nav_probe::row(c, (MARGIN, y - 8, layouts_w, base + 12 - (y - 8)));
         if self.look_row == 0 {
             let cap = crate::type_scale::px(50) as i32 * 3 / 4;
@@ -8066,7 +8076,8 @@ impl Setup {
         let label_w = self.label_w(text);
         // Order is painted beside a name (`paint_order`): Settings › Look › Layout's title, the first start's layout name.
         let rows: Vec<LookRow> = self.look_rows()[1..].iter().copied().filter(|r| *r != LookRow::Order).collect();
-        for row in rows.iter() {
+        for (i, row) in rows.iter().enumerate() {
+            self.stage_touch.borrow_mut().row(Area::new(MARGIN, top, c.w - 2 * MARGIN, pill_h()), i + 2);
             let foot = self.paint_look_row(c, text, *row, top, label_w);
             if self.look_rows().get(self.look_row) == Some(row) {
                 focus_bar(c, top, pill_h());
@@ -8108,12 +8119,15 @@ impl Setup {
         if with_label {
             text.draw(c, Face::Body, px, start, base, pal().dust, label);
         }
+        let mut touch = self.stage_touch.borrow_mut();
+        touch.row(Area::new(start, row_top, right - start, h), 1);
         crate::retro::pill(c, x, row_top, total, h, h / 2, pal().keycap);
         x += 4;
         for (i, (n, w)) in names.iter().zip(&widths).enumerate() {
             if i == on {
                 crate::retro::pill(c, x, row_top + 4, *w, h - 8, (h - 8) / 2, pal().label);
             }
+            value_button(&mut touch, Area::new(x, row_top, *w, h), i, on);
             text.draw(c, Face::Body, px, x + pad / 2, base, if i == on { pal().ink } else { pal().chalk }, n);
             x += w;
         }
@@ -8135,20 +8149,20 @@ impl Setup {
             LookRow::Appearance => {
                 let names: Vec<&str> = Appearance::ALL.iter().map(|a| a.name()).collect();
                 let on = Appearance::ALL.iter().position(|a| *a == self.appearance).unwrap_or(0);
-                pill_row(c, text, top, "Appearance", &names, on, self.appearance.blurb(), label_w)
+                pill_row(c, text, &mut self.stage_touch.borrow_mut(), top, "Appearance", &names, on, self.appearance.blurb(), label_w)
             }
             // Barlow, Retro: as Settings › Look › Style, and every page in it from the next frame on.
             LookRow::Font => {
                 let now = crate::font_style::get();
                 let names: Vec<&str> = crate::font_style::FontStyle::ALL.iter().map(|f| f.label()).collect();
                 let on = crate::font_style::FontStyle::ALL.iter().position(|f| *f == now).unwrap_or(0);
-                pill_row(c, text, top, "Style", &names, on, now.blurb(), label_w)
+                pill_row(c, text, &mut self.stage_touch.borrow_mut(), top, "Style", &names, on, now.blurb(), label_w)
             }
             // Eleven unified themes are too many pills for a small screen: show the active one, Left/Right step on.
             LookRow::Colours => {
                 let theme = crate::palette::colours();
                 let shown = format!("‹ {} ›", theme.label());
-                pill_row(c, text, top, "Theme", &[shown.as_str()], 0, theme.blurb(), label_w)
+                pill_row(c, text, &mut self.stage_touch.borrow_mut(), top, "Theme", &[shown.as_str()], 0, theme.blurb(), label_w)
             }
         }
     }
@@ -8393,7 +8407,7 @@ impl Setup {
     fn paint_text_size(&self, c: &mut Canvas, text: &mut Text, top: i32, label_w: i32) {
         let on = self.large_text();
         let blurb = if on { "Bigger menus and game info, on every page." } else { "Bigger menus and game info. L2 switches it during setup." };
-        pill_row(c, text, top, "Text size", &["Normal", "Large"], usize::from(on), blurb, label_w);
+        pill_row(c, text, &mut self.stage_touch.borrow_mut(), top, "Text size", &["Normal", "Large"], usize::from(on), blurb, label_w);
     }
 
     /// The labels of the pill rows line up.
@@ -8847,7 +8861,13 @@ fn pill_window(widths: &[i32], on: usize, room: i32) -> (usize, usize) {
     }
 }
 
-fn pill_row(c: &mut Canvas, text: &mut Text, top: i32, label: &str, names: &[&str], on: usize, blurb: &str, label_w: i32) -> i32 {
+fn value_button(touch: &mut HitMap, area: Area, i: usize, on: usize) {
+    if i != on {
+        touch.presses(area, if i < on { Button::Left } else { Button::Right }, i.abs_diff(on) as u8);
+    }
+}
+
+fn pill_row(c: &mut Canvas, text: &mut Text, touch: &mut HitMap, top: i32, label: &str, names: &[&str], on: usize, blurb: &str, label_w: i32) -> i32 {
     // Two rows (the look step) are a little slimmer than the welcome step's one.
     let (h, px) = (if label_w > 0 { pill_h() } else { crate::type_scale::row(44, 24) }, 24u32);
     let base = top + h / 2 + crate::type_scale::mid(px);
@@ -8872,7 +8892,9 @@ fn pill_row(c: &mut Canvas, text: &mut Text, top: i32, label: &str, names: &[&st
     // off the screen): the names around the chosen one that fit, with "‹" and "›" where more lie beyond, as a value row says.
     let (from, to) = if widths.iter().sum::<i32>() + 8 <= room { (0, names.len()) } else { pill_window(&widths, on, room - 2 * (text.width(Face::Body, ppx, "‹") + 12)) };
     if from > 0 {
-        x += text.draw(c, Face::Body, ppx, x, pbase, pal().dust, "‹") + 12;
+        let arrow = text.draw(c, Face::Body, ppx, x, pbase, pal().dust, "‹") + 12;
+        touch.button(Area::new(x, top, arrow, h), Button::Left);
+        x += arrow;
     }
     crate::retro::pill(c, x, top, widths[from..to].iter().sum::<i32>() + 8, h, h / 2, pal().keycap);
     x += 4;
@@ -8880,12 +8902,21 @@ fn pill_row(c: &mut Canvas, text: &mut Text, top: i32, label: &str, names: &[&st
         if i == on {
             crate::retro::pill(c, x, top + 4, *w, h - 8, (h - 8) / 2, pal().label);
         }
+        if names.len() == 1 {
+            // Theme shows one value between two arrows.
+            touch.button(Area::new(x, top, w / 2, h), Button::Left);
+            touch.button(Area::new(x + w / 2, top, w - w / 2, h), Button::Right);
+        } else {
+            value_button(touch, Area::new(x, top, *w, h), i, on);
+        }
         text.draw(c, Face::Body, ppx, x + pad / 2, pbase, if i == on { pal().ink } else { pal().chalk }, n);
         x += w;
     }
     if to < names.len() {
         x += 4 + 8;
-        x += text.draw(c, Face::Body, ppx, x, pbase, pal().dust, "›") - 4;
+        let arrow = text.draw(c, Face::Body, ppx, x, pbase, pal().dust, "›");
+        touch.button(Area::new(x - 12, top, arrow + 12, h), Button::Right);
+        x += arrow - 4;
     }
     // A row of choices a player expects to reach and change (the explorer, `nav_probe`): its label and its pills.
     crate::nav_probe::row(c, (MARGIN, top, x + 4 - MARGIN, h));
@@ -9074,36 +9105,76 @@ fn untested_line(m: crate::device::Model, report_row: bool) -> String {
 #[cfg(test)]
 mod tests {
 
-    /// BaseOS ships no SMB server: Add games offers no file sharing tile on a Wi-Fi handheld there (it could only fail),
-    /// and does once a card brings one. Red before: only the Brick looked for the server.
+    /// A card with Wi-Fi and no SMB server: X on Add games and on "Copy your game files" said "Switching file sharing…" and
+    /// fell back to off. It does nothing there: no switch under way, no thread's answer, the same picture and hints. With a
+    /// server in the card it switches. In a process of its own per card: the device and the server are looked at once.
     #[cfg(feature = "brick")]
     #[test]
-    fn baseos_offers_file_sharing_only_with_an_smb_server() {
-        const CHILD: &str = "POCKETUI_TEST_BASEOS_SMB";
+    fn x_does_nothing_without_a_server() {
+        const CHILD: &str = "POCKETUI_TEST_SMB";
         if let Ok(want) = std::env::var(CHILD) {
+            let server = want == "yes";
             assert!(crate::device::current().has_wifi(), "a Wi-Fi board");
-            assert_eq!(card_ways().contains(&Way::Sharing), want == "yes", "{:?}", card_ways());
-            assert_eq!(crate::brick_profile::sharing_missing(), want != "yes");
+            assert_eq!(wifi::has_file_sharing(), server);
+            let port = Port { title: "Sprout".into(), dir: "sprout".into(), instructions: "Copy the game files into sprout/assets.".into(), needs_files: true, ..Default::default() };
+            for page in ["games", "port files"] {
+                let (sink, seen) = std::sync::mpsc::channel();
+                let sink = std::sync::Mutex::new(sink);
+                let (mut s, _hw) = setup(&format!("smb-{want}-{}", page.len()), "UTC", None);
+                s.notify = Arc::new(move |ev| {
+                    let _ = sink.lock().unwrap().send(matches!(ev, SetupEvent::Sharing { .. }));
+                });
+                match page {
+                    "games" => s = s.only(Only::Games),
+                    _ => s.open_port_files(&port),
+                }
+                assert_eq!(s.share_looking, server, "{page}: a look only where there is a server");
+                s.share_looking = false;
+                s.ip = Some("192.0.2.23".into());
+                let picture = |s: &mut Setup| {
+                    let mut buf = vec![0u32; 1024 * 768];
+                    let mut text = Text::new();
+                    let ((), drawn) = crate::text::boxes::capture_drawn(|| s.paint(&mut Canvas::new(&mut buf, 1024, 768), &mut text));
+                    (buf, drawn)
+                };
+                // The folders' count goes to the sink above: the page stands still without it.
+                s.counting = false;
+                let before = picture(&mut s);
+                assert_eq!(before.1.iter().any(|(_, _, t)| t == "X"), server, "{page}: an X hint only with a server: {:?}", before.1);
+                s.press(Button::North);
+                assert_eq!(s.sharing_busy, server, "{page}");
+                if !server {
+                    let after = picture(&mut s);
+                    assert_eq!(before.1, after.1, "{page}: the same words");
+                    assert!(before.0 == after.0, "{page}: the same picture");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    assert!(!seen.try_iter().any(|sharing| sharing), "{page}: nobody looked at a server that isn't there");
+                }
+            }
             return;
         }
-        for (smbd, want) in [(false, "no"), (true, "yes")] {
-            let dir = crate::testutil::TestDir::new(&format!("baseos-smb-{want}"));
-            std::fs::create_dir_all(dir.join("usr/bin")).unwrap();
-            if smbd {
-                std::fs::write(dir.join("usr/bin/smbd"), "#!/bin/sh\n").unwrap();
+        for (host, device) in [("baseos", "rg35xx-plus"), ("", "brick")] {
+            for want in ["no", "yes"] {
+                let dir = crate::testutil::TestDir::new(&format!("smb-{device}-{want}"));
+                std::fs::create_dir_all(dir.join("usr/bin")).unwrap();
+                if want == "yes" {
+                    std::fs::write(dir.join("usr/bin/smbd"), "#!/bin/sh\n").unwrap();
+                }
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["setup::tests::x_does_nothing_without_a_server", "--exact"])
+                    .env(CHILD, want)
+                    .env("POCKETUI_HOST", host)
+                    .env("POCKETUI_DEVICE", device)
+                    .env("POCKETUI_BRICK_STANDALONE", "1")
+                    .env("POCKETUI_HW_ROOT", &*dir)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && stdout.contains("1 passed"), "{device} {want}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
             }
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["setup::tests::baseos_offers_file_sharing_only_with_an_smb_server", "--exact"])
-                .env(CHILD, want)
-                .env("POCKETUI_HOST", "baseos")
-                .env("POCKETUI_DEVICE", "rg35xx-plus")
-                .env("POCKETUI_HW_ROOT", &*dir)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && stdout.contains("1 passed"), "{want}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
         }
     }
+
     /// Android's "Your games" with a card in and no games folder found says the card was seen and where the games go on it,
     /// never only the line about the device's own ROMs folder (Discord #testers 05.12.2026).
     #[test]
@@ -9719,7 +9790,7 @@ mod tests {
                             let mut px = vec![0u32; (w * h) as usize];
                             let mut c = Canvas::new(&mut px, w, h);
                             let mut text = Text::builtin().pinned_to(style);
-                            pill_row(&mut c, &mut text, 300, "Language", &names, on, "You can change it later in Settings.", label_w);
+                            pill_row(&mut c, &mut text, &mut HitMap::default(), 300, "Language", &names, on, "You can change it later in Settings.", label_w);
                             let (w, h) = (w as usize, h as usize);
                             let edge = (0..h).any(|y| (w - 8..w).any(|x| px[y * w + x] != 0));
                             assert!(!edge, "{style:?} {letters:?} {size:?} {w}x{h} label {label_w}, {} chosen: painted to the edge", names[on]);
@@ -9884,20 +9955,27 @@ mod tests {
 
     /// A tap on the first target of `want` in the frame just painted, as the app turns it into presses (`app_touch`):
     /// a key is that key, a row selects and a tap on the selected row is A. True when the first start ended.
-    fn tap(s: &mut Setup, want: crate::touch::Target) -> bool {
+    fn tap(s: &mut Setup, want: Target) -> bool {
+        assert!(s.takes_touch(), "{}: no touch", s.at());
+        tap_on(s, want, crate::device::android_profile())
+    }
+
+    fn tap_on(s: &mut Setup, want: Target, android: bool) -> bool {
         let mut px = vec![0u32; 1240 * 1080];
         s.paint(&mut Canvas::new(&mut px, 1240, 1080), &mut Text::builtin());
-        assert!(s.takes_touch(), "{}: no touch", s.at());
-        let mut hits = crate::touch::HitMap::default();
-        s.register_touch(&mut hits);
+        let mut hits = HitMap::default();
+        s.register_touch_on(&mut hits, android);
         let a = hits.targets().iter().find(|(_, t)| *t == want).map(|(a, _)| *a).unwrap_or_else(|| panic!("{}: no {want:?} in {:?}", s.at(), hits.targets()));
-        let done = match hits.tap((a.x + a.w / 2) as f32, (a.y + a.h / 2) as f32) {
+        let done = match s.touch_tap(&hits, (a.x + a.w / 2) as f32, (a.y + a.h / 2) as f32) {
             crate::touch::TapAction::Press(b) => s.press(b),
             crate::touch::TapAction::Activate => s.press(Button::East),
             crate::touch::TapAction::Steps(n) => {
-                s.ways_steps(n);
+                for _ in 0..n.unsigned_abs() {
+                    assert!(!s.press(if n < 0 { Button::Up } else { Button::Down }));
+                }
                 false
             }
+            TapAction::Nothing => false,
             other => panic!("{}: {want:?} did {other:?}", s.at()),
         };
         s.settle();
@@ -10488,10 +10566,10 @@ mod tests {
         let mut px = vec![0u32; 1024 * 768];
         s.paint(&mut Canvas::new(&mut px, 1024, 768), &mut Text::builtin());
         // A finger picks a kind as on Your games' rows (touch-only Android reached only the first).
-        assert!(s.row_taps() && s.stage_touch.borrow().list_state() == Some((0, 4)), "the four rows take a finger");
-        s.ways_steps(2);
+        assert_eq!(s.stage_touch.borrow().list_state(), Some((0, 4)), "the four rows take a finger");
+        assert!(!tap_on(&mut s, Target::Row(2), true));
         assert!(matches!(&s.step, Step::Cards(c) if c.choice() == 2), "a tap on Real box backs selects it");
-        s.ways_steps(-2);
+        assert!(!tap_on(&mut s, Target::Row(0), true));
         // B: Not now, back on the row, nothing taken.
         press(&mut s, &[Button::South]);
         assert!(matches!(s.step, Step::Found { sel: 3 }), "back on its row");
@@ -12671,21 +12749,22 @@ mod tests {
         if ways == 0 {
             // A test machine with neither Wi-Fi nor USB: Down stays in the grid.
             s.press(Button::Down);
-            assert!(!s.ways_focused());
+            assert!(!s.ways_focus);
             return;
         }
         for _ in 0..8 {
             s.press(Button::Down);
         }
-        assert!(s.ways_focused(), "Down past the last grid row");
+        assert!(s.ways_focus, "Down past the last grid row");
         s.press(Button::Right);
         s.press(Button::Down);
-        assert!(s.ways_focused(), "nothing below the row");
+        assert!(s.ways_focus, "nothing below the row");
         paint_it(&mut s);
         s.press(Button::Up);
-        assert!(!s.ways_focused());
-        s.ways_steps(0);
-        assert!(s.ways_focused(), "a tap on a tile selects it");
+        assert!(!s.ways_focus);
+        let way = s.grid.as_ref().unwrap().tiles().len();
+        assert!(!tap(&mut s, Target::Row(way)));
+        assert!(s.ways_focus, "a tap on a tile selects it");
         assert!(s.press(Button::South), "B leaves Add games from Settings");
     }
 
@@ -12964,6 +13043,48 @@ mod tests {
     }
 
     #[test]
+    fn portmaster_rows_tabs_and_file_instructions_work_by_touch() {
+        let mut s = ports_setup("ports-touch");
+        assert!(s.takes_touch());
+        assert!(!tap(&mut s, Target::Row(1)));
+        assert_eq!(s.selected_port().unwrap().title, "Celeste Classic");
+        assert!(s.port_busy.is_none());
+        assert!(!tap(&mut s, Target::Button(Button::Right)));
+        assert_eq!(s.selected_port().unwrap().title, "-SPROUT-");
+        assert!(!tap(&mut s, Target::Row(1)));
+        assert_eq!(s.selected_port().unwrap().title, "Arco");
+        assert!(!tap(&mut s, Target::Button(Button::North)));
+        assert_eq!(s.at(), "port files");
+        assert!(s.takes_touch());
+        let Step::PortFiles(page) = &mut s.step else { panic!("missing instructions") };
+        page.inst = "Copy the files to your game folder. ".repeat(120);
+        paint_it(&mut s);
+        let steps = s.stage_touch.borrow().clamp_steps(1);
+        assert_eq!(steps, 1);
+        assert!(!tap(&mut s, Target::Button(Button::Down)));
+        assert!(matches!(&s.step, Step::PortFiles(p) if p.scroll() == 1));
+        assert!(!tap(&mut s, Target::Button(Button::South)));
+        assert_eq!(s.at(), "ports: own files");
+        assert!(!tap(&mut s, Target::Button(Button::Right)));
+        assert_eq!(s.selected_port().unwrap().title, "Celeste Classic");
+    }
+
+    #[test]
+    fn portmaster_card_rows_select_only_while_idle() {
+        let mut s = ports_setup("ports-card-touch").with_ports_card_demo("found");
+        assert!(s.takes_touch());
+        assert!(!tap(&mut s, Target::Row(2)));
+        assert_eq!(s.card_sel, 2);
+        assert!(s.card_busy.is_none());
+        let mut busy = s.with_ports_card_demo("installing");
+        paint_it(&mut busy);
+        let mut hits = HitMap::default();
+        busy.register_touch(&mut hits);
+        assert!(hits.list_state().is_none());
+        assert!(hits.targets().iter().any(|(_, t)| *t == Target::Button(Button::South)));
+    }
+
+    #[test]
     fn the_browser_keeps_ports_that_need_your_files_in_a_list_of_their_own() {
         let mut s = ports_setup("ports-tabs");
         assert_eq!(s.at(), "ports");
@@ -13189,9 +13310,10 @@ mod hint_bars {
     #[test]
     fn add_games_offers_the_ways_the_device_has() {
         // Wi-Fi, connected or not (unconnected, file sharing leads to the Wi-Fi page), with and without USB transfer.
-        assert_eq!(ways_for(true), [Way::Sharing, Way::Phone], "USB file transfer not available: no tile for it");
+        assert_eq!(ways_for(true, true), [Way::Sharing, Way::Phone], "USB file transfer not available: no tile for it");
+        assert_eq!(ways_for(false, true), [Way::Phone], "Wi-Fi and no SMB server on the card: the phone page alone");
         // The RG28XX: no Wi-Fi, a second slot (a sentence, not a way) and maybe the cable.
-        assert_eq!(ways_for(false), [], "no Wi-Fi, no USB: the sentence about the card or the GAMES drive alone");
+        assert_eq!(ways_for(false, false), [], "no Wi-Fi, no USB: the sentence about the card or the GAMES drive alone");
         let de = crate::i18n::german();
         for line in ["File sharing", "Connect to Wi-Fi first", "Connect to Wi-Fi", "From your phone", "Or a computer's browser, same Wi-Fi", "On", "Off", "Switching…"] {
             assert!(de.translate(line).is_some(), "{line} has a German line");
@@ -13239,7 +13361,10 @@ mod hint_bars {
         assert_eq!(card.progress, None);
 
         let (base, _hw) = super::tests::setup("ss-card-off", "UTC", None);
-        let offline = base.only(Only::Extras).with_screenscraper(RowState::demo("signed"));
+        let mut offline = base.only(Only::Extras).with_screenscraper(RowState::demo("signed"));
+        offline.press_screenscraper(Button::North);
+        assert!(offline.take_ss_logout());
+        // Until the file is gone the player can still see the saved login and retry.
         let card = offline.screenscraper_status_card(false);
         assert_eq!(card.tone, Tone::Muted);
         assert_eq!(card.badge, "ScreenScraper · Offline");

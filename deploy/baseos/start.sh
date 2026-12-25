@@ -733,6 +733,15 @@ start_hdmi_watch() {
   HDMIPID=$!
 }
 while :; do
+  # Both screens use FB-0. Only a confirmed HDMI switch makes it a TV.
+  if [ "$HDMI_ACTIVE" = 1 ]; then
+    export POCKETUI_TV_OUTPUT=FB-0
+  else
+    unset POCKETUI_TV_OUTPUT
+  fi
+  # The shared /tmp survives a display restart. Drop the previous session's
+  # runtime seats before a game can resume, including a restart on the LCD.
+  rm -f "$VIEW/tmp/pocket-core.effective-players.json"
   say "starting pocket-ui ($DEVICE${HDMI_ACTIVE:+ hdmi=$HDMI_ACTIVE})"
   up; STARTED=${_up%.*}
   rm -f "$UI_PID_FILE"

@@ -1,4 +1,11 @@
 //! Shared file-name and disc-sheet rules; no storage enumeration or host services.
+
+/// A sheet's text: UTF-8, else Latin-1, as Windows tools write a cue with umlauts ("Müller.bin"): the lossy reading would
+/// report its file as missing.
+pub(crate) fn sheet_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect())
+}
+
 pub(crate) fn sheet_references(kind: &str, text: &str) -> Vec<String> {
     let lines = text.lines().map(|l| l.trim().trim_start_matches('\u{feff}')).filter(|l| !l.is_empty());
     match kind {

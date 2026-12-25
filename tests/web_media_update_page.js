@@ -8,6 +8,7 @@ const vm = require("vm");
 
 class El {
   constructor(tag, attrs, kids) {
+    if (attrs && "style" in attrs) throw new Error("the page's CSP drops style attributes");
     this.tag = tag;
     this.attrs = attrs || {};
     this.kids = [];
@@ -25,6 +26,8 @@ class El {
       if (k !== null && k !== undefined && k !== false) this.kids.push(k instanceof El ? k : String(k));
     }
   }
+  addEventListener(event, handler) { this[event] = handler; }
+  find(tag) { return [this, ...this.kids.filter(k => k instanceof El).flatMap(k => k.find(tag))].filter(k => k.tag === tag); }
   append(...k) { this.add(k); }
   replaceChildren(...k) { this.kids = []; this.textContent = ""; this.add(k); }
   get text() { return (this.attrs.text || "") + this.textContent + this.kids.map((k) => (k instanceof El ? k.text : k)).join(""); }
@@ -59,7 +62,7 @@ function run(data, lang = "en") {
   };
   ctx.window = ctx;
   ctx.PocketWeb = {
-    h,
+    h, t,
     $: (id) => (id === "version" ? versionSlot : null),
     api,
     post: async () => ({ ok: true }),
@@ -69,6 +72,10 @@ function run(data, lang = "en") {
     S,
   };
   vm.createContext(ctx);
+  if (data["/api/accounts"]) {
+    const accounts = require("path").join(require("path").dirname(process.argv[2]), "accounts.js");
+    vm.runInContext(fs.readFileSync(accounts, "utf8"), ctx);
+  }
   vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
   return { mod: ctx.PocketMediaUpdate, shown, versionSlot, moreTab, timers, location: ctx.location };
 }
@@ -85,6 +92,19 @@ const UP_TO_DATE = { current: "0.6.0", available: null, state: "up_to_date", che
     assert.ok(text.includes(want), want + " in " + text);
   }
   assert.strictEqual(p.moreTab.classList.contains("has-update"), false);
+
+  for (const signed_in of [false, true]) {
+    const accounts = {
+      retroachievements: { signed_in: false },
+      screenscraper: { available: true, enabled: false, signed_in, username: "Pine" },
+    };
+    p = run({ "/api/album": EMPTY_ALBUM, "/api/update": UP_TO_DATE, "/api/accounts": accounts });
+    await p.mod.moreView();
+    const card = [...p.shown.main.find("section"), ...p.shown.main.find("form")].find(el => el.attrs["aria-label"] === "ScreenScraper");
+    assert.ok(card.text.includes("Settings → Games → Box art & downloads"));
+    assert.strictEqual(card.find("input").length, 0);
+    assert.deepStrictEqual(card.find("button").map(b => b.text), signed_in ? ["Sign out"] : []);
+  }
 
   // 2. More hub with photos + screenshots + available update badge.
   p = run({

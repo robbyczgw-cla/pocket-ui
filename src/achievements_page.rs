@@ -178,10 +178,7 @@ pub fn masked(text: &str) -> String {
 
 /// Overwrites a string's bytes before it is dropped (the password).
 pub fn wipe(s: &mut String) {
-    let len = s.len();
-    s.clear();
-    s.extend(std::iter::repeat_n('\0', len));
-    s.clear();
+    zeroize::Zeroize::zeroize(s);
 }
 
 impl AchievementsPage {

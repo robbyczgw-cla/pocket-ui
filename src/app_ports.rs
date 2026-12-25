@@ -126,6 +126,7 @@ impl App {
     pub(crate) fn paint_port_files(&mut self, c: &mut Canvas) {
         let Some((mut page, share)) = self.port_files.take() else { return };
         page.paint(c, &mut self.text, &share, &Toggle::InSettings);
+        page.register_scroll(&mut self.hits);
         let hints = page.hints(&share, &Toggle::InSettings);
         self.paint_hint_row(c, &hints);
         self.port_files = Some((page, share));

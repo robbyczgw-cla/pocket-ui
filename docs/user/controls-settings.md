@@ -140,8 +140,8 @@ Opened via START on any PortMaster card ([Performance & fan](performance.md#port
 | Box art & downloads | Up / Down pick; A starts download or opens PortMaster; on Pictures, A or Left/Right cycles Box art / Box art and screenshots / Off. |
 | PortMaster games | Up / Down move; L1/R1 page; Left/Right switch Ready to play / Bring your own game files; A installs or removes; X shows file copy steps; B goes back. |
 | PortMaster on TrimUI, first use | A starts the optional runtime download (with progress/retry); B returns while download runs. MENU opens pause menu in a port. |
-| Copy your game files | Up / Down scroll; X toggles File sharing; A or B goes back. |
-| Add your games | D-pad navigates grid (L1/R1 jump 3 rows); A on **All systems** toggles full list; X toggles File sharing. |
+| Copy your game files | Up / Down scroll; X toggles File sharing (if your card has it); A or B goes back. |
+| Add your games | D-pad navigates grid (L1/R1 jump 3 rows); A on **All systems** toggles full list; X toggles File sharing (if your card has it); Y opens From your phone. |
 | Remote access (SSH) | A toggles SSH on/off; B goes back. |
 
 ## Touch screen
@@ -213,7 +213,7 @@ System → [Battery](settings-system.md#battery)) with a description under each 
 | Sleep | Saves your running game and suspends (same as default short press). |
 | Restart | Saves your running game, reboots and resumes right back in it. |
 | Power off | Saves your running game and shuts down cleanly. If the game hasn't closed after about 25 seconds (longer while it is still saving), the handheld stays on with the game: save it, then switch off again. |
-| Restart pocket-ui | Saves and closes the game, then restarts pocket-ui in a few seconds without rebooting the OS, handy if a menu ever looks stuck. |
+| Restart pocket-ui | Saves and closes the game, then restarts pocket-ui in a few seconds without rebooting the OS, handy if a menu ever looks stuck. It also reads your game folders afresh, so games you just copied to the card show up. |
 | Restart to boot menu | Reboots into the bootloader to switch back to Android (**Switch boot mode** → Android → **Start**). Where unavailable, explains the manual combo (Power off, then hold Vol Down + Power). |
 
 | Button | What it does |

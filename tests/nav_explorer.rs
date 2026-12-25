@@ -62,6 +62,16 @@ struct Frame {
     hints: Vec<(String, String)>,
     list: Option<(usize, usize)>,
     hits: Vec<(Rect, usize)>,
+    /// What a finger can press beside the rows: hint keys and other areas that are a button ("East", "Down 2"), and the
+    /// on-screen keyboard's keys ("1-0": row and column).
+    presses: Vec<(Rect, String)>,
+    keys: Vec<(Rect, String)>,
+    /// Where each hint of the bar stands, in the order of `hints`.
+    hint_rects: Vec<Rect>,
+    /// How far apart the list's rows are along x and y for a swipe (0: not that way).
+    pitch: (i32, i32),
+    /// The size `hits` and the rest are measured in.
+    screen: (i32, i32),
     hash: String,
     /// Which painter painted the frame, and the one `@where`'s page belongs to (`src/app_where.rs`); empty from a binary
     /// that doesn't say.
@@ -111,8 +121,11 @@ impl Frame {
                 match key {
                     "where" => f.at = rest.to_string(),
                     "busy" => f.busy = true,
-                    "list" => f.list = Some((n(0) as usize, n(1) as usize)),
+                    "list" => (f.list, f.pitch) = (Some((n(0) as usize, n(1) as usize)), (n(2), n(3))),
                     "hit" => f.hits.push(((n(0), n(1), n(2), n(3)), n(4) as usize)),
+                    "press" => f.presses.push(((n(0), n(1), n(2), n(3)), v.get(4).unwrap_or(&"").to_string())),
+                    "key" => f.keys.push(((n(0), n(1), n(2), n(3)), v.get(4).unwrap_or(&"").to_string())),
+                    "screen" => f.screen = (n(0), n(1)),
                     "hash" => f.hash = rest.to_string(),
                     "painted" => f.painted = rest.to_string(),
                     "painter" => f.painter = rest.to_string(),
@@ -135,6 +148,7 @@ impl Frame {
             } else if let Some(h) = s.strip_prefix(HINT) {
                 let (k, l) = h.split_once('\t').unwrap_or((h, ""));
                 f.hints.push((k.to_string(), l.to_string()));
+                f.hint_rects.push(r);
             } else if !s.starts_with('‹') && s != ">" && s != "<" && !s.trim().is_empty() {
                 f.strings.push((r, s.to_string()));
             }
@@ -222,6 +236,39 @@ impl Frame {
             (Some(a), Some(b)) => a.name == b.name || a.rect == b.rect,
             (a, b) => a.is_none() && b.is_none(),
         }
+    }
+
+    /// What a finger can't do on this page though a button can: a row without a touch area (or areas no list was named for,
+    /// which do nothing), a hint key that is no button, an area outside the screen. Empty: everything can be touched.
+    fn touch_gaps(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let touchable: Vec<&Rect> = self.hits.iter().map(|(r, _)| r).chain(self.presses.iter().map(|(r, _)| r)).chain(self.keys.iter().map(|(r, _)| r)).collect();
+        for r in &touchable {
+            if r.2 <= r.0 || r.3 <= r.1 || !inside(centre(r), &(0, 0, self.screen.0, self.screen.1)) {
+                out.push(format!("an area to touch is empty or off the {:?} screen: {r:?}", self.screen));
+            }
+        }
+        if !self.hits.is_empty() && self.list.is_none() {
+            out.push("rows are registered for touch but no list, so a tap on them does nothing".into());
+        }
+        let side_by_side = self.hits.windows(2).any(|w| w[0].0 .0 != w[1].0 .0);
+        if self.pitch.0 != 0 && self.hits.len() > 1 && !side_by_side {
+            out.push(format!("the rows stand below each other, but a sideways swipe steps them every {} pixels", self.pitch.0));
+        }
+        for r in self.rows.iter().chain(&self.focus) {
+            if !touchable.iter().any(|t| inside(centre(r), t)) {
+                let name = self.controls().into_iter().find(|c| overlap(&c.rect, r) > 0).map_or_else(|| format!("{r:?}"), |c| format!("“{}”", c.name));
+                out.push(format!("the row {name} can't be touched"));
+            }
+        }
+        for ((key, label), r) in self.hints.iter().zip(&self.hint_rects) {
+            if !keys_of(key).is_empty() && !self.presses.iter().any(|(p, _)| overlap(p, r) > 0) {
+                out.push(format!("the hint “{key} {label}” can't be touched"));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// The same as `other` to a player: the same page, words and focus (the picture is compared too while the clock stands).
@@ -533,7 +580,7 @@ impl Ui {
         // same-result worker can overtake a separately queued nav request.
         let mut commands: Vec<String> = keys.iter().map(|k| (*k).to_string()).collect();
         match commands.last_mut() {
-            Some(last) if matches!(last.as_str(), "up" | "down" | "left" | "right" | "a" | "b" | "x" | "y" | "l1" | "r1" | "l2" | "r2" | "home" | "select" | "start" | "power" | "volup" | "voldown") => *last = format!("nav-after {last}"),
+            Some(last) if matches!(last.as_str(), "up" | "down" | "left" | "right" | "a" | "b" | "x" | "y" | "l1" | "r1" | "l2" | "r2" | "home" | "select" | "start" | "f1" | "f2" | "power" | "volup" | "voldown") => *last = format!("nav-after {last}"),
             // Commands such as powermenu and leave are not pad presses.
             _ => commands.push("nav".into()),
         }
@@ -1098,6 +1145,12 @@ impl<'a> Explorer<'a> {
         if self.report.pages[&entry.at] > 1 {
             // Seen from another row: one walk per page.
             return;
+        }
+        // In Android's handheld view the finger reaches everything the pad does.
+        if self.profile.extra_env.contains(&("POCKETUI_ANDROID_PROFILE", "1")) {
+            for gap in touch_gaps_on(&entry) {
+                self.fail(gap);
+            }
         }
         if self.says_something {
             // What the page says of its own: not the clock, not a key or label of its hint bar, not its title (the top
@@ -1677,6 +1730,7 @@ const RG28XX: Profile = Profile { name: "rg28xx-640x480", device: "rg28xx", text
 const ODIN_2_MINI: Profile = Profile { name: "odin2mini", device: "odin2mini", text_size: "normal", extra_env: &[] };
 /// Android's handheld view on the Odin 2 Mini (android/handheld): the rows Android owns are gone (`device::ANDROID_HIDES`),
 /// the quick settings have Brightness, Volume and All apps (on the shelf).
+const ANDROID_SQUARE_LARGE: Profile = Profile { name: "android-square-720x720-large", device: "rgrotate", text_size: "large", extra_env: &[("POCKETUI_ANDROID_PROFILE", "1")] };
 const ANDROID_ODIN: Profile = Profile { name: "android-odin2mini", device: "odin2mini", text_size: "normal", extra_env: &[("POCKETUI_ANDROID_PROFILE", "1")] };
 
 /// A row of two lines that start at the same x is named by its top line, whichever first letter's ink starts a pixel
@@ -2411,6 +2465,496 @@ fn the_updates_page_in_android_s_handheld_view_by_the_pad_in_every_language() {
 #[test]
 fn every_category_and_row_by_the_pad_at_1280x720() {
     every_category_by_r1_l1_and_every_row_by_the_dpad(SMART_PRO);
+}
+
+// ---- touch in Android's handheld view ----------------------------------------------------------------------------------
+
+/// A finger in the middle of `r`, then the settled frame.
+fn tap(ui: &mut Ui, f: &Frame, r: &Rect) -> Frame {
+    let (x, y) = centre(r);
+    ui.last_settled = None;
+    ui.send(&format!("tap {:.4} {:.4}", x as f32 / f.screen.0 as f32, y as f32 / f.screen.1 as f32)).unwrap();
+    ui.settled(&[]).unwrap()
+}
+
+/// A finger on the row named `name`, wherever the selection is.
+fn tap_row(ui: &mut Ui, f: &Frame, name: &str) -> Frame {
+    let row = f.controls().into_iter().find(|c| c.name.starts_with(name)).unwrap_or_else(|| panic!("no row {name:?} on {}:\n{}", f.at, f.text()));
+    tap(ui, f, &row.rect)
+}
+
+/// A finger on the hint key `key` of the bar.
+fn tap_hint(ui: &mut Ui, f: &Frame, key: &str) -> Frame {
+    let i = f.hints.iter().position(|(k, _)| k == key).unwrap_or_else(|| panic!("no hint {key} on {}: {:?}", f.at, f.hints));
+    tap(ui, f, &f.hint_rects[i])
+}
+
+/// What the row named `name` says beside its name.
+fn row_value(f: &Frame, name: &str) -> String {
+    let row = f.controls().into_iter().find(|c| c.name.starts_with(name)).unwrap_or_else(|| panic!("no row {name:?} on {}:\n{}", f.at, f.text()));
+    f.strings.iter().filter(|(r, s)| inside(centre(r), &row.rect) && *s != row.name).map(|(_, s)| s.clone()).collect::<Vec<_>>().join(" ")
+}
+
+/// Settings opened on a page by the pad: the category, then the row.
+fn open_settings(ui: &mut Ui, category: &str, row: &str) -> Frame {
+    if ui.settled(&[]).unwrap().at.ends_with(" / notice") {
+        ui.settled(&["b"]).unwrap();
+    }
+    ui.settled(&["start"]).unwrap();
+    open_category(ui, category);
+    open_named(ui, row)
+}
+
+/// A handheld without its pad has only the screen: Updates answered no tap on a row, so the update channel took a borrowed
+/// controller to change. Every row by the finger alone: the first tap selects it and shows what it is about, the second does
+/// it, as on every list; both switches and the channel go there and back, and the question before an install can be left.
+#[test]
+fn every_row_of_updates_works_by_touch() {
+    let card = Card::new(&ANDROID_ODIN);
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[("POCKETUI_UPDATE_HINT", "99.0.0")]);
+    let mut f = open_settings(&mut ui, "System", "Updates");
+    assert_eq!(f.at, "settings:Updates");
+    assert_eq!(f.touch_gaps(), Vec::<String>::new());
+    // The offer is selected when the page opens: one tap asks.
+    assert_eq!(f.focused().as_deref(), Some("Install pocket-ui 99.0.0"));
+    let ask = tap_row(&mut ui, &f, "Install pocket-ui 99.0.0");
+    assert_eq!(ask.focused().as_deref(), Some("Install now"), "{}", ask.text());
+    assert_eq!(ask.touch_gaps(), Vec::<String>::new());
+    let later = tap_row(&mut ui, &ask, "Later");
+    assert_eq!(later.focused().as_deref(), Some("Later"));
+    let back = tap_row(&mut ui, &later, "Later");
+    assert!(back.controls().iter().any(|c| c.name.starts_with("Install pocket-ui")), "Later leaves the question:\n{}", back.text());
+    f = back;
+    for (row, values) in [("Check for updates automatically", ["On", "Off"]), ("Send anonymous", ["On", "Off"]), ("Update channel", ["Stable", "Beta"])] {
+        assert_eq!(row_value(&f, row), values[0], "{row} at first");
+        f = tap_row(&mut ui, &f, row);
+        assert!(f.focused().is_some_and(|n| n.starts_with(row)), "{row}: the first tap selects, not {:?}", f.focused());
+        assert_eq!(row_value(&f, row), values[0], "{row}: and changes nothing");
+        for want in [values[1], values[0]] {
+            f = tap_row(&mut ui, &f, row);
+            assert_eq!(f.at, "settings:Updates");
+            assert_eq!(row_value(&f, row), want, "{row}: a tap on the selected row changes it");
+        }
+    }
+    let checked = tap_row(&mut ui, &f, "Check again");
+    let checked = tap_row(&mut ui, &checked, "Check again");
+    assert_eq!(checked.at, "settings:Updates");
+    assert_eq!(tap_hint(&mut ui, &checked, "B").at, "settings:List System", "the hint keys are buttons");
+}
+
+/// The card a player had in, All files access given, and Artwork storage said "No microSD card found": Android refuses the
+/// listing of /storage on many devices, and mounts some cards under a label. Such a card, reported by Android, is offered; a
+/// finger on the row goes there and back, and the Move key puts the artwork on it.
+#[test]
+fn artwork_storage_finds_a_card_only_android_names_and_moves_there_by_touch() {
+    let card = Card::new(&ANDROID_ODIN);
+    let sd = card.path().join("volumes/SDCARD1");
+    std::fs::create_dir_all(&sd).unwrap();
+    let art = card.path().join("run-1/data/covers/gba/A.png");
+    std::fs::create_dir_all(art.parent().unwrap()).unwrap();
+    std::fs::write(&art, vec![7u8; 4096]).unwrap();
+    // /storage itself can't be listed.
+    let closed = card.path().join("no-listing");
+    let env = [("POCKETUI_ANDROID_STORAGE", closed.to_str().unwrap()), ("POCKETUI_ANDROID_VOLUMES", sd.to_str().unwrap())];
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &env);
+    let mut f = open_settings(&mut ui, "System", "Artwork storage");
+    assert_eq!(f.at, "settings:Artwork storage");
+    assert!(!f.text().contains("No microSD card found"), "{}", f.text());
+    let row = "Keep artwork on";
+    for want in ["microSD card", "Internal storage", "microSD card"] {
+        assert_eq!(f.touch_gaps(), Vec::<String>::new());
+        f = tap_row(&mut ui, &f, row);
+        assert!(row_value(&f, row).contains(want), "a tap on the row goes to {want}: {}", row_value(&f, row));
+        assert!(art.exists(), "stepping the row moves nothing");
+    }
+    tap_hint(&mut ui, &f, "A");
+    let moved = sd.join("pocket-ui-media/covers/gba/A.png");
+    ui.wait(|| moved.exists() && !art.exists(), "the artwork on the card").unwrap();
+    assert_eq!(std::fs::read(&moved).unwrap(), vec![7u8; 4096]);
+
+    // Without a card the page says so, and nothing pretends to be a choice.
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 2, &env[..1]);
+    let f = open_settings(&mut ui, "System", "Artwork storage");
+    assert!(f.text().contains("No microSD card found"), "{}", f.text());
+}
+
+/// An on-screen keyboard by the finger alone: every key types where it is touched, and the keys of the bar are buttons. The
+/// sign-in to RetroAchievements and the address of a RomM server took no touch at all, not even to go back.
+#[test]
+fn the_on_screen_keyboards_type_by_touch() {
+    let card = Card::new(&ANDROID_ODIN);
+    // The sign-in asks for a network first: a made-up one.
+    executable(&card.path().join("bin/ip"), "#!/bin/sh\necho '1: lo    inet 192.0.2.5/24 scope global lo'\n");
+    let net = card.path().join("net");
+    std::fs::create_dir_all(net.join("lo")).unwrap();
+    let online = [("POCKETUI_NET_CLASS", net.to_str().unwrap()), ("POCKETUI_WIFI_IFACE", "lo")];
+    for (run, (category, page, row, typed)) in [("Playing", "RetroAchievements", "Sign in", "Hi2"), ("Games", "RomM", "Server", "Hi2")].into_iter().enumerate() {
+        let mut ui = Ui::start(&card, &ANDROID_ODIN, true, run + 1, &online);
+        let list = open_settings(&mut ui, category, page);
+        let mut f = tap_row(&mut ui, &list, row);
+        if f.keys.is_empty() {
+            f = tap_row(&mut ui, &f, row);
+        }
+        assert_eq!(f.keys.len(), 45, "{page}: every key can be touched:\n{}", f.text());
+        assert_eq!(f.touch_gaps(), Vec::<String>::new(), "{page}");
+        let key = |f: &Frame, at: &str| f.keys.iter().find(|(_, k)| k == at).unwrap().0;
+        // Shift, "h", "i", "2".
+        for at in ["4-0", "2-5", "1-7", "0-1"] {
+            let r = key(&f, at);
+            f = tap(&mut ui, &f, &r);
+        }
+        assert!(f.strings.iter().any(|(_, s)| s == typed), "{page}: “{typed}” is in the field:\n{}", f.text());
+        for _ in 0..typed.len() + 1 {
+            f = tap_hint(&mut ui, &f, "B");
+        }
+        assert!(f.keys.is_empty(), "{page}: B on an empty field goes back:\n{}", f.text());
+    }
+
+    // All apps has the search's keyboard, with a last row of its own: Space, Delete, Done.
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 3, &[(pocket_ui::android_games::APPS_ENV, ANDROID_APPS)]);
+    open_settings(&mut ui, "Games", "Ports & apps");
+    let apps = ui.settled(&["x"]).unwrap();
+    assert_eq!(apps.at, "settings:All apps");
+    let mut f = ui.settled(&["x"]).unwrap();
+    assert_eq!(f.touch_gaps(), Vec::<String>::new(), "All apps' search");
+    for at in ["1-4", "1-8", "1-8", "4-1", "4-2"] {
+        let r = f.keys.iter().find(|(_, k)| k == at).unwrap_or_else(|| panic!("no key {at}: {:?}\n{}", f.keys, f.text())).0;
+        f = tap(&mut ui, &f, &r);
+    }
+    assert!(f.keys.is_empty(), "Done closes the keyboard:\n{}", f.text());
+    assert!(f.text().contains("Tower Quest") && !f.text().contains("Pixel Racer"), "the apps with “to”:\n{}", f.text());
+}
+
+fn swipe(ui: &mut Ui, f: &Frame, rows: i32) -> Frame {
+    assert!(f.pitch.1 > 0 && f.pitch.0 == 0, "{}: vertical list {:?}", f.at, f.pitch);
+    let command = if rows == 0 {
+        "swipe 0.8 0.5 0.2 0.5".to_string()
+    } else {
+        let dy = rows as f32 * f.pitch.1 as f32 * 1.1 / f.screen.1 as f32;
+        format!("swipe 0.5 0.5 0.5 {}", 0.5 - dy)
+    };
+    ui.settled(&[&command]).unwrap()
+}
+
+fn tap_label(ui: &mut Ui, f: &Frame, name: &str) -> Frame {
+    let (r, _) = f.strings.iter().find(|(_, s)| s == name).unwrap_or_else(|| panic!("missing {name}: {}", f.text()));
+    tap(ui, f, r)
+}
+
+/// Visit each row by touch, including rows first revealed by scrolling. A tap
+/// away from the selection must move the painted highlight and leave the page open.
+fn touch_rows(ui: &mut Ui, mut f: Frame) -> Frame {
+    let (at, count) = f.list.expect("a list");
+    assert!(count > 1, "{}", f.text());
+    assert_eq!(swipe(ui, &f, 0).list, f.list, "sideways on {}", f.at);
+    let step = if at == 0 { 1 } else { -1 };
+    let scrolled = swipe(ui, &f, step);
+    assert_eq!(scrolled.list, Some(((at as i32 + step) as usize, count)), "swipe on {}", f.at);
+    f = swipe(ui, &scrolled, -step);
+    for i in (0..count).cycle().skip(at + 1).take(count) {
+        while !f.hits.iter().any(|(_, k)| *k == i) {
+            let from = f.list.unwrap().0;
+            let direction = (i as i32 - from as i32).signum();
+            assert_ne!(direction, 0, "{}: missing row {i}", f.at);
+            f = swipe(ui, &f, direction);
+            assert_eq!(f.list, Some(((from as i32 + direction) as usize, count)), "swipe to row {i} on {}", f.at);
+        }
+        let r = f.hits.iter().find(|(_, k)| *k == i).unwrap().0;
+        if f.list.unwrap().0 != i {
+            let next = tap(ui, &f, &r);
+            assert_eq!(next.at, f.at);
+            f = next;
+        }
+        assert_eq!(f.list, Some((i, count)), "row {i}: {}", f.text());
+        let selected = f.hits.iter().find(|(_, k)| *k == i).unwrap().0;
+        assert!(f.focus.iter().any(|r| inside(centre(&selected), r)), "{}: focus on {i}", f.at);
+        assert!(f.touch_gaps().is_empty(), "{}: {:?}", f.at, f.touch_gaps());
+    }
+    f
+}
+
+#[test]
+fn setup_welcome_and_first_look_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let welcome = open_settings(&mut ui, "Help & tools", "First-start setup");
+        let (other, back) = if profile.text_size == "large" { ("Normal", "Large") } else { ("Large", "Normal") };
+        let resized = tap_label(&mut ui, &welcome, other);
+        assert!(resized.list.is_some_and(|(sel, _)| sel == 1));
+        assert_ne!(resized.hash, welcome.hash);
+        let restored = tap_label(&mut ui, &resized, back);
+        let games = tap_hint(&mut ui, &restored, "A");
+        assert_eq!(games.at, "setup:your games");
+        let games = touch_rows(&mut ui, games);
+        let mut look = tap_row(&mut ui, &games, "Next");
+        if look.at == "setup:your handheld" {
+            look = tap_hint(&mut ui, &look, "A");
+        }
+        assert_eq!(look.at, "setup:look");
+        assert!(look.touch_gaps().is_empty(), "{:?}", look.touch_gaps());
+        for (row, label) in [(1, "By series"), (2, "Retro"), (3, "Theme"), (4, "Light")] {
+            look = tap_label(&mut ui, &look, label);
+            assert_eq!(look.list, Some((row, 5)), "{label}");
+        }
+        let cozy = tap_hint(&mut ui, &look, "A");
+        assert_eq!(cozy.at, "setup:how cozy");
+        let cozy = touch_rows(&mut ui, cozy);
+        let buttons = tap_hint(&mut ui, &cozy, "A");
+        assert_eq!(buttons.at, "setup:your 4 buttons");
+        assert!(buttons.touch_gaps().is_empty(), "{:?}", buttons.touch_gaps());
+        assert_eq!(tap_hint(&mut ui, &buttons, "B").at, cozy.at);
+    }
+}
+
+#[test]
+fn setup_layout_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let mut f = open_settings(&mut ui, "Look", "Layout");
+        for (pill, note) in [("By series", "A shelf for each series"), ("By console", "A shelf for each console")] {
+            f = tap_label(&mut ui, &f, pill);
+            assert!(f.text().contains(note), "{}", f.text());
+        }
+        let mut seen = BTreeSet::new();
+        for _ in 0..4 {
+            let w = f.screen.0;
+            let y = centre(&f.hits.iter().find(|(_, i)| *i == 0).unwrap().0).1;
+            f = tap(&mut ui, &f, &(w - 24, y, w, y + 2));
+            assert_eq!(f.list, Some((0, 2)));
+            for name in ["Cabinet", "Shelf", "Easy", "Split"] {
+                if f.strings.iter().any(|(_, s)| s == name) {
+                    seen.insert(name);
+                }
+            }
+        }
+        assert_eq!(seen.len(), 4, "neighbouring previews: {seen:?}");
+        assert_eq!(tap_hint(&mut ui, &f, "B").at, "settings:List Look");
+    }
+}
+
+#[test]
+fn setup_shelf_systems_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let f = open_settings(&mut ui, "Games", "Systems on the shelf");
+        let f = touch_rows(&mut ui, f);
+        let selected = tap_row(&mut ui, &f, "Favourites first");
+        let changed = tap_row(&mut ui, &selected, "Favourites first");
+        assert_ne!(selected.hints, changed.hints);
+        let restored = tap_row(&mut ui, &changed, "Favourites first");
+        assert_eq!(restored.hints, selected.hints);
+        let system = tap_row(&mut ui, &restored, "Game Boy Advance");
+        let hidden = tap_row(&mut ui, &system, "Game Boy Advance");
+        assert_ne!(system.hints, hidden.hints);
+        assert_eq!(tap_row(&mut ui, &hidden, "Game Boy Advance").hints, system.hints);
+    }
+}
+
+#[test]
+fn setup_play_profiles_and_cards_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let f = open_settings(&mut ui, "Help & tools", "How you like to play");
+        let mut f = touch_rows(&mut ui, f);
+        let choose = "Choose for yourself";
+        if f.focused().as_deref() != Some(choose) {
+            f = tap_row(&mut ui, &f, choose);
+        }
+        let first = tap_row(&mut ui, &f, choose);
+        assert!(first.at.starts_with("setup:feature cards"), "{}", first.text());
+        let first = touch_rows(&mut ui, first);
+        let next = tap(&mut ui, &first, &first.hits.iter().find(|(_, k)| *k == first.list.unwrap().0).unwrap().0);
+        assert_ne!(next.text(), first.text());
+    }
+}
+
+#[test]
+fn setup_downloads_and_screenscraper_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+        let f = open_settings(&mut ui, "Games", "Box art & downloads");
+        assert!(f.list.unwrap().1 >= 9);
+        let f = touch_rows(&mut ui, f);
+        let pictures = tap_row(&mut ui, &f, "Pictures");
+        let changed = tap_row(&mut ui, &pictures, "Pictures");
+        assert_ne!(row_value(&pictures, "Pictures"), row_value(&changed, "Pictures"));
+        let selected = tap_row(&mut ui, &changed, "ScreenScraper");
+        assert!(!selected.names_hint("x"));
+        let enabled = tap_row(&mut ui, &selected, "ScreenScraper");
+        let mut f = tap_hint(&mut ui, &enabled, "X");
+        for password in [false, true] {
+            assert_eq!(f.keys.len(), 45, "{}", f.text());
+            assert!(f.hits.is_empty() && f.touch_gaps().is_empty());
+            // Use the painted labels, so a misplaced map cannot pass by reporting its own coordinates.
+            for row in ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.@"] {
+                for letter in row.chars() {
+                    f = tap_label(&mut ui, &f, &letter.to_string());
+                }
+                let shown = if password { "••••••••••" } else { row };
+                assert!(f.strings.iter().any(|(_, s)| s == shown), "{shown}: {}", f.text());
+                f = tap_hint(&mut ui, &f, "L1");
+            }
+            if password {
+                // An empty password stays in the editor without sending credentials.
+                f = tap_label(&mut ui, &f, "Sign in");
+                assert!(f.text().contains("password"));
+            }
+            for label in ["Shift", "H", "i", "?123", "!", "abc", "Space", "Delete"] {
+                f = tap_label(&mut ui, &f, label);
+            }
+            let shown = if password { "•••" } else { "Hi!" };
+            assert!(f.strings.iter().any(|(_, s)| s == shown), "{shown}: {}", f.text());
+            if !password {
+                f = tap_label(&mut ui, &f, "Next");
+                assert!(f.text().contains("password"));
+            }
+        }
+        for _ in 0..4 {
+            f = tap_hint(&mut ui, &f, "B");
+        }
+        assert!(f.keys.is_empty());
+        assert_eq!(f.focused().as_deref(), Some("ScreenScraper"));
+    }
+}
+
+#[test]
+fn setup_add_games_by_touch() {
+    for profile in [&ANDROID_ODIN, &ANDROID_SQUARE_LARGE] {
+        let card = Card::new(profile);
+        // A short first row, then more systems than fit even on the square display.
+        let cfg = card.path().join("es_systems.cfg");
+        let mut xml = std::fs::read_to_string(&cfg).unwrap();
+        let end = xml.find("</systemList>").unwrap();
+        for id in ["atari2600", "atari7800", "lynx", "pce", "ngp", "amiga", "saturn", "mame", "dos"] {
+            let path = card.path().join("roms").join(id);
+            std::fs::create_dir_all(&path).unwrap();
+            xml.insert_str(end, &format!("<system><name>{id}</name><path>{}</path><extension>.zip</extension></system>", path.display()));
+        }
+        std::fs::write(cfg, xml).unwrap();
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let mut f = open_settings(&mut ui, "Games", "Add games");
+        assert_eq!(swipe(&mut ui, &f, 0).list, f.list);
+        let count = f.list.unwrap().1;
+        assert!(count >= 5, "{}", f.text());
+        for i in (1..count).chain([0]) {
+            let r = f.hits.iter().find(|(_, k)| *k == i).unwrap_or_else(|| panic!("missing tile {i}: {}", f.text())).0;
+            f = tap(&mut ui, &f, &r);
+            assert_eq!(f.list, Some((i, count)), "{}", f.text());
+            assert!(f.focus.iter().any(|a| inside(centre(&r), a)));
+        }
+        f = tap_row(&mut ui, &f, "All systems");
+        assert!(f.text().contains("All systems"));
+        f = tap_row(&mut ui, &f, "All systems");
+        assert!(f.text().contains("Fewer systems"), "{}", f.text());
+        assert_eq!(f.list, Some((3, count + 9)));
+        for i in 4..13 {
+            if !f.hits.iter().any(|(_, k)| *k == i) {
+                f = swipe(&mut ui, &f, 1);
+            }
+            let r = f.hits.iter().find(|(_, k)| *k == i).unwrap_or_else(|| panic!("missing tile {i}: {}", f.text())).0;
+            f = tap(&mut ui, &f, &r);
+            assert_eq!(f.list, Some((i, count + 9)));
+            assert!(f.touch_gaps().is_empty(), "{:?}", f.touch_gaps());
+        }
+        let up = swipe(&mut ui, &f, -1);
+        assert!(up.list.unwrap().0 < 12);
+        assert_eq!(tap_hint(&mut ui, &up, "B").at, "settings:List Games");
+    }
+}
+
+/// Every page Settings opens in Android's handheld view can be used by touch alone. Each
+/// category's rows, then each page, as it opens and with its last row in view: every row a button can reach has a touch
+/// area on the screen, the areas belong to a list, and every key the bar names is a button. (The explorer's own walk asks the
+/// same of every page below, `Explorer::explore`.)
+#[test]
+fn every_settings_page_of_android_s_handheld_view_can_be_used_by_touch() {
+    every_settings_page_can_be_used_by_touch(&ANDROID_ODIN);
+}
+
+/// The same on a square 720x720 panel in large type, where most lists are longer than the screen and scroll.
+#[test]
+fn every_settings_page_of_a_small_square_android_handheld_can_be_used_by_touch() {
+    every_settings_page_can_be_used_by_touch(&ANDROID_SQUARE_LARGE);
+}
+
+fn every_settings_page_can_be_used_by_touch(profile: &'static Profile) {
+    let card = Card::new(profile);
+    // Something to import, so that Import existing library has its rows.
+    std::fs::write(card.path().join("roms/favourites.txt"), "gba/Goodboy Galaxy (World).gba\n").unwrap();
+    let sd = card.path().join("volumes/1234-ABCD");
+    std::fs::create_dir_all(&sd).unwrap();
+    let env = [("POCKETUI_ANDROID_VOLUMES", sd.to_str().unwrap()), (pocket_ui::android_games::APPS_ENV, ANDROID_APPS), (pocket_ui::android_extras::STATUS_ENV, EXTRAS_PLAIN)];
+    let mut ui = Ui::start(&card, profile, true, 1, &env);
+    ui.settled(&["start"]).unwrap();
+    let (mut gaps, mut pages) = (BTreeSet::new(), BTreeSet::new());
+    let mut check = |f: &Frame| {
+        pages.insert(f.at.clone());
+        if f.at == "settings:Import existing library" {
+            assert!(f.text().contains("Favourites (1)"), "something to import:\n{}", f.text());
+        }
+        gaps.extend(touch_gaps_on(f));
+    };
+    for category in ["Look", "Screen & sound", "Controls", "Playing", "Games", "Connections", "System", "Help & tools"] {
+        let mut lists = vec![(None, open_category(&mut ui, category))];
+        while let Some((parent, list)) = lists.pop() {
+            if let Some(row) = parent {
+                open_named(&mut ui, row);
+            }
+            check(&list);
+            for name in walk_rows(&mut ui, &list) {
+                if NOT_PRESSED.iter().any(|p| name.starts_with(p)) {
+                    continue;
+                }
+                select_named(&mut ui, &name);
+                let page = ui.settled(&["a"]).unwrap();
+                if page.at == list.at {
+                    // A stepped the row's value (the language, too): back to what it was.
+                    if page.names_hint("left") {
+                        ui.settled(&["left"]).unwrap();
+                    }
+                    continue;
+                }
+                check(&page);
+                if page.at == "settings:Advanced" {
+                    lists.push((Some("Advanced"), page.clone()));
+                } else {
+                    check(&ui.settled(&["up"]).unwrap());
+                }
+                for _ in 0..4 {
+                    if ui.settled(&["b"]).unwrap().at == list.at {
+                        break;
+                    }
+                }
+                assert_eq!(ui.settled(&[]).unwrap().at, list.at, "back from {}", page.at);
+            }
+            if parent.is_some() {
+                ui.settled(&["b"]).unwrap();
+            }
+        }
+    }
+    eprintln!("touch: {} pages: {pages:?}", pages.len());
+    for page in ["Updates", "Artwork storage", "Save backup", "Android extras", "Android games", "Emulators", "Romm", "Achievements", "Web", "Pockets", "Curator", "About", "Buttons", "CozyExtras", "Import existing library", "Advanced"] {
+        assert!(pages.iter().any(|p| p.starts_with(&format!("settings:{page}"))), "{page} was not reached: {pages:?}");
+    }
+    for step in ["look (settings)", "shelf systems (settings)", "how you like to play (settings)", "games (settings)", "extras (settings)", "welcome"] {
+        assert!(pages.contains(&format!("setup:{step}")), "{step} was not reached: {pages:?}");
+    }
+    assert!(gaps.is_empty(), "{} places a finger can't use:\n{}", gaps.len(), gaps.iter().cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Check the front page, including first-start steps opened from Settings.
+/// Test buttons shows the physical pad itself.
+fn touch_gaps_on(f: &Frame) -> Vec<String> {
+    let covered = f.at.contains(" / ");
+    if covered || !(f.at.starts_with("settings:") || f.at.starts_with("setup:")) || OWN_KEYS.contains(&page_of(&f.at)) {
+        return Vec::new();
+    }
+    f.touch_gaps().into_iter().map(|g| format!("{}: {g}", f.at)).collect()
 }
 
 /// Settings v2: Settings → Screen & sound → Brightness and Volume change with Left/Right on the pad, like the quick settings.
@@ -3195,6 +3739,36 @@ fn bricks_fkeys_are_reachable_changeable_and_kept_after_restart() {
     let frame = open_named(&mut ui, "Lights & buttons");
     assert!(frame.text().lines().any(|s| s == "Quick load"), "F1 action after restart: {}", frame.text());
     assert!(frame.text().lines().any(|s| s == "Fast-forward"), "F2 action after restart: {}", frame.text());
+}
+
+/// F1 on Settings opens Settings from the shelf at once and B comes back; F2 on Brightness shows the new level.
+#[cfg(feature = "brick")]
+#[test]
+fn bricks_fkeys_open_settings_and_step_the_brightness() {
+    let card = Card::new(&BRICK);
+    std::fs::write(card.path().join("template-data/brick-keys.json"), r#"{"f1":"settings","f2":"brightness"}"#).unwrap();
+    let mut ui = Ui::start(&card, &BRICK, true, 1, &[]);
+    let shelf = ui.settled(&[]).unwrap();
+    assert!(!shelf.text().lines().any(|s| s == "Settings"), "starts on the shelf:\n{}", shelf.text());
+    let settings = ui.settled(&["start"]).unwrap();
+    ui.settled(&["b"]).unwrap();
+    let by_key = ui.settled(&["f1"]).unwrap();
+    assert_eq!((by_key.focused(), by_key.text()), (settings.focused(), settings.text()), "F1 opens what START opens");
+    let back = ui.settled(&["b"]).unwrap();
+    assert_eq!(back.focused(), shelf.focused(), "B goes back to the shelf:\n{}", back.text());
+    // The first press reads the level off the UI thread: its bar comes a frame later.
+    let mut last = String::new();
+    for press in ["first", "second"] {
+        let mut frame = ui.press(&["f2"]).unwrap();
+        let until = Instant::now() + test_clock::timeout(Duration::from_secs(5));
+        last = loop {
+            if let Some(level) = frame.text().lines().find(|l| l.ends_with('%') && **l != last) {
+                break level.to_string();
+            }
+            assert!(Instant::now() < until, "the {press} press shows no new level (before: {last:?}):\n{}", frame.text());
+            frame = ui.press(&[]).unwrap();
+        };
+    }
 }
 
 #[cfg(feature = "brick")]

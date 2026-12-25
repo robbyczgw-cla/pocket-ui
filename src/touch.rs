@@ -1993,6 +1993,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_centred_column_moves_its_keys_and_buttons_together() {
+        let mut h = shelf();
+        h.key(Area::new(0, 0, 48, 48), 0, 0);
+        let start = h.areas_len();
+        h.key(Area::new(0, 60, 48, 48), 1, 0);
+        h.button(Area::new(60, 60, 48, 48), Button::Start);
+        h.shift_x(start, 340);
+        assert_eq!(h.key_at(10.0, 10.0), Some((0, 0)));
+        assert_eq!(h.tap(100.0, 1010.0), TapAction::Press(Button::East));
+        assert_eq!(h.key_at(10.0, 70.0), None);
+        assert_eq!(h.key_at(350.0, 70.0), Some((1, 0)));
+        assert_eq!(h.tap(410.0, 70.0), TapAction::Press(Button::Start));
+    }
+
+    #[test]
     fn what_was_painted_last_is_on_top() {
         let mut h = shelf();
         // A pill over the last row.

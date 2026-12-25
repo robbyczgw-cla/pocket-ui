@@ -813,6 +813,9 @@ fn the_page_is_served_with_its_policy_and_nothing_else_without_pairing() {
     assert!(html.contains("/app.js?v=") && !html.contains("{{v}}"));
     assert!(!html.contains("http://") && !html.contains("https://"), "nothing from another site");
     assert!(!html.contains("<script>"), "no inline script");
+    for inline in ["<style", " style=", " onclick=", " onload=", " onerror=", "javascript:"] {
+        assert!(!html.contains(inline), "the policy drops {inline} without a word");
+    }
     assert_eq!(r.req("GET", "/app.js", &[], b"").status, 200);
     assert_eq!(r.req("GET", "/media-update.js", &[], b"").status, 200);
     assert_eq!(r.req("GET", "/media-update.css", &[], b"").status, 200);

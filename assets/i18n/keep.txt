@@ -190,6 +190,7 @@ DOS
 # Made-up data of the snapshots: controllers, networks, PCs, devices, accounts, sync IDs, demo achievements
 8BitDo Ultimate 2C Wireless
 8BitDo Ultimate 2C
+DualShock 4
 DualSense
 DualSense Wireless Controller
 Xbox Wireless Controller
@@ -1035,3 +1036,15 @@ Lion
 Dragon
 # Official PICO-8 cartridge browser (src/library.rs)
 Splore
+
+# src/update/system.rs
+RG28XX
+RG34XX
+RG34XX SP
+RG35XX H
+RG35XX Plus / 2024
+RG35XX Pro
+RG40XX H
+RG40XX V
+RG CubeXX
+RG-SP

@@ -90,6 +90,21 @@ impl App {
         true
     }
 
+    /// pocket-core ends to start again with other core options (`app_core_reload`): as `quit_to_shelf`, never a hand-over,
+    /// since the new start opens the same saves. False: pocket-core didn't take the command.
+    pub(crate) fn quit_to_relaunch(&mut self) -> bool {
+        if !control::pocket_core(control::QUIT_TO_RELAUNCH) {
+            return false;
+        }
+        self.fast.in_front = true;
+        true
+    }
+
+    /// The game `quit_to_relaunch` asked stays after all.
+    pub(crate) fn stay_after_quit(&mut self) {
+        self.fast.in_front = false;
+    }
+
     /// When a game has ended: whether pocket-ui is in front already, so `game_exited` needn't put it there with a
     /// `swaymsg` (after a hand-over, or a Quit by pocket-core's own command; not after RetroArch or a closed window,
     /// which took the focus to quit). Asked once per game end.

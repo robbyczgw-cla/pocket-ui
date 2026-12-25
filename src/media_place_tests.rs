@@ -304,7 +304,7 @@ fn links_are_never_followed_copied_or_removed() {
 #[test]
 fn the_saved_choice_is_a_volume_name_never_a_path() {
     let h = Handheld::new("media-prefs");
-    for bad in ["../../data", "/storage/emulated/0", "1A2B-3C4D/../x", "", "emulated"] {
+    for bad in ["../../data", "/storage/emulated/0", "1A2B-3C4D/../x", "", "emulated", "self", "..", "SD/CARD", "/storage/../data/x", "/storage/CARD/", "/data/user/0", "/sdcard", "SD\nCARD"] {
         std::fs::write(h.data.join(PREFS_FILE), format!(r#"{{"card":{bad:?}}}"#)).unwrap();
         assert_eq!(Prefs::load(&h.data).card, None, "{bad}");
         activate(&h.data, &h.storage);
@@ -326,6 +326,45 @@ fn only_removable_cards_are_offered() {
     std::fs::create_dir_all(&ext4).unwrap();
     let ids: Vec<String> = cards(&h.storage).into_iter().map(|c| c.id).collect();
     assert_eq!(ids, ["1234567890abcdef", "1A2B-3C4D"]);
+}
+
+/// A phone whose /storage can't be listed, a card under a label and one mounted elsewhere: Android names them, and the
+/// choice is kept, found again at the next start, and survives the card being out.
+#[test]
+fn a_card_android_reports_holds_the_artwork_wherever_it_is_mounted() {
+    let h = Handheld::new("media-reported");
+    let label = h.storage.join("SDCARD1");
+    let elsewhere = h.storage.with_file_name("mnt").join("Samsung Card");
+    std::fs::create_dir_all(&label).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    // The folder that can't be listed: nothing in it for the App, while the cards' own folders read fine.
+    let closed = h.storage.with_file_name("closed");
+    assert!(cards_with(&closed, &[]).is_empty());
+    assert_eq!(cards_with(&closed, std::slice::from_ref(&h.card)).into_iter().map(|c| c.root).collect::<Vec<_>>(), [h.card.clone()]);
+
+    let found = cards_with(&h.storage, &[label.clone(), elsewhere.clone()]);
+    let outside = elsewhere.to_str().unwrap().to_string();
+    let mut ids: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    let mut want = ["1A2B-3C4D", "SDCARD1", outside.as_str()];
+    want.sort_unstable();
+    assert_eq!(ids, want);
+    for card in found {
+        put(&h.data.join("covers/gba/A.png"), &png(1, 300));
+        move_media(&h.data, &card.root.join(CARD_FOLDER), &|_, _| {}, &|| false).unwrap();
+        Prefs { card: Some(card.id.clone()) }.save(&h.data).unwrap();
+        assert_eq!(activate(&h.data, &h.storage).card, Some(card.id.clone()));
+        assert_eq!(state(&h.data), State::Card { media: card.root.join(CARD_FOLDER), here: true });
+        assert_eq!(std::fs::read(dir(&h.data).join("covers/gba/A.png")).unwrap(), png(1, 300));
+        let away = h.storage.with_file_name("away");
+        std::fs::rename(&card.root, &away).unwrap();
+        recheck(&h.data);
+        assert!(!writable(&h.data) && matches!(state(&h.data), State::Card { here: false, .. }), "{}", card.id);
+        std::fs::rename(&away, &card.root).unwrap();
+        recheck(&h.data);
+        assert!(writable(&h.data));
+        use_internal(&h.data);
+    }
 }
 
 #[test]

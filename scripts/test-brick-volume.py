@@ -286,3 +286,21 @@ esac
     assert (d / 'brick-muted').exists()
     assert all(v != 'on' for c, v in trace() if c in ['speaker', 'headphone'])
     print('PASS: volume suspend/resume is click-free, keeps brick-muted untouched, and respects a switch muted during sleep')
+
+    # The switch is set to Nothing, so nobody else lifts a mute. One from before stays through a restore, but the silence
+    # after a codec that refused to switch on ends as soon as a restore or resume finds it answering again.
+    (d / 'slider-cfg').write_text('nothing\n')
+    for again in ['restore', 'resume']:
+        (d / 'brick-muted').write_text('')
+        run('volume', again)
+        assert (d / 'brick-muted').exists() and val('speaker') == val('headphone') == 'off', again
+        (d / 'brick-muted').unlink()
+        broken = d / 'amixer-broken'
+        broken.write_text(f'#!/bin/sh\ncase "$*" in *"Speaker Switch on"*) exit 1 ;; esac\nexec "{mixer}" "$@"\n')
+        broken.chmod(0o755)
+        res = subprocess.run([str(HELPERS / 'volume'), 'restore'], env=dict(env, BRICK_AMIXER=str(broken)))
+        assert res.returncode != 0 and (d / 'brick-muted').exists() and val('speaker') == 'off'
+        run('volume', again)
+        assert not (d / 'brick-muted').exists() and val('speaker') == val('headphone') == 'on', again
+        assert {c: val(c) for c in before_susp} == before_susp, again
+    print('PASS: a mute from before survives a restore; a codec that refused gets another try')

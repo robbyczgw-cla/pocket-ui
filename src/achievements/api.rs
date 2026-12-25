@@ -56,7 +56,7 @@ fn error_of(buf: &[u8]) -> String {
 
 /// The login request for `username` and `password` (the password goes into the POST body only).
 pub fn login_request(username: &str, password: &str) -> Option<Request> {
-    let (u, p) = (cstr(username), cstr(password));
+    let (u, p) = (cstr(username), zeroize::Zeroizing::new(cstr(password)));
     build(|sink, ud| unsafe { ffi::pocket_rc_login_request(u.as_ptr(), p.as_ptr(), sink, ud) })
 }
 

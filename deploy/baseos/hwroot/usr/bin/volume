@@ -3,8 +3,10 @@
 # BaseOS's /etc/asound.conf locks "digital volume" to 63 (full digital gain on sun50iw9-codec,
 # matching baseos-startup-sound) only while its own default PCM is open. Our HOME/.asoundrc opens hw:audiocodec,0
 # directly (BaseOS's kernel has no SysV IPC, so no dmix), so nothing switches the outputs on for us: this shim sets the
-# level and switches SPK/LINEOUT on (and off for mute/0%) itself. A control that does not take the value is named on stderr
-# and the exit code is 1.
+# level and switches SPK/LINEOUT on itself. Silent (0%, mute, or the sound on HDMI, Bluetooth or USB) is SPK off with both
+# levels at 0, and LINEOUT stays on: it is the last output of the DAC's path, and without it the DAC's clock stops, so every
+# program that writes to hw:audiocodec,0 hangs. A control that does not take the value is named on stderr and the exit code
+# is 1.
 # The curve: analog "lineout volume" (0..31, 1.5 dB steps, 31 = 0 dB) follows the percentage; 50..100% keep "digital volume"
 # at full gain (63 = 0 dB), the upper half as before. Below 50% "digital volume" (1.16 dB steps) comes down too, so each
 # 1% takes 0.74 dB instead of the lineout's ~0.45 dB: 5% is about -56 dB instead of -43.5 dB (quiet enough for the evening,
@@ -274,7 +276,24 @@ usb_conn_key() { # card dev
 
 FAILED=
 set_ctl() { # control value
-  "$AMIXER" -q -c "$CARD" sset "$1" "$2" 2>/dev/null || FAILED="$FAILED '$1'=$2"
+  "$AMIXER" -q -c "$CARD" sset "$1" "$2" 2>/dev/null && return 0
+  FAILED="$FAILED '$1'=$2"
+  return 1
+}
+
+# Silent with the DAC's clock running: the levels first (no click), then the amplifier (SPK), LINEOUT last. Silence goes
+# before the clock: when the speaker does not switch off, or neither level goes to 0 (headphones), LINEOUT goes off after all.
+silence_codec() {
+  _still=0
+  set_ctl 'lineout volume' 0 && _still=1
+  set_ctl 'digital volume' 0 && _still=1
+  if set_ctl 'SPK' off && [ "$_still" = 1 ]; then
+    set_ctl 'OutputL Mixer DACL' on
+    set_ctl 'OutputR Mixer DACR' on
+    set_ctl 'LINEOUT' on
+  else
+    set_ctl 'LINEOUT' off
+  fi
 }
 
 # The two gains for a percentage 1..100: $lo (lineout volume) and $dig (digital volume).
@@ -295,16 +314,15 @@ apply_hw() { # pct 0..100 (0 = muted)
   pct=$1
   FAILED=
   if [ "$pct" -le 0 ] || hdmi_audio_active || bt_audio_active || usb_audio_active; then
-    set_ctl 'lineout volume' 0
-    set_ctl 'SPK' off
-    set_ctl 'LINEOUT' off
+    silence_codec
   else
     levels "$pct"
     set_ctl 'OutputL Mixer DACL' on
     set_ctl 'OutputR Mixer DACR' on
     set_ctl 'digital volume' "$dig"
-    set_ctl 'lineout volume' "$lo"
+    # LINEOUT is on while silent, so the amplifier starts with SPK: at lineout level 0, the level comes after it.
     set_ctl 'SPK' on
+    set_ctl 'lineout volume' "$lo"
     set_ctl 'LINEOUT' on
   fi
   if [ -n "$FAILED" ]; then

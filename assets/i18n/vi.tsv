@@ -2121,6 +2121,8 @@ File sharing needs Wi-Fi. Connect first, then turn it on.	Chia sẻ tệp cần 
 File sharing is off. Press X to turn it on.	Chia sẻ tệp đang tắt. Bấm X để bật.
 File sharing is off. Turn it on in Settings, Add games (X).	Chia sẻ tệp đang tắt. Bật trong Cài đặt, Thêm game (X).
 Then put {t} into games-roms\{s}.	Sau đó đặt {t} vào games-roms\{s}.
+Put {t} into Roms/{s} on the SD card.	Đặt {t} vào Roms/{s} trên thẻ SD.
+Or send them over Wi-Fi with Settings › Connections › Web companion.	Hoặc gửi qua Wi-Fi bằng Cài đặt › Kết nối › Web đồng hành.
 PortMaster says	PortMaster thông báo
 
 # --- PortMaster
@@ -2151,6 +2153,7 @@ Time zone: {s}	Múi giờ: {s}
 Left and right change it. On the shelf and in games: START + Vol+ or Vol-.	Trái và phải để chỉnh. Trên kệ game và trong game: START + Vol+ hoặc Vol-.
 Left and right change it. Vol+ and Vol- work everywhere.	Trái và phải để chỉnh. Vol+ và Vol- dùng được ở mọi nơi.
 Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.	Bấm A để bật/tắt Wi-Fi. Chia sẻ tệp và cập nhật cần bật Wi-Fi.
+Press A to toggle Wi-Fi. Updates need Wi-Fi on.	Bấm A để bật/tắt Wi-Fi. Cập nhật cần bật Wi-Fi.
 Press A to toggle Bluetooth for wireless pads and headphones.	Bấm A để bật/tắt Bluetooth cho tay cầm và tai nghe không dây.
 Screen off, the game stays where it is. Press the power button to wake the device.	Tắt màn hình, game vẫn giữ nguyên chỗ đang chơi. Bấm nút nguồn để đánh thức máy.
 Shuts the device down.	Tắt máy.
@@ -2453,6 +2456,9 @@ ssh root@(not connected)	ssh root@(chưa kết nối)
 Press X to enable. Any PC on your Wi-Fi can then drop games straight into these folders until you turn it off.	Bấm X để bật. Mọi PC cùng mạng Wi-Fi có thể chép thẳng game vào các thư mục này cho đến khi bạn tắt đi.
 Any computer on your Wi-Fi can then drop games straight into these folders.	Mọi máy tính cùng mạng Wi-Fi có thể chép thẳng game vào các thư mục này.
 Copy from a computer	Chép từ máy tính
+Copy games over Wi-Fi	Chép game qua Wi-Fi
+Press Y for From your phone. It also works in a computer's browser.	Bấm Y để mở Từ điện thoại. Cũng dùng được trong trình duyệt máy tính.
+Or copy them into Roms on the SD card.	Hoặc chép vào Roms trên thẻ SD.
 Use a second card	Dùng thẻ thứ hai
 Pop the card into a computer and copy games into the GAMES drive's roms folder.	Cắm thẻ SD vào máy tính rồi chép game vào thư mục roms trên ổ GAMES.
 Copy games to a second SD card (over 8 GB) in a roms folder, then pop it into slot 2.	Chép game vào thẻ SD thứ hai (trên 8 GB) trong thư mục roms, rồi cắm vào khe 2.
@@ -3837,6 +3843,7 @@ No hidden games	Không có game ẩn
 Hide one from its card: X on a game, then Hide from the shelf.	Ẩn game từ thẻ game: bấm X trên một game, rồi chọn Ẩn khỏi kệ.
 No games on the SD card	Không có game trên thẻ SD
 Add games over file sharing: Settings › Games › Add games.	Thêm game qua chia sẻ tệp: Cài đặt › Trò chơi › Thêm game.
+Add some in Settings › Games › Add games.	Thêm game trong Cài đặt › Trò chơi › Thêm game.
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	Lớn nhất lên đầu. Để xóa game, mở thẻ game (bấm X trên game), rồi chọn Xóa khỏi thẻ SD.
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Game đã ẩn sẽ biến mất khỏi kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	Bấm A để hiện lại game trên kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
@@ -4486,6 +4493,7 @@ BIOS files come from your own console.	Tệp BIOS được lấy từ chính má
 Copy them into the bios folder over file sharing (Settings › Games › Add games).	Chép chúng vào thư mục bios qua chia sẻ tệp (Cài đặt › Trò chơi › Thêm game).
 Or copy them into roms/bios on a second SD card in your computer.	Hoặc chép chúng vào roms/bios trên thẻ SD thứ hai bằng máy tính.
 Copy them into roms/bios on a second SD card in your computer.	Chép chúng vào roms/bios trên thẻ SD thứ hai bằng máy tính.
+Copy them into Roms/bios on the SD card in your computer.	Chép chúng vào Roms/bios trên thẻ SD bằng máy tính.
 Copy them into roms/bios.	Chép chúng vào roms/bios.
 BIOS files go in the bios folder	Tệp BIOS đặt trong thư mục bios
 Discs missing a file	Đĩa thiếu tệp
@@ -7694,6 +7702,7 @@ Save slots are off in Kids mode	Ô lưu đang tắt ở chế độ trẻ em
 Tap Load again to go back to slot {n}.	Chạm Tải lần nữa để quay lại ô {n}.
 Tap Save again to replace slot {n}.	Chạm Lưu lần nữa để ghi đè ô {n}.
 {n} of {n2} points	{n}/{n2} điểm
+Save card	Bản lưu
 Full back	Mặt sau
 Look: {s}	Giao diện: {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	Game mẫu. Chọn X để chơi tiếp khi bật máy.
@@ -8070,3 +8079,31 @@ Starts when idle on the charger.	Bắt đầu khi máy nghỉ và đang sạc.
 Starts when idle, on battery for a short while too.	Bắt đầu khi máy nghỉ, dùng pin thì chỉ một lúc ngắn.
 Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST cần ROM TOS trong Roms/bios: tos.img
 Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 cần các tệp Kickstart trong Roms/bios: kick40060.CD32 và kick40060.CD32.ext
+Update system to BaseOS {s}	Cập nhật lên BaseOS {s}
+This file is for the {s}.	Tệp này dành cho {s}.
+Your handheld will restart. Keep it on for a few minutes. Your games, saves and settings stay.	Máy sẽ khởi động lại. Hãy để máy bật trong vài phút. Trò chơi, bản lưu và cài đặt sẽ được giữ nguyên.
+Unplug it from your computer first. If the screen stays dark after restart, press RESET once.	Hãy ngắt kết nối với máy tính trước. Nếu màn hình vẫn tối sau khi khởi động lại, nhấn RESET một lần.
+Charge to 50% or plug in the charger, then try again.	Sạc đến 50% hoặc cắm sạc rồi thử lại.
+Battery level unknown. Plug in the charger and try again.	Không đọc được mức pin. Hãy cắm sạc rồi thử lại.
+System updated to BaseOS {s}.	Đã cập nhật hệ thống lên BaseOS {s}.
+The system update did not finish. You can try again.	Cập nhật hệ thống chưa hoàn tất. Bạn có thể thử lại.
+Your handheld went back to the previous system because the new one failed to start.	Máy đã trở về hệ thống cũ vì hệ thống mới không khởi động được.
+Could not check for system updates.	Không thể kiểm tra cập nhật hệ thống.
+Restart now	Khởi động lại ngay
+This card has no compatible system slots.	Thẻ này không có phân vùng hệ thống tương thích.
+The system needs a writable data partition with 24 MB free.	Cần phân vùng dữ liệu ghi được với 24 MB trống.
+The boot loader could not be verified.	Không thể xác minh trình khởi động.
+Finish the previous update first.	Hãy hoàn tất bản cập nhật trước đó.
+Free up space on the system card and try again.	Hãy giải phóng dung lượng trên thẻ hệ thống rồi thử lại.
+BaseOS could not select this update.	BaseOS không thể chọn bản cập nhật này.
+Accounts	Tài khoản
+Username	Tên đăng nhập
+Signing out…	Đang đăng xuất…
+Signed out	Đã đăng xuất
+Check your username and password.	Kiểm tra tên đăng nhập và mật khẩu của bạn.
+Could not save the account change.	Không thể lưu thay đổi tài khoản.
+Could not connect. Try again later.	Không thể kết nối. Hãy thử lại sau.
+Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Thông tin đăng nhập qua Wi-Fi không được mã hóa. Chỉ dùng mạng bạn tin cậy.
+ScreenScraper is off.	ScreenScraper đang tắt.
+ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper đang tắt. Trên máy chơi game cầm tay của bạn, vào {s} để bật ScreenScraper.
+Another sign-in is in progress.	Một lượt đăng nhập khác đang diễn ra.

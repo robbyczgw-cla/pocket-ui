@@ -1,0 +1,4 @@
+• Artwork storage, ROM-Scans und Save-Backup unterstützen jede gemountete microSD-Karte und jedes USB-Laufwerk
+• Touch klappt in Setup, Updates, Bibliothek importieren, Artwork storage, Pockets und auf den Tastaturen
+• Melde RetroAchievements und optional ScreenScraper im Browser an (Web Companion, More → Accounts)
+• Gescannte 3D-Box-Rückseiten ohne Balken; mit L2 oder Tipp auf den Hinweis wechselst du zur Save-Card

@@ -2,6 +2,8 @@
 
 Game details uses `src/game_card/details.rs` for sections, navigation and touch targets. Preview the grid with
 `--snapshot details:snes:chrono` and the full case with `--snapshot box:snes:chrono` on the Curator fixture.
+For the rotating case, use `--snapshot spin:snes:chrono:a`. With Real box backs on, a scan in `boxbacks/snes/`
+and `POCKETUI_SNAPSHOT_PROGRESS=chrono`, use `spin:snes:chrono:a,l2` to see the separate Save card.
 
 
 How to build, run and test pocket-ui and pocket-core. For how the pieces fit together, read

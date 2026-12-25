@@ -163,7 +163,7 @@ fn layout_stat_rows(text: &mut Text, pairs: &[(&'static str, String)], inner_w: 
         };
         let kw = text.width_plain(Face::Body, 24, &tr_k);
         let vw = text.width_plain(Face::Body, 24, &tr_v);
-        let item_w = (kw + 6 + vw).min(inner_w);
+        let item_w = (kw + stat_gap() + vw).min(inner_w);
         let need = if cur.is_empty() { item_w } else { gap + item_w };
         if !cur.is_empty() && cur_w + need > inner_w {
             rows.push(std::mem::take(&mut cur));
@@ -192,8 +192,47 @@ pub fn paint_card(
     (x, top, w): (i32, i32, i32),
     (ink, soft, paper): (u32, u32, u32),
 ) -> i32 {
+    paint_at(c, text, card, art, (x, w), (ink, soft, paper), |_, _, _| top)
+}
+
+/// The loose save insert uses the same measured card as a generated back.
+/// Centre it above the hint bar and keep its title and values at native resolution.
+pub fn paint_insert(c: &mut Canvas, text: &mut Text, card: &ProgressCard, art: Option<&Art>, title: &str) {
+    let p = crate::palette::pal();
+    c.clear(p.void);
+    let w = (c.w - c.w / 9).min(type_scale::wide(900, 28));
+    let x = (c.w - w) / 2;
+    let gap = type_scale::line(24, 8) / 2;
+    let band = type_scale::line(36, 28);
+    let soft = mix(p.chalk, p.spine, 60);
+    paint_at(c, text, card, art, (x, w), (p.chalk, soft, p.spine), |c, text, height| {
+        let y = ((crate::kit::content_bottom(c.h) - height - band - gap) / 2).max(0);
+        if crate::retro::on() {
+            crate::retro::plain_bar(c, x, y, w, band, p.select);
+        } else {
+            c.round_rect(x, y, w, band, 8, p.select);
+        }
+        let label = "Save card";
+        let lw = text.width(Face::Body, 24, label);
+        let name = text.fit_name(Face::Title, 36, title, w - lw - 4 * gap);
+        let mid = y + band / 2;
+        text.draw_name(c, Face::Title, 36, x + gap, mid + type_scale::mid(36), p.ink, &name);
+        text.draw_right(c, Face::Body, 24, x + w - gap, mid + type_scale::mid(24), p.ink, label);
+        y + band + gap
+    });
+}
+
+fn paint_at(
+    c: &mut Canvas,
+    text: &mut Text,
+    card: &ProgressCard,
+    art: Option<&Art>,
+    (x, w): (i32, i32),
+    (ink, soft, paper): (u32, u32, u32),
+    place: impl FnOnce(&mut Canvas, &mut Text, i32) -> i32,
+) -> i32 {
     if w < 80 {
-        return top;
+        return place(c, text, 0);
     }
     let pad = (w / 32).clamp(8, 16);
     let inner_x = x + pad;
@@ -241,6 +280,7 @@ pub fn paint_card(
     }
 
     let card_h = pad + content_h + pad;
+    let top = place(c, text, card_h);
     let plate = mix(paper, 0x0000_0000, 48);
     let border = mix(paper, ink, 56);
     if crate::retro::on() {
@@ -532,6 +572,10 @@ fn paint_progress_bar(
     text.draw_name(c, Face::Body, 24, x + w - vw, text_y, ink, &value);
 }
 
+fn stat_gap() -> i32 {
+    (type_scale::px(24) as i32 / 2).max(8)
+}
+
 fn paint_stats(
     c: &mut Canvas,
     text: &mut Text,
@@ -552,10 +596,10 @@ fn paint_stats(
                 break;
             }
             let kw = text.width_plain(Face::Body, 24, k_tr);
-            if kw + 10 < avail {
+            if kw + stat_gap() + 4 < avail {
                 text.draw_name(c, Face::Body, 24, cx, cy, soft, k_tr);
-                let vf = text.fit_name(Face::Body, 24, v_tr, avail - kw - 6);
-                text.draw_name(c, Face::Body, 24, cx + kw + 6, cy, ink, &vf);
+                let vf = text.fit_name(Face::Body, 24, v_tr, avail - kw - stat_gap());
+                text.draw_name(c, Face::Body, 24, cx + kw + stat_gap(), cy, ink, &vf);
             } else {
                 let both = text.fit_name(Face::Body, 24, &format!("{k_tr} {v_tr}"), avail);
                 text.draw_name(c, Face::Body, 24, cx, cy, ink, &both);

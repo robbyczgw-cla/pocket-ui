@@ -8,7 +8,8 @@
 //! 2. **Its name and size**, for a raw image only (`.iso`, `.bin`, `.gcm`: a container's size is no disc's): the data
 //!    file's name with `romtaille`.
 //! 3. **Its name** alone: the Redump list's name when the disc's serial gave one ("Final Fantasy VII (Europe) (Disc
-//!    1).bin" for "SLES_556.73.bin"), else the file's name.
+//!    1).bin" for "SLES_556.73.bin"), else the file's name. A playlist's own name is the player's ("FF7.m3u"), so the
+//!    name of the first disc in it is asked first.
 //!
 //! **What counts as found** ([`judge`]): never a "not a game" entry, never one of another system; then the answer's ROM
 //! has the disc's serial (an answer with another serial is never the disc, whatever its name), or it is the very file
@@ -71,6 +72,8 @@ pub struct DiscAsk {
     pub title: String,
     /// The game file's name (`romnom`): "Game.chd", "Game.cue", "Game.3ds".
     pub file: String,
+    /// The file name of a playlist's first disc ("Game (USA) (Disc 1).chd"), unless it only says its place in the set.
+    pub first_disc: Option<String>,
     /// The data file's name and size when it is a raw image (the `.bin` a `.cue` names, an `.iso`, a `.3ds`/`.cci`).
     pub raw: Option<(String, u64)>,
     /// The Redump list's name with the data file's extension, when the serial gave one.
@@ -120,7 +123,15 @@ fn region_group(code: &str) -> Option<&'static str> {
 
 /// The disc's identity for the index (`crc`: the serial's CRC, 0 for none, so a disc whose serial is read later is asked
 /// again; `size`: its data file's) and what it is asked by. None when its file can't be read now.
-pub fn ask_for(system: &str, rom: &Path, serials: &crate::disc_serial::Cache, names: &crate::rom_id::Names, stop: &dyn Fn() -> bool) -> Option<(Identity, DiscAsk)> {
+/// `list`: the Redump list's name for a serial, asked for one `serials` doesn't have yet.
+pub fn ask_for(
+    system: &str,
+    rom: &Path,
+    serials: &crate::disc_serial::Cache,
+    names: &crate::rom_id::Names,
+    list: &mut dyn FnMut(&str) -> Option<String>,
+    stop: &dyn Fn() -> bool,
+) -> Option<(Identity, DiscAsk)> {
     let name = rom.file_name()?.to_str()?.to_string();
     let fam = crate::disc_serial::family(system);
     let is_placeholder = {
@@ -191,15 +202,27 @@ pub fn ask_for(system: &str, rom: &Path, serials: &crate::disc_serial::Cache, na
         return None;
     }
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    // The list's name was given for the cached serial: only while that is still the file's.
-    let listed = names.get(rom).filter(|_| crate::disc_serial::dat(system).is_some() && cached.is_some()).cloned();
+    // `names` was made from the cached serials: only while that is still the file's. A serial read just now is looked up.
+    let listed = match (&cached, &serial) {
+        _ if crate::disc_serial::dat(system).is_none() => None,
+        (Some(_), _) => names.get(rom).cloned(),
+        (None, Some(s)) => list(s),
+        (None, None) => None,
+    };
+    let playlist = !is_placeholder && rom_type(system) == "iso" && rom.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"));
+    let first_disc = if playlist { crate::disc_image::first_disc_name(rom, &stop).filter(|n| !generic(Path::new(n))) } else { None };
     let title = listed.clone().unwrap_or_else(|| crate::disc_serial::clean_stem(crate::covers::strip_release_number(stem)));
     let data_name = source.path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     let ext = source.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
     let list_file = listed.map(|l| if ext.is_empty() { l } else { format!("{l}.{ext}") });
     // A `.gdi`'s tracks are called "track03.bin": no name to ask by, and never "the very file".
     let raw = (!is_placeholder && source.raw() && !generic(&source.path)).then(|| (data_name, size));
-    let crc = serial.as_deref().map_or(0, |s| crc32fast::hash(s.as_bytes()));
+    let mut crc = serial.as_deref().map_or(0, |s| crc32fast::hash(s.as_bytes()));
+    if playlist {
+        // Playlists were once asked for by their own name only, and per-disc pictures left out of what was noted: a line
+        // from then doesn't count, so each is asked for once more.
+        crc ^= PLAYLIST_BY_ITS_DISC;
+    }
     let region = serial.as_deref().and_then(|s| serial_region(system, s));
     let game_code = serial.as_deref().and_then(|s| nintendo_game_code(system, s));
     let ask = DiscAsk {
@@ -208,16 +231,22 @@ pub fn ask_for(system: &str, rom: &Path, serials: &crate::disc_serial::Cache, na
         game_code,
         title,
         file: name.clone(),
+        first_disc,
         raw,
         list_file,
     };
     Some((Identity { crc, size, alt: None, name }, ask))
 }
 
-/// A data file named only by its place on the disc ("track03.bin", "Track 1.bin").
+/// Told apart from the index lines of before `DiscAsk::first_disc` (`ask_for`).
+const PLAYLIST_BY_ITS_DISC: u32 = 0x4D33_5531;
+
+/// A data file named only by its place on the disc or in the set ("track03.bin", "Track 1.bin", "Disc 1.cue", "cd2.iso").
 fn generic(path: &Path) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-    stem.strip_prefix("track").is_some_and(|rest| rest.trim_start_matches([' ', '_', '-']).bytes().all(|b| b.is_ascii_digit()))
+    ["track", "disc", "disk", "cd"]
+        .iter()
+        .any(|place| stem.strip_prefix(place).is_some_and(|rest| rest.trim_start_matches([' ', '_', '-']).bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// One question of the chain.
@@ -245,8 +274,12 @@ pub fn steps(ask: &DiscAsk) -> Vec<Step> {
     if let Some((name, size)) = &ask.raw {
         out.push(Step { by: By::NameAndSize, params: vec![("romnom", name.clone()), ("romtaille", size.to_string())] });
     }
-    let name = ask.list_file.as_deref().unwrap_or(&ask.file);
-    out.push(Step { by: By::Name, params: vec![("romnom", name.to_string())] });
+    // Some sets are known by a playlist's name too ("Final Fantasy VII (USA).m3u"): it stays the last question.
+    let names = match &ask.list_file {
+        Some(listed) => vec![listed],
+        None => ask.first_disc.iter().chain([&ask.file]).collect(),
+    };
+    out.extend(names.into_iter().map(|name| Step { by: By::Name, params: vec![("romnom", name.clone())] }));
     out
 }
 
@@ -320,16 +353,23 @@ pub fn judge(body: &[u8], ask: &DiscAsk, step: &Step, system_id: u32) -> Option<
         }
     }
     // A demo, beta or prototype disc is never taken for the game by its name alone.
-    let lower = ask.title.to_ascii_lowercase();
-    if ["demo", "beta", "proto", "sample", "kiosk", "preview", "trial"].iter().any(|t| lower.contains(&format!("({t}")) || lower.contains(&format!("[{t}"))) {
+    // A playlist not named by the list goes by its own name or its first disc's.
+    let disc_title = ask.first_disc.as_deref().filter(|_| ask.list_file.is_none()).and_then(|f| Path::new(f).file_stem()?.to_str()).map(crate::disc_serial::clean_stem);
+    let titles: Vec<&str> = std::iter::once(ask.title.as_str()).chain(disc_title.as_deref()).collect();
+    let unfinished = |title: &str| {
+        let lower = title.to_ascii_lowercase();
+        ["demo", "beta", "proto", "sample", "kiosk", "preview", "trial"].iter().any(|t| lower.contains(&format!("({t}")) || lower.contains(&format!("[{t}")))
+    };
+    if titles.iter().any(|t| unfinished(t)) {
         return None;
     }
-    if names.iter().any(|n| title_matches(&ask.title, n)) {
+    let is_title = |theirs: &str| titles.iter().any(|t| title_matches(t, theirs));
+    if names.iter().any(|n| is_title(n)) {
         return Some(Sure::Title);
     }
     let rom_file = rom_text("romfilename");
     let rom_stem = Path::new(&rom_file).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    (!rom_stem.is_empty() && title_matches(&ask.title, rom_stem)).then_some(Sure::Title)
+    (!rom_stem.is_empty() && is_title(rom_stem)).then_some(Sure::Title)
 }
 
 /// Folds common Latin diacritics and ligatures to plain ASCII letters so No-Intro ASCII filenames match ScreenScraper
@@ -375,7 +415,7 @@ mod tests {
     use super::*;
 
     fn ask(serial: Option<&str>, title: &str) -> DiscAsk {
-        DiscAsk { serial: serial.map(str::to_string), game_code: None, title: title.into(), file: "Game.chd".into(), raw: None, list_file: None, region: None }
+        DiscAsk { serial: serial.map(str::to_string), game_code: None, title: title.into(), file: "Game.chd".into(), first_disc: None, raw: None, list_file: None, region: None }
     }
 
     fn answer(system: u32, romserial: &str, names: &[&str], extra: &str) -> Vec<u8> {
@@ -394,6 +434,7 @@ mod tests {
             game_code: None,
             title: "Some Game (Europe)".into(),
             file: "SLES_556.73.cue".into(),
+            first_disc: None,
             raw: Some(("SLES_556.73.bin".into(), 1000)),
             list_file: Some("Some Game (Europe).bin".into()),
             region: Some("eu"),
@@ -563,7 +604,7 @@ mod tests {
 
         let cache = crate::disc_serial::Cache::default();
         let names = crate::rom_id::Names::default();
-        let (id, ask) = ask_for("psx", &evil_cue, &cache, &names, &|| false).expect("falls back to sheet itself");
+        let (id, ask) = ask_for("psx", &evil_cue, &cache, &names, &mut |_| None, &|| false).expect("falls back to sheet itself");
         assert_eq!(ask.serial, None, "must not read serial from escaped target");
         assert_eq!(id.size, cue_text.len() as u64, "metadata must not read escaped target size");
         assert_eq!(ask.raw, None, "must not expose escaped target as raw file");
@@ -575,7 +616,7 @@ mod tests {
             let sym_cue = psx_dir.join("Sym.cue");
             let sym_text = "FILE \"link.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n";
             std::fs::write(&sym_cue, sym_text).unwrap();
-            let (id, ask) = ask_for("psx", &sym_cue, &cache, &names, &|| false).expect("falls back to sheet itself");
+            let (id, ask) = ask_for("psx", &sym_cue, &cache, &names, &mut |_| None, &|| false).expect("falls back to sheet itself");
             assert_eq!(ask.serial, None, "must not read serial through escaping symlink");
             assert_eq!(id.size, sym_text.len() as u64, "metadata must not follow escaping symlink");
 
@@ -585,7 +626,14 @@ mod tests {
             let entry_link = psx_dir.join("EntryEscape.cue");
             std::os::unix::fs::symlink(&outside_cue, &entry_link).unwrap();
             assert_eq!(crate::disc_serial::serial_for("psx", &entry_link, &|| false).unwrap(), None);
-            assert!(ask_for("psx", &entry_link, &cache, &names, &|| false).is_none(), "entry-sheet symlink escape must not read external sheet or metadata");
+            assert!(ask_for("psx", &entry_link, &cache, &names, &mut |_| None, &|| false).is_none(), "entry-sheet symlink escape must not read external sheet or metadata");
+        }
+
+        // A playlist's first disc is a name to ask by only inside the playlist's own folder.
+        for (line, name) in [("../../outside/secret.bin", None), ("/etc/passwd", None), ("a/b/Game (USA) (Disc 1).chd", Some("Game (USA) (Disc 1).chd")), ("Disc 1/Disc 1.cue", None)] {
+            let list = psx_dir.join("List.m3u");
+            std::fs::write(&list, line).unwrap();
+            assert_eq!(ask_for("psx", &list, &cache, &names, &mut |_| None, &|| false).unwrap().1.first_disc.as_deref(), name, "{line}");
         }
 
         // Loose Nintendo 3DS / DS ROMs never follow disc sheets even within the same folder.
@@ -603,7 +651,7 @@ mod tests {
         std::fs::write(&fake_cue, fake_text).unwrap();
         assert_eq!(crate::disc_serial::serial_for("3ds", &real_3ds, &|| false).unwrap().as_deref(), Some("CTR-P-AMKP"));
         assert_eq!(crate::disc_serial::serial_for("3ds", &fake_cue, &|| false).unwrap(), None);
-        let (fake_id, fake_ask) = ask_for("3ds", &fake_cue, &cache, &names, &|| false).unwrap();
+        let (fake_id, fake_ask) = ask_for("3ds", &fake_cue, &cache, &names, &mut |_| None, &|| false).unwrap();
         assert_eq!(fake_ask.serial, None);
         assert_eq!(fake_id.size, fake_text.len() as u64);
     }

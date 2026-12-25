@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, Read};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -143,6 +143,7 @@ thread_local! {
 /// Everything a worker needs to answer.
 pub struct Ctx {
     pub shared: Arc<Shared>,
+    pub(super) accounts: super::accounts::Verifier,
     pub roots: Roots,
     pub tailnet: Box<dyn Tailnet>,
     /// The screen as it is now (`image::capture_screen`); tests stand in for it.
@@ -189,6 +190,7 @@ impl Ctx {
         Ctx {
             shared,
             roots,
+            accounts: super::accounts::Verifier::system(),
             tailnet,
             screenshot: Box::new(|| crate::image::capture_screen(Duration::from_secs(3))),
             cache: Mutex::new(None),
@@ -330,21 +332,61 @@ impl Read for Timed {
     }
 }
 
+/// A single read can include the headers and a password. Own the read-ahead buffer so even
+/// rejected or truncated requests wipe it on drop. Large uploads still read straight into their destination.
+struct RequestReader<R> {
+    inner: R,
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    pending: std::ops::Range<usize>,
+}
+
+impl<R: Read> BufRead for RequestReader<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pending.is_empty() {
+            self.pending = 0..self.inner.read(&mut self.bytes)?;
+        }
+        Ok(&self.bytes[self.pending.clone()])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.pending.start += amount.min(self.pending.len());
+    }
+}
+
+impl<R: Read> Read for RequestReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pending.is_empty() && out.len() >= self.bytes.len() {
+            return self.inner.read(out);
+        }
+        let count = self.fill_buf()?.read(out)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
 /// Answers one connection: reads the request, answers it, closes.
 pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let Ok(read_half) = stream.try_clone() else { return };
     // From the moment it was accepted: time spent waiting in the queue counts.
-    let mut reader = BufReader::with_capacity(16 * 1024, Timed { stream: read_half, until: Some(conn.accepted + ctx.deadline) });
+    let mut reader = RequestReader {
+        inner: Timed { stream: read_half, until: Some(conn.accepted + ctx.deadline) },
+        bytes: zeroize::Zeroizing::new(vec![0; http::MAX_HEAD]),
+        pending: 0..0,
+    };
     let mut writer = stream;
     let t0 = Instant::now();
     let (resp, head_only, line) = match http::read_head(&mut reader) {
         Ok(req) => {
             // A game-file upload can take hours (a minute per read at most). Other requests, including cover
             // uploads, have the same short deadline as the head so slow bodies cannot keep a worker.
-            reader.get_mut().until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload" | "/api/table/upload" | "/api/migration/bundle") { None } else { Some(Instant::now() + ctx.deadline) };
+            reader.inner.until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload" | "/api/table/upload" | "/api/migration/bundle") { None } else { Some(Instant::now() + ctx.deadline) };
             let resp = respond(ctx, conn, &req, &mut reader);
-            (resp, req.method == "HEAD", Some(format!("{} {}", req.method, req.path)))
+            let path = if req.path.starts_with("/api/accounts") { "/api/accounts" } else { &req.path };
+            (resp, req.method == "HEAD", Some(format!("{} {path}", req.method)))
         }
         Err(BadRequest::Closed) => return,
         Err(e) => (Response::error(e.status(), "Bad request"), false, None),
@@ -359,8 +401,15 @@ pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
         // A refused upload's body may still be on its way: read a little of it, so that closing does not reset the
         // connection before the browser has read why (it would only say the connection broke off).
         let _ = writer.shutdown(std::net::Shutdown::Write);
-        reader.get_mut().until = Some(Instant::now() + Duration::from_secs(1));
-        let _ = std::io::copy(&mut (&mut reader).take(1 << 20), &mut std::io::sink());
+        reader.inner.until = Some(Instant::now() + Duration::from_secs(1));
+        let mut rest = (&mut reader).take(1 << 20);
+        while let Ok(bytes) = rest.fill_buf() {
+            let n = bytes.len();
+            if n == 0 {
+                break;
+            }
+            rest.consume(n);
+        }
     }
 }
 
@@ -455,10 +504,13 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     // A piece of an upload already under way waits inside its request while a game runs (`files::Gate`), as a whole
     // upload does: the page sees no difference.
     if ctx.shared.playing() && !small(path) && !(m == "POST" && matches!(path, "/api/upload/part" | "/api/upload/cancel")) {
-        return Response::json(503, &json!({ "error": "A game is running. The companion waits until it ends.", "playing": true })).with("Retry-After", "10");
+        return playing_response();
     }
     let r = match (m, path) {
         (_, "/api/status") => Ok(status(ctx)),
+        ("GET" | "HEAD", "/api/accounts") => Ok(super::accounts::status(ctx)),
+        ("POST", "/api/accounts/retroachievements" | "/api/accounts/retroachievements/logout"
+            | "/api/accounts/screenscraper" | "/api/accounts/screenscraper/logout") => super::accounts::change(ctx, req, body),
         (_, "/api/table") => Ok(super::table::show(ctx, req)),
         ("GET" | "HEAD", "/api/table/manual") => super::table::manual_page(ctx, req),
         ("GET" | "HEAD", "/api/table/guide") => super::table::guide_text(ctx, req),
@@ -593,6 +645,10 @@ pub(crate) fn json_body(req: &Request, body: &mut impl Read) -> Result<Value, Re
     serde_json::from_slice(&bytes).map_err(|_| Response::error(400, "Bad request."))
 }
 
+pub(super) fn playing_response() -> Response {
+    Response::json(503, &json!({ "error": "A game is running. The companion waits until it ends.", "playing": true })).with("Retry-After", "10")
+}
+
 fn status(ctx: &Ctx) -> Response {
     let now = ctx.shared.now_playing.lock().unwrap().clone();
     // The system's full name from the library when it was read already: status never reads it (it answers in games).
@@ -601,7 +657,7 @@ fn status(ctx: &Ctx) -> Response {
         let full = cached.as_ref().and_then(|c| c.systems.iter().find(|s| crate::region_pairs::same_shelf(&s.name, &n.system)).map(|s| s.fullname.clone())).unwrap_or_else(|| n.system.clone());
         json!({ "id": game_id(&n.path), "name": n.name, "system": n.system, "systemName": full, "stripe": stripe(&n.system), "since": n.since })
     });
-    Response::json(200, &json!({ "playing": playing, "gameRunning": ctx.shared.playing() }))
+    Response::json(200, &json!({ "playing": playing, "gameRunning": ctx.shared.playing(), "screenscraperEnabled": ctx.shared.screenscraper_permission().is_some() }))
 }
 
 /// What the player said about games, read from the App's files.

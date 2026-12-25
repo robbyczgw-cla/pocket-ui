@@ -177,8 +177,8 @@ impl App {
     }
 
     /// F1 or F2 went down. In-game core actions (Quick save, Quick load, Fast-forward, Rewind, Switch Look,
-    /// Screenshot) are handled by pocket-core (`hotkeys`); hardware toggles (LEDs on/off, Night light),
-    /// Quick settings, Recent games, Pause menu, and shelf shortcuts (Favourites, Search) are handled here.
+    /// Screenshot) are handled by pocket-core (`hotkeys`); hardware controls (LEDs on/off, Night light, Brightness),
+    /// Quick settings, Recent games, Pause menu, and shelf shortcuts (Favourites, Search, Settings) are handled here.
     pub(crate) fn brick_fkey(&mut self, b: Button, in_game: bool) {
         let n = if b == Button::F1 { 1 } else { 2 };
         let key = self.brick.keys.of(n);
@@ -258,6 +258,17 @@ impl App {
             FKey::Search => {
                 if !in_game && !self.kids_live() && self.shelf_alone() {
                     self.open_search();
+                }
+            }
+            FKey::Brightness => {
+                let ctx = self.sys_ctx();
+                self.sys.cycle_brightness(&ctx, Instant::now());
+            }
+            FKey::Settings => {
+                // As START on the shelf: its first category. B comes back.
+                if !in_game && !self.kids_live() && self.shelf_alone() {
+                    self.toast_over_page = false;
+                    self.settings_page = Some(super::SettingsPage::List(super::app_settings_groups::first_row()));
                 }
             }
             FKey::Save

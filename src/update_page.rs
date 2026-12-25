@@ -2,7 +2,7 @@
 use crate::update_channel::{self, Manifest, Release};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Check, InstallApp, InstallNow, Later, Auto, Usage, Channel, Card }
+pub enum Action { Check, InstallApp, InstallSystem, InstallNow, Later, Auto, Usage, Channel, Card }
 
 impl Action {
     pub fn label(self, version: Option<&str>) -> String {
@@ -13,6 +13,7 @@ impl Action {
         match self {
             Self::Check => "Check again".into(),
             Self::InstallApp => format!("Install pocket-ui {}", version.unwrap_or("")),
+            Self::InstallSystem => format!("Update system to BaseOS {}", version.unwrap_or("")),
             Self::InstallNow => "Install now".into(),
             Self::Later => "Later".into(),
             Self::Auto => "Check for updates automatically".into(),
@@ -61,6 +62,19 @@ pub fn actions_with_card(available: bool, confirming: bool, has_wifi: bool) -> V
     rows
 }
 
+pub fn device_actions(app: bool, system: bool, confirming: bool, wifi: bool) -> Vec<Action> {
+    if !system || app { return actions_with_card(app, confirming, wifi); }
+    if confirming { return vec![Action::InstallNow, Action::Later]; }
+    let mut rows = actions_with_card(false, false, wifi);
+    rows.insert(0, Action::InstallSystem);
+    rows
+}
+
+pub const SYSTEM_CONFIRM: &str = "Your handheld will restart. Keep it on for a few minutes. Your games, saves and settings stay.";
+pub const VERTICAL: &str = "Unplug it from your computer first. If the screen stays dark after restart, press RESET once.";
+pub const UNCHECKED: &str = "Could not check for system updates.";
+pub const RESTART: &str = "Restart now";
+
 pub const CONFIRM: &str = "Update now? Your games and settings stay safe.";
 pub const UP_TO_DATE: &str = "Everything is up to date.";
 /// Android's question before the install (the Mobile view's and the handheld view's page): its installer ends the app.
@@ -69,6 +83,16 @@ pub const ANDROID_CONFIRM: &str = "pocket-ui will close after updating. Reopen i
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_always_wins_and_a_system_needs_an_explicit_confirmation() {
+        for wifi in [true,false] {
+            assert_eq!(device_actions(true,true,false,wifi),actions_with_card(true,false,wifi));
+            assert_eq!(device_actions(false,true,false,wifi)[0],Action::InstallSystem);
+            assert_eq!(device_actions(false,true,true,wifi),[Action::InstallNow,Action::Later]);
+            assert!(!device_actions(false,false,false,wifi).contains(&Action::InstallSystem));
+        }
+    }
+
     #[test]
     fn r36s_fix_a_without_wifi_the_card_is_the_first_and_only_check() {
         assert_eq!(actions_with_card(false, false, false), vec![Action::Card]);

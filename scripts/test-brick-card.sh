@@ -38,6 +38,9 @@ if python3 "$ROOT/scripts/test-brickpro.py"; then ok "Brick Pro identity and inp
 smartpros_suite() {
 if python3 "$ROOT/scripts/test-smartpros.py"; then ok "Smart Pro S (TG5050) identity, GPIO guards, fan, audio, LEDs, and Buildroot suspend"; else bad "Smart Pro S regression tests"; fi
 }
+hw_suite() { # prints its own checks, which count here as one
+if bash "$ROOT/scripts/test-brick-hw.sh"; then ok "brick-hw's switch, motor and lights, and the volume"; else bad "brick-hw and volume tests"; fi
+}
 ssh_suite() {
 if python3 "$ROOT/scripts/test-brick-ssh.py"; then ok "Brick stock SSH detection, shutdown, handover, and boot guard"; else bad "Brick stock SSH regression tests"; fi
 }
@@ -1640,6 +1643,7 @@ plan() {
   echo '1||brickpro_suite'
   echo '1||smartpros_suite'
   echo '25||ssh_suite'
+  echo '15||hw_suite'
   echo '15||portmaster_suite|runtime'; echo '1||portmaster_suite|launch'; echo '4||portmaster_suite|exec'
   echo '2||portmaster_suite|lifecycle'; echo '1||portmaster_suite|archive'
   echo '1||publish_sources_suite'

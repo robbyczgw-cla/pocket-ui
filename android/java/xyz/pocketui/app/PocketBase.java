@@ -830,6 +830,28 @@ abstract class PocketBase extends NativeActivity {
         if (android.os.Build.VERSION.SDK_INT >= 30) return Boolean.toString(android.os.Environment.isExternalStorageManager());
         return Boolean.toString(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
+    /** The roots of the memory cards and drives Android has mounted, one path per line (src/android_volumes.rs): many devices
+     *  don't let an app list /storage, or mount a card under a name of their own, but Android's StorageManager knows it. */
+    public String removableVolumes() {
+        List<String> directories = new ArrayList<>(), uuids = new ArrayList<>(), filesDirs = new ArrayList<>();
+        try {
+            android.os.storage.StorageManager storage = getSystemService(android.os.storage.StorageManager.class);
+            if (storage != null) for (android.os.storage.StorageVolume volume : storage.getStorageVolumes()) {
+                if (!volume.isRemovable() || !android.os.Environment.MEDIA_MOUNTED.equals(volume.getState())) continue;
+                File directory = android.os.Build.VERSION.SDK_INT >= 30 ? volume.getDirectory() : null;
+                directories.add(directory == null ? null : directory.getPath());
+                uuids.add(volume.getUuid());
+            }
+        } catch (RuntimeException e) { android.util.Log.w(TAG, "storage volumes", e); }
+        try {
+            for (File dir : getExternalFilesDirs(null)) {
+                // Null for a volume that went away meanwhile.
+                if (dir != null && android.os.Environment.isExternalStorageRemovable(dir) && android.os.Environment.MEDIA_MOUNTED.equals(android.os.Environment.getExternalStorageState(dir)))
+                    filesDirs.add(dir.getPath());
+            }
+        } catch (RuntimeException e) { android.util.Log.w(TAG, "app folders on cards", e); }
+        return String.join("\n", FileAccess.removableRoots(directories, uuids, filesDirs, getPackageName()));
+    }
     /** The handheld view's start (android/handheld): a game by its real path (the view has All files access), in our own
      *  player, without a copy; it comes when the start's scene lets it (`holdLaunch`/`releaseLaunch`). "" or why not. */
     public String launchPath(String path,String core,String key,String title,String system,String settings,String bios){

@@ -86,7 +86,8 @@ and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs
   `serialnum` alone (dashed as Redump writes it; no `romnom`, so its answer can't be a guess by a name); then, for a raw image only, the data file's
   `romnom` with its `romtaille` (a container's size is no disc's; never for a track named by its place, `track03.bin`);
   then `romnom` alone, the Redump list's name with the data file's extension when the serial gave one (and is still the
-  file's), else the file's name. The first is booked as the day's game, the rest as requests of it. A name question
+  file's), else the file's name. A playlist without a list name is asked by the file name of its first disc (`first_disc`,
+  not for one that only says its place, "Disc 1.cue") and last by its own, and either title may be the answer's. The first is booked as the day's game, the rest as requests of it. A name question
   the day has no misses to spare for ends the chain without noting the disc: it is asked again on a later day.
 - **Only a sure answer is kept** (`disc::judge`): never `notgame` (text or boolean) or a "ZZZ(notgame)" name, never an
   answer without the system asked by; then `rom.romserial` is the disc's serial (a GameCube/Wii id also as the game-code
@@ -100,13 +101,16 @@ and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs
   picture, no facts. The shelf keeps the painted spine. A disc found by its name has its pictures' misses guarded like
   a guess's.
 - **Its index line** has the serial's CRC-32 (0 without one) and the data file's size: a disc whose serial is read
-  later, or a changed file, is asked again.
+  later, or a changed file, is asked again. A playlist's lines carry a mark in the CRC (`PLAYLIST_BY_ITS_DISC`): lines
+  from before its first disc's name was asked don't count, so each playlist that lacks a picture is asked for once more.
 - **Unknown games**: a disc without a serial is a guess like an arcade set (`ARCADE_MISSES`, `ARCADE_HOLD`,
   `misses_to_spare`); a disc with one asks its serial like a cartridge its checksum, and its name questions only while
   `misses_to_spare`.
 - **Order** (`prioritize_recognized`): recognised cartridges, discs with a serial, the rest, arcade sets last.
 - **Labels**: each medium fetches its preferred label face first (`support-2D` for discs and UMDs, `support-texture` for
-  cartridges and cards); the secondary face is fetched only when the preferred face is missing or unusable.
+  cartridges and cards); the secondary face is fetched only when the preferred face is missing or unusable. These two
+  types also count when they hang on the ROM (`parent` `rom`) instead of the game, and, where a game has none of the plain
+  type, numbered (`support-2D-1`, one per disc): the lowest number, disc 1's (`pick_media`).
 - **Correcting a match**: "Look up artwork again" on the card (`app_identify::look_up_again`) also calls
   `screenscraper::forget_all` (the index line, spine, back, box texture, labels, logo, facts) and starts a run.
 - **Live probe** (03.12.2026, the developer id as a guest, 10 requests, header-only test discs named by their serial;
@@ -117,9 +121,9 @@ and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs
   as unknown games that day: `requestskotoday` stayed 0).
 - **The pictures** come from `mediaJeu.php` by `jeuid`, `systemeid` and `media=<type>(<region>)`, as PNG
   (`outputformat=png`) and at most `Face::max_edge` pixels on a side (`maxwidth`, `maxheight`: 1024 for box faces,
-  512 for `support-2D` cartridge and disc photos, 2048 for textures, 640 for screenshots). A file is kept only when its
-  PNG header is one pocket-ui decodes (`image::png_size`); a `NOMEDIA` text, an error page or a broken file leaves
-  nothing behind. At most `MAX_MEDIA_BYTES` each.
+  512 for `support-2D` cartridge and disc photos, 2048 for textures, 640 for screenshots). A file is kept only when it
+  decodes whole (`image::settle_as_png`): a PNG of any colour type as it is, a JPEG rewritten as a PNG; a `NOMEDIA` text,
+  an error page or a broken file leaves nothing behind. At most `MAX_MEDIA_BYTES` each.
 
 ## Regions
 
@@ -272,6 +276,9 @@ Settings → Games → **Box art & downloads** ([docs/user/extras.md](user/extra
 - **X: Sign in** / **Sign out** (Sign in only while it is On, and online: Off sends nothing). Sign in types the name, then the password (shown as dots) on the on-screen keyboard
   (`Step::ScreenScraperLogin`); `App::screenscraper_sign_in` checks them with `ssuserInfos` on a thread and keeps them only when ScreenScraper
   takes them (`save_login`); a refused or unanswered one shows its line and is not kept.
+- **More → Accounts** in the web companion follows the same switch. Turning ScreenScraper off
+  cancels a pending sign-in, even if you turn it back on before the answer arrives. You can still
+  sign out while it is off. If the file cannot be removed, the account stays visible.
 - **On the shelf**, where the quiet dot by the clock is otherwise: "Getting spines 34 of 120" while the spines come
   (the first pass), "Spines: more tomorrow" when the day ended. Off, Pictures Off, offline or idle: nothing,
   the shelf is exactly as without ScreenScraper (`tests/screenscraper_shelf.rs`).

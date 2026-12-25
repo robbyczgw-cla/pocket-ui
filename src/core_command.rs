@@ -11,6 +11,10 @@ pub enum Quit {
     /// The power off's quit (`quit confirm`): as `Save`, but a save that isn't confirmed on the card keeps the game, paused,
     /// and says so in its receipt (`exit_receipt`); `quit` afterwards ends it anyway.
     Confirm,
+    /// Save here and end so that a new start of the same game goes on from here (`quit relaunch`, `core_reload`): as `Confirm`,
+    /// and refused, the game kept, wherever the next start couldn't come back to this moment (Hardcore, a core without save
+    /// states, a moment that wasn't written).
+    Relaunch,
 }
 
 impl Quit {
@@ -20,6 +24,7 @@ impl Quit {
             ["quit", "nosave"] => Some(Self::SkipResume),
             ["quit", "handoff"] => Some(Self::ForSwitch),
             ["quit", "confirm"] => Some(Self::Confirm),
+            ["quit", "relaunch"] => Some(Self::Relaunch),
             _ => None,
         }
     }

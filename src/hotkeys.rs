@@ -224,6 +224,8 @@ pub fn action_of(k: crate::brick_hw::FKey) -> Option<Action> {
         | FKey::Favorites
         | FKey::Search
         | FKey::QuickSettings
+        | FKey::Brightness
+        | FKey::Settings
         | FKey::Nothing => None,
     }
 }

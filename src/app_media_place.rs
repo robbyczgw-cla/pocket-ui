@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use pocket_ui::gfx::Canvas;
 use pocket_ui::media_place::{self as place, MoveError};
+use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
@@ -53,7 +54,7 @@ pub(crate) const FAILED: &str = "The move didn't finish, so your artwork stays w
 pub(crate) enum Target {
     #[default]
     Internal,
-    /// A card by its volume name under `/storage`.
+    /// A card by its volume name under `/storage`, or its whole path when it is mounted elsewhere.
     Card(String),
 }
 
@@ -406,7 +407,12 @@ impl App {
         let changes = !ui.moving() && ui.has_choice();
         let value = ui.value();
         let shown = if changes { format!("‹ {value} ›") } else { value };
-        self.hits.row(Area::new(pad, top, right - pad, row), 0);
+        // A finger on the row steps the place, there and back again; only the "A Move" key moves the artwork.
+        if changes {
+            self.hits.button(Area::new(pad, top, right - pad, row), Button::Right);
+        } else {
+            self.hits.row(Area::new(pad, top, right - pad, row), 0);
+        }
         let base = pocket_ui::kit::row_label(c, &mut self.text, (pad, top, right - pad, row), font, ROW_PLACE, true);
         pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &shown, true);
         self.hits.list(0, 1, 0.0, row as f32);

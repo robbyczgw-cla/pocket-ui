@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "retroachievements.json";
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct Account {
     /// The user name as the server spells it.
     pub username: String,
@@ -26,6 +26,12 @@ pub struct Account {
     /// unlocks count as hardcore on the site (`super::hardcore`). Off for an account signed in before it existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hardcore: bool,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(stringify!(Account)).field("username", &self.username).field("hardcore", &self.hardcore).finish_non_exhaustive()
+    }
 }
 
 /// Where the account lives when something else owns it (Android's handheld view: the app's folder, which the player and
@@ -102,6 +108,13 @@ impl Account {
             self.hardcore = true;
         }
         self
+    }
+
+    /// Commit a verified sign-in with the choices in force when it takes effect.
+    pub fn save_login(self, data_dir: &Path) -> io::Result<Self> {
+        let account = self.keeping_choices(data_dir);
+        account.save(data_dir)?;
+        Ok(account)
     }
 
     /// Signs out: the token is deleted. True when no account is left.

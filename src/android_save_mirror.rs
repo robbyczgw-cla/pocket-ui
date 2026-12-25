@@ -215,6 +215,11 @@ pub struct StorageTarget {
 /// internal shared storage first, followed by removable cards in sorted order.
 /// Skips Android's `self` link, symlinks, and ROCKNIX dual-boot partitions.
 pub fn storage_targets(storage_root: &Path) -> Vec<StorageTarget> {
+    storage_targets_with(storage_root, &crate::android_volumes::reported())
+}
+
+/// [`storage_targets`] with the removable volumes Android `reported`.
+pub fn storage_targets_with(storage_root: &Path, reported: &[PathBuf]) -> Vec<StorageTarget> {
     let mut out = Vec::new();
     let emulated = storage_root.join("emulated");
     let internal = emulated.join("0");
@@ -226,23 +231,9 @@ pub fn storage_targets(storage_root: &Path) -> Vec<StorageTarget> {
             root: internal,
         });
     }
-    let mut cards: Vec<(String, PathBuf)> = fs::read_dir(storage_root)
+    let cards = crate::android_volumes::merged(storage_root, reported)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            let path = e.path();
-            if !is_real_dir(&path) {
-                return None;
-            }
-            let eligible = crate::android_handheld::is_card(&name)
-                || (crate::android_handheld::is_long_volume(&name)
-                    && !crate::android_handheld::is_rocknix_storage(&path));
-            eligible.then_some((name, path))
-        })
-        .collect();
-    cards.sort_by(|a, b| a.0.cmp(&b.0));
+        .filter_map(|root| Some((crate::android_volumes::id(storage_root, &root)?, root)));
     for (name, path) in cards {
         out.push(StorageTarget {
             label: format!("Storage card ({name})"),
@@ -2193,6 +2184,15 @@ mod tests {
         assert_eq!(ids, ["internal", "1234-ABCD", "9b2f1e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f"]);
         assert_eq!(targets[0].mirror_dir, internal.join("pocket-ui"));
         assert_eq!(targets[1].mirror_dir, card.join("pocket-ui"));
+
+        // A card under a label counts once Android reports it; ROCKNIX's stays out.
+        let label = storage.join("SDCARD1");
+        fs::create_dir_all(&label).unwrap();
+        assert_eq!(storage_targets_with(&storage, &[]).len(), 3);
+        let targets = storage_targets_with(&storage, &[label.clone(), rocknix]);
+        let ids: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["internal", "1234-ABCD", "9b2f1e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f", "SDCARD1"]);
+        assert_eq!(targets[3].mirror_dir, label.join("pocket-ui"));
     }
 
     #[test]

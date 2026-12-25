@@ -180,6 +180,37 @@ fn fkeys_lights_help_explains_that_the_assignment_is_global() {
     }
 }
 
+/// F1 on Brightness or Settings: the row names it and the line under the list says what it does, whole and clear of the
+/// hints, in every language, both fonts and both text sizes.
+#[test]
+fn fkeys_brightness_and_settings_say_what_they_do() {
+    let card = Card::new();
+    let squeezed = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let mut bad = Vec::new();
+    for (id, name, does) in [
+        ("brightness", "Brightness", "Anywhere: brighter with each press, then back to the lowest."),
+        ("settings", "Settings", "On the shelf: open Settings."),
+    ] {
+        std::fs::write(card.tmp.join("lib/data/brick-keys.json"), format!(r#"{{"f1":"{id}","f2":"nothing"}}"#)).unwrap();
+        for lang in ["en", "de", "es", "pt", "fr", "it", "vi", "ja", "ko", "zh"] {
+            let l = pocket_ui::i18n::Lang::from_locale(lang);
+            let (english, name, does) = (does, pocket_ui::i18n::tr_in(l, name), pocket_ui::i18n::tr_in(l, does));
+            if lang != "en" && does == english {
+                bad.push(format!("{lang} {id}: not translated"));
+            }
+            for (font, size) in [("barlow", "normal"), ("barlow", "large"), ("retro", "normal"), ("retro", "large")] {
+                let (shown, faults) = card.shot_style("leds:off:1", lang, size, font);
+                let what = format!("{lang} {font} {size} {id}");
+                if !shown.lines().any(|s| s.contains(&name)) || !squeezed(&shown).contains(&squeezed(&does)) {
+                    bad.push(format!("{what}: not whole:\n{shown}"));
+                }
+                bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// The handheld is a Brick: the Tailscale, Sync, remote access and power pages said "the Pocket", in every language.
 #[test]
 fn the_bricks_pages_call_it_the_brick() {

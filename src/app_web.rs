@@ -89,6 +89,39 @@ pub(crate) fn take_edit(edit: Edit, reply: &web::EditReply, apply: impl FnOnce(E
     Some(result)
 }
 
+enum AccountEffect {
+    Achievements,
+    Pictures { signed_in: bool },
+}
+
+/// Save first. Only the account that changed loses its previous jobs and cached results.
+fn apply_account(
+    change: web::accounts::Change,
+    data: &Path,
+    achievements: &mut super::app_achievements::AchievementsUi,
+    pictures: &mut super::app_screenscraper::ScreenScraperUi,
+    permission: Option<u64>,
+) -> Result<AccountEffect, String> {
+    use web::accounts::Change;
+    if let Change::ScreenScraper(Some((_, _, checked))) = &change {
+        if !pictures.row.on || permission != Some(*checked) {
+            return Err(web::accounts::SCREENSCRAPER_OFF.into());
+        }
+    }
+    match change.save(data, App::remove_achievements_account)? {
+        Change::RetroAchievements(account) => {
+            achievements.web_account(account);
+            Ok(AccountEffect::Achievements)
+        }
+        Change::ScreenScraper(login) => {
+            let (user, today) = login.map_or((None, (0, 0)), |(login, today, _)| (Some(login.user.clone()), today));
+            let signed_in = user.is_some();
+            pictures.account_changed(user, today);
+            Ok(AccountEffect::Pictures { signed_in })
+        }
+    }
+}
+
 /// What the App keeps of the web companion.
 pub(crate) struct WebUi {
     prefs: Prefs,
@@ -303,7 +336,8 @@ impl WebUi {
 }
 
 /// The App's ends of the server: edits and news come back to the event loop as `UserEvent::Web`.
-fn install(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, shared: &Shared) {
+fn install(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, shared: &Shared, screenscraper: bool) {
+    shared.set_screenscraper_enabled(screenscraper);
     let (edits, notice) = (proxy.clone(), std::sync::Mutex::new(proxy.clone()));
     *shared.edits.lock().unwrap() = Some(Box::new(move |e, reply| edits.send_event(UserEvent::Web(Event::Edit(e, reply))).is_ok()));
     *shared.notice.lock().unwrap() = Some(Box::new(move || {
@@ -312,6 +346,13 @@ fn install(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, shared: &Shared
 }
 
 impl App {
+    /// Publish at the toggle itself, before writing Settings or starting a download.
+    pub(crate) fn web_screenscraper_changed(&self, on: bool) {
+        if let Some(shared) = self.web.loaded().and_then(|w| w.shared.as_ref()) {
+            shared.set_screenscraper_enabled(on);
+        }
+    }
+
     /// A game was hidden, shown again or deleted on the Pocket: the server reads its game list again at the next
     /// request (`Shared::library_changed`), so the companion never lists a hidden game.
     pub(crate) fn web_library_changed(&self) {
@@ -396,7 +437,7 @@ impl App {
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
         let proxy = &self.proxy;
-        self.web.turn(since, |s| install(proxy, s), game, self.curator.index.as_ref(), private);
+        self.web.turn(since, |s| install(proxy, s, self.screenscraper.row.on), game, self.curator.index.as_ref(), private);
         if self.web.server.is_none() {
             return;
         }
@@ -583,6 +624,25 @@ impl App {
                 }
                 Ok(())
             }
+            Edit::Account(change) => {
+                if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() {
+                    return Err(web::accounts::GAME_RUNNING.into());
+                }
+                let permission = self.web.shared.as_ref().and_then(|s| s.screenscraper_permission());
+                match apply_account(*change, &self.data_dir, &mut self.achievements, &mut self.screenscraper, permission)? {
+                    AccountEffect::Achievements => {
+                        self.frozen_refresh();
+                        self.second_redraw();
+                    }
+                    AccountEffect::Pictures { signed_in } => {
+                        if signed_in {
+                            self.auto_screenscraper("signed in");
+                        }
+                        self.screenscraper_show();
+                    }
+                }
+                Ok(())
+            }
             Edit::MigrationBundleRestored => self.reload_after_migration_bundle(),
         }
     }
@@ -664,7 +724,7 @@ impl App {
             }
             Action::Save(prefs) => {
                 let proxy = &self.proxy;
-                if !self.web.set_prefs(prefs, |s| install(proxy, s)) {
+                if !self.web.set_prefs(prefs, |s| install(proxy, s, self.screenscraper.row.on)) {
                     pocket_ui::ui_sound::refuse();
                 }
                 self.web_publish();
@@ -1267,6 +1327,64 @@ mod tests {
         assert!(ui.server.is_some(), "in front: listening again");
         assert!(page_answers(&ui));
         ui.stop();
+    }
+
+    #[test]
+    fn web_discards_a_verified_screenscraper_login_after_switching_off_even_if_reenabled() {
+        use web::accounts::Change;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let shared = Shared::new(data.into(), data.join("none.cfg"), Prefs::default());
+        let mut achievements = crate::app_achievements::AchievementsUi::load(data);
+        let mut pictures = crate::app_screenscraper::ScreenScraperUi::default();
+        shared.set_screenscraper_enabled(true);
+        let checked = shared.screenscraper_permission().unwrap();
+        let login = pocket_ui::screenscraper::Login { user: "Art".into(), password: "example".into() };
+        let change = Change::ScreenScraper(Some((login.clone(), (3, 500), checked)));
+        assert!(apply_account(change.clone(), data, &mut achievements, &mut pictures, Some(checked)).is_err());
+        shared.set_screenscraper_enabled(false);
+        shared.set_screenscraper_enabled(true);
+        pictures.row.on = true;
+        assert!(apply_account(change, data, &mut achievements, &mut pictures, shared.screenscraper_permission()).is_err());
+        assert!(pictures.row.user.is_none() && !data.join("screenscraper/login").exists());
+        pocket_ui::screenscraper::save_login(data, &login).unwrap();
+        pictures.row.on = false;
+        assert!(apply_account(Change::ScreenScraper(None), data, &mut achievements, &mut pictures, None).is_ok());
+        assert!(!data.join("screenscraper/login").exists());
+    }
+
+    #[test]
+    fn web_account_edits_update_the_live_pages_and_request_pictures_only_on_sign_in() {
+        use web::accounts::Change;
+        use pocket_ui::achievements::account::Account;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let mut achievements = crate::app_achievements::AchievementsUi::load(data);
+        let mut pictures = crate::app_screenscraper::ScreenScraperUi::default();
+        pictures.row.on = true;
+        let mut apply = |change| {
+            let (reply, wait) = web::EditReply::new();
+            let event = Event::Edit(Edit::Account(Box::new(change)), reply);
+            let Event::Edit(edit, reply) = event else { unreachable!() };
+            let mut effect = None;
+            take_edit(edit, &reply, |edit| {
+                let Edit::Account(change) = edit else { unreachable!() };
+                effect = Some(apply_account(*change, data, &mut achievements, &mut pictures, Some(1))?);
+                Ok(())
+            }).unwrap().unwrap();
+            wait.answer(Duration::ZERO).unwrap();
+            (effect.unwrap(), achievements.signed_in(), pictures.row.user.clone(), pictures.row.today)
+        };
+        let account = Account { username: "Player".into(), token: "sample".into(), ..Account::default() };
+        assert!(matches!(apply(Change::RetroAchievements(Some(account))), (AccountEffect::Achievements, true, None, _)));
+        let login = pocket_ui::screenscraper::Login { user: "Art".into(), password: "example".into() };
+        let (effect, signed_in, user, today) = apply(Change::ScreenScraper(Some((login, (3, 500), 1))));
+        assert!(matches!(effect, AccountEffect::Pictures { signed_in: true }));
+        assert!(signed_in);
+        assert_eq!(user.as_deref(), Some("Art"));
+        assert_eq!(today, (3, 500));
+        assert!(matches!(apply(Change::RetroAchievements(None)), (AccountEffect::Achievements, false, Some(_), _)));
+        assert!(matches!(apply(Change::ScreenScraper(None)), (AccountEffect::Pictures { signed_in: false }, false, None, (0, 0))));
     }
 
     /// An edit the browser was told failed (its request gave up) is never applied, however late it reaches the App;

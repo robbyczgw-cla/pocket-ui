@@ -885,7 +885,7 @@ impl App {
                     "port" | "port-asked" => "ports",
                     _ => "pocket-core",
                 };
-                self.running = Some(super::Running { system, name, path, emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default() });
+                self.running = Some(super::Running { system, name, path, emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default() });
                 self.open_menu();
                 if let Some(m) = self.menu.as_mut() {
                     m.frame = background;

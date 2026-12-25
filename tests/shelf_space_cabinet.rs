@@ -34,7 +34,8 @@ impl Record {
                     r.hits.push([x0, y0, x1, y1, i]);
                 }
             } else if let Some(rest) = line.strip_prefix("@list\t") {
-                if let Some((a, b)) = rest.split_once('\t') {
+                let mut cols = rest.split('\t');
+                if let (Some(a), Some(b)) = (cols.next(), cols.next()) {
                     if let (Ok(sel), Ok(len)) = (a.parse(), b.parse()) {
                         r.list = Some((sel, len));
                     }

@@ -1069,6 +1069,27 @@ fn record_watched_files(base: &Path, prefix: &str, files: &[PathBuf], symlinks: 
     }
 }
 
+/// The discs the playlists among `files` name two or more folders down: no folder that deep is stamped, so one copied there
+/// later (its playlist was left out until then) is seen by the file itself.
+fn record_deep_discs(base: &Path, prefix: &str, files: &[PathBuf], watched: &mut Vec<(String, crate::library_cache::EntryStamp)>) {
+    for sheet in files.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"))) {
+        if fs::metadata(sheet).map_or(true, |m| m.len() > SHEET_MAX_BYTES) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(sheet) else { continue };
+        for raw in sheet_references("m3u", &sheet_text(bytes)) {
+            let Some(SheetRef::Subdir(folder, file)) = safe_sheet_ref(&raw) else { continue };
+            if prefix.is_empty() && !folder.contains('/') {
+                continue;
+            }
+            let rel = if prefix.is_empty() { format!("{folder}/{file}") } else { format!("{prefix}/{folder}/{file}") };
+            if let Some(st) = crate::library_cache::EntryStamp::of(&base.join(&rel)) {
+                watched.push((rel, st));
+            }
+        }
+    }
+}
+
 fn scan_flat_stamped(dir: &Path, exts: &[String], watched: &mut Vec<(String, crate::library_cache::EntryStamp)>) -> Vec<Game> {
     let (files, _, symlinks) = scan_entries_with_links(dir);
     record_watched_files(dir, "", &files, &symlinks, watched);
@@ -1083,6 +1104,7 @@ fn scan_stamped(
 ) -> Vec<Game> {
     let (files, folders, symlinks) = scan_entries_with_links(dir);
     record_watched_files(dir, "", &files, &symlinks, watched);
+    record_deep_discs(dir, "", &files, watched);
     let mut broken = Vec::new();
     let mut games = scan_files(files, exts, &mut broken);
     let nested = nested_references(&games);
@@ -1096,6 +1118,7 @@ fn scan_stamped(
         }
         let (sub_files, _, sub_links) = scan_entries_with_links(&sub);
         record_watched_files(dir, folder, &sub_files, &sub_links, watched);
+        record_deep_discs(dir, folder, &sub_files, watched);
         let mut inside = scan_files(sub_files, exts, &mut broken);
         let lower = folder.to_lowercase();
         inside.retain(|g| !g.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| nested.contains(&format!("{lower}/{}", n.to_lowercase()))));
@@ -1258,9 +1281,13 @@ const SHEET_MAX_BYTES: u64 = 1 << 20;
 pub(crate) enum SheetRef {
     /// A plain file name next to the sheet (`"Game (Disc 1).chd"`).
     SameDir(String),
-    /// A file one subfolder down from the sheet (`"Game/Disc 1.iso"`).
-    OneSubdir(String, String),
+    /// A file in a folder below the sheet: the folder's path as the sheet writes it, `/` between its parts, and the file
+    /// name (`"Game", "Disc 1.iso"`, `"discs/Game", "Disc 1.chd"`).
+    Subdir(String, String),
 }
+
+/// How many folders deep a sheet's file may be. Real sets use one to three; a longer path is no disc set's.
+const SHEET_REF_FOLDERS: usize = 8;
 
 /// Validates a path written inside a `.cue`, `.m3u` or `.gdi` sheet, rejecting absolute paths,
 /// Windows drive prefixes (`C:...`), `..` traversal, `.` file names, hidden segments and NUL bytes.
@@ -1294,13 +1321,13 @@ pub(crate) fn safe_sheet_ref(raw: &str) -> Option<SheetRef> {
     }
     match parts.as_slice() {
         [file] => Some(SheetRef::SameDir((*file).to_string())),
-        [folder, file] => Some(SheetRef::OneSubdir((*folder).to_string(), (*file).to_string())),
+        [folders @ .., file] if !folders.is_empty() && folders.len() <= SHEET_REF_FOLDERS => Some(SheetRef::Subdir(folders.join("/"), (*file).to_string())),
         _ => None,
     }
 }
 
 /// The `.cue`, `.m3u` and `.gdi` sheets among `games`, each with the file names (no folder, as the sheet writes them)
-/// it points at, not counting a file that names itself, and whether it names a disc that is there in a folder beside it
+/// it points at, not counting a file that names itself, and whether it names a disc that is there in a folder below it
 /// (`nested_disc_here`). Only sheets that are
 /// in the list count: a system that does not list `.cue` keeps its `.bin`.
 fn read_sheets(games: &[Game]) -> Vec<(PathBuf, Vec<String>, bool)> {
@@ -1318,7 +1345,7 @@ fn read_sheets(games: &[Game]) -> Vec<(PathBuf, Vec<String>, bool)> {
         for raw in sheet_references(&kind, &text) {
             match safe_sheet_ref(&raw) {
                 Some(SheetRef::SameDir(file)) if file.to_lowercase() != own => names.push(file),
-                Some(SheetRef::OneSubdir(folder, file)) => {
+                Some(SheetRef::Subdir(folder, file)) => {
                     if nested_disc_here(&g.path, &folder, &file) {
                         nested = true;
                     }
@@ -1331,8 +1358,8 @@ fn read_sheets(games: &[Game]) -> Vec<(PathBuf, Vec<String>, bool)> {
     out
 }
 
-/// Whether `folder/file` (already validated by [`safe_sheet_ref`]) is a file one folder down from `sheet` that is
-/// there, matching names case-insensitively.
+/// Whether `folder/file` (already validated by [`safe_sheet_ref`]; `folder` may be several folders deep) is a file below
+/// `sheet`'s folder that is there, matching names case-insensitively.
 fn nested_disc_here(sheet: &Path, folder: &str, file: &str) -> bool {
     let Some(dir) = sheet.parent() else { return false };
     if dir.join(folder).join(file).is_file() {
@@ -1341,11 +1368,11 @@ fn nested_disc_here(sheet: &Path, folder: &str, file: &str) -> bool {
     let find = |dir: &Path, name: &str| -> Option<PathBuf> {
         fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
     };
-    find(dir, folder).and_then(|sub| find(&sub, file)).is_some_and(|p| p.is_file())
+    folder.split('/').chain([file]).try_fold(dir.to_path_buf(), |at, name| find(&at, name)).is_some_and(|p| p.is_file())
 }
 
-/// The files one folder down that the sheets among `games` name ("Game/Disc 1.iso", `\\` and `./` as written on
-/// Windows), as "folder/file" in lower case. Deeper files and traversal paths are ignored.
+/// The files in folders below that the sheets among `games` name ("Game/Disc 1.iso", `\\` and `./` as written on
+/// Windows), as "folder/file" in lower case. Traversal paths are ignored.
 fn nested_references(games: &[Game]) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for g in games {
@@ -1355,7 +1382,7 @@ fn nested_references(games: &[Game]) -> std::collections::HashSet<String> {
         }
         let Ok(bytes) = fs::read(&g.path) else { continue };
         for raw in sheet_references(&kind, &sheet_text(bytes)) {
-            if let Some(SheetRef::OneSubdir(folder, file)) = safe_sheet_ref(&raw) {
+            if let Some(SheetRef::Subdir(folder, file)) = safe_sheet_ref(&raw) {
                 out.insert(format!("{folder}/{file}").to_lowercase());
             }
         }
@@ -1363,16 +1390,10 @@ fn nested_references(games: &[Game]) -> std::collections::HashSet<String> {
     out
 }
 
-/// A sheet's text: UTF-8, else Latin-1, as Windows tools write a cue with umlauts ("Müller.bin"): the lossy reading would
-/// report its file as missing.
-fn sheet_text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect())
-}
-
 /// The files a disc sheet names: `FILE "x.bin" BINARY` lines of a cue sheet, the lines of an m3u playlist, the
 /// file column of a gdi.
 pub use crate::library_names::{display_name, name_extras, shelf_name, split_version, strip_inner_ext, title_case, upload_folders, SysInfo};
-pub(crate) use crate::library_names::sheet_references;
+pub(crate) use crate::library_names::{sheet_references, sheet_text};
 
 /// A stock SNES collection can start a file name with its four-digit position.
 fn collection_title(name: &str) -> Option<&str> {
@@ -2034,6 +2055,35 @@ mod tests {
         let mut broken = Vec::new();
         super::scan_into(&dir, &types, &mut broken);
         assert_eq!(broken.iter().map(|b| b.sheet.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["Gone.m3u"]);
+    }
+
+    #[test]
+    fn a_playlist_starts_from_discs_several_folders_down() {
+        let dir = TestDir::new("m3u-deep");
+        let put = |rel: &str, text: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        // Beside the playlist nothing is there; two folders down (written as Windows does, in other capitals) one disc is.
+        put("Final Fantasy VII.m3u", "Final Fantasy VII (USA) (Disc 2).chd\nDiscs\\FF7\\Final Fantasy VII (USA) (Disc 1).chd\n");
+        put("discs/ff7/Final Fantasy VII (USA) (Disc 1).chd", "x");
+        // A disc three folders down that isn't there, and one outside the folder: neither starts the playlist.
+        put("Gone.m3u", "Gone (Disc 1).chd\na/b/c/Gone (Disc 2).chd\n");
+        put("roms/Outside.m3u", "Lost.chd\n../discs/ff7/Final Fantasy VII (USA) (Disc 1).chd\n");
+        let types = exts(&["m3u", "chd"]);
+        let mut broken = Vec::new();
+        assert_eq!(names(&super::scan_into(&dir, &types, &mut broken)), ["Final Fantasy VII.m3u"]);
+        let mut lost: Vec<_> = broken.iter().map(|b| b.sheet.file_name().unwrap().to_str().unwrap()).collect();
+        lost.sort();
+        assert_eq!(lost, ["Gone.m3u", "Outside.m3u"]);
+        // Copied there later: the scan kept from before is no longer good, though no folder it stamped has changed.
+        let (mut subdirs, mut watched) = (Vec::new(), Vec::new());
+        std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        super::scan_stamped(&dir, &types, &mut subdirs, &mut watched);
+        put("a/b/c/Gone (Disc 2).chd", "x");
+        let changed = |list: &[(String, crate::library_cache::EntryStamp)]| list.iter().any(|(rel, was)| crate::library_cache::EntryStamp::of(&dir.join(rel)) != Some(*was));
+        assert!(!changed(&subdirs) && changed(&watched), "{watched:?}");
     }
 
     #[test]

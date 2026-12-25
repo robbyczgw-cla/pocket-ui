@@ -166,6 +166,7 @@ impl App {
             started: Instant::now(),
             pgid,
             options: Default::default(),
+            started_with: Default::default(),
         });
         self.launch_at = Some(Instant::now());
         self.held = None;

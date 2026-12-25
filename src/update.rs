@@ -250,6 +250,7 @@ mod runtime;
 pub mod payload;
 pub mod observation;
 pub mod card;
+pub mod system;
 pub use runtime::{time_left, BytesScope, Cancel, CancelBoundary, Download, Step, WorkerPhase, WorkerSnapshot};
 
 /// A channel inside a tailnet (a `*.ts.net` name: the Brick card's private channel, docs/TRIMUI-BRICK-REMOTE.md) is reached
@@ -361,14 +362,17 @@ fn fetch_manifest_with(tools: &Tools, url: &str, key: &[u8; 32]) -> Result<Manif
     Ok(manifest)
 }
 
-/// The BaseOS card's channel carries only its own program folder: a list for any other target (the Brick's, ROCKNIX's)
-/// or one that offers a system image is refused before anything is downloaded.
+/// Only a BaseOS list may supply its app and optional A/B update. The older
+/// image channel is incompatible with these cards.
 #[cfg(feature = "brick")]
-fn baseos_manifest(json: &[u8], manifest: Manifest) -> Result<Manifest, String> {
+fn baseos_manifest(json: &[u8], mut manifest: Manifest) -> Result<Manifest, String> {
     let value: serde_json::Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
     if value.get("target").and_then(|v| v.as_str()) != Some(BASEOS_TARGET) || manifest.format != 1 || manifest.os.is_some() {
         return Err("This update list is not for pocket-ui on BaseOS. Nothing was changed.".into());
     }
+    // Filter each signed list before comparing versions across channels. A limited
+    // rollout for another model must not eclipse this model's stable offer.
+    manifest.system = manifest.system.and_then(system::select);
     Ok(manifest)
 }
 
@@ -1197,6 +1201,7 @@ pub fn os_brand_line(os_release: &str, brand: Option<&str>) -> Option<String> {
 pub fn os_brand() -> Option<&'static str> {
     static LINE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     LINE.get_or_init(|| {
+        if let Some(version) = system::running_version() { return Some(format!("BaseOS {version}")); }
         let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
         os_brand_line(&os_release, read_small(Path::new(OS_BRAND_FILE), 4096).as_deref())
     })

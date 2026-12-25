@@ -2910,11 +2910,9 @@ mod tests {
 
         // Secrets, tokens, SSH, Wi-Fi, logs, caches, and symlink (ALL MUST BE EXCLUDED)
         let dummy_token = format!("{}-dummy-secret-value", "tok");
-        fs::write(
-            data.join("screenscraper.json"),
-            format!(r#"{{"password":"{dummy_token}"}}"#),
-        )
-        .unwrap();
+        crate::screenscraper::save_login(&data, &crate::screenscraper::Login {
+            user: "Player".into(), password: dummy_token.clone(),
+        }).unwrap();
         fs::write(
             data.join("retroachievements.json"),
             format!(r#"{{"token":"{dummy_token}"}}"#),
@@ -2954,6 +2952,7 @@ mod tests {
         let entries = zip::tests::read_back(&zip_bytes);
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"manifest.json"), "{names:?}");
+        assert!(!names.contains(&"data/screenscraper/login") && !names.contains(&"data/retroachievements.json"));
         assert!(names.contains(&"saves/roms/gba/Pokemon.srm"), "{names:?}");
         assert!(names.contains(&"saves/roms/gba/Pokemon.rtc"), "{names:?}");
         assert!(names.contains(&"saves/roms/gba/Advance Wars (USA).srm"), "{names:?}");
@@ -3200,7 +3199,8 @@ mod tests {
 
         // 4. Non-allowlist files (secrets, save states, scripts)
         for bad_path in [
-            "data/screenscraper.json",
+            "data/screenscraper/login",
+            "data/retroachievements.json",
             "data/web.json",
             "data/web/sessions.json",
             "saves/roms/savestates/gba/Game.pstate",

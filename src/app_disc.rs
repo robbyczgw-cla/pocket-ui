@@ -31,7 +31,8 @@ impl App {
         pocket_ui::disc::Answer::clear();
         let answer = control::pocket_core(&row.command()).then(|| pocket_ui::disc::Answer::wait(&rom, pocket_ui::disc::ANSWER_WAIT)).flatten();
         if answer == Some(pocket_ui::disc::Answer::Changed(target)) {
-            self.resume_game(None);
+            // In the running core, whatever other options wait for a new start: the disc is in its drive.
+            self.back_to_game(None);
             return;
         }
         println!("disc {}: {answer:?}, the menu stays", target + 1);

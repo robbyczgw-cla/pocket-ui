@@ -1031,6 +1031,24 @@ impl App {
 
     fn paint_card_view(&mut self, c: &mut Canvas) {
         let Some(item) = self.card.as_ref().map(|o| o.item) else { return };
+        // A separate insert needs only the validated save and its ROM art.
+        // Leave the cached box intact and skip the full reader's picture requests.
+        if let Some(open) = self.card.as_ref().filter(|o| o.card.inspect().is_some_and(game_card::Inspect::reading_save_card)) {
+            self.box_inspect.retained_clean = false;
+            let card = self.case_card(&open.system, &open.path).or_else(|| {
+                self.case_progress(&open.system, &open.path).map(|p| pocket_ui::case_knows_card::ProgressCard::from_progress(p).into())
+            });
+            if let Some(card) = card {
+                let art = self.case_art(&open.path);
+                pocket_ui::case_knows_card_paint::paint_insert(c, &mut self.text, &card, art.as_deref(), &open.card.data.title);
+                open.card.paint_inspect_hints(c, &mut self.text);
+                self.paint_card_toast(c);
+                return;
+            }
+            if let Some(insp) = self.card.as_mut().and_then(|o| o.card.inspect_mut()) {
+                insp.offer_save_card(false);
+            }
+        }
         // Unified 3D Box (when not in fullscreen back reading mode): the rotatable box on the whole screen (`app_box_spin`).
         if self.card.as_ref().is_some_and(|o| o.card.inspect().is_some_and(|i| !i.reading())) {
             self.paint_inspect(c);

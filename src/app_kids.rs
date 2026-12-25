@@ -1679,7 +1679,7 @@ impl App {
                 let item = self.items.first().copied();
                 let Some(Item::Game(s, g)) = item else { return false };
                 let (system, name, path) = (self.systems[s].name.clone(), self.systems[s].games[g].name.clone(), self.systems[s].games[g].path.clone());
-                self.running = Some(super::Running { system, name, path, emulator: "pocket-core".into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default() });
+                self.running = Some(super::Running { system, name, path, emulator: "pocket-core".into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default() });
                 self.open_menu();
                 if let Some(m) = self.menu.as_mut() {
                     m.frame = background;
@@ -1700,7 +1700,7 @@ impl App {
                 let item = self.items.first().copied();
                 let Some(Item::Game(s, g)) = item else { return false };
                 let (system, name, path) = (self.systems[s].name.clone(), self.systems[s].games[g].name.clone(), self.systems[s].games[g].path.clone());
-                self.running = Some(super::Running { system, name, path, emulator: "pocket-core".into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default() });
+                self.running = Some(super::Running { system, name, path, emulator: "pocket-core".into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default() });
                 self.open_menu();
                 if let Some(m) = self.menu.as_mut() {
                     m.frame = background;

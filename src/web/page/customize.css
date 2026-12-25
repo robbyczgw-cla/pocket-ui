@@ -42,6 +42,8 @@
   border-radius: 3px;
   border: 1px solid var(--line);
   display: inline-block;
+  /* The theme's colour (customize.js sets --dot); hatched where it has none. */
+  background: var(--dot, repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 5px));
 }
 
 .cust-form {

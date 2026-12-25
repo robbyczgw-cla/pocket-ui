@@ -27,6 +27,8 @@ pub(crate) struct Pending {
     pub animation: Option<Duration>,
     pub painted: bool,
     pub skipped: bool,
+    /// The game begins from its start, its moment left on the card (`app_core_reload`).
+    pub from_start: bool,
     pub cancelled: Option<String>,
     rx: Receiver<(Outcome, pocket_ui::perf_fan::FanKeeper)>,
 }
@@ -187,7 +189,7 @@ impl App {
         if !grow {
             self.cabinet.tv.grow = None;
         }
-        self.pending_launch = Some(Pending { run, name: name.clone(), asked, animation, painted: false, skipped: false, cancelled: None, rx });
+        self.pending_launch = Some(Pending { run, name: name.clone(), asked, animation, painted: false, skipped: false, from_start: false, cancelled: None, rx });
         pocket_ui::trace::step("launch preparation queued");
         let fan = self.perf_fan_prepare_launch();
         let discard = self.large_game_library_on_small_memory().then(|| {

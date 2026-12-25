@@ -447,6 +447,10 @@ pub fn make_place(port: &Path, e: &Expect) {
     }
 }
 
+/// "From a computer" with Wi-Fi and no file sharing (`wifi::has_file_sharing`), after the folder on the card: the web
+/// companion takes a port's files too (the phone page doesn't).
+pub(crate) const WEB_WAY: &str = "Or send them over Wi-Fi with Settings › Connections › Web companion.";
+
 /// Whether the page itself switches file sharing (X, in Settings > Games > Box art & downloads) or only says where to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Toggle {
@@ -545,10 +549,17 @@ impl FilesPage {
         self.lines > self.room && self.room > 0
     }
 
+    /// Each swipe step moves one painted line, stopping at the last full page.
+    pub fn register_scroll(&self, hits: &mut crate::touch::HitMap) {
+        if self.scrolls() {
+            hits.list(self.scroll, self.lines - self.room + 1, 0.0, crate::type_scale::line(24, 8) as f32);
+        }
+    }
+
     /// Hints for the page; the caller paints them (the shelf also makes them touchable).
     pub fn hints(&self, share: &Share, toggle: &Toggle) -> Vec<(&'static str, &'static str)> {
         let mut h = vec![("A", "OK")];
-        if matches!(toggle, Toggle::Here { busy: false, .. }) && (share.on || share.ip.is_some()) {
+        if crate::wifi::has_file_sharing() && matches!(toggle, Toggle::Here { busy: false, .. }) && (share.on || share.ip.is_some()) {
             h.push(("X", if share.on { "Turn off file sharing" } else { "Turn on file sharing" }));
         }
         if self.scrolls() {
@@ -582,8 +593,9 @@ impl FilesPage {
             format!("{} needs files from your own copy of the game. pocket-ui doesn't download them.", self.title)
         };
         let mut y = 176;
-        for l in text.wrap_prose(Face::Body, 28, &lead, w).iter().take(2) {
-            text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, l);
+        // All of it: the last words can carry the meaning (a language that puts its "not" at the end).
+        for l in text.wrap_prose(Face::Body, 28, &lead, w) {
+            text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, &l);
             y += crate::type_scale::line(28, 10);
         }
 
@@ -607,7 +619,8 @@ impl FilesPage {
             [one] => format!("the {one} folder"),
             names => format!("the folders {}", and_list(names)),
         };
-        if let (true, Some(ip)) = (share.on, share.ip.as_deref()) {
+        let can_share = crate::wifi::has_file_sharing();
+        if let (true, Some(ip)) = (share.on && can_share, share.ip.as_deref()) {
             // The lines step with their type (`type_scale::line`: 42, 78 and 112 at the design's size; Large at the
             // Brick's millimetres on the 720x720 square ran the addresses into each other).
             let (l1, step) = (crate::type_scale::line(37, 5), crate::type_scale::line(24, 10));
@@ -637,11 +650,14 @@ impl FilesPage {
             };
             let folder = self.share_dir.replace('/', "\\");
             let mut lines = vec![first, format!("Then put {what} into games-roms\\{PORTS_SHARE_NAME}\\{folder}.")];
-            // No Wi-Fi chip: no file sharing to wait for; the folder above, filled the way games are added.
-            if share.ip.is_none() && crate::device::no_wifi_chip() {
+            // No Wi-Fi chip: no file sharing or web companion to wait for; the folder above, filled the way games are added.
+            if crate::device::no_wifi_chip() {
                 lines = vec![NO_SHARING.to_string()];
+            } else if !can_share {
+                // Wi-Fi, but no SMB server on this card: the card itself, or the web companion.
+                lines = vec![format!("Put {what} into Roms/{PORTS_SHARE_NAME}/{} on the SD card.", self.share_dir), WEB_WAY.to_string()];
             }
-            let wrapped: Vec<String> = lines.iter().flat_map(|l| text.wrap_prose(Face::Body, 24, l, w)).take(3).collect();
+            let wrapped: Vec<String> = lines.iter().flat_map(|l| text.wrap_prose(Face::Body, 24, l, w)).collect();
             for l in wrapped {
                 text.draw(c, Face::Body, 24, MARGIN, y + crate::type_scale::line(24, 16), pal().chalk, &l);
                 y += crate::type_scale::line(24, 10);

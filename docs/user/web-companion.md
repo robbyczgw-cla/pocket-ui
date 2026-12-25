@@ -103,6 +103,12 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
 - **Box art.** Open a game and tap **Choose cover…**. Pick a picture from your phone or computer. Your browser
   shrinks it to at most 1024 pixels on the longest side and sends a PNG of up to 8 MB. **Reset to automatic**
   brings back the Pocket’s usual cover, if it has one. The Pocket keeps a copy of a replaced or reset custom cover.
+- **Accounts.** Open **More → Accounts** to sign in to RetroAchievements or, where available, ScreenScraper.
+  To sign in to ScreenScraper, first turn it on under **Settings → Games → Box art & downloads** on your handheld.
+  You can still sign out when ScreenScraper is off.
+  Use a trusted network. On Wi-Fi the browser sends your password to the Pocket without encryption.
+  The Pocket keeps a token for RetroAchievements and your login details for ScreenScraper. Choose **Sign out**
+  on either card to remove that account from the Pocket. Your downloaded pictures stay in place.
 - **Photo album and screenshots**: open **More → Photo album & screenshots** to browse all album photos (Photos of big
   moments, `<data>/album/`) and screenshots (HOME + A in a game, plus shelf pictures and your year's posters) in one place, or view a game's
   own album and screenshots on its page. You can view any picture full size, download it individually, delete

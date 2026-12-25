@@ -8,7 +8,7 @@
 //!
 //! `quit confirm` (`core_command::Quit::Confirm`, the power off's quit) asks pocket-core to keep the game when the save is
 //! not confirmed: it stays, paused, writes `… failed <word> alive`, and waits for the next command (`quit` ends it anyway,
-//! `resume` plays on).
+//! `resume` plays on). `quit relaunch` (`core_command::Quit::Relaunch`, a new start with other core options) does the same.
 
 use std::path::{Path, PathBuf};
 

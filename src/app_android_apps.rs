@@ -138,6 +138,11 @@ impl App {
         self.android_apps.drawer.as_ref().map(|d| (d.sel, d.filter.len(), self.android_apps.typing.is_some()))
     }
 
+    /// The search's keyboard while it is open.
+    pub(crate) fn android_apps_keyboard(&mut self) -> Option<&mut Keyboard> {
+        self.android_apps.typing.as_mut()
+    }
+
     pub(crate) fn paint_android_apps(&mut self, c: &mut Canvas) {
         let Some(d) = self.android_apps.drawer.take() else { return };
         c.clear(pal().void);
@@ -146,7 +151,8 @@ impl App {
             self.text.draw(c, Face::Title, 50, NU_PAD, 110, pal().chalk, &heading);
             pocket_ui::setup::paint_keyboard_noted(c, &mut self.text, &kb, "Search", "");
             // The keys a pad needs here, as every keyboard of the app has them (B deletes, or goes back when empty).
-            pocket_ui::setup::hints(c, &mut self.text, &[("A", "Type"), ("B", "Delete"), ("START", "Search")]);
+            pocket_ui::keyboard::register_touch(&mut self.hits, &kb, (c.w, c.h), true);
+            self.keyboard_hints(c, &[("A", "Type"), ("B", "Delete"), ("START", "Search")]);
             self.android_apps.typing = Some(kb);
         } else {
             self.paint_android_apps_list(c, &d);

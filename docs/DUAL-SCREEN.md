@@ -130,8 +130,8 @@ EmulationStation. Other profiles do not create this note or write either panel's
 
 Settings › Screen & sound › Lower screen: **Game box** (`LowerMode::GameBox`, settings.json `second_screen_box`) shows the
 selected game's case as a box in the hand instead of the table: its front with the cover (`box_front`, the shelf's own
-case), its spine (the shelf's, with the real spine photo when ScreenScraper has one) and its back as the game card lays it
-out (`game_box::BoxView::paint_back_only`: description, screenshots, facts), at the case's own proportions
+case), its spine (the shelf's, with the real spine photo when ScreenScraper has one) and its original back when Real box backs is on and a scan is available.
+Otherwise `game_box::BoxView::paint_back_only` lays out progress, screenshots and facts at the case's own proportions
 (`app_box_spin.rs`). `box_spin.rs` maps the three pictures onto a cuboid in perspective (smooth outlines, no seam where
 two sides meet, a sheen that slides over the print as it turns) and keeps the turn: a drag turns it all the way round
 (`DRAG_HALF_TURN` of the width for half a turn) and tilts it a little (`PITCH_MAX`); let go moving, it keeps the

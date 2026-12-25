@@ -6,7 +6,8 @@
 //! its top or its foot; L1 and R1 step to the side before or after (Front, Spine, Back); A shows its back, or its front
 //! again when it is turned away; Y opens or closes the fullscreen readable back (D-pad / L1 / R1 scroll, R2 zooms a
 //! real box back, B or Y returns to the 3D box); B returns to where the 3D box was opened from; SELECT returns to Game
-//! details. A finger turns it as on the lower screen (`Inspect::touch`).
+//! details. L2 opens the save insert when both a scan and progress are present.
+//! A finger turns it as on the lower screen (`Inspect::touch`).
 
 use std::time::Instant;
 
@@ -24,9 +25,17 @@ pub enum InspectOrigin {
     Shelf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveCard {
+    Hidden,
+    Available,
+    Open,
+}
+
 /// The open 3D box: its turn, the buttons held, its origin, and optional fullscreen back reading view (`Y`).
 pub struct Inspect {
     pub spin: Spin,
+    save_card: SaveCard,
     /// Left, right, up and down as held now (a release ends only its own).
     held: [bool; 4],
     /// A finger came down on the box (not on the hint bar): its moves and lift are the box's.
@@ -41,12 +50,25 @@ const DIRS: [Button; 4] = [Button::Left, Button::Right, Button::Up, Button::Down
 
 impl Inspect {
     pub(super) fn new(origin: InspectOrigin) -> Inspect {
-        Inspect { spin: Spin::default(), held: [false; 4], finger: false, origin, zoom: None }
+        Inspect { spin: Spin::default(), save_card: SaveCard::Hidden, held: [false; 4], finger: false, origin, zoom: None }
     }
 
     /// True while the 1-button fullscreen back reading view (or album) is open over the 3D box.
     pub fn reading(&self) -> bool {
-        self.zoom.is_some()
+        self.zoom.is_some() || self.reading_save_card()
+    }
+
+    /// The insert is available only when both the print and a save are ready.
+    pub fn offer_save_card(&mut self, available: bool) {
+        self.save_card = match (available, self.save_card) {
+            (false, _) => SaveCard::Hidden,
+            (true, SaveCard::Open) => SaveCard::Open,
+            (true, _) => SaveCard::Available,
+        };
+    }
+
+    pub fn reading_save_card(&self) -> bool {
+        self.save_card == SaveCard::Open
     }
 
     pub fn origin(&self) -> InspectOrigin {
@@ -68,13 +90,17 @@ impl Inspect {
             self.zoom = None;
             return;
         }
+        self.face_back();
+        let mut bx = crate::game_box::BoxView::default();
+        bx.back = true;
+        self.zoom = Some(Box::new(bx));
+    }
+
+    fn face_back(&mut self) {
         self.held = [false; 4];
         self.finger = false;
         self.spin.stop_for_sleep();
         self.spin.set(Side::Back.yaw(), 0.0);
-        let mut bx = crate::game_box::BoxView::default();
-        bx.back = true;
-        self.zoom = Some(Box::new(bx));
     }
 
     fn open_album(&mut self, count: usize) {
@@ -175,6 +201,14 @@ impl Card {
         let has_album = self.data.album.is_some() && self.data.surprise.is_none();
         let album_count = self.data.album.as_ref().map_or(0, |a| a.photos.len());
         let Mode::Inspect(insp) = &mut self.mode else { unreachable!() };
+        if insp.reading_save_card() {
+            match b {
+                Button::L2 | Button::South => insp.save_card = SaveCard::Available,
+                Button::Select => return Some(self.close_inspect_to_details()),
+                _ => {}
+            }
+            return Some(Out::None);
+        }
         if let Some(bx) = insp.zoom.as_deref_mut() {
             if let Some(view) = bx.album.as_mut() {
                 let photos = self.data.album.as_ref().map_or(&[][..], |a| &a.photos[..]);
@@ -204,9 +238,7 @@ impl Card {
                 return Some(Out::None);
             }
             match b {
-                Button::South | Button::West => {
-                    insp.zoom = None;
-                }
+                Button::South | Button::West => insp.zoom = None,
                 Button::Start if !self.data.app_game => return Some(Out::Emulator),
                 Button::Select => return Some(self.close_inspect_to_details()),
                 Button::Up | Button::Down if links > 0 => bx.link_step(b == Button::Down, links, STEP),
@@ -233,6 +265,10 @@ impl Card {
             Button::L1 | Button::R1 => insp.step(b == Button::R1, now),
             Button::East => insp.turn_over(now),
             Button::West => insp.toggle_zoom(),
+            Button::L2 if insp.save_card == SaveCard::Available => {
+                insp.face_back();
+                insp.save_card = SaveCard::Open;
+            }
             Button::North if has_album => {
                 insp.open_album(album_count);
                 return Some(Out::AlbumOpened);
@@ -325,6 +361,9 @@ impl Card {
     }
 
     pub(super) fn inspect_hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.inspect().is_some_and(Inspect::reading_save_card) {
+            return vec![("B", "Back"), ("L2", "3D Box")];
+        }
         if let Some(bx) = self.inspect().and_then(Inspect::zoom) {
             if let Some(view) = bx.album.as_ref() {
                 let n = self.data.album.as_ref().map_or(0, |a| a.photos.len());
@@ -352,6 +391,9 @@ impl Card {
         // Up and down tilt it only while held (it comes back level): a press shows nothing that stays, so the bar leaves
         // them to the manual and names what a press does. Y opens the fullscreen readable back on small screens.
         let mut h = vec![("B", "Back"), ("Y", "Full back"), ("< >", "Turn"), ("A", a)];
+        if self.inspect().is_some_and(|i| i.save_card == SaveCard::Available) {
+            h.insert(1, ("L2", "Save card"));
+        }
         if self.inspect().is_some_and(|i| i.origin() == InspectOrigin::Shelf) {
             h.push(("SELECT", "Details"));
         }
@@ -440,6 +482,42 @@ mod tests {
         assert!(card.inspect().is_some() && !card.inspect().unwrap().reading());
         assert_eq!(card.press_at(Button::South, t0), Out::Details { boxed: false });
         assert!(card.inspect().is_none() && card.on_grid());
+    }
+
+    #[test]
+    fn save_card_hint_taps_open_and_close_the_insert_from_details() {
+        let mut card = Card::new(CardData::default());
+        card.show_details();
+        assert_eq!(card.press(Button::Select), Out::Inspect);
+        let mut text = Text::builtin();
+        let mut px = vec![0; 1280 * 960];
+        let mut tap = |card: &mut Card| {
+            crate::kit::record_painted_hints();
+            card.paint_inspect_hints(&mut Canvas::new(&mut px, 1280, 960), &mut text);
+            let mut hits = HitMap::default();
+            let mut target = None;
+            for (area, button) in crate::kit::take_painted_hints() {
+                hits.button(area, button);
+                if button == Button::L2 {
+                    target = Some(area);
+                }
+            }
+            if let Some(area) = target {
+                let hit = hits.tap((area.x + area.w / 2) as f32, (area.y + area.h / 2) as f32);
+                let crate::touch::TapAction::Press(b) = hit else { panic!("{hit:?}") };
+                card.press(b);
+            }
+            target.is_some()
+        };
+        assert!(!tap(&mut card));
+        card.inspect_mut().unwrap().offer_save_card(true);
+        assert!(tap(&mut card) && card.inspect().unwrap().reading_save_card());
+        assert!(!card.allows_repeat(Button::L2));
+        assert!(tap(&mut card) && !card.inspect().unwrap().reading());
+        assert_eq!(card.inspect().unwrap().spin.nearest(), Side::Back);
+        card.inspect_mut().unwrap().offer_save_card(false);
+        assert!(!tap(&mut card));
+        assert_eq!(card.press(Button::South), Out::Details { boxed: false });
     }
 
     #[test]

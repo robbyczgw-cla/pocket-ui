@@ -143,7 +143,9 @@ window.PocketMediaUpdate = (() => {
   async function moreView() {
     stopPolls();
     const { h, api, view } = pw();
-    const [album, upd] = await Promise.all([api("/api/album"), api("/api/update")]);
+    const [album, upd, accounts] = await Promise.all([
+      api("/api/album"), api("/api/update"), window.PocketAccounts ? window.PocketAccounts() : null,
+    ]);
     paintBadge(upd);
 
     const albumTotal = album.albumTotal || 0;
@@ -171,7 +173,8 @@ window.PocketMediaUpdate = (() => {
         h("li", {},
           h("a", { class: "spine", href: "#/updates", stripe: upd.available ? "var(--amber)" : null },
             h("span", { class: "name" }, t("Software update")),
-            h("span", { class: "side" }, updateSide)))));
+            h("span", { class: "side" }, updateSide)))),
+      accounts);
   }
 
   /// Renders the dedicated `#/photos` view: photo album, game screenshots, shelf pictures, and ZIP download.

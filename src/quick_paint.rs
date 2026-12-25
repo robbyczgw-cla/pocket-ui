@@ -433,7 +433,8 @@ impl Sys {
             Row::NightLight => (night_light_line(self.night_prefs.mode, self.backend).to_string(), pal().text),
             // A switch that did not work says so here, in the alert colour, until the next try or the panel closes.
             Row::Wifi if self.wifi_failed.is_some() => (self.wifi_failed.as_ref().map_or(String::new(), |n| n.line(false).to_string()), pal().alert),
-            Row::Wifi => ("Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.".to_string(), pal().text),
+            Row::Wifi if crate::wifi::has_file_sharing() => ("Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.".to_string(), pal().text),
+            Row::Wifi => ("Press A to toggle Wi-Fi. Updates need Wi-Fi on.".to_string(), pal().text),
             Row::Bluetooth => ("Press A to toggle Bluetooth for wireless pads and headphones.".to_string(), pal().text),
             Row::Performance => (self.profiles.desc(Which::Performance), pal().text),
             Row::Fan => (self.profiles.desc(Which::Fan), pal().text),

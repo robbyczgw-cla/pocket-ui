@@ -993,6 +993,15 @@ impl App {
             let w = self.text.width(Face::Title, 96, &s);
             let fg = if i == at { pal().select } else { pal().chalk };
             self.text.draw(c, Face::Title, 96, x + (bw - w) / 2, by + bh / 2 + 34, fg, &s);
+            // A finger: another digit's box moves there; the upper half of the box in use counts up, the lower half down.
+            match i.cmp(&at) {
+                std::cmp::Ordering::Less => self.hits.presses(Area::new(x, by, bw, bh), Button::Left, (at - i) as u8),
+                std::cmp::Ordering::Greater => self.hits.presses(Area::new(x, by, bw, bh), Button::Right, (i - at) as u8),
+                std::cmp::Ordering::Equal => {
+                    self.hits.button(Area::new(x, by, bw, bh / 2), Button::Up);
+                    self.hits.button(Area::new(x, by + bh / 2, bw, bh - bh / 2), Button::Down);
+                }
+            }
         }
         pocket_ui::shares::mark("pocket-code", x0, by, total, bh);
         let mut y = by + bh + 70;

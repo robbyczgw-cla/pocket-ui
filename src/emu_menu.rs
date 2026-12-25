@@ -123,12 +123,25 @@ impl EmuMenu {
 
     /// The page's rows (`core_options::page_rows`, the same as Android's player shows).
     pub fn rows(&self, cat: Option<usize>) -> Vec<Row> {
-        core_options::page_rows(&self.file.categories, &self.file.options, cat, |o| {
+        self.rows_noting(cat, core_options::RESTART_NOTE)
+    }
+
+    /// [`EmuMenu::rows`] with what an option that needs a new start says about it (`core_reload::NOTE` where the game restarts
+    /// by itself).
+    pub fn rows_noting(&self, cat: Option<usize>, restart_note: &str) -> Vec<Row> {
+        core_options::page_rows(&self.file.categories, &self.file.options, cat, restart_note, |o| {
             self.values.get(&o.key).map_or_else(|| self.file.effective_default(o).to_string(), String::clone)
         })
             .into_iter()
             .map(|(name, value, desc)| Row { name, value, desc })
             .collect()
+    }
+
+    /// The options the core reads only when it starts, with their values now (`core_reload`).
+    pub fn restart_values(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.file.options.iter().filter(|o| core_options::needs_restart(&o.key, &o.label)).map(|o| {
+            (o.key.as_str(), self.values.get(&o.key).map_or_else(|| self.file.effective_default(o), String::as_str))
+        })
     }
 
     pub fn category_label(&self, cat: usize) -> Option<String> {

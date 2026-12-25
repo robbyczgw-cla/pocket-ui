@@ -650,7 +650,7 @@ fn collect_existing_m3u_refs(files: &[PathBuf]) -> (HashSet<String>, HashSet<Str
                 Some(SheetRef::SameDir(file)) => {
                     same_dir.insert(file.to_lowercase());
                 }
-                Some(SheetRef::OneSubdir(folder, file)) => {
+                Some(SheetRef::Subdir(folder, file)) => {
                     nested.insert(format!("{folder}/{file}").to_lowercase());
                 }
                 None => {}
@@ -681,7 +681,7 @@ fn tracks_present(dir: &Path, disc: &str, names_lower: &HashSet<String>) -> bool
             !refs.is_empty()
                 && refs.iter().all(|r| match safe_sheet_ref(r) {
                     Some(SheetRef::SameDir(f)) => names_lower.contains(&f.to_lowercase()),
-                    Some(SheetRef::OneSubdir(d, f)) => dir.join(d).join(f).is_file(),
+                    Some(SheetRef::Subdir(d, f)) => dir.join(d).join(f).is_file(),
                     None => false,
                 })
         }
@@ -1467,11 +1467,12 @@ mod tests {
         std::fs::write(psx.join("Game (USA) (CD 2).chd"), b"2").unwrap();
 
         // safe_sheet_ref rejects every traversal/absolute form.
-        for bad in ["../secret.chd", "Sub/../../secret.chd", "Sub/..", "Sub/.", "/etc/passwd", "C:\\foo.chd", "D:foo.chd", ".hidden.chd", "Sub/.hidden.chd", "a/b/c.chd"] {
+        for bad in ["../secret.chd", "Sub/../../secret.chd", "Sub/..", "Sub/.", "/etc/passwd", "C:\\foo.chd", "D:foo.chd", ".hidden.chd", "Sub/.hidden.chd", "a/../b/c.chd", "a/b/../../../c.chd", "a//c.chd", "a/.b/c.chd", "1/2/3/4/5/6/7/8/9/c.chd"] {
             assert_eq!(safe_sheet_ref(bad), None, "must reject {bad:?}");
         }
         assert_eq!(safe_sheet_ref("./Game (USA) (CD 1).chd"), Some(SheetRef::SameDir("Game (USA) (CD 1).chd".into())));
-        assert_eq!(safe_sheet_ref("Sub\\Disc 1.cue"), Some(SheetRef::OneSubdir("Sub".into(), "Disc 1.cue".into())));
+        assert_eq!(safe_sheet_ref("Sub\\Disc 1.cue"), Some(SheetRef::Subdir("Sub".into(), "Disc 1.cue".into())));
+        assert_eq!(safe_sheet_ref(".\\discs\\ff7\\Disc 1.chd"), Some(SheetRef::Subdir("discs/ff7".into(), "Disc 1.chd".into())));
 
         // Scanner does not crash and still discovers the legitimate CD 1/CD 2 pair.
         let plan = scan_system_dir("psx", "PlayStation", &psx, &["chd".into(), "m3u".into()], &SaveLayout::at(&dir.join("states")));

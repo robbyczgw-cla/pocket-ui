@@ -26,7 +26,8 @@ class El extends Node {
     const el = this;
     this.classList = { toggle(c, on) { const set = new Set(el.className.split(" ").filter(Boolean)); (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); el.className = [...set].join(" "); }, add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); } };
   }
-  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.className = String(v); }
+  // As the page's CSP: a style attribute or an on… handler in the markup does nothing in a browser, so it fails here.
+  setAttribute(k, v) { if (/^(style|on.*)$/i.test(k)) throw new Error("the page's CSP drops this attribute: " + k); this.attrs[k] = String(v); if (k === "class") this.className = String(v); }
   getAttribute(k) { return this.attrs[k]; }
   addEventListener() {}
   append(...k) { for (const x of k) this.kids.push(x instanceof Node ? x : new Text(x)); }

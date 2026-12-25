@@ -613,6 +613,14 @@ pub(crate) struct RommUi {
 }
 
 impl RommUi {
+    /// The on-screen keyboard while the page shows it.
+    pub(crate) fn keyboard(&mut self) -> Option<&mut pocket_ui::keyboard::Keyboard> {
+        match &mut self.page.as_mut()?.view {
+            View::Keyboard(_, kb, _) => Some(kb),
+            _ => None,
+        }
+    }
+
     pub(crate) fn load(data_dir: &Path) -> RommUi {
         let account = romm::account(data_dir);
         let server = std::fs::read_to_string(romm::dir(data_dir).join(SERVER_FILE)).ok().and_then(|s| romm::normalize_server(&s).ok());
@@ -2568,7 +2576,8 @@ impl App {
                 };
                 self.text.draw(c, Face::Title, 50, MARGIN, 110, pal().chalk, heading);
                 pocket_ui::setup::paint_keyboard_noted(c, &mut self.text, kb, "Done", note);
-                pocket_ui::setup::hints(c, &mut self.text, &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Done")]);
+                pocket_ui::keyboard::register_touch(&mut self.hits, kb, (c.w, c.h), true);
+                self.keyboard_hints(c, &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Done")]);
             }
         }
         self.romm.get_mut().page = Some(page);

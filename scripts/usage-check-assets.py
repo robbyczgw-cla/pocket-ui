@@ -8,8 +8,8 @@ never Latest), named `update-check-<version>-<slug>.json` (83 files per version 
 0.8.1 builds keep fetching `v0.8.1/update-check-<slug>.json` (that release keeps its old assets).
 
 GitHub allows MAX_ASSETS files per release: one counter release holds about MAX_ASSETS // 83 = 12 versions. When the next
-version does not fit, `--plan` fails: bump COUNTER_TAG here and USAGE_COUNTER_TAG in src/update_hint.rs (`usage-2`, ...)
-in the release tree; older builds keep counting on the older tag, nothing is ever deleted or overwritten.
+version does not fit, `--plan` fails: bump COUNTER_TAG here and USAGE_COUNTER_TAG in src/update_hint.rs (`usage-3`, ...)
+in the release tree (`usage-1` holds 0.8.2 to 1.0.0 and is full); older builds keep counting on the older tag, nothing is ever deleted or overwritten.
 
 Usage:
   scripts/usage-check-assets.py --tag                       the counter release tag devices of this tree fetch from
@@ -31,7 +31,7 @@ import os
 import re
 import sys
 
-COUNTER_TAG = "usage-1"
+COUNTER_TAG = "usage-2"
 MAX_ASSETS = 1000
 VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+)+$")
 

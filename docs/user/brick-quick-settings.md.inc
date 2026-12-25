@@ -38,8 +38,8 @@ to choose the new lowest step. The mute slider remembers the level and ignores v
 
 Settings → Controls → **Lights & buttons**. Choose **F1 button** or **F2 button** with Up/Down;
 Left/Right changes its action and saves it immediately. Choices are Quick save, Quick load, Fast-forward, Rewind,
-Switch Look, Screenshot, LEDs on/off, Night light, Recent games, Pause menu, Favourites, Search, Quick settings and
-Nothing. They are shortcuts for all games (with shelf and anywhere actions working outside games too); the game-button
+Switch Look, Screenshot, LEDs on/off, Night light, Brightness, Recent games, Pause menu, Favourites, Search, Quick settings,
+Settings and Nothing. They are shortcuts for all games (with shelf and anywhere actions working outside games too); the game-button
 setup is separate. Without a choice, F1 stays Quick save and F2 stays Quick load. A new game uses the saved choice.
 
 Lights are Off by default. **Colour** sets one uniform colour and brightness across every light, while **Custom** adds a

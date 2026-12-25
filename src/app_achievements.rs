@@ -149,6 +149,14 @@ pub(crate) struct AchievementsUi {
 }
 
 impl AchievementsUi {
+    /// The on-screen keyboard while the page shows it.
+    pub(crate) fn keyboard(&mut self) -> Option<&mut pocket_ui::keyboard::Keyboard> {
+        match &mut self.page.as_mut()?.view {
+            View::Keyboard(_, kb) => Some(kb),
+            _ => None,
+        }
+    }
+
     /// Signed in to RetroAchievements (as read at the start and after signing in or out).
     pub(crate) fn signed_in(&self) -> bool {
         self.signed_in.is_some()
@@ -224,6 +232,31 @@ impl AchievementsUi {
     /// The account the next jobs are asked for: its user name and the sign-in's generation.
     fn asker(&self) -> Option<(String, u64)> {
         Some((self.user.clone()?, self.gen.load(Ordering::SeqCst)))
+    }
+
+    /// Handle the confirmed sign-out here so the page and the shelf follow the file on disk.
+    fn settings_press(&mut self, data: &Path, b: Button, retract: impl FnOnce(&Path)) -> Action {
+        let Some(page) = self.page.as_mut() else { return Action::Close };
+        let action = page.press(b, CONFIRM, CANCEL);
+        if action == Action::Logout {
+            if remove_account(data, retract) {
+                self.switch_account(None);
+            } else {
+                pocket_ui::ui_sound::refuse();
+                if let Some(page) = self.page.as_mut() {
+                    page.account = Account::load(data);
+                    page.error = Some("Could not save the account change.".into());
+                }
+            }
+        }
+        action
+    }
+
+    pub(crate) fn web_account(&mut self, account: Option<Account>) {
+        self.switch_account(account.as_ref());
+        if self.page.is_some() {
+            self.page = Some(AchievementsPage::new(account));
+        }
     }
 
     /// A sign-in or sign-out: nothing of the account before stays on screen or counts for the next one. The kept tallies
@@ -495,6 +528,7 @@ impl App {
 
     pub(crate) fn achievements_input(&mut self, b: Button) -> Option<SettingsPage> {
         let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let generation = self.achievements.gen.load(Ordering::SeqCst);
         let Some(page) = self.achievements.page.as_mut() else { return back };
         // From memory, never waits (`wifi::ip`).
         page.online = pocket_ui::wifi::ip().is_some();
@@ -502,31 +536,25 @@ impl App {
             page.step(if b == Button::Up { -1 } else { 1 });
             return Some(SettingsPage::Achievements);
         }
-        match page.press(b, CONFIRM, CANCEL) {
-            Action::Nothing => {}
+        match self.achievements.settings_press(&self.data_dir, b, retract_external_login) {
+            Action::Nothing | Action::Logout => {}
             Action::Close => {
                 self.achievements.page = None;
                 return back;
             }
             Action::Login { username, mut password } => {
-                let (proxy, data) = (self.proxy.clone(), self.data_dir.clone());
+                let proxy = self.proxy.clone();
                 let spawned = std::thread::Builder::new().name("ra-login".into()).spawn(move || {
                     // One request with the password; the token it brings back is saved, the password forgotten.
                     let curl = http::system(http::user_agent(None));
                     let result = api::login(&*curl, &username, &password);
                     page::wipe(&mut password);
-                    let result = result
-                        .map_err(|e| e.to_string())
-                        .map(|a| a.keeping_choices(&data))
-                        .and_then(|a| a.save(&data).map(|_| a).map_err(|e| format!("Couldn't keep the sign-in: {e}")));
-                    match &result {
-                        Ok(a) => println!("achievements: signed in as {}", a.username),
-                        Err(e) => println!("achievements: sign-in failed: {e}"),
-                    }
-                    let _ = proxy.send_event(UserEvent::Achievements(Event::LoggedIn(result)));
+                    let _ = proxy.send_event(UserEvent::AchievementsLogin(generation, result.map_err(|e| e.to_string())));
                 });
                 if spawned.is_err() {
-                    page.event(Event::LoggedIn(Err("Couldn't start the sign-in".into())));
+                    if let Some(page) = self.achievements.page.as_mut() {
+                        page.event(Event::LoggedIn(Err("Couldn't start the sign-in".into())));
+                    }
                 }
             }
             // Hardcore for every game from the next start (no game runs while Settings is open).
@@ -539,34 +567,28 @@ impl App {
                     println!("achievements: hardcore {}", if on { "on" } else { "off" });
                 } else {
                     pocket_ui::ui_sound::refuse();
-                    if let Some(a) = page.account.as_mut() {
+                    if let Some(a) = self.achievements.page.as_mut().and_then(|p| p.account.as_mut()) {
                         a.hardcore = !on;
                     }
                 }
                 // The shelf's open cases follow: in Hardcore no game continues from its moment.
                 self.frozen_refresh();
             }
-            Action::Logout => {
-                // ROCKNIX's emulators sign out too: what pocket-ui handed over is taken back, on a thread (it may wait for
-                // ROCKNIX's lock); what fails there is taken back at the next game start.
-                #[cfg(not(target_os = "android"))]
-                if let Some(paths) = pocket_ui::achievements::rocknix::Paths::device(&self.data_dir) {
-                    let _ = std::thread::Builder::new().name("ra-rocknix".into()).spawn(move || pocket_ui::achievements::rocknix::forget(&paths));
-                }
-                if Account::remove(&self.data_dir) {
-                    println!("achievements: signed out");
-                    self.achievements.switch_account(None);
-                } else {
-                    // The token is still on the card: still signed in, and the page says so again.
-                    println!("achievements: sign-out failed, the account stays");
-                    pocket_ui::ui_sound::refuse();
-                    if let Some(page) = self.achievements.page.as_mut() {
-                        page.account = Account::load(&self.data_dir);
-                    }
-                }
-            }
         }
         Some(SettingsPage::Achievements)
+    }
+
+    pub(crate) fn remove_achievements_account(data: &Path) -> bool {
+        remove_account(data, retract_external_login)
+    }
+
+    /// A browser may have changed accounts while the password was being checked.
+    pub(crate) fn achievements_login(&mut self, generation: u64, result: Result<Account, String>) {
+        if self.achievements.gen.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let result = result.and_then(|a| a.save_login(&self.data_dir).map_err(|_| "Could not save the account change.".to_string()));
+        self.achievements_event(Event::LoggedIn(result));
     }
 
     /// News from the achievements' threads. Each arm asks for its own frame, and only for something that shows: the shelf
@@ -1075,11 +1097,8 @@ impl App {
             Typing::Password => page::password_note_in(pocket_ui::device::android_profile()),
         };
         pocket_ui::setup::paint_keyboard_noted(c, &mut self.text, &shown, done, note);
-        pocket_ui::setup::hints(
-            c,
-            &mut self.text,
-            &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", done)],
-        );
+        pocket_ui::keyboard::register_touch(&mut self.hits, &shown, (c.w, c.h), true);
+        self.keyboard_hints(c, &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", done)]);
     }
 
     fn paint_achievements_page(&mut self, c: &mut Canvas, page: &AchievementsPage) {
@@ -1211,7 +1230,8 @@ impl App {
         }
         println!("achievements: hardcore {} in the game", if on { "off" } else { "on" });
         if !on {
-            self.resume_game(None);
+            // pocket-core starts the game over for Hardcore, which has no moment to start again on.
+            self.back_to_game(None);
             return;
         }
         if let Some(a) = menu.achievements.as_mut() {
@@ -1227,6 +1247,25 @@ impl App {
             menu.earlier = super::app_earlier::row_at_open(run, menu.saves, menu.settings.as_ref(), &self.data_dir);
         }
     }
+}
+
+fn remove_account(data: &Path, retract: impl FnOnce(&Path)) -> bool {
+    retract(data);
+    Account::remove(data)
+}
+
+fn retract_external_login(_data: &Path) {
+    // ROCKNIX's emulators sign out too: what pocket-ui handed over is taken back, on a thread (it may wait for
+    // ROCKNIX's lock); what fails there is taken back at the next game start.
+    #[cfg(not(target_os = "android"))]
+    if let Some(paths) = pocket_ui::achievements::rocknix::Paths::device(_data) {
+        let _ = retract_copies(paths);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn retract_copies(paths: pocket_ui::achievements::rocknix::Paths) -> std::io::Result<std::thread::JoinHandle<bool>> {
+    std::thread::Builder::new().name("ra-rocknix".into()).spawn(move || pocket_ui::achievements::rocknix::forget(&paths))
 }
 
 /// A made-up game's list for `--snapshot achievements-menu` and `achievements-list:<row>`.
@@ -1281,6 +1320,35 @@ mod tests {
 
     fn account(name: &str, shown: &str) -> Account {
         Account { username: name.into(), token: "Tk".into(), display_name: shown.into(), hardcore: false }
+    }
+
+    #[test]
+    fn confirmed_settings_logout_retracts_the_external_login_and_removes_the_account() {
+        use pocket_ui::achievements::rocknix::{self, Paths};
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let paths = Paths {
+            system_cfg: data.join("system.cfg"),
+            retroarch_cfg: data.join("retroarch.cfg"),
+            copies: vec![],
+            mark: data.join(rocknix::MARK),
+        };
+        let a = account("RetroFan", "Fan");
+        a.save(data).unwrap();
+        std::fs::write(&paths.system_cfg, "").unwrap();
+        rocknix::before_start(&paths, Some(&a), "dolphin");
+        let mut ui = AchievementsUi::load(data);
+        ui.page = Some(AchievementsPage::new(Some(a)));
+        for confirmed in [false, true] {
+            ui.settings_press(data, CONFIRM, |data| {
+                assert!(Account::path(data).exists());
+                assert!(retract_copies(paths.clone()).unwrap().join().unwrap());
+            });
+            assert_eq!(ui.signed_in(), !confirmed);
+            assert_eq!(Account::path(data).exists(), !confirmed);
+            assert_eq!(paths.mark.exists(), !confirmed);
+            assert_eq!(std::fs::read_to_string(&paths.system_cfg).unwrap().contains("=Tk"), !confirmed);
+        }
     }
 
     /// A sign-in of another account: an answer asked for the one before is dropped (never kept as the new one's), the

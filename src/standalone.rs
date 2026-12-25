@@ -528,6 +528,8 @@ pub fn exited() {
     }
     // A watch the resume never took (no window): its thread ends.
     drop(BOOT.lock().unwrap_or_else(|e| e.into_inner()).take());
+    #[cfg(target_os = "linux")]
+    drop(BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).take());
     guest::ended();
     restore_performance();
     settle_governors();
@@ -1792,12 +1794,59 @@ fn write_preview(s: &Session, target: Target, frame: Option<Image>) {
     }
 }
 
+/// The link to the controller bridge of a launch (`pad_bridge`), whose emulator reads no pad but the bridge's.
+#[cfg(target_os = "linux")]
+static BRIDGE: Mutex<Option<(u64, std::sync::Arc<crate::pad::chords::Link>)>> = Mutex::new(None);
+
+/// The game about to start gets the controller bridge at the other end of `link`.
+#[cfg(target_os = "linux")]
+pub fn bridged_by(link: crate::pad::chords::Link) {
+    let id = current().map(|s| s.id);
+    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = id.map(|id| (id, std::sync::Arc::new(link)));
+}
+
+/// The button an InputPlumber capability arrives as. Its West and North cross over, as on the pad itself
+/// (`emu_settings::profile_button`). None for one no chord of ours has, and for a keyboard's key.
+#[cfg(target_os = "linux")]
+fn pad_button(name: &str) -> Option<crate::pad::Button> {
+    use crate::pad::Button;
+    Some(match name {
+        "Gamepad:Button:South" => Button::South,
+        "Gamepad:Button:East" => Button::East,
+        "Gamepad:Button:West" => Button::North,
+        "Gamepad:Button:North" => Button::West,
+        "Gamepad:Button:LeftStick" => Button::L3,
+        "Gamepad:Button:RightStick" => Button::R3,
+        "Gamepad:Button:Select" => Button::Select,
+        "Gamepad:Button:Guide" => Button::Mode,
+        "Gamepad:Button:DPadUp" => Button::Up,
+        "Gamepad:Button:DPadDown" => Button::Down,
+        _ => return None,
+    })
+}
+
+/// `chord` for a game behind the controller bridge, on the seat its emulator reads. None: no bridge has this game.
+#[cfg(target_os = "linux")]
+fn chord_through_bridge(buttons: &[&str]) -> Option<bool> {
+    let id = BOUND.get().or_else(|| current().map(|s| s.id))?;
+    let link = BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(of, _)| *of == id).map(|(_, l)| l.clone())?;
+    let ok = link.press(&buttons.iter().map(|b| pad_button(b)).collect::<Option<Vec<_>>>()?)?;
+    if !ok {
+        println!("standalone: the controller bridge did not press {buttons:?}");
+    }
+    Some(ok)
+}
+
 /// Presses `buttons` (InputPlumber capability names, pad buttons or keyboard keys) together: pressed in
 /// order, released in reverse. Returns once the last release has gone out and the emulator has seen it.
 fn chord(buttons: &[&str]) -> bool {
     if !bound_game_runs() {
         println!("standalone: keys of a game that has ended are not pressed");
         return false;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(ok) = chord_through_bridge(buttons) {
+        return ok;
     }
     let ok = crate::proc::status_with_timeout(
         std::process::Command::new("busctl")
@@ -2839,7 +2888,7 @@ pub fn pine_status() -> Option<u32> {
     pine::status()
 }
 
-/// Presses `buttons` together on InputPlumber's virtual pad (InputPlumber names, e.g. "Gamepad:Button:North").
+/// Presses `buttons` together on the pad the emulator reads (`chord`; InputPlumber names, e.g. "Gamepad:Button:North").
 pub fn press_chord(buttons: &[&str]) -> bool {
     match current() {
         Some(s) => turn(&s).is_some_and(|_turn| chord(buttons)),
@@ -3172,6 +3221,52 @@ mod tests {
         *SESSION.lock().unwrap() = None;
         assert!(still_resuming, "an old launch must not dismiss the current game's progress");
         assert!(finished);
+    }
+
+    /// Dolphin and ARMSX2 behind the controller bridge get every hotkey of ours through it, on the buttons their profiles
+    /// mean; a game without the bridge, and one started after it, never do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hotkeys_of_a_bridged_game_go_through_its_bridge() {
+        use crate::pad::Button;
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        *SESSION.lock().unwrap() = Some(session(8_200_001));
+        let (link, mut port) = crate::pad::chords::test_pair();
+        port.ready();
+        bridged_by(link);
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let bridge = std::thread::spawn(move || {
+            let mut most = Vec::new();
+            let mut held = 0;
+            while stopped.recv_timeout(Duration::from_millis(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                match port.tick(crate::pad::chords::monotonic_ms()) {
+                    Some(now) => held |= now,
+                    None if held != 0 => most.push(std::mem::take(&mut held)),
+                    None => {}
+                }
+            }
+            most
+        });
+        // Save in slot 1: a step up, the save, a step down.
+        assert!(dolphin::in_slot(1, dolphin::Action::Save, false));
+        assert!(dolphin_toggle("Gamepad:Button:North"));
+        assert!(press_chord(&["Gamepad:Button:Guide", "Gamepad:Button:West"]));
+        *SESSION.lock().unwrap() = Some(session(8_200_002));
+        assert_eq!(chord_through_bridge(&["Gamepad:Button:Select"]), None, "the next game has its own");
+        *SESSION.lock().unwrap() = None;
+        stop.send(()).unwrap();
+        let bits = |b: &[Button]| b.iter().fold(0, |all, b| all | b.bit());
+        let (l3, r3, select) = (Button::L3, Button::R3, Button::Select);
+        assert_eq!(
+            bridge.join().unwrap(),
+            [bits(&[l3, r3, select, Button::Up]), bits(&[r3, select]), bits(&[l3, r3, select, Button::Down]), bits(&[l3, r3, select, Button::West]), bits(&[Button::Mode, Button::North])]
+        );
+        *BRIDGE.lock().unwrap() = None;
+        // Every button the emulators' hotkeys and menus use has a place on the seat; a key of the keyboard has none.
+        let mut used: Vec<&str> = [0u8, 8].iter().flat_map(|s| [dolphin::Action::Save, dolphin::Action::Load].map(|a| dolphin::chords(*s, a, dolphin::hotkey_name(true)))).flatten().flatten().collect();
+        used.extend([dolphin::hotkey_name(false), "Gamepad:Button:South", "Gamepad:Button:East", "Gamepad:Button:West", "Gamepad:Button:North"]);
+        assert!(used.iter().all(|b| pad_button(b).is_some()), "{used:?}");
+        assert!(azahar::SAVE.iter().all(|b| pad_button(b).is_none()));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::i18n::Lang;
 /// The page's scripts whose `t("…")` texts are translated. A new script of the page adds its line here.
 pub const SOURCES: &[&str] = &[
     assets::APP_JS,
+    assets::ACCOUNTS_JS,
     assets::SAVES_JS,
     assets::COVER_DIAGNOSTICS_JS,
     assets::MEDIA_UPDATE_JS,
@@ -88,13 +89,20 @@ fn code(lang: Lang) -> String {
     serde_json::to_value(lang).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "en".into())
 }
 
+/// Service refusals arrive as fixed English messages, translated by the same table as Settings.
+fn page_keys() -> Vec<String> {
+    let mut keys: Vec<_> = SOURCES.iter().flat_map(|s| keys(s)).collect();
+    keys.extend(crate::screenscraper::Refusal::ALL.map(|r| r.message().to_owned()));
+    keys
+}
+
 /// The answer for `lang`, made once.
 fn body(lang: Lang) -> Arc<Vec<u8>> {
     static MADE: OnceLock<Mutex<HashMap<Lang, Arc<Vec<u8>>>>> = OnceLock::new();
     let mut made = MADE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     made.entry(lang)
         .or_insert_with(|| {
-            let keys: Vec<String> = SOURCES.iter().flat_map(|s| keys(s)).collect();
+            let keys = page_keys();
             Arc::new(json!({ "lang": code(lang), "texts": translations(lang, &keys) }).to_string().into_bytes())
         })
         .clone()
@@ -138,7 +146,7 @@ mod tests {
     #[test]
     fn every_text_of_the_page_scripts_is_in_every_table() {
         // Only the texts written as t("…"): the page's older English texts are not handed to t() yet.
-        let all: Vec<String> = SOURCES.iter().flat_map(|s| keys(s)).collect();
+        let all = page_keys();
         for lang in Lang::ALL.iter().copied().filter(|l| *l != Lang::En && l.complete()) {
             let table = lang.table().expect("a table");
             let lines: std::collections::HashSet<String> = table.entries().into_iter().map(|(en, _)| en).collect();

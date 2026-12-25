@@ -1,5 +1,6 @@
 //! Standalone SDL emulators receive the same identity-bound layouts as pocket-core through four
 //! stable uinput seats. The wrapper lives in the game's process group, never on the UI thread.
+use super::chords::{monotonic_ms, Port};
 use super::{Button, Mux, PadEvent};
 #[cfg(test)]
 use super::Axis;
@@ -132,6 +133,11 @@ pub fn wrap(original: &Command) -> std::io::Result<Command> {
     cmd.arg("--controller-bridge").arg(original.get_program()).args(original.get_args());
     for (k, v) in original.get_envs() { if let Some(v) = v { cmd.env(k, v); } else { cmd.env_remove(k); } }
     if let Some(dir) = original.get_current_dir() { cmd.current_dir(dir); }
+    // The hotkeys of this game's emulator go to its seat 1. Without the link they are pressed on the handheld's own pad.
+    match super::chords::Link::attach(&mut cmd) {
+        Ok(link) => crate::standalone::bridged_by(link),
+        Err(e) => eprintln!("controller bridge: no link for hotkeys: {e}"),
+    }
     crate::control::die_with_parent(&mut cmd);
     Ok(cmd)
 }
@@ -300,12 +306,16 @@ pub fn run(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path) 
     }
     // Game rumble for every game (Settings > Controls, the pause menu): off wins over the game's Rumble.
     crate::rumble::load_games_rumble(data);
+    let port = Port::from_env();
     match seats() {
-        Ok((base, ids, devices)) => run_bridged(program, args, data, base, ids, devices),
+        Ok((base, ids, devices)) => run_bridged(program, args, data, base, ids, devices, port),
         Err(e) => {
+            // pocket-ui sees the link close, and presses hotkeys on the handheld's own pad.
+            drop(port);
             eprintln!("controller bridge: {e}; the game starts with its own controller setup");
             let mut cmd = Command::new(program);
             cmd.args(args);
+            Port::keep_from(&mut cmd);
             crate::armsx2_launch::bind_before_exec(&mut cmd);
             crate::dolphin_launch::bind_before_exec(&mut cmd);
             crate::control::die_with_parent(&mut cmd);
@@ -426,7 +436,39 @@ impl BridgeSeats {
     }
 }
 
-fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path, base: u16, _ids: std::fs::File, mut devices: Vec<VirtualDevice>) -> std::io::Result<i32> {
+type SeatState = (u32, [f32; 6]);
+const NEUTRAL: SeatState = (0, [0.0; 6]);
+
+/// What one seat's pad is to show after a tick: the states to send, in order. `flush`: another controller sits here now, so
+/// everything is let go first, which keeps no button of the old one held. `chord`: a hotkey pocket-ui presses on this seat;
+/// it holds the whole pad, so neither the player's buttons nor a changed controller nor the gate after a pause touch it.
+fn seat_states(last: &mut Option<SeatState>, player: SeatState, chord: Option<u32>, flush: bool, allow: bool, resumed: bool) -> Vec<SeatState> {
+    let mut out = Vec::new();
+    if flush && chord.is_none() {
+        out.push(NEUTRAL);
+        *last = Some(NEUTRAL);
+    }
+    let state = match chord {
+        Some(held) => (held, [0.0; 6]),
+        None if allow => player,
+        None => NEUTRAL,
+    };
+    if resumed || *last != Some(state) {
+        out.push(state);
+        *last = Some(state);
+    }
+    out
+}
+
+fn run_bridged(
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+    data: &Path,
+    base: u16,
+    _ids: std::fs::File,
+    mut devices: Vec<VirtualDevice>,
+    mut port: Option<Port>,
+) -> std::io::Result<i32> {
     install_sigcont_handler();
     let (tx, rx) = mpsc::channel();
     super::linux::supervise(move |e| tx.send(e).is_ok());
@@ -436,9 +478,12 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
     let mut bridge = BridgeSeats::new(order_watch.current().clone(), &mux.controllers());
     let mut games_rumble = GamesRumbleWatch::new(data);
     let worker = std::thread::spawn(move || {
-        let mut last: [Option<(u32, [f32; 6])>; MAX] = Default::default();
+        let mut last: [Option<SeatState>; MAX] = Default::default();
         let mut feedback: [Feedback; MAX] = Default::default();
         let mut gate = ResumeGate::new(Instant::now(), SIGCONT_SEQ.load(Ordering::SeqCst));
+        if let Some(port) = &mut port {
+            port.ready();
+        }
         loop {
             let now = Instant::now();
             games_rumble.look(now);
@@ -473,25 +518,18 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
             }));
             let held_buttons = (0..MAX).fold(0u32, |acc, p| acc | bridge.seats.get(p).map_or(0, |c| mux.buttons_of(&c.key)));
             let allow = gate.poll(after_wait, held_buttons);
+            let mut chord = port.as_mut().and_then(|p| p.tick(monotonic_ms()));
             for p in 0..MAX {
                 if feedback[p].poll(&mut devices[p], p).is_err() { return; }
-                // Neutral button flush on any seat whose controller changed prevents stuck inputs across live swaps.
-                if flush_mask & (1 << p) != 0 {
-                    let neutral = (0u32, [0.0f32; 6]);
-                    if devices[p].emit(&events_for(neutral.0, neutral.1, &super::bindings::Layout::default())).is_err() {
-                        return;
-                    }
-                    last[p] = Some(neutral);
+                let player = bridge.seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or(NEUTRAL);
+                // Every emulator here reads its hotkeys from seat 1.
+                let states = seat_states(&mut last[p], player, chord.take(), flush_mask & (1 << p) != 0, allow, resumed);
+                if states.is_empty() {
+                    continue;
                 }
-                let state = if allow {
-                    bridge.seats.get(p).map(|c| (mux.buttons_of(&c.key), mux.axes_of(&c.key))).unwrap_or((0, [0.0; 6]))
-                } else {
-                    (0, [0.0; 6])
-                };
-                if resumed || last[p] != Some(state) {
-                    let layout = bridge.seats.get(p).map(|c| super::bindings::layout(&c.key)).unwrap_or_default();
+                let layout = bridge.seats.get(p).map(|c| super::bindings::layout(&c.key)).unwrap_or_default();
+                for state in states {
                     if devices[p].emit(&events_for(state.0, state.1, &layout)).is_err() { return; }
-                    last[p] = Some(state);
                 }
             }
         }
@@ -505,6 +543,7 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
         .env("SDL_JOYSTICK_HIDAPI", "0")
         .env("SDL_GAMECONTROLLERCONFIG", sdl_mappings(base))
         .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", (0..MAX).map(|p| format!("0x{VENDOR:04x}/0x{:04x}", base + p as u16)).collect::<Vec<_>>().join(","));
+    Port::keep_from(&mut cmd);
     crate::control::die_with_parent(&mut cmd);
     let status = cmd.status()?;
     // This process exits now, closing precisely its own uinput devices and reader threads.
@@ -595,6 +634,63 @@ mod tests {
         mux.feed(PadEvent::Button { source: 0, button: Button::North, pressed: true });
         assert!(gate.poll(wake + RESUME_DRAIN + Duration::from_millis(20), mux.buttons_of("builtin")));
         assert_eq!(mux.buttons_of("builtin"), Button::North.bit());
+    }
+
+    /// The pause menu's Save: the game has just been resumed, the player's thumb is still on the button that chose it, and a
+    /// controller connects meanwhile. The emulator's pad shows the hotkey alone, step by step, then what the player holds
+    /// once the gate is open. Pressed on the handheld's own pad, the same hotkey is held back by that gate.
+    #[test]
+    fn a_hotkey_reaches_seat_1_right_after_a_pause_with_a_button_still_held() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let (link, mut port) = super::super::chords::test_pair();
+        port.ready();
+        let sender = std::thread::spawn(move || link.press(&[Button::R3, Button::Select]));
+        let mut gate = ResumeGate::new(t0, 0);
+        gate.on_resume(t0);
+        let (south, start) = (Button::South.bit(), monotonic_ms());
+        let (mut last, mut sent, mut own_pad) = (Some((south, [0.5; 6])), Vec::new(), Vec::new());
+        let mut seen = false;
+        // The player lets go of the button 200 ms after the hotkey, and presses another one.
+        for tick in 0..400u64 {
+            std::thread::sleep(Duration::from_millis(5));
+            let now = monotonic_ms();
+            let chord = port.tick(now);
+            seen |= chord.is_some();
+            let player = if seen && chord.is_none() { Button::North.bit() } else { south };
+            let done = seen && chord.is_none();
+            let allow = gate.poll(at(now - start), if done { 0 } else { player });
+            // What the gate makes of the same hotkey coming in as the player's own buttons.
+            if let Some(held) = chord.filter(|_| allow) {
+                own_pad.push(held);
+            }
+            sent.extend(seat_states(&mut last, (player, [0.5; 6]), chord, tick % 7 == 3 && chord.is_some(), allow, tick == 0));
+            if done {
+                break;
+            }
+        }
+        assert_eq!(sender.join().unwrap(), Some(true));
+        let (r3, both) = (Button::R3.bit(), Button::R3.bit() | Button::Select.bit());
+        sent.dedup();
+        let hotkey = sent.iter().position(|s| s.0 == r3).expect("pressed");
+        assert!(sent[..hotkey].iter().all(|s| *s == NEUTRAL), "{sent:?}");
+        let quiet = [0.0; 6];
+        assert_eq!(sent[hotkey..], [(r3, quiet), (both, quiet), (r3, quiet), (0, quiet), (Button::North.bit(), [0.5; 6])]);
+        assert!(own_pad.is_empty(), "the gate would have let it through: this test shows nothing");
+        // As the emulator's pad reports it: each step changes one button, and nothing else is ever down.
+        let codes = |mask: u32| events(mask, quiet).into_iter().filter(|e| e.event_type().0 == 1 && e.value() == 1).map(|e| e.code()).collect::<Vec<_>>();
+        assert_eq!(codes(r3), [KeyCode::BTN_THUMBR.0]);
+        assert_eq!(codes(both), [KeyCode::BTN_THUMBR.0, KeyCode::BTN_SELECT.0]);
+    }
+
+    #[test]
+    fn a_seat_whose_controller_changed_lets_go_first_and_only_changes_are_sent() {
+        let (a, b) = ((Button::South.bit(), [0.0; 6]), (Button::East.bit(), [0.0; 6]));
+        let mut last = Some(a);
+        assert!(seat_states(&mut last, a, None, false, true, false).is_empty());
+        assert_eq!(seat_states(&mut last, b, None, true, true, false), [NEUTRAL, b]);
+        assert_eq!(seat_states(&mut last, b, None, false, false, true), [NEUTRAL], "the gate after a pause");
+        assert_eq!(seat_states(&mut last, b, None, false, true, false), [b]);
     }
 
     #[test]

@@ -195,22 +195,18 @@ impl Drop for Moving {
     }
 }
 
-/// The saved choice: the card's volume name under `/storage`, or none for Internal storage.
+/// The saved choice: the card by its volume name under `/storage` or, mounted elsewhere, by its whole path
+/// (`android_volumes::id`); none for Internal storage.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub card: Option<String>,
 }
 
-/// A volume name as Android writes it (`1234-ABCD`, a longer hex id with dashes): one plain name, never a path.
-pub fn volume_name_ok(name: &str) -> bool {
-    (4..=36).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') && name.bytes().any(|b| b.is_ascii_hexdigit())
-}
-
 impl Prefs {
     pub fn load(data: &Path) -> Prefs {
         let p: Prefs = std::fs::read_to_string(data.join(PREFS_FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        Prefs { card: p.card.filter(|c| volume_name_ok(c)) }
+        Prefs { card: p.card.filter(|c| crate::android_volumes::id_ok(c)) }
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
@@ -221,7 +217,8 @@ impl Prefs {
     }
 }
 
-/// Registers the saved choice of `data` (at the start): the card's folder is `<storage>/<volume>/pocket-ui-media`.
+/// Registers the saved choice of `data` (at the start): the card's folder is `<storage>/<volume>/pocket-ui-media`, or
+/// `<path>/pocket-ui-media` for a card saved by its whole path.
 pub fn activate(data: &Path, storage: &Path) -> Prefs {
     let prefs = Prefs::load(data);
     match &prefs.card {
@@ -234,29 +231,24 @@ pub fn activate(data: &Path, storage: &Path) -> Prefs {
 /// A removable card under `storage` that can hold the artwork.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
-    /// The volume's name under `/storage`.
+    /// The volume's name under `/storage`, or its whole path when it is mounted elsewhere.
     pub id: String,
     pub root: PathBuf,
 }
 
-/// The cards under `storage` (`/storage`): FAT and exFAT cards, and ext4 or NTFS cards with a longer id, but not another
-/// system's partition on a dual-boot handheld, and never a link (`self`, `emulated`'s own links).
-#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+/// The cards that can hold the artwork: those under `storage` (`/storage`), FAT, exFAT, ext4 and NTFS, and every
+/// removable volume Android reports, but not another system's partition on a dual-boot handheld, and never a link (`self`,
+/// `emulated`'s own links).
 pub fn cards(storage: &Path) -> Vec<Card> {
-    let mut out: Vec<Card> = std::fs::read_dir(storage)
+    cards_with(storage, &crate::android_volumes::reported())
+}
+
+/// [`cards`] with the volumes Android `reported`.
+pub fn cards_with(storage: &Path, reported: &[PathBuf]) -> Vec<Card> {
+    crate::android_volumes::merged(storage, reported)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let id = e.file_name().to_str()?.to_string();
-            let root = e.path();
-            let card = crate::android_handheld::is_card(&id)
-                || (crate::android_handheld::is_long_volume(&id) && !crate::android_handheld::is_rocknix_storage(&root));
-            (card && volume_name_ok(&id) && real_dir(&root)).then_some(Card { id, root })
-        })
-        .collect();
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    out
+        .filter_map(|root| Some(Card { id: crate::android_volumes::id(storage, &root)?, root }))
+        .collect()
 }
 
 /// The artwork files under `root`: their paths inside it and their sizes. Only regular files in [`folders`]; links,

@@ -148,8 +148,11 @@ There is also a `libretro-core` nightly; pocket-core can't host it until it offe
 - **Dolphin nogui: ROCKNIX's pad hotkeys** (patch `000-hotkeys`): HOTKEY+R save, HOTKEY+L load, HOTKEY+Up/Down
   slot, HOTKEY+Start quit (HOTKEY = Select, or Guide with `gamecube.hotkey_enable_button=mode`). No IPC exists;
   `-s <state>` exists but again can't be passed through the start script.
-  - pocket-ui presses them with InputPlumber's `SendButtonChord` (80 ms per button) on the virtual pad Dolphin
-    reads. InputPlumber can't press analog triggers (and `SendEvent` panics a worker thread in 0.79.0), while GC
+  - pocket-ui presses them on seat 1 of its controller bridge, the pad Dolphin reads (`pad_chords`: a socket pair to the
+    bridge's process, 80 ms per button, the seat holds nothing but the hotkey meanwhile). They don't go in through the
+    handheld's own pad: the bridge holds that back after a pause until every button is let go, and a hotkey pressed right
+    after Save or Load in the pause menu got lost there. Only a game without the bridge's seats gets them from
+    InputPlumber's `SendButtonChord` on the handheld's pad. InputPlumber can't press analog triggers (and `SendEvent` panics a worker thread in 0.79.0), while GC
     L/R are the analog triggers. So every stock controller profile in
     `/storage/.config/dolphin-emu/GamecubeControllerProfiles/` also takes HOTKEY + stick click as L/R:
     `` Triggers/R = `Trigger R` | (`Back` & `Thumb R`) `` (GC games don't use the stick clicks; the start

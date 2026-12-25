@@ -5,6 +5,7 @@
 pub const INDEX_HTML: &str = include_str!("page/index.html");
 pub const APP_CSS: &str = include_str!("page/app.css");
 pub const COVER_DIAGNOSTICS_JS: &str = include_str!("page/cover-diagnostics.js");
+pub const ACCOUNTS_JS: &str = include_str!("page/accounts.js");
 pub const APP_JS: &str = include_str!("page/app.js");
 /// Saves and Pocket Sync (`saves.rs`, `pockets.rs`), loaded before app.js.
 pub const SAVES_JS: &str = include_str!("page/saves.js");
@@ -35,6 +36,7 @@ pub fn find(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/" | "/index.html" | "/table" => ("text/html; charset=utf-8", INDEX_HTML.as_bytes(), false),
         "/app.css" => ("text/css; charset=utf-8", APP_CSS.as_bytes(), true),
         "/cover-diagnostics.js" => ("text/javascript; charset=utf-8", COVER_DIAGNOSTICS_JS.as_bytes(), true),
+        "/accounts.js" => ("text/javascript; charset=utf-8", ACCOUNTS_JS.as_bytes(), true),
         "/app.js" => ("text/javascript; charset=utf-8", APP_JS.as_bytes(), true),
         "/saves.js" => ("text/javascript; charset=utf-8", SAVES_JS.as_bytes(), true),
         "/saves.css" => ("text/css; charset=utf-8", SAVES_CSS.as_bytes(), true),

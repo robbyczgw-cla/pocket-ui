@@ -2,7 +2,7 @@
 # Builds the signed update channel for pocketui.xyz from a folder of release artefacts (docs/UPDATE-CHANNEL.md):
 #   scripts/release-channel.sh --check OUT/updates/<channel>/update.json      (after the GitHub upload, see below)
 #   scripts/release-channel.sh --repo OWNER/NAME [--version V] [--in DIR] [--out DIR] [--channel NAME]
-#                              [--key FILE] [--notes TEXT | --notes-file FILE] [--previous FILE]
+#                              [--key FILE] [--notes TEXT | --notes-file FILE] [--previous FILE | --initial]
 #                              [--os-tar FILE --os-version V] [--base-url URL] [--github-primary] [--allow-foreign-key]
 #     --repo        the public GitHub repository whose release v<version> will hold the files
 #     --version     plain X.Y.Z; brick also accepts X.Y.Z.W; beta/test channels also accept X.Y.Z-beta.N, X.Y.Z-rc.N, X.Y.Z.W (default: from --in)
@@ -16,9 +16,12 @@
 #                   pocket-ui-<v>-rp-mini-v2.img.xz, NOTES.txt and store/ (a signed catalog folder)
 #     --out         the folder to deploy (default site-updates/, gitignored); emptied first
 #     --channel     channel folder under /updates/ (default stable)
+#     --system      BaseOS only, last option. Pass --clear or NOTES --target FILE URL [MIRROR ...] [--target ...].
+#                   Without it, keep the previous list of models. Use a ready pocket-ui-baseos-V.tar.gz in --in.
 #     --key         the private signing key (default $POCKETUI_SIGNING_KEY, else ~/.config/pocket-ui/store-signing.key)
 #     --previous    the update.json that is live now: entries this release doesn't replace (the system update) are
-#                   carried over; its signature is checked first
+#                   carried over. Its signature is checked first. Required for existing BaseOS channels.
+#     --initial     create the first list for a new BaseOS channel. Use only when no live list exists.
 #     --os-tar      a system update tar of our own image build, with --os-version (its version, YYYYMMDD)
 #     --base-url    where the files will be (default https://github.com/OWNER/NAME/releases/download/v<version>)
 #     --direct-app  keep identical app bytes on pocketui.xyz and --base-url (80 MB guard; nothing deployed).
@@ -42,6 +45,8 @@ VERSION=
 IN=$ROOT/release-out
 OUT=$ROOT/site-updates
 CHANNEL=stable
+SYSTEM=0
+BASEOS=0
 KEY=${POCKETUI_SIGNING_KEY:-$HOME/.config/pocket-ui/store-signing.key}
 NOTES=
 DS_CORE_DIR=
@@ -51,6 +56,7 @@ ARMGBA_DIR=
 HAKUX_DIR=
 NOTES_FILE=
 PREVIOUS=
+INITIAL=0
 OS_TAR=
 OS_VERSION=
 BASE_URL=
@@ -78,6 +84,8 @@ while [ $# -gt 0 ]; do
     --notes) NOTES=$2; shift ;;
     --notes-file) NOTES_FILE=$2; shift ;;
     --previous) PREVIOUS=$2; shift ;;
+    --initial) INITIAL=1 ;;
+    --system) SYSTEM=1; shift; break ;;
     --os-tar) OS_TAR=$2; shift ;;
     --os-version) OS_VERSION=$2; shift ;;
     --base-url) BASE_URL=$2; shift ;;
@@ -99,11 +107,27 @@ tool() {
   [ -x "$TOOL" ] || die "no store-tool at $TOOL"
 }
 
+verify_list() {
+  if [ "$FOREIGN" = 1 ]; then "$TOOL" verify "$1" "$KEY"; else "$TOOL" verify "$1"; fi
+}
+
+case $CHANNEL in baseos|baseos-beta|beta-baseos) BASEOS=1 ;; esac
+if [ "$INITIAL" = 1 ]; then
+  [ "$BASEOS" = 1 ] && [ -z "$CHECK" ] || die "--initial is only for a new BaseOS channel"
+  [ -z "$PREVIOUS" ] || die "choose either --previous or --initial"
+elif [ "$BASEOS" = 1 ] && [ -z "$CHECK" ] && [ -z "$PREVIOUS" ]; then
+  die "BaseOS needs --previous update.json to keep the live system offer. Use --initial only for the first list."
+fi
+if [ "$SYSTEM" = 1 ]; then
+  [ "$BASEOS" = 1 ] && [ -z "$CHECK" ] && [ "$#" -gt 0 ] || die "--system needs a BaseOS build and target arguments"
+fi
 if [ -n "$CHECK" ]; then
   [ -f "$CHECK" ] || die "no list at $CHECK"
   tool
   T=$(mktemp -d)
   trap 'rm -rf "$T"' EXIT
+  kind=$(python3 -I "$ROOT/scripts/check-channel-sources.py" --detect "$CHECK" "$CHANNEL") || die "invalid channel"
+  if [ "$kind" = baseos ]; then verify_list "$CHECK" || die "invalid BaseOS signature"; fi
   # One line per file: kind, version, size, sha256, url (store-tool list).
   "$TOOL" list "$CHECK" >"$T/list" || die "$CHECK can't be read"
   CHECK_JOBS=${CHANNEL_CHECK_JOBS:-10}
@@ -257,6 +281,19 @@ case $REPO in *[!A-Za-z0-9._/-]* | */*/*) echo "bad repository: '$REPO'" >&2; ex
 case $CHANNEL in '' | *[!a-z0-9-]*) echo "bad channel: '$CHANNEL'" >&2; exit 2 ;; esac
 [ -d "$IN" ] || die "no artefact folder $IN"
 IN=$(cd "$IN" && pwd)
+if [ "$BASEOS" = 1 ]; then
+  [ -z "$OS_TAR$OS_VERSION$HAKUX_DIR$DS_CORE_DIR$GBA_CORE_DIR$BSNES_HD_DIR$ARMGBA_DIR" ] || die "BaseOS takes a ready app archive and never an os tar"
+  [ "$DIRECT_APP" != 1 ] || die "BaseOS uses a separate app download"
+  DIRECT_APP=0
+  if [ -z "$VERSION" ]; then
+    for f in "$IN"/pocket-ui-baseos-*.tar.gz; do
+      [ -f "$f" ] || continue
+      VERSION=${f##*/pocket-ui-baseos-}
+      VERSION=${VERSION%.tar.gz}
+      break
+    done
+  fi
+fi
 if [ -z "$VERSION" ]; then
   # The install package and the image are named after the version; the first one found decides.
   for f in "$IN"/pocket-ui-*-rocknix-install.zip "$IN"/pocket-ui-*-rp-mini-v2.img.xz "$IN"/pocket-ui-*-aarch64.tar.gz; do
@@ -360,6 +397,15 @@ asset() { printf '%s\n' "$1" >>"$GH/assets.txt"; }
 
 # 1. The app update: the tarball the Updates page installs.
 APP=pocket-ui-$VERSION-aarch64.tar.gz
+if [ "$BASEOS" = 1 ]; then
+  APP=pocket-ui-baseos-$VERSION.tar.gz
+  [ -f "$IN/$APP" ] || die "missing $APP"
+  cp "$IN/$APP" "$GH/$APP"
+  X=$(mktemp -d)
+  tar -xzf "$GH/$APP" -C "$X" || die "cannot read $APP"
+  [ "$(cat "$X/BASEOS-PORT")" = 1 ] && [ "$(cat "$X/RELEASE")" = "$VERSION" ] || die "wrong BaseOS app or version"
+  for b in pocket-ui pocket-core; do check_binary "$X/bin/$b"; done
+else
 if [ -f "$IN/$APP" ]; then
   cp "$IN/$APP" "$GH/$APP"
 else
@@ -452,6 +498,7 @@ fi
 if [ "$CHANNEL" != brick ] && LC_ALL=C grep -a -q 'hakux_libretro.so' "$X/pocket-ui"; then
   [ -n "$HAKUX_DIR" ] || die "hakuX bundle required for ROCKNIX channel: pass --hakux DIR"
 fi
+fi
 rm -rf "$X"
 asset "$GH/$APP"
 
@@ -495,9 +542,13 @@ fi
 INDEX=$CH/update.json
 if [ -n "$PREVIOUS" ]; then
   [ -f "$PREVIOUS" ] && [ -f "$PREVIOUS.sig" ] || die "--previous needs the file and its .sig: $PREVIOUS"
-  if [ $FOREIGN = 1 ]; then "$TOOL" verify "$PREVIOUS" "$KEY" >/dev/null; else "$TOOL" verify "$PREVIOUS" >/dev/null; fi ||
+  verify_list "$PREVIOUS" >/dev/null ||
     die "the previous list $PREVIOUS is not signed by the expected key"
+  kind=$(python3 -I "$ROOT/scripts/check-channel-sources.py" --detect "$PREVIOUS" "$CHANNEL") || die "invalid previous list"
+  [ "$kind" != baseos ] || [ "$BASEOS" = 1 ] || die "BaseOS list on a different channel"
   cp "$PREVIOUS" "$INDEX"
+elif [ "$BASEOS" = 1 ]; then
+  printf '%s\n' '{"format":1,"target":"baseos-h700"}' >"$INDEX"
 fi
 [ -z "$NOTES_FILE" ] || NOTES=$(cat "$NOTES_FILE")
 [ -n "$NOTES" ] || [ ! -f "$IN/NOTES.txt" ] || NOTES=$(cat "$IN/NOTES.txt")
@@ -508,6 +559,10 @@ add() { # kind version file
 }
 echo "release-channel: pocket-ui $VERSION, channel $CHANNEL"
 add app "$VERSION" "$GH/$APP"
+if [ "$BASEOS" = 1 ]; then
+  if [ "$SYSTEM" = 1 ]; then "$TOOL" system "$KEY" "$INDEX" "$@"; fi
+  python3 -I "$ROOT/scripts/check-channel-sources.py" baseos "$INDEX" "$REPO" || die "invalid BaseOS list"
+else
 if [ "$DIRECT_APP" = 1 ]; then
   [ "$(size_of "$GH/$APP")" -le 80000000 ] || die "app exceeds the 80 MB direct-hosting budget"
   cp "$GH/$APP" "$CH/$APP"
@@ -551,6 +606,8 @@ done
 for f in "$IN/pocket-ui-$VERSION-ports-installer.zip" "$IN/pocket-ui-$VERSION-rocknix-card.zip"; do
   [ -f "$f" ] && asset "$f"
 done
+
+fi
 
 # 3. The signature must be one pocket-ui accepts: the public key in src/store.rs.
 if [ $FOREIGN = 1 ]; then

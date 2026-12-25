@@ -483,6 +483,7 @@ impl Found {
 pub enum Look {
     Nothing,
     Offer(Found),
+    System(super::system::Offer),
     /// The newest file there is this version or older (also the file of the update just installed).
     NotNewer { version: String },
     /// A file that can't be installed, and why (in the player's words).
@@ -494,6 +495,7 @@ impl Look {
     pub fn message(&self) -> String {
         match self {
             Look::Nothing => NOTHING.into(),
+            Look::System(o) => format!("Update system to BaseOS {}", super::system::short(o.version())),
             Look::Offer(found) => found_message(found.version()),
             Look::NotNewer { version } => not_newer(version),
             Look::Refused { why, .. } => why.clone(),
@@ -743,7 +745,36 @@ pub fn look_in(places: &[PathBuf], current: &str, release_build: bool, key: &[u8
 
 /// This device, this pocket-ui.
 pub fn look() -> Look {
-    look_in(&places(), super::app_version(), super::release_build(), &crate::store::PUBLIC_KEY, Target::here())
+    let places = places();
+    let app = look_in(&places, super::app_version(), super::release_build(), &crate::store::PUBLIC_KEY, Target::here());
+    if let Some(host) = super::system::Host::current().filter(|_| super::release_build()) {
+        with_system(&host, &places, app)
+    } else { app }
+}
+
+/// Only the two designated games folders are system sources. The app's legacy
+/// locations include the card root, which belongs to the boot scanner.
+pub(super) fn with_system(host: &super::system::Host, places: &[PathBuf], app: Look) -> Look {
+    use crate::fsutil::dirfd::DirFd;
+    if matches!(app, Look::Offer(_)) { return app; }
+    let mut best: Option<super::system::Offer> = None;
+    let mut refused = None;
+    for dir in places {
+        if !dir.ends_with("Roms/pocket-ui/updates") && !dir.ends_with("roms/pocket-ui/updates") { continue; }
+        let Ok(fd) = DirFd::open_path_no_follow(dir) else { continue };
+        for entry in fd.read_entries().unwrap_or_default() {
+            let Some(name) = entry.name.to_str() else { continue };
+            if !name.starts_with("pocket-ui-system-") || !name.ends_with(".bosupd") { continue; }
+            let Ok((file, _)) = fd.open_file_read(&entry.name) else { continue };
+            let path = dir.join(name);
+            match host.inspect(&path, file) {
+                Ok(Some(o)) if best.as_ref().is_none_or(|b| super::newer(o.version(), b.version())) => best = Some(o),
+                Err(why) => { refused.get_or_insert(Look::Refused { id: file_id(&path), why }); }
+                _ => {}
+            }
+        }
+    }
+    best.map(Look::System).or(refused).unwrap_or(app)
 }
 
 /// Installs the app of `found` from its update file the way a Wi-Fi update installs it, then deletes the file.

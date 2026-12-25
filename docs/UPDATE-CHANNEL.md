@@ -142,6 +142,95 @@ component format with `target: baseos-h700`, no `os` entry and an app carrying `
 `System/launch_frontend.sh` runs: it finishes an interrupted swap and takes back a version that does not show its first picture
 or keeps ending before it ran two minutes. A private test card names its own list in `pocket-ui/update-url`.
 
+### BaseOS system offers
+
+Keep `"format": 1`, `"target": "baseos-h700"` and the usual `app` release on both channels.
+**Never put an `os` key in a BaseOS list**, even with a null value. Version 1.0.0 ignores the new
+`system` key and can still offer the app update. It tries to read `os` as a single release and
+rejects the whole list if that fails or if it finds an OS release. A missing target also blocks the app update.
+
+If the channel has no system offer, omit `system`. An empty object or an empty `targets` map offers nothing.
+For a system release, add this member alongside `app`. The example shortens the hashes for readability.
+
+```json
+{
+  "system": {
+    "kind": "baseos-bosupd/1",
+    "version": "1.7.2.1",
+    "build": "v1.7.2-pocket.1",
+    "min_app": "1.0.1",
+    "from": ["1.6.0", "1.6.1", "1.7.2"],
+    "notes": "Starts faster.",
+    "targets": {
+      "rg35xxsp": {
+        "url": "https://github.com/robbyczgw-cla/pocket-ui/releases/download/baseos-system-1.7.2.1/pocket-ui-system-1.7.2.1-rg35xxsp.bosupd",
+        "mirrors": [],
+        "size": 68024320,
+        "sha256": "...",
+        "image_sha256": "...",
+        "native_generation": "..."
+      }
+    }
+  }
+}
+```
+
+The four version numbers give the upstream version and a positive pocket-ui revision.
+`build` must match `vX.Y.Z-pocket.N`. All models share the minimum app version, starting
+versions (`from`) and release notes. The app update comes first. Once the app is current
+and confirmed, eligible models can receive a system update even when the app versions on
+Stable and Beta are equal.
+
+Each model has one HTTPS download and up to three HTTPS mirrors serving identical bytes.
+`size` counts the entire tar file, including padding. The size must be at least one byte
+and at most 544 MiB. `sha256` covers that entire file. `image_sha256` covers
+the unpacked root filesystem. `native_generation` identifies the loader generation and cannot
+be all zeroes. All three are 64 lowercase hexadecimal characters.
+
+### Preparing a BaseOS list
+
+Start with a checked BaseOS app archive named `pocket-ui-baseos-V.tar.gz`. Use
+`scripts/release-channel.sh --channel baseos` for Stable or `--channel baseos-beta` for Beta,
+with the usual `--repo`, `--in`, `--out` and `--key` options. Both channels require
+`--previous FILE` with the live `update.json` and its `.sig` alongside it. This keeps the
+current system offer when you update just the app. For the first list on a new BaseOS
+channel only, use `--initial` instead of `--previous FILE`. Put either option before `--system`.
+`store-tool update`, `mirror` and `prefer` preserve other top-level fields, including `target`,
+`system` and extensions unknown to the tool. They sign the resulting JSON again.
+
+To change just the system offer, work on a copy of the signed list and its adjacent `.sig`.
+
+```sh
+file=pocket-ui-system-1.7.2.1-rg35xxsp.bosupd
+base=https://github.com/robbyczgw-cla/pocket-ui/releases/download/baseos-system-1.7.2.1
+store-tool system "$KEY" update.json "Starts faster." --target "$file" "$base/$file"
+python3 scripts/check-channel-sources.py baseos update.json
+scripts/release-channel.sh --channel baseos --check update.json
+```
+
+Each `--target FILE URL [MIRROR ...]` adds a model to this invocation. Supply the complete
+set to keep. Leaving a model out withdraws it. `store-tool system "$KEY" update.json --clear`
+removes the entire offer. To do the same while building the app list, put `--system` last,
+followed by the notes and target groups or by `--clear`.
+
+Use archives that passed the BaseOS payload checker. The tool verifies the existing list
+and the detached base64 Ed25519 signature in `pocket-ui-system.sig` over the exact bytes of
+`pocket-ui-system.json` (`pocket-ui-system/1`). It checks the signed sizes and hashes of
+`manifest` and `rootfs.img.gz`, the slot layout and the model identity before signing the
+new list. The source check runs offline. The final `--check` verifies the list signature and
+downloads every listed source, including mirrors, to compare sizes and hashes.
+
+Keep the payloads in a separate GitHub release tagged `baseos-system-X.Y.Z.N` with
+**Set as the latest release** off. Allow about 68 MB per model or 750 MB for all eleven.
+Only the Stable list and signature go on the website. Never put payloads on Vercel or
+upload them again with an app release. The Beta pair uses the names `baseos-update.json`
+and `baseos-update.json.sig` under `beta-feeds`.
+
+Start on Beta with `rg35xxsp` after hardware checks. Add the models you can test directly,
+then the others with Beta testers. Promote each model to Stable only after it passes on
+hardware. The other target IDs are `rg28xx`, `rg34xx`, `rg34xxsp`, `rg35xxh`, `rg35xxplus`
+(also RG35XX 2024), `rg35xxpro`, `rg40xxh`, `rg40xxv`, `rgcubexx` and `rgsp`.
+
 ## Android APK channel
 
 Android reads its own signed list at `https://pocketui.xyz/updates/android/update.json`, plus
@@ -310,7 +399,7 @@ On the build machine, from a clean checkout of the release commit. Nothing below
      && curl -fsSLO https://pocketui.xyz/updates/stable/update.json.sig; cd -
    ```
 
-   (Before the first release there is none; leave out `--previous`.)
+   (For the first release, omit `--previous`. On BaseOS, pass `--initial` in its place.)
 4. **Make and sign the list:**
 
    ```sh
@@ -435,6 +524,10 @@ copy a signed catalog and its packages from `release-out/store/` to `site-update
 this serves package consumers without restoring the removed Store interface.
 
 ## Tests
+
+Run `STORE_TOOL=/path/to/store-tool python3 scripts/test-baseos-channel.py -v` for the
+offline BaseOS checks. They use a temporary Ed25519 key, local archives and a stand-in for
+curl that reads only local files.
 
 - `src/update.rs`: a real curl against a small server on 127.0.0.1 that answers like GitHub Releases (302 to a
   download host with a token in the URL, ranges for a resume): the file is fetched through the redirect, a partial

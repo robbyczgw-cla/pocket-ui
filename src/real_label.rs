@@ -27,9 +27,14 @@ pub struct Rgba {
     pub px: Vec<u32>,
 }
 
-/// A PNG with its alpha; None for a broken file or one larger than `image::size_ok` allows.
+/// A PNG with its alpha, or a JPEG (all opaque) whatever the file is called: a picture put there by hand may be one. None
+/// for a broken file or one larger than `image::size_ok` allows.
 pub fn load_rgba(path: &Path) -> Option<Rgba> {
-    let file = std::io::BufReader::new(crate::background_io::open(path).ok()?);
+    let mut file = std::io::BufReader::new(crate::background_io::open(path).ok()?);
+    if crate::image::is_jpeg(std::io::BufRead::fill_buf(&mut file).ok()?) {
+        let img = crate::image::read_jpeg(file)?;
+        return Some(Rgba { w: img.w, h: img.h, px: img.px.into_iter().map(|p| 0xff00_0000 | p).collect() });
+    }
     let mut reader = crate::image::png_reader(file)?;
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
@@ -40,6 +45,7 @@ pub fn load_rgba(path: &Path) -> Option<Rgba> {
         png::ColorType::Rgba => data.chunks_exact(4).map(|p| argb(p[0], p[1], p[2], p[3])).collect(),
         png::ColorType::Grayscale => data.iter().map(|g| argb(*g, *g, *g, 255)).collect(),
         png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|p| argb(p[0], p[0], p[0], p[1])).collect(),
+        // Never comes out of `png_reader`: it expands a palette (with its transparency) to RGB or RGBA.
         png::ColorType::Indexed => return None,
     };
     (px.len() == (info.width * info.height) as usize).then_some(Rgba { w: info.width, h: info.height, px })

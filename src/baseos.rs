@@ -418,7 +418,7 @@ fn write_uart_frame(tty_path: &Path, frame: &[u8], drain: bool) -> bool {
 /// Active ALSA output route on BaseOS H700.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AudioRoute {
-    /// Built-in `audiocodec` speaker / headphone jack (`pcm.pocket_dmix`).
+    /// Built-in `audiocodec` speaker / headphone jack (`pcm.pocket_codec`).
     Codec,
     /// HDMI audio transmitter (`ahubhdmi`, `pcm.pocket_hdmi`).
     Hdmi,

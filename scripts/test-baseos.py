@@ -361,6 +361,7 @@ def test_launcher_and_all_11_targets() -> None:
                 assert res.returncode == 0, f"{target} failed ({res.returncode}): {res.stderr}"
                 captured = json.loads(env_out.read_text(encoding="utf-8"))
                 assert captured["POCKETUI_HOST"] == "baseos", target
+                assert "POCKETUI_TV_OUTPUT" not in captured, target
                 assert captured["BASEOS_TARGET"] == target, f"{target}: BASEOS_TARGET not exported"
                 assert captured["POCKETUI_DEVICE"] == expected_device, f"{target}: got {captured['POCKETUI_DEVICE']}"
                 assert captured["POCKETUI_H700_SUSPEND_MODE"] == "inherit", target
@@ -454,7 +455,7 @@ exit 0
         subprocess.run([vol, "mute"], env=env, check=True)
         assert subprocess.check_output([pactl, "get-sink-mute", "@DEFAULT_SINK@"], env=env, text=True).strip() == "Mute: yes"
         mute_calls = amixer_log.read_text(encoding="utf-8")
-        assert "sset lineout volume 0" in mute_calls and "sset SPK off" in mute_calls and "sset LINEOUT off" in mute_calls
+        assert "sset lineout volume 0" in mute_calls and "sset SPK off" in mute_calls and "sset LINEOUT off" not in mute_calls
 
         # Unmute restores exact 50% (lineout volume 16)
         amixer_log.write_text("", encoding="utf-8")
@@ -485,11 +486,11 @@ exit 0
             return -46.5 + 1.5 * lo + (dig - 63) * 1.16
 
         def check_curve(curve: dict, shell: list) -> None:
-            # 0% is mute (both outputs off), never a quiet level.
+            # 0% is mute (the speaker off, both levels 0), never a quiet level.
             amixer_log.write_text("", encoding="utf-8")
             subprocess.run([*shell, vol, "0"], env=env, check=True)
             zero = amixer_log.read_text(encoding="utf-8")
-            assert "sset SPK off" in zero and "sset LINEOUT off" in zero and "sset lineout volume 0" in zero, zero
+            assert "sset SPK off" in zero and "sset digital volume 0" in zero and "sset lineout volume 0" in zero, zero
             # Every step up is at least as loud; the player's 5% steps are always louder.
             assert all(curve[p] <= curve[p + 1] for p in range(1, 100)), curve
             steps = [curve[p] for p in range(5, 101, 5)]
@@ -536,6 +537,105 @@ exit 0
         subprocess.run([vol, "40"], env=env, check=True)
         assert "sset BT Volume 102" in amixer_log.read_text(encoding="utf-8"), amixer_log.read_text(encoding="utf-8")
         subprocess.run([vol, "bt"], env=env, check=True)
+
+
+def test_silent_volume_keeps_the_dac_clock_running() -> None:
+    """A mixer that remembers its controls instead of a list of calls. LINEOUT off stops the DAC's clock and hangs whoever
+    plays, so every silent state is the speaker off, both levels 0 and the clock on; no single write is loud on the way."""
+    vol = str(DEPLOY / "hwroot" / "usr" / "bin" / "volume")
+    loud = {"SPK": "on", "LINEOUT": "on", "OutputL Mixer DACL": "on", "OutputR Mixer DACR": "on", "lineout volume": "19",
+            "digital volume": "63"}
+    # What the mute of the version before leaves behind, and a card nobody has set up yet.
+    old_mute = {**loud, "SPK": "off", "LINEOUT": "off", "lineout volume": "0"}
+    fresh = {**old_mute, "OutputL Mixer DACL": "off", "OutputR Mixer DACR": "off"}
+
+    def clock(m: dict) -> bool:
+        return m["LINEOUT"] == "on" and "on" in (m["OutputL Mixer DACL"], m["OutputR Mixer DACR"])
+
+    def amp(m: dict) -> bool:  # headphones out
+        return m["SPK"] == "on" and m["LINEOUT"] == "on"
+
+    def level_zero(m: dict) -> bool:
+        return m["lineout volume"] == "0" and m["digital volume"] == "0"
+
+    for shell in _shells():
+        with tempfile.TemporaryDirectory(prefix="baseos-clock-") as td:
+            tmp = Path(td)
+            state, run, sound, trace, refuse = (tmp / n for n in ("state", "run", "sound", "trace", "refuse"))
+            for d in (state, run, sound / "card3", tmp / "proc" / "card3"):
+                d.mkdir(parents=True)
+            (sound / "card3" / "id").write_text("DAC\n", encoding="utf-8")
+            (tmp / "proc" / "card3" / "usbid").write_text("0bda:4b11\n", encoding="utf-8")
+            (tmp / "cards").write_text(" 0 [audiocodec ]: audiocodec\n", encoding="utf-8")
+            make_exec(tmp / "amixer", f"""#!/bin/sh
+[ "$1" = -q ] && shift
+[ "$1 $2 $3" = "-c 0 sset" ] || exit 0
+grep -qxF "$4=$5" "{refuse}" 2>/dev/null && exit 1
+echo "$4=$5" >>"{trace}"
+""")
+            env = dict(os.environ, BASEOS_AMIXER=str(tmp / "amixer"), BASEOS_STATE=str(state), BASEOS_RUN=str(run),
+                       BASEOS_ASOUND_CARDS=str(tmp / "cards"), BASEOS_SYS_SOUND=str(sound), BASEOS_PROC_ASOUND=str(tmp / "proc"))
+
+            def call(arg: str, start: dict, refused: tuple = ()) -> tuple:
+                """The exit code, stderr and the mixer after every single write, the start first."""
+                trace.write_text("", encoding="utf-8")
+                refuse.write_text("".join(f"{r}\n" for r in refused), encoding="utf-8")
+                res = subprocess.run([*shell, vol, arg], env=env, capture_output=True, text=True, timeout=15)
+                states = [dict(start)]
+                for line in trace.read_text(encoding="utf-8").splitlines():
+                    name, value = line.split("=", 1)
+                    if name in start:
+                        states.append({**states[-1], name: value})
+                return res.returncode, res.stderr, states
+
+            def saved(pct: str, muted: bool) -> None:
+                (state / "baseos-volume").write_text(f"{pct}\n", encoding="utf-8")
+                (state / "baseos-muted").unlink(missing_ok=True)
+                if muted:
+                    (state / "baseos-muted").write_text("1\n", encoding="utf-8")
+
+            route, headset, usb = run / "audio-route", run / "bt-audio", sound / "card3" / "pcmC3D0p"
+            # Why it is silent: the call, whether it was muted before, and the file that sends the sound elsewhere.
+            silent = [("0", False, None, ""), ("mute", False, None, ""), ("restore", True, None, ""),
+                      ("restore", False, route, "ahubhdmi\n"), ("60", False, route, "ahubhdmi\n"),
+                      ("restore", False, headset, "00:00:5E:00:53:01\n"), ("bt", False, headset, "00:00:5E:00:53:01\n"),
+                      ("restore", False, usb, ""), ("60", False, usb, "")]
+            for arg, muted, elsewhere, content in silent:
+                for start in (loud, old_mute, fresh):
+                    what = (shell, arg, muted, elsewhere and elsewhere.name, start)
+                    saved("60", muted)
+                    if elsewhere:
+                        elsewhere.write_text(content, encoding="utf-8")
+                    rc, err, states = call(arg, start)
+                    if elsewhere:
+                        elsewhere.unlink()
+                    end = states[-1]
+                    assert rc == 0, (what, err)
+                    assert clock(end), (what, "the DAC's clock stands", end)
+                    assert not amp(end) and level_zero(end), (what, "not silent", end)
+                    if start is loud:
+                        assert all(clock(m) for m in states), (what, "the clock stops on the way", states)
+                    assert all(not amp(m) or m["lineout volume"] == "0" for m in states[1:]), (what, "loud on the way", states)
+
+            # Audible again from silent: the amplifier starts at lineout level 0 and the clock never stops.
+            still = {**loud, "SPK": "off", "lineout volume": "0", "digital volume": "0"}
+            for arg, muted in (("unmute", True), ("60", True), ("5", False), ("restore", False)):
+                saved("60", muted)
+                rc, err, states = call(arg, still)
+                what = (shell, arg, states)
+                assert rc == 0 and all(clock(m) for m in states), (what, err)
+                starts = [b for a, b in zip(states, states[1:]) if amp(b) and not amp(a)]
+                assert len(starts) == 1 and starts[0]["lineout volume"] == "0", (what, "a click: the amplifier starts at a level")
+                assert amp(states[-1]) and int(states[-1]["lineout volume"]) > 0 and int(states[-1]["digital volume"]) > 0, what
+                if arg != "5":
+                    assert states[-1] == loud, what
+
+            # Silence goes before the clock: a speaker that does not switch off, or no level that goes to 0.
+            for refused in (("SPK=off",), ("lineout volume=0", "digital volume=0")):
+                saved("60", False)
+                rc, err, states = call("mute", loud, refused)
+                assert rc == 1 and all(f"'{r.split('=')[0]}'={r.split('=')[1]}" in err for r in refused), (shell, refused, err)
+                assert states[-1]["LINEOUT"] == "off" and not amp(states[-1]), (shell, refused, states[-1])
 
 
 def test_suspend_and_power_shims() -> None:
@@ -990,7 +1090,7 @@ exit 0
         assert hw_lines.count("HW disp-layer 1280 720 1920 1080") == 2, hw_lines
         assert 'slave.pcm "pocket_hdmi"' in asound.read_text(encoding="utf-8")
         vol_calls = amixer_log.read_text(encoding="utf-8")
-        assert "sset SPK off" in vol_calls and "sset LINEOUT off" in vol_calls, vol_calls
+        assert "sset SPK off" in vol_calls and "sset LINEOUT off" not in vol_calls, vol_calls
 
         # Native 720p60 mode option (`BASEOS_HDMI_MODE=720p` -> mode 5, out=1280x720)
         disp_sys.write_text("screen 0:\n\thdmi output mode(5)\tfps:60.0\t1280x 720\n", encoding="utf-8")
@@ -1037,7 +1137,7 @@ exit 0
         #    (b) Opt-out POCKET_BASEOS_HDMI=0 -> keeps turn, never touches dispdbg, pocket_codec
         #    (c) Default ON with fb-resize failure -> rolls back cleanly to 480x640 + turn + pocket_codec
         #    (d) Stale HDMI active on unplugged boot -> restores LCD 640x480 + pocket_codec before bridge starts
-        def boot_device(name: str, target: str, extra: dict) -> tuple:
+        def boot_device(name: str, target: str, extra: dict, *, on_tv: bool = False) -> tuple:
             card, mock_bin, rootfs, _ = setup_mock_card(tmp / name)
             try:
                 fb_sz = tmp / f"{name}-fbsize"
@@ -1061,9 +1161,12 @@ exit 0
                     BASEOS_HDMI_UNBLANK_SECS="0",
                     MOCK_FB_SIZE_FILE=str(fb_sz),
                 )
+                env_boot["POCKETUI_TV_OUTPUT"] = "stale"
                 env_boot.update(extra)
                 res = boot(card, env_boot)
                 assert res.returncode == 0, (name, res.returncode, res.stderr, boot_log(card)[-800:])
+                captured = json.loads(Path(env_boot["MOCK_ENV_OUT"]).read_text(encoding="utf-8"))
+                assert captured.get("POCKETUI_TV_OUTPUT") == ("FB-0" if on_tv else None), name
                 lines = mock_lines(env_boot)
                 fb_lines = [l for l in lines if l.startswith("POCKET_FB ")]
                 egl_lines = [l for l in lines if l.startswith("BRICK_EGL ")]
@@ -1078,7 +1181,7 @@ exit 0
         disp_sys.write_text("screen 0:\n\thdmi output mode(10)\tfps:60.0\t1920x1080\n", encoding="utf-8")
         for f in ("name", "command", "param", "start"):
             (dispdbg / f).write_text("", encoding="utf-8")
-        _, fb_lines, egl_lines, card_asound, blog, got_sz = boot_device("hdmi-boot-default-on", "rg28xx", {})
+        _, fb_lines, egl_lines, card_asound, blog, got_sz = boot_device("hdmi-boot-default-on", "rg28xx", {}, on_tv=True)
         assert "--turn" not in fb_lines[0] and "--panel" not in fb_lines[0], fb_lines
         assert egl_lines == ["BRICK_EGL --probe --window fbdev --size 1280x720"], egl_lines
         assert (dispdbg / "start").read_text(encoding="utf-8") == "1"
@@ -1120,7 +1223,7 @@ exit 0
         # 4. Runtime hotplug disconnect-revert & failed-plug anti-loop latch through start.sh
         card, mock_bin, rootfs, app = setup_mock_card(tmp / "hotplug-unplug")
         try:
-            # First pocket-ui run sleeps until SIGTERM (unplug trigger); second run (back on LCD) exits 0 cleanly.
+            # Plug in from LCD, then unplug from HDMI, all within one launcher process.
             run_count = tmp / "hotplug-count"
             make_exec(
                 app / "bin" / "pocket-ui",
@@ -1132,20 +1235,24 @@ n = int(cnt_file.read_text()) if cnt_file.exists() else 0
 n += 1
 cnt_file.write_text(str(n))
 with open(os.environ["MOCK_LOG"], "a") as f:
-    f.write(f"UI_RUN {{n}}\\n")
-if n == 1:
-    # Simulate user pulling the HDMI cable while pocket-ui is running!
-    time.sleep(0.15)
-    Path("{extcon}/state").write_text("HDMI=0\\n")
-    Path("{disp_sys}").write_text("screen 0:\\nlcd output(480x640)\\n")
+    seats = Path(os.environ["BASEOS_RUN"], "view/tmp/pocket-core.effective-players.json")
+    if seats.exists():
+        f.write("UI_RUN stale seats\\n")
+    if n == 2:
+        seats.write_text('{{"dock_prefer_external": true}}')
+    f.write(f"UI_RUN {{n}} {{os.environ.get('POCKETUI_TV_OUTPUT', 'absent')}}\\n")
+if n <= 2:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    time.sleep(0.15)
+    Path("{disp_sys}").write_text("screen 0:\\n" + ("hdmi output mode(10)\\n" if n == 1 else "lcd output(480x640)\\n"))
+    Path("{extcon}/state").write_text("HDMI=1\\n" if n == 1 else "HDMI=0\\n")
     time.sleep(10)
     sys.exit(99)
 sys.exit(0)
 """,
             )
-            (extcon / "state").write_text("HDMI=1\n", encoding="utf-8")
-            disp_sys.write_text("screen 0:\n\thdmi output mode(10)\tfps:60.0\t1920x1080\n", encoding="utf-8")
+            (extcon / "state").write_text("HDMI=0\n", encoding="utf-8")
+            disp_sys.write_text("screen 0:\nlcd output(480x640)\n", encoding="utf-8")
             fb_sz = tmp / "hotplug-fbsize"
             fb_sz.write_text("480x640\n", encoding="utf-8")
             env_hp = card_env(
@@ -1174,10 +1281,11 @@ sys.exit(0)
             lines = mock_lines(env_hp)
             ui_runs = [l for l in lines if l.startswith("UI_RUN ")]
             fb_lines = [l for l in lines if l.startswith("POCKET_FB ")]
-            assert ui_runs == ["UI_RUN 1", "UI_RUN 2"], ui_runs
-            assert len(fb_lines) == 2, fb_lines
-            assert "--turn" not in fb_lines[0], f"first bridge must run on HDMI 1280x720: {fb_lines[0]}"
-            assert "--turn ccw" in fb_lines[1] and "--panel 480x640" in fb_lines[1], f"second bridge must restore RG28XX turn: {fb_lines[1]}"
+            assert ui_runs == ["UI_RUN 1 absent", "UI_RUN 2 FB-0", "UI_RUN 3 absent"], ui_runs
+            assert len(fb_lines) == 3, fb_lines
+            assert "--turn" not in fb_lines[1] and "--panel" not in fb_lines[1], fb_lines
+            for line in (fb_lines[0], fb_lines[2]):
+                assert "--turn ccw" in line and "--panel 480x640" in line, line
             assert fb_sz.read_text(encoding="utf-8").strip() == "480x640"
             assert (dispdbg / "param").read_text(encoding="utf-8") == "1 0"
             assert 'slave.pcm "pocket_codec"' in (card / "pocket-ui" / "storage" / "home" / ".asoundrc").read_text(encoding="utf-8")
@@ -2059,7 +2167,7 @@ CARDS_HOOK = DEPLOY / "image" / "pocket-cards.sh"
 def run_cards_hook(tmp: Path, sd_dev: str, tf1: Path, tf2: Path, seed: bool = False, seeded: bool = True,
                    fail_tf1_on_sd: bool = False, fail_move: str = "", tf2_p2: Path | None = None,
                    p2_corrupt: bool = False, sd_busy: bool = False, fail_remount: bool = False,
-                   fail_lazy: bool = False, fail_tf1: bool = False, shell: list[str] | None = None):
+                   fail_tf1: bool = False, shell: list[str] | None = None):
     """pocket-cards.sh against folders standing in for the two cards: mounting a device links its folder."""
     sd = tmp / "sdcard"
     tf2_dir = tmp / "run" / "pocket-tf2"
@@ -2091,7 +2199,7 @@ echo "MOUNT $*" >>"{log}"
 # Under a stuck p1 a new mount lies over it: the link is replaced, as the folder then shows the new one.
 if [ "$2" = remount,ro ]; then [ -z "{'1' if fail_remount else ''}" ]; exit $?; fi
 if [ "$2" = tmpfs ]; then for last; do :; done; rm -f "$last" && mkdir "$last"; exit 0; fi
-if [ -n "{'1' if fail_lazy else ''}" ]; then for last; do :; done; [ "$last" = "{sd}" ] && [ -L "{sd}" ] && {{ over=1; }}; fi
+for last; do :; done; [ "$last" = "{sd}" ] && [ -L "{sd}" ] && {{ over=1; }}
 if [ "$1" = --move ]; then
   [ "{fail_move}" = all ] && exit 32
   [ -L "$2" ] || exit 32
@@ -2119,7 +2227,7 @@ ln -s "$src" "$last"
     make_exec(tmp / "bin" / "umount", f"""#!/bin/sh
 echo "UMOUNT $*" >>"{log}"
 [ -n "{'1' if sd_busy else ''}" ] && [ "$1" = "{sd}" ] && exit 32
-if [ "$1" = -l ]; then [ -z "{'1' if fail_lazy else ''}" ] || exit 32; shift; fi
+[ "$1" != -l ] || exit 32
 [ -L "$1" ] || exit 1
 rm -f "$1" && mkdir "$1"
 """)
@@ -2146,7 +2254,7 @@ rm -f "$1" && mkdir "$1"
     if tf2_p2 is not None or p2_corrupt:
         env["POCKET_CARDS_ROCKNIX_TEST"] = "1"
     if shell is None:
-        shell = ["busybox", "sh"] if shutil.which("busybox") else ["/bin/sh"]
+        shell = ["busybox", "sh"] if ASH else ["dash"]
     res = subprocess.run(shell + [str(CARDS_HOOK)], env=env, capture_output=True, text=True, timeout=30)
     res.mount_log = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     res.rocknix_dir = rocknix_dir
@@ -2264,6 +2372,77 @@ def test_tf2_games_card_keeps_pocket_ui_on_tf1() -> None:
             assert "games and saves stay on TF1" in boot_log(card)
         finally:
             rootfs.chmod(0o755)
+
+
+def test_tf2_only_kernel_and_system_files_make_a_rocknix_card() -> None:
+    """FAT32 and exFAT ignore case: on a games card with a System/ folder the name SYSTEM is found too. Only a regular
+    file KERNEL or SYSTEM is a ROCKNIX card. The folders are named SYSTEM here, as this file system keeps case."""
+    with tempfile.TemporaryDirectory(prefix="baseos-tf2-system-") as td:
+        tmp = Path(td)
+        tf1 = tmp / "tf1"
+        (tf1 / "System").mkdir(parents=True)
+        shutil.copy2(DEPLOY / "System" / "launch_frontend.sh", tf1 / "System" / "launch_frontend.sh")
+        (tf1 / "pocket-ui" / "app").mkdir(parents=True)
+        (tf1 / "pocket-ui" / "app" / "start.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        shells = [s for s in (["busybox", "sh"], ["dash"], ["bash"]) if shutil.which(s[0])]
+        assert shells
+        for shell in shells:
+            run = tmp / f"run-{shell[0]}"
+
+            # (a) A games card with a SYSTEM (and KERNEL) folder: the writable games card beside TF1, never read-only,
+            # also when a second partition is there.
+            for names in (("SYSTEM",), ("KERNEL",), ("SYSTEM", "KERNEL")):
+                for p2 in (False, True):
+                    what = (shell, names, p2)
+                    tag = "-".join(names) + f"-{p2}"
+                    games = tmp / f"games-{shell[0]}-{tag}"
+                    (games / "Roms" / "gba").mkdir(parents=True)
+                    for name in names:
+                        (games / name / "backup").mkdir(parents=True)
+                    second = tmp / f"games-p2-{shell[0]}-{tag}" if p2 else None
+                    if second:
+                        second.mkdir()
+                    res, sd, tf2_dir, mark = run_cards_hook(run / tag, "/dev/mmcblk1p1", tf1, games, tf2_p2=second, shell=shell)
+                    assert res.returncode == 0, (what, res.stderr)
+                    assert sd.resolve() == tf1.resolve() and tf2_dir.resolve() == games.resolve(), (what, res.mount_log)
+                    assert mark.exists() and mark.read_text().strip() == str(tf2_dir), (what, res.stdout)
+                    assert not res.rocknix_mark.exists() and not res.rocknix_dir.exists(), (what, res.stdout)
+                    assert "TF2 has games only" in res.stdout and "ROCKNIX" not in res.stdout, (what, res.stdout)
+                    assert not [l for l in res.mount_log if "remount,ro" in l or " -o ro" in l], (what, res.mount_log)
+
+            # (b) A real ROCKNIX SD card, KERNEL and SYSTEM as files and storage on p2: p2 read-only, TF1 runs pocket-ui.
+            # (c) The same card without p2: no games card, no mark, p1 read-only and not written to.
+            for names in (("KERNEL", "SYSTEM"), ("SYSTEM",), ("KERNEL",)):
+                boot_p1 = tmp / f"rocknix-{shell[0]}-{'-'.join(names)}"
+                boot_p1.mkdir()
+                for name in names:
+                    (boot_p1 / name).write_bytes(b"rocknix")
+                storage = tmp / f"rocknix-p2-{shell[0]}-{'-'.join(names)}"
+                (storage / "roms").mkdir(parents=True)
+                for p2 in (storage, None):
+                    what = (shell, names, p2 is not None)
+                    res, sd, tf2_dir, mark = run_cards_hook(run / f"rk-{'-'.join(names)}-{p2 is not None}", "/dev/mmcblk1p1",
+                                                            tf1, boot_p1, tf2_p2=p2, shell=shell)
+                    assert res.returncode == 0 and sd.resolve() == tf1.resolve(), (what, res.mount_log)
+                    assert res.mount_log[0] == f"MOUNT -o remount,ro {sd}", (what, res.mount_log)
+                    assert not mark.exists() and not tf2_dir.is_symlink(), (what, "p1 is the games card", res.mount_log)
+                    if p2:
+                        assert res.rocknix_mark.read_text().strip() == str(res.rocknix_dir), what
+                        assert res.rocknix_dir.resolve() == storage.resolve(), what
+                        p2_mounts = [l for l in res.mount_log if "/dev/mmcblk1p2" in l]
+                        assert p2_mounts == [f"MOUNT -t ext4 -o ro,noload,noatime /dev/mmcblk1p2 {res.rocknix_dir}"], (what, p2_mounts)
+                    else:
+                        assert not res.rocknix_mark.exists() and not res.rocknix_dir.exists(), what
+                    assert sorted(p.name for p in boot_p1.iterdir()) == sorted(names), what
+
+            # (d) A card with a frontend of its own is BaseOS's choice: nothing is mounted, moved or set read-only.
+            own = tmp / f"own-{shell[0]}"
+            (own / "System").mkdir(parents=True)
+            (own / "System" / "launch_frontend.sh").write_text("#!/bin/sh\nexec other\n", encoding="utf-8")
+            (own / "SYSTEM").mkdir(exist_ok=True)
+            res, sd, tf2_dir, mark = run_cards_hook(run / "own", "/dev/mmcblk1p1", tf1, own, shell=shell)
+            assert res.returncode == 0 and sd.resolve() == own.resolve(), (shell, res.mount_log)
+            assert not mark.exists() and not res.rocknix_mark.exists() and not res.mount_log, (shell, res.mount_log)
 
 
 def test_ota_boot_chain_rollback_known_good_and_restart() -> None:
@@ -2995,39 +3174,34 @@ exit 0
             empty_tf1 = tmp / "cards-tf1-empty"
             empty_tf1.mkdir(exist_ok=True)
             for card1, dead in ((tf1, True), (empty_tf1, False)) if not corrupt and not fail_move else ():
-                for stuck, busy, lazy_fails in ((False, True, True), (True, False, False), (True, True, False), (True, True, True)):
-                    case = (what, card1.name, stuck, busy, lazy_fails)
-                    res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-early-{n}-{card1.name}-{stuck}-{busy}-{lazy_fails}",
+                for stuck, busy in ((False, True), (True, False), (True, True)):
+                    case = (what, card1.name, stuck, busy)
+                    res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-early-{n}-{card1.name}-{stuck}-{busy}",
                                                             "/dev/mmcblk1p1", card1, rk_p1, p2_corrupt=corrupt, fail_tf1=dead,
-                                                            fail_remount=stuck, sd_busy=busy, fail_lazy=lazy_fails, shell=shell)
+                                                            fail_remount=stuck, sd_busy=busy, shell=shell)
                     assert res.returncode == 0 and res.mount_log[0] == f"MOUNT -o remount,ro {sd}", (case, res.mount_log)
                     again = [l for l in res.mount_log if "/dev/mmcblk1p1" in l]
-                    if stuck and lazy_fails:
+                    if stuck and busy:
                         assert not sd.is_symlink() and not any(sd.iterdir()), (case, res.mount_log)
                     else:
                         assert sd.resolve() == rk_p1.resolve(), (case, res.mount_log)
                         assert bool(again) == stuck and all(" -o ro," in l for l in again), (case, res.mount_log)
                     assert not mark.exists() and not res.rocknix_mark.exists() and not tf2_dir.is_symlink(), case
-            # Busy, and p1 does not turn read-only (a file is open for writing): it comes off the tree and TF1 takes its place;
-            # when it does not even come off, TF1 lies over it. Either way /mnt/sdcard is never the writable p1.
-            for lazy_fails in (False, True):
-                res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-stuck-{n}-{lazy_fails}", "/dev/mmcblk1p1", tf1, rk_p1,
-                                                        p2_corrupt=corrupt, fail_move=fail_move, sd_busy=True,
-                                                        fail_remount=True, fail_lazy=lazy_fails, shell=shell)
-                assert res.returncode == 0 and sd.resolve() == tf1.resolve(), (what, lazy_fails, res.mount_log)
-                assert f"UMOUNT -l {sd}" in res.mount_log, (what, res.mount_log)
-                assert not mark.exists() and not tf2_dir.is_symlink(), what
-                # And TF1 does not mount: p1 is there read-only, or covered by an empty folder.
-                res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-stuck-notf1-{n}-{lazy_fails}", "/dev/mmcblk1p1", tf1, rk_p1,
-                                                        p2_corrupt=corrupt, fail_move="all", fail_tf1_on_sd=True, sd_busy=True,
-                                                        fail_remount=True, fail_lazy=lazy_fails, shell=shell)
-                again = [l for l in res.mount_log if "/dev/mmcblk1p1" in l]
-                assert res.returncode == 0 and all(" -o ro," in l for l in again), (what, again)
-                if lazy_fails:
-                    assert not sd.is_symlink() and not any(sd.iterdir()), (what, res.mount_log)
-                else:
-                    assert again and sd.resolve() == rk_p1.resolve(), (what, res.mount_log)
-                assert {p.name: p.read_bytes() for p in rk_p1.iterdir()} == before, what
+            # Busy writable p1 stays covered, even if TF1 cannot take its place.
+            res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-stuck-{n}", "/dev/mmcblk1p1", tf1, rk_p1,
+                                                    p2_corrupt=corrupt, fail_move=fail_move, sd_busy=True,
+                                                    fail_remount=True, shell=shell)
+            assert res.returncode == 0 and sd.resolve() == tf1.resolve(), (what, res.mount_log)
+            assert f"UMOUNT -l {sd}" not in res.mount_log, (what, res.mount_log)
+            assert not mark.exists() and not tf2_dir.is_symlink(), what
+            # And TF1 does not mount: p1 is there read-only, or covered by an empty folder.
+            res, sd, tf2_dir, mark = run_cards_hook(tmp / f"rk-stuck-notf1-{n}", "/dev/mmcblk1p1", tf1, rk_p1,
+                                                    p2_corrupt=corrupt, fail_move="all", fail_tf1_on_sd=True, sd_busy=True,
+                                                    fail_remount=True, shell=shell)
+            again = [l for l in res.mount_log if "/dev/mmcblk1p1" in l]
+            assert res.returncode == 0 and all(" -o ro," in l for l in again), (what, again)
+            assert not sd.is_symlink() and not any(sd.iterdir())
+            assert {p.name: p.read_bytes() for p in rk_p1.iterdir()} == before, what
         # Normal 1-partition ROM TF2 card stays 100% unchanged even if mmcblk1p2 is absent.
         plain_tf2 = tmp / "plain-tf2"
         (plain_tf2 / "Roms" / "nes").mkdir(parents=True)
@@ -3163,7 +3337,7 @@ exit 0
                 "BASEOS_RUN": str(vrun),
                 "BASEOS_ASOUND_CARDS": str(vcards),
             })
-            # 7a. Connected Bluetooth headset: volume 40 updates the BlueALSA A2DP control and keeps SPK/LINEOUT off.
+            # 7a. Connected Bluetooth headset: volume 40 updates the BlueALSA A2DP control and keeps the speaker silent.
             (vrun / "bt-audio").write_text("AA:BB:CC:DD:EE:FF\n", encoding="utf-8")
             vlog.write_text("", encoding="utf-8")
             subprocess.run([*shell, vol_bin, "40"], env=venv, check=True)
@@ -3171,8 +3345,8 @@ exit 0
             assert "AMIXER -q -D bluealsa sset Sony WH-1000XM4 A2DP unmute 40%" in out_40, (shell, out_40)
             assert "SCO" not in out_40, (shell, out_40)
             assert "BT Volume" not in out_40, (shell, out_40)
-            assert "sset SPK off" in out_40 and "sset LINEOUT off" in out_40 and "sset lineout volume 0" in out_40, (shell, out_40)
-            assert "sset SPK on" not in out_40 and "sset LINEOUT on" not in out_40, (shell, out_40)
+            assert "sset SPK off" in out_40 and "sset LINEOUT off" not in out_40 and "sset lineout volume 0" in out_40, (shell, out_40)
+            assert "sset SPK on" not in out_40, (shell, out_40)
 
             # 7b. Muting while on Bluetooth sets 0% mute on the BlueALSA A2DP control and keeps speaker off.
             vlog.write_text("", encoding="utf-8")
@@ -4534,7 +4708,7 @@ exit 0
             r = subprocess.run([*shell, vol, "40"], env=env, capture_output=True, text=True, timeout=15)
             assert r.returncode == 0, (shell, r.stderr)
             calls = amixer_log.read_text(encoding="utf-8")
-            assert "-c 0 sset SPK off" in calls and "-c 0 sset LINEOUT off" in calls and "-c 0 sset lineout volume 0" in calls, (shell, calls)
+            assert "-c 0 sset SPK off" in calls and "-c 0 sset LINEOUT off" not in calls and "-c 0 sset lineout volume 0" in calls, (shell, calls)
             assert "-c 3 sset PCM unmute 40%" in calls, (shell, calls)
             assert not (run / "usb-softvol").exists(), "HW mixer USB DAC must remove usb-softvol"
             sink = subprocess.check_output([*shell, pactl, "get-default-sink"], env=env, text=True).strip()
@@ -6512,8 +6686,14 @@ sys.exit(int(os.environ.get("MOCK_PM_RC", "0")))
 
 
 def main() -> int:
+    for suite in ("test-boot.py", "test-bosupd.py"):
+        subprocess.run([sys.executable, "-B", DEPLOY / "image" / suite], check=True)
+    if sys.argv[1:] == ["--boot"]:
+        test_tf2_only_kernel_and_system_files_make_a_rocknix_card()
+        return 0
     test_launcher_and_all_11_targets()
     test_volume_and_pactl_shims()
+    test_silent_volume_keeps_the_dac_clock_running()
     test_suspend_and_power_shims()
     test_timedatectl_and_licences()
     test_hdmi_hotplug_and_audio_routing()
@@ -6526,6 +6706,7 @@ def main() -> int:
     test_radios_on_models_without_wifi()
     test_remote_access_and_tailscale_on_wifi_boards()
     test_tf2_games_card_keeps_pocket_ui_on_tf1()
+    test_tf2_only_kernel_and_system_files_make_a_rocknix_card()
     test_ota_boot_chain_rollback_known_good_and_restart()
     test_syncthing_grim_mdns_and_sp_wifi_recovery()
     test_beta6_lid_rocknix_tf2_portmaster_and_extra_cores()

@@ -7,7 +7,7 @@ Everything you need to start playing in two minutes, for **pocket-ui OS** and **
 Put games in one folder per console (`gba`, `snes`, `psx`) and BIOS files in `bios`:
 
 - **Card in a computer:** copy into `roms/<system>` on a second SD card (TF2) or the **GAMES** drive, `Roms/<system>` on the TrimUI Brick card, or `ROMs/<system>` on Android.
-- **Over Wi-Fi (pocket-ui OS):** open Settings → Games → **Add games**. Press **X** for **File sharing** (copy from your computer) or **Y** for **From your phone** (scan the QR code).
+- **Over Wi-Fi (pocket-ui OS):** open Settings → Games → **Add games**. Press **Y** for **From your phone** (scan the QR code, or open the page in a computer's browser) or **X** for **File sharing** (copy from your computer; not on BaseOS H700 Edition or the TrimUI card).
 - **Empty card?** Pick **Get the starter pack** on Home for free homebrew games over Wi-Fi.
 
 ![Add your games: console folders, File sharing and From your phone](pictures/add-games.webp)

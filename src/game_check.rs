@@ -1440,8 +1440,9 @@ fn is_litter(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(crate::library::computer_litter)
 }
 
-/// Where to copy a missing BIOS file on this model: over the file share where there is Wi-Fi (`bios` is on the share),
-/// into `roms/bios` on a second card where the model has a slot.
+/// Where to copy a missing BIOS file on this model: over the file share where there is one (`bios` is on the share),
+/// into `roms/bios` on a second card where the model has a slot. A card of ours without an SMB server is read by any
+/// computer, and the web companion takes BIOS files (the phone page doesn't).
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 fn bios_copy_way() -> &'static str {
     // Android's handheld view reads the BIOS from the bios folder beside the games (`android_handheld::bios_files`); it has
@@ -1450,6 +1451,9 @@ fn bios_copy_way() -> &'static str {
         return "Copy them into the bios folder in your ROMs folder (ROMs/bios).";
     }
     let d = crate::device::current();
+    if d.has_wifi() && !crate::wifi::has_file_sharing() {
+        return "Copy them into Roms/bios on the SD card in your computer. Or send them over Wi-Fi with Settings › Connections › Web companion.";
+    }
     match (d.has_wifi(), d.has_second_card_slot()) {
         (true, true) => "Copy them into the bios folder over file sharing (Settings › Games › Add games). Or copy them into roms/bios on a second SD card in your computer.",
         (true, false) => "Copy them into the bios folder over file sharing (Settings › Games › Add games).",

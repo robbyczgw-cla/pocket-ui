@@ -5,6 +5,10 @@
 //! no Shift and no symbols (the search ignores case and punctuation), so X and Y stay free for the results.
 
 use crate::pad::Button;
+use crate::touch::{Area, HitMap};
+
+/// Room `setup::paint_keyboard_noted` keeps under the keys for its note on a screen of fewer than 900 lines.
+const NOTE_ROOM: i32 = 40;
 
 const LETTERS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.@"];
 const SYMBOLS: [&str; 4] = ["!@#$%^&*()", "-_=+[]{}|\\", ";:'\",.<>/?", "`~"];
@@ -151,6 +155,42 @@ impl Keyboard {
     fn clamp(&mut self, rows: &[Vec<Key>]) {
         self.col = self.col.min(rows[self.row].len() - 1);
     }
+
+    /// The cursor on the key a finger touched; false when this keyboard has no such key.
+    pub fn point(&mut self, row: usize, col: usize) -> bool {
+        let there = self.rows().get(row).is_some_and(|r| col < r.len());
+        if there {
+            (self.row, self.col) = (row, col);
+        }
+        there
+    }
+}
+
+/// Where the keys of `setup`'s full-page keyboard stand on a `w` by `h` screen: area, row and column. `noted`: painted with a
+/// note under it (`setup::paint_keyboard_noted`), else `setup::paint_keyboard_with`. The test below holds every area against
+/// the key as it is painted.
+pub fn key_areas(kb: &Keyboard, (w, h): (i32, i32), noted: bool) -> Vec<(Area, usize, usize)> {
+    let width = w - 2 * crate::palette::MARGIN;
+    let reserve = if noted && h < 900 { NOTE_ROOM } else { 0 };
+    let (gap, top) = (10, if h < 768 { 268 } else { 290 });
+    let key_h = ((crate::kit::content_bottom(h) - reserve - top - 4 * gap) / 5).clamp(48, crate::type_scale::keyboard_key(82, w, h));
+    let mut out = Vec::new();
+    for (r, row) in kb.rows().iter().enumerate() {
+        let widths: Vec<i32> = if r == 4 { [170, 170, 380, 170, 170].iter().map(|k| (width - gap * 4) * k / 1060).collect() } else { vec![(width - gap * 9) / 10; row.len()] };
+        let mut x = (w - widths.iter().sum::<i32>() - gap * (widths.len() as i32 - 1)) / 2;
+        for (col, key_w) in widths.iter().enumerate().take(row.len()) {
+            out.push((Area::new(x, top + r as i32 * (key_h + gap), *key_w, key_h), r, col));
+            x += key_w + gap;
+        }
+    }
+    out
+}
+
+/// Makes the keys of the keyboard just painted touchable ([`key_areas`]); the page's hints are its own to register.
+pub fn register_touch(hits: &mut HitMap, kb: &Keyboard, screen: (i32, i32), noted: bool) {
+    for (area, row, col) in key_areas(kb, screen, noted) {
+        hits.key(area, row, col);
+    }
 }
 
 /// The x of every key's middle in a search keyboard row, in key pitches from the row's middle: the rows are drawn
@@ -253,5 +293,48 @@ mod tests {
         assert_eq!(at(&kb), "Done");
         kb.press(Button::Up);
         assert_eq!(at(&kb), "m", "Done is at the right: the letter above it is m, not the third key of the row");
+    }
+
+    /// Every touch area is the key as `setup` paints it: with the cursor moved from one key to another, exactly those two
+    /// change, and the area of the key covers what changed.
+    #[test]
+    fn every_key_s_touch_area_is_the_key_on_the_screen() {
+        use crate::gfx::Canvas;
+        for (w, h) in [(1920, 1080), (1240, 1080), (1440, 1440), (1024, 768), (1280, 720), (1280, 960)] {
+            for noted in [false, true] {
+                for (search, symbols) in [(false, false), (false, true), (true, false)] {
+                    let mut kb = if search { Keyboard::for_search() } else { Keyboard::default() };
+                    kb.symbols = symbols;
+                    let mut text = crate::text::Text::new();
+                    let mut paint = |kb: &Keyboard| {
+                        let mut buf = vec![0u32; (w * h) as usize];
+                        let mut c = Canvas::new(&mut buf, w as u32, h as u32);
+                        if noted {
+                            crate::setup::paint_keyboard_noted(&mut c, &mut text, kb, "Done", "A note");
+                        } else {
+                            crate::setup::paint_keyboard_with(&mut c, &mut text, kb, "Done");
+                        }
+                        buf
+                    };
+                    let areas = key_areas(&kb, (w, h), noted);
+                    assert_eq!(areas.len(), kb.rows().iter().map(Vec::len).sum::<usize>());
+                    assert!(kb.point(0, 0) && !kb.point(9, 0) && !kb.point(0, 99));
+                    let base = paint(&kb);
+                    let home = areas[0].0;
+                    for &(a, row, col) in areas.iter().skip(1).step_by(7).chain(areas.last()) {
+                        assert!(kb.point(row, col));
+                        let now = paint(&kb);
+                        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+                        for (i, _) in now.iter().zip(&base).enumerate().filter(|(_, (a, b))| a != b) {
+                            let (x, y) = (i as i32 % w, i as i32 / w);
+                            if !home.contains(x as f32, y as f32) {
+                                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                            }
+                        }
+                        assert_eq!(Area::new(x0, y0, x1 - x0, y1 - y0), a, "{w}x{h} noted {noted} search {search}: key {row}/{col}");
+                    }
+                }
+            }
+        }
     }
 }

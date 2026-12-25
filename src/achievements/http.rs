@@ -21,6 +21,14 @@ pub struct Request {
     pub content_type: Option<String>,
 }
 
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(post) = &mut self.post_data {
+            zeroize::Zeroize::zeroize(post);
+        }
+    }
+}
+
 /// The answer: the HTTP status, or `ffi::RETRYABLE_CLIENT_ERROR` when nothing came back (no network, timeout).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {

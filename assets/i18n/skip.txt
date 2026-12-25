@@ -233,6 +233,15 @@ wild arms xf
 Odin 2 Mini 04.11.2026: after Load, every Quit hung (2/2). PPSSPP's emulation thread waits in a framebuffer read-back for the main thread, which waits in retro_serialize_size for that thread to pause. Without read-backs they never meet.
 crisis core
 Odin 2 Mini 04.11.2026: the Quit after a Load took 36 s (same wait as Wild Arms XF, once it got through). Not yet proven on the device.
+Framerate
+GLideN64IniBehaviour
+RDRAMImageDitheringMode
+txCacheCompression
+txEnhancementMode
+txFilterIgnoreBG
+txFilterMode
+txHiresEnable
+txHiresFullAlphaChannel
 
 # src/covers.rs
 Named_Boxarts
@@ -802,6 +811,7 @@ Set-Cookie
 {s}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0
 systemName
 gameRunning
+screenscraperEnabled
 lastPlayed
 shelvesReady
 stickerMax
@@ -2484,6 +2494,7 @@ no picture yet
 # Why the library is read again after a console name changed (a log line, `App::console_names_changed`)
 console names
 filesAccess
+removableVolumes
 askFilesAccess
 setView
 restartView
@@ -2737,6 +2748,7 @@ Final Quest.cue
 Pocket CD Demo.cue
 {s}: {s} differs from what was written
 quit confirm
+quit relaunch
 the game didn't quit
 save: state synced to the SD card and read back
 {s} changed before it was repaired
@@ -2804,6 +2816,13 @@ i18n: 7571 strings found in src/: 4987 translated, 493 shown in English on purpo
 skipped: Android's link to internal storage
 internal storage, no ROMs folder
 internal storage, reads {s}
+# Touch areas a test reads
+{s} {s} {s} {s} Key({s}, {s})
+{s} {s} {s} {s} Pitch
+{s} can't be listed ({s}): only the volumes Android reports are known
+card Android reports, no ROMs folder at its top
+card Android reports, reads {s}
+skipped: Android reports it, but it is another card's second mount or no usable folder
 card (FAT/exFAT), no ROMs folder at its top
 card (FAT/exFAT), reads {s}
 card with a long id and ROCKNIX's .config: left to ROCKNIX (the first start offers its games)
@@ -3645,3 +3664,6 @@ a key is there twice
 # src/shutdown_log.rs
 the card hangs and enough lines wait for it
 the log's writer ended
+
+# src/update/system.rs
+WILL APPLY on the next boot

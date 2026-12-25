@@ -6,7 +6,7 @@ const fs = require("fs");
 const vm = require("vm");
 
 class El {
-  constructor(tag, attrs, kids) { this.tag = tag; this.attrs = attrs || {}; this.kids = []; this.textContent = ""; this.className = (attrs && attrs.class) || ""; this.add(kids); }
+  constructor(tag, attrs, kids) { if (attrs && "style" in attrs) throw new Error("the page's CSP drops style attributes"); this.tag = tag; this.attrs = attrs || {}; this.kids = []; this.textContent = ""; this.className = (attrs && attrs.class) || ""; this.add(kids); }
   add(kids) { for (const k of [kids].flat(Infinity)) if (k !== null && k !== undefined && k !== false) this.kids.push(k instanceof El ? k : String(k)); }
   append(...k) { this.add(k); }
   remove() {}

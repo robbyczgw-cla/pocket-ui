@@ -680,17 +680,7 @@ mod player_title_tests {
     }
 }
 
-/// The child of `dir` named `name` in any case, with its real name ("Roms", "GBA"); None when there is none.
-pub fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
-    let exact = dir.join(name);
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        .or_else(|| exact.is_dir().then_some(exact))
-}
+pub use crate::android_volumes::{child_ci, is_card, is_long_volume, is_rocknix_storage};
 
 /// The BIOS files for `system` in the `bios` folder (any case) of each of `roots`: `(file, name)`, the name as the player's
 /// own BIOS folder keeps it (`document_library::bios_file`, Dreamcast's under `dc/`; `BiosFiles.java` takes only those),
@@ -720,68 +710,57 @@ pub fn bios_files(system: &str, roots: &[PathBuf]) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// Whether a volume under /storage is a card (`1234-ABCD`: FAT and exFAT cards). A long UUID is a Linux partition another
-/// system on the handheld owns (ROCKNIX's games beside Android on an Odin or Retroid): its games are that system's, often
-/// copies of the ones here, and are left to it.
-pub fn is_card(volume: &str) -> bool {
-    let b = volume.as_bytes();
-    b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_hexdigit())
-}
-
-/// A card or drive under /storage with a longer id than `is_card`'s: an ext4 card's UUID (dashes), an NTFS card's 16-digit
-/// serial. AYN's and Retroid's Android show a card that isn't FAT by such a name (Discord #testers 05.12.2026, Odin 2 Portal
-/// and Thor: "the launcher won't detect my SD cards" with a ROMs folder moved onto the card).
-pub fn is_long_volume(volume: &str) -> bool {
-    !is_card(volume)
-        && (8..=36).contains(&volume.len())
-        && volume.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-        && volume.bytes().filter(u8::is_ascii_hexdigit).count() >= 8
-}
-
-/// A ROCKNIX card's games partition: ROCKNIX's /storage has `.config` with its `system` settings, and `.update` for its
-/// updates. Its games are ROCKNIX's on a dual-boot handheld, often copies of the ones here, and are left to it (the first
-/// start offers them). A `.config` alone (other apps make one) is no ROCKNIX card.
-pub fn is_rocknix_storage(volume: &Path) -> bool {
-    child_ci(volume, ".config").is_some_and(|c| child_ci(&c, "system").is_some()) || (child_ci(volume, ".config").is_some() && child_ci(volume, ".update").is_some())
-}
-
-/// Why each entry of `storage` is or isn't read for games, one line each, for the log (a tester's report says which card
-/// was seen and why it was left out).
+/// Why each entry of `storage`, and each volume Android reports, is or isn't read for games, one line each, for the log (a
+/// tester's report says which card was seen and why it was left out).
 pub fn storage_report(storage: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(storage)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    names.sort();
-    names
-        .iter()
-        .map(|name| {
-            let path = storage.join(name);
-            let top = if name == "emulated" { storage.join("emulated/0") } else { path.clone() };
-            let roms = || child_ci(&top, "roms");
-            let why = match name.as_str() {
-                "self" => "skipped: Android's link to internal storage".to_string(),
-                "emulated" => roms().map_or("internal storage, no ROMs folder".to_string(), |r| format!("internal storage, reads {}", r.display())),
-                n if is_card(n) => roms().map_or("card (FAT/exFAT), no ROMs folder at its top".to_string(), |r| format!("card (FAT/exFAT), reads {}", r.display())),
-                n if is_long_volume(n) && is_rocknix_storage(&path) => "card with a long id and ROCKNIX's .config: left to ROCKNIX (the first start offers its games)".to_string(),
-                n if is_long_volume(n) => roms().map_or("card with a long id (ext4/NTFS), no ROMs folder at its top".to_string(), |r| format!("card with a long id (ext4/NTFS), reads {}", r.display())),
-                _ if !path.is_dir() => "skipped: not a folder".to_string(),
-                _ => "skipped: not a card's name".to_string(),
-            };
-            format!("{name}: {why}")
-        })
-        .collect()
+    storage_report_with(storage, &crate::android_volumes::reported())
+}
+
+/// [`storage_report`] with the volumes Android `reported`.
+pub fn storage_report_with(storage: &Path, reported: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut paths: Vec<PathBuf> = match std::fs::read_dir(storage) {
+        Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
+        Err(e) => {
+            out.push(format!("{} can't be listed ({e}): only the volumes Android reports are known", storage.display()));
+            Vec::new()
+        }
+    };
+    paths.extend(reported.iter().filter(|r| !paths.contains(r)).cloned().collect::<Vec<_>>());
+    paths.sort();
+    let used = crate::android_volumes::merged(storage, reported);
+    out.extend(paths.iter().map(|path| {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let outside = path.parent() != Some(storage);
+        let top = if name == "emulated" { storage.join("emulated/0") } else { path.clone() };
+        let roms = || child_ci(&top, "roms");
+        let why = match name.as_str() {
+            "self" => "skipped: Android's link to internal storage".to_string(),
+            "emulated" => roms().map_or("internal storage, no ROMs folder".to_string(), |r| format!("internal storage, reads {}", r.display())),
+            n if !outside && is_card(n) => roms().map_or("card (FAT/exFAT), no ROMs folder at its top".to_string(), |r| format!("card (FAT/exFAT), reads {}", r.display())),
+            n if !is_card(n) && (outside || is_long_volume(n) || reported.contains(path)) && is_rocknix_storage(path) => "card with a long id and ROCKNIX's .config: left to ROCKNIX (the first start offers its games)".to_string(),
+            n if !outside && is_long_volume(n) => roms().map_or("card with a long id (ext4/NTFS), no ROMs folder at its top".to_string(), |r| format!("card with a long id (ext4/NTFS), reads {}", r.display())),
+            _ if used.contains(path) => roms().map_or("card Android reports, no ROMs folder at its top".to_string(), |r| format!("card Android reports, reads {}", r.display())),
+            _ if reported.contains(path) => "skipped: Android reports it, but it is another card's second mount or no usable folder".to_string(),
+            _ if !path.is_dir() => "skipped: not a folder".to_string(),
+            _ => "skipped: not a card's name".to_string(),
+        };
+        if outside { format!("{}: {why}", path.display()) } else { format!("{name}: {why}") }
+    }));
+    out
 }
 
 /// The `ROMs` folders under `storage` (`/storage`): internal storage's first, then each card's in name order: FAT/exFAT
-/// cards (`1234-ABCD`) and cards with a longer id (ext4, NTFS) except a ROCKNIX card's partition (`is_rocknix_storage`).
+/// cards (`1234-ABCD`), cards with a longer id (ext4, NTFS) and the volumes Android reports, except a ROCKNIX card's
+/// partition (`is_rocknix_storage`).
 pub fn roms_roots(storage: &Path) -> Vec<PathBuf> {
+    roms_roots_with(storage, &crate::android_volumes::reported())
+}
+
+/// [`roms_roots`] with the volumes Android `reported`.
+pub fn roms_roots_with(storage: &Path, reported: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = child_ci(&storage.join("emulated/0"), "roms").into_iter().collect();
-    let mut cards: Vec<PathBuf> = std::fs::read_dir(storage)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect())
-        .unwrap_or_default();
-    cards.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| is_card(n) || (is_long_volume(n) && !is_rocknix_storage(p))));
-    cards.sort();
-    roots.extend(cards.iter().filter_map(|card| child_ci(card, "roms")));
+    roots.extend(crate::android_volumes::merged(storage, reported).iter().filter_map(|card| child_ci(card, "roms")));
     roots
 }
 
@@ -796,7 +775,11 @@ pub fn document_id(path: &Path) -> Option<String> {
     if let Some(rest) = path.strip_prefix("/storage/emulated/0/") {
         return Some(format!("primary:{rest}"));
     }
-    let (volume, inner) = path.strip_prefix("/storage/")?.split_once('/')?;
+    let Some(rest) = path.strip_prefix("/storage/") else {
+        // A card mounted elsewhere, as Android reported it: the storage provider names it by its folder too.
+        return crate::android_volumes::split(Path::new(path)).filter(|(_, inner)| !inner.is_empty()).map(|(volume, inner)| format!("{volume}:{inner}"));
+    };
+    let (volume, inner) = rest.split_once('/')?;
     (volume != "emulated" && volume != "self").then(|| format!("{volume}:{inner}"))
 }
 
@@ -1217,6 +1200,26 @@ mod tests {
             assert!(report.contains(want), "{want}:\n{report}");
         }
         assert!(!is_long_volume("--------") && !is_long_volume("1234-ABCD") && is_long_volume("0123456789ABCDEF"));
+    }
+
+    /// The games of a card Android reports are read like any card's: with a /storage that can't be listed, under a label, and
+    /// mounted elsewhere. ROCKNIX's partition stays out, and the log says why each one is or isn't read.
+    #[test]
+    fn a_card_android_reports_is_read_for_games() {
+        let s = TestDir::new("android-roots-reported");
+        dirs(&s, &["storage/1234-ABCD/ROMs/gba", "storage/SDCARD1/Roms/snes", "mnt/CARD/roms/nes", "storage/LINUX/roms", "storage/LINUX/.config/system", "storage/EMPTY"]);
+        let reported: Vec<PathBuf> = ["storage/1234-ABCD", "storage/SDCARD1", "mnt/CARD", "storage/LINUX", "storage/EMPTY"].iter().map(|p| s.join(p)).collect();
+        let want = [s.join("mnt/CARD/roms"), s.join("storage/1234-ABCD/ROMs"), s.join("storage/SDCARD1/Roms")];
+        let closed = s.join("closed");
+        assert_eq!(roms_roots_with(&closed, &reported), want, "/storage can't be listed");
+        assert_eq!(roms_roots_with(&s.join("storage"), &reported), want, "and with the listing");
+        assert_eq!(roms_roots_with(&closed, &[]), Vec::<PathBuf>::new());
+        let report = storage_report_with(&closed, &reported).join("\n");
+        assert!(report.contains("can't be listed"), "{report}");
+        let report = storage_report_with(&s.join("storage"), &reported).join("\n");
+        for want in ["SDCARD1: card Android reports, reads", "EMPTY: card Android reports, no ROMs folder", "LINUX: card with a long id and ROCKNIX's .config: left to ROCKNIX", "mnt/CARD: card Android reports, reads"] {
+            assert!(report.contains(want), "{want}:\n{report}");
+        }
     }
 
     const MANIFEST: &str = include_str!("../android/AndroidManifest.xml");

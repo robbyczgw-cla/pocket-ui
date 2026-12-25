@@ -214,6 +214,23 @@ public final class ExtrasKeysTest {
         check(FileAccess.bootValue("/storage/emulated/0/ROMs/ps2/A.chd", uri, false).equals(uri), "the app can't read paths: the URI");
         check(FileAccess.bootValue("/data/user/0/xyz.pocketui.app/files/A.chd", uri, true).equals(uri), "our own files: the URI");
         check(FileAccess.bootValue(null, uri, true).equals(uri), "no path: the URI");
+        // The memory cards Android reports (PocketBase.removableVolumes): its own folder first, then the app's folder on the
+        // card, then the uuid; each card once.
+        String app = "xyz.pocketui.app", onCard = "/storage/1234-ABCD/Android/data/" + app + "/files";
+        java.util.List<String> none = java.util.Collections.emptyList(), unnamed = java.util.Collections.singletonList(null);
+        check("/storage/1234-ABCD".equals(FileAccess.volumeRoot(onCard, app)), "the card above the app's own folder");
+        check(FileAccess.volumeRoot("/storage/1234-ABCD/Android/data/other.app/files", app) == null, "another app's folder names no card");
+        check(FileAccess.volumeRoot("/Android/data/" + app + "/files", app) == null && FileAccess.volumeRoot(null, app) == null, "no root, no card");
+        check(FileAccess.removableRoots(java.util.Arrays.asList("/storage/1234-ABCD"), java.util.Arrays.asList("1234-ABCD"), java.util.Arrays.asList(onCard), app)
+            .equals(java.util.Arrays.asList("/storage/1234-ABCD")), "one card named three ways is one card");
+        check(FileAccess.removableRoots(java.util.Arrays.asList("/mnt/media_rw/SDCARD1"), java.util.Arrays.asList("1234-ABCD"), none, app)
+            .equals(java.util.Arrays.asList("/mnt/media_rw/SDCARD1")), "the folder Android names wins over the uuid");
+        check(FileAccess.removableRoots(unnamed, unnamed, java.util.Arrays.asList("/storage/SDCARD1/Android/data/" + app + "/files"), app)
+            .equals(java.util.Arrays.asList("/storage/SDCARD1")), "Android 8 to 10: the card above the app's own folder, whatever its name");
+        check(FileAccess.removableRoots(unnamed, java.util.Arrays.asList("1234-ABCD"), none, app)
+            .equals(java.util.Arrays.asList("/storage/1234-ABCD")), "only a uuid: the card under /storage");
+        check(FileAccess.removableRoots(unnamed, java.util.Arrays.asList("../data"), java.util.Arrays.asList("/storage/a\nb/Android/data/" + app + "/files"), app).isEmpty(), "no path in a uuid, no line break in a path");
+        check(FileAccess.removableRoots(none, none, none, app).isEmpty(), "no card: nothing");
         // Which apps get the path: NetherSX2 always; DuckStation for a game of several files, which it can't put together from a
         // content URI (a .cue finds no .bin beside the URI's name). Single files keep the URI as before.
         String ds = FileAccess.DUCKSTATION, cue = "/storage/emulated/0/ROMs/psx/Disc Game (USA).cue";

@@ -1277,10 +1277,27 @@ pub enum PageEntry {
 /// Footer note for options the core only reads when it starts.
 pub const RESTART_NOTE: &str = "Takes effect the next time the game starts. Save it, then start the game again.";
 
-/// The core says the option is read at its start only ("(Restart)", "(Requires restart)").
-pub fn needs_restart(label: &str) -> bool {
+/// mupen64plus-next's options it reads once, when the game starts, though none of their names says so: the `if (startup)`
+/// block of `update_variables` (libretro/libretro.c), all of GLideN64's among them, with the N64's internal resolution.
+const MUPEN64_AT_START: &[&str] = &[
+    "169screensize", "43screensize", "aspect", "BackgroundMode", "BilinearMode", "CorrectTexrectCoords",
+    "CountPerOp", "CountPerOpDenomPot", "cpucore", "DitheringPattern", "DitheringQuantization",
+    "EnableCopyAuxToRDRAM", "EnableCopyColorFromRDRAM", "EnableCopyColorToRDRAM", "EnableCopyDepthToRDRAM",
+    "EnableEnhancedHighResStorage", "EnableEnhancedTextureStorage", "EnableFBEmulation", "EnableFragmentDepthWrite",
+    "EnableHiResAltCRC", "EnableHWLighting", "EnableInaccurateTextureCoordinates", "EnableLegacyBlending",
+    "EnableLODEmulation", "EnableN64DepthCompare", "EnableNativeResFactor", "EnableNativeResTexrects",
+    "EnableOverscan", "EnableShadersStorage", "EnableTexCoordBounds", "EnableTextureCache", "ForceDisableExtraMem",
+    "FrameDuping", "Framerate", "FXAA", "GLideN64IniBehaviour", "HybridFilter", "IgnoreTLBExceptions",
+    "MaxHiResTxVramLimit", "MaxTxCacheSize", "MultiSampling", "OverscanBottom", "OverscanLeft", "OverscanRight",
+    "OverscanTop", "rdp-plugin", "RDRAMImageDitheringMode", "rsp-plugin", "ThreadedRenderer", "txCacheCompression",
+    "txEnhancementMode", "txFilterIgnoreBG", "txFilterMode", "txHiresEnable", "txHiresFullAlphaChannel", "virefresh",
+];
+
+/// The option is read at the core's start only: the core says so ("(Restart)", "(Requires restart)"), or its source does.
+pub fn needs_restart(key: &str, label: &str) -> bool {
     let l = label.to_ascii_lowercase();
     l.contains("(restart") || l.contains("(reload core") || l.contains("(requires restart") || l.contains("restart required")
+        || key.strip_prefix("mupen64plus-").is_some_and(|k| MUPEN64_AT_START.contains(&k))
 }
 
 /// Lines of the Emulator page: at the top level (`cat` None) the categories, then the options that have none; inside a
@@ -1298,7 +1315,9 @@ pub fn page_entries(categories: &[FileCategory], options: &[FileOption], cat: Op
 /// The Emulator page's rows as (name, value, explanation): a category ends in ">", an option shows its value's label
 /// (`current`: its value now) in a player's words (`make_plain`), and says when it needs a restart and that L1 and R1
 /// skip through a long list.
-pub fn page_rows(categories: &[FileCategory], options: &[FileOption], cat: Option<usize>, current: impl Fn(&FileOption) -> String) -> Vec<(String, String, String)> {
+/// `restart_note`: what is said about an option that needs a new start ([`RESTART_NOTE`], or that the game restarts by itself,
+/// `core_reload::NOTE`).
+pub fn page_rows(categories: &[FileCategory], options: &[FileOption], cat: Option<usize>, restart_note: &str, current: impl Fn(&FileOption) -> String) -> Vec<(String, String, String)> {
     page_entries(categories, options, cat)
         .into_iter()
         .map(|e| match e {
@@ -1312,8 +1331,8 @@ pub fn page_rows(categories: &[FileCategory], options: &[FileOption], cat: Optio
                 let mut plain = o.clone();
                 make_plain(&mut plain);
                 let mut desc = o.info.clone();
-                if needs_restart(&o.label) {
-                    desc = format!("{desc}\n{RESTART_NOTE}").trim().to_string();
+                if needs_restart(&o.key, &o.label) {
+                    desc = format!("{desc}\n{restart_note}").trim().to_string();
                 }
                 if o.values.len() > LONG_LIST {
                     desc = format!("{desc}\nL1 and R1 skip five choices at a time.").trim().to_string();

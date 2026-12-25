@@ -43,6 +43,39 @@ final class FileAccess {
         return shared && readsPaths ? path : contentUri;
     }
 
+    /**
+     * The root of the volume that holds one of the app's own folders (Context.getExternalFilesDirs):
+     * "/storage/1234-ABCD/Android/data/<pkg>/files" is on "/storage/1234-ABCD". Null for a path that isn't one.
+     */
+    static String volumeRoot(String filesDir, String pkg) {
+        String own = "/Android/data/" + pkg + "/files";
+        return filesDir != null && filesDir.endsWith(own) && filesDir.length() > own.length() ? filesDir.substring(0, filesDir.length() - own.length()) : null;
+    }
+
+    /**
+     * The roots of the mounted removable volumes, each volume once, in this order of trust: the folder Android names
+     * (`directories`, StorageVolume.getDirectory, Android 11 and newer; an entry is null where Android names none), the root
+     * above the app's own folder on it (`filesDirs`, Android 8 to 10), and "/storage/<uuid>" (`uuids`, the same volumes as
+     * `directories` in the same order). A volume is the same one when its root's folder name is.
+     */
+    static java.util.List<String> removableRoots(java.util.List<String> directories, java.util.List<String> uuids, java.util.List<String> filesDirs, String pkg) {
+        java.util.Map<String, String> roots = new java.util.LinkedHashMap<>();
+        java.util.List<String> candidates = new java.util.ArrayList<>(directories);
+        for (String dir : filesDirs) candidates.add(volumeRoot(dir, pkg));
+        for (int i = 0; i < uuids.size(); i++) {
+            boolean named = i < directories.size() && directories.get(i) != null;
+            String uuid = uuids.get(i);
+            if (!named && uuid != null && !uuid.isEmpty() && uuid.indexOf('/') < 0) candidates.add("/storage/" + uuid);
+        }
+        for (String root : candidates) {
+            // One path per line goes to the caller: a path with a line break in it can't.
+            if (root == null || !root.startsWith("/") || root.indexOf('\n') >= 0) continue;
+            String name = root.substring(root.lastIndexOf('/') + 1).toLowerCase(java.util.Locale.ROOT);
+            if (!name.isEmpty() && !roots.containsKey(name)) roots.put(name, root);
+        }
+        return new java.util.ArrayList<>(roots.values());
+    }
+
     /** DuckStation's package (EmulatorIntents' "psx" profile). */
     static final String DUCKSTATION = "com.github.stenzek.duckstation";
 

@@ -121,7 +121,7 @@ dl.facts dt { color: var(--dust); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Controls */
-button, .button, select, input[type=text], input[type=search], input[type=number] {
+button, .button, select, input[type=text], input[type=password], input[type=search], input[type=number] {
   font: inherit; color: var(--chalk); background: var(--spine); border: 1px solid var(--line); border-radius: 999px;
   padding: 7px 16px; min-height: 40px;
 }
@@ -129,7 +129,7 @@ button, .button { cursor: pointer; }
 button.primary, .button.primary { background: var(--label); color: var(--ink); border-color: var(--label); }
 .dl-btn::before { content: "↓ "; }
 button:disabled { opacity: .5; cursor: default; }
-input[type=text], input[type=search], input[type=number] { border-radius: 8px; width: 100%; }
+input[type=text], input[type=password], input[type=search], input[type=number] { border-radius: 8px; width: 100%; }
 input:focus-visible, button:focus-visible, select:focus-visible, .button:focus-visible { outline: 2px solid var(--chalk); outline-offset: 2px; }
 .search { margin: 14px 0; }
 .search input { background: var(--label); color: var(--ink); border-color: var(--label); font-size: 19px; min-height: 48px; padding: 8px 14px; }
@@ -215,3 +215,19 @@ label.check { display: block; margin: 6px 0 10px; }
 .patch-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
 .patch-pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .patch-pick select { max-width: 100%; }
+
+/* Accounts on More */
+.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--gap); margin-top: 16px; }
+.account {
+  min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 18px;
+  background: var(--spine); border-radius: var(--r); overflow-wrap: anywhere;
+}
+.account h3, .account p { margin: 0; }
+.account label { display: grid; gap: 5px; font-size: 15px; }
+.account input[type=text], .account input[type=password] {
+  background: var(--void); border-color: var(--dust); font-size: 17px; min-width: 0; min-height: 44px;
+}
+.account button { min-height: 44px; margin-top: 4px; }
+.account button:not(.primary) { background: var(--keycap); }
+.account .ok { display: flex; align-items: baseline; gap: 8px; }
+.account .ok::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }

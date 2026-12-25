@@ -84,7 +84,7 @@ pub(crate) fn state_dir(data: &Path) -> PathBuf {
     if ANDROID_APK { data.parent().unwrap_or(data).to_path_buf() } else { data.to_path_buf() }
 }
 
-/// What the App keeps of the hint. The persisted State format is unchanged.
+/// What the App keeps of the hint.
 pub(crate) struct UpdateHintUi {
     phase: HintPhase,
     pub(crate) state: State,
@@ -380,6 +380,12 @@ impl App {
             }
             update_hint::Step::Say => {
                 if let Some(version) = self.update_hint.phase.pending().map(String::from) {
+                    if let Some(v) = version.strip_prefix("BaseOS ") {
+                        if !self.updates.system_available().is_some_and(|o| o.version() == v) {
+                            self.update_hint.phase = HintPhase::Waiting { at: now + update_hint::EVERY, pending: None };
+                            return self.update_hint.phase.when();
+                        }
+                    }
                     self.say_update_ready(&version, now);
                 }
                 self.update_hint.phase.when()
@@ -436,7 +442,12 @@ impl App {
             // The Updates page opened later shows what was just read; it never replaces a look it is making itself.
             // A foreground job that started meanwhile takes priority, even if it already finished.
             // An update offered from the card stays what the page offers (`app_card_update`).
-            if !self.updates.is_busy() && self.updates.card.is_none() && self.updates.next_job == job_at_start {
+            let app_waiting = pocket_ui::update_page::available(Some(&manifest), update::shown_version(), self.updates.release_build()).is_some();
+            if self.updates.system_question && self.updates.confirming() && app_waiting {
+                self.updates.set_confirmation(false);
+                self.updates.sel = 0;
+            }
+            if !self.updates.is_busy() && !self.updates.confirming() && self.updates.card.is_none() && self.updates.next_job == job_at_start {
                 self.updates.remember_manifest(manifest, Some(source.clone()), SystemTime::now(), hakux_repair);
             }
             self.maybe_dispatch_usage_ping(&source);
@@ -445,7 +456,7 @@ impl App {
 
     /// The notice itself. It counts as said once the player closes it (`update_hint_closed`): one Android ended with the
     /// process before anyone saw it is said again at the next start (17.11.2026).
-    fn say_update_ready(&mut self, version: &str, now: Instant) {
+    pub(crate) fn say_update_ready(&mut self, version: &str, now: Instant) {
         self.notice = Some(Notice::update_ready(version));
         self.update_hint.shown = Some(version.to_string());
         self.update_hint.phase = HintPhase::Waiting { at: now + update_hint::EVERY, pending: None };
@@ -456,8 +467,8 @@ impl App {
     /// back. The next version is a new notice.
     pub(crate) fn update_hint_closed(&mut self) {
         if let Some(version) = self.update_hint.shown.take() {
-            self.update_hint.state.said = Some(version.clone());
-            update_hint::save_field_soon(&state_dir(&self.data_dir), move |s| s.said = Some(version));
+            self.update_hint.state.remember(version.clone());
+            update_hint::save_field_soon(&state_dir(&self.data_dir), move |s| s.remember(version));
         }
     }
 
@@ -526,7 +537,7 @@ impl App {
 
     /// A newer pocket-ui is known (from the quiet look or the page): the dot on Settings → System and its Updates row.
     pub(crate) fn update_dot(&self) -> bool {
-        self.updates.app_available().is_some()
+        self.updates.app_available().is_some() || self.updates.system_available().is_some()
     }
 
     /// The dot, `after` the end of a name that ends at `x`, centred on `mid`.

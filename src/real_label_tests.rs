@@ -53,6 +53,17 @@ fn near(a: u32, b: u32, tol: i32) -> bool {
     d(16) <= tol && d(8) <= tol && d(0) <= tol
 }
 
+/// A picture put in the folder by hand under the `.png` name the shelf reads, but saved as a JPEG.
+#[test]
+fn a_jpeg_under_the_pictures_name_is_printed_on_the_disc() {
+    let dir = TestDir::new("label-jpeg");
+    let file = dir.join("Game.png");
+    let px: Vec<u8> = std::iter::repeat_n([208, 32, 32], 64 * 64).flatten().collect();
+    jpeg_encoder::Encoder::new_file(&file, 90).unwrap().encode(&px, 64, 64, jpeg_encoder::ColorType::Rgb).unwrap();
+    let print = make(&file, Face::Support, Target::of("psx", "Game.chd").unwrap()).expect("a JPEG is read by what it is");
+    assert!(near(print.px[(print.h / 4 * print.w + print.w / 2) as usize], RED, 12));
+}
+
 fn png_file(path: &Path, img: &Rgba) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut out = Vec::new();

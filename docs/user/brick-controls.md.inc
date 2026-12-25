@@ -6,7 +6,9 @@ show the buttons that screen uses.
 By default on the Brick, **F1 saves to the current slot** and **F2 loads that slot** while a game runs on
 pocket-ui's own host. MENU opens the pause menu. Settings → Controls → Lights & buttons
 lets you choose a global shortcut for each F key: Quick save, Quick load, Fast-forward, Rewind, Switch Look,
-Screenshot, LEDs on/off, Night light, Recent games, Pause menu, Favourites, Search, Quick settings, or Nothing.
+Screenshot, LEDs on/off, Night light, Brightness, Recent games, Pause menu, Favourites, Search, Quick settings, Settings, or Nothing.
+**Brightness** makes the screen brighter with each press and starts again at the lowest level after the brightest.
+**Settings** opens Settings from the shelf.
 They cannot be assigned to game buttons in Options → Controls or Controller setup,
 including in mGBA. Choosing Nothing disables the shortcut; it does not turn the F key into a game button.
 The game's Shortcuts switches and Kids mode still apply. A changed in-game shortcut choice takes effect

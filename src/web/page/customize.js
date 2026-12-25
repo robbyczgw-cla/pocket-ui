@@ -85,10 +85,8 @@ window.PocketCustomize = (() => {
           themesData.themes.map((th) =>
             h("li", { class: "cust-item" },
               h("div", {},
-                h("span", { class: "cust-swatch" },
-                  h("span", { class: "cust-dot", style: "background:" + th.preview.void }),
-                  h("span", { class: "cust-dot", style: "background:" + th.preview.label }),
-                  h("span", { class: "cust-dot", style: "background:" + th.preview.amber })),
+                h("span", { class: "cust-swatch", "aria-hidden": "true" },
+                  ["void", "label", "amber"].map((k) => h("span", { class: "cust-dot", vars: { "--dot": (th.preview || {})[k] } }))),
                 h("strong", {}, th.name),
                 th.active ? h("span", { class: "quiet small" }, " (" + t("Active") + ")") : null,
                 h("div", { class: "quiet small" }, [

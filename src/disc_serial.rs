@@ -672,6 +672,12 @@ pub(crate) struct KnownCache {
 }
 
 impl KnownCache {
+    /// The name `system`'s list on the card gives `serial`.
+    pub(crate) fn name(&mut self, data_dir: &Path, system: &str, serial: &str) -> Option<String> {
+        let d = dat(system)?;
+        self.tables.entry(d).or_insert_with(|| load_table(data_dir, d)).as_ref()?.get(serial).cloned()
+    }
+
     pub(crate) fn lookup(&mut self, data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
         let mut out = Names::new();
         for (sys, rom) in games {

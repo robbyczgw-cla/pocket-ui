@@ -103,10 +103,11 @@ fn core_contract_look_defaults_and_set_arity_preserve_the_picture() {
 fn core_contract_only_exact_quit_words_exit_and_nothing_after_quit_runs() {
     save_safety::child("core_contract::core_contract_only_exact_quit_words_exit_and_nothing_after_quit_runs", |root| {
         let mut app = save_safety::app(root);
-        for wire in ["quit later", "quit nosave extra", "quit handoff extra", "quitnosave", "unknown"] {
+        for wire in ["quit later", "quit nosave extra", "quit handoff extra", "quit relaunch extra", "quitnosave", "unknown"] {
             assert_eq!(command(&mut app, wire), None, "{wire}");
         }
-        for (wire, expected) in [(" quit ", Quit::Save), ("quit\tnosave", Quit::SkipResume), ("quit handoff", Quit::ForSwitch)] {
+        for (wire, expected) in [(" quit ", Quit::Save), ("quit\tnosave", Quit::SkipResume), ("quit handoff", Quit::ForSwitch),
+            (pocket_ui::control::QUIT_TO_RELAUNCH, Quit::Relaunch)] {
             assert_eq!(command(&mut app, wire), Some(expected), "{wire}");
         }
         let (tx, rx) = std::sync::mpsc::channel();

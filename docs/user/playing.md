@@ -353,7 +353,8 @@ or dock that supports DisplayPort Alt Mode (plain charging cables and hubs witho
 - **Plug it in (Auto-Dock TV mode):** the picture moves to the TV and your handheld's screen goes dark. With **Settings →
   Screen & sound → TV dock mode** active (Linux HDMI/USB-C handhelds and Android external displays), pocket-ui switches
   automatically to a non-destructive TV profile with larger couch text, TV shelf layout, optional overscan safe area, external
-  wireless or USB controller as Player 1 (with built-in fallback) and PipeWire HDMI audio routing where supported. Unplugging
+  wireless or USB controller as Player 1 (with built-in fallback) and HDMI audio routing (PipeWire on supported ROCKNIX
+  systems; BaseOS H700 and Android manage HDMI audio automatically, and ROCKNIX H700 keeps audio on the handheld). Unplugging
   restores your handheld settings untouched. Home briefly shows "Showing on the TV", and a running game keeps playing.
 - **The whole TV:** Home and its shelf use the full 16:9 picture, with no black bars at the sides.
 - **Resolution:** Anbernic handhelds ask the TV for 1280 x 720 at 60 Hz (nearly every TV offers it), which keeps menus
@@ -364,8 +365,9 @@ or dock that supports DisplayPort Alt Mode (plain charging cables and hubs witho
   wide picture, also through cables and adapters that don't pass on the TV's picture sizes (it then uses 1280 x 720, or
   1920 x 1080 on the Mini V2). If games still look stretched, check that your TV's picture size is set to 16:9 or
   "Just scan", not 4:3 or Zoom.
-- **Sound on Anbernic handhelds:** stays on the handheld's speaker or headphones for now, because the system doesn't
-  support HDMI sound on these handhelds yet. Home says so when you plug in: "Sound stays on this handheld."
+- **Sound on Anbernic H700 handhelds:** on **ROCKNIX H700**, sound stays on the handheld's speaker or headphones for now,
+  because the system doesn't support HDMI sound there yet (Home says "Sound stays on this handheld." when you plug in).
+  **BaseOS H700** (and Android) manage HDMI audio automatically, so the TV audio setting is hidden there.
 - **Sound on the Mini V2:** the system switches it to the TV, but this hasn't been tested on real hardware yet.
 - **Controls:** use your handheld's buttons, a Bluetooth controller, or a USB controller plugged into a dock. The touch
   screen is inactive while the picture is on the TV.

@@ -13,6 +13,9 @@ The guide on the device (Settings → Help & tools → **Manual**) covers the ev
 handheld](android-index.md.inc), the [Quick manual](android-quick-manual.md.inc), [Playing](android-playing.md.inc) and
 [Settings](android-settings.md.inc). This page has every detail.
 
+In setup and Settings, tap a row to highlight it, then tap it again to open it or change its value.
+Swipe up or down to scroll. Tap a layout preview, a choice like **By series** or a keyboard key directly.
+
 ## Your games
 
 - **ROMs folders:** a folder called `ROMs` with one folder per system inside it (`ROMs/gba`, `ROMs/psx`), in the device's
@@ -337,7 +340,7 @@ Good to know: some handhelds keep **HOME** for Android (**SELECT + START** still
 Android deletes an app's private data when you uninstall it. Settings → System → **Save backup** protects your progress with both an automatic visible folder mirror and single-file ZIP backups:
 
 - **Save mirror:** mirrors built-in player saves, save states and central settings (layout, theme, language, favourites, stickers, per-game picture options, cheat switches and emulator choices, never tokens or passwords, and never the downloaded cheat database, which you can download again) into a visible `pocket-ui/` folder on internal storage (`/storage/emulated/0/pocket-ui/`) or a removable memory card. Writes use atomic temp-file, fsync and rename steps, never follow symlinks, and never overwrite a newer or conflicting save. A file from before a reinstall, or one changed from outside, is copied to a dated folder in `pocket-ui/earlier-saves/` before a newer one takes its place. Ideal for Syncthing or copying to a computer.
-- **Emulator app saves:** takes read-safe snapshot copies of visible Android save folders from **Dolphin** (GC/Wii), **DuckStation** (PS1), **PPSSPP** (PSP), **NetherSX2 / AetherSX2** (PS2) and **Azahar / Citra** (3DS) into `pocket-ui/standalone-saves/<emulator>/` without locking or modifying any running emulator. Missing emulator folders are skipped cleanly.
+- **Emulator app saves:** takes read-safe snapshot copies of visible Android save folders from **Dolphin** (GC/Wii), **DuckStation** (PS1), **PPSSPP** (PSP), **ARMSX2**, **NetherSX2 / AetherSX2** (PS2) and **Azahar / Citra** (3DS) into `pocket-ui/standalone-saves/<emulator>/` without locking or modifying any running emulator. Missing emulator folders are skipped cleanly.
 - **Fresh-install restore and Restore from folder:** on a fresh install (after a reset or on a new Android handheld) with access to all files enabled, pocket-ui detects an existing `pocket-ui/` folder and safely restores saves, save states and settings without overwriting anything newer. If you allow the access later, after playing some games, the missing saves come back then; games you already played keep their new saves, and the earlier ones go to `pocket-ui/earlier-saves/`. You can also trigger **Mirror now** or **Restore from folder** at any time.
 - **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures) into one `pocket-ui-saves-<date>.zip`, wherever you choose in Android's file picker (device storage, a memory card or a cloud folder; it stops cleanly if a file disappears while it packs).
 - **Import saves:** reads such a ZIP file back. Games without saves here get theirs straight away; where saves already exist you choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**. Nothing is overwritten without asking, and a backup that was cut off while it was written (or misses files it lists) is not used at all.
@@ -346,11 +349,11 @@ Android deletes an app's private data when you uninstall it. Settings → System
 
 Box art, game pictures and manuals can take several GB for a big library. Settings → System → **Artwork storage** moves them off a small internal storage:
 
-- **Keep artwork on**: **Left/Right** picks **Internal storage** or **microSD card**, and **A** moves your artwork there. The page shows how much your artwork takes and how much room is free on each side first.
+- **Keep artwork on**: **Left/Right** picks **Internal storage** or **microSD card**, and **A** moves your artwork there. By touch, tap the row to switch between them and tap **A Move**. The page shows how much your artwork takes and how much room is free on each side first.
 - pocket-ui copies every picture to `pocket-ui-media/` on the card and checks each copy. Only then does it remove the originals. If the card is too full, a copy fails or you press **B**, everything stays where it was.
 - Saves, save states, settings and your ScreenScraper sign-in always stay on internal storage. Your own screenshots stay there too.
 - Take the card out and the shelf shows plain cases, and nothing new is downloaded. Put it back and your box art is there again.
-- The card needs access to all files (Android settings). The folder stays when you remove the app. After a new install, choose **microSD card** again to use it.
+- Any memory card or USB drive Android has mounted is offered, whatever its name. It needs access to all files (Android settings). The folder stays when you remove the app. After a new install, choose **microSD card** again to use it.
 
 ## RetroAchievements
 

@@ -1,0 +1,4 @@
+• Artwork storage, ROM scans and Save backup now offer any mounted microSD card or USB drive
+• Touch works throughout setup, Updates, Import existing library, Artwork storage, Pockets and on-screen keyboards
+• Sign in to RetroAchievements and optional ScreenScraper from your browser via Web companion (More → Accounts)
+• Scanned ScreenScraper back covers fill the 3D Box cleanly; press L2 or tap the hint to switch to your save card

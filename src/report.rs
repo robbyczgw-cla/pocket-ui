@@ -693,6 +693,9 @@ fn system_txt(src: &Sources, now: u64) -> String {
     let mut kv = |k: &str, v: &str| s.push_str(&format!("{k} = {v}\n"));
     kv("build", if crate::update::release_build() { "release" } else { "development" });
     kv("pocket_core", &pocket_core_version(&src.pocket_core));
+    if let Some(version) = crate::update::system::version_at(&src.root) {
+        kv("baseos", &version);
+    }
     let os = std::fs::read_to_string(src.sys("etc/os-release")).unwrap_or_default();
     // ROCKNIX's os-release has OS_NAME and OS_VERSION (and no NAME or VERSION); other systems the standard keys.
     let os_value = |keys: [&str; 2]| keys.iter().find_map(|k| crate::update::os_release_field(&os, k)).filter(|v| !v.is_empty());
@@ -1345,6 +1348,16 @@ mod tests {
         assert!(system("NAME=\"Debian GNU/Linux\"\nVERSION=\"12 (bookworm)\"\n").contains("rocknix = Debian GNU/Linux 12 (bookworm)\n"));
         assert!(system("OS_NAME=\"ROCKNIX\"\n").contains("rocknix = ROCKNIX, version unknown\n"));
         assert!(system("HW_DEVICE=\"SM8250\"\n").contains("rocknix = unknown (no name or version in /etc/os-release)\n"));
+    }
+
+    #[test]
+    fn report_keeps_the_complete_baseos_build_number() {
+        let d = tmp("baseos");
+        let src = pocket(&d);
+        assert!(!system_txt(&src, NOW).contains("baseos = "));
+        std::fs::write(d.join("root/etc/baseos-release"),
+            "BASEOS_PLATFORM=h700\nBASEOS_TARGET=rg40xxv\nBASEOS_VERSION=1.7.2.1\nBASEOS_BUILD=v1.7.2-pocket.1\n").unwrap();
+        assert!(system_txt(&src, NOW).contains("baseos = 1.7.2.1\n"));
     }
 
     #[test]

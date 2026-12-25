@@ -68,7 +68,7 @@ pocket-ui draws without ScreenScraper, also for pictures already downloaded, and
 |---|---|---|
 | **Real spines** | The real box spine on the shelf, in Shelf and Cabinet | On |
 | **Real labels** | The cartridge's real label, in the game box and as it goes into the console (Mega Drive and DS keep the cover's art) | On |
-| **Real box backs** | Turning a box over shows its real back first, with the description and facts below it. Off keeps pocket-ui's own back with your progress | Off |
+| **Real box backs** | The original artwork fills the 3D box back. Press **L2** for the [Save card](library.md#the-game-box) when available. With this off or no artwork, the box shows your progress directly | Off |
 | **Real manuals** | Games with an original manual get a **Game manual** row on their Details page (above) | On |
 
 Data and media: ScreenScraper.fr (CC BY-NC-SA 4.0).
@@ -277,6 +277,8 @@ In **Bring your own game files**, press **X** ("How to copy"), or finish install
   and view credentials):
   - Windows: `\\<address>\games-roms\ports\sprout\assets`
   - macOS / Linux: `smb://<address>/games-roms/ports/sprout/assets`
+- **On BaseOS H700 Edition and the TrimUI card:** there is no File sharing and no X on this screen. Put the card in your
+  computer and copy into `Roms/ports`, for example `Roms/ports/sprout/assets`, or use a browser.
 - **From a browser:** upload directly via the [web companion](web-companion.md) over home Wi-Fi or Tailscale.
 - **PortMaster says:** full official instructions (scroll with Up/Down).
 

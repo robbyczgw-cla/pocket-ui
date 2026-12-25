@@ -2116,6 +2116,8 @@ File sharing needs Wi-Fi. Connect first, then turn it on.	Le partage de fichiers
 File sharing is off. Press X to turn it on.	Le partage de fichiers est désactivé. Appuie sur X pour l'activer.
 File sharing is off. Turn it on in Settings, Add games (X).	Le partage de fichiers est désactivé. Active-le dans Paramètres, Ajouter des jeux (X).
 Then put {t} into games-roms\{s}.	Mets ensuite {t} dans games-roms\{s}.
+Put {t} into Roms/{s} on the SD card.	Mets {t} dans Roms/{s} sur la carte SD.
+Or send them over Wi-Fi with Settings › Connections › Web companion.	Ou envoie-les en Wi-Fi avec Paramètres › Connexions › Compagnon web.
 PortMaster says	PortMaster dit
 
 # --- PortMaster
@@ -2146,6 +2148,7 @@ Time zone: {s}	Fuseau horaire : {s}
 Left and right change it. On the shelf and in games: START + Vol+ or Vol-.	Gauche et droite la changent. Sur l'étagère et en jeu : START + Vol+ ou Vol-.
 Left and right change it. Vol+ and Vol- work everywhere.	Gauche et droite la changent. Vol+ et Vol- marchent partout.
 Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.	A active ou désactive le Wi-Fi. Désactivé, le partage de fichiers et les mises à jour ne marchent pas.
+Press A to toggle Wi-Fi. Updates need Wi-Fi on.	A active ou désactive le Wi-Fi. Les mises à jour ont besoin du Wi-Fi.
 Press A to toggle Bluetooth for wireless pads and headphones.	A active ou désactive le Bluetooth, pour les manettes sans fil et les casques.
 Screen off, the game stays where it is. Press the power button to wake the device.	Écran éteint, le jeu reste où il est. Appuie sur le bouton d'alimentation pour réveiller l'appareil.
 Shuts the device down.	Éteint l'appareil.
@@ -2448,6 +2451,9 @@ ssh root@(not connected)	ssh root@(non connecté)
 Press X to enable. Any PC on your Wi-Fi can then drop games straight into these folders until you turn it off.	Appuie sur X pour l'activer. Un ordinateur du même réseau pourra alors copier des jeux dans ces dossiers. Il reste activé jusqu'à ce que tu le désactives.
 Any computer on your Wi-Fi can then drop games straight into these folders.	Un ordinateur du même réseau peut alors copier des jeux directement dans ces dossiers.
 Copy from a computer	Copier depuis un ordinateur
+Copy games over Wi-Fi	Copier par Wi-Fi
+Press Y for From your phone. It also works in a computer's browser.	Appuie sur Y pour Depuis ton téléphone. Ça marche aussi dans le navigateur d'un ordinateur.
+Or copy them into Roms on the SD card.	Ou copie-les dans Roms (carte SD).
 Use a second card	Utiliser une seconde carte SD
 Pop the card into a computer and copy games into the GAMES drive's roms folder.	Mets la carte SD dans ton ordinateur et copie les jeux sur le lecteur GAMES, dans son dossier roms.
 Copy games to a second SD card (over 8 GB) in a roms folder, then pop it into slot 2.	Copie les jeux sur une seconde carte SD (plus de 8 Go) dans ton ordinateur, dans un dossier nommé roms, puis mets-la dans le second emplacement.
@@ -3825,6 +3831,7 @@ No hidden games	Aucun jeu masqué
 Hide one from its card: X on a game, then Hide from the shelf.	Masques-en un depuis sa fiche : X sur un jeu, puis Masquer de l'étagère.
 No games on the SD card	Aucun jeu sur la carte SD
 Add games over file sharing: Settings › Games › Add games.	Ajoute des jeux via le partage de fichiers : Paramètres › Jeux › Ajouter des jeux.
+Add some in Settings › Games › Add games.	Ajoutes-en dans Paramètres › Jeux › Ajouter des jeux.
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	Les plus gros d'abord. Pour supprimer un jeu, ouvre sa fiche (X sur le jeu), puis Supprimer de la carte.
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Les jeux masqués quittent l'étagère, les listes, la recherche, Curator et le compagnon web.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A réaffiche le jeu : sur l'étagère, dans les listes, la recherche, Curator et le compagnon web.
@@ -4399,6 +4406,7 @@ BIOS files come from your own console.	Les fichiers BIOS viennent de ta propre c
 Copy them into the bios folder over file sharing (Settings › Games › Add games).	Copie-les dans le dossier bios via le partage de fichiers (Paramètres › Jeux › Ajouter des jeux).
 Or copy them into roms/bios on a second SD card in your computer.	Ou copie-les dans roms/bios sur une deuxième carte SD, depuis ton ordinateur.
 Copy them into roms/bios on a second SD card in your computer.	Copie-les dans roms/bios sur une deuxième carte SD, depuis ton ordinateur.
+Copy them into Roms/bios on the SD card in your computer.	Copie-les dans Roms/bios sur la carte SD, depuis ton ordinateur.
 Copy them into roms/bios.	Copie-les dans roms/bios.
 BIOS files go in the bios folder	Les fichiers BIOS vont dans le dossier bios
 Discs missing a file	Disques avec un fichier manquant
@@ -7630,6 +7638,7 @@ Pixel Transparency, GBA colours	Transparence pixel, couleurs GBA
 Reflective LCD backing with soft pixel shadows and a fine grid.	Fond LCD réflectif avec ombres douces des pixels et grille fine.
 Reflective LCD backing, pixel shadows and grid, in the GBA screen's colours.	Fond LCD réflectif, ombres et grille, aux couleurs de la GBA.
 A reflective LCD backing with paper grain, subtle pixel drop shadows and a fine grid, tuned per handheld. It adds to the picture rather than taking away.	Fond LCD réflectif au grain papier, ombres portées subtiles des pixels et grille fine, réglé par console portable. Ajoute à l'image sans rien lui retirer.
+Save card	Sauvegarde
 Full back	Verso
 Look: {s}	Aspect : {s}
 Pick how your shelf looks. Sample games shown. X enables auto-resume.	Jeux de démo. Avec X, la partie reprend au démarrage.
@@ -8006,3 +8015,31 @@ Starts when idle on the charger.	Démarre au repos pendant la charge.
 Starts when idle, on battery for a short while too.	Démarre au repos, un court moment aussi sur batterie.
 Atari ST needs a TOS ROM in Roms/bios: tos.img	Atari ST a besoin d'une ROM TOS dans Roms/bios : tos.img
 Amiga CD32 needs Kickstart files in Roms/bios: kick40060.CD32 and kick40060.CD32.ext	Amiga CD32 a besoin de fichiers Kickstart dans Roms/bios : kick40060.CD32 et kick40060.CD32.ext
+Update system to BaseOS {s}	Passer à BaseOS {s}
+This file is for the {s}.	Ce fichier est destiné au modèle {s}.
+Your handheld will restart. Keep it on for a few minutes. Your games, saves and settings stay.	Ta console va redémarrer. Laisse-la allumée quelques minutes. Tes jeux, sauvegardes et réglages restent intacts.
+Unplug it from your computer first. If the screen stays dark after restart, press RESET once.	Débranche d’abord la console de l’ordinateur. Si l’écran reste noir après le redémarrage, appuie une fois sur RESET.
+Charge to 50% or plug in the charger, then try again.	Charge la batterie à 50 % ou branche le chargeur, puis réessaie.
+Battery level unknown. Plug in the charger and try again.	Niveau de batterie inconnu. Branche le chargeur et réessaie.
+System updated to BaseOS {s}.	Système mis à jour vers BaseOS {s}.
+The system update did not finish. You can try again.	La mise à jour du système ne s’est pas terminée. Tu peux réessayer.
+Your handheld went back to the previous system because the new one failed to start.	Le nouveau système n’a pas démarré. Ta console a rétabli le précédent.
+Could not check for system updates.	Impossible de rechercher les mises à jour du système.
+Restart now	Redémarrer maintenant
+This card has no compatible system slots.	Cette carte n’a pas de partitions système compatibles.
+The system needs a writable data partition with 24 MB free.	Le système requiert une partition de données accessible en écriture avec 24 Mo libres.
+The boot loader could not be verified.	Impossible de vérifier le chargeur de démarrage.
+Finish the previous update first.	Termine d’abord la mise à jour précédente.
+Free up space on the system card and try again.	Libère de l’espace sur la carte système et réessaie.
+BaseOS could not select this update.	BaseOS n’a pas pu sélectionner cette mise à jour.
+Accounts	Comptes
+Username	Nom d’utilisateur
+Signing out…	Déconnexion…
+Signed out	Déconnecté
+Check your username and password.	Vérifie ton nom d’utilisateur et ton mot de passe.
+Could not save the account change.	Impossible d’enregistrer la modification du compte.
+Could not connect. Try again later.	Connexion impossible. Réessaie plus tard.
+Wi-Fi sign-ins are unencrypted. Only use a network you trust.	La connexion via Wi-Fi n’est pas chiffrée. Utilise uniquement un réseau de confiance.
+ScreenScraper is off.	ScreenScraper est désactivé.
+ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper est désactivé. Pour l’activer, va dans {s} sur ta console.
+Another sign-in is in progress.	Une autre connexion est en cours.

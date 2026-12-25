@@ -271,6 +271,7 @@ fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, e: Edit) -> Result<(),
             let plan = pocket_ui::game_files::plan(&system, &path, &places)?;
             pocket_ui::game_files::delete(&plan, with_saves, &[]).map(|_| shared.library_changed())
         }
+        Edit::Account(change) => change.save(data, pocket_ui::achievements::account::Account::remove).map(|_| ()),
         Edit::CheckUpdate => {
             let mut u = shared.update.lock().unwrap();
             u.checked = true;

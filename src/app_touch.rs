@@ -7,13 +7,14 @@
 //! stylus), and nothing here acts. Touching still counts as activity for the idle timer, and never wakes
 //! the screen.
 
+use pocket_ui::keyboard::Keyboard;
 use pocket_ui::pad::{Button, PadEvent};
 use pocket_ui::touch::{self, Gesture, TapAction, TouchEvent};
 use winit::application::ApplicationHandler;
 use winit::event_loop::ActiveEventLoop;
 
 use super::app_where::Place;
-use super::{App, UserEvent, CONFIRM};
+use super::{App, SettingsPage, UserEvent, CONFIRM};
 
 impl App {
     /// Why the menus on screen are not ours to touch, if they are not: a game, a launch fading out, the pause menu or
@@ -26,7 +27,7 @@ impl App {
         } else if self.menu.is_some() {
             Some(touch::Ignored::PauseMenu)
         } else if self.setup.as_ref().is_some_and(|s| !s.takes_touch()) {
-            // The first start's other steps are buttons only; Add games takes touch (`Setup::register_touch`).
+            // Linux keeps the first start pad-only outside the pages for games and downloads.
             Some(touch::Ignored::Setup)
         } else if self.sys.is_open() {
             Some(touch::Ignored::SystemPanel)
@@ -119,25 +120,6 @@ impl App {
             }
             return;
         }
-        // Add games: a tap on a way selects it, a tap on the selected one does it; its hints are buttons. (The manual opened
-        // over it with SELECT is a page of its own: its links and its swipe, not the ways behind it.)
-        if matches!(place, Place::Setup { .. }) {
-            if let Some(Gesture::Tap { x, y }) = gesture {
-                match self.hits.tap(x, y) {
-                    TapAction::Press(b) => self.tap_button(el, b),
-                    TapAction::Activate if self.setup.as_ref().is_some_and(|s| s.ways_focused()) => self.tap_button(el, CONFIRM),
-                    action @ (TapAction::Activate | TapAction::Steps(_)) => {
-                        let n = if let TapAction::Steps(n) = action { n } else { 0 };
-                        if let Some(s) = self.setup.as_mut() {
-                            s.ways_steps(n);
-                        }
-                        self.request_redraw();
-                    }
-                    _ => {}
-                }
-            }
-            return;
-        }
         // The search: keys, result rows and its list's swipe (`app_search`); its hints go the usual way below.
         if place == Place::Search && self.search_touch(el, gesture) {
             return;
@@ -193,6 +175,12 @@ impl App {
                 return self.request_redraw();
             }
         }
+        // An on-screen keyboard: a tap on a key types it.
+        if let Some(Gesture::Tap { x, y }) = gesture {
+            if self.keyboard_tap(el, &place, x, y) {
+                return;
+            }
+        }
         // The manual: a tap on a link to another page opens it.
         if let Some(Gesture::Tap { x, y }) = gesture.filter(|_| matches!(place, Place::Settings { page: crate::SettingsPage::Manual, .. })) {
             if self.manual.tap_link(x, y) {
@@ -206,7 +194,9 @@ impl App {
             }
         }
         match gesture {
-            Some(Gesture::Tap { x, y }) => match self.hits.tap(x, y) {
+            Some(Gesture::Tap { x, y }) => match self.setup.as_mut().filter(|_| matches!(place, Place::Setup { .. }))
+                .map_or_else(|| self.hits.tap(x, y), |s| s.touch_tap(&self.hits, x, y)) {
+                TapAction::Nothing if matches!(place, Place::Setup { .. }) => self.request_redraw(),
                 TapAction::Nothing if self.big_live() => self.tap_button(el, super::app_big_shelf::tap_button(x, w)),
                 TapAction::Nothing => {}
                 TapAction::Activate => self.tap_button(el, CONFIRM),
@@ -223,6 +213,35 @@ impl App {
             // The list follows the finger: a swipe up shows what is further down, so the selection goes down.
             Some(Gesture::Scroll { steps, .. }) => self.steps(el, self.hits.clamp_steps(-steps)),
             None => {}
+        }
+    }
+
+    /// The keyboard of the page in front, whose keys `keyboard::register_touch` put into the map.
+    fn front_keyboard(&mut self, place: &Place) -> Option<&mut Keyboard> {
+        match place {
+            Place::Setup { .. } => self.setup.as_mut()?.keyboard(),
+            Place::Settings { page: SettingsPage::Achievements, .. } => self.achievements.keyboard(),
+            Place::Settings { page: SettingsPage::Romm, .. } => self.romm.get_mut().keyboard(),
+            Place::Settings { page: SettingsPage::AndroidApps, .. } => self.android_apps_keyboard(),
+            _ => self.curator_keyboard(),
+        }
+    }
+
+    /// A tap on a key of the on-screen keyboard types it: as if the cursor were on it and A pressed (with its sound and
+    /// tick). False when no key is there.
+    fn keyboard_tap(&mut self, el: &ActiveEventLoop, place: &Place, x: f32, y: f32) -> bool {
+        let Some((row, col)) = self.hits.key_at(x, y) else { return false };
+        let on_key = self.front_keyboard(place).is_some_and(|kb| kb.point(row, col));
+        if on_key {
+            self.tap_button(el, CONFIRM);
+        }
+        on_key
+    }
+
+    /// The hint keys under a full-page keyboard, each a button to touch too.
+    pub(crate) fn keyboard_hints(&mut self, c: &mut pocket_ui::gfx::Canvas, hints: &[(&str, &str)]) {
+        for (area, button) in pocket_ui::setup::hints(c, &mut self.text, hints) {
+            self.hits.button(area, button);
         }
     }
 

@@ -128,7 +128,7 @@ Cache-Control: no-store                (the page's own files: public, immutable,
 ```
 
 The page (`src/web/page/`: one HTML file, `app.css`, `app.js` and its feature scripts in plain JavaScript, the icon, the manifest, the two
-Barlow faces) is compiled in (`assets.rs`). It loads nothing from elsewhere, has no inline script or style, and puts
+Barlow faces) is compiled in (`assets.rs`). It loads nothing from elsewhere, has no inline script or style (`h()` and `svg()` refuse a `style` attribute; a colour known only at run time goes in as a CSS variable, `vars`), and puts
 every text from the Pocket into the page with `textContent`. Every text of its own goes through `t("…")` (`texts.rs`, `GET /api/texts`) and its dates,
 numbers and sizes through `Intl` in the Pocket's language (`locale()`), so the page speaks the language set on the Pocket;
 `tests/web_page_texts.js` walks every view in a marked language and fails on English that skipped `t()`. Texts the
@@ -142,12 +142,15 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 
 | Method and path | Auth | While a game runs | What it does |
 |---|---|---|---|
-| `GET /`, `/index.html`, `/table`, `/app.css`, `/app.js`, `/table.css`, `/table.js`, `/cover-diagnostics.js`, `/icon.svg`, `/favicon.ico`, `/manifest.webmanifest`, `/fonts/body.ttf`, `/fonts/title.ttf` | no | yes | The page. Any other path needs auth and then is `404` |
+| `GET /`, `/index.html`, `/table`, `/app.css`, `/app.js`, `/accounts.js`, `/table.css`, `/table.js`, `/cover-diagnostics.js`, `/icon.svg`, `/favicon.ico`, `/manifest.webmanifest`, `/fonts/body.ttf`, `/fonts/title.ttf` | no | yes | The page. Any other path needs auth and then is `404` |
 | `GET /api/texts` | no | yes | The page's texts in the language set on the Pocket: `{"lang", "texts": {English: translation}}`. `texts.rs` reads every `t("…")` literal of the page's scripts (`texts::SOURCES`) and translates it with the Pocket's own tables (`assets/i18n/*.tsv`, `{n}`/`{s}` placeholders as there); what a table lacks stays English. Made once per language |
 | `GET /api/session` | no | yes | `signedIn`, `via` (`paired`/`tailscale`), the name, the CSRF token; without auth only the version and whether a game runs |
 | `POST /api/pair` `{"code"}` | no (origin check) | yes | A right code: the cookie. Wrong, or no code showing: the same `403` (`api::NOT_PAIRED`); one try a second, others at once `429` |
 | `POST /api/logout` | yes | no | Forgets this paired browser and clears the cookie |
-| `GET /api/status` | yes | yes | Now playing (name, system, since) and whether a game runs |
+| `GET /api/accounts` | yes | no | Sign-in status and usernames, RetroAchievements display name and Hardcore, and whether ScreenScraper is available and enabled. No passwords or tokens |
+| `POST /api/accounts/retroachievements`, `POST /api/accounts/screenscraper` | yes | no | A worker verifies `{username, password}` (4 KiB maximum). ScreenScraper must be on both when the request goes out and when the App saves the login. Turning it off cancels pending sign-ins. The App saves the RetroAchievements token or ScreenScraper login only after claiming the edit. Returns the same status as GET |
+| `POST /api/accounts/retroachievements/logout`, `POST /api/accounts/screenscraper/logout` | yes | no | Remove the selected login and refresh the open pages, even with ScreenScraper off |
+| `GET /api/status` | yes | yes | Now playing (name, system, since), whether a game is running and whether ScreenScraper is enabled |
 | `GET /api/screenshot` | yes | yes | The screen at half size as PNG (`grim`, 3 s limit); a new capture at most every 10 s (`X-Shot-Age`). While the Pocket shows any Settings page or a first-start step (`Shared::screen_private`, published by the App every loop turn and set before a pairing code exists), a grey placeholder with `X-Screen-Hidden: 1`, and the screen is not read |
 | `GET /api/table[?id=]` | yes | yes | Active (or last played) game's table: game info, personal note, manual page count and bookmark, and local guide names (no paths) |
 | `GET /api/table/manual?page=<n>[&id=]` | yes | yes | One scanned manual page as JPEG (16 MB max, JPEG header checked). While a game runs only pages already cached are served; a game that starts while an uncached PDF is being cut into pages stops that with `503 {"playing": true}` |
@@ -253,20 +256,25 @@ can't all count the same free space; a card whose free space can't be read takes
 
 ## Threat model
 
-Assets: the device (pocket-ui runs as root), the player's files and saves, the library notes, the screen. Trusted:
+The companion clears its request buffer, the sign-in body and the password strings it owns when it drops them.
+That does not cover copies held by a browser, a network library or the operating system. RetroAchievements
+uses a saved token. ScreenScraper needs the password for later requests and stores it in `screenscraper/login`.
+On a card without file permissions, anyone with access to the card can read that file.
+
+Assets: the device (pocket-ui runs as root), the player's files and saves, the library notes, the screen, and the player's service credentials. Trusted:
 the Pocket's own files and es_systems.cfg, tailscaled and its LocalAPI socket (root only), the player at the Pocket.
 Out of scope: someone with SSH or the card in hand.
 
 | Attacker | Can reach the port? | What stops them |
 |---|---|---|
-| A device on the same Wi-Fi (0.5) | Yes, while the companion is on | By design (whoever is on the home Wi-Fi and sees the code is trusted): a code from the Pocket's screen, as for any browser; one try a second, five per code, 1 in 200 000 per code. Plain HTTP: someone on the same Wi-Fi can read the code or a cookie on the way (the page and the manual say "use it at home") |
+| A device on the same Wi-Fi | Yes, while the companion is on | Pairing requires the code shown on the handheld. The browser gets five attempts per code, at most one per second. The browser uses plain HTTP on Wi-Fi. Anyone who can monitor that traffic can read the pairing code, session cookie and any RetroAchievements or ScreenScraper password entered in the browser. Use a trusted network. |
 | The internet | No | The Wi-Fi socket takes only home-network peers and only binds a private IPv4 address (no IPv6 on the Wi-Fi), so a router forwarding port 80 reaches nothing; the tailnet through tailscaled's WireGuard |
 | Another user's device on the tailnet (shared node) or a tagged node | Yes, if the tailnet's ACLs allow | `whois` names another user or a tag: a code is needed, which only the Pocket's screen shows. Guessing: one try a second, five per code, 1 in 200 000 per code |
 | The owner's own device, with a malicious website open | Yes (the browser can send requests to 100.x) | No CORS; the origin check refuses requests marked cross-site; writes need the CSRF token, which the other site can't read; `SameSite=Strict` cookies; the Host check stops DNS rebinding; `X-Frame-Options`/`frame-ancestors` stop framing |
 | A paired browser that is lost | Yes | Revoke it in Settings → Connections → Web companion → Paired browsers; the token is useless from then on (only its hash was kept) |
-| A malicious authorised user (the owner or a paired friend) | Yes | Can write only into the three kinds of place above, never over a file without asking, never a script or native code, in `ports/` only into the folder of an installed port that waits for files; cannot read files other than covers, the library data and the screen (never while it shows Settings or a first-start step). Not a code-execution boundary for ports: a port's engine reads the data the player uploads (that is what the upload is for) and may run data in formats of its own (Lua, a game's own bytecode). That is the same trust as the file share, which can write the same folders |
+| A malicious authorised user (the owner or a paired friend) | Yes | An authorised browser can see account names, replace logins and sign out of either service, even in Kids mode. The account API never returns saved passwords or tokens. The browser can read library data and covers and can see the screen outside Settings and first start. Uploads are limited to the destinations above. Overwrites need confirmation. In `ports/`, only installed ports waiting for data can receive files. A port may interpret its own data as code, including Lua or game bytecode. Trust anyone who can upload files as you would someone with access to the file share. |
 | Someone using the owner's Tailscale account on another device (family, a server added with the owner's key) | Yes | With "Your Tailscale devices" Open, nothing: the trust unit is the account (the manual says so). Code makes every browser pair, and revoking then locks a device out |
-| A slow or flooding client | Yes (tailnet only) | 15 s for the head, three workers, a queue of 24, `503` beyond; all at the lowest priority, so games and menus come first |
+| A slow or flooding client | Yes, on either network | Three workers share a queue of 24. The server allows 15 seconds for request headers and returns `503` when the queue is full. Only one worker at a time may check a sign-in. Other sign-ins get `429` immediately. Sign-out needs no service request. Workers run at low priority to keep games and menus responsive. |
 
 ### Security self-review (2026-10-23)
 

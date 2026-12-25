@@ -2732,7 +2732,7 @@ impl Player {
             }
             pause_options::Entry::Emulator => {
                 // Linux's Emulator page (`core_options::page_rows`): the core's categories as pages, then its options.
-                let shown = pocket_ui::core_options::page_rows(&self.option_categories, &self.options, self.nav.cat, |o| o.current.clone());
+                let shown = pocket_ui::core_options::page_rows(&self.option_categories, &self.options, self.nav.cat, pocket_ui::core_options::RESTART_NOTE, |o| o.current.clone());
                 let entries = pocket_ui::core_options::page_entries(&self.option_categories, &self.options, self.nav.cat);
                 for ((name, value, desc), entry) in shown.into_iter().zip(entries) {
                     rows.push(OptRow::new(name, value, desc));

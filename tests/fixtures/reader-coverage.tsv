@@ -54,14 +54,15 @@ src/android_core_run.rs	3	UNASSIGNED
 src/android_cores.rs	4	android-core-manifest,android-core-archive
 src/android_first_start.rs	3	unit:file_source_rule_first_start_games_folders
 src/android_games.rs	6	android-apps,android-app-icon,unit:file_source_rule_android_app_icons,unit:file_source_rule_player_preferences_and_buttons
-src/android_handheld.rs	10	android-mobile-history,android-sidecar
+src/android_handheld.rs	8	android-mobile-history,android-sidecar
 src/android_handheld/continue_feed.rs	4	unit:list_and_pictures_are_written_and_old_pictures_go,unit:pictures_get_a_new_name_when_the_case_changes
 src/android_handheld/files.rs	8	unit:file_source_rule_handheld_activity_files,unit:file_source_rule_handheld_return_picture
 src/android_handheld/mobile.rs	2	UNASSIGNED
 src/android_handheld/picked.rs	7	UNASSIGNED
 src/android_psp_memstick.rs	3	unit:file_source_rule_psp_memstick_manifest_and_files
 src/android_save_import.rs	2	UNASSIGNED
-src/android_save_mirror.rs	48	unit:file_source_rule_mirror_prefs_state_and_manifest
+src/android_save_mirror.rs	47	unit:file_source_rule_mirror_prefs_state_and_manifest
+src/android_volumes.rs	4	UNASSIGNED
 src/app_achievements.rs	2	UNASSIGNED
 src/app_album.rs	4	album-index,jpeg
 src/app_android_extras.rs	2	UNASSIGNED
@@ -132,7 +133,7 @@ src/bin/pocket_fb.rs	8	UNASSIGNED
 src/bin/pocket_kwin/dbus_shot.rs	7	UNASSIGNED
 src/bin/pocket_kwin/kwin_script.rs	1	UNASSIGNED
 src/bin/pocket_splash.rs	9	UNASSIGNED
-src/bin/store_tool.rs	11	UNASSIGNED
+src/bin/store_tool.rs	14	UNASSIGNED
 src/bluetooth.rs	5	UNASSIGNED
 src/boot_fade.rs	1	UNASSIGNED
 src/boot_screen.rs	3	boot-rom-header,boot-gbc-bios
@@ -169,7 +170,7 @@ src/desk_dock.rs	1	UNASSIGNED
 src/device.rs	9	UNASSIGNED
 src/dir_index.rs	6	unit:a_folder_is_read_once_and_names_it_lacks_cost_nothing
 src/disc.rs	3	disc
-src/disc_image.rs	22	UNASSIGNED
+src/disc_image.rs	23	UNASSIGNED
 src/disc_serial.rs	18	disc-cache,playlist
 src/display.rs	1	display-config
 src/display_out.rs	5	UNASSIGNED
@@ -214,7 +215,7 @@ src/heat.rs	5	UNASSIGNED
 src/hostsys.rs	11	scummvm-ini,unit:pico8_stays_with_the_official_binary_when_it_is_there
 src/hw_render.rs	2	unit:file_source_rule_retroarch_option_files
 src/i18n.rs	3	UNASSIGNED
-src/image.rs	13	cover,jpeg,ppm
+src/image.rs	15	cover,jpeg,ppm
 src/insert_rig.rs	5	rig-json,rig-base
 src/j2me_java.rs	5	j2me-java
 src/j2me_keys.rs	3	j2me-remap
@@ -226,7 +227,7 @@ src/latinise.rs	1	UNASSIGNED
 src/launch_picture.rs	1	kept-frame,state-preview
 src/layouts.rs	6	UNASSIGNED
 src/leds.rs	6	leds-config
-src/library.rs	22	systems,playlist
+src/library.rs	24	systems,playlist
 src/library_cache.rs	7	library-cache
 src/library_sync.rs	6	library-sync-own,library-sync-foreign,library-history-own,library-history-foreign
 src/library_systems.rs	2	systems
@@ -244,7 +245,7 @@ src/manual_time.rs	1	UNASSIGNED
 src/manual_view.rs	1	UNASSIGNED
 src/md5.rs	2	UNASSIGNED
 src/media.rs	1	UNASSIGNED
-src/media_place.rs	28	UNASSIGNED
+src/media_place.rs	27	UNASSIGNED
 src/migration.rs	2	UNASSIGNED
 src/migration_data.rs	4	UNASSIGNED
 src/moonlight.rs	5	moonlight-pcs
@@ -259,6 +260,7 @@ src/osd_sensors.rs	3	UNASSIGNED
 src/pad.rs	10	UNASSIGNED
 src/pad_bindings.rs	4	controllers
 src/pad_bridge.rs	1	UNASSIGNED
+src/pad_chords.rs	3	UNASSIGNED
 src/pad_linux_decode.rs	1	UNASSIGNED
 src/perf_fan.rs	2	performance-prefs
 src/perf_hint.rs	1	UNASSIGNED
@@ -389,11 +391,14 @@ src/update/cheats.rs	8	cheat-download
 src/update/image_files.rs	6	UNASSIGNED
 src/update/observation.rs	8	update-pending,update-known-good
 src/update/payload.rs	6	update-payload
+src/update/system.rs	16	UNASSIGNED
+src/update/system/archive.rs	6	UNASSIGNED
 src/update_hint.rs	2	update-hint
 src/vfs.rs	3	UNASSIGNED
 src/video_program.rs	3	unit:file_source_rule_shader_program_cache
 src/volume_steps.rs	1	unit:night_volume_file_faults_and_roundtrip
-src/web/api.rs	3	UNASSIGNED
+src/web/accounts.rs	1	UNASSIGNED
+src/web/api.rs	6	UNASSIGNED
 src/web/auth.rs	1	web-sessions
 src/web/cover_edit.rs	1	unit:cover_empty_state_and_edit_round_trip_with_backups
 src/web/customize.rs	2	UNASSIGNED

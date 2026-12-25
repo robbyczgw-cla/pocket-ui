@@ -6,15 +6,23 @@ const S = { csrf: null, via: null, name: "", lib: null, playing: false, statusTi
 
 // --- small helpers -------------------------------------------------------------------------------------------------
 
+// The page's CSP drops style attributes and on… handlers in the markup without a word, so they are refused here. A value
+// known only at run time goes in as a CSS variable (`vars` of h()), which the style sheets use.
+function setAttr(el, k, v) {
+  if (/^(style|on.*)$/i.test(k)) throw new Error("refused by the page's CSP: " + k);
+  el.setAttribute(k, v === true ? "" : v);
+}
+
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") el.className = v;
     else if (k === "stripe") el.style.setProperty("--stripe", v);
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "vars") { for (const [n, x] of Object.entries(v)) if (x) el.style.setProperty(n, x); }
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
     else if (k === "text") el.textContent = v;
-    else el.setAttribute(k, v === true ? "" : v);
+    else setAttr(el, k, v);
   }
   for (const kid of kids.flat(Infinity)) {
     if (kid === null || kid === undefined || kid === false) continue;
@@ -117,14 +125,21 @@ async function api(path, opts) {
   if (type.startsWith("application/json")) body = await r.json();
   if (r.status === 503 && body && body.playing) {
     setPlaying(true);
-    throw new Playing(body.error);
+    const error = new Playing(body.error);
+    error.playing = true;
+    throw error;
   }
   if (r.status === 401) {
     S.csrf = null;
     showPair();
     throw new Error(body ? body.error : t("Pair this browser first."));
   }
-  if (!r.ok) throw new Error((body && body.error) || t("Something went wrong ({n}).", { n: r.status }));
+  if (!r.ok) {
+    const error = new Error((body && body.error) || t("Something went wrong ({n}).", { n: r.status }));
+    error.status = r.status;
+    if (body && body.enabled === false) error.disabled = true;
+    throw error;
+  }
   return body;
 }
 
@@ -186,6 +201,9 @@ async function pollStatus() {
     const st = await api("/api/status");
     renderNow(st.playing, st.gameRunning);
     setPlaying(st.gameRunning);
+    if (!st.gameRunning && typeof st.screenscraperEnabled === "boolean") {
+      await window.PocketAccounts?.refresh(st.screenscraperEnabled);
+    }
   } catch (e) {
     /* the next poll tries again */
   }
@@ -1029,7 +1047,7 @@ async function uploadView() {
 
 function svg(tag, attrs, ...kids) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  for (const [k, v] of Object.entries(attrs || {})) setAttr(el, k, v);
   for (const k of kids.flat()) if (k) el.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return el;
 }

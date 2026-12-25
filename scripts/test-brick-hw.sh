@@ -90,6 +90,48 @@ echo mute >"$WORK/slider-cfg"
 wait_calls 3
 check "back to Mute: the slider's position counts again" '[ "$(sed -n 3p "$WORK/calls")" = mute ]'
 kill $W 2>/dev/null; wait $W 2>/dev/null
+# A start with the switch set to anything but Mute leaves a mute from before alone, in both positions (the real volume
+# script with its brick-muted file); set to Mute, the switch's position decides as before.
+M=$WORK/mute-state; mkdir -p "$M"
+cat >"$WORK/amixer-ok" <<X
+#!/bin/sh
+case " \$* " in *" -s "*) while IFS= read -r line; do eval '"\$0" -c 0 -q '"\$line" || exit 1; done; exit ;; esac
+case "\$*" in
+ *cget*"digital volume"*) echo "  : values=\$(cat "$M/raw" 2>/dev/null || echo 63)" ;;
+ *cget*) exit 1 ;;
+ *cset*"digital volume"*) for v; do :; done; echo "\$v" >"$M/raw" ;;
+esac
+X
+cat >"$WORK/volume-real" <<X
+#!/bin/sh
+echo "\$1" >>"$WORK/calls"
+BRICK_AMIXER="$WORK/amixer-ok" BRICK_STATE="$M" exec "$ROOT/deploy/brick/hwroot/usr/bin/volume" "\$1"
+X
+chmod +x "$WORK/amixer-ok" "$WORK/volume-real"
+start_watch() { # mode, pin: starts the watcher on a card that was muted, waits until it has looked at the switch
+  rm -f "$WORK/calls" "$WORK/slider.state"; : >"$WORK/calls"; : >"$M/brick-muted"
+  put sys/class/gpio/gpio243/value "$2"; echo "$1" >"$WORK/slider-cfg"
+  BRICK_SLIDER_CFG="$WORK/slider-cfg" BRICK_SLIDER_STATE="$WORK/slider.state" BRICK_SLIDER_CMD="$WORK/volume-real" BRICK_SLIDER_MUTED=1 "$HW" slider-watch 2>/dev/null &
+  W=$!
+  n=0; while [ ! -s "$WORK/slider.state" ] && [ $n -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+  sleep 0.5
+}
+stop_watch() { kill $W 2>/dev/null; wait $W 2>/dev/null; }
+for mode in nothing fast_forward night_light leds_off; do
+  for pin in 0 1; do
+    start_watch $mode $pin
+    check "start with the switch on $mode at $pin: a mute from before stays, no volume call" '[ -s "$WORK/slider.state" ] && [ -e "$M/brick-muted" ] && [ ! -s "$WORK/calls" ]'
+    stop_watch
+  done
+done
+start_watch nothing 1
+echo mute >"$WORK/slider-cfg"; wait_calls 1
+echo nothing >"$WORK/slider-cfg"; wait_calls 2; sleep 0.5
+check "after such a start: Mute with the switch down mutes, back to Nothing frees the sound" '[ "$(tr "\n" " " <"$WORK/calls")" = "mute unmute " ] && [ ! -e "$M/brick-muted" ]'
+stop_watch
+start_watch mute 0; wait_calls 1; sleep 0.5
+check "start with the switch on Mute and up: the mute from before is over" '[ "$(cat "$WORK/calls")" = unmute ] && [ ! -e "$M/brick-muted" ]'
+stop_watch
 # FN switch non-mute modes (fast_forward, night_light, leds_off) release mute immediately and publish atomic state
 rm -f "$WORK/calls" "$WORK/slider.state"; put sys/class/gpio/gpio243/value 1; echo mute >"$WORK/slider-cfg"
 BRICK_SLIDER_CFG="$WORK/slider-cfg" BRICK_SLIDER_STATE="$WORK/slider.state" BRICK_SLIDER_CMD="$WORK/volume" BRICK_SLIDER_MUTED=1 "$HW" slider-watch 2>/dev/null &

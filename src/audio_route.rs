@@ -2377,6 +2377,11 @@ pub(crate) fn route_hdmi_with(
     settle_wait: Duration,
     stop: Option<&AtomicBool>,
 ) -> HdmiRouteResult {
+    // Native ALSA hosts manage their own routes, even when TV audio is set to Auto.
+    #[cfg(feature = "brick")]
+    if native_alsa_host() {
+        return HdmiRouteResult::KeptOnDevice;
+    }
     let stopped = || stop.is_some_and(|s| s.load(Ordering::Acquire));
     if !tv_sound || !dock_audio_auto || stopped() {
         return HdmiRouteResult::KeptOnDevice;
@@ -2457,7 +2462,7 @@ pub fn route_hdmi_on_dock(tv_sound: bool, dock_audio_auto: bool, reason: &str) -
     #[cfg(all(target_os = "linux", not(test)))]
     {
         #[cfg(feature = "brick")]
-        if crate::device::brick() || crate::darkos::host() {
+        if native_alsa_host() {
             return HdmiRouteResult::KeptOnDevice;
         }
         let ctl = PactlRouteControl::system(None, None);

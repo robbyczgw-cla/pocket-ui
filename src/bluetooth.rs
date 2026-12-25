@@ -71,6 +71,8 @@ pub struct Device {
     pub class: Option<u32>,
     /// The GAP appearance of a Bluetooth LE device.
     pub appearance: Option<u16>,
+    /// Vendor and product from BlueZ's Modalias; known once the device's services were read, mostly after pairing.
+    pub ids: Option<(u16, u16)>,
     pub paired: bool,
     pub trusted: bool,
     pub connected: bool,
@@ -107,9 +109,28 @@ impl Device {
         }
     }
 
-    /// The name, or the address when it has none.
+    /// The name, or the address when it has none. A Sony controller that only calls itself "Wireless Controller" is shown
+    /// as the model its Modalias tells; `name` stays what the device says.
     pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.address)
+        match (&self.name, self.ids) {
+            (Some(n), Some(ids)) if generic_name(n) => sony_model(ids).unwrap_or(n),
+            (Some(n), _) => n,
+            (None, _) => &self.address,
+        }
+    }
+}
+
+/// The name Sony gives its controllers, and others too: it does not tell which one it is.
+fn generic_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("Wireless Controller")
+}
+
+/// The Sony controllers that may call themselves just "Wireless Controller", by USB vendor and product.
+fn sony_model(ids: (u16, u16)) -> Option<&'static str> {
+    match ids {
+        (0x054c, 0x05c4 | 0x09cc) => Some("DualShock 4"),
+        (0x054c, 0x0ce6) => Some("DualSense"),
+        _ => None,
     }
 }
 
@@ -191,6 +212,14 @@ fn number(value: &str) -> Option<i64> {
     i64::from_str_radix(hex, 16).ok()
 }
 
+/// Vendor and product of a Modalias "usb:v054Cp09CCd0100" (or "bluetooth:v..."); `None` for anything else.
+fn modalias(value: &str) -> Option<(u16, u16)> {
+    let (_, ids) = value.split_once(":v")?;
+    let hex = |s: Option<&str>| s.and_then(|s| u16::from_str_radix(s, 16).ok());
+    (ids.get(4..5) == Some("p")).then_some(())?;
+    Some((hex(ids.get(..4))?, hex(ids.get(5..9))?))
+}
+
 /// The output of `bluetoothctl info <address>`; `None` for "Device ... not available" or anything unreadable.
 pub fn parse_info(out: &str) -> Option<Device> {
     let text = strip_ansi(out);
@@ -214,6 +243,7 @@ pub fn parse_info(out: &str) -> Option<Device> {
             "Alias" => alias = real_name(value, &addr),
             "Class" => d.class = number(value).and_then(|n| u32::try_from(n).ok()),
             "Appearance" => d.appearance = number(value).and_then(|n| u16::try_from(n).ok()),
+            "Modalias" => d.ids = modalias(value),
             "Icon" => d.icon = Some(value.to_string()).filter(|i| !i.is_empty()),
             "Paired" => d.paired = yes,
             "Trusted" => d.trusted = yes,
@@ -488,8 +518,9 @@ pub fn connect_with_retries(bt: &dyn Bluetooth, addr: &str, pace: Pace) -> Resul
     Err(explain(Step::Connecting, &last))
 }
 
-/// Connects or disconnects a paired device; the error in plain words. Connected by itself in the meantime counts as
-/// connected (`AlreadyConnected`, or `info` says so).
+/// Connects or disconnects a paired device; the error in plain words. What `info` says about the connection afterwards
+/// wins over a failed call: connected by itself in the meantime counts as connected (`AlreadyConnected` too), and a
+/// device that is no longer connected was disconnected, whatever this BlueZ printed.
 pub fn connect_or_disconnect(bt: &dyn Bluetooth, addr: &str, connect: bool) -> Result<(), String> {
     if connect {
         match bt.connect(addr) {
@@ -497,7 +528,10 @@ pub fn connect_or_disconnect(bt: &dyn Bluetooth, addr: &str, connect: bool) -> R
             _ => Ok(()),
         }
     } else {
-        bt.disconnect(addr).map_err(|e| explain(Step::Disconnecting, &e))
+        match bt.disconnect(addr) {
+            Err(e) if bt.info(addr).is_none_or(|d| d.connected) => Err(explain(Step::Disconnecting, &e)),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -663,7 +697,10 @@ impl Bluetooth for Bluetoothctl {
         for (addr, name) in listed {
             let stale = known.get(&addr).is_none_or(|(d, at)| {
                 let kindless = d.icon.is_none() && d.class.is_none() && d.appearance.is_none();
-                all_need_info || (kindless && at.elapsed() >= ASK_AGAIN)
+                // "Wireless Controller" without a Modalias: BlueZ learns it while pairing, so ask right after that.
+                let which = d.ids.is_none() && name.as_deref().or(d.name.as_deref()).is_some_and(generic_name);
+                let just_paired = !d.paired && sets.0.as_ref().is_some_and(|p| p.contains(&addr));
+                all_need_info || (which && just_paired) || ((kindless || which) && at.elapsed() >= ASK_AGAIN)
             });
             if stale && asked < INFO_PER_LOOK {
                 asked += 1;
@@ -724,7 +761,8 @@ impl Bluetooth for Bluetoothctl {
     }
 
     fn disconnect(&self, address: &str) -> Result<(), String> {
-        expect(self.run(&["disconnect", address], SHORT), &["Disconnection successful"])
+        // BlueZ 5.6x and older print "Successful disconnected", newer ones "Disconnection successful".
+        expect(self.run(&["disconnect", address], SHORT), &["Disconnection successful", "Successful disconnected"])
     }
 
     fn remove(&self, address: &str) -> Result<(), String> {
@@ -1110,6 +1148,60 @@ mod tests {
     }
 
     #[test]
+    fn a_sony_wireless_controller_is_shown_as_the_model_its_modalias_tells() {
+        let info = |name: &str, extra: &str| {
+            parse_info(&format!(
+                "Device 00:00:5E:00:53:20 (public)\n\tName: {name}\n\tAlias: {name}\n\tClass: 0x00002508 (9480)\n\tIcon: input-gaming\n\tPaired: yes\n{extra}"
+            ))
+            .unwrap()
+        };
+        for (alias, label) in [
+            ("usb:v054Cp05C4d0100", "DualShock 4"),
+            ("usb:v054Cp09CCd0100", "DualShock 4"),
+            ("bluetooth:v054cp09ccd0100", "DualShock 4"),
+            ("usb:v054Cp0CE6d0100", "DualSense"),
+            // Another maker's, another Sony device, and values that are none: the device's own name.
+            ("usb:v2DC8p09CCd0100", "Wireless Controller"),
+            ("usb:v054Cp0268d0100", "Wireless Controller"),
+            ("usb:v054C", "Wireless Controller"),
+            ("usb:v054Cx09CCd0100", "Wireless Controller"),
+            ("usb:v\u{e9}\u{e9}p09CC", "Wireless Controller"),
+            ("", "Wireless Controller"),
+        ] {
+            let d = info("Wireless Controller", &format!("\tModalias: {alias}\n"));
+            assert_eq!(d.label(), label, "{alias:?}");
+            assert_eq!(d.name.as_deref(), Some("Wireless Controller"), "the device's own name stays");
+            assert!(d.is_gamepad() && d.paired);
+        }
+        assert_eq!(info("Wireless Controller", "").label(), "Wireless Controller", "no Modalias yet");
+        // A name of its own, or one the player gave it, is kept.
+        for own in ["DualSense Wireless Controller", "Mum's pad"] {
+            assert_eq!(info(own, "\tModalias: usb:v054Cp0CE6d0100\n").label(), own);
+        }
+    }
+
+    /// BlueZ knows no Modalias before pairing. The list, open all the while, names the controller right after pairing and
+    /// asks no more once it knows.
+    #[test]
+    fn a_wireless_controller_gets_its_model_right_after_pairing() {
+        const SCRIPT: &str = r#"P=$(dirname "$0")/paired
+case "$*" in
+  "devices") echo "Device 00:00:5E:00:53:20 Wireless Controller" ;;
+  "devices Paired") [ ! -e $P ] || echo "Device 00:00:5E:00:53:20 Wireless Controller" ;;
+  devices*) ;;
+  info*) printf 'Device 00:00:5E:00:53:20 (public)\n\tName: Wireless Controller\n\tClass: 0x00002508 (9480)\n'
+    [ ! -e $P ] || printf '\tPaired: yes\n\tModalias: usb:v054Cp09CCd0100\n' ;;
+esac"#;
+        let (dir, prog, log) = fake_bluetoothctl("sony", SCRIPT);
+        let bt = Bluetoothctl::with(&prog, None);
+        let label = || bt.devices().unwrap()[0].label().to_string();
+        let infos = || std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.starts_with("info")).count();
+        assert_eq!((label().as_str(), label().as_str(), infos()), ("Wireless Controller", "Wireless Controller", 1));
+        std::fs::write(dir.join("paired"), "").unwrap();
+        assert_eq!((label().as_str(), label().as_str(), infos()), ("DualShock 4", "DualShock 4", 2));
+    }
+
+    #[test]
     fn info_of_nameless_noise_and_of_an_unknown_device() {
         let d = parse_info(INFO_NOISE).unwrap();
         assert_eq!(d.name, None);
@@ -1277,6 +1369,40 @@ mod tests {
         let s = stubborn(5, true);
         connect_with_retries(&s, "00:00:5E:00:53:01", quick()).unwrap();
         assert_eq!(*s.tries.lock().unwrap(), 1, "it said no, but it is connected: fine");
+    }
+
+    /// Each BlueZ's own words of success, through a stand-in `bluetoothctl`. `info` still says connected, so only the words
+    /// decide here.
+    #[test]
+    fn every_bluez_wording_of_a_disconnect_is_a_success() {
+        for (n, words) in ["Successful disconnected", "Disconnection successful"].iter().enumerate() {
+            let script = format!(
+                "case \"$*\" in\n  \"disconnect \"*) echo \"Attempting to disconnect from $2\"; echo \"{words}\" ;;\n  info*) cat $F/bluetoothctl-info-8bitdo.txt ;;\nesac"
+            );
+            let (_dir, prog, _) = fake_bluetoothctl(&format!("disconnect-{n}"), &script);
+            let bt = Bluetoothctl::with(&prog, None);
+            assert_eq!(bt.disconnect("00:00:5E:00:53:01"), Ok(()), "{words}");
+            assert_eq!(connect_or_disconnect(&bt, "00:00:5E:00:53:01", false), Ok(()), "{words}");
+        }
+    }
+
+    /// The call failed or said something unknown: whether the device is still connected decides.
+    #[test]
+    fn a_device_that_is_gone_after_a_disconnect_is_no_error() {
+        let run = |connected: &str, said: &str| {
+            let script = format!(
+                "case \"$*\" in\n  \"disconnect \"*) echo '{said}'; exit 1 ;;\n  info*) [ -z '{connected}' ] || printf 'Device 00:00:5E:00:53:01 (public)\\n\\tConnected: {connected}\\n' ;;\nesac"
+            );
+            let (_dir, prog, _) = fake_bluetoothctl(&format!("gone-{connected}"), &script);
+            connect_or_disconnect(&Bluetoothctl::with(&prog, None), "00:00:5E:00:53:01", false)
+        };
+        for said in ["Failed to disconnect: org.bluez.Error.NotConnected", "words of a later BlueZ"] {
+            assert_eq!(run("no", said), Ok(()), "{said}");
+            for still in ["yes", ""] {
+                let err = run(still, said).unwrap_err();
+                assert_eq!(err, explain(Step::Disconnecting, said), "still connected, or nobody knows");
+            }
+        }
     }
 
     #[test]
@@ -1481,7 +1607,8 @@ esac"#;
         let bt = Bluetoothctl::with(&stuck, None);
         let t0 = Instant::now();
         let err = toggle_in_game(&bt, "A0:5A:5D:11:22:33", false, true, |_, _| panic!("nothing went"), || panic!("nothing moved")).unwrap_err();
-        assert!(t0.elapsed() < SHORT + Duration::from_secs(3), "{:?}", t0.elapsed());
+        // The disconnect's own end, then one bounded look at whether the device is still connected.
+        assert!(t0.elapsed() < SHORT + ASK + Duration::from_secs(3), "{:?}", t0.elapsed());
         assert_eq!(err, "It did not answer. Switch the device off instead.");
     }
 }

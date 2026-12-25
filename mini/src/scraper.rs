@@ -822,7 +822,7 @@ impl Scraper {
             State::Working { done, total, .. } => format!("{done} / {total}"),
             State::NoWifi => t("Waits for Wi-Fi"),
             _ => match account(data_dir) {
-                Some(l) => l.user,
+                Some(l) => l.user.clone(),
                 None => t("Guest"),
             },
         }
@@ -947,9 +947,9 @@ mod tests {
         std::fs::write(d.join(ACCOUNT_FILE), r#"{"user": "robo", "password": ""}"#).unwrap();
         assert!(account(&d).is_none(), "no password: guest");
         std::fs::write(d.join(ACCOUNT_FILE), r#"{"user": " robo ", "password": "pw"}"#).unwrap();
-        assert_eq!(account(&d).map(|l| l.user), Some("robo".to_string()));
+        assert_eq!(account(&d).map(|l| l.user.clone()), Some("robo".to_string()));
         sc::save_login(&d, &sc::Login { user: "big".into(), password: "pw2".into() }).unwrap();
-        assert_eq!(account(&d).map(|l| l.user), Some("big".to_string()));
+        assert_eq!(account(&d).map(|l| l.user.clone()), Some("big".to_string()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

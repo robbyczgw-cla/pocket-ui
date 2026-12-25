@@ -346,6 +346,52 @@ fn every_first_start_step_offers_its_a_pill_to_a_finger_on_android() {
     assert!(!linux.lines().any(|l| l.ends_with("Button(East)")), "the Linux welcome stays pad only:\n{linux}");
 }
 
+/// Two pages a pad's cursor walks have touch areas of their own: the pairing code of another Pocket (a box away moves there,
+/// the box in use counts up and down) and the name of a Curator shelf (every key of the keyboard).
+#[test]
+fn the_pairing_code_and_a_shelf_s_name_can_be_entered_by_touch() {
+    let card = Card::new();
+    let hits = card.dir.path().join("hits.txt");
+    let targets = |state: &str| -> Vec<(Vec<i32>, String)> {
+        let _ = std::fs::remove_file(&hits);
+        card.paint_with_hits(state, true, "en", Some(&hits));
+        let lines = std::fs::read_to_string(&hits).unwrap();
+        lines
+            .lines()
+            .map(|l| {
+                let v: Vec<&str> = l.splitn(5, ' ').collect();
+                (v[..4].iter().map(|n| n.parse().unwrap()).collect(), v[4].to_string())
+            })
+            .collect()
+    };
+    let code = targets("pockets:code");
+    let of = |b: &str| code.iter().filter(|(_, t)| t.contains(b)).map(|(r, _)| r.clone()).collect::<Vec<_>>();
+    let (up, down) = (of("(Up)"), of("(Down)"));
+    assert_eq!((up.len(), down.len()), (1, 1), "the digit in use counts both ways: {code:?}");
+    assert!(up[0][0] == down[0][0] && up[0][1] + up[0][3] == down[0][1], "up is the box's upper half: {code:?}");
+    let boxes = code.iter().filter(|(r, _)| r[1] == up[0][1]).count();
+    assert_eq!(boxes, 6, "every digit has its box: {code:?}");
+    assert!(code.iter().any(|(_, t)| t == "Button(East)"), "A pairs: {code:?}");
+
+    let name = targets("curator:save");
+    assert_eq!(name.iter().filter(|(_, t)| t.starts_with("Key(")).count(), 45, "every key: {name:?}");
+    assert!(name.iter().any(|(_, t)| t == "Button(Start)"), "START saves: {name:?}");
+}
+
+/// A long list scrolled down still takes only an upward or downward swipe: how far it had scrolled used to count as the
+/// distance between columns, so a finger that drifted sideways ran through the rows.
+#[test]
+fn a_scrolled_settings_list_is_not_swiped_sideways() {
+    let card = Card::new();
+    let hits = card.dir.path().join("hits.txt");
+    card.paint_with_hits("controllers:14:device=rg35xx-plus", true, "en", Some(&hits));
+    let lines = std::fs::read_to_string(&hits).unwrap();
+    let first = lines.lines().find_map(|l| l.split_once("Row(")?.1.strip_suffix(')')?.parse::<usize>().ok());
+    assert!(first.is_some_and(|i| i > 0), "the list is scrolled:\n{lines}");
+    let pitch: Vec<i32> = lines.lines().find_map(|l| l.strip_suffix(" Pitch")).unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!(pitch[0] == 0 && pitch[1] > 0, "steps by a swipe up or down only: {pitch:?}");
+}
+
 /// Settings › Controls › Buttons on Android: Button symbols and Game buttons (where A sits in games), no Button layout (Android's
 /// A confirms in the menus). Right on Game buttons steps Auto → Xbox and keeps it in settings.json, where the player reads it.
 /// Linux has no Game buttons row (pocket-core reads Linux pads by place).

@@ -133,8 +133,11 @@ enable() {
   ramp 'digital volume' "$(volume_raw "$pct")" 63 || return 1
   bt || :
 }
+# The codec refused: silent until the next restore or resume tries again. A mute by the switch leaves the file empty.
+refused() { echo refused >"$STATE/brick-muted"; silence; }
+retry_refused() { [ "$(cat "$STATE/brick-muted" 2>/dev/null)" != refused ] || rm -f "$STATE/brick-muted"; }
 safe_enable() {
-  enable || { : >"$STATE/brick-muted"; silence; return 1; }
+  enable || { refused; return 1; }
 }
 remember() {
   # Detect the actual OTA predecessor, including an earlier curve-3 package.
@@ -198,6 +201,7 @@ case "${1:-}" in
   restore)
     [ "${POCKETUI_DEVICE:-}" != smartpros ] || speaker 1
     migrate || exit 1
+    retry_refused
     sync_slider_mute
     safe_enable
     ;;
@@ -207,6 +211,7 @@ case "${1:-}" in
     ;;
   resume)
     migrate || exit 1
+    retry_refused
     sync_slider_mute
     safe_enable
     ;;
@@ -230,10 +235,10 @@ case "${1:-}" in
     if [ "$pct" -eq 0 ]; then silence
     elif [ "$old" -eq 0 ]; then safe_enable
     elif [ "${POCKETUI_DEVICE:-}" = smartpros ]; then
-      a523_dac "$(a523_raw "$pct")" || { : >"$STATE/brick-muted"; silence; exit 1; }
+      a523_dac "$(a523_raw "$pct")" || { refused; exit 1; }
       bt || :
     else
-      ramp 'digital volume' "$(volume_raw "$pct")" 63 || { : >"$STATE/brick-muted"; silence; exit 1; }
+      ramp 'digital volume' "$(volume_raw "$pct")" 63 || { refused; exit 1; }
       bt || :
     fi
     ;;

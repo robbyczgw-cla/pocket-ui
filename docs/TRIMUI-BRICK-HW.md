@@ -39,7 +39,7 @@ LED tests are light: not while the owner sleeps.
 ## F1/F2 assignment scope
 
 F1/F2 select global system shortcuts in **Settings > Controls > Lights & buttons**, not console buttons.
-`brick-keys.json` is loaded by pocket-core when a game starts; changed in-game core actions (Quick save, Quick load, Fast-forward, Rewind, Switch Look, Screenshot) apply on the next launch, while pocket-ui actions (LEDs on/off, Night light, Quick settings, Recent games, Pause menu, Favourites, Search) take effect right away.
+`brick-keys.json` is loaded by pocket-core when a game starts; changed in-game core actions (Quick save, Quick load, Fast-forward, Rewind, Switch Look, Screenshot) apply on the next launch, while pocket-ui actions (LEDs on/off, Night light, Brightness, Quick settings, Settings, Recent games, Pause menu, Favourites, Search) take effect right away.
 Nothing disables the shortcut without passing the key to the core. `controls::Mapping` and controller layouts cover the
 16 RetroPad buttons only. mGBA and every other hosted core have the same boundary. The Controls page explains it;
 Controller setup receives F1/F2 before merging input and ends capture with that explanation instead of silently waiting
@@ -99,6 +99,8 @@ volume ramps digital attenuation in single ticks to 63, then sets DAC 0. Before 
 sets attenuation 63 and DAC 0, enables them, waits, sets DAC 160, then ramps to the saved target.
 Normal nonzero steps leave DAC and switches alone. The default ramp delay is 4 ms per raw tick;
 scheduler/ALSA overhead adds to it. `amixer --stdin` keeps one ALSA handle for the whole fade, avoiding a process per tick; the endpoint is checked afterwards. Bluetooth ramps at most five softvol ticks (1 dB) per write.
+At its start `slider-watch` acts only when the switch is set to Mute; set to anything else it leaves a mute from before
+alone. When the codec refuses to switch on, `brick-muted` holds `refused`, and the next restore or resume tries again.
 The first restore reads the physical slider before enabling outputs. A repeated unmute does no writes.
 
 The vendor kernel resets DAC volume on PCM open; DAC 0 alone is therefore insufficient to enforce

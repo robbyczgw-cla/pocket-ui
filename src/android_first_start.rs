@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::android_volumes::is_card;
 use crate::play_route::{Phone, PhoneApp};
 
 /// What a host lets this module see of its folders: the names in a folder and whether each is a folder. None: it is not
@@ -109,6 +110,10 @@ impl FoundFolder {
 /// The storage volume of a path ("primary" for internal storage's `emulated/0`, "1234-ABCD" for a card) and the path
 /// under it, wherever the storage folder is (`/storage` on a device, a test's folder elsewhere).
 fn volume_and_inner(path: &Path) -> Option<(String, String)> {
+    // A card under a label, or mounted outside /storage: known by what Android reported.
+    if let Some(known) = crate::android_volumes::split(path) {
+        return Some(known);
+    }
     let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let join = |from: usize| parts.get(from..).map(|p| p.join("/")).unwrap_or_default();
     for i in 0..parts.len() {
@@ -131,19 +136,11 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// A storage volume's name on a card: "1234-ABCD" (FAT, exFAT).
-fn is_card(volume: &str) -> bool {
-    let b = volume.as_bytes();
-    b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_hexdigit())
-}
-
 /// Any card's or drive's volume under /storage: "1234-ABCD", or a longer id (an ext4 or NTFS card's UUID, the long names
 /// AYN's and Retroid's Android give a card that isn't FAT; Discord #testers 05.12.2026, an Odin 2 Portal and a Thor "won't
 /// detect my SD cards"). Not `emulated` (internal storage) or `self`.
 fn is_volume(volume: &str) -> bool {
-    // An ext4 UUID has dashes, an NTFS serial is 16 hex digits without; at least 8 hex digits either way ("--------" is none).
-    is_card(volume)
-        || ((8..=36).contains(&volume.len()) && volume.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') && volume.bytes().filter(u8::is_ascii_hexdigit).count() >= 8)
+    crate::android_volumes::listed_name(volume)
 }
 
 /// The folder named `name` (any case) in `dir`.
@@ -218,10 +215,14 @@ fn systems_in(disk: &dyn Disk, dir: &Path, can_read: bool) -> Vec<(&'static str,
 /// volume in the order of `PLACES`. `can_read`: the files there can be read (All files access, or storage read before
 /// Android 11); without it only the system folders are known.
 pub fn find_game_folders(disk: &dyn Disk, storage: &Path, can_read: bool) -> Vec<FoundFolder> {
+    find_game_folders_with(disk, storage, &[], can_read)
+}
+
+/// [`find_game_folders`], also on the removable volumes Android `reported` (a /storage that can't be listed, a card under a
+/// label).
+pub fn find_game_folders_with(disk: &dyn Disk, storage: &Path, reported: &[PathBuf], can_read: bool) -> Vec<FoundFolder> {
     let mut volumes: Vec<(PathBuf, bool)> = vec![(storage.join("emulated/0"), false)];
-    let mut cards: Vec<String> = card_volumes(disk, storage);
-    cards.sort();
-    volumes.extend(cards.into_iter().map(|c| (storage.join(c), true)));
+    volumes.extend(card_volumes(disk, storage, reported).into_iter().map(|c| (c, true)));
     let mut found: Vec<FoundFolder> = Vec::new();
     for (volume, card) in volumes {
         let mut places: Vec<(PathBuf, bool)> = Vec::new();
@@ -270,9 +271,14 @@ pub fn find_game_folders(disk: &dyn Disk, storage: &Path, can_read: bool) -> Vec
     found
 }
 
-/// The cards and drives under `storage` (`is_volume`), in name order.
-fn card_volumes(disk: &dyn Disk, storage: &Path) -> Vec<String> {
-    let mut cards: Vec<String> = disk.list(storage).unwrap_or_default().into_iter().filter(|(n, d)| *d && is_volume(n)).map(|(n, _)| n).collect();
+/// The cards and drives under `storage` (`is_volume`) and those Android `reported`, each once, in name order.
+fn card_volumes(disk: &dyn Disk, storage: &Path, reported: &[PathBuf]) -> Vec<PathBuf> {
+    let mut cards: Vec<PathBuf> = disk.list(storage).unwrap_or_default().into_iter().filter(|(n, d)| *d && is_volume(n)).map(|(n, _)| storage.join(n)).collect();
+    for r in reported {
+        if !cards.iter().any(|c| c.file_name() == r.file_name()) {
+            cards.push(r.clone());
+        }
+    }
     cards.sort();
     cards
 }
@@ -568,9 +574,10 @@ static FACTS: std::sync::RwLock<Option<Facts>> = std::sync::RwLock::new(None);
 
 /// Looks at the device's folders (on the caller's thread: a few hundred folder reads at most) and keeps what it found.
 pub fn look(storage: &Path, can_read: bool) -> Facts {
-    let folders = find_game_folders(&RealDisk, storage, can_read);
+    let reported = crate::android_volumes::reported();
+    let folders = find_game_folders_with(&RealDisk, storage, &reported, can_read);
     let roots: Vec<PathBuf> = folders.iter().map(|f| f.path.clone()).collect();
-    let cards = card_volumes(&RealDisk, storage).len();
+    let cards = card_volumes(&RealDisk, storage, &reported).len();
     let facts = Facts { bios: bios_names(&RealDisk, &roots), folders: Some(folders), can_read, cards };
     *FACTS.write().unwrap_or_else(|e| e.into_inner()) = Some(facts.clone());
     facts
@@ -688,11 +695,11 @@ mod tests {
         assert_eq!(paths, ["/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab/roms", "/storage/ABCD-1234/Retro/roms"], "{found:?}");
         assert!(found.iter().all(|f| f.card && !f.usual), "offered, never read without asking: {found:?}");
         assert_eq!(found[1].row(), "1 game in Retro/roms on the SD card");
-        assert_eq!(card_volumes(&disk, Path::new("/storage")), ["7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab", "ABCD-1234"]);
+        assert_eq!(card_volumes(&disk, Path::new("/storage"), &[]), [Path::new("/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab"), Path::new("/storage/ABCD-1234")]);
         // A card with nothing but photos: no games folder, but the card is seen.
         let photos = FakeDisk::with(&["/storage/ABCD-1234/DCIM/photo.jpg"]);
         assert!(find_game_folders(&photos, Path::new("/storage"), true).is_empty());
-        assert_eq!(card_volumes(&photos, Path::new("/storage")).len(), 1);
+        assert_eq!(card_volumes(&photos, Path::new("/storage"), &[]).len(), 1);
         assert!(!is_volume("emulated") && !is_volume("self") && !is_volume("knox-emulated") && is_volume("ABCD-1234"));
         assert!(is_volume("0123456789ABCDEF"), "an NTFS card's serial, no dash");
         assert!(!is_volume("--------") && !is_volume("abc-def"), "no id");
@@ -700,6 +707,20 @@ mod tests {
         let plain = FakeDisk::with(&["/storage/9c1f2e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/ROMs/gba/Golden Sun.gba"]);
         let found = find_game_folders(&plain, Path::new("/storage"), true);
         assert!(found.len() == 1 && found[0].usual && found[0].card, "{found:?}");
+    }
+
+    /// The first start sees a card Android reports although /storage can't be listed, or although its name is a label.
+    #[test]
+    fn a_card_android_reports_is_looked_through() {
+        let mut disk = FakeDisk::with(&["/storage/SDCARD1/Emulation/roms/gba/A.gba", "/storage/1234-ABCD/ROMs/snes/B.sfc", "/mnt/ext/CARD/ROMs/nes/C.nes"]);
+        disk.dirs.remove(Path::new("/storage"));
+        let reported = ["/storage/SDCARD1", "/storage/1234-ABCD", "/mnt/ext/CARD"].map(PathBuf::from);
+        assert!(find_game_folders(&disk, Path::new("/storage"), true).is_empty(), "the listing alone finds nothing");
+        let found = find_game_folders_with(&disk, Path::new("/storage"), &reported, true);
+        let paths: Vec<String> = found.iter().map(|f| f.path.display().to_string()).collect();
+        assert_eq!(paths, ["/mnt/ext/CARD/ROMs", "/storage/1234-ABCD/ROMs", "/storage/SDCARD1/Emulation/roms"]);
+        assert!(found.iter().all(|f| f.card));
+        assert_eq!(card_volumes(&disk, Path::new("/storage"), &reported).len(), 3);
     }
 
     #[test]

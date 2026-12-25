@@ -1,6 +1,6 @@
 #!/bin/sh
-# pocket-ui on BaseOS with two cards: runs from BaseOS's rcS (the SD card image's hook, installed as
-# /usr/share/baseos/pocket-cards.sh), right after rcS mounted the frontend card on /mnt/sdcard and before anything starts.
+# pocket-ui on BaseOS with two cards: runs before the frontend (the SD card image's hook, installed as
+# /usr/share/baseos/pocket-cards.sh), right after BaseOS mounted the frontend card on /mnt/sdcard and before anything starts.
 #
 # BaseOS mounts a readable TF2 on /mnt/sdcard whenever one is in, also a card that holds only games: then there is no
 # frontend on /mnt/sdcard and BaseOS waits with "ADD FRONTEND TO SD CARD", while pocket-ui sits unused on TF1. This hook keeps
@@ -25,12 +25,37 @@ UMOUNT=${POCKET_CARDS_UMOUNT:-/bin/umount}
 SEED=${POCKET_CARDS_SEED:-/usr/share/baseos/pocket-seed.tgz}
 SEEDED=${POCKET_CARDS_SEEDED:-/data/pocket-seed/installed}
 
-say() { up=; read -r up _ </proc/uptime 2>/dev/null || :; echo "${up:-?} pocket-ui cards: $*"; }
-# rcS's own options: FAT32 read-write, else exFAT, else auto.
-mount_card() { # device, folder
-  "$MOUNT" -t vfat -o rw,utf8,noatime,shortname=mixed "$1" "$2" 2>/dev/null ||
-    "$MOUNT" -t exfat -o rw,noatime "$1" "$2" 2>/dev/null ||
-    "$MOUNT" -t auto -o rw,noatime "$1" "$2" 2>/dev/null
+say() {
+  up=; read -r up _ </proc/uptime 2>/dev/null || :
+  line="${up:-?} pocket-ui cards: $*"
+  if [ -n "${POCKET_CARDS_LOG:-}" ]; then
+    printf '%s\n' "$line" 2>/dev/null >>"$POCKET_CARDS_LOG" || :
+  else
+    echo "$line"
+  fi
+}
+
+# Only stop the player reading TF1's start sound. Its parent releases the mount.
+release_system() {
+  for tick in 1 2 3 4; do
+    grep -q ' /mnt/system ' "$MOUNTS" || return 0
+    if [ "$tick" = 4 ]; then
+      for proc in "${POCKET_CARDS_PROC:-/proc}"/[0-9]*; do
+        [ -r "$proc/comm" ] && read -r name <"$proc/comm" && [ "$name" = aplay ] || continue
+        tr '\000' '\n' <"$proc/cmdline" | grep -Fxq /mnt/system/startup_sound.wav || continue
+        kill -TERM "${proc##*/}" 2>/dev/null || :
+      done
+    fi
+    "${POCKET_CARDS_SLEEP:-/bin/sleep}" 1
+  done
+  ! grep -q ' /mnt/system ' "$MOUNTS"
+}
+
+# The vendor exFAT driver can damage FAT32 even if the VFAT mount failed.
+mount_card() { # device, folder, optional access
+  "$MOUNT" -t vfat -o "${3:-rw},utf8,noatime,shortname=mixed" "$1" "$2" 2>/dev/null ||
+    { cmp -s -n 53 "$1" /dev/zero 11 &&
+      "$MOUNT" -t exfat -o "${3:-rw},noatime" "$1" "$2" 2>/dev/null; }
 }
 # BaseOS's frontend order (frontend-session), its installer triggers included: a card with any of them is a frontend card.
 has_frontend() { # folder
@@ -45,20 +70,20 @@ ours() { # folder: pocket-ui's launcher, or the image's install of it still to c
   { [ -f "$1/pocket-ui/app/start.sh" ] && grep -q pocket-ui "$1/System/launch_frontend.sh" 2>/dev/null; } ||
     { [ -f "$SEED" ] && [ ! -e "$SEEDED" ] && ! has_frontend "$1"; }
 }
-# A 2-partition ROCKNIX SD card has KERNEL or SYSTEM on p1 (and no BaseOS frontend) plus ext4 storage on p2.
+# A 2-partition ROCKNIX SD card has KERNEL or SYSTEM regular files on p1 (and no BaseOS frontend) plus ext4 storage on p2.
+# Use -f (never -e): FAT32 and exFAT are case-insensitive, so a System/ directory on a regular TF2 games card must never match SYSTEM.
 is_rocknix_boot() { # p1 folder
-  [ -e "$1/KERNEL" ] || [ -e "$1/SYSTEM" ]
+  [ -f "$1/KERNEL" ] || [ -f "$1/SYSTEM" ]
 }
 # The ROCKNIX boot partition back in BaseOS's place: read-only, nothing may be written beside its KERNEL and SYSTEM.
 mount_boot_ro() { # device, folder
-  "$MOUNT" -t vfat -o ro,utf8,noatime,shortname=mixed "$1" "$2" 2>/dev/null ||
-    "$MOUNT" -t auto -o ro,noatime "$1" "$2" 2>/dev/null
+  mount_card "$1" "$2" ro
 }
 # ROCKNIX's p1 off the games folder for good when nothing takes its place and it did not turn read-only: mounted again
 # read-only, else gone, else covered by an empty read-only folder.
 never_writable() {
   [ -n "$writable" ] || return 0
-  if "$UMOUNT" "$SD" 2>/dev/null || "$UMOUNT" -l "$SD" 2>/dev/null; then
+  if "$UMOUNT" "$SD" 2>/dev/null; then
     mount_boot_ro "$TF2" "$SD" || say "ROCKNIX TF2 did not mount again read-only"
   else
     "$MOUNT" -t tmpfs -o ro,size=4k pocket-none "$SD" 2>/dev/null || say "$SD could not be covered"
@@ -71,7 +96,20 @@ drop_storage() {
 }
 
 rm -f "$MARK" "$ROCKNIX_MARK"
-# Only when TF2 is the card BaseOS chose (not with one card, not in USB storage mode, where nothing is mounted).
+# BaseOS only tries FAT and exFAT. Ask the two Linux drivers explicitly.
+if grep -q "^$TF1 $SD " "$MOUNTS"; then
+  [ -b "$TF2" ] || [ -f "$TF2" ] || exit 0
+  grep -q "^$TF2 " "$MOUNTS" && exit 0
+  mkdir -p "$DIR" || exit 0
+  if "$MOUNT" -t ext4 -o rw,noatime "$TF2" "$DIR" 2>/dev/null ||
+     "$MOUNT" -t f2fs -o rw,noatime "$TF2" "$DIR" 2>/dev/null; then
+    echo "$DIR" >"$MARK"
+    say "TF2 mounted beside TF1 at $DIR"
+  else
+    rmdir "$DIR" 2>/dev/null || :
+  fi
+  exit 0
+fi
 grep -q "^$TF2 $SD " "$MOUNTS" 2>/dev/null || exit 0
 has_frontend "$SD" && exit 0
 # ROCKNIX's p1 turns read-only before anything else is tried: whatever fails from here on, nothing is written beside its
@@ -83,6 +121,11 @@ if is_rocknix_boot "$SD"; then
 fi
 [ -b "$TF1" ] || [ -n "${POCKET_CARDS_TEST:-}" ] || { never_writable; exit 0; }
 
+if ! release_system; then
+  say "TF1 still busy on /mnt/system: cards left as BaseOS chose"
+  never_writable
+  exit 0
+fi
 mkdir -p "$PEEK" || { never_writable; exit 0; }
 if ! mount_card "$TF1" "$PEEK"; then
   say "TF2 has no frontend, and TF1 ($TF1) does not mount: cards left as BaseOS chose"
@@ -117,12 +160,9 @@ if [ -n "$rocknix" ]; then
       rmdir "$PEEK" 2>/dev/null || :
       exit 0
     fi
-    # A file open for writing keeps it writable: off the tree at once then, and TF1 takes its place below.
-    say "ROCKNIX TF2 ($SD) is busy and does not turn read-only: taken off"
-    if ! "$UMOUNT" -l "$SD" 2>/dev/null; then
-      stuck=1
-      say "ROCKNIX TF2 does not come off $SD either: TF1 goes over it"
-    fi
+    # Cover the busy partition. A detached mount could still be writable.
+    stuck=1
+    say "ROCKNIX TF2 is busy and writable: TF1 goes over it"
   fi
   if ! "$MOUNT" --move "$PEEK" "$SD" 2>/dev/null; then
     "$UMOUNT" "$PEEK" 2>/dev/null || :

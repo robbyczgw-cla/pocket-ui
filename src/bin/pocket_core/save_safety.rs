@@ -179,6 +179,52 @@ fn save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card() {
     });
 }
 
+/// Core options that need a new start (`quit relaunch`, `core_reload`): the game ends only with its moment on the card, which the
+/// new start goes on from. A card that refuses it, Hardcore, or a moment the freeze guard keeps leave the game as it is,
+/// paused, for pocket-ui to give back.
+#[test]
+fn save_safety_quit_relaunch_ends_only_with_a_moment_to_come_back_to() {
+    child("save_safety_quit_relaunch_ends_only_with_a_moment_to_come_back_to", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
+        let mut app = app(root);
+        let auto = slots::auto_path(&app.states);
+        std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
+        assert!(!app.end_session(Quit::Relaunch), "the game ended under a save that failed");
+        assert!(app.paused);
+        assert!(!receipt().saved() && receipt().alive, "{:?}", receipt());
+        app.early = Some("resume".into());
+        app.handle_commands();
+        assert!(!app.paused, "the menu's Continue plays on in the same core");
+        std::fs::remove_dir(&auto).unwrap();
+        // Hardcore loads no moment at a start: ending here would throw away what was played since the last in-game save.
+        app.hardcore = true;
+        assert!(!app.end_session(Quit::Relaunch));
+        assert!(!receipt().saved() && receipt().alive, "{:?}", receipt());
+        assert!(!auto.exists(), "nothing written in Hardcore");
+        app.hardcore = false;
+        assert!(app.end_session(Quit::Relaunch));
+        assert!(receipt().saved() && !receipt().alive, "{:?}", receipt());
+        assert!(auto.is_file(), "the moment the new start goes on from");
+    });
+}
+
+/// The same for a core that gives no state: nothing would bring the player back, so the game stays.
+#[test]
+fn save_safety_quit_relaunch_keeps_a_core_that_gives_no_state() {
+    child("save_safety_quit_relaunch_keeps_a_core_that_gives_no_state", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        std::env::set_var("POCKET_SAVE_REFUSE", "1");
+        let mut app = app(root);
+        assert!(!app.end_session(Quit::Relaunch), "ended without a moment");
+        let r = exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
+        assert!(!r.saved() && r.alive, "{r:?}");
+        assert!(app.paused && !slots::auto_path(&app.states).exists());
+    });
+}
+
 /// A battery save the card took but gives back cut short (review of the exit receipt): before, its bytes counted as
 /// written, so no flush or quit wrote it again while the game didn't change it, and every power off kept refusing. Now
 /// the next quit writes it again, whole, and confirms it.

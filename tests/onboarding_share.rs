@@ -308,6 +308,18 @@ fn update_tour_0_10_0_pages_fill_every_screen_and_keep_every_line() {
 /// A page of an update tour: its name, its `--snapshot` state, and the ids its "Also new" lists.
 type TourPage = (&'static str, String, Option<Vec<&'static str>>);
 
+/// Whether the app offers feature `id` on `device` as the snapshots here run it. A Brick is NextUI's card without the GPU's
+/// picture path (nothing answers for `pocket-fb` here), so it has no Web companion card and no Screen frames.
+fn offered(id: &str, device: &str, android: bool) -> bool {
+    #[cfg(feature = "brick")]
+    if !android {
+        let d = pocket_ui::device::from_override(device);
+        return pocket_ui::features::available_with(&d, false, true).any(|(_, f)| f.id == id);
+    }
+    let _ = device;
+    pocket_ui::features::available_in(true, false, android).any(|(_, f)| f.id == id)
+}
+
 /// Every page `cases` names (by Android's profile) on each screen of this build, in both type styles, English and German,
 /// Normal and Large: it fills the screen, nothing overlaps or is cut, and "Also new" shows every line in Normal text. What is wrong.
 fn tour_page_faults(release: &str, cases: impl Fn(bool) -> Vec<TourPage>) -> Vec<String> {
@@ -355,10 +367,17 @@ fn tour_page_faults(release: &str, cases: impl Fn(bool) -> Vec<TourPage>) -> Vec
                         bad.push(format!("{what}: a line cut with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
                     }
                     if let Some(ids) = also_ids {
+                        let (ids, left_out): (Vec<&str>, Vec<&str>) = ids.iter().partition(|id| offered(id, device, *android));
                         let all = squeezed(&shown);
                         let l = pocket_ui::i18n::Lang::from_locale(lang);
                         let (mut with_line, mut without_line) = (Vec::new(), Vec::new());
-                        for id in ids {
+                        let title_of = |id: &str| pocket_ui::i18n::tr_in(l, pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap().title);
+                        for id in left_out {
+                            if all.contains(&squeezed(&title_of(id))) {
+                                bad.push(format!("{what}: {} is listed, but this device has no such page", title_of(id)));
+                            }
+                        }
+                        for id in &ids {
                             let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == *id).unwrap();
                             let title = pocket_ui::i18n::tr_in(l, f.title);
                             let mut line = pocket_ui::i18n::tr_in(l, pocket_ui::features::line_in(f, *android));
@@ -421,10 +440,10 @@ fn update_tour_0_12_0_pages_fill_every_screen_and_keep_every_line() {
 #[test]
 fn update_tour_1_0_0_pages_fill_every_screen_and_keep_every_line() {
     let bad = tour_page_faults("1.0", |android| {
-        let there = |id: &&str| pocket_ui::features::available_in(true, false, android).any(|(_, f)| f.id == *id);
         let own: &[&'static str] = if android { &["dock_mode_100"] } else { &["migrate_100", "ambient_leds_100"] };
         own.iter().flat_map(|own| {
-            let also: Vec<&'static str> = ["box_backs_100", "cabinet_art_100", "custom_themes_100", "mystery_box_100", "pixel_looks_100", own].into_iter().filter(there).collect();
+            // The state names all of them, as the tour's own list does: the App leaves out what the device has no page for.
+            let also: Vec<&'static str> = vec!["box_backs_100", "cabinet_art_100", "custom_themes_100", "mystery_box_100", "pixel_looks_100", own];
             let all = format!("tour-new:look_100,pocket_tv_100,{}", also.join(","));
             vec![
                 ("look-first", format!("{all}:llll"), None),

@@ -675,7 +675,10 @@ static int slider_watch(void) {
         seq++;
         publish_slider_state(state_path, active, seq);
       }
-      int want_mute = slider_is_mute() ? active : 0;
+      int is_mute = slider_is_mute();
+      int want_mute = is_mute ? active : 0;
+      /* At the start a switch that does something else says nothing about the sound: a mute from before stays. */
+      if (last_mute == -2 && !is_mute) last_mute = 0;
       if (want_mute != last_mute) {
         char line[700];
         snprintf(line, sizeof line, "%s %s", cmd, want_mute ? "mute" : "unmute");

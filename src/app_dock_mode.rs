@@ -57,26 +57,21 @@ impl Row {
     }
 }
 
-fn rows(android: bool) -> &'static [Row] {
-    if android {
-        &[
-            Row::AutoDock,
-            Row::ExternalP1,
-            Row::CouchText,
-            Row::TvTheme,
-            Row::TvFrames,
-            Row::SafeMargin,
-        ]
+fn rows() -> &'static [Row] {
+    const ROWS: &[Row] = &[
+        Row::AutoDock,
+        Row::ExternalP1,
+        Row::CouchText,
+        Row::TvTheme,
+        Row::TvFrames,
+        Row::SafeMargin,
+        Row::Audio,
+    ];
+    // Android and BaseOS route audio themselves. Only offer the PipeWire policy where it applies.
+    if pocket_ui::device::android_profile() || pocket_ui::device::baseos_host() {
+        &ROWS[..ROWS.len() - 1]
     } else {
-        &[
-            Row::AutoDock,
-            Row::ExternalP1,
-            Row::CouchText,
-            Row::TvTheme,
-            Row::TvFrames,
-            Row::SafeMargin,
-            Row::Audio,
-        ]
+        ROWS
     }
 }
 
@@ -205,7 +200,7 @@ impl App {
 
     /// Handles input on Settings › Screen & sound › TV dock mode.
     pub(crate) fn dock_mode_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
-        let list = rows(pocket_ui::device::android_profile());
+        let list = rows();
         let sel = sel.min(list.len() - 1);
         let forward = match b {
             Button::Up => return Some(SettingsPage::DockMode((sel + list.len() - 1) % list.len())),
@@ -284,7 +279,7 @@ impl App {
         let (pad, row, font) = (NU_PAD, pocket_ui::type_scale::row(66, 36), 36u32);
         self.sheet_header(c, SETTINGS_NAME);
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
-        let list = rows(pocket_ui::device::android_profile());
+        let list = rows();
         let sel = sel.min(list.len() - 1);
 
         let hints: &[(&str, &str)] = &[("B", "Back"), ("< >", "Change")];
@@ -323,7 +318,7 @@ impl App {
                 self.hits.button(Area::new(vx - aw + 24, y, aw, row), Button::Right);
             }
         }
-        self.hits.list(sel, list.len(), scroll as f32, row as f32);
+        self.hits.list(sel, list.len(), 0.0, row as f32);
 
         pocket_ui::kit::footer_text(c, &mut self.text, desc, hints_at, 4, pal().text);
         self.nu_hints(c, hints);
@@ -398,5 +393,34 @@ impl App {
             return true;
         }
         false
+    }
+}
+
+#[cfg(all(test, feature = "brick"))]
+#[test]
+fn dock_mode_settings_on_framebuffer_hosts() {
+    use super::app_settings_groups::{group_of, rows as settings_rows};
+
+    const CHILD: &str = "POCKETUI_TEST_DOCK_SETTINGS";
+    if std::env::var_os(CHILD).is_some() {
+        let fb = br#"[{"name":"FB-0","active":true,"current_mode":{"width":1280,"height":720}}]"#;
+        assert!(pocket_ui::display_out::Screens::from_outputs(pocket_ui::display_out::parse_outputs(fb)).shown_tv().is_none());
+        let row = super::settings_row(SETTINGS_NAME);
+        let baseos = std::env::var("POCKETUI_HOST").as_deref() == Ok("baseos");
+        assert_eq!(settings_rows(group_of(row)).contains(&row), baseos);
+        if baseos {
+            assert!(rows().contains(&Row::ExternalP1));
+            assert!(!rows().contains(&Row::Audio), "BaseOS handles TV audio itself");
+        }
+        return;
+    }
+    for (host, device) in [("baseos", "rg35xx-sp"), ("darkos", "darkos-rgb30"), ("", "brick")] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "app_dock_mode::dock_mode_settings_on_framebuffer_hosts"])
+            .env(CHILD, "1").env("POCKETUI_HOST", host).env("POCKETUI_DEVICE", device)
+            .env_remove("POCKETUI_TV_OUTPUT")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{device}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
     }
 }

@@ -363,6 +363,10 @@ impl App {
                     self.request_redraw();
                     return true;
                 }
+                // Restart pocket-ui: games copied onto the card since are found, as after the power menu's (`take_restart`).
+                if c == rescue::Choice::RestartUi {
+                    pocket_ui::library_cache::forget_dir_scans(&self.data_dir);
+                }
                 // Android's handheld view restarts through Android: the view ends as it always ends and opens again
                 // (`HandheldActivity.restartView`, `RestartView`); an exit code means nothing there.
                 if c == rescue::Choice::RestartUi && pocket_ui::device::android_profile() {

@@ -355,14 +355,13 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     if matches!(SETTINGS[i].1, Opens::Setup(Only::Wifi)) && pocket_ui::wifi::connman_only() {
         return "Set up in EmulationStation. Shows whether it is connected.";
     }
-    // A handheld without Wi-Fi of ours (`device::no_own_wifi`, also the dArkOS port): its first start has no Wi-Fi step, its Add games
-    // no file sharing.
-    if pocket_ui::device::no_own_wifi() {
-        match SETTINGS[i].1 {
-            Opens::FirstStart => return "Re-run setup for language, games and look. Your games and saves stay safe.",
-            Opens::Setup(Only::Games) => return "Where each system's games and BIOS files go.",
-            _ => {}
-        }
+    // A handheld without Wi-Fi of ours (`device::no_own_wifi`, also the dArkOS port): its first start has no Wi-Fi step.
+    if matches!(SETTINGS[i].1, Opens::FirstStart) && pocket_ui::device::no_own_wifi() {
+        return "Re-run setup for language, games and look. Your games and saves stay safe.";
+    }
+    // No file sharing here (no Wi-Fi of ours, or a card without an SMB server): Add games has none to name.
+    if matches!(SETTINGS[i].1, Opens::Setup(Only::Games)) && !pocket_ui::wifi::has_file_sharing() {
+        return "Where each system's games and BIOS files go.";
     }
     #[cfg(feature = "brick")]
     if pocket_ui::device::brick() {

@@ -8,6 +8,7 @@ impl Updates {
     fn status_fields(&self, line: &mut Line) {
         let (phase, id, kind, version, worker, requested, cancellable) = match &self.phase {
             UpdatePhase::Idle => ("idle", None, "none", None, None, false, false),
+            UpdatePhase::Confirming if self.system_question => ("confirming", None, "system", self.system_available().map(|o| o.version()), None, false, false),
             UpdatePhase::Confirming => ("confirming", None, "app", self.manifest.as_ref().and_then(|m| m.app.as_ref()).map(|a| a.version.as_str()), None, false, false),
             UpdatePhase::Running(job) => {
                 let (phase, kind, version) = match &job.task {

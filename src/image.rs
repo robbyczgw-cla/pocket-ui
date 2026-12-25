@@ -618,6 +618,26 @@ fn read_jpeg_scaled<R: std::io::Read>(source: R, max_w: i32, max_h: i32, allow_u
     Some(if (img.w, img.h) == (tw, th) { img } else { img.resized(tw as i32, th as i32) })
 }
 
+/// Whether `bytes` begin as a JPEG file does.
+pub fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+/// A downloaded picture made ready to be kept as a `.png`: a PNG that decodes whole stays as it is, a JPEG that does is
+/// rewritten in place as an RGB PNG. False, and the file as it was, for anything else or a broken one.
+pub fn settle_as_png(path: &Path) -> bool {
+    if png_size(path).is_some() {
+        return load_png(path).is_some();
+    }
+    let Some(img) = crate::background_io::read(path).ok().filter(|b| is_jpeg(b)).and_then(|b| read_jpeg(b.as_slice())) else { return false };
+    let rgb: Vec<u8> = img.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.w, img.h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| w.write_image_data(&rgb)).is_ok() && std::fs::write(path, &out).is_ok()
+}
+
 /// PNG or JPEG by file extension.
 pub fn load_image(path: &Path) -> Option<Image> {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {

@@ -231,6 +231,8 @@ pub mod controls;
 pub mod button_layout_model;
 pub mod controls_card;
 pub mod emu_menu;
+/// Core options only a new start applies: the pause menu's reload of the running game.
+pub mod core_reload;
 pub mod slots;
 pub mod state_file;
 // The pause menu: the Disc row of multi-disc games, and Save and Load only where they do something.

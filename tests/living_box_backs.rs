@@ -171,6 +171,7 @@ fn spin_box_back_shows_living_progress_card_without_rebuilding_during_turn() {
         let plain = shot(tmp.path(), stub.as_ref(), &state, size, &base_env, None);
         let living = shot(tmp.path(), stub.as_ref(), &state, size, &with_prog, None);
 
+        assert!(!living.seen.contains("Save card"), "no separate insert without a scan");
         assert!(living.problems.trim().is_empty(), "{size} {style} {text_size} {game}: {}", living.problems);
         assert!(living.box_diff(&plain) > 0.03, "{size} {game}: 3D back pixels must visibly show the ProgressCard ({:.3})", living.box_diff(&plain));
         assert!(
@@ -225,4 +226,119 @@ fn lower_screen_box_spin_shows_living_progress_card_and_keeps_makes_one() {
         "flicking lower 3D box must keep makes == 1:\n{}",
         flick.out
     );
+}
+
+/// A scan with a different colour on each edge. Every edge must reach the
+/// physical face, even when there is also a save and the box is turned by touch.
+fn scanned_library() -> tempfile::TempDir {
+    let tmp = library();
+    let data = tmp.path().join("data");
+    let file = data.join("boxbacks/snes/Chrono Trigger (USA).png");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut enc = png::Encoder::new(std::fs::File::create(file).unwrap(), 600, 440);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut rgb = Vec::new();
+    for y in 0..440 {
+        for x in 0..600 {
+            rgb.extend_from_slice(&match (x < 300, y < 220) {
+                (true, true) => [245, 20, 200],
+                (false, true) => [20, 230, 235],
+                (true, false) => [230, 210, 20],
+                (false, false) => [30, 230, 40],
+            });
+        }
+    }
+    enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+    set_progress(&data, true);
+    tmp
+}
+
+fn set_progress(data: &Path, on: bool) {
+    let file = data.join("settings.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["screenscraper_backs"] = true.into();
+    settings["extras"] = serde_json::json!({"progress_from_saves": on});
+    std::fs::write(file, settings.to_string()).unwrap();
+}
+
+#[test]
+fn scan_covers_the_whole_main_and_lower_box_with_or_without_a_save() {
+    let tmp = scanned_library();
+    let stub = wayland(tmp.path());
+    for (state, size, android) in [
+        ("spin:snes:chrono:a", "640x480", false),
+        ("spin:snes:chrono:tap=back", "1920x1080", true),
+        ("second:box:snes:chrono:tap=back:device=rgdsplus", "1024x768", false),
+        ("second:box:snes:chrono:tap=back:device=rgdsplus", "1920x1080", true),
+    ] {
+        let mut env = vec![("POCKETUI_SHARES", "1")];
+        if android {
+            env.extend([("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", "355.6,355.6,360")]);
+        }
+        let plain = shot(tmp.path(), stub.as_ref(), state, size, &env, None);
+        env.push(("POCKETUI_SNAPSHOT_PROGRESS", "chrono"));
+        let saved = shot(tmp.path(), stub.as_ref(), state, size, &env, None);
+        assert!(saved.problems.trim().is_empty(), "{state}: {}", saved.problems);
+        assert!(!plain.seen.contains("Save card"));
+        // Use the projected box bounds, including the space that would be
+        // occupied by a generated title, frame and footer. Skip antialiasing.
+        let line = saved.out.lines().rev().find(|l| l.starts_with("share box-spin ")).expect("projected box");
+        let dims: Vec<usize> = line.split_whitespace().skip(2)
+            .flat_map(|kv| kv.split_once('=').unwrap().1.split('x'))
+            .map(|s| s.parse().unwrap()).collect();
+        let [x, y, w, h, cw, ch] = dims[..] else { panic!("{line}") };
+        let (x, y, w, h) = (x * saved.w / cw, y * saved.h / ch, w * saved.w / cw, h * saved.h / ch);
+        assert!(w > saved.w / 4 && h > saved.h / 3, "{line}");
+        for dy in 3..h - 3 {
+            for dx in 3..w - 3 {
+                let rgb = saved.at(x + dx, y + dy);
+                assert_eq!(rgb, plain.at(x + dx, y + dy), "{state}: save altered the scan");
+                if dx.abs_diff(w / 2) <= 3 || dy.abs_diff(h / 2) <= 3 {
+                    continue;
+                }
+                let [r, g, b] = rgb;
+                let correct = match (dx < w / 2, dy < h / 2) {
+                    (true, true) => r > 165 && g < 95 && b > 130,
+                    (false, true) => r < 95 && g > 150 && b > 150,
+                    (true, false) => r > 150 && g > 135 && b < 95,
+                    (false, false) => r < 95 && g > 150 && b < 95,
+                };
+                assert!(correct, "{state} {size} {line}: wrong print at {dx},{dy}: {rgb:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn save_card_is_a_separate_readable_insert_and_respects_progress_from_saves() {
+    let tmp = scanned_library();
+    let stub = wayland(tmp.path());
+    let take = |moves: &str| shot(tmp.path(), stub.as_ref(), &format!("spin:snes:chrono:{moves}"),
+        "640x480", &[("POCKETUI_SNAPSHOT_PROGRESS", "chrono")], None);
+    let real = take("a");
+    let reader = take("y");
+    assert!(reader.seen.contains("Zoom") && !reader.seen.contains("Marle"), "{}", reader.seen);
+    assert!(real.seen.contains("Save card"), "{}", real.seen);
+    let insert = take("a,l2");
+    assert!(insert.seen.contains("Marle") && insert.seen.contains("3D Box"), "{}", insert.seen);
+    assert!(insert.problems.trim().is_empty(), "{}", insert.problems);
+    assert!(insert.box_diff(&real) > 0.1 && !insert.seen.contains("Zoom"), "{}", insert.seen);
+    for moves in ["a,l2,l2", "a,l2,b"] {
+        assert!(take(moves).px == real.px, "{moves} did not restore the printed back");
+    }
+    set_progress(&tmp.path().join("data"), false);
+    let off = take("a");
+    assert!(!off.seen.contains("Save card") && !off.seen.contains("Marle"), "{}", off.seen);
+    assert!(take("a,l2").px == off.px, "disabled shortcut still opened a save");
+
+    std::fs::remove_file(tmp.path().join("data/boxbacks/snes/Chrono Trigger (USA).png")).unwrap();
+    let generated = take("a");
+    assert!(generated.box_diff(&off) > 0.1 && !generated.seen.contains("Save card"));
+    let plain = shot(tmp.path(), stub.as_ref(), "spin:snes:chrono:a", "640x480", &[], None);
+    assert!(generated.px == plain.px, "disabled progress must leave the regular generated back");
+    set_progress(&tmp.path().join("data"), true);
+    let fallback = take("a");
+    assert!(fallback.box_diff(&plain) > 0.03 && !fallback.seen.contains("Save card"));
+    assert!(take("a,l2").px == fallback.px, "the fallback needs no second copy");
 }

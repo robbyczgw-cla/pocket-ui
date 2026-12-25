@@ -861,7 +861,7 @@ impl App {
         if rows.len() > visible {
             pocket_ui::kit::scrollbar(c, rows_top, visible as i32 * row, first, visible, rows.len());
         }
-        self.hits.list(sel, rows.len(), first as f32, row as f32);
+        self.hits.list(sel, rows.len(), 0.0, row as f32);
 
         let mut y = if asking {
             top + 12 + line_h - 8

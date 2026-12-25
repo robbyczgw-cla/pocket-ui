@@ -312,6 +312,6 @@ impl App {
             pocket_ui::kit::row_value(c, &mut self.text, font, c.w - pad - 18, base, &value, i == sel);
         }
         if n > visible { pocket_ui::kit::scrollbar(c, top, bottom - top, first, visible, n); }
-        self.hits.list(sel, n, first as f32 * row as f32, row as f32);
+        self.hits.list(sel, n, 0.0, row as f32);
     }
 }

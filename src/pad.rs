@@ -6,6 +6,9 @@ pub mod decode;
 #[cfg(target_os = "linux")]
 #[path = "pad_bridge.rs"]
 pub mod bridge;
+#[cfg(target_os = "linux")]
+#[path = "pad_chords.rs"]
+pub mod chords;
 
 #[path = "pad_bindings.rs"]
 pub mod bindings;

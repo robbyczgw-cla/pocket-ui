@@ -458,6 +458,8 @@ struct DirScanStore {
     dirty_dirs: std::collections::HashSet<PathBuf>,
     /// Which cache keys belong to each `data_dir` so flushes persist only that card's folders.
     dir_keys: std::collections::HashMap<PathBuf, std::collections::HashSet<DirCacheKey>>,
+    /// `forget_dir_scans`: this process ends, a scan still under way writes nothing for the next one.
+    forgotten: std::collections::HashSet<PathBuf>,
 }
 
 static DIR_SCAN_STORE: std::sync::OnceLock<Mutex<DirScanStore>> = std::sync::OnceLock::new();
@@ -548,7 +550,7 @@ pub(crate) fn flush_dir_cache(data_dir: &Path) {
     }
     let payload = {
         let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
-        if !store.dirty_dirs.remove(data_dir) {
+        if !store.dirty_dirs.remove(data_dir) || store.forgotten.contains(data_dir) {
             return;
         }
         let Some(keys) = store.dir_keys.get(data_dir) else { return };
@@ -569,6 +571,24 @@ pub(crate) fn flush_dir_cache(data_dir: &Path) {
         if let Err(e) = crate::fsutil::write_atomic(&data_dir.join(DIR_CACHE_FILE), &bytes) {
             eprintln!("library: dir scan cache not written: {e}");
         }
+    }
+}
+
+/// Restart pocket-ui, asked for by the player: the next start reads every game folder on the card itself instead of trusting
+/// the folders' stamps. A folder's time can stay as it was when games came onto it (a computer's copy with its dates kept,
+/// a clock that was off, FAT's two-second steps), and only a new look finds them. The list for the first frame stays
+/// ([`start`]), so the restart is as quick as before and the rescan after it brings the games. Any other start keeps both.
+pub fn forget_dir_scans(data_dir: &Path) {
+    let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    store.forgotten.insert(data_dir.to_path_buf());
+    store.dirty_dirs.remove(data_dir);
+    for key in store.dir_keys.remove(data_dir).unwrap_or_default() {
+        store.entries.remove(&key);
+    }
+    match std::fs::remove_file(data_dir.join(DIR_CACHE_FILE)) {
+        Ok(()) => println!("library: the next start reads every folder again"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("library: dir scan cache not removed: {e}"),
     }
 }
 
@@ -974,6 +994,67 @@ mod tests {
         let third = crate::rom_id::run_until(&f.data(), &games, &|_| Some(dat2.clone()), true, || false);
         assert!(third.disk_changed, "replaced ROM with new title must report disk_changed");
         crate::library::names_ready(prev_ready);
+    }
+
+    /// A new process, as far as `data`'s folder scans go: nothing of them in memory. Only this folder's, for the tests beside it.
+    fn new_process(data: &Path) {
+        let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+        for key in store.dir_keys.remove(data).unwrap_or_default() {
+            store.entries.remove(&key);
+        }
+        store.loaded_dirs.remove(data);
+        store.dirty_dirs.remove(data);
+        store.forgotten.remove(data);
+    }
+
+    /// Games that came onto the card while their folder's time stayed as it was: an ordinary start trusts the stamps (and
+    /// reads no folder), the start after the player's Restart pocket-ui finds them, and the starts after that are quick again.
+    #[test]
+    fn restart_pocket_ui_finds_games_whose_folder_looks_unchanged_and_other_starts_stay_cached() {
+        let f = Fixture::new("restart-ui");
+        let (data, es, gba) = (f.data(), f.es(), f.dir.join("roms/gba"));
+        std::thread::sleep(std::time::Duration::from_millis(2150)); // The folder settles (`DIR_COARSE_SECS`).
+        let shown = start(&data, &es).unwrap().systems().to_vec();
+        let key = Key::now(&es).unwrap();
+        write(&data, &key, &shown).unwrap();
+
+        std::fs::write(gba.join("Gamma.gba"), b"g").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2150));
+        // The card says the folder is as the last scan left it: its stamp now, in the file the last scan wrote.
+        let file = data.join(DIR_CACHE_FILE);
+        let mut kept: PersistedDirCache = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for (k, entry) in &mut kept.entries {
+            entry.stamp.root = EntryStamp::of(&k.dir).unwrap();
+            (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+        }
+        std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+
+        // An ordinary start: the list at once, no folder read, and nothing new to see.
+        new_process(&data);
+        crate::library::reset_thread_dir_walks();
+        assert!(matches!(start(&data, &es), Ok(Start::Cached { .. })));
+        assert_eq!(rescan(&data, &es, &shown, Some(&key)), Rescan::Same);
+        assert_eq!(crate::library::thread_dir_walks(), 0, "an ordinary start trusts the folders' stamps");
+
+        // Restart pocket-ui.
+        forget_dir_scans(&data);
+        assert!(!file.exists());
+        // A scan still under way in the ending process leaves nothing for the next one.
+        assert!(matches!(rescan(&data, &es, &shown, Some(&key)), Rescan::Changed { .. }));
+        assert!(!file.exists(), "the ending process wrote its folder scans again");
+        write(&data, &key, &shown).unwrap();
+        new_process(&data);
+        crate::library::reset_thread_dir_walks();
+        assert!(matches!(start(&data, &es), Ok(Start::Cached { .. })), "the first frame needs no folder");
+        let Rescan::Changed { systems, .. } = rescan(&data, &es, &shown, Some(&key)) else { panic!("the new game stays unseen") };
+        assert_eq!(Fixture::names(&systems), ["Alpha", "Beta", "Gamma"]);
+        assert_eq!(crate::library::thread_dir_walks(), 1);
+
+        // And the start after it is an ordinary one again.
+        new_process(&data);
+        crate::library::reset_thread_dir_walks();
+        assert_eq!(rescan(&data, &es, &systems, Some(&key)), Rescan::Same);
+        assert_eq!(crate::library::thread_dir_walks(), 0, "once only");
     }
 
     #[test]
