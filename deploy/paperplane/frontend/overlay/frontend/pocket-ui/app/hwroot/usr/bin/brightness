@@ -1,0 +1,18 @@
+#!/bin/sh
+file=$BRICK_STATE/brightness
+pct= max=
+# read fails on a last line without a newline, but it still sets the value.
+case "$1" in
+    set) pct=$2 ;;
+    restore) { read -r pct <"$file"; } 2>/dev/null; [ -n "$pct" ] || exit 0 ;;
+    *) exit 2 ;;
+esac
+case $pct in ''|*[!0-9]*) exit 2;; esac
+[ "$pct" -ge 5 ] && [ "$pct" -le 100 ] || exit 2
+if [ "$1" = set ]; then
+    echo "$pct" >"$file"
+else
+    { read -r max <"$POCKETUI_BACKLIGHT/max_brightness"; } 2>/dev/null
+    [ -n "$max" ] || exit 1
+    echo "$((pct*max/100))" >"$POCKETUI_BACKLIGHT/brightness"
+fi

@@ -1056,9 +1056,12 @@ Normal	Normal
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s} (no instalado)
+RetroArch · {s} (not installed)	RetroArch · {s} (no instalado)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	Independiente · {s} ({s2})
 Standalone · {s}	Independiente · {s}
+Standalone · {s} (not installed)	Independiente · {s} (no instalado)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	El host propio de pocket-ui: continúa al instante donde lo dejaste, ocho ranuras de guardado, Opciones, run-ahead, cambio rápido y logros.
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	RetroArch de ROCKNIX: una sola partida, Salir guarda el momento. Arranca más lento; sin ranuras de pocket-ui, Opciones, run-ahead, cambio rápido ni logros.
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	{s} por su cuenta, con Guardar, Cargar y Opciones de pocket-ui, y continuando donde lo dejaste.
@@ -5704,6 +5707,9 @@ Deleted {s} of pictures.	{s} de imágenes borrados.
 Deleting pictures	Borrando imágenes
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Los juegos de tu propio servidor RomM, en el estante. Cada uno se descarga la primera vez que lo inicias.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	No se puede conectar con tu servidor RomM. Revisa el Wi-Fi y que el servidor esté encendido.
+This system has no secure download tool, so RomM can't connect.	Este sistema no tiene una herramienta de descarga segura, así que RomM no puede conectarse.
+That name wasn't found on your network. Try the server's IP address.	No se encontró ese nombre en tu red. Prueba con la dirección IP del servidor.
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	El certificado de tu servidor no es de confianza aquí. Revisa la hora o usa un certificado de confianza.
 That address answers, but not as a RomM server. Check the address.	Esa dirección responde, pero no como un servidor RomM. Revisa la dirección.
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM ya no acepta este Pocket. Vuelve a vincularlo en Ajustes › Juegos › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Tu cuenta de RomM no tiene permiso para esto. Pide acceso al dueño del servidor.
@@ -8095,3 +8101,6 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	El inicio de sesi�
 ScreenScraper is off.	ScreenScraper está desactivado.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper está desactivado. Para activarlo, ve a {s} en tu consola.
 Another sign-in is in progress.	Ya hay otro inicio de sesión en curso.
+Games can't start in this preview.	Esta versión de prueba aún no inicia juegos.
+Updates are disabled on this system.	Las actualizaciones están desactivadas en este sistema.
+Ports can't start on this system. The game itself is fine.	Los ports no se pueden iniciar en este sistema. El juego en sí está bien.

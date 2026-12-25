@@ -169,6 +169,9 @@ mod app_achievements;
 mod app_search;
 mod app_series;
 
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+#[path = "../tests/common/hosts.rs"]
+mod hosts;
 #[cfg(test)]
 static READER_GAME_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod app_starter;
@@ -12567,6 +12570,11 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
+        // HOME + A outside a game: a screenshot of pocket-ui, before the page on show takes the A (`app_screenshot`).
+        #[cfg(feature = "brick")]
+        if self.ui_screenshot_press(&ev) {
+            return;
+        }
         if matches!(ev, UserEvent::Pad(PadEvent::Axis { .. }))
             && self.running.is_none() && self.settings_page != Some(SettingsPage::Manual) {
             return;
@@ -14037,9 +14045,9 @@ fn main() {
     // The shelf asks whether Hardcore keeps a game from continuing (`achievements::hardcore::skips_moments`).
     pocket_ui::achievements::hardcore::shelf_data(&data_dir);
     pocket_ui::rumble::load_menu_haptics(&data_dir);
-    // The dArkOS and BaseOS ports show Haptics only where something can vibrate (`darkos::no_motor`, `baseos::no_motor`).
+    // dArkOS, BaseOS and PaperPlaneOS show Haptics only where something can vibrate (`darkos::no_motor`, `baseos::no_motor`).
     #[cfg(feature = "brick")]
-    if pocket_ui::darkos::host() || pocket_ui::baseos::host() {
+    if pocket_ui::rumble::motor_decides() {
         pocket_ui::rumble::look_for_motor();
     }
     // Renders the UI sounds on the mixer thread after the first frame, so cold-card WAV faults never delay the shelf.

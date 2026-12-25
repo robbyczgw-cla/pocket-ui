@@ -80,14 +80,14 @@ pub fn capture_screen(timeout: Duration) -> Option<Image> {
 }
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn use_bridge_capture(standalone: bool, baseos: bool) -> bool {
-    standalone || baseos
+fn use_bridge_capture(standalone: bool, card_host: bool) -> bool {
+    standalone || card_host
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn prefer_bridge_grab() -> bool {
     #[cfg(feature = "brick")]
-    if use_bridge_capture(crate::brick_profile::standalone(), crate::baseos::host()) {
+    if use_bridge_capture(crate::brick_profile::standalone(), crate::card_host::here()) {
         return true;
     }
     std::env::var_os("POCKETUI_POCKET_GRAB").is_some_and(|v| v == "1")
@@ -904,6 +904,29 @@ mod tests {
             assert!(!path.exists() && !path.parent().unwrap().exists(), "the private screenshot must be removed after decoding");
             previous = Some(path);
         }
+    }
+
+    /// The paused game's picture on every host: a card of our own asks pocket-fb itself, the others start `grim`.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn bridge_grab_per_host() {
+        let dir = TestDir::new("grab-hosts");
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        crate::testutil::write_executable(&dir.join("bin/grim"), "#!/bin/sh\nprintf 'P6\\n1 1\\n255\\n\\001\\002\\003'\n");
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+        crate::paperplane::check_hosts_with(|cmd, host| {
+            std::fs::create_dir(dir.join(host)).unwrap();
+            cmd.env("PATH", &path).env("SWAYSOCK", dir.join(host).join("bridge.sock"));
+        }, |h| {
+            let _serial = BRIDGE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+            let bridge = matches!(h, "paperplane" | "baseos" | "brick-card");
+            let folder = crate::control::ipc::socket().unwrap().parent().unwrap().to_path_buf();
+            let server = bridge.then(|| screenshot_bridge(&folder, "good").1);
+            let frame = capture_screen(Duration::from_secs(2)).expect("a picture");
+            let expected = if bridge { (2, 1, vec![0xff0000, 0x00ff00]) } else { (1, 1, vec![0x010203]) };
+            assert_eq!((frame.w, frame.h, frame.px), expected);
+            if let Some(server) = server { assert!(server.join().unwrap().is_some(), "pocket-fb was asked"); }
+        });
     }
 
     #[cfg(target_os = "linux")]

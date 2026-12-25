@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::audio_target::{AudioTarget, BtSink};
 use crate::device::Model;
 use crate::pad::Button;
 
@@ -1064,28 +1065,6 @@ pub(crate) fn usb_conn_key_for(card: u32, device: u32, id: &str, usbid: &str, de
     )
 }
 
-/// Active BaseOS audio destination resolved in strict priority order:
-/// `Bluetooth > HDMI > USB-C audio > built-in audiocodec`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BaseosAudioTarget {
-    Bluetooth(String),
-    Hdmi,
-    Usb { card: u32, device: u32 },
-    Codec,
-}
-
-impl BaseosAudioTarget {
-    /// Stable string key for stream route-change tracking (`ui_sound::live_route`).
-    pub fn route_key(&self) -> String {
-        match self {
-            BaseosAudioTarget::Bluetooth(mac) => format!("bt:{mac}"),
-            BaseosAudioTarget::Hdmi => "hdmi".into(),
-            BaseosAudioTarget::Usb { card, device } => format!("usb:{card}:{device}"),
-            BaseosAudioTarget::Codec => "codec".into(),
-        }
-    }
-}
-
 fn is_builtin_sound_id(id: &str) -> bool {
     matches!(id, "audiocodec" | "ahubhdmi" | "ahubdam") || id.starts_with("snddaudio")
 }
@@ -1181,26 +1160,26 @@ pub fn usb_audio_card() -> Option<UsbAudioCard> {
 
 /// Resolves active BaseOS audio routing under `run`, `sys_sound`, and `proc_asound`:
 /// `Bluetooth > HDMI > USB-C audio > built-in audiocodec`.
-pub fn active_audio_target_in(run: &Path, sys_sound: &Path, proc_asound: &Path) -> BaseosAudioTarget {
+pub fn active_audio_target_in(run: &Path, sys_sound: &Path, proc_asound: &Path) -> AudioTarget {
     if let Ok(raw) = std::fs::read_to_string(run.join("bt-audio")) {
         let mac = raw.trim();
         if valid_bt_mac(mac) {
-            return BaseosAudioTarget::Bluetooth(mac.to_string());
+            return AudioTarget::Bluetooth(BtSink::BlueAlsa(mac.to_string()));
         }
     }
     if let Ok(raw) = std::fs::read_to_string(run.join("audio-route")) {
         if raw.trim() == HDMI_ALSA_CARD {
-            return BaseosAudioTarget::Hdmi;
+            return AudioTarget::Hdmi;
         }
     }
     if let Some(usb) = usb_audio_card_under(sys_sound, proc_asound) {
-        return BaseosAudioTarget::Usb { card: usb.card, device: usb.device };
+        return AudioTarget::Usb { card: usb.card, device: usb.device };
     }
-    BaseosAudioTarget::Codec
+    AudioTarget::Codec
 }
 
 /// Resolves the live BaseOS audio destination (`Bluetooth > HDMI > USB-C audio > audiocodec`).
-pub fn active_audio_target() -> BaseosAudioTarget {
+pub fn active_audio_target() -> AudioTarget {
     let run = std::env::var_os("BASEOS_RUN")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("BRICK_RUN").filter(|v| !v.is_empty()))
@@ -1216,9 +1195,16 @@ pub fn active_audio_target() -> BaseosAudioTarget {
 /// Triggers a coalesced, non-blocking `volume restore` on BaseOS so the built-in speaker is muted when
 /// a USB-C DAC connects (and USB mixer / `usb-softvol` configured) and re-enabled immediately on unplug.
 pub fn sync_volume_async() {
+    if host() {
+        run_volume_async("restore");
+    }
+}
+
+/// Runs the host's `volume` script with `verb` on a thread of its own. Calls during a run end up in one more run.
+pub(crate) fn run_volume_async(verb: &'static str) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    if !host() || crate::proc::mock() {
+    if crate::proc::mock() {
         return;
     }
     #[cfg(feature = "brick")]
@@ -1230,7 +1216,7 @@ pub fn sync_volume_async() {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("baseos-vol-sync".into()).spawn(|| {
+    let spawned = std::thread::Builder::new().name("baseos-vol-sync".into()).spawn(move || {
         loop {
             QUEUED.store(false, Ordering::Release);
             let bin = std::env::var_os("BASEOS_VOLUME_CMD")
@@ -1244,7 +1230,7 @@ pub fn sync_volume_async() {
                 })
                 .unwrap_or_else(|| PathBuf::from("volume"));
             let mut cmd = std::process::Command::new(bin);
-            cmd.arg("restore");
+            cmd.arg(verb);
             let _ = crate::proc::run_with_timeout(&mut cmd, Duration::from_secs(3));
             #[cfg(feature = "brick")]
             crate::audio_route::invalidate_digital_route_gain_cache();
@@ -2061,26 +2047,26 @@ mod tests {
         // Priority: Bluetooth > HDMI > USB-C audio > Codec
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        assert_eq!(active_audio_target_in(&run, &sys, &proc), BaseosAudioTarget::Usb { card: 3, device: 0 });
+        assert_eq!(active_audio_target_in(&run, &sys, &proc), AudioTarget::Usb { card: 3, device: 0 });
         assert_eq!(active_audio_target_in(&run, &sys, &proc).route_key(), "usb:3:0");
 
         // Corrupt bt-audio marker must be rejected uniformly and never shadow USB/HDMI/Codec.
         std::fs::write(run.join("bt-audio"), "not-a-mac\" } pcm.evil\n").unwrap();
-        assert_eq!(active_audio_target_in(&run, &sys, &proc), BaseosAudioTarget::Usb { card: 3, device: 0 });
+        assert_eq!(active_audio_target_in(&run, &sys, &proc), AudioTarget::Usb { card: 3, device: 0 });
         std::fs::remove_file(run.join("bt-audio")).unwrap();
 
         std::fs::write(run.join("audio-route"), "ahubhdmi\n").unwrap();
-        assert_eq!(active_audio_target_in(&run, &sys, &proc), BaseosAudioTarget::Hdmi);
+        assert_eq!(active_audio_target_in(&run, &sys, &proc), AudioTarget::Hdmi);
         assert_eq!(active_audio_target_in(&run, &sys, &proc).route_key(), "hdmi");
 
         std::fs::write(run.join("bt-audio"), "AA:BB:CC:DD:EE:FF\n").unwrap();
-        assert_eq!(active_audio_target_in(&run, &sys, &proc), BaseosAudioTarget::Bluetooth("AA:BB:CC:DD:EE:FF".into()));
+        assert_eq!(active_audio_target_in(&run, &sys, &proc), AudioTarget::Bluetooth(BtSink::BlueAlsa("AA:BB:CC:DD:EE:FF".into())));
         assert_eq!(active_audio_target_in(&run, &sys, &proc).route_key(), "bt:AA:BB:CC:DD:EE:FF");
 
         std::fs::remove_file(run.join("bt-audio")).unwrap();
         std::fs::write(run.join("audio-route"), "audiocodec\n").unwrap();
         std::fs::remove_dir_all(&dac).unwrap();
-        assert_eq!(active_audio_target_in(&run, &sys, &proc), BaseosAudioTarget::Codec);
+        assert_eq!(active_audio_target_in(&run, &sys, &proc), AudioTarget::Codec);
         assert_eq!(active_audio_target_in(&run, &sys, &proc).route_key(), "codec");
     }
 }

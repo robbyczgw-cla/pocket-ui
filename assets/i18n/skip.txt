@@ -1500,6 +1500,7 @@ Rendimiento
 Update notice: pocket-ui tells you once when a new version is out. Switch it off in Updates. Fixes long game names on the shelf.
 invalid engine-data release
 bluetooth (bluealsa)
+bluetooth (loopback)
 how you like to play
 feature cards
 wifi: sign-in
@@ -2454,10 +2455,17 @@ context without a surface
 # src/brick_gbm.rs (log lines and the symbol names of libdrm and libgbm)
 no connected connector with a mode among {s}
 no CRTC for connector {s}
+no mode for {s}
+LVDS
+HDMI-A
+HDMI-B
+eDP
 the panel's mode is {s}x{s}, portrait for a {s}x{s} screen: the panel is not turned
 the panel's mode is {s}x{s}, the screen {s}x{s}: the surface takes the mode's size
 gbm_surface_lock_front_buffer: no buffer
 drmModeSetCrtc: errno {s}
+page flip unconfirmed: {s}
+drmModePageFlip: errno {s} after drmModeSetCrtc recovery
 drmModePageFlip: errno {s}, then drmModeSetCrtc: errno {s}
 drmModePageFlip: errno {s}
 drmModeGetResources
@@ -2483,11 +2491,15 @@ drmModeAddFB {s}x{s} {s}: errno {s}
 {s}; using {s} without the display
 GBM render device from {s}
 
-# src/brick_gles.rs (the direct way's log lines and pocket-fb's IPC commands)
+# src/brick_gles.rs (log lines of the direct way and the read-back's switches, and pocket-fb's IPC commands)
 pocket_port end {s}
 pocket_port begin {s}
 GLES 3 {s}, screen {s}x{s}
 [app_id="pocket-native-port"] focus
+the direct way reads no frames
+no fences on GLES 2
+[brick-gles] timing: frames={s} window={s}
+{s} wait={s} copy={s} convert={s} total={s}
 
 # src/brick_picture.rs (a log line of the direct way)
 no picture yet
@@ -3249,7 +3261,7 @@ audio: ALSA could not {s} "{s}": error {s}{s}
 the screen is {s}x{s}
 {s} bits per pixel, the copy writes {s}
 {s} rows of {s} bytes at offset {s}x{s} do not fit {s} bytes
-usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]
+usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--dmabuf] [--output panel|tv] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]
 # The report's README.txt lines for the card's own logs (English file in the zip, never shown)
 the card's start log: the start, sound, Wi-Fi and TV output before and around pocket-ui
 every step of Bluetooth's start and stop, with the reason when it did not start
@@ -3310,6 +3322,7 @@ not runnable
 hwroot/usr/bin/volume can't run
 missing hwroot/usr/bin/
 usb (alsa)
+hdmi (alsa)
 hasWood
 hasWallpaper
 activeCustom
@@ -3667,3 +3680,49 @@ the log's writer ended
 
 # src/update/system.rs
 WILL APPLY on the next boot
+
+# src/bin/pocket_fb.rs, src/bin/brick_egl.rs, src/brick_gbm.rs, src/brick_gl.rs: log lines of the GPU picture buffers
+GBM buffer
+modifier 0x{s} (linear)
+modifier not told by this GBM (linear asked for)
+dma-buf import
+import as {s}
+framebuffer on {s}
+status 0x{s}
+glReadPixels
+more than one plane
+format 0x{s}, modifier 0x{s}, flags {s}
+{s} bytes per row for {s} pixels
+{s} rows of {s} bytes at {s} in {s} bytes
+more than {s} at once
+no GPU path
+gbm_bo_create {s}x{s}: {s}
+GBM gave a buffer that is not linear (modifier 0x{s})
+gbm_bo_get_fd: {s}
+no GBM render device on this window
+no GL_OES_EGL_image
+a picture of {s}x{s}, {s} bytes per row at {s}
+eglCreateImageKHR: EGL error 0x{s}
+glEGLImageTargetTexture2DOES: GL error 0x{s}
+
+# src/brick_dmabuf.rs, src/brick_gles.rs: log lines, why a 3D core's pictures are read back
+no buffer of this picture's size
+the window: {s}
+not a Wayland window
+the window's surface: {s}
+pocket-fb offers no GPU buffers
+pocket-fb offers version {s} of the GPU buffers, 3 is needed
+pocket-fb takes no linear RGBA picture
+no descriptors left: {s}
+pocket-fb didn't answer within {s} ms
+pocket-fb can't draw from this memory
+pocket-fb took the GPU buffers back
+the connection to pocket-fb ended: {s}
+pocket-fb didn't answer
+the direct way has the screen
+readback=off measures without it
+the context has no GBM device
+pocket-fb took no picture settings
+the GPU can't render into linear memory (framebuffer {s})
+pocket-fb has no GPU for the picture
+pocket-fb didn't take the colour look

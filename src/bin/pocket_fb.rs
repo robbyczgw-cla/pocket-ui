@@ -2,7 +2,7 @@
 //! docs/TRIMUI-BRICK.md). pocket-ui and pocket-core stay what they are on ROCKNIX, Wayland clients that talk to sway; this
 //! answers both in sway's place and copies the focused window's wl_shm buffer to /dev/fb0.
 //!
-//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null|gbm] [--gl-trust] [--turn cw|ccw]
+//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null|gbm] [--gl-trust] [--dmabuf] [--output panel|tv] [--turn cw|ccw]
 //!   pocket-fb --picture <file.png> [--hold 5] [--fb /dev/fb0] [--mode ...] [--bgr]   one picture, nothing else (the first
 //!   test of a screen: format, colours, copy time), then the screen as it was
 //!
@@ -13,20 +13,27 @@
 //! the copy. If that can't start, or the visible page doesn't hold what was drawn, or a swap fails later: a line in the log and the copy.
 //! `--gl-window gbm` (the Smart Pro S): the GPU's picture goes to the panel through DRM/KMS page flips (`brick_gbm`), not fb0, so it
 //! comes with `--gl-trust`; a native port gets the display's master role while it runs (`pocket_port begin`/`end`).
+//! `--output panel|tv` (with `--gl-window gbm`): the built-in panel, or a screen on HDMI or DisplayPort at 1280x720 with the panel
+//! off. The IPC then names the connector as the kernel does (`DPI-1`, `HDMI-A-1`); without the switch the screen is `FB-0`.
+//! `--dmabuf` (with `--gl`): the game that owns the picture (`pocket_picture`) may hand it over in the GPU's own memory
+//! (`zwp_linux_dmabuf_v1`, version 3, linear 32-bit pixels), so a 3D core's frame is never read back. Nobody else is offered it.
 //! `--turn cw|ccw`: a portrait panel used lying down (dArkOS's MiniLoong Pocket 1, 720x960): the clients see the landscape
 //! screen (960x720) and every picture goes onto the panel turned a quarter clockwise (`cw`) or anticlockwise (`ccw`), as
 //! fbcon's `rotate:1` / `rotate:3` turn the console. The CPU copy only: `--gl` is left off with it.
 //! Only behind the `brick` feature; no handheld of the ROCKNIX image builds this.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pocket_ui::brick_gl::{Look, Presenter};
+use pocket_ui::brick_gbm::{ModeInfo, Output, DRM_FORMAT_MOD_LINEAR, GBM_FORMAT_ABGR8888, GBM_FORMAT_XBGR8888};
+use pocket_ui::brick_gl::{DmabufApi, DmabufDesc, Look, Presenter};
 use pocket_ui::brick_picture;
 use pocket_ui::damage::Rows;
 use pocket_ui::motion::Transition;
@@ -38,6 +45,24 @@ use pocket_ui::wm_contract::{
 };
 
 const GLOBALS: [(u32, &str, u32); 3] = [(1, "wl_compositor", 4), (2, "wl_shm", 1), (3, "xdg_wm_base", 2)];
+/// Beside `GLOBALS`, only for the game whose picture the GPU draws (`Env::dmabuf`).
+const DMABUF_GLOBAL: (u32, &str, u32) = (4, "zwp_linux_dmabuf_v1", 3);
+/// What a game may hand over, linear only, as fourccs.
+const DMABUF_FORMATS: [u32; 2] = [GBM_FORMAT_XBGR8888, GBM_FORMAT_ABGR8888];
+/// `zwp_linux_buffer_params_v1.flags`: the first row is the picture's bottom one.
+const DMABUF_Y_INVERT: u32 = 1;
+const MAX_GPU_SIDE: u32 = 4096;
+/// GPU buffers one client may have alive, and half-described ones beside them.
+const MAX_GPU_BUFFERS: usize = 16;
+/// Pictures handed over that the GPU is still drawing: one more, and the oldest goes back unseen.
+const MAX_QUEUED: usize = 3;
+/// The first id a server gives an object it makes itself.
+const FIRST_SERVER_ID: u32 = 0xff00_0000;
+/// The descriptors a Wayland library sends with one message at most.
+const MAX_FDS: usize = 28;
+/// Descriptors a client may have sent ahead of the requests that take them. More would use up this process's own, and then another
+/// client's get lost.
+const MAX_UNCLAIMED_FDS: usize = 4 * MAX_FDS;
 const WL_SHM_ARGB8888: u32 = 0;
 const WL_SHM_XRGB8888: u32 = 1;
 
@@ -663,11 +688,16 @@ impl Drop for Fb {
 #[derive(Clone)]
 enum Obj {
     Display,
-    Registry,
+    /// `gpu`: whether `DMABUF_GLOBAL` was announced here (`Some`), and still is.
+    Registry { gpu: Option<bool> },
     Compositor,
     Shm,
     Pool { pool: usize },
     Buffer(Buffer),
+    Dmabuf,
+    /// A GPU buffer being described (`Client::params`, under the same id).
+    Params,
+    GpuBuffer(Rc<DmaBuf>),
     Surface(u32),
     Region,
     Callback,
@@ -684,6 +714,134 @@ struct Buffer {
     width: u32,
     height: u32,
     stride: usize,
+}
+
+/// A `wl_buffer` that holds no picture: a GPU buffer that was refused after the client had its id.
+const NO_PICTURE: Buffer = Buffer { pool: usize::MAX, offset: 0, width: 0, height: 0, stride: 0 };
+
+/// `zwp_linux_buffer_params_v1`: a GPU buffer as far as the client has described it.
+#[derive(Default)]
+struct Params {
+    plane: Option<Plane>,
+    /// The planes named, one bit each. Only the first is of use here.
+    named: u8,
+    used: bool,
+}
+
+struct Plane {
+    fd: OwnedFd,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+}
+
+/// A client's picture in the GPU's memory. The descriptor is its own and closes with the last reference: the client's object, a
+/// surface that shows it or waits for it. Nothing else may hold one.
+struct DmaBuf {
+    /// Never used twice: the key of its texture (`Server::imports`).
+    serial: u64,
+    fd: OwnedFd,
+    offset: u32,
+    stride: u32,
+    fourcc: u32,
+    size: (u32, u32),
+    y_invert: bool,
+    owner: Rc<GpuBuffers>,
+}
+
+/// One client's GPU buffers: those alive hold a reference each.
+#[derive(Default)]
+struct GpuBuffers {
+    /// A refusal was said in the log: once per client, whatever it sends.
+    refused: Cell<bool>,
+}
+
+impl GpuBuffers {
+    fn refuse(&self, why: &str) {
+        if !self.refused.replace(true) {
+            eprintln!("pocket-fb: a GPU picture was refused: {why}");
+        }
+    }
+}
+
+impl DmaBuf {
+    /// The buffer `plane` and a `create` request describe, or why this bridge doesn't take it. The driver sees only what passes.
+    fn new(plane: Plane, size: (u32, u32), fourcc: u32, flags: u32, owner: &Rc<GpuBuffers>) -> Result<DmaBuf, String> {
+        let (w, h) = size;
+        let Plane { fd, offset, stride, modifier } = plane;
+        if !(1..=MAX_GPU_SIDE).contains(&w) || !(1..=MAX_GPU_SIDE).contains(&h) {
+            return Err(format!("{w}x{h}"));
+        }
+        if !DMABUF_FORMATS.contains(&fourcc) || modifier != DRM_FORMAT_MOD_LINEAR || flags & !DMABUF_Y_INVERT != 0 {
+            return Err(format!("format 0x{fourcc:x}, modifier 0x{modifier:x}, flags {flags}"));
+        }
+        if stride < w * 4 || stride % 4 != 0 {
+            return Err(format!("{stride} bytes per row for {w} pixels"));
+        }
+        let end = u64::from(offset) + u64::from(stride) * u64::from(h);
+        // SAFETY: a seek on our own descriptor; the kernel's answer for a dma-buf is its size, for a pipe an error.
+        let len = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
+        if end > i32::MAX as u64 || (len >= 0 && end > len as u64) {
+            return Err(format!("{h} rows of {stride} bytes at {offset} in {len} bytes"));
+        }
+        if Rc::strong_count(owner) > MAX_GPU_BUFFERS {
+            return Err(format!("more than {MAX_GPU_BUFFERS} at once"));
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Ok(DmaBuf { serial: NEXT.fetch_add(1, Ordering::Relaxed), fd, offset, stride, fourcc, size, y_invert: flags & DMABUF_Y_INVERT != 0, owner: owner.clone() })
+    }
+
+    /// Whether the GPU is through with drawing it: the kernel's fence on the memory. An error counts too, or the loop would spin on it.
+    fn finished(&self) -> bool {
+        let mut p = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one live pollfd; no waiting.
+        unsafe { libc::poll(&mut p, 1, 0) > 0 }
+    }
+}
+
+/// A GPU buffer's texture, made at most once. The buffer is not kept alive by it.
+struct Import {
+    /// None: the driver refused it.
+    texture: Option<glow::Texture>,
+    buffer: Weak<DmaBuf>,
+}
+
+type Imports = HashMap<u64, Import>;
+
+/// The buffer's texture, made now if it is the first time. None, said in the log, when the driver doesn't take it.
+fn import(gl: &Presenter, api: &DmabufApi, imports: &mut Imports, b: &Rc<DmaBuf>) -> Option<glow::Texture> {
+    if let Some(known) = imports.get(&b.serial) {
+        return known.texture;
+    }
+    let desc = DmabufDesc { fd: b.fd.as_fd(), fourcc: b.fourcc, size: b.size, stride: b.stride, offset: b.offset, modifier: DRM_FORMAT_MOD_LINEAR };
+    // SAFETY: the presenter's context is current on this thread, the only one that draws, and `api` was loaded from it.
+    let texture = unsafe { api.texture(&gl.egl, &desc) }.map_err(|e| b.owner.refuse(&e)).ok();
+    imports.insert(b.serial, Import { texture, buffer: Rc::downgrade(b) });
+    texture
+}
+
+/// The renderer draws the buffer from here on, without a copy. False: it doesn't, the driver refused it.
+fn bind_buffer(gl: &Presenter, api: Option<&DmabufApi>, imports: &mut Imports, layer: &mut brick_picture::Layer, b: &Rc<DmaBuf>) -> bool {
+    let Some(texture) = api.and_then(|api| import(gl, api, imports, b)) else { return false };
+    layer.bind_texture(texture, b.size.0, b.size.1, b.size, b.y_invert);
+    true
+}
+
+/// `--dmabuf`, where the GPU can do it: said once in the log either way.
+fn load_dmabuf(wanted: bool, gl: Option<&Presenter>) -> Option<DmabufApi> {
+    if !wanted {
+        return None;
+    }
+    match gl.map_or_else(|| Err("no GPU path".to_string()), |gl| DmabufApi::load(&gl.egl)) {
+        Ok(api) => {
+            eprintln!("pocket-fb: games may hand over GPU pictures");
+            Some(api)
+        }
+        Err(e) => {
+            eprintln!("pocket-fb: --dmabuf off: {e}");
+            None
+        }
+    }
 }
 
 struct Pool {
@@ -736,6 +894,21 @@ struct Surface {
     said: bool,
     /// Rows changed since this surface's picture last went into the GPU's texture. A picture nobody said anything about is all new.
     changed: Rows,
+    /// `current` when it is a GPU buffer.
+    gpu: Option<Rc<DmaBuf>>,
+    /// GPU buffers handed over that the GPU may still draw, oldest first (`Client::latch`), with their ids.
+    queued: VecDeque<(u32, Rc<DmaBuf>)>,
+}
+
+impl Surface {
+    fn holds(&self, b: &Rc<DmaBuf>) -> bool {
+        self.gpu.iter().chain(self.queued.iter().map(|(_, q)| q)).any(|x| Rc::ptr_eq(x, b))
+    }
+
+    /// The GPU buffer on show, taken off with its id.
+    fn take_gpu(&mut self) -> Option<(u32, Rc<DmaBuf>)> {
+        self.gpu.take().and_then(|b| Some((self.current.take()?, b)))
+    }
 }
 
 impl Default for Surface {
@@ -754,6 +927,8 @@ impl Default for Surface {
             asked: Rows::none(),
             said: false,
             changed: Rows::All,
+            gpu: None,
+            queued: VecDeque::new(),
         }
     }
 }
@@ -784,6 +959,11 @@ struct Client {
     output: Vec<u8>,
     serial: u32,
     dead: bool,
+    /// By the id of their `Obj::Params`.
+    params: HashMap<u32, Params>,
+    gpu_buffers: Rc<GpuBuffers>,
+    /// The next id for an object made here: each one more than the last, as the libraries insist.
+    next_server_id: u32,
 }
 
 fn word(body: &[u8], at: usize) -> Option<u32> {
@@ -800,7 +980,7 @@ impl Client {
     fn new(stream: UnixStream) -> Client {
         stream.set_nonblocking(true).ok();
         let pid = peer_pid(&stream);
-        Client { stream, pid, objects: HashMap::from([(1, Obj::Display)]), pools: Vec::new(), surfaces: HashMap::new(), input: Vec::new(), fds: Vec::new(), output: Vec::new(), serial: 0, dead: false }
+        Client { stream, pid, objects: HashMap::from([(1, Obj::Display)]), pools: Vec::new(), surfaces: HashMap::new(), input: Vec::new(), fds: Vec::new(), output: Vec::new(), serial: 0, dead: false, params: HashMap::new(), gpu_buffers: Rc::default(), next_server_id: FIRST_SERVER_ID }
     }
 
     fn send(&mut self, obj: u32, opcode: u16, payload: &[u8]) {
@@ -808,6 +988,58 @@ impl Client {
         self.output.extend_from_slice(&opcode.to_le_bytes());
         self.output.extend_from_slice(&((8 + payload.len()) as u16).to_le_bytes());
         self.output.extend_from_slice(payload);
+    }
+
+    /// Forgets an object the client destroyed. Its id is free again, unless it was ours.
+    fn delete(&mut self, id: u32) {
+        self.objects.remove(&id);
+        if id < FIRST_SERVER_ID {
+            self.send(1, 1, &id.to_le_bytes());
+        }
+    }
+
+    /// The answer to `create`: a `wl_buffer` for `buffer`, or that there is none. None when the ids are used up.
+    fn created(&mut self, params: u32, buffer: Option<Rc<DmaBuf>>) -> Option<()> {
+        match buffer {
+            Some(b) => {
+                let id = self.next_server_id;
+                self.next_server_id = id.checked_add(1)?;
+                self.objects.insert(id, Obj::GpuBuffer(b));
+                self.send(params, 0, &id.to_le_bytes());
+            }
+            None => self.send(params, 1, &[]),
+        }
+        Some(())
+    }
+
+    /// GPU buffers a surface let go of are the client's again: one release each, unless a surface still has it or its id went to
+    /// something else meanwhile.
+    fn give_back(&mut self, gone: &[(u32, Rc<DmaBuf>)]) {
+        for (i, (id, b)) in gone.iter().enumerate() {
+            let said = gone[..i].iter().any(|(_, other)| Rc::ptr_eq(other, b));
+            let held = self.surfaces.values().any(|s| s.holds(b));
+            let its_own = matches!(self.objects.get(id), Some(Obj::GpuBuffer(o)) if Rc::ptr_eq(o, b));
+            if !said && !held && its_own {
+                self.send(*id, 0, &[]);
+            }
+        }
+    }
+
+    /// The newest finished picture waiting on `surface` becomes the one on show; it and those before it leave the queue, and what is
+    /// no longer needed goes back to the client. False when the GPU is still busy with the oldest.
+    fn latch(&mut self, surface: u32) -> bool {
+        let Some(s) = self.surfaces.get_mut(&surface) else { return false };
+        let ready = s.queued.iter().take_while(|(_, b)| b.finished()).count();
+        let mut gone: Vec<_> = s.queued.drain(..ready).collect();
+        let Some((id, newest)) = gone.pop() else { return false };
+        gone.extend(s.take_gpu());
+        let memory = s.current.replace(id);
+        s.gpu = Some(newest);
+        if let Some(old) = memory.filter(|old| matches!(self.objects.get(old), Some(Obj::Buffer(_)))) {
+            self.send(old, 0, &[]);
+        }
+        self.give_back(&gone);
+        true
     }
 
     fn flush(&mut self) {
@@ -830,8 +1062,9 @@ impl Client {
     /// Reads what is there, the file descriptors that come along (wl_shm.create_pool) included.
     fn receive(&mut self) {
         let mut data = [0u8; 16384];
-        // Room for 16 descriptors.
-        let mut control = [0u64; 12];
+        // SAFETY: only arithmetic on the length.
+        const ROOM: usize = unsafe { libc::CMSG_SPACE((MAX_FDS * 4) as _) } as usize;
+        let mut control = [0u64; ROOM.div_ceil(8)];
         loop {
             let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
             // SAFETY: a zeroed msghdr is valid; the pointers set stay valid across the call.
@@ -867,8 +1100,32 @@ impl Client {
                     c = libc::CMSG_NXTHDR(&msg, c);
                 }
             }
+            // More descriptors than a message may bring, or than this process can have: some are lost, and every request after
+            // them would get another one's.
+            if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+                self.dead = true;
+                return;
+            }
             self.input.extend_from_slice(&data[..n as usize]);
         }
+    }
+}
+
+/// The picture a surface has on show.
+enum Source<'a> {
+    /// Shared memory: XRGB8888, blue in the first byte, top row first.
+    Memory(&'a [u8], Buffer),
+    Gpu(Rc<DmaBuf>),
+}
+
+impl Client {
+    fn source(&self, surface: u32) -> Option<Source<'_>> {
+        let s = self.surfaces.get(&surface)?;
+        if let Some(b) = &s.gpu {
+            return Some(Source::Gpu(b.clone()));
+        }
+        let Some(Obj::Buffer(b)) = self.objects.get(&s.current?) else { return None };
+        Some(Source::Memory(self.pools.get(b.pool)?.as_ref()?.bytes(b)?, *b))
     }
 }
 
@@ -879,6 +1136,17 @@ struct Effects {
     mapped: Option<u32>,
     /// A surface committed a new picture.
     committed: Vec<u32>,
+    /// A surface got a GPU buffer (`Surface::queued`).
+    queued: Vec<u32>,
+    /// A GPU buffer for the driver to look at, for these params: answered before the next request.
+    import: Option<(u32, Rc<DmaBuf>)>,
+}
+
+/// What `request` has to know of the server.
+struct Env {
+    screen: (u32, u32),
+    /// This client is offered `DMABUF_GLOBAL`.
+    dmabuf: bool,
 }
 
 struct Server {
@@ -934,14 +1202,29 @@ struct Server {
     /// Visible `/dev/fb0` page captured once before CPU-copying the pause menu over a native port,
     /// restored on `raise(NATIVE_PORT)` so swapchain flips never strobe back to stale menu pixels.
     native_port_saved: Option<(usize, Vec<u8>)>,
-    /// `pocket_tint`: the Soft look (`Look::multipliers`) of the sender's windows, drawn here instead of on its CPU.
-    tint: Option<(i32, [u32; 3])>,
+    /// `pocket_tint`: the Soft look (`Look::multipliers`) of each sender's windows by its process id, drawn here instead of on its CPU.
+    /// A sender says it only when it changes, so it stays until the last client of that process is gone.
+    tints: HashMap<i32, [u32; 3]>,
     /// The CPU copy's buffers, kept from picture to picture (`CpuCopy`).
     cpu: CpuCopy,
+    /// `--dmabuf`, for when GL comes back after a native port.
+    dmabuf_wanted: bool,
+    /// The GPU takes games' own buffers. Never without `gl`: the functions are its library's.
+    dmabuf: Option<DmabufApi>,
+    /// The textures of the clients' GPU buffers, by `DmaBuf::serial`.
+    imports: Imports,
+    /// Said in the log: a GPU picture nobody told us how to draw.
+    said_unasked: bool,
     /// `pocket_quiet on`: the system goes to sleep and switches the panel off under us. Nothing is drawn or flipped until
     /// `pocket_quiet off`, or until `quiet_over` says that nobody will send it any more.
     quiet: Option<Quiet>,
+    /// The game's GPU picture is drawn again then, for what changed over it, unless a new one came first (`restyle`).
+    restyle_at: Option<Instant>,
 }
+
+/// How long a new picture may take to bring a changed overlay or look along: longer than a game with 20 pictures a second needs, or
+/// the extra drawing would cost a running one a refresh.
+const RESTYLE_AFTER: Duration = Duration::from_millis(60);
 
 struct Quiet {
     /// Who asked (process id and start time, so that a reused id doesn't count).
@@ -1065,7 +1348,9 @@ impl Pace {
 impl Server {
     /// Handles every whole message in the client's buffer.
     fn handle(&mut self, key: u64) {
+        let screen = self.screen();
         let Some(client) = self.clients.get_mut(&key) else { return };
+        let env = Env { screen, dmabuf: self.gl.is_some() && self.dmabuf.is_some() && self.picture_pid.is_some() && self.picture_pid == client.pid };
         let mut fx = Effects::default();
         let mut at = 0;
         while let Some(head) = client.input.get(at..at + 8) {
@@ -1079,15 +1364,32 @@ impl Server {
             if client.input.len() < at + size {
                 break;
             }
+            // `create` asks the driver at once, and in the quiet nothing may: the client is read on from here at its end.
+            if self.quiet.is_some() && opcode == 2 && matches!(client.objects.get(&id), Some(Obj::Params)) {
+                break;
+            }
             let body = client.input[at + 8..at + size].to_vec();
             at += size;
-            if request(client, &mut self.next_con, &mut fx, id, opcode, &body).is_none() {
+            let mut read = request(client, &env, &mut self.next_con, &mut fx, id, opcode, &body);
+            if let Some((params, buffer)) = fx.import.take() {
+                // Now, so the client knows before its first picture whether the GPU takes it, and hears it before any later answer.
+                let taken = match (&self.gl, &self.dmabuf) {
+                    (Some(gl), Some(api)) => import(gl, api, &mut self.imports, &buffer).is_some(),
+                    _ => false,
+                };
+                read = client.created(params, taken.then_some(buffer));
+            }
+            if read.is_none() {
                 eprintln!("pocket-fb: a client sent a request that doesn't read: object {id} opcode {opcode}");
                 client.dead = true;
                 break;
             }
         }
         client.input.drain(..at);
+        if client.fds.len() > MAX_UNCLAIMED_FDS {
+            eprintln!("pocket-fb: a client sent {} descriptors that no request takes", client.fds.len());
+            client.dead = true;
+        }
         // The answers go out before the screen work below, above all the release of the picture this commit replaced:
         // softbuffer waits for that release before it paints the next frame. Sent after the upload and the swap (~10 ms on
         // the Brick), pocket-ui's painting and ours ran one after the other, 13.7 + 9.7 ms a frame: two refreshes or three.
@@ -1102,8 +1404,89 @@ impl Server {
                 self.send_frames(key, surface);
             }
         }
+        for surface in fx.queued {
+            self.latch_ready(key, surface);
+        }
         if let Some(c) = self.clients.get_mut(&key) {
             c.flush();
+        }
+    }
+
+    /// The newest GPU picture of the surface that is finished comes on the screen, if its window has it. An unfinished one never does:
+    /// the page flip would wait for it, with the pause menu and the IPC behind it. The buffers go back before the drawing, on a dark
+    /// screen and for a window out of sight as well: a game that gets none back stops.
+    fn latch_ready(&mut self, key: u64, surface: u32) {
+        let Some(c) = self.clients.get_mut(&key) else { return };
+        if !c.latch(surface) {
+            return;
+        }
+        c.flush();
+        if c.surfaces.get_mut(&surface).is_some_and(|s| std::mem::take(&mut s.waiting_map)) {
+            self.raise(key, surface);
+        } else if self.focus == Some((key, surface)) {
+            self.paint();
+            self.send_frames(key, surface);
+        }
+    }
+
+    /// The surfaces with a GPU picture waiting.
+    fn waiting(&self) -> Vec<(u64, u32)> {
+        self.clients.iter().flat_map(|(k, c)| c.surfaces.iter().filter(|(_, s)| !s.queued.is_empty()).map(|(id, _)| (*k, *id))).collect()
+    }
+
+    /// The descriptors to wake up for: the oldest waiting picture of each surface. A later one that is done first can't be shown
+    /// before it, and would keep the loop awake.
+    fn unfinished(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.clients.values().flat_map(|c| c.surfaces.values()).filter_map(|s| s.queued.front()).map(|(_, b)| b.fd.as_raw_fd())
+    }
+
+    /// Deletes the textures of buffers nobody has any more. In the quiet they wait for its end.
+    fn sweep_imports(&mut self) {
+        if self.quiet.is_none() {
+            self.drop_imports(|i| i.buffer.strong_count() == 0);
+        }
+    }
+
+    /// The Soft look of a process's windows (`pocket_tint`).
+    fn tint_of(&self, pid: Option<i32>) -> [u32; 3] {
+        pid.and_then(|p| self.tints.get(&p).copied()).unwrap_or(pocket_ui::brick_gl::NO_GAIN)
+    }
+
+    fn drop_imports(&mut self, which: impl Fn(&Import) -> bool) {
+        let (gl, picture) = (&self.gl, &mut self.picture);
+        self.imports.retain(|_, i| {
+            if !which(i) {
+                return true;
+            }
+            if let (Some(texture), Some(gl)) = (i.texture, gl) {
+                use glow::HasContext as _;
+                if let Some(layer) = picture.as_mut() {
+                    layer.renderer().forget_texture(texture);
+                }
+                // SAFETY: the context is current on this thread and the texture is ours, made in `import`.
+                unsafe { gl.egl.gl.delete_texture(texture) };
+            }
+            false
+        });
+    }
+
+    /// The size of the screen the clients draw for: the mode on scan-out, else the framebuffer's. The one size for the clients'
+    /// windows, the outputs and what the GPU draws; fb0 keeps the panel's size while a TV shows the picture.
+    fn screen(&self) -> (u32, u32) {
+        self.gl.as_ref().and_then(|gl| gl.egl.scanout_size()).map_or((self.fb.width, self.fb.height), |(w, h)| (w as u32, h as u32))
+    }
+
+    /// The screen's name over IPC: the connector `--output` chose while it scans out, else `FB-0`.
+    fn output_name(&self) -> String {
+        pocket_ui::brick_gbm::output_on_show().unwrap_or_else(|| "FB-0".into())
+    }
+
+    /// `--gl-window pbuffer` or a plain file: what the GPU drew goes to the file.
+    fn drawn_to_file(&mut self) {
+        let (w, h) = self.screen();
+        if let Some(gl) = &self.gl {
+            let drawn = gl.read_xrgb();
+            self.fb.show(&drawn, w, h, w as usize * 4);
         }
     }
 
@@ -1156,7 +1539,10 @@ impl Server {
             use glow::HasContext as _;
             // SAFETY: the context is current on this thread, the only one that draws.
             unsafe { gl.egl.gl.finish() };
-            self.fb.wait_vsync();
+            // KMS presents synchronously wait for their own flip event on the DRM card.
+            if gl.egl.scanout_mode().is_none() {
+                self.fb.wait_vsync();
+            }
         }
         let asker = self.ipc_pid.and_then(|pid| Some((pid, live_start(pid)?)));
         // Asked again while it is quiet: what waits goes on waiting.
@@ -1167,12 +1553,21 @@ impl Server {
     /// Draws again: what waited, then the picture of now (what the windows changed meanwhile is still marked as changed).
     fn quiet_off(&mut self) {
         let Some(quiet) = self.quiet.take() else { return };
+        // A queued focus or unblank can draw before the final repaint below.
+        if let Some(gl) = &mut self.gl {
+            gl.resume_scanout();
+        }
         let asked_by = self.ipc_pid;
         for (pid, criteria, action) in quiet.later {
             self.ipc_pid = pid;
             self.run_action(criteria.as_ref(), &action);
         }
         self.ipc_pid = asked_by;
+        // The clients that asked for a GPU buffer meanwhile (`handle`).
+        let waiting: Vec<u64> = self.clients.iter().filter(|(_, c)| !c.dead && !c.input.is_empty()).map(|(k, _)| *k).collect();
+        for key in waiting {
+            self.handle(key);
+        }
         self.paint();
     }
 
@@ -1182,10 +1577,15 @@ impl Server {
         self.quiet.as_mut().is_some_and(|q| q.awake.look(now) >= QUIET_LIMIT || q.asker.is_some_and(|(pid, start)| live_start(pid) != Some(start)))
     }
 
+    fn stopping_scanout(&self) -> bool {
+        STOP.load(Ordering::Relaxed) && self.gl.as_ref().is_some_and(|gl| gl.egl.scanout_mode().is_some())
+    }
+
     fn paint(&mut self) {
-        if self.quiet.is_some() {
+        if self.quiet.is_some() || self.stopping_scanout() {
             return;
         }
+        self.restyle_at = None;
         let Some((key, surface)) = self.focus else { return };
         // The rows this window changed since its picture last went into the texture: taken now, put back when it didn't.
         let Some((whose, changed)) = self.clients.get_mut(&key).and_then(|c| c.surfaces.get_mut(&surface)).map(|s| (s.id, std::mem::take(&mut s.changed))) else { return };
@@ -1198,19 +1598,44 @@ impl Server {
         }
     }
 
+    /// What is over the game, or its colours, changed. A game that stands still hands no GPU picture over again, so nothing else would
+    /// bring the change on the screen; pictures in shared memory come with every refresh.
+    fn restyle(&mut self) {
+        let gpu = |(key, surface): (u64, u32)| self.clients.get(&key).and_then(|c| c.surfaces.get(&surface)).is_some_and(|s| s.gpu.is_some());
+        if self.focus.is_some_and(gpu) && self.focus_uses_picture() {
+            self.restyle_at.get_or_insert_with(|| Instant::now() + RESTYLE_AFTER);
+        }
+    }
+
+    fn restyle_if_due(&mut self) {
+        if self.restyle_at.is_some_and(|at| Instant::now() >= at) {
+            self.restyle_at = None;
+            self.paint();
+        }
+    }
+
     fn paint_rows(&mut self, key: u64, surface: u32, whose: u64, changed: &Rows, into_texture: &mut bool) {
+        let (screen_w, screen_h) = self.screen();
+        let mut to_file = false;
         let Some(c) = self.clients.get(&key) else { return };
-        let Some(buffer) = c.surfaces.get(&surface).and_then(|s| s.current) else { return };
-        let Some(Obj::Buffer(b)) = c.objects.get(&buffer) else { return };
-        let Some(pixels) = c.pools.get(b.pool).and_then(Option::as_ref).and_then(|p| p.bytes(b)) else { return };
+        let Some(source) = c.source(surface) else { return };
         let t = Instant::now();
         std::thread::sleep(self.slow_paint);
         let mut lost = None;
-        let gain = match (self.tint, c.pid) {
-            (Some((pid, m)), Some(p)) if p == pid => m,
-            _ => pocket_ui::brick_gl::NO_GAIN,
-        };
+        let gain = self.tint_of(c.pid);
         let by_picture = self.focus_uses_picture() && self.picture.as_ref().is_some_and(brick_picture::Layer::active);
+        if let Source::Gpu(b) = &source {
+            // Only the renderer reads these: the plain presenter takes blue for red and the first row for the top one.
+            let (Some(gl), Some(layer), true) = (&self.gl, &mut self.picture, by_picture) else {
+                if self.gl.is_some() && !std::mem::replace(&mut self.said_unasked, true) {
+                    eprintln!("pocket-fb: a GPU picture without its pocket_picture; the last picture stays");
+                }
+                return;
+            };
+            if self.fb.blanked || !bind_buffer(gl, self.dmabuf.as_ref(), &mut self.imports, layer, b) {
+                return;
+            }
+        }
         match self.gl.as_mut() {
             // A game with shaders or a frame: pocket-core's renderer draws its picture at the picture's own size, on the screen.
             Some(gl) if !self.fb.blanked && by_picture => {
@@ -1220,20 +1645,29 @@ impl Server {
                 self.shown_by_picture = true;
                 let layer = self.picture.as_mut().expect("checked above");
                 let tint = self.hud.as_ref().map_or([1.0; 3], |(_, _, hud)| hud.tint);
-                layer.set_tint(tint);
-                let drawn = layer.draw(pixels, b.width, b.height, b.stride, (self.fb.width, self.fb.height));
+                let drawn = match &source {
+                    // pocket-core multiplied its Soft look into these already.
+                    Source::Memory(pixels, b) => {
+                        layer.set_tint(tint);
+                        layer.draw(pixels, b.width, b.height, b.stride, (screen_w, screen_h))
+                    }
+                    Source::Gpu(_) => {
+                        layer.set_tint(with_gain(tint, gain));
+                        layer.draw_on((screen_w, screen_h))
+                    }
+                };
                 if let (Ok(()), Some((hgl, overlay, hud))) = (&drawn, self.hud.as_mut()) {
-                    overlay.draw_without_tint(hgl, hud, self.fb.width, self.fb.height);
+                    overlay.draw_without_tint(hgl, hud, screen_w, screen_h);
                 }
                 let shown = drawn.and_then(|()| gl.egl.swap());
                 if let Err(e) = shown {
                     lost = Some(e);
-                } else if self.gl_to_file {
-                    let drawn = gl.read_xrgb();
-                    self.fb.show(&drawn, self.fb.width, self.fb.height, self.fb.width as usize * 4);
+                } else {
+                    to_file = self.gl_to_file;
                 }
             }
             Some(gl) if !self.fb.blanked => {
+                let Source::Memory(pixels, b) = source else { return };
                 self.shown_by_picture = false;
                 if std::mem::take(&mut self.cross_next) {
                     gl.keep_previous();
@@ -1257,13 +1691,13 @@ impl Server {
                 self.present += drawn.elapsed();
                 if let Err(e) = shown {
                     lost = Some(e);
-                } else if self.gl_to_file && self.anim.is_none() {
-                    let drawn = gl.read_xrgb();
-                    self.fb.show(&drawn, self.fb.width, self.fb.height, self.fb.width as usize * 4);
+                } else {
+                    to_file = self.gl_to_file && self.anim.is_none();
                 }
             }
             Some(_) => {}
             None => {
+                let Source::Memory(pixels, b) = source else { return };
                 if self.native_port.is_some() {
                     self.fb.follow_pan();
                     if self.native_port_saved.is_none() && !self.fb.blanked {
@@ -1274,14 +1708,11 @@ impl Server {
             }
         }
         if let Some(e) = lost {
-            // As `lose_gl`, field by field: the picture is still borrowed from its client.
-            eprintln!("pocket-fb: GL failed: {e}; back to the CPU copy");
-            (self.gl, self.anim, self.picture, self.picture_pid) = (None, None, None, None);
-            self.gl_config = None;
-            self.gl_suspended = false;
-            self.picture_pending = false;
-            self.fb.restore_pan();
-            self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain);
+            self.lose_gl(&e);
+            return;
+        }
+        if to_file {
+            self.drawn_to_file();
         }
         let took = t.elapsed();
         self.frames += 1;
@@ -1292,7 +1723,7 @@ impl Server {
 
     /// Compiles the renderer for shaders and frames once, on the GPU's context (`picture_pending`).
     fn ensure_picture(&mut self) {
-        if self.quiet.is_some() || !std::mem::take(&mut self.picture_pending) {
+        if self.quiet.is_some() || self.stopping_scanout() || !std::mem::take(&mut self.picture_pending) {
             return;
         }
         let Some(gl) = self.gl.as_ref() else { return };
@@ -1307,15 +1738,17 @@ impl Server {
 
     /// A GPU that failed: the copy from here on, on the page we found.
     fn lose_gl(&mut self, why: &str) {
+        // An interrupted flip keeps both buffers until normal teardown. No fallback frame on exit.
+        if self.stopping_scanout() {
+            return;
+        }
         eprintln!("pocket-fb: GL failed: {why}; back to the CPU copy");
-        self.gl = None;
+        self.clear_gl_state(false);
         self.gl_config = None;
-        self.gl_suspended = false;
-        self.anim = None;
-        self.picture_pending = false;
-        self.picture = None;
-        self.picture_pid = None;
-        self.fb.restore_pan();
+        after_scanout(self.gl.take(), || {
+            self.fb.restore_pan();
+            self.paint();
+        });
     }
 
     /// Tears down the EGL window surface and GPU state before a native port takes over `/dev/fb0` and `/dev/mali0`.
@@ -1324,13 +1757,30 @@ impl Server {
         if self.gl.is_none() {
             return;
         }
-        self.suspend_gl_state();
+        self.clear_gl_state(true);
         self.gl = None;
         self.fb.restore_pan();
         eprintln!("pocket-fb: GL suspended for native port");
     }
 
-    fn suspend_gl_state(&mut self) {
+    fn clear_gl_state(&mut self, suspended: bool) {
+        // The buffers themselves live on; whoever shows one after `resume_gl` imports it again.
+        self.drop_imports(|_| true);
+        if self.dmabuf.take().is_some() {
+            for c in self.clients.values_mut() {
+                let mut told = Vec::new();
+                for (id, o) in &mut c.objects {
+                    if let Obj::Registry { gpu: Some(offered @ true) } = o {
+                        *offered = false;
+                        told.push(*id);
+                    }
+                }
+                for id in told {
+                    c.send(id, 1, &DMABUF_GLOBAL.0.to_le_bytes());
+                }
+                c.flush();
+            }
+        }
         self.anim = None;
         self.next_page = None;
         self.cross_next = false;
@@ -1340,7 +1790,7 @@ impl Server {
         self.shown_by_picture = false;
         self.hud = None;
         self.gl_to_file = false;
-        self.gl_suspended = true;
+        self.gl_suspended = suspended;
     }
 
     /// Restores fbdev pan and re-opens the EGL context after a native port exits or crashes.
@@ -1356,6 +1806,7 @@ impl Server {
         self.gl = start_gl(&mut self.fb, &window, trust);
         self.gl_to_file = self.fb.plain_file && self.gl.is_some();
         self.picture_pending = self.gl.is_some();
+        self.dmabuf = load_dmabuf(self.dmabuf_wanted, self.gl.as_ref());
         if self.gl.is_some() {
             eprintln!("pocket-fb: GL resumed after native port");
         } else {
@@ -1391,6 +1842,7 @@ impl Server {
 
     /// One frame of the GPU's own animation, if one runs: waits for the flip, so the loop goes at the screen's rate meanwhile.
     fn animate(&mut self) {
+        if self.stopping_scanout() { return; }
         let Some(a) = self.anim.as_mut() else { return };
         let Some(gl) = self.gl.as_mut() else {
             self.anim = None;
@@ -1410,17 +1862,15 @@ impl Server {
         a.last = now;
         if let Err(e) = gl.compose(look.unwrap_or(Look::STILL)).and_then(|()| gl.egl.swap()) {
             self.lose_gl(&e);
-            self.paint();
             return;
-        }
-        if self.gl_to_file {
-            let drawn = gl.read_xrgb();
-            self.fb.show(&drawn, self.fb.width, self.fb.height, self.fb.width as usize * 4);
         }
         self.pace.frame();
         if look.is_none() {
             a.report("done");
             self.anim = None;
+        }
+        if self.gl_to_file {
+            self.drawn_to_file();
         }
     }
 
@@ -1457,12 +1907,16 @@ impl Server {
                         hud.show_texts(Default::default());
                     }
                 }
+                if let Some(pid) = c.pid.filter(|p| self.clients.values().all(|other| other.pid != Some(*p))) {
+                    self.tints.remove(&pid);
+                }
             }
             if self.focus.is_some_and(|(k, _)| k == key) {
                 self.focus = None;
                 self.fall_back();
             }
         }
+        self.sweep_imports();
     }
 
     fn windows(&self) -> Vec<(u64, u32, i64, String)> {
@@ -1482,6 +1936,7 @@ impl Server {
 
     /// sway's GET_TREE, as much of it as `control::focused_in` and `standalone` read.
     fn tree_value(&self) -> serde_json::Value {
+        let output = self.output_name();
         let records: Vec<WindowRecord> = self
             .windows()
             .into_iter()
@@ -1494,24 +1949,28 @@ impl Server {
                 focused: self.focus == Some((k, s)),
                 visible: self.focus == Some((k, s)),
                 floating: false,
-                output: Some("FB-0".into()),
+                output: Some(output.clone()),
             })
             .collect();
-        tree_json_with_default_output("FB-0", &records)
+        tree_json_with_default_output(&output, &records)
     }
 
-    fn outputs_value(&self) -> serde_json::Value {
-        let refresh = pocket_ui::baseos::read_live_panel_mhz().unwrap_or(60000);
+    fn outputs_value(&self, mode: Option<ModeInfo>, live_panel: impl FnOnce() -> Option<u32>) -> serde_json::Value {
+        let refresh = mode.map(|m| (m.hz() * 1000.0).round() as u32)
+            .filter(|rate| *rate > 0)
+            .or_else(live_panel)
+            .unwrap_or(60000);
+        let (width, height) = self.screen();
         outputs_json(&[OutputRecord {
-            name: "FB-0".into(),
+            name: self.output_name(),
             make: String::new(),
             model: String::new(),
             active: !self.fb.blanked,
             power: !self.fb.blanked,
             transform: "normal".into(),
             scale: 1.0,
-            rect: RectRecord { x: 0, y: 0, width: self.fb.width, height: self.fb.height },
-            current_mode: Some(ModeRecord { width: self.fb.width, height: self.fb.height, refresh }),
+            rect: RectRecord { x: 0, y: 0, width, height },
+            current_mode: Some(ModeRecord { width, height, refresh }),
             modes: Vec::new(),
         }])
     }
@@ -1519,7 +1978,8 @@ impl Server {
     /// One line of sway commands: `;` between commands, `,` between actions on the same windows. What only arranges windows
     /// on a screen of one (fullscreen, `for_window`: a new window takes the screen anyway) succeeds and does nothing.
     /// The focused window's picture as a PNG in `path` (a temporary file, then a rename). False without a picture or when the file can't be written.
-    /// The pictures here are wl_shm's ARGB8888 / XRGB8888: little-endian words, so the bytes are blue, green, red, unused.
+    /// The pictures here are wl_shm's ARGB8888 / XRGB8888: little-endian words, so the bytes are blue, green, red, unused. A game's GPU
+    /// buffer is read back into the same, at its own size and as the game drew it.
     fn grab(&mut self, path: &str) -> bool {
         if self.focus == Some(NATIVE_PORT) {
             if self.fb.write_buffer.is_some() { return false; }
@@ -1531,12 +1991,22 @@ impl Server {
                 .is_some_and(|png| !path.is_empty() && pocket_ui::fsutil::write_atomic(std::path::Path::new(path), &png).is_ok());
         }
         let Some((key, surface)) = self.focus else { return false };
-        let Some(c) = self.clients.get(&key) else { return false };
-        let Some(buffer) = c.surfaces.get(&surface).and_then(|s| s.current) else { return false };
-        let Some(Obj::Buffer(b)) = c.objects.get(&buffer) else { return false };
-        let Some(pixels) = c.pools.get(b.pool).and_then(Option::as_ref).and_then(|p| p.bytes(b)) else { return false };
-        let Some(rgb) = pocket_ui::screenshot::xrgb_to_rgb(pixels, b.width, b.height, b.stride) else { return false };
-        let Some(png) = pocket_ui::screenshot::encode_rgb(b.width, b.height, &rgb) else { return false };
+        let Some(source) = self.clients.get(&key).and_then(|c| c.source(surface)) else { return false };
+        let read;
+        let (pixels, (w, h), stride) = match source {
+            Source::Memory(pixels, b) => (pixels, (b.width, b.height), b.stride),
+            Source::Gpu(b) => {
+                let (Some(gl), Some(layer)) = (&self.gl, &mut self.picture) else { return false };
+                if !bind_buffer(gl, self.dmabuf.as_ref(), &mut self.imports, layer, &b) {
+                    return false;
+                }
+                let Some(frame) = layer.read_picture() else { return false };
+                read = frame;
+                (&read.data[..], (read.width, read.height), read.pitch)
+            }
+        };
+        let Some(rgb) = pocket_ui::screenshot::xrgb_to_rgb(pixels, w, h, stride) else { return false };
+        let Some(png) = pocket_ui::screenshot::encode_rgb(w, h, &rgb) else { return false };
         !path.is_empty() && pocket_ui::fsutil::write_atomic(std::path::Path::new(path), &png).is_ok()
     }
 
@@ -1570,12 +2040,16 @@ impl Server {
             // Shaders and screen frames (`brick_picture`): yes only with a GPU and a renderer that compiled.
             ("pocket_shaders", None) => self.gl.is_some() && self.picture.is_some(),
             // `pocket_tint <r> <g> <b>`: the sender's Soft look as `Look::multipliers` (65536 = unchanged), drawn by the GPU from its next
-            // picture on, or in the CPU copy. pocket-ui then leaves it out of its own frames.
+            // picture on (a GPU picture that stays: `restyle`), or in the CPU copy. pocket-ui then leaves it out of its own frames.
             ("pocket_tint", None) => {
                 let m: Vec<u32> = action.split_whitespace().skip(1).filter_map(|w| w.parse().ok()).filter(|m| *m <= 65536).collect();
                 match (&m[..], self.ipc_pid) {
                     (&[r, g, b], Some(pid)) => {
-                        self.tint = Some((pid, [r, g, b]));
+                        // Those that ended without ever having a window.
+                        let clients = &self.clients;
+                        self.tints.retain(|p, _| clients.values().any(|c| c.pid == Some(*p)) || live_start(*p).is_some());
+                        self.tints.insert(pid, [r, g, b]);
+                        self.restyle();
                         true
                     }
                     _ => false,
@@ -1641,6 +2115,20 @@ impl Server {
         }
     }
 
+    /// The renderer holds the picture the game shows, for a drawing of it that is not on the screen: with the pause menu over the game
+    /// it may still sample a GPU buffer that went back since. True when there is nothing to do, false when the driver refuses.
+    fn bind_game(&mut self) -> bool {
+        let Some(c) = self.clients.values().find(|c| self.picture_pid.is_some() && c.pid == self.picture_pid && c.surfaces.values().any(|s| s.gpu.is_some())) else { return true };
+        let Some(b) = c.surfaces.values().filter(|s| s.gpu.is_some()).max_by_key(|s| s.con).and_then(|s| s.gpu.as_ref()) else { return true };
+        let gain = self.tint_of(c.pid);
+        let (Some(gl), Some(layer)) = (&self.gl, &mut self.picture) else { return true };
+        if !bind_buffer(gl, self.dmabuf.as_ref(), &mut self.imports, layer, b) {
+            return false;
+        }
+        layer.set_tint(with_gain(self.hud.as_ref().map_or([1.0; 3], |(_, _, hud)| hud.tint), gain));
+        true
+    }
+
     /// `pocket_picture_shot <seq> <w> <h>`: the pause menu's background drawn by the renderer (shaders, frame) from the last picture, written
     /// as pocket-core's menu shot, so a Picture choice in the menu shows behind it at once, as on ROCKNIX.
     fn picture_shot(&mut self, words: &str) -> bool {
@@ -1649,7 +2137,7 @@ impl Server {
         let (Some(seq), Some(w), Some(h)) = (num(), num(), num()) else { return false };
         // A fourth word is another file (the tests); pocket-core's is preview::SHOT_FILE.
         let file = words.next().map_or_else(|| std::path::PathBuf::from(pocket_ui::preview::SHOT_FILE), std::path::PathBuf::from);
-        if self.gl.is_none() || w == 0 || h == 0 {
+        if self.gl.is_none() || w == 0 || h == 0 || !self.bind_game() {
             return false;
         }
         let Some(layer) = self.picture.as_mut().filter(|l| l.active()) else { return false };
@@ -1674,7 +2162,7 @@ impl Server {
         let (Some(seq), Some(sw), Some(sh), Some(w), Some(h)) = (num(), num(), num(), num(), num()) else { return false };
         // A sixth word is another file (the tests).
         let file = words.next().map_or_else(|| std::path::PathBuf::from(pocket_ui::preview::FILE), std::path::PathBuf::from);
-        if self.gl.is_none() || sw == 0 || sh == 0 || w == 0 || h == 0 {
+        if self.gl.is_none() || sw == 0 || sh == 0 || w == 0 || h == 0 || !self.bind_game() {
             return false;
         }
         let Some(layer) = self.picture.as_mut().filter(|l| l.active()) else { return false };
@@ -1690,7 +2178,8 @@ impl Server {
     }
 
     /// `pocket_overlay key=hex ...` (`brick_picture::overlay_command`): what pocket-core lays over the game now, drawn over it from its next
-    /// picture on. The first one makes the overlay on the GPU's context. False without the GPU path or when a word does not read.
+    /// picture on, or over the one that stays (`restyle`). The first one makes the overlay on the GPU's context. False without the GPU path
+    /// or when a word does not read.
     fn overlay_command(&mut self, words: &str) -> bool {
         let Some(gl) = self.gl.as_ref() else { return false };
         let Some(texts) = brick_picture::read_overlay(words) else { return false };
@@ -1707,6 +2196,7 @@ impl Server {
         if let Some((_, _, hud)) = self.hud.as_mut() {
             hud.show_texts(texts);
         }
+        self.restyle();
         true
     }
 
@@ -1789,12 +2279,13 @@ impl IpcHandler for Server {
         workspaces_json(&[WorkspaceRecord {
             name: "1".into(),
             focused: true,
-            output: "FB-0".into(),
+            output: self.output_name(),
         }])
     }
 
     fn outputs(&self) -> serde_json::Value {
-        self.outputs_value()
+        let mode = self.gl.as_ref().and_then(|gl| gl.egl.scanout_mode());
+        self.outputs_value(mode, pocket_ui::baseos::read_live_panel_mhz)
     }
 
     fn tree(&self) -> serde_json::Value {
@@ -1807,8 +2298,24 @@ impl IpcHandler for Server {
     }
 }
 
+/// The renderer's tint with a sender's Soft look (`pocket_tint`) on top.
+fn with_gain(tint: [f32; 3], gain: [u32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| tint[i] * gain[i] as f32 / 65536.0)
+}
+
+/// Dropping the presenter closes the KMS card. Only then can fb0 become visible again.
+fn after_scanout<T>(presenter: T, repaint: impl FnOnce()) {
+    drop(presenter);
+    repaint();
+}
+
 fn poll_timeout_ms(animating: bool, blanked: bool) -> libc::c_int {
     if animating && !blanked { 0 } else { 1000 }
+}
+
+/// `timeout`, cut to when a `restyle` is due.
+fn wake_by(at: Option<Instant>, timeout: libc::c_int) -> libc::c_int {
+    at.map_or(timeout, |at| timeout.min(at.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as libc::c_int))
 }
 
 /// Evaluates Sway window criteria against a Wayland surface (`class` never matches without XWayland).
@@ -1873,7 +2380,7 @@ fn monotonic_ms() -> u32 {
 }
 
 /// One request. None when it doesn't read (a short message, an unknown object).
-fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode: u16, body: &[u8]) -> Option<()> {
+fn request(c: &mut Client, env: &Env, next_con: &mut i64, fx: &mut Effects, id: u32, opcode: u16, body: &[u8]) -> Option<()> {
     let obj = c.objects.get(&id)?.clone();
     match (obj, opcode) {
         (Obj::Display, 0) => {
@@ -1885,15 +2392,15 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
         }
         (Obj::Display, 1) => {
             let reg = word(body, 0)?;
-            c.objects.insert(reg, Obj::Registry);
-            for (name, iface, version) in GLOBALS {
+            c.objects.insert(reg, Obj::Registry { gpu: env.dmabuf.then_some(true) });
+            for (name, iface, version) in GLOBALS.into_iter().chain(env.dmabuf.then_some(DMABUF_GLOBAL)) {
                 let mut p = name.to_le_bytes().to_vec();
                 push_string(&mut p, iface);
                 p.extend_from_slice(&version.to_le_bytes());
                 c.send(reg, 0, &p);
             }
         }
-        (Obj::Registry, 0) => {
+        (Obj::Registry { gpu }, 0) => {
             let iface = wl_string(body, 4)?;
             let n = word(body, 4)? as usize;
             let new_id = word(body, 8 + n.next_multiple_of(4) + 4)?;
@@ -1901,14 +2408,84 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
                 "wl_compositor" => Obj::Compositor,
                 "wl_shm" => Obj::Shm,
                 "xdg_wm_base" => Obj::WmBase,
+                // Also just after it was taken back: the client can't know yet. Its buffers are refused then.
+                "zwp_linux_dmabuf_v1" if gpu.is_some() => Obj::Dmabuf,
                 _ => return None,
             };
             c.objects.insert(new_id, kind);
+            if iface == DMABUF_GLOBAL.1 {
+                let version = word(body, 8 + n.next_multiple_of(4))?;
+                if !(1..=DMABUF_GLOBAL.2).contains(&version) {
+                    return None;
+                }
+                for format in DMABUF_FORMATS {
+                    c.send(new_id, 0, &format.to_le_bytes());
+                }
+                for format in DMABUF_FORMATS.into_iter().filter(|_| version >= 3) {
+                    let (hi, lo) = ((DRM_FORMAT_MOD_LINEAR >> 32) as u32, DRM_FORMAT_MOD_LINEAR as u32);
+                    c.send(new_id, 1, &[format, hi, lo].map(u32::to_le_bytes).concat());
+                }
+            }
             if iface == "wl_shm" {
                 c.send(new_id, 0, &WL_SHM_ARGB8888.to_le_bytes());
                 c.send(new_id, 0, &WL_SHM_XRGB8888.to_le_bytes());
             }
         }
+        (Obj::Dmabuf | Obj::GpuBuffer(_), 0) => c.delete(id),
+        (Obj::Dmabuf, 1) => {
+            if c.params.len() >= MAX_GPU_BUFFERS {
+                return None;
+            }
+            let params = word(body, 0)?;
+            c.objects.insert(params, Obj::Params);
+            c.params.insert(params, Params::default());
+        }
+        (Obj::Params, 0) => {
+            c.params.remove(&id);
+            c.delete(id);
+        }
+        (Obj::Params, 1) => {
+            let (plane, offset, stride) = (word(body, 0)?, word(body, 4)?, word(body, 8)?);
+            let modifier = u64::from(word(body, 12)?) << 32 | u64::from(word(body, 16)?);
+            if c.fds.is_empty() {
+                return None;
+            }
+            let fd = c.fds.remove(0);
+            let p = c.params.get_mut(&id)?;
+            if p.used || plane > 3 || p.named & 1 << plane != 0 {
+                return None;
+            }
+            p.named |= 1 << plane;
+            if plane == 0 {
+                p.plane = Some(Plane { fd, offset, stride, modifier });
+            }
+        }
+        // `create`, and `create_immed` with the new buffer's id in front.
+        (Obj::Params, op @ (2 | 3)) => {
+            let at = if op == 3 { 4 } else { 0 };
+            let (w, h, fourcc, flags) = (word(body, at)?, word(body, at + 4)?, word(body, at + 8)?, word(body, at + 12)?);
+            let p = c.params.get_mut(&id)?;
+            if std::mem::replace(&mut p.used, true) || p.named == 0 {
+                return None;
+            }
+            let buffer = match p.plane.take() {
+                Some(plane) if p.named == 1 => DmaBuf::new(plane, (w, h), fourcc, flags, &c.gpu_buffers),
+                _ => Err("more than one plane".into()),
+            };
+            let buffer = buffer.map(Rc::new).map_err(|e| c.gpu_buffers.refuse(&e)).ok();
+            match (op, buffer) {
+                (2, Some(b)) => fx.import = Some((id, b)),
+                (2, None) => c.created(id, None)?,
+                (_, Some(b)) => {
+                    c.objects.insert(word(body, 0)?, Obj::GpuBuffer(b));
+                }
+                (_, None) => {
+                    c.objects.insert(word(body, 0)?, Obj::Buffer(NO_PICTURE));
+                    c.created(id, None)?;
+                }
+            }
+        }
+        (Obj::Dmabuf | Obj::Params, _) => return None,
         (Obj::Compositor, 0) => {
             let s = word(body, 0)?;
             c.objects.insert(s, Obj::Surface(s));
@@ -1952,7 +2529,10 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
             c.send(1, 1, &id.to_le_bytes());
         }
         (Obj::Surface(s), 0) => {
-            c.surfaces.remove(&s);
+            if let Some(mut gone) = c.surfaces.remove(&s) {
+                let buffers: Vec<_> = gone.queued.drain(..).chain(gone.gpu.take().and_then(|b| Some((gone.current?, b)))).collect();
+                c.give_back(&buffers);
+            }
             c.objects.remove(&id);
             c.send(1, 1, &id.to_le_bytes());
         }
@@ -1975,6 +2555,11 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
             let surface = c.surfaces.get_mut(&s)?;
             let first_configure = surface.toplevel.is_some() && !surface.configured;
             let mut released = None;
+            let mut gone = Vec::new();
+            let gpu = surface.pending.flatten().and_then(|id| match c.objects.get(&id) {
+                Some(Obj::GpuBuffer(b)) => Some((id, b.clone())),
+                _ => None,
+            });
             // What changed: the rows said; a new picture without a word is all new (an old client, or one that doesn't say).
             let asked = std::mem::take(&mut surface.asked);
             if std::mem::take(&mut surface.said) {
@@ -1982,7 +2567,18 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
             } else if surface.pending.is_some_and(|p| p.is_some()) {
                 surface.changed = Rows::All;
             }
-            if let Some(next) = surface.pending.take() {
+            let waits = gpu.is_some();
+            if let Some(next) = gpu {
+                surface.pending = None;
+                // The rows of a picture in shared memory after it say nothing about the one before it.
+                surface.changed = Rows::All;
+                surface.queued.push_back(next);
+                if surface.queued.len() > MAX_QUEUED {
+                    gone.extend(surface.queued.pop_front());
+                }
+            } else if let Some(next) = surface.pending.take() {
+                gone.extend(surface.queued.drain(..));
+                gone.extend(surface.take_gpu());
                 released = surface.current.filter(|old| Some(*old) != next);
                 surface.current = next;
             }
@@ -1992,7 +2588,7 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
                 *next_con += 1;
                 surface.con = *next_con;
                 let (top, xdg) = (top?, xdg?);
-                let (w, h) = c_screen();
+                let (w, h) = env.screen;
                 // Fullscreen (2) and activated (4), as sway tells a focused fullscreen window.
                 let mut p = w.to_le_bytes().to_vec();
                 p.extend_from_slice(&h.to_le_bytes());
@@ -2009,7 +2605,7 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
                 } else {
                     surface.waiting_map = true;
                 }
-            } else {
+            } else if !waits {
                 let surface = c.surfaces.get_mut(&s)?;
                 if surface.waiting_map && surface.current.is_some() {
                     surface.waiting_map = false;
@@ -2018,11 +2614,15 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
                     fx.committed.push(s);
                 }
             }
+            if waits {
+                fx.queued.push(s);
+            }
             if let Some(old) = released {
                 c.send(old, 0, &[]);
             }
+            c.give_back(&gone);
         }
-        (Obj::Surface(_), _) | (Obj::Region, _) | (Obj::Positioner, _) | (Obj::Buffer(_), _) => {}
+        (Obj::Surface(_), _) | (Obj::Region, _) | (Obj::Positioner, _) | (Obj::Buffer(_) | Obj::GpuBuffer(_), _) => {}
         (Obj::WmBase, 0) => {
             c.objects.remove(&id);
             c.send(1, 1, &id.to_le_bytes());
@@ -2047,15 +2647,9 @@ fn request(c: &mut Client, next_con: &mut i64, fx: &mut Effects, id: u32, opcode
         (Obj::Toplevel { surface }, 3) => {
             c.surfaces.get_mut(&surface)?.app_id = wl_string(body, 0)?;
         }
-        (Obj::Callback | Obj::Compositor | Obj::Shm | Obj::Registry | Obj::Display | Obj::Pool { .. } | Obj::WmBase | Obj::XdgSurface { .. } | Obj::Toplevel { .. }, _) => {}
+        (Obj::Callback | Obj::Compositor | Obj::Shm | Obj::Registry { .. } | Obj::Display | Obj::Pool { .. } | Obj::WmBase | Obj::XdgSurface { .. } | Obj::Toplevel { .. }, _) => {}
     }
     Some(())
-}
-
-static SCREEN: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
-
-fn c_screen() -> (u32, u32) {
-    SCREEN.get().copied().unwrap_or((1024, 768))
 }
 
 fn push_string(p: &mut Vec<u8>, s: &str) {
@@ -2088,6 +2682,10 @@ struct Args {
     /// `--gl-trust`: the GPU's picture counts as shown without reading it back from fb0. The Smart Pro's display shows the GL layer,
     /// not fb0 (docs/TRIMUI-SMART-PRO.md), so the Brick's proof (fb0's visible page holds what was drawn) would always fail there.
     gl_trust: bool,
+    /// `--dmabuf`: the game that owns the picture may hand it over in the GPU's memory (`DMABUF_GLOBAL`).
+    dmabuf: bool,
+    /// `--output panel|tv`: the display `--gl-window gbm` scans out on. None: the panel first, under the name `FB-0`.
+    output: Option<Output>,
     /// `--take`: put fbdev's picture on the panel first (`Fb::take`, dArkOS).
     take: bool,
     /// `--turn cw|ccw`: a portrait panel used lying down (`Turn`).
@@ -2106,7 +2704,7 @@ struct Args {
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, take: false, turn: Turn::None, panel: None, no_save_fb: false, sockets_first: false };
+    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, dmabuf: false, output: None, take: false, turn: Turn::None, panel: None, no_save_fb: false, sockets_first: false };
     let mut it = args;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2117,6 +2715,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--bgr" => out.bgr = true,
             "--gl" => out.gl = true,
             "--gl-trust" => out.gl_trust = true,
+            "--dmabuf" => out.dmabuf = true,
+            "--output" => {
+                let v = it.next().ok_or("--output <panel|tv>")?;
+                out.output = Some(Output::parse(&v).ok_or_else(|| format!("--output {v}: panel or tv"))?);
+            }
             "--take" => out.take = true,
             "--no-save-fb" => out.no_save_fb = true,
             "--sockets-first" => out.sockets_first = true,
@@ -2148,7 +2751,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     if out.picture.is_none() && out.message.is_none() && out.ipc_send.is_none() && (out.wayland.is_empty() || out.ipc.is_empty()) {
-        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]".into());
+        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--dmabuf] [--output panel|tv] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]".into());
     }
     Ok(out)
 }
@@ -2204,6 +2807,7 @@ fn hold_still(fb: &mut Fb, xrgb: &[u8], (w, h): (u32, u32), hold: u64, gl: Optio
         }
     });
     if let Some(p) = presenter.as_mut() {
+        p.egl.set_flip_stop(&STOP);
         // Twice: whichever of the WSI's buffers is shown holds the picture.
         for _ in 0..2 {
             if let Err(e) = p.show(xrgb, w, h, w as usize * 4) {
@@ -2319,6 +2923,7 @@ fn start_gl(fb: &mut Fb, window: &str, trust: bool) -> Option<Presenter> {
             return None;
         }
     };
+    gl.egl.set_flip_stop(&STOP);
     if trust && !fb.plain_file {
         if let Err(e) = gl.flood(CHECK_COLOUR) {
             eprintln!("pocket-fb: GL failed: {e}; using the CPU copy");
@@ -2361,6 +2966,13 @@ fn run() -> Result<(), String> {
     let positioned = args.take && std::env::var_os("POCKET_FB_POSITIONED_WRITE").is_some_and(|v| v == "1");
     // The GPU path draws the panel as it is: a turned panel takes the CPU copy.
     let use_gl = args.gl && !positioned && args.turn == Turn::None;
+    if let Some(output) = args.output {
+        if use_gl && args.gl_window == "gbm" {
+            pocket_ui::brick_gbm::want_output(output);
+        } else {
+            eprintln!("pocket-fb: --output needs --gl --gl-window gbm; the picture goes to the framebuffer");
+        }
+    }
     let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned, args.turn, !args.no_save_fb)?;
     panel_is(&fb, args.panel)?;
     if args.take {
@@ -2372,7 +2984,6 @@ fn run() -> Result<(), String> {
     if let Some(text) = &args.message {
         return show_message(&mut fb, text, args.hold, use_gl.then_some(args.gl_window.as_str()));
     }
-    let _ = SCREEN.set((fb.width, fb.height));
     // `--sockets-first`: pocket-ui connects (and waits in the socket's queue) while the GPU starts.
     let early = if args.sockets_first { Some((listen(&args.wayland)?, listen(&args.ipc)?)) } else { None };
     let gl = if use_gl {
@@ -2419,7 +3030,8 @@ fn run() -> Result<(), String> {
     // about it (`Server::ensure_picture`): nothing at the start needs it.
     let picture_pending = gl.is_some();
     let slow_paint = Duration::from_millis(std::env::var("POCKET_FB_SLOW_PAINT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tint: None, cpu: CpuCopy::default(), quiet: None };
+    let dmabuf = load_dmabuf(args.dmabuf, gl.as_ref());
+    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tints: HashMap::new(), cpu: CpuCopy::default(), dmabuf_wanted: args.dmabuf, dmabuf, imports: Imports::new(), said_unasked: false, quiet: None, restyle_at: None };
     let mut ipcs: Vec<IpcConn> = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let mut polls = vec![libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: ipc.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
@@ -2432,12 +3044,15 @@ fn run() -> Result<(), String> {
         for conn in &ipcs {
             polls.push(libc::pollfd { fd: conn.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         }
+        // At the end: the clients and the IPC connections are found by their place in the list.
+        polls.extend(server.unfinished().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
         // SAFETY: `polls` is a live array of that length.
         // While the GPU animates on a lit screen the loop doesn't wait: the swap in `animate` paces it.
-        let timeout = poll_timeout_ms(server.anim.is_some(), server.fb.blanked);
+        let timeout = wake_by(server.restyle_at, poll_timeout_ms(server.anim.is_some(), server.fb.blanked));
         let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, timeout) };
         if n <= 0 {
             server.drop_dead();
+            server.restyle_if_due();
             server.animate();
             continue;
         }
@@ -2478,7 +3093,11 @@ fn run() -> Result<(), String> {
         for i in gone.into_iter().rev() {
             ipcs.remove(i);
         }
+        for (key, surface) in server.waiting() {
+            server.latch_ready(key, surface);
+        }
         server.drop_dead();
+        server.restyle_if_due();
         server.animate();
         if server.frames > 0 {
             server.ensure_picture();
@@ -2499,6 +3118,7 @@ fn run() -> Result<(), String> {
             eprintln!("pocket-fb: while moving: {} frames, {:.2} ms apart ({:.1} fps), late (over {} ms) {}, worst {:.2} ms", p.gaps, p.total.as_secs_f64() * 1000.0 / p.gaps as f64, p.gaps as f64 / p.total.as_secs_f64(), LATE.as_millis(), p.late, p.worst.as_secs_f64() * 1000.0);
         }
     }
+    server.dmabuf = None;
     // The page we found shows again, with the picture as we found it (`Fb`'s drop).
     if server.gl.take().is_some() || server.gl_suspended {
         server.fb.restore_pan();
@@ -2661,6 +3281,10 @@ mod tests {
         assert_eq!(gbm.gl_window, "gbm");
         let still = parse_args(["--picture", "p.png", "--gl", "--gl-window", "gbm"].map(String::from).into_iter()).unwrap();
         assert_eq!((still.gl_window.as_str(), still.gl_trust), ("gbm", false));
+        assert_eq!(still.output, None);
+        let output = |v: &str| parse_args(["--wayland", "w", "--ipc", "i", "--output", v].map(String::from).into_iter()).map(|a| a.output);
+        assert_eq!((output("tv"), output("panel")), (Ok(Some(Output::Tv)), Ok(Some(Output::Panel))));
+        assert!(output("hdmi").is_err());
         // The A133P boards keep PowerVR's Null WSI when nothing is named.
         assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--gl"].map(String::from).into_iter()).unwrap().gl_window, "null");
         assert!(parse_args(["--wayland", "w", "--ipc", "i", "--gl-window"].map(String::from).into_iter()).err().is_some_and(|e| e.contains("gbm")));
@@ -2914,10 +3538,67 @@ mod compositor_tests {
             hud: None,
             native_port: None,
             native_port_saved: None,
-            tint: None,
+            tints: HashMap::new(),
             cpu: CpuCopy::default(),
+            dmabuf_wanted: false,
+            dmabuf: None,
+            imports: Imports::new(),
+            said_unasked: false,
             quiet: None,
+            restyle_at: None,
         }
+    }
+
+    #[test]
+    fn get_outputs_reports_fractional_scanout_refresh_and_keeps_the_framebuffer_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        let mut mode = ModeInfo::sized(640, 480, 0);
+        mode.clock = 25176;
+        mode.htotal = 800;
+        mode.vtotal = 525;
+        let output = server.outputs_value(Some(mode), || panic!("unexpected panel query"));
+        assert_eq!(output[0]["current_mode"]["refresh"], 59943);
+        let output = server.outputs_value(None, || Some(62950));
+        assert_eq!(output[0]["current_mode"]["refresh"], 62950);
+        let output = server.outputs_value(None, || None);
+        assert_eq!(output[0]["current_mode"]["refresh"], 60000);
+    }
+
+    #[test]
+    fn gpu_loss_repaints_the_current_frame_without_waiting_for_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [5, 6, 7, 0]);
+        server.gl_config = Some(("gbm".into(), true));
+        server.anim = Some(Anim::new(Moving::Cross(Instant::now())));
+        server.picture_pending = true;
+        server.lose_gl("page flip failed");
+        assert_eq!(std::fs::read(dir.path().join("fb0")).unwrap()[..4], [5, 6, 7, 255]);
+        assert!(!IpcHandler::run_action(&mut server, None, "pocket_gpu", None));
+        assert!(server.anim.is_none() && !server.picture_pending && server.gl_config.is_none());
+    }
+
+    #[test]
+    fn gpu_loss_closes_kms_before_the_first_framebuffer_write() {
+        use std::cell::RefCell;
+        struct FakeKms<'a>(&'a RefCell<Vec<&'static str>>);
+        impl Drop for FakeKms<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("KMS closed");
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [1, 2, 3, 0]);
+        let events = RefCell::new(Vec::new());
+        after_scanout(Some(FakeKms(&events)), || {
+            server.paint();
+            assert_eq!(std::fs::read(dir.path().join("fb0")).unwrap()[..4], [1, 2, 3, 255]);
+            events.borrow_mut().push("fb0 written");
+        });
+        assert_eq!(events.into_inner(), ["KMS closed", "fb0 written"]);
     }
 
     #[test]
@@ -3142,7 +3823,7 @@ mod compositor_tests {
         server.picture_pending = true;
         server.picture_pid = Some(999);
         server.shown_by_picture = true;
-        server.suspend_gl_state();
+        server.clear_gl_state(true);
         assert!(server.gl_suspended);
         assert!(server.anim.is_none() && !server.cross_next && !server.picture_pending && server.picture_pid.is_none() && !server.shown_by_picture);
         assert!(!IpcHandler::run_action(&mut server, None, "pocket_gpu", None));

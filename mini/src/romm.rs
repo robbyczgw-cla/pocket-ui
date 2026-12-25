@@ -125,6 +125,15 @@ pub struct Https {
     auth: String,
 }
 
+/// Why no answer came, as the big pocket-ui's ways to the server say it (`pocket_ui::romm_net`). rustls' error lies
+/// inside ureq's and is known by its text: rustls is no dependency of the mini's own.
+fn why(e: &ureq::Transport) -> Failure {
+    if e.kind() == ureq::ErrorKind::Dns {
+        return pocket_ui::romm_net::name_not_found(pocket_ui::romm_net::has_route());
+    }
+    if e.to_string().contains("invalid peer certificate") { Failure::Untrusted } else { Failure::Unreachable }
+}
+
 impl Https {
     pub fn new(cfg: &Config) -> Self {
         let agent = ureq::AgentBuilder::new()
@@ -140,7 +149,7 @@ impl Https {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
             // The address may carry ids: never logged, only that there was no answer.
-            Err(_) => return Answer::none(),
+            Err(ureq::Error::Transport(e)) => return Answer::without(why(&e)),
         };
         let status = resp.status();
         let mut body = Vec::new();
@@ -169,7 +178,7 @@ impl Net for Https {
         let resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => return Fetched::Status(code),
-            Err(_) => return Fetched::Unreachable,
+            Err(ureq::Error::Transport(e)) => return Fetched::without(why(&e)),
         };
         let status = resp.status();
         if status != 200 && status != 206 {
@@ -319,10 +328,7 @@ fn plain_name(n: &str) -> bool {
 }
 
 fn status_failure(a: &Answer) -> Option<Failure> {
-    if a.status == 0 {
-        return Some(Failure::Unreachable);
-    }
-    Failure::of_status(a.status)
+    a.failure()
 }
 
 /// Reads the server's games of the systems in `systems` (the mini's ids the card has a folder for). `stop`: given up
@@ -1136,6 +1142,24 @@ mod tests {
         );
         st.files.insert(2, vec![7u8; 100_000]);
         mock::start(st)
+    }
+
+    #[test]
+    fn no_answer_keeps_its_reason() {
+        let transport = |e: ureq::Error| match e {
+            ureq::Error::Transport(t) => t,
+            e => panic!("{e:?}"),
+        };
+        // As rustls hands it to ureq.
+        let untrusted = std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid peer certificate: UnknownIssuer");
+        assert_eq!(why(&transport(untrusted.into())), Failure::Untrusted);
+        assert_eq!(why(&transport(std::io::Error::from(std::io::ErrorKind::TimedOut).into())), Failure::Unreachable);
+        // RFC 6761: `.invalid` never has an address. Without a network around the test it is the network that is missing.
+        let nobody = transport(ureq::get("http://romm.invalid/").call().unwrap_err());
+        assert_eq!(why(&nobody), pocket_ui::romm_net::name_not_found(pocket_ui::romm_net::has_route()));
+        let net = Https::new(&Config { server: String::new(), auth: Auth::Token("t".into()) });
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(fetch_list(&net, &format!("http://127.0.0.1:{port}"), &["gba"], &|| false), Err(Failure::Unreachable));
     }
 
     #[test]

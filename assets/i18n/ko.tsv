@@ -1049,9 +1049,12 @@ Normal	보통
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s} (설치되지 않음)
+RetroArch · {s} (not installed)	RetroArch · {s} (설치되지 않음)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	독립 실행 · {s} ({s2})
 Standalone · {s}	독립 실행 · {s}
+Standalone · {s} (not installed)	독립 실행 · {s} (설치되지 않음)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	pocket-ui 자체 호스트예요. 멈춘 곳에서 바로 계속하기, 저장 슬롯 8개, 옵션, Run-ahead, 빠른 전환, 업적을 지원해요.
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	ROCKNIX의 RetroArch예요. 스테이트 1개만 지원하며 종료 시 순간이 저장돼요. 시작이 느리고 pocket-ui 슬롯, 옵션, Run-ahead, 빠른 전환, 업적은 쓸 수 없어요.
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	{s} 독립 실행이에요. pocket-ui의 저장, 불러오기, 옵션과 이어서 계속하기를 지원해요.
@@ -5692,6 +5695,9 @@ Deleted {s} of pictures.	이미지({s})를 삭제했어요.
 Deleting pictures	이미지 삭제 중
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	내 RomM 서버의 게임을 선반에 올려요. 각 게임은 처음 실행할 때 다운로드돼요.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM 서버에 연결할 수 없어요. Wi-Fi와 서버가 켜져 있는지 확인하세요.
+This system has no secure download tool, so RomM can't connect.	이 시스템에는 보안 다운로드 도구가 없어서 RomM에 연결할 수 없어요.
+That name wasn't found on your network. Try the server's IP address.	네트워크에서 그 이름을 찾을 수 없어요. 서버의 IP 주소를 입력해 보세요.
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	서버 인증서를 신뢰할 수 없어요. 시계를 확인하거나 신뢰할 수 있는 인증서를 사용하세요.
 That address answers, but not as a RomM server. Check the address.	응답은 있지만 RomM 서버가 아니에요. 주소를 확인하세요.
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM이 이 Pocket을 더 이상 허용하지 않아요. 설정 › 게임 › RomM에서 다시 페어링하세요.
 Your RomM account may not do this. Ask the server's owner for access.	이 RomM 계정에는 권한이 없어요. 서버 관리자에게 접근 권한을 요청하세요.
@@ -8091,3 +8097,6 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 로그인은
 ScreenScraper is off.	ScreenScraper가 꺼져 있어요.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper가 꺼져 있어요. 휴대용 게임기의 {s}에서 ScreenScraper를 켜세요.
 Another sign-in is in progress.	다른 로그인이 진행 중이에요.
+Games can't start in this preview.	이 미리보기에서는 게임을 실행할 수 없어요.
+Updates are disabled on this system.	이 시스템에서는 업데이트가 꺼져 있어요.
+Ports can't start on this system. The game itself is fine.	이 시스템에서는 포트를 실행할 수 없어요. 게임 자체에는 문제가 없어요.

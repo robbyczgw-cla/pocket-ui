@@ -1,0 +1,12 @@
+#!/bin/sh
+pct=$(cat "$BRICK_STATE/volume" 2>/dev/null || echo 5)
+case $1 in
+    get-sink-volume) echo "Volume: front-left: $((pct*655)) / $pct% / 0.00 dB" ;;
+    get-sink-mute)
+        if [ -f "$XDG_RUNTIME_DIR/muted" ]; then echo "Mute: yes"; else echo "Mute: no"; fi ;;
+    get-default-sink) echo alsa_output.Codec ;;
+    set-sink-volume) exec volume "${3%%%}" ;;
+    set-sink-mute)
+        case $3 in 1|yes) exec volume mute;; 0|no) exec volume unmute;; *) exit 2;; esac ;;
+    *) exit 1 ;;
+esac

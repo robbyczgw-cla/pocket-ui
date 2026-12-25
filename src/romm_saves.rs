@@ -607,7 +607,7 @@ fn query_rom_detail(
     contradicts_legacy: bool,
 ) -> Result<RomDetailState, Failure> {
     let a = net.call("GET", &api(server, &format!("/api/roms/{rom_id}")), Some(token), None);
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     if a.status != 200 {
@@ -688,7 +688,7 @@ fn query_current_user_id(net: &dyn Net, server: &str, token: &str) -> Result<Opt
     if matches!(a.status, 403 | 404) {
         return Ok(None);
     }
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     if a.status != 200 {
@@ -1235,7 +1235,7 @@ fn read_slot_state(
     base_has_channel: bool,
 ) -> Result<SlotState, Failure> {
     let a = net.call("GET", &api(server, &format!("/api/saves?rom_id={rom_id}")), Some(token), None);
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     // Row by row: one odd old row (a field null) never hides the good ones, while raw channel hints stay visible.
@@ -1758,6 +1758,7 @@ fn download(ctx: &Ctx, s: &ServerSave) -> Result<Vec<u8>, Outcome> {
         Fetched::Status(404) if device_deleted(ctx) => return Err(Outcome::Waiting(Failure::SignedOut)),
         Fetched::Status(code) => return Err(Outcome::Waiting(Failure::of_status(code).unwrap_or(Failure::Server(code)))),
         Fetched::Unreachable => return Err(Outcome::Waiting(Failure::Unreachable)),
+        Fetched::Unanswered(why) => return Err(Outcome::Waiting(why)),
         Fetched::NoSpace | Fetched::CantWrite => return Err(Outcome::Failed("the save couldn't be written to the card".into())),
         _ => return Err(Outcome::Waiting(Failure::Broke)),
     }
@@ -1858,7 +1859,7 @@ fn upload_legacy(ctx: &Ctx, rom_id: u64, slot: &str, name: &str, bytes: &[u8], m
             Ok(j) => Sent::Kept(j.id),
             Err(_) => Sent::Failed(Failure::NotRomm),
         },
-        s => Sent::Failed(Failure::of_status(s).unwrap_or(Failure::Server(s))),
+        s => Sent::Failed(a.failure().unwrap_or(Failure::Server(s))),
     }
 }
 
@@ -1944,7 +1945,7 @@ fn upload_snapshot(
             }
             _ => Err(Sent::Failed(Failure::NotRomm)),
         },
-        s => Err(Sent::Failed(Failure::of_status(s).unwrap_or(Failure::Server(s)))),
+        s => Err(Sent::Failed(a.failure().unwrap_or(Failure::Server(s)))),
     }
 }
 

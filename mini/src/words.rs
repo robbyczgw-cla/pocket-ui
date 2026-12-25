@@ -156,6 +156,20 @@ fn onboarding(lang: Lang, s: &str) -> Option<&'static str> {
             "Trasparenza pixel per GB, GBC e GBA",
             "Transparência pixel para GB, GBC e GBA",
         ],
+        "Server not found. Try its IP address" => [
+            "Server nicht gefunden. Nimm die IP",
+            "Servidor no encontrado. Prueba la IP",
+            "Serveur introuvable. Essaie son IP",
+            "Server non trovato. Prova il suo IP",
+            "Servidor não encontrado. Tenta o IP",
+        ],
+        "Untrusted certificate. Check the clock" => [
+            "Zertifikat ungültig. Prüf die Uhrzeit",
+            "Certificado no fiable. Revisa la hora",
+            "Certificat refusé. Vérifie l’heure",
+            "Certificato non valido. Verifica l’ora",
+            "Certificado inválido. Verifica a hora",
+        ],
         "Strength" => ["Stärke", "Intensidad", "Intensité", "Intensità", "Intensidade"],
         "Subtle" => ["Dezent", "Sutil", "Subtil", "Leggero", "Suave"],
         "Authentic" => ["Authentisch", "Auténtico", "Authentique", "Autentico", "Autêntico"],
@@ -720,7 +734,7 @@ mod tests {
             assert!(german(cat.name()).is_some(), "missing DE for category {:?}", cat);
             assert!(german(cat.about(crate::settings::Has { wifi: true, ..Default::default() })).is_some(), "missing DE for category about {:?}", cat);
         }
-        for s in ["Check", "Update available", "Current:", "New:", "Download:", "Games and settings stay safe", "Install now", "Restart", "Restart? Press A", "Replace? Press A", "Guide", "In game:", "Rewind", "Fast-forward", "RomM is not set up yet", "Create this file on your SD card:", "Or use user and password, then open RomM with Wi-Fi on."] {
+        for s in ["Check", "Update available", "Current:", "New:", "Download:", "Games and settings stay safe", "Install now", "Restart", "Restart? Press A", "Replace? Press A", "Guide", "In game:", "Rewind", "Fast-forward", "RomM is not set up yet", "Server not found. Try its IP address", "Untrusted certificate. Check the clock", "Create this file on your SD card:", "Or use user and password, then open RomM with Wi-Fi on."] {
             assert!(german(s).is_some(), "missing DE for {s}");
         }
     }

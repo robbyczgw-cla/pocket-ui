@@ -1,0 +1,77 @@
+#!/bin/sh
+# End the running game before power off or before its folders are unmounted.
+# pocket-core writes its save on TERM. It gets 10 s, or up to 120 s while its
+# mark says that the save is still being written. KILL is the last resort.
+# Exit 0: no game, or it ended by itself. Exit 1: it was killed or still lives.
+proc=/proc
+mark=/tmp/pocket-core.saving
+
+# Milliseconds from the environment, or the default, as hundredths of a second.
+limit() {
+    case $1 in ''|*[!0-9]*|0?*) echo $(($2 / 10)) ;; *) echo $(($1 / 10)) ;; esac
+}
+now() {
+    read -r up _ </proc/uptime
+    up=${up%.*}${up#*.}
+}
+# The game has a process group of its own, so it is found by its exact name.
+# A zombie has finished writing and waits only for its parent.
+running() {
+    games=
+    for dir in "$proc"/[0-9]*; do
+        name=
+        { read -r name <"$dir/comm"; } 2>/dev/null
+        [ "$name" = pocket-core ] || continue
+        { read -r line <"$dir/stat"; } 2>/dev/null || continue
+        case $line in *") Z "*|*") X "*) continue ;; esac
+        games="$games ${dir##*/}"
+    done
+    [ -n "$games" ]
+}
+# The mark is "<pid> <start time>" without a newline, so read reports the end
+# of the file even when both words are there. The start time tells the writer
+# from a later process that was given the same pid.
+saving() {
+    [ -f "$mark" ] && [ ! -L "$mark" ] || return 1
+    writer= since=
+    { read -r writer since _ <"$mark"; } 2>/dev/null
+    [ -n "$since" ] || return 1
+    case "$games " in *" $writer "*) ;; *) return 1 ;; esac
+    { read -r line <"$proc/$writer/stat"; } 2>/dev/null || return 1
+    set -- ${line##*) }
+    [ "${20}" = "$since" ]
+}
+
+result=0
+if running; then
+    echo "game-end: asking the game to save and quit:$games"
+    kill -TERM $games 2>/dev/null
+    now
+    until=$((up + $(limit "$POCKETUI_GAME_END_WAIT_MS" 10000)))
+    last=$((up + $(limit "$POCKETUI_GAME_END_SAVE_WAIT_MS" 120000)))
+    while running; do
+        now
+        # After the save the game has 5 s to close.
+        if saving && [ $((up + 500)) -gt "$until" ]; then
+            until=$((up + 500))
+            [ "$until" -le "$last" ] || until=$last
+        fi
+        [ "$up" -lt "$until" ] || break
+        sleep 0.1
+    done
+    if running; then
+        echo "game-end: the game did not quit, killing it:$games"
+        result=1
+        kill -KILL $games 2>/dev/null
+        tries=0
+        while running && [ "$tries" -lt 20 ]; do
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        [ -z "$games" ] || echo "game-end: still running:$games"
+    else
+        echo "game-end: the game has ended"
+    fi
+fi
+sync || /bin/busybox sync
+exit "$result"

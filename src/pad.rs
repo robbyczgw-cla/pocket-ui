@@ -2104,7 +2104,8 @@ pub mod linux {
 
     #[cfg(feature = "brick")]
     pub(super) fn is_h700_pad(name: &str) -> bool {
-        name.trim() == "H700 Gamepad" || { #[cfg(feature = "brick")] { crate::brick_profile::is_pad(name) } #[cfg(not(feature = "brick"))] { false } }
+        name.trim() == "H700 Gamepad" || crate::brick_profile::is_pad(name)
+            || (crate::paperplane::host() && name.trim() == "gpio-keys-gamepad")
     }
 
     /// `button`, for the device called `name`: the H700 pad's X and Y cross over, so printed X is `North` and printed
@@ -2616,6 +2617,17 @@ mod ayn_input_tests {
 
     /// An RG28XX (2026-10-31): the built-in "H700 Gamepad" sends the printed X as BTN_WEST and the printed Y as
     /// BTN_NORTH. After the swap printed X is `North` and printed Y `West`; other pads and other keys stay as they are.
+    #[test]
+    #[cfg(feature = "brick")]
+    fn paperplane_buttons() {
+        crate::paperplane::check_hosts(|h| {
+            let (x, y) = if h == "paperplane" { (Button::North, Button::West) } else { (Button::West, Button::North) };
+            assert_eq!(linux::button_on("gpio-keys-gamepad", KeyCode::BTN_WEST), Some(x));
+            assert_eq!(linux::button_on("gpio-keys-gamepad", KeyCode::BTN_NORTH), Some(y));
+            assert_eq!(linux::button_on("USB pad", KeyCode::BTN_WEST), Some(Button::West));
+        });
+    }
+
     #[test]
     fn the_h700_builtin_pad_crosses_x_and_y_and_other_pads_do_not() {
         assert_eq!(linux::button_on("H700 Gamepad", KeyCode::BTN_WEST), Some(Button::North));

@@ -451,6 +451,9 @@ fn every_failure_is_said_in_plain_words() {
     assert_eq!(download(&server(), S, "t", e, &dest, &p), Err(Failure::Stopped));
     for f in [
         Failure::Unreachable,
+        Failure::NoTool,
+        Failure::UnknownName,
+        Failure::Untrusted,
         Failure::NotRomm,
         Failure::SignedOut,
         Failure::NoAccess,

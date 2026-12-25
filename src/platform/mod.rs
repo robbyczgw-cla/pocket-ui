@@ -51,7 +51,7 @@ mod tests {
         ("platform/linux_http.rs", 2, "Linux's http; Android has android_http.rs"),
         ("portal.rs", 1, "the Wi-Fi sign-in sheet (setup's Wi-Fi step, Linux)"),
         ("ports.rs", 1, "PortMaster: `ports::offered` is false on Android"),
-        ("romm_net.rs", 3, "RomM's Curl (also its save uploads) is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java, rommUpload)"),
+        ("romm_net.rs", 1, "RomM's Curl (also its save uploads) is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java, rommUpload)"),
         ("store.rs", 1, "signed package downloads; Android installs cores from bytes (`android_cores`)"),
         ("sync.rs", 1, "Sync: ANDROID_HIDES \"sync\""),
         ("update.rs", 6, "4 on Linux (Android's list is `update_channel::android_fetch`, its usage count `update_channel::android_usage_ping`; files go through `Tools::bridge`), 2 test probes"),

@@ -1055,9 +1055,12 @@ Normal	標準
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s}(未インストール)
+RetroArch · {s} (not installed)	RetroArch · {s}(未インストール)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	単体 · {s} ({s2})
 Standalone · {s}	単体 · {s}
+Standalone · {s} (not installed)	単体 · {s}(未インストール)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	pocket-ui 独自のホストです。前回の続きから即座に再開でき、8 つのセーブ枠、オプション、Run-ahead、高速切替、実績に対応します。
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	ROCKNIX の RetroArch です。セーブ枠は 1 つで、終了時に現在位置を保存します。起動が遅く、pocket-ui のセーブ枠・オプション・Run-ahead・高速切替・実績は使えません。
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	{s} 単体で動作し、pocket-ui のセーブ・ロード・オプションと終了箇所からの再開に対応します。
@@ -5716,6 +5719,9 @@ Deleted {s} of pictures.	画像（{s}）を削除しました。
 Deleting pictures	画像を削除中
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	ご自身の RomM サーバーにあるゲームを棚に表示します。各ゲームは初回起動時にダウンロードされます。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM サーバーに接続できません。Wi-Fi とサーバーの稼働状態を確認してください。
+This system has no secure download tool, so RomM can't connect.	このシステムには安全なダウンロード用のツールがないため、RomM に接続できません。
+That name wasn't found on your network. Try the server's IP address.	その名前はネットワーク上に見つかりません。サーバーの IP アドレスを試してください。
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	サーバーの証明書が信頼されていません。時刻を確認するか、信頼された証明書を使ってください。
 That address answers, but not as a RomM server. Check the address.	そのアドレスは応答しましたが、RomM サーバーではありません。アドレスを確認してください。
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM がこの Pocket の認証を拒否しました。設定 › ゲーム › RomM で再ペアリングしてください。
 Your RomM account may not do this. Ask the server's owner for access.	お使いの RomM アカウントにはこの操作の権限がありません。サーバー管理者にアクセス権を依頼してください。
@@ -8108,3 +8114,6 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 経由のロ
 ScreenScraper is off.	ScreenScraper はオフです。
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper はオフです。携帯ゲーム機の「{s}」でオンにしてください。
 Another sign-in is in progress.	別のログイン処理が進行中です。
+Games can't start in this preview.	このプレビューではゲームを起動できません。
+Updates are disabled on this system.	このシステムでは更新が無効です。
+Ports can't start on this system. The game itself is fine.	このシステムではポートを起動できません。ゲームファイル自体は問題ありません。

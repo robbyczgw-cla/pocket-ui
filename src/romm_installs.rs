@@ -81,11 +81,11 @@ fn not_here(status: u16) -> bool {
     matches!(status, 401 | 403 | 404 | 405 | 501)
 }
 
-fn refused(status: u16) -> Refused {
-    if not_here(status) {
-        Refused::NotHere(status)
+fn refused(a: &romm::Answer) -> Refused {
+    if not_here(a.status) {
+        Refused::NotHere(a.status)
     } else {
-        Refused::Later(Failure::of_status(status).unwrap_or(Failure::NotRomm))
+        Refused::Later(a.failure().unwrap_or(Failure::NotRomm))
     }
 }
 
@@ -105,7 +105,7 @@ pub fn advertise(net: &dyn Net, server: &str, token: &str, device_id: &str) -> R
     let url = device_url(server, device_id, "");
     let a = net.call("GET", &url, Some(token), None);
     if !(200..300).contains(&a.status) {
-        return Err(refused(a.status));
+        return Err(refused(&a));
     }
     let mut caps = serde_json::from_slice::<DeviceJson>(&a.body).map_err(|_| Refused::Later(Failure::NotRomm))?.capabilities.unwrap_or_default();
     if caps.get(CAPABILITY) == Some(&true) {
@@ -117,7 +117,7 @@ pub fn advertise(net: &dyn Net, server: &str, token: &str, device_id: &str) -> R
     if (200..300).contains(&a.status) {
         Ok(())
     } else {
-        Err(refused(a.status))
+        Err(refused(&a))
     }
 }
 
@@ -125,7 +125,7 @@ pub fn advertise(net: &dyn Net, server: &str, token: &str, device_id: &str) -> R
 pub fn claim(net: &dyn Net, server: &str, token: &str, device_id: &str) -> Result<Vec<Request>, Refused> {
     let a = net.call("POST", &device_url(server, device_id, "/installs/claim"), Some(token), None);
     if !(200..300).contains(&a.status) {
-        return Err(refused(a.status));
+        return Err(refused(&a));
     }
     serde_json::from_slice(&a.body).map_err(|_| Refused::Later(Failure::NotRomm))
 }
@@ -163,7 +163,7 @@ fn reason_for(f: &Failure) -> String {
         Failure::CantWrite => "The game can't be written to the card.".into(),
         Failure::NoAccess => "This account may not download the game.".into(),
         Failure::Server(code) => format!("RomM answered with an error ({code})."),
-        Failure::Unreachable | Failure::Broke | Failure::Stopped => "The download kept breaking off.".into(),
+        Failure::Unreachable | Failure::NoTool | Failure::UnknownName | Failure::Untrusted | Failure::Broke | Failure::Stopped => "The download kept breaking off.".into(),
         _ => "The download didn't work.".into(),
     }
 }
@@ -244,7 +244,7 @@ fn entry_for(net: &dyn Net, job: &Job, rom_id: u64) -> Result<Result<(Entry, Vec
     match a.status {
         200..=299 => {}
         404 => return Err((String::new(), reason_for(&Failure::Gone))),
-        s => return Ok(Err(Failure::of_status(s).unwrap_or(Failure::NotRomm))),
+        _ => return Ok(Err(a.failure().unwrap_or(Failure::NotRomm))),
     }
     let Ok(p) = serde_json::from_slice::<RomPlatform>(&a.body) else { return Ok(Err(Failure::NotRomm)) };
     let name = p.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| p.fs_name.clone());
@@ -333,7 +333,7 @@ pub fn pass(net: &dyn Net, job: &Job, progress: &Progress) -> Pass {
             Err(Failure::SignedOut) => Step::Off(401),
             // A game started: the part waits for the next pass, and this try doesn't count.
             Err(Failure::Stopped) => Step::Later { request: req.id.clone(), name: entry.name.clone(), why: Failure::Stopped },
-            Err(why @ (Failure::Unreachable | Failure::Broke | Failure::Server(_))) if tries + 1 < MAX_TRIES => Step::Later { request: req.id.clone(), name: entry.name.clone(), why },
+            Err(why) if (why.no_answer() || matches!(why, Failure::Broke | Failure::Server(_))) && tries + 1 < MAX_TRIES => Step::Later { request: req.id.clone(), name: entry.name.clone(), why },
             Err(why) => {
                 drop_parts(&dir, &entry);
                 ended(entry.name.clone(), Report::Failed, Some(reason_for(&why)), None)

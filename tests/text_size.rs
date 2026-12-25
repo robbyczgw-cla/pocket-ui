@@ -1102,7 +1102,7 @@ fn romm_page_with_every_row_fits_small_and_short_pages() {
     fake_library(tmp.path());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
-    let states = ["romm:free", "romm:paired", "romm:artfirst", "romm:artfirston", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
+    let states = ["romm:free", "romm:paired", "romm:artfirst", "romm:artfirston", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread", "romm:notool", "romm:noname", "romm:certificate"];
     let mut found = Vec::new();
     for (picture, device) in [("1280x960", Some("rg35xx-plus")), ("640x480", None), ("1280x720", None)] {
         let mut jobs = Vec::new();
@@ -1133,7 +1133,7 @@ fn status_panels_on_the_square_keep_the_state_clear_of_its_label_in_tall_letters
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
     let pages = ["tailscale", "tailscale:off", "tailscale:loggedout", "tailscale:connected", "tailscale:error", "tailscale:offline",
-        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "romm:savesread", "romm:justpaired", "romm:big", "romm:free", "sync:off", "sync:busy"];
+        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:certificate", "romm:busy", "romm:savesread", "romm:justpaired", "romm:big", "romm:free", "sync:off", "sync:busy"];
     let mut jobs = Vec::new();
     for lang in ["zh", "ko", "vi", "ja", "en"] {
         for size in ["normal", "large"] {

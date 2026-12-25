@@ -811,7 +811,7 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
     };
     // The dArkOS and BaseOS hosts leave out rows they do not wire yet (`darkos::LEAVES_OUT`, `baseos::LEAVES_OUT`).
     #[cfg(feature = "brick")]
-    if crate::darkos::hides(key) || crate::baseos::hides(key) {
+    if crate::darkos::hides(key) || crate::baseos::hides(key) || crate::paperplane::hides(key) {
         return true;
     }
     // Bluetooth and Remote access are radios everywhere else (Wi-Fi's page, the same rule); only dArkOS tells them apart.
@@ -850,8 +850,8 @@ pub fn hides_with(key: &str, sticks: bool, nextui_owned: bool, android: bool, se
         "leds" => !sticks,
         // The TrimUI build draws games in software (`brick_picture`): no photo moment over them; its photos go into the case.
         "moment_in_play" => cfg!(feature = "brick"),
-        // The framebuffer build also runs on BaseOS, where H700 handhelds have HDMI.
-        "dock_mode" => cfg!(feature = "brick") && !baseos_host() && !android,
+        // The framebuffer build also runs on BaseOS and PaperPlane, where H700 handhelds have HDMI.
+        "dock_mode" => cfg!(feature = "brick") && !launcher_switches_tv() && !android,
         "haptics" | "sync" | "tailscale" | "tools" | "perf_fan" | "radios" | "time" | "updates" | "kids" => nextui_owned,
         _ => false,
     }
@@ -1778,7 +1778,15 @@ pub fn darkos_port() -> bool {
     { false }
 }
 
+/// The start script owns the TV on this host (BaseOS, PaperPlane): it picks the screen, its mode and its sound, and starts
+/// pocket-ui anew for every plug or pull.
+pub fn launcher_switches_tv() -> bool {
+    crate::card_host::here()
+}
+
 /// Running on BaseOS for Anbernic H700 (`src/baseos.rs`, `POCKETUI_HOST=baseos`). False outside the `brick` build.
+/// Only for what BaseOS's own kernel and system do: its governor, `hallkey`, `ahubhdmi`, the UART lights, `.bosupd`. For
+/// what follows from pocket-ui being the card's only frontend, ask `card_host`.
 pub fn baseos_host() -> bool {
     #[cfg(feature = "brick")]
     { crate::baseos::host() }

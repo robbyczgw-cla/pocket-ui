@@ -1249,11 +1249,21 @@ pub struct Keeper {
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
+fn card_mixer() -> bool {
+    crate::card_host::here()
+}
+
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+#[test]
+fn paperplane_mixer() {
+    crate::paperplane::check_hosts(|h| assert_eq!(card_mixer(), matches!(h, "baseos" | "paperplane")));
+}
+
 impl Keeper {
     pub fn start() -> Option<Self> {
         // ROCKNIX's H616 UCM and PipeWire only: BaseOS on the same H700 boards has neither (its `volume` shim owns the
         // chip's controls there).
-        if std::env::var_os("POCKETUI_MOCK").is_some() || !crate::device::current().model.is_some_and(|m| m.is_h700()) || crate::device::baseos_host() {
+        if std::env::var_os("POCKETUI_MOCK").is_some() || !crate::device::current().model.is_some_and(|m| m.is_h700()) || card_mixer() {
             return None;
         }
         let (tx, rx) = mpsc::channel();

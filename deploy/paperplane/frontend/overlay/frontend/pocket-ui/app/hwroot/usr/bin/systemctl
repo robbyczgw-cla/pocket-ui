@@ -1,0 +1,19 @@
+#!/bin/sh
+case $1 in
+    suspend) exec paperplane-suspend ;;
+    reboot|poweroff)
+        pid=
+        # read fails on a last line without a newline, but it still sets pid.
+        { read -r pid <"$XDG_RUNTIME_DIR/pocket-ui.pid"; } 2>/dev/null
+        case $pid in ''|*[!0-9]*) exit 1;; esac
+        [ "$pid" -gt 1 ] || exit 1
+        printf '%s\n' "$1" >"$PAPERPLANE_REQUEST" || exit 1
+        kill -TERM "$pid" ;;
+    start|stop|is-active)
+        [ "$2" = bluetooth ] || exit 1
+        exec brick-bluetooth "$1" ;;
+    restart)
+        [ "$2" = systemd-timesyncd ] || exit 1
+        exec timedatectl sync ;;
+    *) exit 1 ;;
+esac

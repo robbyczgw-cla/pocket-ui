@@ -115,7 +115,7 @@ struct PlatformJson {
 }
 
 fn answer_json<T: serde::de::DeserializeOwned>(a: &crate::romm::Answer) -> Result<T, Failure> {
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)
@@ -254,6 +254,7 @@ fn transfer(net: &dyn Net, server: &str, token: &str, fw: &Firmware, part: &Path
         Fetched::Done => {}
         Fetched::Status(s) => return Err(Failure::of_status(s).unwrap_or(Failure::Broke)),
         Fetched::Unreachable => return Err(Failure::Unreachable),
+        Fetched::Unanswered(why) => return Err(why),
         Fetched::Broke => return Err(Failure::Broke),
         Fetched::Stopped => return Err(Failure::Stopped),
         Fetched::NoSpace => return Err(Failure::NoRoom(fw.size + RESERVE)),
@@ -354,7 +355,7 @@ pub fn fetch_missing(
                 report.downloaded.push(rel);
             }
             Ok(false) => report.already += 1,
-            Err(f @ (Failure::Unreachable | Failure::SignedOut | Failure::Stopped | Failure::NoRoom(_) | Failure::CantWrite)) => {
+            Err(f @ (Failure::Unreachable | Failure::NoTool | Failure::UnknownName | Failure::Untrusted | Failure::SignedOut | Failure::Stopped | Failure::NoRoom(_) | Failure::CantWrite)) => {
                 println!("romm: bios {} not downloaded: {f:?}", rel.display());
                 return Err(f);
             }

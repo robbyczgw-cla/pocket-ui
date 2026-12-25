@@ -76,6 +76,12 @@ const NEVER: &[&str] = &["switch", "switch-2", "win", "win3x", "win9x", "windows
 pub enum Failure {
     /// No answer: no network, the server is off, a wrong address.
     Unreachable,
+    /// The program that talks to the server (curl) isn't on this system.
+    NoTool,
+    /// The network doesn't know the server's name.
+    UnknownName,
+    /// The server's certificate isn't one this device trusts: made at home, run out, or the clock is wrong.
+    Untrusted,
     /// The address answered, but not as RomM does.
     NotRomm,
     /// 401: the token was revoked or has run out; pairing again helps.
@@ -112,6 +118,9 @@ impl Failure {
         match self {
             // A handheld without Wi-Fi is never told to check it (tests/no_wifi_walk.rs): the line every network page says there.
             Failure::Unreachable => crate::device::wifi_or("Can't reach your RomM server. Check Wi-Fi and that the server is on.", crate::device::NEEDS_NETWORK).into(),
+            Failure::NoTool => "This system has no secure download tool, so RomM can't connect.".into(),
+            Failure::UnknownName => "That name wasn't found on your network. Try the server's IP address.".into(),
+            Failure::Untrusted => "Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.".into(),
             Failure::NotRomm => "That address answers, but not as a RomM server. Check the address.".into(),
             Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.".into(),
             Failure::NoAccess => "Your RomM account may not do this. Ask the server's owner for access.".into(),
@@ -129,7 +138,12 @@ impl Failure {
         }
     }
 
-    /// What an HTTP status means here (`None`: it worked).
+    /// No answer came, whatever the reason: a later try may get one.
+    pub fn no_answer(&self) -> bool {
+        matches!(self, Failure::Unreachable | Failure::NoTool | Failure::UnknownName | Failure::Untrusted)
+    }
+
+    /// What an HTTP status means here (`None`: it worked). For an [`Answer`]: [`Answer::failure`], which knows more.
     pub fn of_status(status: u16) -> Option<Failure> {
         match status {
             200..=299 => None,
@@ -323,7 +337,7 @@ fn api(server: &str, path: &str) -> String {
 
 /// The JSON body of an answer, or the failure its status means.
 fn json_of<T: serde::de::DeserializeOwned>(a: &Answer) -> Result<T, Failure> {
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)
@@ -420,7 +434,7 @@ pub fn device_poll(net: &dyn Net, server: &str, device_code: &str) -> Poll {
         "access_denied" => Poll::Failed(Failure::Denied),
         "expired_token" => Poll::Failed(Failure::Expired),
         _ if a.status == 429 => Poll::SlowDown,
-        _ => Poll::Failed(Failure::of_status(a.status).unwrap_or(Failure::NotRomm)),
+        _ => Poll::Failed(a.failure().unwrap_or(Failure::NotRomm)),
     }
 }
 
@@ -445,7 +459,7 @@ pub fn exchange_code(net: &dyn Net, server: &str, code: &str) -> Result<(String,
             _ => Err(Failure::NotRomm),
         },
         400 | 401 | 404 | 410 | 422 => Err(if heartbeat(net, server).is_ok() { Failure::BadCode } else { Failure::NotRomm }),
-        s => Err(Failure::of_status(s).unwrap_or(Failure::NotRomm)),
+        _ => Err(a.failure().unwrap_or(Failure::NotRomm)),
     }
 }
 
@@ -470,7 +484,7 @@ struct HeartbeatSystem {
 pub fn heartbeat(net: &dyn Net, server: &str) -> Result<String, Failure> {
     let a = net.call("GET", &api(server, "/api/heartbeat"), None, None);
     if a.status == 0 {
-        return Err(Failure::Unreachable);
+        return Err(a.failure().unwrap_or(Failure::Unreachable));
     }
     if a.status != 200 {
         return Err(Failure::NotRomm);
@@ -951,6 +965,8 @@ pub enum Fetched {
     Status(u16),
     /// No answer at all.
     Unreachable,
+    /// No answer at all, for a reason with words of its own ([`Fetched::without`]).
+    Unanswered(Failure),
     /// The connection broke part way.
     Broke,
     /// The card refused the write (full).
@@ -958,6 +974,13 @@ pub enum Fetched {
     /// The card refused the write (other).
     CantWrite,
     Stopped,
+}
+
+impl Fetched {
+    /// No answer, and why.
+    pub fn without(why: Failure) -> Fetched {
+        if why == Failure::Unreachable { Fetched::Unreachable } else { Fetched::Unanswered(why) }
+    }
 }
 
 /// Held while a download writes its parts ([`download_installed`]).
@@ -1052,6 +1075,7 @@ pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entr
                     return Err(Failure::of_status(s).unwrap_or(Failure::Broke));
                 }
                 Fetched::Unreachable => return Err(Failure::Unreachable),
+                Fetched::Unanswered(why) => return Err(why),
                 Fetched::Broke => return Err(Failure::Broke),
                 Fetched::Stopped => return Err(Failure::Stopped),
                 Fetched::NoSpace => {
@@ -1157,7 +1181,7 @@ fn cover_into(net: &dyn Net, server: &str, token: &str, data_dir: &Path, entry: 
     let _ = std::fs::remove_file(&tmp);
     match got {
         Fetched::Done => {}
-        Fetched::Unreachable | Fetched::Status(401) => return Cover::Unreachable,
+        Fetched::Unreachable | Fetched::Unanswered(_) | Fetched::Status(401) => return Cover::Unreachable,
         _ => return Cover::Not,
     }
     let png = if body.starts_with(b"\x89PNG\r\n\x1a\n") {

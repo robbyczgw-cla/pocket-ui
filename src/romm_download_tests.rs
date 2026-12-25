@@ -570,3 +570,65 @@ fn the_shelf_offer_is_counted_only_while_quick_settings_is_open() {
     cache.work(false, false, key);
     assert_eq!(cache.work(true, false, key), OfferWork::Count);
 }
+
+/// Two games to download, the first with a part of an earlier try beside it. `answer` is what the server gives for the
+/// first one. Returns the report and the games asked for, and checks that the part is as it was.
+fn shelf_whose_first_game_gets(answer: Fetched) -> (RunReport, Vec<String>) {
+    let root = TestDir::new("romm-dl-no-answer");
+    let gba = root.join("roms/gba");
+    std::fs::create_dir_all(&gba).unwrap();
+    let (a_bytes, b_bytes) = (b"GBA_GAME_A".to_vec(), b"GBA_GAME_B".to_vec());
+    let items = vec![rom_item(2, "gba", "GameA.gba", "Game A", &a_bytes, &gba), rom_item(3, "gba", "GameB.gba", "Game B", &b_bytes, &gba)];
+    let paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
+    let server = FakeRomm::new().with_file("/api/roms/2/content/GameA.gba", a_bytes.clone()).with_file("/api/roms/3/content/GameB.gba", b_bytes.clone());
+    let run = |plan: &Plan| {
+        run_batch(&server, "http://romm", "tok", &root.join("data"), &[], &[], &AtomicBool::new(true), plan, &BatchProgress::new(plan), &|_, _| {})
+    };
+    let plan = Plan::build("Game Boy Advance".into(), items, Some(512 << 20), false);
+
+    // An earlier try left the first half.
+    let part = Arc::new(Mutex::new(PathBuf::new()));
+    let kept = part.clone();
+    *server.on_fetch.lock().unwrap() = Some(Box::new(move |_, p| {
+        std::fs::write(p, b"GBA_G").unwrap();
+        *kept.lock().unwrap() = p.to_path_buf();
+        Some(Fetched::Stopped)
+    }));
+    assert!(run(&plan).stopped);
+    let part = part.lock().unwrap().clone();
+    assert_eq!(std::fs::read(&part).unwrap(), b"GBA_G");
+    server.requested.lock().unwrap().clear();
+
+    *server.on_fetch.lock().unwrap() = Some(Box::new(move |url, _| url.contains("/2/").then(|| answer.clone())));
+    let report = run(&plan);
+    assert_eq!(std::fs::read(&part).unwrap(), b"GBA_G", "the part stays for the next try");
+    assert!(!paths[0].exists());
+    assert_eq!(paths[1].exists(), report.downloaded == 1);
+    (report, server.requested())
+}
+
+/// Without an answer the next game would get none either: the run ends at the first one and says why.
+#[test]
+fn a_shelf_download_ends_at_the_first_game_without_an_answer_and_says_why() {
+    for (why, words) in [
+        (Failure::Unreachable, "Can't reach your RomM server. Check Wi-Fi and that the server is on."),
+        (Failure::NoTool, "This system has no secure download tool, so RomM can't connect."),
+        (Failure::UnknownName, "That name wasn't found on your network. Try the server's IP address."),
+        (Failure::Untrusted, "Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate."),
+    ] {
+        let (report, asked) = shelf_whose_first_game_gets(Fetched::without(why.clone()));
+        assert_eq!(asked, ["/api/roms/2/content/GameA.gba"], "{why:?}: asked once");
+        assert_eq!(report.summary_line(), words);
+        assert_eq!(report.error, Some(why));
+        assert_eq!((report.downloaded, report.failed), (0, 0));
+    }
+}
+
+/// A game the server doesn't have is that game's trouble alone.
+#[test]
+fn a_shelf_download_goes_on_after_a_game_the_server_does_not_have() {
+    let (report, asked) = shelf_whose_first_game_gets(Fetched::Status(404));
+    assert_eq!(asked, ["/api/roms/2/content/GameA.gba", "/api/roms/3/content/GameB.gba"]);
+    assert_eq!((report.downloaded, report.failed, report.error.clone()), (1, 1, None));
+    assert_eq!(report.summary_line(), "Downloaded 1 of 2 games. 1 failed.");
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+resume() {
+    "$PAPERPLANE_LIB/ppwifi" resume
+    "$PAPERPLANE_LIB/ppbt" resume
+}
+if [ "$1" = --recover ]; then resume; exit 0; fi
+"$PAPERPLANE_LIB/ppwifi" suspend &
+wifi=$!
+result=0
+PPBT_WIFI_PID=$wifi "$PAPERPLANE_LIB/ppbt" suspend || result=1
+wait "$wifi" || result=1
+if [ "$result" = 0 ]; then
+    case $POCKETUI_DEVICE in rg35xx-sp|rg34xx-sp|rg-sp) lid=1;; *) lid=;; esac
+    if [ "$lid" = 1 ] && [ "$POCKETUI_LID_SLEEP" = 1 ] && [ -f "$XDG_RUNTIME_DIR/lid-opened" ]; then
+        result=90
+    else
+        echo mem >/sys/power/state || result=1
+    fi
+fi
+resume
+if [ "$result" = 0 ]; then volume restore || :; fi
+exit "$result"

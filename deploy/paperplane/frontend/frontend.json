@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "pocket-ui",
+  "build_prefix": "pu",
+  "overlay": "overlay",
+  "logo": "on",
+  "wifi_sleep_hook": true,
+  "game_partition_dirs": ["Roms", "Saves", "pocket-ui"]
+}

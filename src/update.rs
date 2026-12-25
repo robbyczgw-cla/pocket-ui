@@ -317,6 +317,9 @@ fn fetch(tools: &Tools, url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+#[cfg(feature = "brick")]
+pub(crate) const DISABLED: &str = "Updates are disabled on this system.";
+
 /// Downloads and verifies update.json; an unsigned or tampered file is an error.
 pub fn fetch_manifest(url: &str) -> Result<Manifest, String> {
     fetch_manifest_with(&TOOLS, url, &store::PUBLIC_KEY)
@@ -350,6 +353,8 @@ fn send_usage_ping_with(tools: &Tools, url: &str, protocols: &str, redirects: &s
 }
 
 fn fetch_manifest_with(tools: &Tools, url: &str, key: &[u8; 32]) -> Result<Manifest, String> {
+    #[cfg(feature = "brick")]
+    if crate::paperplane::host() { return Err(DISABLED.into()); }
     let json = fetch(tools, url)?;
     let sig = fetch(tools, &format!("{url}.sig")).map_err(|e| {
         if e.starts_with("No updates published yet.") { crate::update_channel::NOT_SIGNED.to_string() } else { e }
@@ -937,6 +942,7 @@ pub const BRICK_DEFAULT_URL: &str = "https://pocketui.xyz/updates/brick/update.j
 /// everywhere else. settings.json `update_url` still wins over all of them.
 #[cfg(feature = "brick")]
 pub fn default_url() -> String {
+    if crate::paperplane::host() { return String::new(); }
     if crate::darkos::host() {
         return darkos_url_from(std::env::var("POCKETUI_DARKOS_UPDATE_URL").ok());
     }
@@ -989,6 +995,7 @@ pub fn brick_card() -> Option<PathBuf> {
 /// Installs the app: into the Brick card's folder there (`install_brick`), else as a release under `APP_ROOT` (`install_app`).
 #[cfg(feature = "brick")]
 pub fn install(rel: &Release, manifest_url: &str, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
+    if crate::paperplane::host() { return Err(DISABLED.into()); }
     match brick_card() {
         Some(card) if crate::darkos::host() => brick::install_darkos(rel, manifest_url, &card, cancel, progress),
         Some(card) if crate::baseos::host() => brick::install_baseos(rel, manifest_url, &card, cancel, progress),

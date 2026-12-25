@@ -1,0 +1,141 @@
+#!/bin/sh
+set -eu
+file=$BRICK_STATE/volume
+mute=$XDG_RUNTIME_DIR/muted
+# Bluetooth headphones keep a level of their own. While they play, "volume"
+# shows theirs to every reader and the speaker's level waits in its own file.
+bt_file=$BRICK_STATE/volume-bt
+speaker_file=$BRICK_STATE/volume-speaker
+# The relay's level, 0 to 20. Buttons on the headphones change it as well, so
+# "sent" remembers what was last seen or written here.
+relay=/run/ppbt-audio/volume
+sent=$XDG_RUNTIME_DIR/bt-volume-level
+
+save() { printf '%s\n' "$2" >"$1.$$" && mv "$1.$$" "$1"; }
+percent() {
+    value=$(cat "$1" 2>/dev/null || echo "$2")
+    case "$value" in ''|*[!0-9]*) value=$2;; esac
+    [ "$value" -le 100 ] || value=$2
+}
+step() {
+    value=$(cat "$1" 2>/dev/null) || value=
+    case "$value" in [0-9]|1[0-9]|20) ;; *) value=;; esac
+}
+# The same rule as in src/audio_target.rs. The card number is only checked and
+# stays inside awk.
+headphones() {
+    [ -f /run/ppbt/summary ] && [ ! -L /run/ppbt/summary ] || return 1
+    LC_ALL=C /bin/busybox awk '
+    {
+        size+=length($0)+1
+        if(size>4096) {bad=1; exit}
+        at=index($0,"=")
+        if(!at) next
+        key=substr($0,1,at-1)
+        if(key in seen) {bad=1; exit}
+        seen[key]=substr($0,at+1)
+    }
+    END {
+        if(bad || seen["audio"] !~ /^[0-9]*[1-9][0-9]*$/ || seen["audio_card"] !~ /^[0-9][0-9]?$/) exit 1
+        card="/proc/asound/card" seen["audio_card"] "/id"
+        if((getline id <card)<1 || id!="Loopback" || (getline id <card)>0) exit 1
+    }' /run/ppbt/summary
+}
+
+# Keys, the jack and a new route can call this at the same time. A lock whose
+# owner is gone no longer counts. One caller at a time may clear it and looks
+# again first, or it could take away the lock the next caller just got.
+lock=$XDG_RUNTIME_DIR/volume.lock
+abandoned() {
+    owner=$(cat "$lock/pid" 2>/dev/null) || return 1
+    [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null
+}
+tries=0
+until mkdir "$lock" 2>/dev/null; do
+    if abandoned && mkdir "$lock.clear" 2>/dev/null; then
+        if abandoned; then rm -rf "$lock"; fi
+        rmdir "$lock.clear"
+        continue
+    fi
+    tries=$((tries+1))
+    # Two seconds are far more than one call needs. Sound without the lock is
+    # better than none.
+    case $tries in 100) rm -rf "$lock" "$lock.clear" ;; 200) break ;; esac
+    sleep 0.02
+done
+trap 'rm -rf "$lock"' 0
+trap 'exit 143' TERM
+echo "$$" >"$lock/pid" 2>/dev/null || :
+
+percent "$file" 5
+pct=$value
+speaker_pct=$pct
+bt=
+if headphones; then
+    bt=1
+    if [ -f "$speaker_file" ]; then
+        percent "$speaker_file" 5
+        speaker_pct=$value
+    else
+        save "$speaker_file" "$pct" || :
+    fi
+    percent "$bt_file" 20
+    pct=$value
+    step "$sent"
+    last=$value
+    step "$relay"
+    # Twenty steps cannot hold every percent: take one over only when it moved.
+    if [ -n "$last" ] && [ -n "$value" ] && [ "$value" != "$last" ]; then
+        pct=$((value*5))
+        rm -f "$mute"
+    fi
+elif [ -f "$speaker_file" ]; then
+    percent "$speaker_file" 5
+    pct=$value
+    speaker_pct=$pct
+    mv "$speaker_file" "$file" || :
+fi
+case "$1" in
+    restore) rm -f "$mute" ;;
+    jack) ;;
+    mute) touch "$mute" ;;
+    unmute) rm -f "$mute" ;;
+    ''|*[!0-9]*) exit 2 ;;
+    *)
+        [ "$1" -le 100 ] || exit 2
+        pct=$1
+        if [ -z "$bt" ]; then
+            speaker_pct=$pct
+            save "$file" "$pct"
+        fi
+        rm -f "$mute"
+        ;;
+esac
+if [ -n "$bt" ]; then
+    for saved in "$bt_file" "$file"; do
+        [ "$(cat "$saved" 2>/dev/null)" = "$pct" ] || save "$saved" "$pct" || :
+    done
+    # Rounded up, so 1 % can still be heard.
+    level=$(((pct+4)/5))
+    [ ! -f "$mute" ] || level=0
+    step "$relay"
+    if [ "$value" = "$level" ] || save "$relay" "$level"; then
+        save "$sent" "$level" || :
+    else
+        echo "Cannot set the headphone volume" >&2
+    fi
+fi
+# The codec keeps the speaker's level, also while headphones play: it is right
+# from the first sample after they disconnect.
+pct=$speaker_pct
+[ ! -f "$mute" ] || pct=0
+level=0
+if [ "$pct" -gt 0 ]; then level=$((2 + ((pct-1)*29 + 49)/99)); fi
+speaker=on
+if [ "$(cat "$BRICK_HEADPHONES" 2>/dev/null)" = 1 ]; then speaker=off; fi
+mix() { "${BRICK_AMIXER:-amixer}" -q -c Codec cset "name=$1" "$2"; }
+mix 'DAC Playback Volume' 63
+mix 'DAC Playback Switch' on
+mix 'Line Out Playback Switch' on
+mix 'Speaker Switch' "$speaker"
+mix 'Line Out Playback Volume' "$level"

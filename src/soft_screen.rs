@@ -132,6 +132,12 @@ impl SoftScreen {
         self.crt = CrtOverlay::Dark;
     }
 
+    /// The game's window: whoever draws into it another way (`brick_dmabuf`) keeps it alive with this.
+    #[cfg(feature = "brick")]
+    pub fn window(&self) -> Rc<Window> {
+        self.window.clone()
+    }
+
     /// On: the next pictures go to the bridge at their own size (it draws them with shaders and frames). Off: scaled here.
     #[cfg(feature = "brick")]
     pub fn set_native(&mut self, on: bool) {

@@ -1054,9 +1054,12 @@ Normal	标准
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s}(未安装)
+RetroArch · {s} (not installed)	RetroArch · {s}(未安装)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	独立模拟器 · {s}（{s2}）
 Standalone · {s}	独立模拟器 · {s}
+Standalone · {s} (not installed)	独立模拟器 · {s}(未安装)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	pocket-ui 自带运行核心：可立刻从上次进度继续，支持 8 个即时存档槽位、选项、Run-ahead、快速切换和成就。
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	ROCKNIX 的 RetroArch：仅 1 个即时存档，退出时保存当前进度。启动较慢，不支持 pocket-ui 槽位、选项、Run-ahead、快速切换和成就。
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	独立运行 {s}，支持 pocket-ui 的保存、读取、选项以及从上次进度继续。
@@ -5715,6 +5718,9 @@ Deleted {s} of pictures.	已删除 {s} 图片。
 Deleting pictures	正在删除图片
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	在你书架上展示自建 RomM 服务器中的游戏，每款游戏在首次启动时下载。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	无法连接你的 RomM 服务器，请检查 Wi-Fi 并确认服务器已启动。
+This system has no secure download tool, so RomM can't connect.	此系统没有安全下载工具，RomM 无法连接。
+That name wasn't found on your network. Try the server's IP address.	在你的网络中找不到该名称，请尝试使用服务器的 IP 地址。
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	你的服务器证书在此不受信任，请检查时间，或改用受信任的证书。
 That address answers, but not as a RomM server. Check the address.	该地址有响应，但并非 RomM 服务器，请检查地址是否正确。
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 游戏 › RomM”中重新配对。
 Your RomM account may not do this. Ask the server's owner for access.	你的 RomM 账号没有此操作权限，请联系服务器管理员授权。
@@ -8106,3 +8112,6 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	通过 Wi-Fi 登�
 ScreenScraper is off.	ScreenScraper 已关闭。
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper 已关闭。请在掌机上前往「{s}」，开启 ScreenScraper。
 Another sign-in is in progress.	另一个账号正在登录。
+Games can't start in this preview.	此预览版暂不支持启动游戏。
+Updates are disabled on this system.	此系统已禁用更新。
+Ports can't start on this system. The game itself is fine.	此系统无法启动移植游戏，游戏本身没问题。

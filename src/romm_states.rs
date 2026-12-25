@@ -559,7 +559,7 @@ fn bank_state_fits(st: &romm_saves::SnapshotBankState, row: Option<&StateJson>, 
 /// older play on top. When the first doesn't fit (another in-game save, too big, damaged), the next one may.
 fn server_states(ctx: &Ctx, rom_id: u64, rom_file: Option<&romm_saves::RomFileHint>, core: &str) -> Result<ServerStates, Failure> {
     let a = ctx.net.call("GET", &api(ctx.server, &format!("/api/states?rom_id={rom_id}")), Some(ctx.token), None);
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)?;
@@ -804,7 +804,7 @@ pub fn send_pending_for(
         update_book(ctx.data_dir, |b| b.no_states_at = now_secs());
         return drop(format!("RomM takes no states here ({})", a.status));
     }
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Up::Waiting(f);
     }
     let Ok(row) = serde_json::from_slice::<StateJson>(&a.body) else { return Up::Waiting(Failure::NotRomm) };
@@ -827,7 +827,7 @@ pub fn send_pending_for(
         update_book(ctx.data_dir, |b| b.no_states_at = now_secs());
         return drop(format!("RomM keeps no labels on states ({})", put.status));
     }
-    if let Some(f) = Failure::of_status(put.status) {
+    if let Some(f) = put.failure() {
         return Up::Waiting(f);
     }
     update_book(ctx.data_dir, |b| {
@@ -1092,6 +1092,7 @@ fn download(ctx: &Ctx, s: &ServerState, stop: &AtomicBool) -> Result<Vec<u8>, Do
                 return Err(Down::Waiting(Failure::of_status(code).unwrap_or(Failure::Server(code))));
             }
             Fetched::Unreachable => return Err(Down::Waiting(Failure::Unreachable)),
+            Fetched::Unanswered(why) => return Err(Down::Waiting(why)),
             Fetched::NoSpace | Fetched::CantWrite => return Err(Down::Failed("the Continue couldn't be written to the card".into())),
             Fetched::Broke => return Err(Down::Waiting(Failure::Broke)),
         }

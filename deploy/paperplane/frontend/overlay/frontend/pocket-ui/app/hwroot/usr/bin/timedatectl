@@ -1,0 +1,13 @@
+#!/bin/sh
+case $1 in
+    show)
+        "$PAPERPLANE_LIB/pptime" status | /bin/busybox awk -F= '
+          $1=="auto" {auto=($2==1 || $2=="on")}
+          $1=="last" {ok=($2 ~ /^ok/)}
+          END {print "NTP=" (auto?"yes":"no"); print "NTPSynchronized=" (ok?"yes":"no")}' ;;
+    set-ntp)
+        case $2 in true|yes|1|on) mode=on;; false|no|0|off) mode=off;; *) exit 2;; esac
+        exec "$PAPERPLANE_LIB/pptime" auto "$mode" ;;
+    sync) exec "$PAPERPLANE_LIB/pptime" sync now ;;
+    *) exit 2 ;;
+esac

@@ -2339,6 +2339,9 @@ impl App {
                 }
             }
             "error" => page.error = Some(Failure::Unreachable.words()),
+            "notool" => page.error = Some(Failure::NoTool.words()),
+            "noname" => page.error = Some(Failure::UnknownName.words()),
+            "certificate" => page.error = Some(Failure::Untrusted.words()),
             "old" => {
                 page.sel = 1;
                 page.press(a, a, b);

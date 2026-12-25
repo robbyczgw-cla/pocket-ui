@@ -1165,6 +1165,11 @@ impl System {
             sys.recover_cmd = Some("baseos-suspend --recover".into());
             sys.bridge = control::ipc::socket();
         }
+        #[cfg(feature = "brick")]
+        if crate::paperplane::host() {
+            sys.recover_cmd = Some(concat!("paperplane-suspend", " --recover").into());
+            sys.bridge = control::ipc::socket();
+        }
         if let Some(file) = std::env::var_os("POCKETUI_DARK_FILE") {
             sys.dark_file = PathBuf::from(file);
         }
@@ -1568,6 +1573,26 @@ static POWER_KEY_US: AtomicU64 = AtomicU64::new(0);
 /// Power key presses the pad thread has read: the alarm of `auto_off` asks whether one came during the suspend.
 static POWER_KEY_PRESSES: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "brick")]
+fn owns_power_key(brick: bool) -> bool {
+    brick || crate::darkos::host() || crate::card_host::here()
+}
+
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+#[test]
+fn paperplane_sleep() {
+    crate::paperplane::check_hosts(|h| {
+        let sys = System::from_env();
+        assert_eq!(owns_power_key(false), matches!(h, "paperplane" | "baseos" | "darkos"));
+        assert_eq!(sys.bridge, matches!(h, "baseos" | "paperplane").then(|| "/nonexistent/paperplane-test.sock".into()));
+        assert_eq!(sys.recover_cmd.as_deref(), match h {
+            "paperplane" => Some("paperplane-suspend --recover"),
+            "baseos" => Some("baseos-suspend --recover"),
+            _ => None,
+        });
+    });
+}
+
 /// A clamshell's lid opened (`SW_LID` 0), as the pad thread read it: the alarm of `auto_off` asks whether one came
 /// during the suspend, as for the power key (`Watch`).
 static LID_OPENS: AtomicU64 = AtomicU64::new(0);
@@ -1575,6 +1600,10 @@ static LID_OPENS: AtomicU64 = AtomicU64::new(0);
 /// The pad thread read the lid switch go open. Counted on every device; only a real clamshell's count is asked for
 /// (`DeepWorker::lid_opens`), never the RG Rotate's swivel.
 pub fn note_lid_open() {
+    #[cfg(feature = "brick")]
+    if crate::paperplane::host() {
+        let _ = std::fs::write("/run/pocket-ui/lid-opened", b"1");
+    }
     LID_OPENS.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -2415,7 +2444,16 @@ impl DeepSteps for DeepWorker {
 
     fn suspend(&mut self, origin: SuspendOrigin, watch: Watch) -> SuspendResult {
         self.attempt += 1;
+        #[cfg(feature = "brick")]
+        let origin_lid = crate::paperplane::host() && origin == SuspendOrigin::Lid;
+        #[cfg(feature = "brick")]
+        if origin_lid {
+            // Clear before the final live switch check. A later opening cancels the radio handoff.
+            let _ = std::fs::remove_file("/run/pocket-ui/lid-opened");
+        }
         let command = suspend_command(&self.sys.suspend_cmd, origin);
+        #[cfg(feature = "brick")]
+        let command = if origin_lid { format!("POCKETUI_LID_SLEEP=1 {command}") } else { command };
         let id = format!("seq={}.{} origin={origin:?}", self.seq, self.attempt);
         let before = SuspendSample::read(&self.rtc, SuspendProbe::now());
         let mut handoff = format!("sleep: suspending {id} lid_closed={:?} inhibitor={} {}",
@@ -2769,7 +2807,7 @@ impl Sleep {
         let nextui_owned = { #[cfg(feature = "brick")] { crate::device::brick() } #[cfg(not(feature = "brick"))] { false } };
         // dArkOS uses an exclusive evdev power-key grab instead of a logind inhibitor (docs/DARKOS.md). BaseOS has no logind
         // either (pocket-ui reads the key itself, `POCKETUI_POWER_KEY`): no `systemd-inhibit` that can only fail.
-        let host_power_key = nextui_owned || crate::darkos::host() || crate::device::baseos_host();
+        let host_power_key = owns_power_key(nextui_owned);
         let mut sleep = Sleep::build(data_dir, System::from_env(), notify, InhibitorSlot::take_soon_unless(host_power_key));
         sleep.sys.recover();
         // Switched off after sleeping: the backlight was 0 then. One small file, and only that start finds one.

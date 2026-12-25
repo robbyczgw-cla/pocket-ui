@@ -179,6 +179,11 @@ views remain covered by their own host painter/model rules.
 scripts/android/test/OrientationTest.java && java -cp out:android.jar xyz.pocketui.app.OrientationTest`. A square panel (the RG Rotate's 720x720)
 follows the system's turn; everything else keeps the controller-landscape rule.
 
+`RommHttpTest.java` (with `RommHttp.java`) runs on the JVM: `javac -d out android/java/xyz/pocketui/app/RommHttp.java
+scripts/android/test/RommHttpTest.java && java -cp out xyz.pocketui.app.RommHttpTest`. An unknown server name and an
+untrusted certificate are told apart from a server that is off, also behind a redirect and with a part to go on from. The
+test starts two HTTPS servers on 127.0.0.1 with certificates that `keytool` makes for the run.
+
 `FrameRateTest.java` (with `FrameRate.java`) runs on the JVM: `javac -d out android/java/xyz/pocketui/app/FrameRate.java
 scripts/android/test/FrameRateTest.java && java -cp out xyz.pocketui.app.FrameRateTest`. A panel below 80 Hz never gets a
 frame-rate vote; a faster one on Android 11+ gets the core's own rate.

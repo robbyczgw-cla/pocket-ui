@@ -206,7 +206,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
     let extra_cores: &'static [&'static str] = if gba {
         pocket_ui::h700_gba::CORES
-    } else if system == "dreamcast" && ((pocket_ui::device::brick() && pocket_ui::brick_profile::standalone()) || pocket_ui::device::baseos_host()) {
+    } else if system == "dreamcast" && pocket_ui::card_host::here_or_own_brick() {
         pocket_ui::brick_profile::dreamcast_cores_on_card(pocket_ui::brick_profile::has_nodosumi_core())
     } else {
         &[]
@@ -258,6 +258,15 @@ pub(crate) fn resolve_noting_with(sys: &System, path: Option<&Path>, i: Inputs<'
     let file = path.and_then(|p| p.file_name()).and_then(|n| n.to_str());
     let cfg = emu_choice::cached();
     (emu_choice::resolve(&ctx, &cfg, file), emu_choice::dropped_choice(&ctx, &cfg, file))
+}
+
+/// Whether Runs on can offer `r` on this Linux handheld.
+pub(crate) fn installed_here(r: &Runner, system: &str) -> bool {
+    if Path::new("/usr/bin/runemu.sh").is_file() && !pocket_ui::device::darkos_port() {
+        emu_choice::rocknix_external_ready(r, system, |p| p.is_file())
+    } else {
+        emu_choice::installed(r, system, |p| p.exists())
+    }
 }
 
 /// The same external-player check is used by launch preparation and the release probe.
@@ -470,7 +479,7 @@ impl App {
         let (cfg, shipped, on_phone) = match (pocket_ui::play_route::phone(), sys) {
             // Android: the choices of launcher.json in system.cfg's words; no ROCKNIX file to read.
             (Some(_), Some(sys)) => (self.phone_cfg(sys, None), Cfg::default(), true),
-            _ => (Cfg::read(Path::new(emu_choice::SYSTEM_CFG)), Cfg::read(Path::new(emu_choice::SHIPPED_CFG)), false),
+            _ => (Cfg::read(&emu_choice::system_cfg_path()), Cfg::read(Path::new(emu_choice::SHIPPED_CFG)), false),
         };
         let own_selectable = subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_none_or(|o| o.present || o.channel_open);
         let page = EmuChoicePage::new(subject, cfg, shipped, |r| {
@@ -478,11 +487,7 @@ impl App {
                 // Our player where its core is on the phone or offered by the open download channel; every app in the list is installed.
                 !r.is_pocket_core() || own_selectable
             } else {
-                if Path::new("/usr/bin/runemu.sh").is_file() && !pocket_ui::device::darkos_port() {
-                    emu_choice::rocknix_external_ready(r, system, |p| p.is_file())
-                } else {
-                    emu_choice::installed(r, system, |p| p.exists())
-                }
+                installed_here(r, system)
             }
         });
         emu_choice::find_shaders_in_background();
@@ -620,7 +625,7 @@ impl App {
         }
     }
 
-    /// On the Brick and BaseOS the choice goes to system.cfg without ROCKNIX's shell functions (their cards have none), and the
+    /// On the Brick, BaseOS and PaperPlaneOS the choice goes to system.cfg without ROCKNIX's shell functions (their cards have none), and the
     /// page hears whether it got there (`emu_choice_written`). Other devices write as without the brick feature.
     #[cfg(feature = "brick")]
     fn emu_choice_write_brick(&mut self, edits: Vec<(String, Option<String>)>) {
@@ -630,15 +635,27 @@ impl App {
         }
         let proxy = self.proxy.clone();
         let serial = self.emu.opened;
-        let _ = std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("system-cfg".into());
+        // The journey tests ask for a thread no system starts: a stack larger than any address space.
+        let thread = match super::test_driver_dir() {
+            Some(dir) if dir.join("no-writer-thread").exists() => thread.stack_size(isize::MAX as usize & !0xffff),
+            _ => thread,
+        };
+        let write = thread.spawn(move || {
             let started = std::time::Instant::now();
-            let result = emu_choice::write_here(&edits, Path::new(emu_choice::SYSTEM_CFG));
+            let result = emu_choice::write_here(&edits, &emu_choice::system_cfg_path());
             match &result {
                 Ok(()) => println!("emulator choice: wrote {} system.cfg key(s) in {:?}", edits.len(), started.elapsed()),
                 Err(e) => eprintln!("emulator choice: {e}"),
             }
             let _ = proxy.send_event(super::UserEvent::EmuChoiceWritten(result, serial));
         });
+        // No thread (the system is out of memory or processes): nobody else will say that nothing was written.
+        if let Err(e) = write {
+            let why = format!("system.cfg: no thread to write it: {e}");
+            eprintln!("emulator choice: {why}");
+            self.emu_choice_written(Err(why), serial);
+        }
     }
 
     /// The Brick's write came back. A failed one takes the choice back out of the cache (it would have held only until the next
@@ -650,7 +667,7 @@ impl App {
         }
         emu_choice::reload_cache();
         // Only the page that saved says so; the warning below tells the player wherever they are.
-        self.emu.mark_not_saved(serial, || Cfg::read(Path::new(emu_choice::SYSTEM_CFG)));
+        self.emu.mark_not_saved(serial, || Cfg::read(&emu_choice::system_cfg_path()));
         self.emu_choice_refresh_console();
         // Settings › Games › Emulators under it says what plays now, not the choice that failed.
         if self.settings_page == Some(super::SettingsPage::Emulators) {
@@ -986,6 +1003,20 @@ const SNAPSHOT_SHIPPED: &str = "global.ratio=core\nglobal.autosave=1\nglobal.rew
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs on offers Nodosumi beside Flycast on every card of our own that has it, and never where ROCKNIX plays the
+    /// Dreamcast.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn dreamcast_cores_per_host() {
+        crate::hosts::check_hosts_with_cores(&["flycast", "nodosumi"], |h| {
+            let sys = System { name: "dreamcast".into(), fullname: String::new(), emulator: None, core: None, emulators: Vec::new(), games: Vec::new(), parts: Vec::new() };
+            let inputs = inputs_for(&sys, None, true, false);
+            let card = matches!(h, "paperplane" | "baseos" | "brick-card");
+            assert_eq!(inputs.pocket_cores.contains(&"nodosumi"), card);
+            assert_eq!(inputs.pocket_core, card.then_some("flycast"), "Flycast stays the default");
+        });
+    }
 
     /// A 7z game goes to pocket-core as a zip does (`seven_zip`; the R36S's card has every GBA game as a 7z). Red before:
     /// every 7z stayed with RetroArch.

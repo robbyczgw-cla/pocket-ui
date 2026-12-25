@@ -1509,18 +1509,19 @@ fn note(what: &str) {
     let _ = what;
 }
 
-/// How often an open stream on a route-file host (`audio_route::route_file_host`) checks whether
+/// How often an open stream on a route-file host (`audio_route::route_file_host`) or PaperPlane checks whether
 /// the destination changed while idle. Route changes are also checked immediately before every `Play`.
 const ROUTE_CHECK: Duration = Duration::from_millis(200);
 
-/// Current route-file destination on hosts without PipeWire (`audio_route::route_file_host`:
-/// TrimUI Brick and BaseOS H700). On BaseOS returns the full target key (`bt:<mac>`, `hdmi`,
-/// `usb:<card>:<dev>`, `codec`); on TrimUI Brick returns `Some(mac)` or `None`; returns `None` on
-/// PipeWire or Android hosts that move live streams themselves.
+/// Current destination on hosts without PipeWire (TrimUI Brick, BaseOS and PaperPlane). BaseOS and PaperPlane
+/// (`audio_target`) return the full target key (`bt:<mac>`, `bt:loopback`, `hdmi`, `usb:<card>:<dev>`, `codec`);
+/// TrimUI Brick returns `Some(mac)` or `None`; returns `None` on PipeWire or Android hosts that move live streams
+/// themselves.
 fn live_route() -> Option<Option<String>> {
     #[cfg(all(target_os = "linux", feature = "brick"))]
-    if crate::baseos::host() {
-        return Some(Some(crate::baseos::active_audio_target().route_key()));
+    if let Some(target) = crate::audio_target::active_target() {
+        crate::audio_target::follow_headphone_buttons(&target);
+        return Some(Some(target.route_key()));
     }
     #[cfg(all(target_os = "linux", feature = "brick"))]
     if crate::audio_route::route_file_host() {
@@ -1529,45 +1530,23 @@ fn live_route() -> Option<Option<String>> {
     None
 }
 
-/// Bounded retry policy when a busy USB-C DAC forced a temporary fallback open on `codec`.
+/// Bounded retry policy when a busy or missing output forced a temporary fallback open on `codec`.
 const ROUTE_FALLBACK_MAX_RETRIES: u32 = 8;
 const ROUTE_FALLBACK_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn parse_baseos_route_key(route: &Option<Option<String>>) -> Option<crate::baseos::BaseosAudioTarget> {
-    let key = route.as_ref()?.as_deref()?;
-    if key == "codec" {
-        return Some(crate::baseos::BaseosAudioTarget::Codec);
-    }
-    if key == "hdmi" {
-        return Some(crate::baseos::BaseosAudioTarget::Hdmi);
-    }
-    if let Some(mac) = key.strip_prefix("bt:") {
-        return Some(crate::baseos::BaseosAudioTarget::Bluetooth(mac.to_string()));
-    }
-    if let Some(rest) = key.strip_prefix("usb:") {
-        let (card, dev) = rest.split_once(':')?;
-        return Some(crate::baseos::BaseosAudioTarget::Usb {
-            card: card.parse().ok()?,
-            device: dev.parse().ok()?,
-        });
-    }
-    None
+fn parse_route_key(route: &Option<Option<String>>) -> Option<crate::audio_target::AudioTarget> {
+    crate::audio_target::AudioTarget::from_route_key(route.as_ref()?.as_deref()?)
 }
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn notify_baseos_route_change(prev: &Option<Option<String>>, next: &Option<Option<String>>) {
-    if !crate::baseos::host() {
+fn notify_route_change(prev: &Option<Option<String>>, next: &Option<Option<String>>) {
+    if !crate::audio_target::tracked_host() {
         return;
     }
     crate::audio_route::invalidate_digital_route_gain_cache();
-    let is_usb = |r: &Option<Option<String>>| {
-        r.as_ref()
-            .and_then(|inner| inner.as_deref())
-            .is_some_and(|s| s.starts_with("usb:"))
-    };
-    if is_usb(prev) || is_usb(next) {
-        crate::baseos::sync_volume_async();
+    if [prev, next].into_iter().any(|r| parse_route_key(r).is_some_and(|t| t.needs_volume_sync())) {
+        crate::audio_target::sync_volume_async();
     }
 }
 
@@ -1629,7 +1608,7 @@ fn mixer_with_route_policy<O: MixerOutput>(
         fallback_retry_wait,
         |_prev, _next| {
             #[cfg(all(target_os = "linux", feature = "brick"))]
-            notify_baseos_route_change(_prev, _next);
+            notify_route_change(_prev, _next);
         },
     );
 }
@@ -1972,7 +1951,7 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                 Msg::Play(sound, gain, in_game, asked, after) => (sound, gain, in_game, asked, after),
             };
             let picked = asked.elapsed();
-            // On route-file hosts (Brick, BaseOS) there is no PipeWire to move an open ALSA stream when a Bluetooth
+            // On route-file hosts (Brick, BaseOS) and PaperPlane there is no PipeWire to move an open ALSA stream when a Bluetooth
             // headset or USB-C DAC connects or disconnects, or when a previously busy USB DAC becomes free after a
             // codec fallback: drop the stale stream first so this sound opens the desired route (bounded on fallback).
             if out.is_some() {
@@ -2235,7 +2214,7 @@ fn mixer_with_route_hooks<O: MixerOutput>(
         keep_their_moment(&mut voices, o);
         #[cfg(all(target_os = "linux", feature = "brick"))]
         {
-            let target = parse_baseos_route_key(&opened_route);
+            let target = parse_route_key(&opened_route);
             let gain = crate::audio::output_gain_for(target.as_ref());
             mix_with_gain(&mut chunk, &mut voices, &bank, gain);
         }

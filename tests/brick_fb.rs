@@ -4,6 +4,8 @@
 
 #[path = "common/executable.rs"]
 mod fixture_executable;
+#[path = "brick_fb/dmabuf.rs"]
+mod dmabuf;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -198,6 +200,220 @@ int ioctl(int fd, unsigned long request, ...) {
     assert!(!blocked_called.exists());
 }
 
+/// Exercise the real EGL swap, DRM poll and IPC loop with a software-rendered window.
+#[test]
+fn kms_sleep_wake_and_shutdown_with_an_unconfirmed_flip() {
+    let dir = tempfile::tempdir().unwrap();
+    let fb = dir.path().join("fb");
+    let card = dir.path().join("card");
+    let events = dir.path().join("events");
+    let stall = dir.path().join("stall");
+    let driver = dir.path().join("display.so");
+    let ioctls = dir.path().join("ioctls.so");
+    for (out, flags) in [(&driver, "-lEGL"), (&ioctls, "-DFB_ONLY")] {
+        assert!(Command::new("cc").args(["-shared", "-fPIC", "tests/fixtures/kms_sleep.c", flags, "-ldl", "-o"])
+            .arg(out).status().unwrap().success());
+    }
+    std::fs::write(&fb, vec![0; (W * H * 4) as usize]).unwrap();
+    assert!(Command::new("mkfifo").arg(&card).status().unwrap().success());
+    let child = Command::new(env!("CARGO_BIN_EXE_pocket-fb"))
+        .args(["--gl", "--gl-window", "gbm", "--gl-trust", "--fb"]).arg(&fb)
+        .arg("--wayland").arg(dir.path().join("w")).arg("--ipc").arg(dir.path().join("i"))
+        .env("EGL_PLATFORM", "surfaceless").env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("BRICK_EGL_LIB", &driver).env("BRICK_GBM_LIB", &driver).env("BRICK_DRM_LIB", &driver)
+        .env("BRICK_DRM_CARD", &card).env("LD_PRELOAD", &ioctls)
+        .env("TEST_SCANOUT", &events).env("TEST_STALL", &stall)
+        .spawn().unwrap();
+    let mut bridge = Bridge { child, dir };
+    wait_for("the sockets", || bridge.path("w").exists() && bridge.path("i").exists());
+    assert!(bridge.command_ok("pocket_gpu"));
+    let trace = || std::fs::read_to_string(&events).unwrap();
+    let mut ui = Client::connect(&bridge.path("w"), "pocket-ui");
+    let cb = ui.show(0, RED);
+    wait_for("the first picture", || ui.has_event(cb, 0));
+    assert!(trace().ends_with("flip\n"));
+    for unblank in [false, true] {
+        let before = trace();
+        assert!(bridge.command_ok("pocket_quiet on"));
+        assert_eq!(trace(), before, "KMS already waited for the flip");
+        if unblank {
+            // The queued unblank draws before the final repaint. It must restore the mode itself.
+            assert!(bridge.command_ok("output * power on"));
+            assert_eq!(trace(), before);
+        }
+        assert!(bridge.command_ok("pocket_quiet off"));
+        let expected = if unblank { "modeset\nflip\n" } else { "modeset\n" };
+        assert_eq!(trace(), format!("{before}{expected}"));
+    }
+
+    std::fs::write(&stall, []).unwrap();
+    ui.show(1, GREEN);
+    wait_for("a flip without an event", || trace().ends_with("stalled\n"));
+    // SAFETY: this is our own child, still waiting for its flip.
+    assert_eq!(unsafe { libc::kill(bridge.child.id() as i32, libc::SIGTERM) }, 0);
+    wait_for("clean shutdown", || bridge.child.try_wait().unwrap().is_some());
+    assert!(bridge.child.wait().unwrap().success());
+    assert!(trace().ends_with("stalled\ndestroy\n"), "no CPU repaint during shutdown: {}", trace());
+    assert!(!bridge.path("w").exists() && !bridge.path("i").exists());
+}
+
+/// The display of `kms_sleep.c` as a handheld on a TV: a lit 640x480 panel and a dark TV that prefers 4K, each with its own CRTC.
+/// Every modeset is recorded, and with every frame the size of the surface and the pixel in its bottom right corner.
+const DOCKED: &str = r#"
+#define drmModeGetResources one_resources
+#define drmModeGetConnector one_connector
+#define drmModeGetEncoder one_encoder
+#define drmModeGetCrtc one_crtc
+#define drmModeSetCrtc one_set_crtc
+#define eglCreateWindowSurface small_window
+#define gbm_surface_create small_surface
+#define gbm_surface_lock_front_buffer lock_buffer
+#include "kms_sleep.c"
+#undef drmModeGetResources
+#undef drmModeGetConnector
+#undef drmModeGetEncoder
+#undef drmModeGetCrtc
+#undef drmModeSetCrtc
+#undef eglCreateWindowSurface
+#undef gbm_surface_create
+#undef gbm_surface_lock_front_buffer
+
+static unsigned crtcs[] = {49, 59}, connectors[] = {51, 61}, panel_encoder[] = {52, 0, 49, 1, 0}, tv_encoder[] = {62, 0, 0, 2, 0};
+static struct {
+    int nf; unsigned *f; int nc; unsigned *c; int no; unsigned *o;
+    int ne; unsigned *e; unsigned bounds[4];
+} both = {0, NULL, 2, crtcs, 2, connectors};
+static struct mode panel_mode = {.h = {640}, .v = {480}, .hz = 60, .type = 8};
+static struct mode tv_modes[] = {
+    {.h = {3840}, .v = {2160}, .hz = 60, .type = 8}, {.h = {1920}, .v = {1080}, .hz = 60},
+    {.h = {1280}, .v = {720}, .hz = 50}, {.h = {1280}, .v = {720}, .hz = 60}
+};
+static struct {
+    unsigned id, encoder, type, index, connected, w, h, subpixel, count;
+    struct mode *modes;
+    int props; unsigned *keys; uint64_t *values; int n; unsigned *encoders;
+} outputs[] = {
+    {51, 52, 17, 1, 1, 0, 0, 0, 1, &panel_mode, 0, NULL, NULL, 1, panel_encoder},
+    {61, 0, 11, 1, 1, 0, 0, 0, 4, tv_modes, 0, NULL, NULL, 1, tv_encoder}
+};
+static struct { unsigned id, buffer, x, y, w, h; int valid; struct mode mode; int gamma; } console;
+static unsigned width, height;
+
+void *drmModeGetResources(int fd) { return &both; }
+void *drmModeGetConnector(int fd, unsigned id) { return &outputs[id == 61]; }
+void *drmModeGetConnectorCurrent(int fd, unsigned id) { return &outputs[id == 61]; }
+void *drmModeGetEncoder(int fd, unsigned id) { return id == 62 ? tv_encoder : panel_encoder; }
+void *drmModeGetCrtc(int fd, unsigned id) {
+    console.id = id;
+    console.buffer = id == 49 ? 7 : 0;
+    console.valid = id == 49;
+    console.mode = panel_mode;
+    return &console;
+}
+int drmModeSetCrtc(int fd, unsigned id, unsigned fb, unsigned x, unsigned y, unsigned *on, int count, struct mode *m) {
+    char line[80];
+    if (m) snprintf(line, sizeof line, "crtc %u on %u%s %ux%u@%u", id, *on, fb == 7 ? " console" : "", m->h[0], m->v[0], m->hz);
+    else snprintf(line, sizeof line, "crtc %u off", id);
+    record(line);
+    return 0;
+}
+void *gbm_surface_create(void *device, unsigned w, unsigned h, unsigned fmt, unsigned flags) {
+    width = w;
+    height = h;
+    return buffers;
+}
+EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig config, EGLNativeWindowType window, const EGLint *attrs) {
+    return eglCreatePbufferSurface(d, config, (EGLint[]){EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE});
+}
+void *gbm_surface_lock_front_buffer(void *s) {
+    void (*read_pixels)(int, int, int, int, unsigned, unsigned, void *) = (void *)eglGetProcAddress("glReadPixels");
+    unsigned char p[4];
+    char line[80];
+    read_pixels(width - 1, 0, 1, 1, 0x1908, 0x1401, p);
+    snprintf(line, sizeof line, "%ux%u corner %02x%02x%02x", width, height, p[0], p[1], p[2]);
+    record(line);
+    return lock_buffer(s);
+}
+"#;
+
+/// The bridge on the display of `DOCKED`, with a 640x480 framebuffer.
+fn docked_bridge(args: &[&str]) -> Bridge {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("docked.c"), DOCKED).unwrap();
+    assert!(Command::new("cc").args(["-shared", "-fPIC", "-I", "tests/fixtures"]).arg(path("docked.c")).args(["-lEGL", "-ldl", "-o"])
+        .arg(path("display.so")).status().unwrap().success());
+    std::fs::write(path("fb"), vec![0; 640 * 480 * 4]).unwrap();
+    assert!(Command::new("mkfifo").arg(path("card")).status().unwrap().success());
+    let child = Command::new(env!("CARGO_BIN_EXE_pocket-fb"))
+        .args(["--gl", "--gl-window", "gbm", "--gl-trust", "--sockets-first", "--mode", "640x480x32", "--fb"]).arg(path("fb"))
+        .arg("--wayland").arg(path("w")).arg("--ipc").arg(path("i")).args(args)
+        .env("EGL_PLATFORM", "surfaceless").env("LIBGL_ALWAYS_SOFTWARE", "1").env_remove("POCKETUI_TV_OUTPUT")
+        .env("BRICK_EGL_LIB", path("display.so")).env("BRICK_GBM_LIB", path("display.so")).env("BRICK_DRM_LIB", path("display.so"))
+        .env("BRICK_DRM_CARD", path("card")).env("TEST_SCANOUT", path("events")).env("TEST_STALL", path("stall"))
+        .spawn().unwrap();
+    let bridge = Bridge { child, dir };
+    wait_for("the sockets", || bridge.path("w").exists() && bridge.path("i").exists());
+    assert!(bridge.command_ok("pocket_gpu"), "the display opened");
+    bridge
+}
+
+/// The screen's name and size in every IPC answer that has them.
+fn screen_named(bridge: &Bridge) -> (String, (u32, u32)) {
+    let json = |kind| serde_json::from_str::<serde_json::Value>(&bridge.sway(kind, "")).unwrap();
+    let (outputs, workspaces, tree) = (json(ipc::GET_OUTPUTS), json(1), json(ipc::GET_TREE));
+    let output = &outputs[0];
+    let name = output["name"].as_str().unwrap().to_string();
+    assert_eq!(workspaces[0]["output"], name.as_str());
+    let in_tree: Vec<&str> = tree["nodes"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert_eq!(in_tree, [name.as_str()], "with a window on it: {tree}");
+    let size = |v: &serde_json::Value| (v["width"].as_u64().unwrap() as u32, v["height"].as_u64().unwrap() as u32);
+    assert_eq!(size(&output["rect"]), size(&output["current_mode"]));
+    (name, size(&output["rect"]))
+}
+
+#[test]
+fn a_tv_shows_720p_to_its_last_corner_beside_a_640x480_framebuffer() {
+    let mut bridge = docked_bridge(&["--output", "tv"]);
+    let trace = |b: &Bridge| std::fs::read_to_string(b.path("events")).unwrap_or_default();
+    let mut ui = Client::connect_pool(&bridge.path("w"), "pocket-ui", 1280 * 720 * 4);
+    let (w, h) = ui.configured();
+    assert_eq!((w, h), (1280, 720), "the window's size");
+    ui.show_size(w, h, RED);
+    wait_for("the UI in the corner", || trace(&bridge).contains("1280x720 corner ff0000"));
+    let modesets = |b: &Bridge| trace(b).lines().filter(|l| l.starts_with("crtc")).map(String::from).collect::<Vec<_>>();
+    assert_eq!(modesets(&bridge), ["crtc 59 on 61 1280x720@60", "crtc 49 off"]);
+
+    let (name, size) = screen_named(&bridge);
+    assert_eq!((name.as_str(), size), ("HDMI-A-1", (1280, 720)));
+    assert!(pocket_ui::display_out::is_external(&name));
+
+    // A game's small picture, drawn by the renderer over the whole screen.
+    let mut game = Client::connect(&bridge.path("w"), "pocket-core");
+    assert!(bridge.command_ok(&picture_command(&[("scaling", "fullscreen"), ("sharpness", "sharp"), ("effect", "none")])));
+    game.show_size(4, 2, GREEN);
+    wait_for("the game in the corner", || trace(&bridge).contains("1280x720 corner 00ff00"));
+
+    bridge.stop();
+    assert_eq!(modesets(&bridge)[2..], ["crtc 59 off", "crtc 49 on 51 console 640x480@60"], "the panel comes back");
+}
+
+#[test]
+fn the_panel_has_its_own_name_only_when_it_is_asked_for() {
+    for (args, name) in [(&[][..], "FB-0"), (&["--output", "panel"][..], "DPI-1")] {
+        let mut bridge = docked_bridge(args);
+        let mut ui = Client::connect_pool(&bridge.path("w"), "pocket-ui", 640 * 480 * 4);
+        assert_eq!(ui.configured(), (640, 480));
+        let cb = ui.show_size(640, 480, RED);
+        wait_for("the first picture", || ui.has_event(cb, 0));
+        assert_eq!(screen_named(&bridge), (name.to_string(), (640, 480)));
+        bridge.stop();
+        let trace = std::fs::read_to_string(bridge.path("events")).unwrap();
+        let modesets: Vec<&str> = trace.lines().filter(|l| l.starts_with("crtc")).collect();
+        assert_eq!(modesets, ["crtc 49 on 51 640x480@60", "crtc 49 on 51 console 640x480@60"], "{args:?}: the TV is left alone");
+    }
+}
+
 /// A Wayland client written out by hand: enough to show one solid colour.
 struct Client {
     s: UnixStream,
@@ -255,6 +471,16 @@ impl Client {
             at += size;
         }
         false
+    }
+
+    /// The size the bridge gave the window (`xdg_toplevel.configure`).
+    fn configured(&self) -> (u32, u32) {
+        let word = |at: usize| u32::from_le_bytes(self.events[at..at + 4].try_into().unwrap());
+        let mut at = 0;
+        while word(at) != self.top || word(at + 4) & 0xffff != 0 {
+            at += (word(at + 4) >> 16) as usize;
+        }
+        (word(at + 8), word(at + 12))
     }
 
     fn connect(path: &Path, app_id: &str) -> Client {
@@ -903,7 +1129,7 @@ fn the_gpu_takes_only_the_rows_a_picture_says_it_changed() {
 
 /// The Soft look (colour temperature, night light, extra dim) multiplied in by pocket-fb for the window of the process that sent it:
 /// pocket-ui's CPU pass over the whole frame cost 5 ms of every Brick frame (BRICK-60FPS.md). `pocket_tint` from another process
-/// (the `--ipc-send` child) takes it off this one's windows.
+/// (the `--ipc-send` child) leaves this one's windows as they are.
 fn the_soft_look_is_drawn_for_the_senders_window(bridge: &Bridge, exact: bool) {
     let mut ui = Client::connect(&bridge.path("w"), "pocket-ui");
     let grey = 0x00c8_c8c8;
@@ -916,8 +1142,12 @@ fn the_soft_look_is_drawn_for_the_senders_window(bridge: &Bridge, exact: bool) {
     wait_for("the tinted picture", || near(rgb_of(bridge), [100, 160, 200]));
     let other = Command::new(env!("CARGO_BIN_EXE_pocket-fb")).args(["--ipc-send", bridge.path("i").to_str().unwrap(), "pocket_tint 65536 65536 0"]).output().unwrap();
     assert!(other.status.success(), "{other:?}");
-    ui.show(0, grey);
-    wait_for("this window's picture without the other's look", || rgb_of(bridge) == [200, 200, 200]);
+    let cb = ui.show(0, grey);
+    wait_for("the next picture", || ui.has_event(cb, 0));
+    assert!(near(rgb_of(bridge), [100, 160, 200]), "its own look, whatever the other said: {:?}", rgb_of(bridge));
+    assert!(bridge.command_ok("pocket_tint 65536 65536 65536"));
+    ui.show(1, grey);
+    wait_for("the plain picture again", || rgb_of(bridge) == [200, 200, 200]);
     assert!(!bridge.command_ok("pocket_tint 65536 65536"), "three channels");
     assert!(!bridge.command_ok("pocket_tint 65536 65536 70000"), "at most unchanged");
 }
@@ -979,12 +1209,15 @@ fn the_gpus_way_keeps_the_picture_upright() {
 fn without_the_gpu_library_the_copy_runs_and_the_log_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let log = tempfile::NamedTempFile::new().unwrap();
-    let bridge = gl_bridge(Some("/nonexistent/libEGL.so.1"), "null", log.path(), dir);
+    // One without EGL in it: a path that isn't there makes way for the system's own library, where there is one.
+    let lib = dir.path().join("empty.so");
+    assert!(Command::new("cc").args(["-shared", "-fPIC", "-x", "c", "/dev/null", "-o"]).arg(&lib).status().unwrap().success());
+    let bridge = gl_bridge(Some(lib.to_str().unwrap()), "null", log.path(), dir);
     let mut ui = Client::connect(&bridge.path("w"), "pocket-ui");
     ui.show(0, GREEN);
     wait_for("the UI by the copy", || bridge.pixel() == GREEN_ON_FB);
     let said = std::fs::read_to_string(log.path()).unwrap();
-    assert!(said.contains("GL failed at libEGL.so.1") && said.contains("using the CPU copy"), "{said}");
+    assert!(said.contains("empty.so") && said.contains("GL failed at egl") && said.contains("using the CPU copy"), "{said}");
 }
 
 /// A window kind the system refuses (Mesa has no Null WSI): the same.

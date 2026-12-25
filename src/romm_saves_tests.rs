@@ -447,6 +447,34 @@ fn a_cut_or_wrong_download_never_replaces_a_save() {
     assert_eq!(b.kept(), vec![b"b".to_vec()]);
 }
 
+/// Whatever keeps curl from the server, the save here stays as it is, waits, and goes up once there is a way again.
+#[test]
+fn a_save_waits_whatever_curl_ends_with() {
+    for (exit, why) in [
+        (None, Failure::NoTool),
+        (Some(6), Failure::UnknownName),
+        (Some(7), Failure::Unreachable),
+        (Some(28), Failure::Unreachable),
+        (Some(60), Failure::Untrusted),
+    ] {
+        let bin = tempfile::tempdir().unwrap();
+        if let Some(code) = exit {
+            crate::testutil::write_executable(&bin.path().join("curl"), format!("#!/bin/sh\nexit {code}\n"));
+        }
+        let curl = crate::romm_net::Curl::found_in(bin.path(), true);
+        let a = Pocket::new("dev-a");
+        a.play(b"level 3", NOW);
+        let (open, yes) = (Gate::default(), || true);
+        let ctx = Ctx { net: &curl, server: "http://romm", token: "tok", device_id: Some(a.device), data_dir: &a.data, emulator: "pocket-ui", wanted: &yes, gate: &open };
+        assert_eq!(sync_game(&ctx, ROM, &a.place), Outcome::Waiting(why), "curl {exit:?}");
+        assert_eq!(a.save().as_deref(), Some(&b"level 3"[..]), "curl {exit:?}: the save is untouched");
+        assert_eq!(Book::load(&a.data).waiting(), [ROM], "curl {exit:?}: it waits");
+        let romm = Romm::default();
+        assert_eq!(a.sync(&romm), Outcome::Sent, "curl {exit:?}: it goes with the next sync");
+        assert_eq!(romm.newest(ROM).unwrap().bytes, b"level 3");
+    }
+}
+
 #[test]
 fn offline_the_save_waits_and_goes_with_the_next_sync() {
     let romm = Romm::default();

@@ -47,6 +47,8 @@ pub mod state_policy;
 pub mod pocket_sync;
 /// Automatic battery-save history (Option A, 0.8.1): isolated versioned copies of in-game saves with crash-safe restore.
 pub mod save_history;
+/// Hosts where pocket-ui is the card's only frontend (`card_host::here`); false outside the `brick` build.
+pub mod card_host;
 pub mod signed_data;
 #[path = "update/channel.rs"]
 pub mod update_channel;
@@ -78,6 +80,8 @@ mod android_pcm;
 mod android_audio_timing;
 pub mod audio_diagnostics;
 pub mod audio_pw_stats;
+#[cfg(feature = "brick")]
+pub mod audio_target;
 // and the browser demo over its stand-ins (docs/WEB-DEMO.md), and Android's handheld view (android/handheld/Cargo.toml)
 #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
 include!("linux_modules.rs");

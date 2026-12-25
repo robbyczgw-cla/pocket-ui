@@ -364,20 +364,13 @@ pub fn radio_or_stick(board_has_radio: bool, controller: bool) -> bool {
     board_has_radio || controller
 }
 
-/// pocket-ui runs on BaseOS (`baseos::host`; only a `--features brick` build knows it).
-fn baseos_host() -> bool {
-    #[cfg(feature = "brick")]
-    return crate::baseos::host();
-    #[cfg(not(feature = "brick"))]
-    false
-}
-
 /// Whether the Wi-Fi pages say "no radio" (`Radio::Absent`) instead of the mock's pretend radio. A board without a chip,
-/// a board that needs a USB stick that is not there, and on BaseOS any handheld whose radio is not there right now: one
-/// image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both (`BASEOS_WIFI=1`). The check is
-/// live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few seconds after pocket-ui turns real.
-pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, baseos: bool) -> bool {
-    !real && (!board_has_wifi || (needs_adapter || baseos) && !forced_mock)
+/// a board that needs a USB stick that is not there, and on BaseOS and PaperPlaneOS (`card_host`) any handheld whose radio
+/// is not there right now: one BaseOS image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both
+/// (`BASEOS_WIFI=1`). The check is live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few
+/// seconds after pocket-ui turns real.
+pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, card_host: bool) -> bool {
+    !real && (!board_has_wifi || (needs_adapter || card_host) && !forced_mock)
 }
 
 /// No Bluetooth on this handheld: a board without a radio chip and no controller at the start (read once; `POCKETUI_MOCK`
@@ -387,8 +380,8 @@ pub fn no_bluetooth() -> bool {
     *NONE.get_or_init(|| {
         let mocked = std::env::var_os("POCKETUI_MOCK").is_some() || cfg!(not(target_os = "linux"));
         // BaseOS: the card's Bluetooth service is linked into the stand-in root only on boards with a radio (start.sh),
-        // so the RG28XX and the RG35XX 2024 get no pretend radio and no row.
-        if baseos_host() && !mocked {
+        // so the RG28XX and the RG35XX 2024 get no pretend radio and no row. PaperPlaneOS says it with a file of its image.
+        if crate::card_host::here() && !mocked {
             return !RealHw::system().has_bluetooth();
         }
         !radio_or_stick(!crate::device::current().needs_wifi_adapter(), !mocked && RealHw::system().bluetooth_controller())
@@ -664,12 +657,13 @@ impl RealHw {
     pub fn has_bluetooth(&self) -> bool {
         #[cfg(feature = "brick")]
         if self.brick_root() && crate::brick_profile::card_bluetooth() {
-            return self.card_bluetooth_helpers();
+            return self.card_bluetooth_helpers() && (!crate::paperplane::host() || crate::paperplane::has_bluetooth_image());
         }
         self.systemd() && self.root.join("usr/bin/rocknix-bluetooth").exists() && radio_or_stick(!crate::device::current().needs_wifi_adapter(), self.bluetooth_controller())
     }
     /// The card's Bluetooth service and its `bluetoothctl` are in this stand-in root (the standalone Brick, and BaseOS's
-    /// start script links them there only on boards with a radio).
+    /// start script links them there only on boards with a radio). PaperPlaneOS always has them there
+    /// (`paperplane::has_bluetooth_image`).
     pub fn card_bluetooth_helpers(&self) -> bool {
         self.root.join("usr/bin/brick-bluetooth").exists() && self.root.join("usr/bin/brick-bluetoothctl").exists()
     }
@@ -1495,7 +1489,7 @@ impl AutoHw {
     /// pretend radio and networks, but "no radio" (`Radio::Absent`), which the Wi-Fi pages say in words.
     fn wifi_absent(&self) -> bool {
         let d = crate::device::current();
-        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, baseos_host())
+        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, crate::card_host::here())
     }
 }
 
@@ -2164,6 +2158,37 @@ mod tests {
         put(&r, "sys/class/rfkill/rfkill0/hard", "0");
         assert!(hw.has_wifi(), "late chip found");
         assert!(!wifi_absent_for(hw.has_wifi(), true, false, false, true), "BaseOS Plus with its chip: real Wi-Fi");
+    }
+
+    /// One start script serves PaperPlaneOS images with and without radios, and it links the same helpers in both: the rows
+    /// follow the image, and a missing radio is never the mock's pretend one.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn radio_per_image() {
+        for radio in [true, false] {
+            let r = fake_root("radio-image");
+            for helper in ["brick-bluetooth", "brick-bluetoothctl", "wifictl"] {
+                put(&r, &format!("usr/bin/{helper}"), "#!/bin/sh\n");
+            }
+            if radio {
+                put(&r, "etc/ppbt/device.conf", "");
+                for (file, text) in [("type", "wlan"), ("soft", "0"), ("hard", "0")] {
+                    put(&r, &format!("sys/class/rfkill/rfkill0/{file}"), text);
+                }
+            }
+            crate::paperplane::check_hosts_with(|cmd, _| {
+                cmd.env("POCKETUI_HW_ROOT", &*r).env("PPBT_DEVICE_CONF", r.join("etc/ppbt/device.conf"));
+            }, |h| {
+                let radio = Path::new(&std::env::var_os("PPBT_DEVICE_CONF").unwrap()).exists();
+                let card = matches!(h, "paperplane" | "baseos");
+                // BaseOS's start script leaves the helpers out instead; here they are.
+                assert_eq!(no_bluetooth(), h == "paperplane" && !radio);
+                let hw = AutoHw::detect();
+                assert_eq!(hw.bluetooth().is_none(), h == "paperplane" && !radio);
+                assert_eq!(hw.wifi_radio() == Radio::Absent, card && !radio);
+                assert_eq!(hw.set_wifi(true).is_err_and(|e| e == "This device has no Wi-Fi."), card && !radio);
+            });
+        }
     }
 
     #[test]

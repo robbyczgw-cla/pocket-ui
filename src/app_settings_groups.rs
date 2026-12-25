@@ -363,6 +363,11 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     if matches!(SETTINGS[i].1, Opens::Setup(Only::Games)) && !pocket_ui::wifi::has_file_sharing() {
         return "Where each system's games and BIOS files go.";
     }
+    // No PortMaster here (`ports::offered`): the row names what is left.
+    #[cfg(feature = "brick")]
+    if matches!(SETTINGS[i].1, Opens::Setup(Only::Extras)) && !pocket_ui::ports::offered() {
+        return "Box art and game pictures.";
+    }
     #[cfg(feature = "brick")]
     if pocket_ui::device::brick() {
         match SETTINGS[i].1 {
@@ -371,7 +376,6 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             // Nothing on the card updates TrimUI's system: "and the system" promised what the page can't do.
             Opens::Updates => return "New versions of pocket-ui.",
             Opens::PerfFan => return "CPU speed limits for games and menus.",
-            Opens::Setup(Only::Extras) if !pocket_ui::ports::offered() => return "Box art and game pictures.",
             Opens::Setup(Only::Extras) => return "Box art, PortMaster games, cheats.",
             _ => {}
         }

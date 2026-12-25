@@ -67,8 +67,8 @@ fn rows() -> &'static [Row] {
         Row::SafeMargin,
         Row::Audio,
     ];
-    // Android and BaseOS route audio themselves. Only offer the PipeWire policy where it applies.
-    if pocket_ui::device::android_profile() || pocket_ui::device::baseos_host() {
+    // Android, BaseOS and PaperPlane route audio themselves. Only offer the PipeWire policy where it applies.
+    if pocket_ui::device::android_profile() || pocket_ui::device::launcher_switches_tv() {
         &ROWS[..ROWS.len() - 1]
     } else {
         ROWS
@@ -406,15 +406,17 @@ fn dock_mode_settings_on_framebuffer_hosts() {
         let fb = br#"[{"name":"FB-0","active":true,"current_mode":{"width":1280,"height":720}}]"#;
         assert!(pocket_ui::display_out::Screens::from_outputs(pocket_ui::display_out::parse_outputs(fb)).shown_tv().is_none());
         let row = super::settings_row(SETTINGS_NAME);
-        let baseos = std::env::var("POCKETUI_HOST").as_deref() == Ok("baseos");
-        assert_eq!(settings_rows(group_of(row)).contains(&row), baseos);
-        if baseos {
-            assert!(rows().contains(&Row::ExternalP1));
-            assert!(!rows().contains(&Row::Audio), "BaseOS handles TV audio itself");
+        let offered = matches!(std::env::var("POCKETUI_HOST").as_deref(), Ok("baseos" | "paperplane"));
+        assert_eq!(settings_rows(group_of(row)).contains(&row), offered);
+        // The start script sends the sound to the TV. PipeWire systems keep the choice.
+        let mut expected = vec![Row::AutoDock, Row::ExternalP1, Row::CouchText, Row::TvTheme, Row::TvFrames, Row::SafeMargin];
+        if !offered {
+            expected.push(Row::Audio);
         }
+        assert_eq!(rows(), expected);
         return;
     }
-    for (host, device) in [("baseos", "rg35xx-sp"), ("darkos", "darkos-rgb30"), ("", "brick")] {
+    for (host, device) in [("baseos", "rg35xx-sp"), ("paperplane", "rg35xx-sp"), ("darkos", "darkos-rgb30"), ("", "brick")] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "app_dock_mode::dock_mode_settings_on_framebuffer_hosts"])
             .env(CHILD, "1").env("POCKETUI_HOST", host).env("POCKETUI_DEVICE", device)

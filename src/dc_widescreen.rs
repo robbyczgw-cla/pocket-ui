@@ -31,15 +31,15 @@ pub fn is_dreamcast(system: &str) -> bool {
 
 /// Whether the row is there for `system` on this handheld: the Dreamcast wherever pocket-ui's player plays it with Flycast.
 /// On ROCKNIX the H700 and other small chips leave the Dreamcast on the system's own emulator (`hostsys::route_on`,
-/// `H700_STAYS_ON_ROCKNIX`), where the row would set nothing; dArkOS plays it with pocket-core's Flycast on every board
-/// (deploy/darkos/systems.py).
+/// `H700_STAYS_ON_ROCKNIX`), where the row would set nothing; dArkOS, BaseOS and PaperPlaneOS play it with pocket-core's
+/// Flycast on every board.
 pub fn applies(system: &str) -> bool {
     is_dreamcast(system) && plays_here()
 }
 
 #[cfg(all(target_os = "linux", not(target_os = "android")))]
 fn plays_here() -> bool {
-    crate::device::darkos_port() || crate::device::baseos_host() || !crate::device::current().model.is_some_and(|m| m.small_chip())
+    crate::device::darkos_port() || crate::card_host::here() || !crate::device::current().model.is_some_and(|m| m.small_chip())
 }
 #[cfg(not(all(target_os = "linux", not(target_os = "android"))))]
 fn plays_here() -> bool {
@@ -125,6 +125,16 @@ mod tests {
         for other in ["naomi", "atomiswave", "saturn", "psx", "n64"] {
             assert!(!applies(other), "{other}");
         }
+    }
+
+    /// The H700 on every host: the row is there wherever Flycast runs in pocket-core.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn row_per_host() {
+        crate::paperplane::check_hosts(|h| {
+            assert_eq!(applies("dreamcast"), h != "linux");
+            assert_eq!(for_start("dreamcast", "flycast", Some("hack")).0, if h == "linux" { "off" } else { "hack" });
+        });
     }
 
     /// The row's words are in every language of the interface (the journey test walks six of them through the menu).

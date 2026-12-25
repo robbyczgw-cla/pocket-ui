@@ -22,11 +22,15 @@
 //! (`preload`, `app_emu_choice.rs`) and writes with `write_system_cfg`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// ROCKNIX's settings file, read by ES, runemu.sh and setsettings.sh.
 pub const SYSTEM_CFG: &str = "/storage/.config/system/configs/system.cfg";
+/// [`SYSTEM_CFG`], or the file `POCKETUI_SYSTEM_CFG` names (the journey tests): where Runs on reads and keeps its choices.
+pub fn system_cfg_path() -> PathBuf {
+    std::env::var_os("POCKETUI_SYSTEM_CFG").filter(|p| !p.is_empty()).map_or_else(|| SYSTEM_CFG.into(), PathBuf::from)
+}
 /// The copy ROCKNIX ships: what "Restore defaults" goes back to (`set_setting` starts from it, too).
 pub const SHIPPED_CFG: &str = "/usr/config/system/configs/system.cfg";
 /// The emulator name pocket-ui's own host has in system.cfg.
@@ -545,11 +549,14 @@ pub fn choices(ctx: &Ctx) -> Vec<Runner> {
 /// Whether ROCKNIX can start this pair on this Pocket: RetroArch needs the core's library (runemu.sh loads
 /// `/tmp/cores/<core>_libretro.so`, an overlay of `/usr/lib/libretro` and `/storage/cores`); a standalone emulator its
 /// start script (runemu.sh runs `/usr/bin/start_<core without its last -part>.sh`, Mednafen `start_mednafen.sh`,
-/// GameCube and Wii Dolphin's own two). pocket-core is there when it is offered. `exists` stands in for the file
-/// system in tests.
+/// GameCube and Wii Dolphin's own two). pocket-core is there when it is offered; on PaperPlaneOS, whose cores are a package
+/// of their own that need not hold every core the list of systems names, with the core's file. `exists` stands in for the
+/// file system in tests.
 pub fn installed(r: &Runner, system: &str, exists: impl Fn(&Path) -> bool) -> bool {
     if crate::device::darkos_port() && r.emulator == "darkos" { return true; }
     match r.kind() {
+        #[cfg(feature = "brick")]
+        Kind::PocketCore if crate::paperplane::host() => exists(&crate::store::core_path(&r.core)),
         Kind::PocketCore => true,
         Kind::RetroArch => {
             let so = format!("{}_libretro.so", r.core);
@@ -1179,7 +1186,7 @@ pub fn preload() {
     crate::h700_gba::preload();
     let _ = std::thread::Builder::new().name("emu-choices".into()).spawn(|| {
         let started = std::time::Instant::now();
-        let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+        let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default()));
         let lines = cfg.choice_lines();
         let mut slot = CHOICES.write().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
@@ -1323,16 +1330,16 @@ fn edited_cfg(text: &str, edits: &[(String, Option<String>)]) -> String {
 /// The choices cache read again from the file: a save that did not reach it must not seem to hold until the next start.
 #[cfg(feature = "brick")]
 pub fn reload_cache() {
-    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default()));
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
 }
 
 /// Whether this host writes system.cfg itself (`write_system_cfg_brick`) rather than through ROCKNIX's shell functions:
-/// the Brick and BaseOS cards have no `/etc/profile.d/001-functions`, so the shell writer ends with status 2 there and a
+/// the Brick, BaseOS and PaperPlaneOS cards have no `/etc/profile.d/001-functions`, so the shell writer ends with status 2 there and a
 /// choice would live only in the cache until the next start.
 #[cfg(feature = "brick")]
 pub fn native_writer_here() -> bool {
-    crate::device::brick() || crate::baseos::host()
+    crate::card_host::here_or_brick()
 }
 
 /// Writes `edits` into `file` with the writer this host takes (`native_writer_here`). Blocking: call it on a thread.
@@ -1988,6 +1995,34 @@ wait_lock() {
         write_system_cfg_brick(&[("gba.core".to_string(), None)], &file).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains("gba.core=gpsp"));
         assert!(write_system_cfg_brick(&[("x".to_string(), Some("a\nb".to_string()))], &file).is_err());
+    }
+
+    /// Every card without ROCKNIX's shell functions writes a Runs on choice itself, so the next start finds it. A write that
+    /// fails is an error the page shows, never a choice that only this run knows.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn choice_survives_restart() {
+        crate::paperplane::check_hosts(|h| {
+            let card = matches!(h, "paperplane" | "baseos" | "brick-card");
+            assert_eq!(native_writer_here(), card);
+            if card {
+                let dir = TestDir::new("choice-restart");
+                let file = dir.join("system.cfg");
+                std::fs::write(&file, "audio.volume=60\nn64.core=mupen64plus_next\n").unwrap();
+                let edits = [("n64.core".to_string(), Some("parallel_n64".to_string()))];
+                write_here(&edits, &file).expect("written without ROCKNIX's shell functions");
+                // The next start knows only what the file says (`preload`).
+                set_cached(Cfg::default());
+                assert_eq!(cached().get("n64.core"), None);
+                let text = std::fs::read_to_string(&file).unwrap();
+                set_cached(Cfg::choices_only(&text));
+                assert_eq!(cached().get("n64.core"), Some("parallel_n64"), "{text}");
+                assert!(text.starts_with("audio.volume=60\n"), "{text}");
+                let blocked = dir.join("a-file");
+                std::fs::write(&blocked, b"").unwrap();
+                assert!(write_here(&edits, &blocked.join("system.cfg")).is_err(), "a choice that was not saved says so");
+            }
+        });
     }
 
     /// BaseOS has no ROCKNIX shell functions: a Runs on choice goes through the native writer and is there for the next

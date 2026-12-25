@@ -1054,9 +1054,12 @@ Normal	Bình thường
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s} (chưa cài đặt)
+RetroArch · {s} (not installed)	RetroArch · {s} (chưa cài đặt)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	Độc lập · {s} ({s2})
 Standalone · {s}	Độc lập · {s}
+Standalone · {s} (not installed)	Độc lập · {s} (chưa cài đặt)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	Trình chạy riêng của pocket-ui: tiếp tục ngay chỗ bạn dừng, tám ô lưu, Tùy chọn, run-ahead, chuyển game nhanh và thành tựu.
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	RetroArch của ROCKNIX: một ô lưu, Thoát sẽ lưu lại thời điểm hiện tại. Khởi động chậm hơn; không có ô lưu, Tùy chọn, run-ahead, chuyển nhanh hay thành tựu của pocket-ui.
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	Chạy riêng {s}, có Lưu, Tải, Tùy chọn và tiếp tục chỗ dừng của pocket-ui.
@@ -5715,6 +5718,9 @@ Deleted {s} of pictures.	Đã xóa {s} hình ảnh.
 Deleting pictures	Đang xóa hình ảnh
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Game trên máy chủ RomM của bạn, đặt ngay trên kệ. Mỗi game sẽ tải ở lần mở đầu tiên.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Không kết nối được máy chủ RomM. Kiểm tra Wi-Fi và xem máy chủ có đang bật không.
+This system has no secure download tool, so RomM can't connect.	Hệ thống này không có công cụ tải xuống an toàn nên RomM không thể kết nối.
+That name wasn't found on your network. Try the server's IP address.	Không tìm thấy tên đó trong mạng của bạn. Hãy thử địa chỉ IP của máy chủ.
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	Chứng chỉ của máy chủ không được tin cậy ở đây. Hãy kiểm tra giờ hoặc dùng chứng chỉ đáng tin cậy.
 That address answers, but not as a RomM server. Check the address.	Địa chỉ đó có phản hồi nhưng không phải máy chủ RomM. Hãy kiểm tra lại địa chỉ.
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM không còn chấp nhận Pocket này. Hãy ghép đôi lại trong Cài đặt › Trò chơi › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Tài khoản RomM của bạn không có quyền này. Hãy xin quyền truy cập từ chủ máy chủ.
@@ -8107,3 +8113,6 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Thông tin đăng 
 ScreenScraper is off.	ScreenScraper đang tắt.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper đang tắt. Trên máy chơi game cầm tay của bạn, vào {s} để bật ScreenScraper.
 Another sign-in is in progress.	Một lượt đăng nhập khác đang diễn ra.
+Games can't start in this preview.	Bản xem trước chưa chạy được trò chơi.
+Updates are disabled on this system.	Bản cập nhật đã bị tắt trên hệ thống này.
+Ports can't start on this system. The game itself is fine.	Không thể khởi chạy port trên hệ thống này. Bản thân tệp game vẫn ổn.

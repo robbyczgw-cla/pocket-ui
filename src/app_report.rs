@@ -21,15 +21,14 @@ const ROW_LIST: [&str; 2] = [report::ROW, "Open EmulationStation\u{2026}"];
 /// Android's handheld view: the report as one text, through Android's share sheet or the clipboard, as the Mobile view sends
 /// it (`report_phone`). Most Android players start in this view; until 0.8.3 it had no way to send a report at all.
 const ANDROID_ROWS: [&str; 2] = ["Share the report", "Copy the report"];
-/// EmulationStation is absent on the TrimUI Brick and on BaseOS; their About page keeps the report row.
+/// EmulationStation is absent on the TrimUI Brick, on BaseOS and on PaperPlaneOS; their About page keeps the report row.
 fn rows() -> &'static [&'static str] {
     // Android's handheld view: the report goes to Android's share sheet or clipboard (`android_report`), not a card's folder;
     // EmulationStation is ROCKNIX's.
     if pocket_ui::device::android_profile() {
         return &ANDROID_ROWS;
     }
-    let no_es = { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } } || pocket_ui::device::baseos_host();
-    rows_for(no_es)
+    rows_for(pocket_ui::card_host::here_or_brick())
 }
 
 /// The About page's rows: the report alone where there is no EmulationStation to open.
@@ -662,6 +661,16 @@ mod tests {
     fn about_offers_emulationstation_only_where_there_is_one() {
         assert_eq!(rows_for(true), [report::ROW]);
         assert!(rows_for(false).iter().any(|r| r.contains("EmulationStation")));
+    }
+
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn rows_per_host() {
+        crate::hosts::check_hosts(|h| {
+            let menu = matches!(h, "darkos" | "linux");
+            assert_eq!(rows()[0], report::ROW);
+            assert_eq!(rows().iter().any(|r| r.contains("EmulationStation")), menu);
+        });
     }
 
     #[test]

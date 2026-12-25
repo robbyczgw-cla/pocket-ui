@@ -165,7 +165,7 @@ pub fn set_headphone_pause(on: bool) {
 }
 
 /// What the samples themselves are scaled by, for game PCM and UI sounds alike: the night steps ([`software_gain`]), and on
-/// BaseOS's TV/USB outputs their volume, mute, and mixer-init guard (`audio_route::digital_route_gain`).
+/// BaseOS's TV/USB outputs and PaperPlane's TV output their volume, mute, and mixer-init guard (`audio_route::digital_route_gain`).
 pub fn output_gain() -> f32 {
     #[cfg(feature = "brick")]
     { software_gain() * crate::audio_route::digital_route_gain() }
@@ -173,9 +173,9 @@ pub fn output_gain() -> f32 {
     { software_gain() }
 }
 
-/// Same as [`output_gain`], bound to the stream's actually opened BaseOS target when known.
+/// Same as [`output_gain`], bound to the stream's actually opened target when known.
 #[cfg(feature = "brick")]
-pub fn output_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+pub fn output_gain_for(opened: Option<&crate::audio_target::AudioTarget>) -> f32 {
     software_gain() * crate::audio_route::digital_route_gain_for(opened)
 }
 
@@ -184,27 +184,29 @@ pub fn effective_gain() -> f32 {
     if disconnect_muted() { 0.0 } else { output_gain() }
 }
 
-/// Same as [`effective_gain`], bound to the stream's actually opened BaseOS target when known.
+/// Same as [`effective_gain`], bound to the stream's actually opened target when known.
 #[cfg(feature = "brick")]
-pub fn effective_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+pub fn effective_gain_for(opened: Option<&crate::audio_target::AudioTarget>) -> f32 {
     if disconnect_muted() { 0.0 } else { output_gain_for(opened) }
 }
 
-/// Bounded retry policy when a busy USB-C DAC forced a temporary fallback open on `pipewire` (`Codec`).
+/// Bounded retry policy when a busy or missing output (a USB-C DAC, PaperPlane's loopback or HDMI) forced a temporary
+/// fallback open on `pipewire` (`Codec`).
 #[cfg(feature = "brick")]
-const USB_FALLBACK_MAX_RETRIES: u32 = 8;
+const ROUTE_FALLBACK_MAX_RETRIES: u32 = 8;
 #[cfg(feature = "brick")]
-const USB_FALLBACK_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+const ROUTE_FALLBACK_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Tracks actual backend-opened target separately from desired route on Brick/BaseOS, handles bounded
-/// fallback retries for temporarily busy USB-C DACs, and enforces one shared disconnect-mute decision
+/// Tracks actual backend-opened target separately from desired route on Brick, BaseOS and PaperPlane, handles bounded
+/// fallback retries for temporarily busy outputs, and enforces one shared disconnect-mute decision
 /// across both polling (`fit`) and write-error (`-ENODEV`) recovery paths before speaker playback opens.
 #[cfg(feature = "brick")]
-pub(crate) struct BaseosRouteState {
-    pub(crate) is_baseos: bool,
+pub(crate) struct RouteState {
+    /// The backend names the target it opened (BaseOS, PaperPlane); the others only know headphones or not (`on_bt`).
+    pub(crate) tracked: bool,
     pub(crate) on_bt: bool,
-    pub(crate) opened_target: Option<crate::baseos::BaseosAudioTarget>,
-    pub(crate) desired_target: Option<crate::baseos::BaseosAudioTarget>,
+    pub(crate) opened_target: Option<crate::audio_target::AudioTarget>,
+    pub(crate) desired_target: Option<crate::audio_target::AudioTarget>,
     pub(crate) fallback_retries: u32,
     pub(crate) next_try: std::time::Instant,
     pub(crate) reopen_now: bool,
@@ -212,16 +214,16 @@ pub(crate) struct BaseosRouteState {
 }
 
 #[cfg(feature = "brick")]
-impl BaseosRouteState {
+impl RouteState {
     pub(crate) fn new(
-        is_baseos: bool,
+        tracked: bool,
         on_bt: bool,
-        opened_target: Option<crate::baseos::BaseosAudioTarget>,
-        desired_target: Option<crate::baseos::BaseosAudioTarget>,
+        opened_target: Option<crate::audio_target::AudioTarget>,
+        desired_target: Option<crate::audio_target::AudioTarget>,
         now: std::time::Instant,
     ) -> Self {
         let mut s = Self {
-            is_baseos,
+            tracked,
             on_bt,
             opened_target,
             desired_target,
@@ -230,9 +232,9 @@ impl BaseosRouteState {
             reopen_now: false,
             bt_drop_latched: false,
         };
-        if s.is_baseos && s.opened_target != s.desired_target {
+        if s.tracked && s.opened_target != s.desired_target {
             s.fallback_retries = 1;
-            s.next_try = now + USB_FALLBACK_RETRY_WAIT;
+            s.next_try = now + ROUTE_FALLBACK_RETRY_WAIT;
         }
         s
     }
@@ -241,19 +243,19 @@ impl BaseosRouteState {
     /// (`-ENODEV`) recovery before reopening (and again if fallback lands on `Codec` while sysfs lags).
     pub(crate) fn maybe_latch_disconnect_mute(
         &mut self,
-        prev: Option<&crate::baseos::BaseosAudioTarget>,
-        next: Option<&crate::baseos::BaseosAudioTarget>,
+        prev: Option<&crate::audio_target::AudioTarget>,
+        next: Option<&crate::audio_target::AudioTarget>,
         bt_now: bool,
         before_queue: bool,
         hp_pause: bool,
         paused: bool,
     ) -> bool {
-        let dropped_to_speaker = if self.is_baseos {
+        let dropped_to_speaker = if self.tracked {
             matches!(
                 (prev, next),
                 (
-                    Some(crate::baseos::BaseosAudioTarget::Bluetooth(_) | crate::baseos::BaseosAudioTarget::Usb { .. }),
-                    Some(crate::baseos::BaseosAudioTarget::Codec)
+                    Some(crate::audio_target::AudioTarget::Bluetooth(_) | crate::audio_target::AudioTarget::Usb { .. }),
+                    Some(crate::audio_target::AudioTarget::Codec)
                 )
             ) || (self.on_bt && !bt_now && next.is_none())
         } else {
@@ -267,54 +269,53 @@ impl BaseosRouteState {
         false
     }
 
-    /// Evaluates whether the stream should reopen now (`should_reopen`, `moved`, `usb_sync_needed`).
+    /// Evaluates whether the stream should reopen now (`should_reopen`, `moved`, `volume_sync`).
     pub(crate) fn plan_reopen(
         &mut self,
         ring_mismatch: bool,
-        next_baseos: Option<&crate::baseos::BaseosAudioTarget>,
+        next_target: Option<&crate::audio_target::AudioTarget>,
         bt_now: bool,
         now: std::time::Instant,
     ) -> (bool, bool, bool) {
         let mut desired_changed = false;
-        let mut usb_sync = false;
-        if self.is_baseos {
-            if let Some(next) = next_baseos {
+        let mut volume_sync = false;
+        if self.tracked {
+            if let Some(next) = next_target {
                 if self.desired_target.as_ref() != Some(next) {
                     desired_changed = true;
-                    usb_sync = matches!(self.desired_target, Some(crate::baseos::BaseosAudioTarget::Usb { .. }))
-                        || matches!(next, crate::baseos::BaseosAudioTarget::Usb { .. });
+                    volume_sync = self.desired_target.as_ref().is_some_and(|t| t.needs_volume_sync()) || next.needs_volume_sync();
                     self.desired_target = Some(next.clone());
                     self.fallback_retries = 0;
                     self.next_try = now;
                 }
             }
         }
-        let desired_ref = next_baseos.or(self.desired_target.as_ref());
-        let actual_mismatch = self.is_baseos
+        let desired_ref = next_target.or(self.desired_target.as_ref());
+        let actual_mismatch = self.tracked
             && matches!((&self.opened_target, desired_ref), (Some(a), Some(b)) if a != b);
         let bt_changed = bt_now != self.on_bt;
-        let moved = if self.is_baseos { actual_mismatch || bt_changed } else { bt_changed };
+        let moved = if self.tracked { actual_mismatch || bt_changed } else { bt_changed };
         let retry_fallback = actual_mismatch && !desired_changed && !bt_changed && !ring_mismatch && !self.reopen_now;
         let should_reopen = if retry_fallback {
-            self.fallback_retries < USB_FALLBACK_MAX_RETRIES && now >= self.next_try
+            self.fallback_retries < ROUTE_FALLBACK_MAX_RETRIES && now >= self.next_try
         } else {
             (ring_mismatch || moved || self.reopen_now) && now >= self.next_try
         };
-        (should_reopen, moved, usb_sync)
+        (should_reopen, moved, volume_sync)
     }
 
     /// Runs the shared disconnect-mute check BEFORE reopening after a write failure (e.g. USB `-ENODEV`).
     pub(crate) fn prepare_write_error_reopen(
         &mut self,
-        next_baseos: Option<&crate::baseos::BaseosAudioTarget>,
+        next_target: Option<&crate::audio_target::AudioTarget>,
         bt_now: bool,
         hp_pause: bool,
         paused: bool,
     ) -> bool {
         let prev = self.opened_target.clone();
-        let muted = self.maybe_latch_disconnect_mute(prev.as_ref(), next_baseos, bt_now, false, hp_pause, paused);
-        if self.is_baseos {
-            if let Some(next) = next_baseos {
+        let muted = self.maybe_latch_disconnect_mute(prev.as_ref(), next_target, bt_now, false, hp_pause, paused);
+        if self.tracked {
+            if let Some(next) = next_target {
                 if self.desired_target.as_ref() != Some(next) {
                     self.desired_target = Some(next.clone());
                     self.fallback_retries = 0;
@@ -325,12 +326,12 @@ impl BaseosRouteState {
         muted
     }
 
-    /// Records the backend's actually opened target (which may be `Codec` on busy-USB fallback).
+    /// Records the backend's actually opened target (which may be `Codec` after a fallback).
     /// Also catches slow-sysfs `-ENODEV` where desired still read `Usb` but backend fell back to `Codec`.
     pub(crate) fn record_opened(
         &mut self,
-        actual: Option<crate::baseos::BaseosAudioTarget>,
-        desired: Option<crate::baseos::BaseosAudioTarget>,
+        actual: Option<crate::audio_target::AudioTarget>,
+        desired: Option<crate::audio_target::AudioTarget>,
         bt_now: bool,
         before_queue: bool,
         hp_pause: bool,
@@ -344,7 +345,7 @@ impl BaseosRouteState {
             self.desired_target = Some(d.clone());
         }
         if let Some(t) = actual {
-            self.on_bt = matches!(t, crate::baseos::BaseosAudioTarget::Bluetooth(_));
+            self.on_bt = t.is_bluetooth();
             let matched = self.desired_target.as_ref() == Some(&t);
             self.opened_target = Some(t.clone());
             if matched {
@@ -352,8 +353,8 @@ impl BaseosRouteState {
                 self.bt_drop_latched = false;
             } else {
                 self.fallback_retries = self.fallback_retries.saturating_add(1);
-                self.next_try = now + USB_FALLBACK_RETRY_WAIT;
-                if matches!(t, crate::baseos::BaseosAudioTarget::Codec) {
+                self.next_try = now + ROUTE_FALLBACK_RETRY_WAIT;
+                if matches!(t, crate::audio_target::AudioTarget::Codec) {
                     self.bt_drop_latched = false;
                 }
             }
@@ -428,31 +429,27 @@ mod startup;
 #[path = "audio_gaps.rs"]
 mod gaps;
 
-/// The output rate everywhere but dArkOS (`out_rate`).
+/// Default output rate before host-specific mixer selection.
 pub const OUT_RATE: u32 = 48_000;
-/// dArkOS's: its ALSA `default` ends in a dmix fixed at 44.1 kHz (`~ark/.asoundrc`), and its alsa-lib has only the linear
-/// rate converter. So the sinc resampler here and the UI's sounds go to 44.1 kHz there, and ALSA converts nothing.
+/// dArkOS and PaperPlane mix at 44.1 kHz. Match dmix so ALSA's plug
+/// does not resample the player's output a second time.
 pub const DARKOS_OUT_RATE: u32 = 44_100;
 
-/// The rate the sound goes out at: `DARKOS_OUT_RATE` when started from dArkOS's Ports (docs/DARKOS.md), else `OUT_RATE`.
 pub fn out_rate() -> u32 {
     static RATE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *RATE.get_or_init(|| out_rate_on(darkos_host()))
+    *RATE.get_or_init(|| {
+        #[cfg(feature = "brick")]
+        let cd_rate = crate::darkos::host() || crate::paperplane::host();
+        #[cfg(not(feature = "brick"))]
+        let cd_rate = false;
+        out_rate_on(cd_rate)
+    })
 }
 
-fn out_rate_on(darkos: bool) -> u32 {
-    if darkos { DARKOS_OUT_RATE } else { OUT_RATE }
+fn out_rate_on(cd_rate: bool) -> u32 {
+    if cd_rate { DARKOS_OUT_RATE } else { OUT_RATE }
 }
 
-#[cfg(feature = "brick")]
-fn darkos_host() -> bool {
-    crate::darkos::host()
-}
-
-#[cfg(not(feature = "brick"))]
-fn darkos_host() -> bool {
-    false
-}
 /// Buffered audio the rate control steers towards, in ms (POCKET_CORE_AUDIO_MS overrides it).
 /// It only has to bridge the core's frame-sized bursts; the output keeps its own small buffer.
 /// Measured on the Mini V2: through pulse (30 s each, mGBA and snes9x) 24 ms had no underruns,
@@ -1376,22 +1373,32 @@ impl Audio {
                     }
                 };
                 // The Brick also opens it again when the headphones came or went: ALSA's "pipewire" then names BlueALSA or the
-                // chip (`audio_route::brick_route`). BaseOS additionally tracks live USB-C audio hotplug every 250 ms via sysfs
-                // and keeps actual backend target separate from desired route for bounded busy-USB retries.
+                // chip (`audio_route::brick_route`). BaseOS and PaperPlane look for the wanted target every 250 ms
+                // (`audio_target`) and keep the actual backend target separate from it for bounded retries.
                 #[cfg(feature = "brick")]
-                let is_baseos = crate::baseos::host() && sink.opened_baseos_target().is_some();
+                let tracked = sink.opened_target().is_some();
+                // The keeper's flag comes up to `CHECK_EVERY` after the target. On PaperPlane the target alone counts:
+                // the late flag would read as another change and open the new stream again and again until then.
                 #[cfg(feature = "brick")]
-                let initial_desired = is_baseos.then(crate::baseos::active_audio_target);
+                let flag_counts = !tracked || crate::baseos::host();
                 #[cfg(feature = "brick")]
-                let initial_opened = if is_baseos {
-                    sink.opened_baseos_target().or_else(|| initial_desired.clone())
+                let initial_desired = tracked.then(crate::audio_target::active_target).flatten();
+                #[cfg(feature = "brick")]
+                let initial_opened = if tracked {
+                    sink.opened_target().or_else(|| initial_desired.clone())
                 } else {
                     None
                 };
                 #[cfg(feature = "brick")]
-                let route_state = std::cell::RefCell::new(BaseosRouteState::new(
-                    is_baseos,
-                    fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed)),
+                let bluetooth_flag = fl.clone();
+                #[cfg(feature = "brick")]
+                let bt_now = move |on_bt: bool| {
+                    if flag_counts { bluetooth_flag.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed)) } else { on_bt }
+                };
+                #[cfg(feature = "brick")]
+                let route_state = std::cell::RefCell::new(RouteState::new(
+                    tracked,
+                    bt_now(initial_opened.as_ref().is_some_and(|t| t.is_bluetooth())),
                     initial_opened,
                     initial_desired,
                     std::time::Instant::now(),
@@ -1401,37 +1408,37 @@ impl Audio {
                 #[cfg(feature = "brick")]
                 let mut fit = |sink: &mut Sink, before_queue: bool| -> bool {
                     let want = Route::ring(&fl);
-                    let bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
+                    let bt = bt_now(route_state.borrow().on_bt);
                     let now = std::time::Instant::now();
                     let check_now = {
                         let st = route_state.borrow();
-                        is_baseos
+                        tracked
                             && (before_queue
                                 || st.reopen_now
                                 || bt != st.on_bt
                                 || last_target_check.elapsed() >= std::time::Duration::from_millis(250))
                     };
-                    let next_baseos = if check_now {
+                    let next_target = if check_now {
                         last_target_check = now;
-                        Some(crate::baseos::active_audio_target())
+                        crate::audio_target::active_target()
                     } else {
                         None
                     };
-                    let (should_reopen, moved, usb_sync) = route_state.borrow_mut().plan_reopen(
+                    let (should_reopen, moved, volume_sync) = route_state.borrow_mut().plan_reopen(
                         sink.ring().is_some_and(|r| r != want),
-                        next_baseos.as_ref(),
+                        next_target.as_ref(),
                         bt,
                         now,
                     );
-                    if usb_sync {
-                        crate::baseos::sync_volume_async();
+                    if volume_sync {
+                        crate::audio_target::sync_volume_async();
                     }
                     if !should_reopen {
                         return false;
                     }
-                    // A new buffer on the same device (or any exclusive BaseOS move): close the old ALSA stream first so
-                    // an exclusive PCM never refuses the next open with EBUSY and a hotplugged speaker is silent first.
-                    if (!moved || is_baseos) && (sink.is_native_brick_pcm() || (sink.is_alsa() && crate::audio_route::native_alsa_host())) {
+                    // A new buffer on the same device (or any move between tracked targets): close the old ALSA stream first so
+                    // an exclusive PCM (BaseOS) never refuses the next open with EBUSY and a hotplugged speaker is silent first.
+                    if (!moved || tracked) && (sink.is_native_brick_pcm() || (sink.is_alsa() && crate::audio_route::native_alsa_host())) {
                         sink.close();
                     }
                     // Headphones (Bluetooth or USB-C) dropping fall back to the built-in speaker: latch immediate
@@ -1439,7 +1446,7 @@ impl Audio {
                     {
                         let mut st = route_state.borrow_mut();
                         let prev = st.opened_target.clone();
-                        let desired_for_mute = next_baseos.clone().or_else(|| st.desired_target.clone());
+                        let desired_for_mute = next_target.clone().or_else(|| st.desired_target.clone());
                         if moved {
                             st.maybe_latch_disconnect_mute(
                                 prev.as_ref(),
@@ -1453,9 +1460,9 @@ impl Audio {
                     }
                     if let Some(mut new) = reopen(want, &writer_stop) {
                         new.observe(writer_diagnostics.clone());
-                        let desired = next_baseos.or_else(|| route_state.borrow().desired_target.clone());
-                        let actual = if is_baseos {
-                            new.opened_baseos_target().or_else(|| desired.clone())
+                        let desired = next_target.or_else(|| route_state.borrow().desired_target.clone());
+                        let actual = if tracked {
+                            new.opened_target().or_else(|| desired.clone())
                         } else {
                             None
                         };
@@ -1463,10 +1470,10 @@ impl Audio {
                             ""
                         } else if let Some(ref t) = actual {
                             match t {
-                                crate::baseos::BaseosAudioTarget::Bluetooth(_) => ", to Bluetooth headphones",
-                                crate::baseos::BaseosAudioTarget::Usb { .. } => ", to USB audio",
-                                crate::baseos::BaseosAudioTarget::Hdmi => ", to HDMI",
-                                crate::baseos::BaseosAudioTarget::Codec => ", to the speaker",
+                                crate::audio_target::AudioTarget::Bluetooth(_) => ", to Bluetooth headphones",
+                                crate::audio_target::AudioTarget::Usb { .. } => ", to USB audio",
+                                crate::audio_target::AudioTarget::Hdmi => ", to HDMI",
+                                crate::audio_target::AudioTarget::Codec => ", to the speaker",
                             }
                         } else if bt {
                             ", to the headphones"
@@ -1678,8 +1685,8 @@ impl Audio {
                         #[cfg(feature = "brick")]
                         let (err_bt, err_desired) = {
                             sink.close();
-                            let bt_now = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
-                            let desired = is_baseos.then(crate::baseos::active_audio_target);
+                            let bt_now = bt_now(route_state.borrow().on_bt);
+                            let desired = tracked.then(crate::audio_target::active_target).flatten();
                             let muted = route_state.borrow_mut().prepare_write_error_reopen(
                                 desired.as_ref(),
                                 bt_now,
@@ -1689,8 +1696,8 @@ impl Audio {
                             if muted {
                                 current_gain = 0.0;
                             }
-                            if is_baseos {
-                                crate::baseos::sync_volume_async();
+                            if tracked {
+                                crate::audio_target::sync_volume_async();
                             }
                             (bt_now, desired)
                         };
@@ -1699,8 +1706,8 @@ impl Audio {
                             Some(mut new) => {
                                 new.observe(writer_diagnostics.clone());
                                 #[cfg(feature = "brick")]
-                                let actual = if is_baseos {
-                                    new.opened_baseos_target().or_else(|| err_desired.clone())
+                                let actual = if tracked {
+                                    new.opened_target().or_else(|| err_desired.clone())
                                 } else {
                                     None
                                 };
@@ -2173,6 +2180,15 @@ mod tests {
         let cents = 1200.0 * (hz / 1000.0).log2();
         eprintln!("N64 startup drain: measured rendered 1kHz tone {hz:.8} Hz, {cents:.6} cents");
         assert!((0.0..2.0).contains(&cents), "the rendered drain must stay below two cents: {cents}");
+    }
+
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn paperplane_output_matches_the_card_mixer() {
+        crate::paperplane::check_hosts(|host| {
+            let expected = if matches!(host, "paperplane" | "darkos") { 44_100 } else { 48_000 };
+            assert_eq!(out_rate(), expected);
+        });
     }
 
     #[test]
@@ -3366,6 +3382,78 @@ mod tests {
         let panel = measure_settled_peak(&mut audio, &captured, &tone);
         assert!(panel > 15_000, "back on the panel the speaker's mixer has the level: {panel}");
         drop(audio);
+    }
+
+    /// PaperPlane: headphones connect and disconnect while a game plays. The stream moves once each time, the speaker stays
+    /// silent after the disconnect, and a loopback that cannot be opened leaves the game on the speaker.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn game_sound_follows_paperplane_headphones_and_the_speaker_stays_silent_after_them() {
+        use crate::audio_target::{active_target, AudioTarget, BtSink};
+        static OPENED: Mutex<Vec<AudioTarget>> = Mutex::new(Vec::new());
+        static LOOPBACK_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static HEARD: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn write(_: *mut c_void, samples: *const c_void, frames: c_ulong) -> c_long {
+            let samples = unsafe { std::slice::from_raw_parts(samples.cast::<i16>(), frames as usize * 2) };
+            HEARD.fetch_add(samples.iter().filter(|s| **s != 0).count(), Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            frames as c_long
+        }
+        unsafe extern "C" fn close(_: *mut c_void) -> c_int { 0 }
+        fn open(ring: Ring) -> Option<Sink> {
+            let mut target = active_target()?;
+            if LOOPBACK_BUSY.load(Ordering::SeqCst) {
+                target = AudioTarget::Codec;
+            }
+            OPENED.lock().unwrap().push(target.clone());
+            Some(Sink::Alsa {
+                _lib: None, pcm: std::ptr::NonNull::<c_void>::dangling().as_ptr(),
+                writei: write, recover: fake_recover, delay: fake_delay, close,
+                ring, observation: crate::platform::audio_backend::Observation::with_opened_target(target),
+            })
+        }
+        crate::audio_target::testing::on_paperplane(|pp| {
+            const LOOPBACK: AudioTarget = AudioTarget::Bluetooth(BtSink::Loopback);
+            let _gain = GainTestGuard::lock();
+            set_headphone_pause(true);
+            let mut audio = Audio::start(open(Ring::Short).unwrap(), 48000.0, false, None, open);
+            let mut play = |ms: u64| {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while std::time::Instant::now() < until {
+                    audio.push(&vec![700i16; 800 * 2]);
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+            };
+            play(300);
+            assert!(HEARD.load(Ordering::SeqCst) > 0);
+            pp.headphones(true);
+            play(1000);
+            assert_eq!(*OPENED.lock().unwrap(), [AudioTarget::Codec, LOOPBACK], "one move, not one for every chunk");
+            HEARD.store(0, Ordering::SeqCst);
+            play(200);
+            assert!(HEARD.load(Ordering::SeqCst) > 0, "the headphones play");
+            assert!(pp.volume_calls(1).iter().all(|verb| verb == "jack"));
+
+            pp.headphones(false);
+            play(600);
+            assert_eq!(OPENED.lock().unwrap()[2..], [AudioTarget::Codec]);
+            assert!(disconnect_muted());
+            HEARD.store(0, Ordering::SeqCst);
+            play(300);
+            assert_eq!(HEARD.load(Ordering::SeqCst), 0, "the speaker played the game after the headphones went");
+            assert_eq!(pp.volume_calls(2), ["jack", "jack"]);
+
+            set_disconnect_mute(false);
+            LOOPBACK_BUSY.store(true, Ordering::SeqCst);
+            pp.headphones(true);
+            play(1000);
+            let opened = OPENED.lock().unwrap()[3..].to_vec();
+            assert!((1..=4).contains(&opened.len()) && opened.iter().all(|t| *t == AudioTarget::Codec), "{opened:?}");
+            assert!(HEARD.load(Ordering::SeqCst) > 0, "the game stays audible on the speaker");
+            LOOPBACK_BUSY.store(false, Ordering::SeqCst);
+            play(1000);
+            assert_eq!(OPENED.lock().unwrap().last(), Some(&LOOPBACK), "tried again once it was free");
+        });
     }
 
     #[cfg(feature = "brick")]
@@ -4899,8 +4987,8 @@ fn apply_gain_attenuates_real_pcm_to_50_25_10_percent_and_ramps_without_clicks()
 
 #[cfg(all(test, feature = "brick"))]
 #[test]
-fn baseos_route_state_retries_busy_usb_bounded_and_mutes_on_enodev_before_speaker_open() {
-    use crate::baseos::BaseosAudioTarget::{Codec, Usb};
+fn route_state_retries_busy_usb_bounded_and_mutes_on_enodev_before_speaker_open() {
+    use crate::audio_target::AudioTarget::{Codec, Usb};
     let _guard = GainTestGuard::lock();
     let t0 = std::time::Instant::now();
     let usb = Usb { card: 3, device: 0 };
@@ -4908,38 +4996,38 @@ fn baseos_route_state_retries_busy_usb_bounded_and_mutes_on_enodev_before_speake
     // 1. Busy USB DAC fell back to Codec on open: actual (Codec) != desired (Usb).
     //    Without any new hotplug event, plan_reopen retries bounded times at 500 ms intervals,
     //    switches to Usb once free, and stops retrying if the DAC stays broken past the cap.
-    let mut st = BaseosRouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
+    let mut st = RouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
     assert_eq!(st.opened_target, Some(Codec));
     assert_eq!(st.desired_target, Some(usb.clone()));
     assert!(!st.plan_reopen(false, Some(&usb), false, t0 + std::time::Duration::from_millis(100)).0,
         "backoff must hold until retry interval elapses");
-    assert!(st.plan_reopen(false, Some(&usb), false, t0 + USB_FALLBACK_RETRY_WAIT).0,
+    assert!(st.plan_reopen(false, Some(&usb), false, t0 + ROUTE_FALLBACK_RETRY_WAIT).0,
         "busy USB fallback must retry without any new hotplug event");
     // Simulate USB now free -> backend reports actual Usb -> retries reset to 0 and no further reopens.
-    st.record_opened(Some(usb.clone()), Some(usb.clone()), false, false, true, false, t0 + USB_FALLBACK_RETRY_WAIT);
+    st.record_opened(Some(usb.clone()), Some(usb.clone()), false, false, true, false, t0 + ROUTE_FALLBACK_RETRY_WAIT);
     assert_eq!(st.opened_target, Some(usb.clone()));
     assert_eq!(st.fallback_retries, 0);
-    assert!(!st.plan_reopen(false, Some(&usb), false, t0 + USB_FALLBACK_RETRY_WAIT * 2).0);
+    assert!(!st.plan_reopen(false, Some(&usb), false, t0 + ROUTE_FALLBACK_RETRY_WAIT * 2).0);
 
-    // Exhaust retry budget when USB stays permanently busy -> stops reopening after USB_FALLBACK_MAX_RETRIES.
-    let mut st_cap = BaseosRouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
+    // Exhaust retry budget when USB stays permanently busy -> stops reopening after ROUTE_FALLBACK_MAX_RETRIES.
+    let mut st_cap = RouteState::new(true, false, Some(Codec), Some(usb.clone()), t0);
     let mut now = t0;
     let mut attempts = 0;
     for _ in 0..20 {
-        now += USB_FALLBACK_RETRY_WAIT;
+        now += ROUTE_FALLBACK_RETRY_WAIT;
         if st_cap.plan_reopen(false, Some(&usb), false, now).0 {
             attempts += 1;
             st_cap.record_opened(Some(Codec), Some(usb.clone()), false, false, false, false, now);
         }
     }
-    assert_eq!(attempts, USB_FALLBACK_MAX_RETRIES - 1, "fallback retries must be strictly bounded");
+    assert_eq!(attempts, ROUTE_FALLBACK_MAX_RETRIES - 1, "fallback retries must be strictly bounded");
 
     // 2. USB unplug mid-write (-ENODEV) with Headphone pause enabled:
     //    prepare_write_error_reopen MUST latch disconnect mute BEFORE reopening speaker,
     //    so the very first PCM chunk written to the speaker is all zeros!
     set_headphone_pause(true);
     set_disconnect_mute(false);
-    let mut st_err = BaseosRouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
+    let mut st_err = RouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
     assert!(st_err.prepare_write_error_reopen(Some(&Codec), false, true, false));
     assert!(disconnect_muted(), "-ENODEV to Codec must latch disconnect mute before speaker opens");
     let mut first_speaker_chunk = vec![15_000i16; 64];
@@ -4951,9 +5039,49 @@ fn baseos_route_state_retries_busy_usb_bounded_and_mutes_on_enodev_before_speake
     // 3. Slow-sysfs -ENODEV: active_audio_target() still reports Usb for a few ms, so prepare sees Usb,
     //    but backend open fails on USB and falls back to Codec -> record_opened STILL latches mute!
     set_disconnect_mute(false);
-    let mut st_lag = BaseosRouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
+    let mut st_lag = RouteState::new(true, false, Some(usb.clone()), Some(usb.clone()), t0);
     assert!(!st_lag.prepare_write_error_reopen(Some(&usb), false, true, false));
     assert!(!disconnect_muted());
     assert!(st_lag.record_opened(Some(Codec), Some(usb.clone()), false, false, true, false, t0));
     assert!(disconnect_muted(), "fallback to Codec after -ENODEV with lagging sysfs must still latch disconnect mute");
+}
+
+#[cfg(all(test, feature = "brick"))]
+#[test]
+fn route_state_moves_to_loopback_or_hdmi_and_back_and_gives_up_on_a_dead_one() {
+    use crate::audio_target::{AudioTarget, BtSink};
+    let _guard = GainTestGuard::lock();
+    set_headphone_pause(true);
+    let t0 = std::time::Instant::now();
+    let codec = AudioTarget::Codec;
+    for wanted in [AudioTarget::Bluetooth(BtSink::Loopback), AudioTarget::Hdmi] {
+        let bt = wanted.is_bluetooth();
+        set_disconnect_mute(false);
+        let mut st = RouteState::new(true, false, Some(codec.clone()), Some(codec.clone()), t0);
+        assert_eq!(st.plan_reopen(false, Some(&codec), false, t0), (false, false, false));
+        assert_eq!(st.plan_reopen(false, Some(&wanted), false, t0), (true, true, bt), "{wanted:?}");
+        assert!(!st.record_opened(Some(wanted.clone()), Some(wanted.clone()), false, false, true, false, t0));
+        assert_eq!((st.on_bt, st.fallback_retries), (bt, 0));
+        assert!(!st.plan_reopen(false, Some(&wanted), bt, t0).0);
+        // Back to the speaker. Only headphones leave it silent.
+        assert_eq!(st.plan_reopen(false, Some(&codec), bt, t0), (true, true, bt));
+        assert_eq!(st.record_opened(Some(codec.clone()), Some(codec.clone()), bt, false, true, false, t0), bt);
+        assert_eq!(disconnect_muted(), bt);
+
+        // It cannot be opened: the codec really plays, and the tries end.
+        let mut now = t0;
+        let mut tries = 0;
+        for _ in 0..40 {
+            if st.plan_reopen(false, Some(&wanted), st.on_bt, now).0 {
+                tries += 1;
+                st.record_opened(Some(codec.clone()), Some(wanted.clone()), false, false, false, false, now);
+            }
+            assert_eq!(st.opened_target.as_ref(), Some(&codec));
+            now += ROUTE_FALLBACK_RETRY_WAIT;
+        }
+        assert_eq!(tries, ROUTE_FALLBACK_MAX_RETRIES, "{wanted:?}");
+        // A new change of the wanted target starts over.
+        st.plan_reopen(false, Some(&codec), false, now);
+        assert!(st.plan_reopen(false, Some(&wanted), false, now).0);
+    }
 }

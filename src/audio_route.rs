@@ -223,7 +223,7 @@ pub fn route_file_host() -> bool {
 /// PipeWire recovery, quantum and `pw-metadata` work is skipped there; a stream to ALSA's "pipewire" name is the chip.
 #[cfg(feature = "brick")]
 pub fn native_alsa_host() -> bool {
-    route_file_host() || crate::darkos::host()
+    route_file_host() || crate::darkos::host() || crate::paperplane::host()
 }
 
 /// Cache for [`digital_route_gain_for`]: keyed by the concrete route / USB connection key plus
@@ -233,7 +233,7 @@ pub fn native_alsa_host() -> bool {
 static DIGITAL_GAIN_CACHE: std::sync::Mutex<Option<(std::time::Instant, String, bool, Option<u8>, bool, f32)>> =
     std::sync::Mutex::new(None);
 
-/// Drops any cached BaseOS digital route gain immediately (called on route transitions, stream opens,
+/// Drops any cached digital route gain immediately (called on route transitions, stream opens,
 /// and when `volume restore` starts/completes).
 #[cfg(feature = "brick")]
 pub fn invalidate_digital_route_gain_cache() {
@@ -248,27 +248,36 @@ pub fn invalidate_digital_route_gain_cache() {
 /// 1.5 dB a lineout step down to -22.5 dB at 50 %, 0.74 dB a percent below), true zeros when muted or at 0 %.
 /// On USB-C audio, mute/0 % are ALWAYS digital zeros (even for hardware-mixer DACs), and every new USB attachment
 /// stays silent (0.0) until `volume` confirms mixer initialization for that exact connection in `$RUN/usb-mixer`.
-/// 1.0 on the speaker, on Bluetooth (BlueALSA has its own control), and on every other host.
+/// PaperPlane's HDMI PCM has no mixer either ([`paperplane_gain_in`]).
+/// 1.0 on the speaker, on Bluetooth (BlueALSA and PaperPlane's relay have their own control), and on every other host.
 #[cfg(feature = "brick")]
 pub fn digital_route_gain() -> f32 {
     digital_route_gain_for(None)
 }
 
-/// Same as [`digital_route_gain`], bound to the stream's actually opened BaseOS target when known.
+/// Same as [`digital_route_gain`], bound to the stream's actually opened target when known.
 #[cfg(feature = "brick")]
-pub fn digital_route_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>) -> f32 {
+pub fn digital_route_gain_for(opened: Option<&crate::audio_target::AudioTarget>) -> f32 {
+    let env = |k: &str, d: &str| std::path::PathBuf::from(std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.into()));
+    if crate::paperplane::host() {
+        let on_tv = match opened {
+            Some(target) => *target == crate::audio_target::AudioTarget::Hdmi,
+            None => crate::audio_target::active_target() == Some(crate::audio_target::AudioTarget::Hdmi),
+        };
+        // The codec's mixer or the relay has the level: scaling here as well would lower the sound twice.
+        return if on_tv { paperplane_gain_in(&env("BRICK_STATE", "/storage/.config/pocket-ui"), &env("XDG_RUNTIME_DIR", "/run/pocket-ui")) } else { 1.0 };
+    }
     if !crate::baseos::host() {
         return 1.0;
     }
-    let env = |k: &str, d: &str| std::path::PathBuf::from(std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.into()));
     let run = env("BASEOS_RUN", "/tmp/pocket-ui-baseos");
     let state = env("BASEOS_STATE", "/tmp");
     let live_usb = crate::baseos::usb_audio_card();
     let cache_key = match opened {
-        Some(crate::baseos::BaseosAudioTarget::Codec) => return 1.0,
-        Some(crate::baseos::BaseosAudioTarget::Bluetooth(_)) => return 1.0,
-        Some(crate::baseos::BaseosAudioTarget::Hdmi) => "hdmi".to_string(),
-        Some(crate::baseos::BaseosAudioTarget::Usb { card, device }) => match &live_usb {
+        Some(crate::audio_target::AudioTarget::Codec) => return 1.0,
+        Some(crate::audio_target::AudioTarget::Bluetooth(_)) => return 1.0,
+        Some(crate::audio_target::AudioTarget::Hdmi) => "hdmi".to_string(),
+        Some(crate::audio_target::AudioTarget::Usb { card, device }) => match &live_usb {
             Some(u) if u.card == *card && u.device == *device => format!("usb:{}", u.conn_key),
             // Stream is opened on a USB card that is already gone: silence immediately.
             _ => return 0.0,
@@ -307,12 +316,22 @@ pub fn digital_route_gain_for(opened: Option<&crate::baseos::BaseosAudioTarget>)
         }
     }
     let g = match opened {
-        Some(crate::baseos::BaseosAudioTarget::Hdmi) => hdmi_gain(pct, muted),
-        Some(crate::baseos::BaseosAudioTarget::Usb { .. }) => usb_route_gain_in(&run, &state, live_usb.as_ref()),
+        Some(crate::audio_target::AudioTarget::Hdmi) => hdmi_gain(pct, muted),
+        Some(crate::audio_target::AudioTarget::Usb { .. }) => usb_route_gain_in(&run, &state, live_usb.as_ref()),
         _ => route_gain_in_with(&run, &state, live_usb.as_ref()),
     };
     *cache = Some((std::time::Instant::now(), cache_key, muted, pct, has_softvol, g));
     g
+}
+
+/// PaperPlane's sound over HDMI, from the files its `volume` script keeps: the saved level in `state`, true zeros at 0 %
+/// or while `muted` lies in `run`. While `volume` holds the headphones' level, the level of the other outputs waits in
+/// `volume-speaker`. No valid level: the script's own 5 %.
+#[cfg(feature = "brick")]
+fn paperplane_gain_in(state: &std::path::Path, run: &std::path::Path) -> f32 {
+    let saved = std::fs::read_to_string(state.join("volume-speaker")).or_else(|_| std::fs::read_to_string(state.join("volume")));
+    let pct = saved.ok().and_then(|v| v.trim().parse::<u8>().ok()).filter(|p| *p <= 100).unwrap_or(5);
+    hdmi_gain(Some(pct), run.join("muted").exists())
 }
 
 #[cfg(feature = "brick")]
@@ -424,11 +443,34 @@ pub fn brick_sink(address: &str) -> String {
     format!("bluez_output.{}.1", address.replace(':', "_"))
 }
 
+/// The sink name for PaperPlane's Bluetooth loopback. It has no address: the relay picks the headphones.
+#[cfg(feature = "brick")]
+const LOOPBACK_SINK: &str = "bluez_output.loopback";
+
+/// The sink name `sound_of` reads `target` from.
+#[cfg(feature = "brick")]
+fn target_sink(target: &crate::audio_target::AudioTarget, paperplane: bool) -> String {
+    use crate::audio_target::{AudioTarget, BtSink};
+    match target {
+        AudioTarget::Bluetooth(BtSink::BlueAlsa(mac)) => brick_sink(mac),
+        AudioTarget::Bluetooth(BtSink::Loopback) => LOOPBACK_SINK.into(),
+        AudioTarget::Hdmi => if paperplane { "alsa_output.HDMI" } else { "alsa_output.ahubhdmi" }.into(),
+        AudioTarget::Usb { card, .. } => format!("alsa_output.usb-baseos.card{card}"),
+        AudioTarget::Codec => if paperplane { "alsa_output.Codec" } else { "alsa_output.audiocodec" }.into(),
+    }
+}
+
 impl System for Real {
     fn connections(&self) -> Option<Vec<String>> {
         #[cfg(feature = "brick")]
         if route_file_host() {
             return Some(brick_route().into_iter().collect());
+        }
+        // A connected controller is a link in sysfs too, but only headphones matter here.
+        #[cfg(feature = "brick")]
+        if crate::paperplane::host() {
+            let headphones = crate::audio_target::active_target().is_some_and(|t| t.is_bluetooth());
+            return Some(headphones.then(|| LOOPBACK_SINK.to_string()).into_iter().collect());
         }
         let dir = std::fs::read_dir("/sys/class/bluetooth").ok()?;
         Some(connections(dir.filter_map(|e| e.ok()?.file_name().into_string().ok())))
@@ -452,14 +494,8 @@ impl Real {
     /// when it could not be asked (`pw-metadata` missing, failed or timed out).
     pub fn sink_answer(&self) -> Option<Option<String>> {
         #[cfg(feature = "brick")]
-        if crate::baseos::host() {
-            let sink = match crate::baseos::active_audio_target() {
-                crate::baseos::BaseosAudioTarget::Bluetooth(mac) => brick_sink(&mac),
-                crate::baseos::BaseosAudioTarget::Hdmi => "alsa_output.ahubhdmi".into(),
-                crate::baseos::BaseosAudioTarget::Usb { card, .. } => format!("alsa_output.usb-baseos.card{card}"),
-                crate::baseos::BaseosAudioTarget::Codec => "alsa_output.audiocodec".into(),
-            };
-            return Some(Some(sink));
+        if let Some(target) = crate::audio_target::active_target() {
+            return Some(Some(target_sink(&target, crate::paperplane::host())));
         }
         #[cfg(feature = "brick")]
         if route_file_host() {
@@ -502,6 +538,13 @@ pub fn settle_sink(address: &str, connected: bool, within: Duration, every: Dura
 
 /// `settle_sink` on the real system (`pw-metadata`; the Brick's route file), up to `SINK_FOLLOWS_WITHIN`.
 pub fn settle_real(address: &str, connected: bool) -> bool {
+    // The loopback names no address: whatever headphones the relay has are the ones that were asked for.
+    #[cfg(feature = "brick")]
+    if crate::paperplane::host() {
+        return settle_sink(address, connected, SINK_FOLLOWS_WITHIN, Duration::from_millis(250), || {
+            Some(crate::audio_target::active_target().filter(|t| t.is_bluetooth()).map(|_| brick_sink(address)))
+        });
+    }
     settle_sink(address, connected, SINK_FOLLOWS_WITHIN, Duration::from_millis(250), || Real.sink_answer())
 }
 
@@ -943,12 +986,12 @@ fn linux_evdev_jack_now() -> Option<bool> {
 }
 
 #[cfg(feature = "brick")]
-fn baseos_route_kind(target: &crate::baseos::BaseosAudioTarget) -> RouteKind {
+fn target_route_kind(target: &crate::audio_target::AudioTarget) -> RouteKind {
     match target {
-        crate::baseos::BaseosAudioTarget::Bluetooth(_) => RouteKind::BluetoothHeadphones,
-        crate::baseos::BaseosAudioTarget::Hdmi => RouteKind::ExternalDisplay,
-        crate::baseos::BaseosAudioTarget::Usb { .. } => RouteKind::UsbHeadphones,
-        crate::baseos::BaseosAudioTarget::Codec => RouteKind::Speaker,
+        crate::audio_target::AudioTarget::Bluetooth(_) => RouteKind::BluetoothHeadphones,
+        crate::audio_target::AudioTarget::Hdmi => RouteKind::ExternalDisplay,
+        crate::audio_target::AudioTarget::Usb { .. } => RouteKind::UsbHeadphones,
+        crate::audio_target::AudioTarget::Codec => RouteKind::Speaker,
     }
 }
 
@@ -956,9 +999,8 @@ fn baseos_route_kind(target: &crate::baseos::BaseosAudioTarget) -> RouteKind {
 pub fn current_route_kind() -> RouteKind {
     let jack = wired_jack_in(std::path::Path::new("/"));
     #[cfg(feature = "brick")]
-    if crate::baseos::host() {
-        let sink = baseos_route_kind(&crate::baseos::active_audio_target());
-        return effective_route(sink, jack);
+    if let Some(target) = crate::audio_target::active_target() {
+        return effective_route(target_route_kind(&target), jack);
     }
     #[cfg(feature = "brick")]
     if route_file_host() {
@@ -1004,7 +1046,7 @@ impl DisconnectWatch {
         #[cfg(target_os = "linux")]
         {
             #[cfg(feature = "brick")]
-            let use_pw = !route_file_host();
+            let use_pw = !route_file_host() && !crate::audio_target::tracked_host();
             #[cfg(not(feature = "brick"))]
             let use_pw = true;
             if use_pw {
@@ -1065,7 +1107,7 @@ impl DisconnectWatch {
             #[cfg(test)]
             let _test_gain = crate::audio::bind_test_gain_state(test_gain_poll);
             #[cfg(feature = "brick")]
-            let mut last_baseos = crate::baseos::host().then(crate::baseos::active_audio_target);
+            let mut last_target = crate::audio_target::active_target();
             while !stop_poll.load(Ordering::Acquire) {
                 match rx.recv_timeout(DISCONNECT_POLL) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
@@ -1076,17 +1118,15 @@ impl DisconnectWatch {
                 }
                 let jack = wired_jack_in(std::path::Path::new("/"));
                 #[cfg(feature = "brick")]
-                let sink = if let Some(prev) = last_baseos.as_mut() {
-                    let now = crate::baseos::active_audio_target();
+                let sink = if let (Some(prev), Some(now)) = (last_target.as_mut(), crate::audio_target::active_target()) {
                     if now != *prev {
-                        if matches!(*prev, crate::baseos::BaseosAudioTarget::Usb { .. })
-                            || matches!(now, crate::baseos::BaseosAudioTarget::Usb { .. })
-                        {
-                            crate::baseos::sync_volume_async();
+                        if prev.needs_volume_sync() || now.needs_volume_sync() {
+                            crate::audio_target::sync_volume_async();
                         }
                         *prev = now;
                     }
-                    baseos_route_kind(prev)
+                    crate::audio_target::follow_headphone_buttons(prev);
+                    target_route_kind(prev)
                 } else if route_file_host() {
                     if brick_route().is_some() { RouteKind::BluetoothHeadphones } else { RouteKind::Speaker }
                 } else {
@@ -3846,7 +3886,7 @@ mod tests {
             std::fs::write(sys.join("card3/pcmC3D0p"), "").unwrap();
             std::fs::write(proc.join("card3/usbid"), "0bda:4b11\n").unwrap();
             let conn_key = crate::baseos::usb_audio_card().unwrap().conn_key;
-            let usb_target = crate::baseos::BaseosAudioTarget::Usb { card: 3, device: 0 };
+            let usb_target = crate::audio_target::AudioTarget::Usb { card: 3, device: 0 };
 
             // 1. Mixerless USB DAC: warm positive cache at 50%, then external mute WITHOUT invalidating cache.
             std::fs::write(state.join("baseos-volume"), "50\n").unwrap();
@@ -3890,7 +3930,7 @@ mod tests {
 
             // 3. HDMI route: warm positive cache -> external mute & 0% -> immediate 0.0!
             std::fs::write(state.join("baseos-volume"), "80\n").unwrap();
-            let hdmi_target = crate::baseos::BaseosAudioTarget::Hdmi;
+            let hdmi_target = crate::audio_target::AudioTarget::Hdmi;
             let hdmi_warm = digital_route_gain_for(Some(&hdmi_target));
             assert!(hdmi_warm > 0.2, "warm HDMI cache: {hdmi_warm}");
             std::fs::write(state.join("baseos-muted"), "1\n").unwrap();
@@ -3914,5 +3954,81 @@ mod tests {
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn paperplane_scales_only_the_tv_and_sends_zeros_when_muted_or_at_zero() {
+        use crate::audio_target::{AudioTarget, BtSink};
+        crate::audio_target::testing::on_paperplane(|pp| {
+            let _gain = crate::audio::GainTestGuard::lock();
+            let tv = |saved: Option<&str>, muted: bool| {
+                pp.put("state/volume", saved);
+                pp.put("run/muted", muted.then_some(""));
+                // Codec and headphones have their own control: never scaled here, whatever the level.
+                for other in [AudioTarget::Codec, AudioTarget::Bluetooth(BtSink::Loopback)] {
+                    assert_eq!(digital_route_gain_for(Some(&other)), 1.0, "{other:?}");
+                }
+                let gain = crate::audio::effective_gain_for(Some(&AudioTarget::Hdmi));
+                let mut pcm = [20_000i16, -20_000].repeat(64);
+                crate::audio::apply_block_gain(&mut pcm, &mut { gain }, gain);
+                (gain, pcm.iter().map(|s| s.unsigned_abs()).max().unwrap())
+            };
+            assert_eq!(tv(Some("100\n"), false), (1.0, 20_000));
+            let (half, peak) = tv(Some("50\n"), false);
+            assert!((half - 0.075).abs() < 0.01 && peak > 1_000, "{half} {peak}");
+            assert!(tv(Some("1\n"), false).1 > 0, "1 % is not silence");
+            assert_eq!(tv(Some("0\n"), false), (0.0, 0));
+            assert_eq!(tv(Some("100\n"), true), (0.0, 0));
+            let quiet = tv(Some("5\n"), false);
+            for broken in [None, Some(""), Some("101\n"), Some("loud\n")] {
+                assert_eq!(tv(broken, false), quiet, "{broken:?}: the volume script's own 5 %");
+            }
+            // Headphones just went and `volume` still holds their level: the TV takes the speaker's.
+            pp.put("state/volume-speaker", Some("5\n"));
+            assert_eq!(tv(Some("100\n"), false), quiet);
+            pp.put("state/volume-speaker", None);
+
+            tv(Some("0\n"), false);
+            assert_eq!(digital_route_gain(), 1.0, "no stream known: the speaker is wanted");
+            pp.tv(true);
+            assert_eq!(digital_route_gain(), 0.0);
+            pp.headphones(true);
+            assert_eq!(digital_route_gain(), 1.0);
+        });
+    }
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn paperplane_shows_where_the_sound_goes_and_pauses_when_headphones_go() {
+        crate::audio_target::testing::on_paperplane(|pp| {
+            let address = format!("02:50:50:00:00:{:02X}", 1);
+            let now = || (Real.connections().unwrap().len(), sound_now(), current_route_kind().is_headphones());
+            assert_eq!(now(), (0, Sound::Speaker, false));
+            pp.headphones(true);
+            assert_eq!(now(), (1, Sound::Bluetooth(None), true));
+            assert!(settle_real(&address, true));
+            let (tx, rx) = mpsc::channel();
+            let watch = DisconnectWatch::spawn(move || tx.send(()).unwrap());
+            std::thread::sleep(DISCONNECT_POLL * 2);
+            assert!(rx.try_recv().is_err());
+            pp.headphones(false);
+            assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok(), "the game was not told");
+            drop(watch);
+            assert!(settle_real(&address, false));
+            pp.tv(true);
+            assert_eq!(now(), (0, Sound::Hdmi, false));
+        });
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn baseos_sink_names_stay_as_they_were() {
+        use crate::audio_target::{AudioTarget, BtSink};
+        for (target, sink) in [(AudioTarget::Bluetooth(BtSink::BlueAlsa("AA:BB:CC:DD:EE:FF".into())), "bluez_output.AA_BB_CC_DD_EE_FF.1"),
+                               (AudioTarget::Hdmi, "alsa_output.ahubhdmi"), (AudioTarget::Usb { card: 3, device: 0 }, "alsa_output.usb-baseos.card3"),
+                               (AudioTarget::Codec, "alsa_output.audiocodec")] {
+            assert_eq!(target_sink(&target, false), sink);
+        }
     }
 }

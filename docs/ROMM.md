@@ -402,6 +402,26 @@ the switch is On again before its turn), and the in-game saves sync as before (`
 bodies, redirects only within the same host and plain HTTP), and `https://` through `RommHttp.java` (Android's
 certificate store). Binary answers (covers) go through `fetch` into a file, never through the bridge's text.
 
+## No answer
+
+Without an answer the status is 0 and everything goes on as before: a save waits, a download keeps its part. Only the words
+differ (`Answer::failure`, `Fetched::Unanswered`):
+
+| `Failure` | Linux | Android |
+|---|---|---|
+| `NoTool` | curl can't be found | never |
+| `UnknownName` | curl ends with 6 | `UnknownHostException`, and `Plain`'s lookup |
+| `Untrusted` | curl ends with 60 | a certificate error in the cause (`RommHttp.why`) |
+| `Unreachable` | everything else | everything else |
+
+Without a network no name is found, so `UnknownName` needs a route (`romm_net::has_route`); else it is `Unreachable`.
+A name or a certificate is told even when a part of the file is there already or the server sent a redirect first; any other
+end of such a download is `Broke`. A download of a whole shelf ends at the first of these four and says why
+(`romm_download::run_batch`); a single game the server doesn't have (404) is counted, and the next one follows.
+
+Certificates are always checked. curl starts with `-q`, so a `.curlrc` in the home folder can't switch the check off or
+write the token into a trace.
+
 ## Tests
 
 - `cargo test --lib romm`: pairing, the list (pages, mapping, folders, skipped), the shelf and the library scan, the

@@ -107,6 +107,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "way
 evdev = "0.13"
 # wlr-gamma-control for the display look (src/gamma.rs); both are already in the tree through winit
 wayland-client = "0.31"
+# linux-dmabuf: a 3D core's picture handed to pocket-fb in GPU memory (src/brick_dmabuf.rs).
+wayland-protocols = { version = "0.32", default-features = false, features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", default-features = false, features = ["client"] }
 

@@ -462,11 +462,11 @@ pub const ES_WARNING: [&str; 3] = [
 /// handheld view says the same (`DialogKind::AndroidLeave`).
 const BRICK_CARD_LEAVE: &str = "Restart pocket-ui?";
 
-/// pocket-ui is the card's own frontend, with no EmulationStation or other menu behind it: the Brick's own card and
-/// BaseOS. Its way out is a restart, and Safe mode offers no ROCKNIX menu.
+/// pocket-ui is the card's own frontend, with no EmulationStation or other menu behind it: the Brick's own card,
+/// BaseOS and PaperPlaneOS. Its way out is a restart, and Safe mode offers no ROCKNIX menu.
 #[cfg(feature = "brick")]
 fn card_restarts_itself() -> bool {
-    (crate::device::brick() && crate::brick_profile::standalone()) || crate::baseos::host()
+    crate::card_host::here_or_own_brick()
 }
 const BRICK_CARD_LEAVE_BODY: &str = "Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.";
 
@@ -492,15 +492,15 @@ pub enum DialogOut {
 impl DialogKind {
     /// The kind a device shows for this one: SELECT + START's `Leave` is `AndroidLeave` (Restart pocket-ui, Report a
     /// problem) in Android's handheld view (`device::android_profile`), whose ways out are no Linux handheld's, and on
-    /// BaseOS (`baseos::host`), which has no EmulationStation and no other frontend to go back to.
+    /// BaseOS and PaperPlaneOS (`card_host::here`), which have no EmulationStation and no other frontend to go back to.
     pub fn here(self, android: bool) -> DialogKind {
-        self.here_on(android, crate::device::baseos_host())
+        self.here_on(android, crate::card_host::here())
     }
 
     /// [`DialogKind::here`] for explicit hosts (tests).
-    pub fn here_on(self, android: bool, baseos: bool) -> DialogKind {
+    pub fn here_on(self, android: bool, card_host: bool) -> DialogKind {
         match self {
-            DialogKind::Leave if android || baseos => DialogKind::AndroidLeave,
+            DialogKind::Leave if android || card_host => DialogKind::AndroidLeave,
             k => k,
         }
     }
@@ -777,6 +777,32 @@ impl RescuePage {
 
 #[cfg(test)]
 mod tests {
+
+    /// SELECT + START and Safe mode on every host: only ROCKNIX and dArkOS have a menu of their own to go back to.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn leave_dialog_per_host() {
+        crate::paperplane::check_hosts(|h| {
+            let words = |kind| Dialog::new(kind).choices().iter().map(|c| c.label()).collect::<Vec<_>>();
+            let restart = ["Cancel", "Restart pocket-ui"];
+            let menu = matches!(h, "darkos" | "linux");
+            assert_eq!(words(DialogKind::Leave.here(false)), match h {
+                "paperplane" | "baseos" => vec!["Cancel", "Restart pocket-ui", crate::report::ROW],
+                "brick-card" => restart.to_vec(),
+                "darkos" => vec!["Cancel", "Back to EmulationStation"],
+                _ => vec!["Cancel", "Restart pocket-ui", crate::report::ROW, "Open EmulationStation"],
+            });
+            // Opened as the plain dialog, no card of our own offers another menu either.
+            if !menu { assert_eq!(words(DialogKind::Leave), restart); }
+            for kind in [DialogKind::Leave, DialogKind::Leave.here(false)] {
+                let text = Dialog::new(kind).body().join(" ");
+                assert_eq!(text.contains("EmulationStation"), menu, "{text}");
+            }
+            let page = RescuePage::new(WhatHappened::default(), None, String::new());
+            let labels: Vec<_> = page.rows().into_iter().map(|r| page.label(r)).collect();
+            assert_eq!(labels.iter().any(|l| l.contains("menu")), menu, "{labels:?}");
+        });
+    }
 
     /// BaseOS has no EmulationStation and no ROCKNIX menu: SELECT + START's dialog says "Restart pocket-ui", even where
     /// it is opened as the plain Leave, and Safe mode offers no ROCKNIX menu. Red before: the plain Leave offered

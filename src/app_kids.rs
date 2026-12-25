@@ -169,6 +169,12 @@ impl App {
         self.kids.home_tap = false;
     }
 
+    /// A grown-up's page of Kids Mode is open (the PIN, the choice of games).
+    #[cfg(feature = "brick")]
+    pub(crate) fn kids_flow_open(&self) -> bool {
+        self.kids.flow.is_some()
+    }
+
     /// In charge of the screen and the buttons.
     pub(crate) fn kids_live(&self) -> bool {
         self.kids.entered

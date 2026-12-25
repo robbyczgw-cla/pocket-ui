@@ -1941,7 +1941,7 @@ impl<'a> Client<'a> {
                     return Ok(None);
                 }
                 Fetched::NoSpace | Fetched::CantWrite => Got::NoAnswer,
-                Fetched::Unreachable | Fetched::Broke => Got::NoAnswer,
+                Fetched::Unreachable | Fetched::Unanswered(_) | Fetched::Broke => Got::NoAnswer,
             };
             let _ = std::fs::remove_file(&part);
             self.silent = if got == Got::NoAnswer { self.silent + 1 } else { 0 };

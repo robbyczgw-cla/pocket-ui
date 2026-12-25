@@ -4,6 +4,13 @@
 //! each frame is read back into an ordinary picture. From there everything is as for a 2D core: the window, scaling, the pause menu's
 //! picture, save-state previews. The context is current on pocket-core's main thread, where the core runs. The log's `[hw] … frames read
 //! back` line splits the time into the read (with the wait for the GPU) and the conversion. Only behind `brick`.
+//!
+//! Two switches measure what the read-back costs, both off unless set, read once when the context is made (`Measure`):
+//! `POCKET_CORE_BRICK_TIMING=1` logs the wait for the GPU, the copy and the conversion apart, as percentiles (`ReadbackTiming`);
+//! `POCKET_CORE_BRICK_READBACK=off` leaves every frame after the first on the GPU (`Measure::readback_off`).
+//!
+//! `POCKET_CORE_BRICK_DMABUF=1`, off unless set: after the first frames the core renders into GPU memory that `pocket-fb --dmabuf` draws
+//! from, and nothing is read back but the picture of a pause, a save or a photo (`Handover`, `brick_dmabuf`).
 
 use std::ffi::{c_char, c_uint, c_void};
 use std::time::{Duration, Instant};
@@ -11,7 +18,8 @@ use std::time::{Duration, Instant};
 use glow::HasContext;
 use libloading::Library;
 
-use crate::brick_gl::{Egl, EGL_CONTEXT_LOST};
+use crate::brick_dmabuf::{ring_slots, DmabufOut, Ring, Wanted};
+use crate::brick_gl::{DmabufApi, Egl, EGL_CONTEXT_LOST, NO_GAIN};
 use crate::hw_render::{self, Api, Request};
 use crate::libretro::{Frame, PIXEL_XRGB8888};
 
@@ -163,6 +171,135 @@ pub unsafe fn after_environment(cmd: c_uint, data: *mut c_void, granted: bool) {
     }
 }
 
+/// The switches that measure the read-back. Neither set: frames are read as always, with nothing added to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measure {
+    /// `POCKET_CORE_BRICK_TIMING=1`: `glFinish` before each read, so the wait for the GPU and the copy are told apart
+    /// (`ReadbackTiming`). The wait would otherwise happen inside `glReadPixels`.
+    pub timing: bool,
+    /// `POCKET_CORE_BRICK_READBACK=off` (any case) or `0`: the core renders every frame, only the first is read and stays on the
+    /// screen. The game's speed is then what it would be with the read-back for free; the held picture still goes through the window
+    /// to the bridge every refresh. Sound and input go on.
+    pub readback_off: bool,
+}
+
+impl Measure {
+    /// From the values of the two variables; any value not named above leaves its switch off.
+    pub fn from_vars(timing: Option<&std::ffi::OsStr>, readback: Option<&std::ffi::OsStr>) -> Measure {
+        Measure { timing: timing.is_some_and(|v| v == "1"), readback_off: readback.is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off")) }
+    }
+
+    /// Whether the next frame is read back, with `read` frames read so far.
+    pub fn reads(self, read: u32) -> bool {
+        !self.readback_off || read == 0
+    }
+}
+
+/// Frames the GPU may have unfinished before the core starts another with the read-back off (`before_run`): one being drawn while
+/// the core prepares the next. With 1 the core would wait for each frame as the read-back does; with no limit the driver would
+/// queue frames until it blocks somewhere of its own.
+pub const READBACK_OFF_BEHIND: usize = 2;
+
+/// The p50, p95, p99 and largest of some times, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Percentiles {
+    pub p50: u32,
+    pub p95: u32,
+    pub p99: u32,
+    pub max: u32,
+}
+
+impl Percentiles {
+    /// By nearest rank: the smallest value that at least p % of all values don't exceed, always one that was measured. None without
+    /// any. Sorts `values`.
+    pub fn of(values: &mut [u32]) -> Option<Percentiles> {
+        values.sort_unstable();
+        let max = *values.last()?;
+        let at = |p: usize| values[(values.len() * p).div_ceil(100) - 1];
+        Some(Percentiles { p50: at(50), p95: at(95), p99: at(99), max })
+    }
+}
+
+impl std::fmt::Display for Percentiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |us: u32| f64::from(us) / 1000.0;
+        write!(f, "{:.2}/{:.2}/{:.2}/{:.2}ms", ms(self.p50), ms(self.p95), ms(self.p99), ms(self.max))
+    }
+}
+
+/// Frames `ReadbackTiming` keeps: the last minute at 60 fps. A game measured for a minute after a minute's warm-up is judged without
+/// the warm-up.
+pub const TIMING_WINDOW: usize = 3600;
+
+/// What reading each of the newest frames took (`POCKET_CORE_BRICK_TIMING=1`): the wait for the GPU, the copy, the conversion, in
+/// microseconds. A ring of fixed size, allocated once.
+pub struct ReadbackTiming {
+    ring: Vec<[u32; 3]>,
+    window: usize,
+    frames: u64,
+}
+
+impl ReadbackTiming {
+    /// Keeps the newest `window` frames (at least one).
+    pub fn new(window: usize) -> ReadbackTiming {
+        let window = window.max(1);
+        ReadbackTiming { ring: Vec::with_capacity(window), window, frames: 0 }
+    }
+
+    /// One frame's times; the oldest frame goes when the window is full.
+    pub fn push(&mut self, wait: Duration, copy: Duration, convert: Duration) {
+        let frame = [wait, copy, convert].map(|d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX));
+        if self.ring.len() < self.window {
+            self.ring.push(frame);
+        } else {
+            self.ring[(self.frames % self.window as u64) as usize] = frame;
+        }
+        self.frames += 1;
+    }
+
+    /// The percentiles of the window: wait, copy, convert and total. The total is each frame's own sum, so its percentiles aren't the
+    /// sums of the other three. None before the first frame.
+    pub fn percentiles(&self) -> Option<[Percentiles; 4]> {
+        let of = |pick: &dyn Fn(&[u32; 3]) -> u32| Percentiles::of(&mut self.ring.iter().map(pick).collect::<Vec<_>>());
+        let total = |f: &[u32; 3]| f.iter().fold(0u32, |a, &b| a.saturating_add(b));
+        Some([of(&|f| f[0])?, of(&|f| f[1])?, of(&|f| f[2])?, of(&total)?])
+    }
+
+    /// The log's line: all frames read, how many of them the numbers are from, then p50/p95/p99/max for each step.
+    pub fn summary(&self) -> String {
+        let head = format!("[brick-gles] timing: frames={} window={}", self.frames, self.ring.len());
+        match self.percentiles() {
+            Some([wait, copy, convert, total]) => format!("{head} wait={wait} copy={copy} convert={convert} total={total}"),
+            None => head,
+        }
+    }
+}
+
+/// Reads one frame into `rgba` (`copy`) and turns it into a picture (`convert`); returns that and what both steps took. Only with
+/// `timing` does it `finish` the GPU's work first and note the three times.
+fn read_steps(
+    timing: Option<&mut ReadbackTiming>,
+    rgba: &mut Vec<u8>,
+    now: impl Fn() -> Instant,
+    finish: impl FnOnce(),
+    copy: impl FnOnce(&mut Vec<u8>),
+    convert: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> (Vec<u8>, Duration, Duration) {
+    let start = now();
+    let finished = timing.is_some().then(|| {
+        finish();
+        now()
+    });
+    copy(rgba);
+    let copied = now();
+    let data = convert(rgba);
+    let end = now();
+    if let (Some(timing), Some(finished)) = (timing, finished) {
+        timing.push(finished - start, copied - finished, end - copied);
+    }
+    (data, copied - start, end - copied)
+}
+
 /// The core's context, its framebuffer and the read-back.
 pub struct BrickGles {
     egl: Egl,
@@ -195,9 +332,101 @@ pub struct BrickGles {
     dump_at: Option<u32>,
     no_clear: bool,
     gpu_behind: usize,
+    /// The read-back's switches, and its times when they are asked for.
+    measure: Measure,
+    timing: Option<ReadbackTiming>,
+    /// Frames left on the GPU (`Measure::readback_off`).
+    unread: u32,
     /// `POCKET_CORE_BRICK_DIRECT=1`: the prototype that shows frames on the screen itself (`Direct`).
     direct: Option<Direct>,
+    /// `POCKET_CORE_BRICK_DMABUF`: frames handed to pocket-fb in GPU memory.
+    handover: Handover,
+    /// Pictures for a moment's photo (`keep`), on either way that leaves frames on the GPU.
+    copies: Copies,
 }
+
+/// Pictures copied on the GPU for a moment's photo.
+#[derive(Default)]
+struct Copies {
+    /// Textures with the size they hold; the next slot.
+    kept: Vec<(glow::Texture, (u32, u32))>,
+    next: usize,
+    /// The read and draw framebuffers of the copies.
+    fbos: Option<(glow::Framebuffer, glow::Framebuffer)>,
+}
+
+/// Where a game stands with its pictures in GPU memory.
+enum Gpu2Fb {
+    /// Not asked for, or not possible here: nothing of it runs.
+    Off,
+    /// `POCKET_CORE_BRICK_DMABUF=linear`: rendered into such memory, not handed over.
+    Linear(Ring),
+    /// Read back until this many more frames were shown.
+    Waiting { left: u32 },
+    /// The ring first: its buffers go before the connection.
+    On { ring: Ring, out: DmabufOut },
+    /// Something refused or broke: read back for the rest of the game.
+    Failed,
+}
+
+/// The game's window as pocket-core has it (`BrickGles::offer`).
+struct Offer {
+    window: std::rc::Rc<winit::window::Window>,
+    /// Whether pocket-fb draws this game's picture with the GPU (`pocket_picture`); None: not asked yet.
+    picture: Option<bool>,
+    /// Its first picture is on the screen.
+    shown: bool,
+}
+
+/// Frames handed to pocket-fb in GPU memory (`brick_dmabuf`): the state, and what both ways share.
+struct Handover {
+    state: Gpu2Fb,
+    api: Option<DmabufApi>,
+    offer: Option<Offer>,
+    /// A connection that ended with questions open (`DmabufOut::settled`).
+    late: Option<DmabufOut>,
+    /// The screen dark, the game held or its switch-on running (`hold_off`): the count waits.
+    held: bool,
+    /// Frames the GPU may be behind while it is on, and the value for reading back.
+    behind: usize,
+    behind_reading: usize,
+    /// The ring before a change of size, until the new one has a picture.
+    previous: Option<Ring>,
+    /// The Soft look pocket-fb is to draw over the pictures, and the one it has.
+    gain: [u32; 3],
+    gain_sent: [u32; 3],
+    /// Asleep, or awake since: pocket-fb leaves new buffers unanswered while the panel is off (`may_ask`).
+    asleep: bool,
+    awake_at: Option<Instant>,
+    /// The newest frame went into the ring, not to the caller.
+    on_gpu: bool,
+    /// Our framebuffer for reading one picture of the ring.
+    read_fbo: Option<glow::Framebuffer>,
+    /// The newest picture as it was read (`frames_seen` then): one read for a pause, however many ask.
+    snapshot: std::cell::RefCell<Option<(u32, Frame)>>,
+    snapshots: std::cell::Cell<u32>,
+    /// The last picture of a ring that ended, for the caller, which has none itself.
+    left: Option<Frame>,
+    /// Said once that it is on; the numbers of the rings that ended.
+    said_on: bool,
+    shown: u32,
+    dropped: u32,
+}
+
+impl Handover {
+    fn new(state: Gpu2Fb, gpu_behind: usize, behind: usize) -> Handover {
+        Handover { state, api: None, offer: None, late: None, held: false, behind, behind_reading: gpu_behind, previous: None, gain: NO_GAIN, gain_sent: NO_GAIN, asleep: false, awake_at: None, on_gpu: false, read_fbo: None, snapshot: Default::default(), snapshots: Default::default(), left: None, said_on: false, shown: 0, dropped: 0 }
+    }
+
+    /// Whether pocket-fb answers for new buffers now. In its quiet around a suspend it doesn't, and holds back everything the game sends
+    /// after the question. pocket-ui ends the quiet before it wakes the game; the time after that is for a bridge that is still at it.
+    fn may_ask(&self) -> bool {
+        !self.asleep && self.awake_at.is_none_or(|t| t.elapsed() >= WAKE_GRACE)
+    }
+}
+
+/// How long after a wake no new buffers are asked for (`Handover::may_ask`). Frames that would need one are read back.
+pub const WAKE_GRACE: Duration = Duration::from_secs(2);
 
 /// Frames read back the usual way before pocket-core takes the screen at a game's start: the game's window has its first pictures and
 /// pocket-ui's start has handed over to it (`docs/TRIMUI-BRICK.md`, "The direct way").
@@ -383,11 +612,6 @@ struct Direct {
     overlay: Option<crate::overlay::Overlay>,
     /// The size of the frame the layer has (`take_texture`).
     last: Option<(u32, u32)>,
-    /// Pictures for a moment's photo, copied on the GPU (`keep`): textures with the size they hold; the next slot.
-    kept: Vec<(glow::Texture, (u32, u32))>,
-    kept_next: usize,
-    /// The read and draw framebuffers of `keep`'s copies.
-    copy_fbos: Option<(glow::Framebuffer, glow::Framebuffer)>,
     /// A frame from the core since the last `show`: copied into the renderer there.
     fresh: bool,
     shown: u32,
@@ -775,22 +999,31 @@ unsafe fn invalidate_core_depth_stencil<G: StateGl>(gl: &G, fbo: u32, depth: boo
     }
 }
 
-/// Executes the zero-blit ping-pong handoff on `gl`: discards dead depth/stencil on the core's FBO,
-/// returns the texture ID holding the finished frame (for direct sampling without `glBlitFramebuffer`),
-/// and attaches the alternate colour texture to the same FBO handle for the next core frame.
+/// Executes the zero-blit handoff on `gl`: discards dead depth/stencil on the core's FBO, returns the texture ID holding the finished
+/// frame (for direct sampling without `glBlitFramebuffer`), and attaches the colour texture `next` (one of `colors`) to the same FBO
+/// handle for the next core frame. Leaves the FBO bound.
 unsafe fn rotate_ping_pong_fbo<G: StateGl>(
     gl: &G,
     fbo: u32,
-    colors: [u32; 2],
+    colors: &[u32],
     write_idx: &mut usize,
+    next: usize,
     depth: bool,
     stencil: bool,
 ) -> u32 {
     invalidate_core_depth_stencil(gl, fbo, depth, stencil);
     let presented = colors[*write_idx];
-    *write_idx ^= 1;
-    gl.attach_color_tex(fbo, colors[*write_idx]);
+    *write_idx = next;
+    gl.attach_color_tex(fbo, colors[next]);
     presented
+}
+
+/// Runs `turn`, which binds the core's FBO, and binds what the core had bound again: all the state a turn of the ring touches.
+unsafe fn with_framebuffers_kept<G: StateGl>(gl: &G, turn: impl FnOnce()) {
+    let [draw, read] = [glow::DRAW_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER_BINDING].map(|p| gl.get_i32(p));
+    turn();
+    gl.bind_fb(glow::DRAW_FRAMEBUFFER, (draw > 0).then_some(draw as u32));
+    gl.bind_fb(glow::READ_FRAMEBUFFER, (read > 0).then_some(read as u32));
 }
 
 /// Runs `read` with the read framebuffer bound to `fbo`, `PIXEL_PACK_BUFFER` unbound, and pixel pack
@@ -908,9 +1141,10 @@ impl BrickGles {
             true => Self::open_direct(board, &mut *say),
             false => (None, None),
         };
+        let window = offscreen_window(std::env::var_os("POCKET_CORE_BRICK_WINDOW").as_deref(), board);
         let egl = match egl {
             Some(egl) => egl,
-            None => Egl::open(offscreen_window(std::env::var_os("POCKET_CORE_BRICK_WINDOW").as_deref(), crate::brick_profile::board()), (16, 16), &mut *say).map_err(|f| format!("[hw] GL context: {f}"))?,
+            None => Egl::open(window, (16, 16), &mut *say).map_err(|f| format!("[hw] GL context: {f}"))?,
         };
         if !egl.es3 && matches!(request.api, Api::Gles(3, _)) {
             return Err("the core wants GLES 3; only GLES 2 here".into());
@@ -919,12 +1153,51 @@ impl BrickGles {
         let (fbo, color0, color1) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?, egl.gl.create_texture()?) };
         let dump_at = std::env::var("POCKET_CORE_BRICK_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok());
         let no_clear = std::env::var_os("POCKET_CORE_BRICK_NO_CLEAR").is_some();
-        let gpu_behind = std::env::var("POCKET_CORE_BRICK_GPU_BEHIND").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(GPU_BEHIND);
-        let mut hw = BrickGles { egl, request, fbo, colors: [color0, color1], write_idx: 0, pending_fbo_clear: false, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, context_lost: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, dump_at, no_clear, gpu_behind, direct };
+        let mut measure = Measure::from_vars(std::env::var_os("POCKET_CORE_BRICK_TIMING").as_deref(), std::env::var_os("POCKET_CORE_BRICK_READBACK").as_deref());
+        if measure.readback_off && (direct.is_some() || !egl.es3) {
+            let why = if direct.is_some() { "the direct way reads no frames" } else { "no fences on GLES 2" };
+            eprintln!("[brick-gles] readback=off ignored: {why}");
+            measure.readback_off = false;
+        }
+        let wanted = Wanted::from_var(std::env::var_os("POCKET_CORE_BRICK_DMABUF").as_deref());
+        let not_here = match () {
+            _ if wanted == Wanted::Off => None,
+            _ if direct.is_some() => Some("the direct way has the screen"),
+            _ if wanted == Wanted::On && measure.readback_off => Some("readback=off measures without it"),
+            _ if !egl.es3 => Some("no fences on GLES 2"),
+            _ if window != "gbm-pbuffer" => Some("the context has no GBM device"),
+            _ => None,
+        };
+        if let Some(why) = not_here {
+            eprintln!("[brick-gles] dmabuf ignored: {why}");
+        }
+        let gpu_behind = std::env::var("POCKET_CORE_BRICK_GPU_BEHIND").ok().and_then(|v| v.parse::<usize>().ok());
+        let ring_behind = gpu_behind.unwrap_or(READBACK_OFF_BEHIND).clamp(1, READBACK_OFF_BEHIND);
+        let gpu_behind = match measure.readback_off {
+            true => gpu_behind.unwrap_or(READBACK_OFF_BEHIND).max(1),
+            false => gpu_behind.unwrap_or(GPU_BEHIND),
+        };
+        let timing = measure.timing.then(|| ReadbackTiming::new(TIMING_WINDOW));
+        let state = if wanted == Wanted::On && not_here.is_none() { Gpu2Fb::Waiting { left: CLAIM_AFTER } } else { Gpu2Fb::Off };
+        let handover = Handover::new(state, gpu_behind, ring_behind);
+        let mut hw = BrickGles { egl, request, fbo, colors: [color0, color1], write_idx: 0, pending_fbo_clear: false, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, context_lost: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, dump_at, no_clear, gpu_behind, measure, timing, unread: 0, direct, handover, copies: Copies::default() };
         hw.resize(max)?;
         // SAFETY: the context is current, our framebuffer bound (`resize`): the format is the one its reads have without converting.
         hw.bgra = unsafe { (hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_FORMAT) as u32, hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_TYPE) as u32) == (glow::BGRA, glow::UNSIGNED_BYTE) };
         eprintln!("[hw] {:?} for the core on the vendor's EGL, framebuffer {}x{}, read back to the CPU ({})", request.api, hw.size.0, hw.size.1, hw.way());
+        if hw.measure.readback_off {
+            eprintln!("[brick-gles] readback=off: the first frame stays on the screen, the GPU at most {} frames behind", hw.gpu_behind);
+        }
+        if wanted == Wanted::Linear && not_here.is_none() {
+            match hw.new_ring() {
+                Ok(ring) => {
+                    eprintln!("[brick-gles] dmabuf=linear: rendered into {} linear buffers of {}x{}, nothing handed over", ring_slots(ring_behind), hw.size.0, hw.size.1);
+                    hw.attach(ring.textures()[0]);
+                    hw.handover.state = Gpu2Fb::Linear(ring);
+                }
+                Err(e) => eprintln!("[brick-gles] dmabuf ignored: {e}"),
+            }
+        }
         if let Some(d) = &hw.direct {
             eprintln!("[hw] direct: on the screen ({}x{}) itself after {CLAIM_AFTER} frames, the bridge's renderer on the core's context", d.screen.0, d.screen.1);
         }
@@ -984,7 +1257,7 @@ impl BrickGles {
         };
         match made {
             Ok((layer, overlay)) if egl.es3 && direct_screen_ok(board, screen) => {
-                let direct = Direct { screen, owner: Owner::default(), held: false, vao, layer, overlay, last: None, kept: Vec::new(), kept_next: 0, copy_fbos: None, fresh: false, shown: 0, draw: Duration::ZERO, swap: Duration::ZERO, worst: Duration::ZERO };
+                let direct = Direct { screen, owner: Owner::default(), held: false, vao, layer, overlay, last: None, fresh: false, shown: 0, draw: Duration::ZERO, swap: Duration::ZERO, worst: Duration::ZERO };
                 (Some(egl), Some(direct))
             }
             made => {
@@ -1074,6 +1347,9 @@ impl BrickGles {
         self.pending_fbo_clear = false;
         hw_render::set_framebuffer(self.fbo.0.get());
         self.size = (w, h);
+        if mid_game {
+            self.resize_ring();
+        }
         Ok(())
     }
 
@@ -1083,12 +1359,19 @@ impl BrickGles {
     }
 
     /// After `retro_run`: the frame the core presented, read back as XRGB8888 with its top row first; None when it presented none
-    /// (a duped frame: the last picture stays). `max` is the core's largest frame, for a geometry that changed.
+    /// (a duped frame: the last picture stays) or it stays on the GPU (`Measure::readback_off`). `max` is the core's largest frame,
+    /// for a geometry that changed.
     pub fn frame(&mut self, max: (u32, u32)) -> Option<Frame> {
         if let Err(e) = self.resize(max) {
             eprintln!("[hw] {e}");
         }
-        let (w, h) = hw_render::take_frame()?;
+        if self.handover.late.as_mut().is_some_and(DmabufOut::settled) {
+            self.handover.late = None;
+        }
+        let Some((w, h)) = hw_render::take_frame() else {
+            self.repeated();
+            return self.handover.left.take();
+        };
         let (w, h) = (w.min(self.size.0).max(1), h.min(self.size.1).max(1));
         self.seen += 1;
         // Diagnostics: the core's framebuffer as it is after frame N, raw XRGB, to a file.
@@ -1107,7 +1390,18 @@ impl BrickGles {
             let _ = std::fs::write(&to, &upright_xrgb(&rgba, w as usize, h as usize, false, self.request.bottom_left_origin));
             eprintln!("[hw] dump: frame {} {}x{} to {to}", self.seen, w, h);
         }
-        let Some(d) = self.direct.as_mut() else { return Some(self.read_back(w, h)) };
+        if !self.measure.reads(self.frames) {
+            self.leave_on_gpu();
+            return None;
+        }
+        if matches!(self.handover.state, Gpu2Fb::On { .. }) {
+            return self.hand_over((w, h));
+        }
+        let Some(d) = self.direct.as_mut() else {
+            let frame = self.read_back(w, h);
+            self.count_down((w, h));
+            return Some(frame);
+        };
         match d.owner.frame(d.held) {
             Step::ReadBack => {}
             Step::Show => {
@@ -1129,26 +1423,56 @@ impl BrickGles {
     /// The w×h frame in our framebuffer, read now (`glReadPixels` in the order the driver gives) and turned upright.
     fn read_back(&mut self, w: u32, h: u32) -> Frame {
         let format = if self.bgra { glow::BGRA } else { glow::RGBA };
-        let t = Instant::now();
-        self.rgba.resize(w as usize * h as usize * 4, 0);
-        // SAFETY: the core's context is current; the buffer holds w×h RGBA. Save/neutralise/restore all pixel-pack
-        // parameters and read-framebuffer bindings around `glReadPixels` so cores using PBOs or non-zero pack
-        // row-length/skip values (e.g. GLideN64 on Mario Kart 64) never overflow `self.rgba` or see clobbered state.
-        unsafe {
-            let gl = &self.egl.gl;
-            let rgba = &mut self.rgba;
-            with_pack_read_state(gl, self.fbo.0.get(), self.egl.es3, || {
-                gl.read_pixels(0, 0, w as i32, h as i32, format, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(rgba));
-            });
-        }
-        let read = t.elapsed();
-        let data = upright_xrgb(&self.rgba, w as usize, h as usize, self.bgra, self.request.bottom_left_origin);
-        let took = t.elapsed();
+        let (gl, fbo, es3) = (&self.egl.gl, self.fbo.0.get(), self.egl.es3);
+        let (bgra, flip) = (self.bgra, self.request.bottom_left_origin);
+        let (data, read, convert) = read_steps(
+            self.timing.as_mut(),
+            &mut self.rgba,
+            Instant::now,
+            // SAFETY: the core's context is current.
+            || unsafe { gl.finish() },
+            |rgba| {
+                rgba.resize(w as usize * h as usize * 4, 0);
+                // SAFETY: the core's context is current; the buffer holds w×h RGBA. Save/neutralise/restore all pixel-pack
+                // parameters and read-framebuffer bindings around `glReadPixels` so cores using PBOs or non-zero pack
+                // row-length/skip values (e.g. GLideN64 on Mario Kart 64) never overflow `rgba` or see clobbered state.
+                unsafe {
+                    with_pack_read_state(gl, fbo, es3, || {
+                        gl.read_pixels(0, 0, w as i32, h as i32, format, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(rgba));
+                    });
+                }
+            },
+            |rgba| upright_xrgb(rgba, w as usize, h as usize, bgra, flip),
+        );
         self.frames += 1;
         self.cost.read += read;
-        self.cost.convert += took - read;
-        self.cost.worst = self.cost.worst.max(took);
+        self.cost.convert += convert;
+        self.cost.worst = self.cost.worst.max(read + convert);
         Frame { width: w, height: h, pitch: w as usize * 4, format: PIXEL_XRGB8888, data }
+    }
+
+    /// The frame in our framebuffer sent off to the GPU and not read, with a fence behind it for `before_run` to wait on.
+    fn leave_on_gpu(&mut self) {
+        self.unread += 1;
+        self.turn_linear();
+        self.submit();
+    }
+
+    /// Everything the core drew sent off to the GPU, with a fence behind it (`before_run`).
+    fn submit(&mut self) {
+        // SAFETY: the core's context is current and GLES 3 (`new`). Neither call changes state the core could see. The flush comes
+        // after the fence, so both are on their way before the core's next frame.
+        unsafe {
+            let gl = &self.egl.gl;
+            match gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                Ok(f) => {
+                    self.fences.push_back(f);
+                    gl.flush();
+                }
+                // No fence to hold the GPU back with: wait here.
+                Err(_) => gl.finish(),
+            }
+        }
     }
 
     /// The direct way is set up (`Direct`): its renderer wants the Picture settings (`set_picture`).
@@ -1163,6 +1487,7 @@ impl BrickGles {
 
     /// Screen off or the game held, or its switch-on still running (`held`): the screen isn't taken meanwhile.
     pub fn hold_off(&mut self, held: bool) {
+        self.handover.held = held;
         if let Some(d) = self.direct.as_mut() {
             d.held = held;
         }
@@ -1205,8 +1530,9 @@ impl BrickGles {
         let presented_id = rotate_ping_pong_fbo(
             gl,
             fbo.0.get(),
-            [colors[0].0.get(), colors[1].0.get()],
+            &colors.map(|c| c.0.get()),
             write_idx,
+            *write_idx ^ 1,
             request.depth,
             request.stencil,
         );
@@ -1262,10 +1588,12 @@ impl BrickGles {
     }
 
     /// The picture the renderer has (the frame on show), read back once: a photo, a screenshot, a save state's picture. None without
-    /// the screen: the window's picture is the one then (`last_frame`).
+    /// the screen: the window's picture is the one then (`last_frame`). With frames in pocket-fb's reach (`on_gpu`): the newest one.
     pub fn snapshot(&self) -> Option<Frame> {
-        let d = self.direct.as_ref().filter(|d| d.owner.claimed)?;
-        Self::read_picture(&self.egl.gl, d)
+        match self.direct.as_ref().filter(|d| d.owner.claimed) {
+            Some(d) => Self::read_picture(&self.egl.gl, d),
+            None => self.ring_picture().or_else(|| self.handover.left.clone()),
+        }
     }
 
     fn read_picture(gl: &glow::Context, d: &Direct) -> Option<Frame> {
@@ -1279,23 +1607,25 @@ impl BrickGles {
         }
     }
 
-    /// With the screen taken: the frame on show copied on the GPU for a moment's photo (pocket-core keeps one every 2 s, `album_keep`),
-    /// read only when a photo is taken (`kept`). The slot it went into; None without the screen (the read-back has `last_frame`).
+    /// With frames left on the GPU: the newest copied on the GPU for a moment's photo (pocket-core keeps one every 2 s, `album_keep`),
+    /// read only when a photo is taken (`kept`). The slot it went into; None when frames are read back (the caller has `last_frame`).
     pub fn keep(&mut self) -> Option<usize> {
         let gl = &self.egl.gl;
-        let d = self.direct.as_mut().filter(|d| d.owner.claimed)?;
-        let (src, w, h, bottom_left) = d.layer.picture_with_origin()?;
-        let slot = d.kept_next % KEPT;
+        let (src, w, h, bottom_left) = match self.direct.as_mut().filter(|d| d.owner.claimed) {
+            Some(d) => d.layer.picture_with_origin()?,
+            None => self.newest_in_ring().map(|(texture, (w, h))| (texture, w, h, self.request.bottom_left_origin))?,
+        };
+        let slot = self.copies.next % KEPT;
         // SAFETY: the core's context is current; the copies' framebuffers and the slot's texture are ours; the core's state is put back.
         let copied = unsafe {
             let kept = Kept::take(gl);
             Kept::neutral(gl, None);
-            let copied = Self::copy_into(gl, d, slot, src, (w, h), bottom_left);
+            let copied = Self::copy_into(gl, &mut self.copies, slot, src, (w, h), bottom_left);
             kept.put_back(gl);
             copied
         };
         copied?;
-        d.kept_next += 1;
+        self.copies.next += 1;
         Some(slot)
     }
 
@@ -1303,16 +1633,16 @@ impl BrickGles {
     ///
     /// # Safety
     /// The core's context is current, its state kept.
-    unsafe fn copy_into(gl: &glow::Context, d: &mut Direct, slot: usize, src: glow::Texture, (w, h): (u32, u32), bottom_left: bool) -> Option<()> {
-        let (read, draw) = match d.copy_fbos {
+    unsafe fn copy_into(gl: &glow::Context, copies: &mut Copies, slot: usize, src: glow::Texture, (w, h): (u32, u32), bottom_left: bool) -> Option<()> {
+        let (read, draw) = match copies.fbos {
             Some(f) => f,
-            None => *d.copy_fbos.insert((gl.create_framebuffer().ok()?, gl.create_framebuffer().ok()?)),
+            None => *copies.fbos.insert((gl.create_framebuffer().ok()?, gl.create_framebuffer().ok()?)),
         };
-        if d.kept.len() <= slot {
+        if copies.kept.len() <= slot {
             let t = gl.create_texture().ok()?;
-            d.kept.push((t, (0, 0)));
+            copies.kept.push((t, (0, 0)));
         }
-        let (tex, size) = &mut d.kept[slot];
+        let (tex, size) = &mut copies.kept[slot];
         if *size != (w, h) {
             gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
             gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
@@ -1329,9 +1659,8 @@ impl BrickGles {
 
     /// The picture `keep` put in `slot`, read back now (XRGB8888, upright as the renderer holds it).
     pub fn kept(&self, slot: usize) -> Option<Frame> {
-        let d = self.direct.as_ref()?;
-        let (tex, (w, h)) = *d.kept.get(slot)?;
-        let (read, _) = d.copy_fbos?;
+        let (tex, (w, h)) = *self.copies.kept.get(slot)?;
+        let (read, _) = self.copies.fbos?;
         if w == 0 {
             return None;
         }
@@ -1512,9 +1841,17 @@ impl BrickGles {
     /// Drains pending GPU work before system suspend (`Sleep`): leaves the window surface and waits for submitted
     /// commands to complete so the GPU driver is idle across suspend without disturbing `Owner`'s resume state.
     pub fn drain_for_sleep(&mut self) {
+        self.handover.asleep = true;
         let _ = self.egl.on_window(false);
         // SAFETY: the core's context is current on this thread.
         unsafe { self.egl.gl.finish(); }
+    }
+
+    /// Awake again after `drain_for_sleep`.
+    pub fn awake(&mut self) {
+        if std::mem::replace(&mut self.handover.asleep, false) {
+            self.handover.awake_at = Some(Instant::now());
+        }
     }
 
     /// Before the core runs: performs any deferred colour clear on the newly active ping-pong FBO (so PowerVR TBDR
@@ -1568,6 +1905,7 @@ impl BrickGles {
         if std::mem::replace(&mut self.destroyed, true) {
             return !self.context_lost;
         }
+        self.end_handover();
         if self.frames > 0 {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0 / f64::from(self.frames);
             let c = &self.cost;
@@ -1582,6 +1920,12 @@ impl BrickGles {
                 ms(c.convert),
                 c.worst.as_secs_f64() * 1000.0
             );
+        }
+        if let Some(t) = &self.timing {
+            eprintln!("{}", t.summary());
+        }
+        if self.measure.readback_off {
+            eprintln!("[brick-gles] readback=off: read={} unread={} waits={} waited={:.2}ms", self.frames, self.unread, self.waits, self.waited.as_secs_f64() * 1000.0);
         }
         if self.direct.as_ref().is_some_and(|d| d.owner.registered) {
             use crate::control::ipc;
@@ -1600,12 +1944,390 @@ impl BrickGles {
     }
 }
 
+/// Frames in GPU memory that pocket-fb draws from (`Handover`).
+impl BrickGles {
+    /// Whether the newest frame went that way: the caller has no picture of it, `snapshot` reads it.
+    pub fn on_gpu(&self) -> bool {
+        self.handover.on_gpu
+    }
+
+    /// Whether it still waits for the window (`offer`).
+    pub fn wants_window(&self) -> bool {
+        matches!(self.handover.state, Gpu2Fb::Waiting { .. })
+    }
+
+    /// The game's window, whether pocket-fb draws its picture with the GPU (None: not asked yet), and whether a picture is on the screen.
+    pub fn offer(&mut self, window: std::rc::Rc<winit::window::Window>, picture: Option<bool>, shown: bool) {
+        self.handover.offer = Some(Offer { window, picture, shown });
+    }
+
+    /// The Soft look for the frames pocket-fb draws from GPU memory (`Look::multipliers`, `NO_GAIN` for none): the caller tints the
+    /// frames read back itself.
+    pub fn set_gain(&mut self, gain: [u32; 3]) {
+        self.handover.gain = gain;
+    }
+
+    /// pocket-fb no longer draws this game's picture with the GPU: read back from here on.
+    pub fn picture_refused(&mut self) {
+        if matches!(self.handover.state, Gpu2Fb::On { .. }) {
+            self.fall_back("pocket-fb took no picture settings");
+        }
+    }
+
+    /// A ring for the core's largest frame, every slot black and fit to be rendered into. The core's framebuffer is as it was.
+    fn new_ring(&mut self) -> Result<Ring, String> {
+        let api = match self.handover.api.take() {
+            Some(api) => api,
+            None => DmabufApi::load(&self.egl)?,
+        };
+        // SAFETY: the core's context is current, `api` is from this `egl`; the core's state is put back.
+        let ring = unsafe {
+            let kept = Kept::take(&self.egl.gl);
+            Kept::neutral(&self.egl.gl, None);
+            let ring = self.black_ring(&api);
+            kept.put_back(&self.egl.gl);
+            ring
+        };
+        self.handover.api = Some(api);
+        ring
+    }
+
+    /// # Safety
+    /// The core's context is current, its state kept; `api` was loaded from `self.egl`.
+    unsafe fn black_ring(&mut self, api: &DmabufApi) -> Result<Ring, String> {
+        let gl = &self.egl.gl;
+        let fbo = match self.handover.read_fbo {
+            Some(f) => f,
+            None => *self.handover.read_fbo.insert(gl.create_framebuffer()?),
+        };
+        let mut ring = Ring::new(&self.egl, api, ring_slots(self.handover.behind), self.size)?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        let mut refused = None;
+        for texture in ring.textures() {
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                refused = Some(format!("the GPU can't render into linear memory (framebuffer {status:#x})"));
+                break;
+            }
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        // Attached to a framebuffer that isn't bound a deleted texture keeps its memory.
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+        match refused {
+            Some(why) => {
+                ring.delete(gl);
+                Err(why)
+            }
+            None => Ok(ring),
+        }
+    }
+
+    /// The core renders into `texture` from here on.
+    fn attach(&self, texture: glow::Texture) {
+        let gl = &self.egl.gl;
+        // SAFETY: the core's context is current; what it had bound is bound again.
+        unsafe { with_framebuffers_kept(gl, || gl.attach_color_tex(self.fbo.0.get(), texture.0.get())) };
+    }
+
+    /// The core goes on in the ring's slot `write`; the frame in `show` is finished.
+    fn turn(&mut self, turn: crate::brick_dmabuf::Turn) {
+        let (Gpu2Fb::On { ring, .. } | Gpu2Fb::Linear(ring)) = &self.handover.state else { return };
+        let textures: Vec<u32> = ring.textures().iter().map(|t| t.0.get()).collect();
+        let (gl, mut at) = (&self.egl.gl, turn.show);
+        // SAFETY: the core's context is current; what it had bound is bound again.
+        unsafe {
+            with_framebuffers_kept(gl, || {
+                rotate_ping_pong_fbo(gl, self.fbo.0.get(), &textures, &mut at, turn.write, self.request.depth, self.request.stencil);
+            });
+        }
+        self.pending_fbo_clear = !self.no_clear;
+    }
+
+    /// `linear`: the ring turns after every frame, nobody holds a slot.
+    fn turn_linear(&mut self) {
+        let size = self.size;
+        let Gpu2Fb::Linear(ring) = &mut self.handover.state else { return };
+        if let Some(t) = ring.finished(size) {
+            self.turn(t);
+        }
+    }
+
+    /// After a frame that was read back: `linear` turns its ring, a game that waits comes one frame closer.
+    fn count_down(&mut self, size: (u32, u32)) {
+        self.handover.on_gpu = false;
+        self.handover.left = None;
+        self.turn_linear();
+        let may_ask = self.handover.may_ask();
+        let h = &mut self.handover;
+        let (Gpu2Fb::Waiting { left }, Some(offer)) = (&mut h.state, h.offer.as_ref()) else { return };
+        match offer.picture {
+            Some(true) if offer.shown && !h.held && may_ask => {}
+            Some(false) => return self.fall_back("pocket-fb has no GPU for the picture"),
+            _ => return,
+        }
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            let window = offer.window.clone();
+            if let Err(why) = self.start(window, size) {
+                self.fall_back(&why);
+            }
+        }
+    }
+
+    /// The next frame goes into the ring: the connection, the memory, a buffer for each slot at the size frames have now, the look.
+    fn start(&mut self, window: std::rc::Rc<winit::window::Window>, size: (u32, u32)) -> Result<(), String> {
+        let mut out = DmabufOut::connect(window)?;
+        let mut ring = self.new_ring()?;
+        let asked = ring.add_size(&mut out, size, self.request.bottom_left_origin).and_then(|()| self.send_gain());
+        if let Err(e) = asked {
+            // SAFETY: the core's context is current.
+            unsafe { ring.delete(&self.egl.gl) };
+            self.handover.late = Some(out);
+            return Err(e);
+        }
+        self.attach(ring.textures()[ring.turns.write()]);
+        self.gpu_behind = self.handover.behind;
+        if !std::mem::replace(&mut self.handover.said_on, true) {
+            eprintln!("[brick-gles] dmabuf on: {}x{} {} linear, {} buffers", size.0, size.1, out.format(), ring_slots(self.handover.behind));
+        }
+        self.handover.offer = None;
+        self.handover.state = Gpu2Fb::On { ring, out };
+        Ok(())
+    }
+
+    fn send_gain(&mut self) -> Result<(), String> {
+        let h = &mut self.handover;
+        if h.gain != h.gain_sent {
+            if !crate::brick_gpu::send_tint(h.gain) {
+                return Err("pocket-fb didn't take the colour look".into());
+            }
+            h.gain_sent = h.gain;
+        }
+        Ok(())
+    }
+
+    /// A new frame while the ring is on. The frame, when it had to be read back after all.
+    fn hand_over(&mut self, size: (u32, u32)) -> Option<Frame> {
+        self.handover.left = None;
+        let mut finished = false;
+        match self.to_screen(size, &mut finished) {
+            Ok(true) => {
+                self.handover.on_gpu = true;
+                None
+            }
+            Ok(false) => {
+                self.handover.on_gpu = false;
+                Some(self.read_back(size.0, size.1))
+            }
+            Err(why) => {
+                // Not finished with it: the frame is still in the core's framebuffer.
+                self.handover.on_gpu = finished;
+                let frame = if finished { self.ring_picture() } else { Some(self.read_back(size.0, size.1)) };
+                self.handover.on_gpu = false;
+                self.fall_back(&why);
+                frame
+            }
+        }
+    }
+
+    /// The frame of `size` in the core's framebuffer to pocket-fb. `Ok(false)`: it needs a buffer pocket-fb can't be asked for now.
+    fn to_screen(&mut self, size: (u32, u32), finished: &mut bool) -> Result<bool, String> {
+        let may_ask = self.handover.may_ask();
+        let bottom_left = self.request.bottom_left_origin;
+        let Gpu2Fb::On { ring, out } = &mut self.handover.state else { return Ok(false) };
+        out.pump(&mut ring.turns)?;
+        if !ring.has_size(size) {
+            if !may_ask {
+                return Ok(false);
+            }
+            ring.add_size(out, size, bottom_left)?;
+        }
+        self.send_gain()?;
+        let Gpu2Fb::On { ring, .. } = &mut self.handover.state else { return Ok(false) };
+        *finished = true;
+        let turn = ring.finished(size);
+        if let Some(mut old) = self.handover.previous.take() {
+            // SAFETY: the core's context is current.
+            unsafe { old.delete(&self.egl.gl) };
+        }
+        match turn {
+            Some(turn) => self.show_turn(turn)?,
+            None => self.submit(),
+        }
+        Ok(true)
+    }
+
+    /// The core repeats its picture: the one the screen didn't get, if there is one, goes there now. A changed look goes out either way,
+    /// for the picture that stays.
+    fn repeated(&mut self) {
+        let Gpu2Fb::On { ring, out } = &mut self.handover.state else { return };
+        let late = out.pump(&mut ring.turns).map(|()| ring.turns.repeated());
+        let shown = late.and_then(|turn| {
+            self.send_gain()?;
+            turn.map_or(Ok(()), |turn| self.show_turn(turn))
+        });
+        if let Err(why) = shown {
+            self.fall_back(&why);
+        }
+    }
+
+    /// The core on to its next slot, then everything on its way to the GPU, then the finished picture to pocket-fb: it waits for the GPU
+    /// by the memory's own fence, which is there only once the work is submitted.
+    fn show_turn(&mut self, turn: crate::brick_dmabuf::Turn) -> Result<(), String> {
+        self.turn(turn);
+        self.submit();
+        let Gpu2Fb::On { ring, out } = &mut self.handover.state else { return Ok(()) };
+        ring.show(out, turn.show)
+    }
+
+    /// The core's largest frame changed (`resize`, which left it in an ordinary texture): a ring of the new size.
+    fn resize_ring(&mut self) {
+        let may_ask = self.handover.may_ask();
+        match &mut self.handover.state {
+            Gpu2Fb::Linear(old) => {
+                // SAFETY: the core's context is current.
+                unsafe { old.delete(&self.egl.gl) };
+                self.handover.state = Gpu2Fb::Off;
+                match self.new_ring() {
+                    Ok(ring) => {
+                        self.attach(ring.textures()[0]);
+                        self.handover.state = Gpu2Fb::Linear(ring);
+                    }
+                    Err(e) => eprintln!("[brick-gles] dmabuf ignored: {e}"),
+                }
+            }
+            Gpu2Fb::On { .. } if !may_ask => {
+                // Read back until pocket-fb can be asked again.
+                if let Some(window) = self.end_ring() {
+                    self.handover.offer = Some(Offer { window, picture: Some(true), shown: true });
+                    self.handover.state = Gpu2Fb::Waiting { left: 1 };
+                }
+            }
+            Gpu2Fb::On { ring, .. } => {
+                ring.drop_free_buffers();
+                match self.new_ring() {
+                    Ok(new) => {
+                        self.attach(new.textures()[0]);
+                        let Gpu2Fb::On { ring, .. } = &mut self.handover.state else { return };
+                        let old = std::mem::replace(ring, new);
+                        self.handover.shown += old.turns.shown;
+                        self.handover.dropped += old.turns.dropped;
+                        // Without a picture of its own (sizes changed twice) the one before it stays the last.
+                        let old = if old.last().is_some() { self.handover.previous.replace(old) } else { Some(old) };
+                        if let Some(mut old) = old {
+                            // SAFETY: the core's context is current.
+                            unsafe { old.delete(&self.egl.gl) };
+                        }
+                    }
+                    Err(e) => self.fall_back(&e),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn newest_in_ring(&self) -> Option<(glow::Texture, (u32, u32))> {
+        let Gpu2Fb::On { ring, .. } = &self.handover.state else { return None };
+        self.handover.on_gpu.then(|| ring.last().or_else(|| self.handover.previous.as_ref()?.last())).flatten()
+    }
+
+    /// The newest frame of the ring, read once however often it is asked for; what the core has bound or set stays.
+    fn ring_picture(&self) -> Option<Frame> {
+        let (texture, (w, h)) = self.newest_in_ring()?;
+        if let Some((_, frame)) = self.handover.snapshot.borrow().as_ref().filter(|(seen, _)| *seen == self.seen) {
+            return Some(frame.clone());
+        }
+        let (gl, fbo) = (&self.egl.gl, self.handover.read_fbo?);
+        let mut rgba = vec![0u8; w as usize * h as usize * 4];
+        // SAFETY: the core's context is current; the buffer holds w×h RGBA. The framebuffer is ours.
+        unsafe {
+            with_pack_read_state(gl, fbo.0.get(), self.egl.es3, || {
+                gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+                gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut rgba));
+                gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+            });
+        }
+        let data = upright_xrgb(&rgba, w as usize, h as usize, false, self.request.bottom_left_origin);
+        let frame = Frame { width: w, height: h, pitch: w as usize * 4, format: PIXEL_XRGB8888, data };
+        self.handover.snapshots.set(self.handover.snapshots.get() + 1);
+        *self.handover.snapshot.borrow_mut() = Some((self.seen, frame.clone()));
+        Some(frame)
+    }
+
+    /// Reads frames back for the rest of the game.
+    fn fall_back(&mut self, why: &str) {
+        eprintln!("[brick-gles] dmabuf off, frames are read back: {why}");
+        self.end_ring();
+        self.handover.offer = None;
+        self.handover.state = Gpu2Fb::Failed;
+    }
+
+    /// Takes the ring and the connection down, if they are up, in the order they depend on each other. The last picture is read before
+    /// that when nobody else has it. Returns the window it was on.
+    fn end_ring(&mut self) -> Option<std::rc::Rc<winit::window::Window>> {
+        if self.handover.on_gpu {
+            self.handover.left = self.ring_picture();
+            self.handover.on_gpu = false;
+        }
+        let (mut rings, out) = match std::mem::replace(&mut self.handover.state, Gpu2Fb::Off) {
+            Gpu2Fb::On { ring, out } => (vec![ring], Some(out)),
+            Gpu2Fb::Linear(ring) => (vec![ring], None),
+            other => {
+                self.handover.state = other;
+                return None;
+            }
+        };
+        self.handover.shown += rings[0].turns.shown;
+        self.handover.dropped += rings[0].turns.dropped;
+        rings.extend(self.handover.previous.take());
+        for ring in &mut rings {
+            ring.drop_buffers();
+        }
+        let window = out.as_ref().map(DmabufOut::window);
+        if let Some(mut out) = out {
+            if !out.settled() {
+                self.handover.late = Some(out);
+            }
+        }
+        // Back on a texture of its own; what an older frame left in it is cleared before the core draws.
+        self.attach(self.colors[self.write_idx]);
+        self.pending_fbo_clear = !self.no_clear;
+        for ring in &mut rings {
+            // SAFETY: the core's context is current.
+            unsafe { ring.delete(&self.egl.gl) };
+        }
+        self.gpu_behind = self.handover.behind_reading;
+        // pocket-fb lays the look over ordinary pictures too once it draws without its GPU, and those are tinted already.
+        if self.handover.gain_sent != NO_GAIN && crate::brick_gpu::send_tint(NO_GAIN) {
+            self.handover.gain_sent = NO_GAIN;
+        }
+        window
+    }
+
+    /// The game ends: everything pocket-fb has of it goes while the window and its connection are still there. The numbers to the log.
+    pub fn end_handover(&mut self) {
+        // Whoever needed the last picture has it.
+        self.handover.on_gpu = false;
+        self.end_ring();
+        self.handover.offer = None;
+        self.handover.late = None;
+        self.handover.state = Gpu2Fb::Off;
+        if std::mem::take(&mut self.handover.said_on) {
+            let h = &self.handover;
+            eprintln!("[brick-gles] dmabuf: shown={} dropped={} waits={} waited={:.2}ms snapshots={}", h.shown, h.dropped, self.waits, self.waited.as_secs_f64() * 1000.0, h.snapshots.get());
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_screen_ok, direct_wanted, offscreen_window, upright_xrgb, Claimed, Owner, Step, CLAIM_AFTER, CLAIM_WAIT_MAX};
+    use super::{direct_screen_ok, direct_wanted, offscreen_window, read_steps, upright_xrgb, Claimed, Measure, Owner, Percentiles, ReadbackTiming, Step, CLAIM_AFTER, CLAIM_WAIT_MAX};
     use crate::brick_profile::Board;
+    use std::cell::{Cell, RefCell};
     use std::ffi::OsStr;
+    use std::time::{Duration, Instant};
 
     /// Frames until `frame` stops reading back; the step it ends on.
     fn until_not_read_back(o: &mut Owner, held: bool, max: u32) -> (u32, Step) {
@@ -1804,6 +2526,119 @@ mod tests {
         assert_eq!(until_not_read_back(&mut o, false, 100), (100, Step::ReadBack));
     }
 
+    #[test]
+    fn the_read_backs_switches_are_off_unless_named() {
+        let of = |t: Option<&str>, r: Option<&str>| Measure::from_vars(t.map(OsStr::new), r.map(OsStr::new));
+        assert_eq!(of(None, None), Measure { timing: false, readback_off: false });
+        assert_eq!(of(Some("1"), None), Measure { timing: true, readback_off: false });
+        for off in ["off", "OFF", "Off", "0"] {
+            assert_eq!(of(None, Some(off)), Measure { timing: false, readback_off: true }, "{off}");
+        }
+        for other in ["", "on", "1", "offline"] {
+            assert!(!of(None, Some(other)).readback_off, "{other:?} keeps the read-back");
+        }
+        for other in ["", "0", "off"] {
+            assert!(!of(Some(other), None).timing, "{other:?} asks for no times");
+        }
+    }
+
+    /// Ten frames each way, counted as `BrickGles::frame` counts them.
+    #[test]
+    fn with_the_read_back_off_only_the_first_frame_is_read() {
+        let read_of_ten = |var: Option<&str>| {
+            let measure = Measure::from_vars(None, var.map(OsStr::new));
+            (0..10).fold(0, |read, _| read + u32::from(measure.reads(read)))
+        };
+        assert_eq!(read_of_ten(None), 10);
+        assert_eq!(read_of_ten(Some("off")), 1);
+    }
+
+    #[test]
+    fn percentiles_are_measured_values_by_nearest_rank() {
+        let of = |mut v: Vec<u32>| Percentiles::of(&mut v).map(|p| (p.p50, p.p95, p.p99, p.max));
+        // 1..=100 in a scrambled order: 37 shares no factor with 100.
+        assert_eq!(of((0..100).map(|i| i * 37 % 100 + 1).collect()), Some((50, 95, 99, 100)));
+        assert_eq!(of((1..=1000).rev().collect()), Some((500, 950, 990, 1000)));
+        // A single slow frame in 200 is the maximum and nothing else.
+        assert_eq!(of((0..200).map(|i| if i == 7 { 90_000 } else { 2_000 }).collect()), Some((2_000, 2_000, 2_000, 90_000)));
+        assert_eq!(of(vec![10, 20, 30]), Some((20, 30, 30, 30)));
+        assert_eq!(of(vec![42]), Some((42, 42, 42, 42)));
+        assert_eq!(of(vec![]), None);
+    }
+
+    #[test]
+    fn the_timing_window_keeps_the_newest_frames_without_growing() {
+        let us = Duration::from_micros;
+        let mut t = ReadbackTiming::new(4);
+        let room = t.ring.capacity();
+        for _ in 0..3 {
+            t.push(us(900_000), us(900_000), us(900_000));
+        }
+        for i in 1..=4 {
+            t.push(us(i), us(i * 10), us(i * 100));
+        }
+        assert_eq!((t.frames, t.ring.len(), t.ring.capacity()), (7, 4, room));
+        let [wait, copy, convert, total] = t.percentiles().unwrap();
+        assert_eq!([wait.max, copy.max, convert.max, total.max], [4, 40, 400, 444], "the slow start has left the window");
+        // Longer than the counter holds (over an hour): the largest it has, the total too.
+        t.push(Duration::from_secs(10_000), us(5), us(5));
+        let [wait, _, _, total] = t.percentiles().unwrap();
+        assert_eq!((wait.max, total.max), (u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn the_timing_line_has_every_step_and_the_total_of_each_frame() {
+        let us = Duration::from_micros;
+        let mut t = ReadbackTiming::new(100);
+        assert_eq!(t.summary(), "[brick-gles] timing: frames=0 window=0");
+        // The slow wait and the slow copy are in different frames: the total is no sum of the percentiles.
+        t.push(us(5_000), us(1_000), us(500));
+        t.push(us(1_000), us(4_000), us(500));
+        assert_eq!(
+            t.summary(),
+            "[brick-gles] timing: frames=2 window=2 wait=1.00/5.00/5.00/5.00ms copy=1.00/4.00/4.00/4.00ms convert=0.50/0.50/0.50/0.50ms total=5.50/6.50/6.50/6.50ms"
+        );
+    }
+
+    /// One frame through the steps `read_back` takes, on a clock that only they move: the GPU needs 7 ms more when the frame is read
+    /// (in `finish`, or in the copy when nothing waited before), the copy itself 2 ms, the conversion 3 ms.
+    fn one_read(timing: Option<&mut ReadbackTiming>) -> (Vec<&'static str>, Vec<u8>, Duration, Duration) {
+        let base = Instant::now();
+        let ms = Duration::from_millis;
+        let (clock, gpu, steps) = (Cell::new(Duration::ZERO), Cell::new(ms(7)), RefCell::new(Vec::new()));
+        let mut rgba = Vec::new();
+        let (data, read, convert) = read_steps(
+            timing,
+            &mut rgba,
+            || base + clock.get(),
+            || {
+                steps.borrow_mut().push("finish");
+                clock.set(clock.get() + gpu.take());
+            },
+            |rgba| {
+                steps.borrow_mut().push("copy");
+                rgba.extend_from_slice(&[1, 2, 3, 4]);
+                clock.set(clock.get() + gpu.take() + ms(2));
+            },
+            |rgba| {
+                steps.borrow_mut().push("convert");
+                clock.set(clock.get() + ms(3));
+                rgba.iter().map(|b| b * 2).collect()
+            },
+        );
+        (steps.into_inner(), data, read, convert)
+    }
+
+    #[test]
+    fn timing_tells_the_wait_from_the_copy_and_without_it_nothing_waits_extra() {
+        let ms = Duration::from_millis;
+        let mut t = ReadbackTiming::new(8);
+        assert_eq!(one_read(Some(&mut t)), (vec!["finish", "copy", "convert"], vec![2, 4, 6, 8], ms(9), ms(3)));
+        assert_eq!(t.percentiles().unwrap().map(|p| p.p50), [7_000, 2_000, 3_000, 12_000]);
+        // The ordinary read: no glFinish, the same picture, the wait inside the read as ever.
+        assert_eq!(one_read(None), (vec!["copy", "convert"], vec![2, 4, 6, 8], ms(9), ms(3)));
+    }
+
     mod mock_gl_tests {
         use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, with_pack_read_state, Kept, KeptScope, StateGl, CLAIM_AFTER};
         use std::cell::{Cell, RefCell};
@@ -1986,6 +2821,10 @@ mod tests {
             }
             unsafe fn attach_color_tex(&self, fbo: u32, tex: u32) {
                 self.events.borrow_mut().push(Event::AttachColorTex(fbo, tex));
+                // The real one binds the framebuffer for it.
+                for binding in [glow::DRAW_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER_BINDING] {
+                    self.ints.borrow_mut().insert(binding, fbo as i32);
+                }
             }
             unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
                 self.events.borrow_mut().push(Event::InvalidateFb(target, attachments.to_vec()));
@@ -2056,13 +2895,13 @@ mod tests {
             let colors = [101u32, 202u32];
 
             // Frame 1: core wrote to 101; zero-blit presents 101, invalidates depth+stencil, attaches 202.
-            let p1 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, true) };
+            let p1 = unsafe { rotate_ping_pong_fbo(&gl, 7, &colors, &mut write_idx, 1, true, true) };
             assert_eq!((p1, write_idx), (101, 1));
             // Frame 2: core wrote to 202; zero-blit presents 202, attaches 101.
-            let p2 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, true) };
+            let p2 = unsafe { rotate_ping_pong_fbo(&gl, 7, &colors, &mut write_idx, 0, true, true) };
             assert_eq!((p2, write_idx), (202, 0));
             // Frame 3: depth-only core invalidates only DEPTH_ATTACHMENT.
-            let p3 = unsafe { rotate_ping_pong_fbo(&gl, 7, colors, &mut write_idx, true, false) };
+            let p3 = unsafe { rotate_ping_pong_fbo(&gl, 7, &colors, &mut write_idx, 1, true, false) };
             assert_eq!((p3, write_idx), (101, 1));
 
             let ev = gl.events.borrow().clone();
@@ -2096,6 +2935,31 @@ mod tests {
             assert_eq!(*gl.i4.borrow(), before_i4);
             assert_eq!(*gl.f4.borrow(), before_f4);
             assert_eq!(*gl.caps.borrow(), before_caps);
+        }
+
+        #[test]
+        fn turning_the_ring_leaves_the_cores_gl_state() {
+            use super::super::with_framebuffers_kept;
+            for textures in [&[101u32, 202][..], &[101, 202, 303, 404]] {
+                let gl = MockStateGl::core_state();
+                let state = |gl: &MockStateGl| (gl.ints.borrow().clone(), gl.i4.borrow().clone(), gl.f4.borrow().clone(), gl.caps.borrow().clone());
+                let before = state(&gl);
+                let mut write_idx = 0;
+                // In any order, as slots come back: also past the next one.
+                for turn in 0..3 * textures.len() {
+                    let next = (write_idx + 1 + turn % (textures.len() - 1)) % textures.len();
+                    let was = textures[write_idx];
+                    gl.events.borrow_mut().clear();
+                    gl.gets.set(0);
+                    let mut presented = 0;
+                    unsafe { with_framebuffers_kept(&gl, || presented = rotate_ping_pong_fbo(&gl, 21, textures, &mut write_idx, next, true, true)) };
+                    assert_eq!((presented, write_idx), (was, next));
+                    assert!(gl.events.borrow().contains(&Event::AttachColorTex(21, textures[next])));
+                    assert!(!gl.events.borrow().contains(&Event::ClearColorBit), "the finished picture stays as it is");
+                    assert_eq!(state(&gl), before, "{} slots, turn {turn}", textures.len());
+                    assert_eq!(gl.gets.get(), 2, "only what it touches is looked up, on every frame");
+                }
+            }
         }
 
         #[test]

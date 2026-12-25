@@ -437,6 +437,9 @@ fn romm_says_what_is_going_on_in_every_state() {
         ("romm:nolist", &["The list of games hasn't been read yet."]),
         ("romm:empty", &["RomM has no games for the systems this Pocket plays.", "7 more are for systems"]),
         ("romm:error", &["Something went wrong", "Can't reach your RomM server. Check Wi-Fi and that the server is on."]),
+        ("romm:notool", &["This system has no secure download tool, so RomM can't connect."]),
+        ("romm:noname", &["That name wasn't found on your network. Try the server's IP address."]),
+        ("romm:certificate", &["Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate."]),
         ("romm:signedout", &["RomM doesn't accept this Pocket any more"]),
         ("romm:old", &["older than 5.0", "Pair with a code"]),
         ("romm:code", &["M9JXERPY", "Waiting for approval", "Open the camera on your phone."]),
@@ -4892,6 +4895,382 @@ raise SystemExit(1)
                 assert_eq!(std::fs::read(ui.card.tmp.join(format!("states/gba/Clock Demo{suffix}"))).unwrap(), b"old mGBA moment retained");
             }
         }
+    }
+
+    /// A pocket-ui card's host for a journey (`tests/common/hosts.rs` has the same five): PaperPlaneOS, BaseOS and dArkOS name
+    /// themselves, `brick-card` is a TrimUI Brick on pocket-ui's own card, `linux` names no host.
+    #[cfg(feature = "brick")]
+    fn on_host(cmd: &mut Command, host: &str) {
+        for key in ["POCKETUI_HOST", "POCKETUI_BRICK_CARD", "POCKETUI_BRICK_STANDALONE", "POCKETUI_PAPERPLANE_NO_GAMES", "POCKETUI_SWAY_IPC", "POCKETUI_POCKET_GRAB"] {
+            cmd.env_remove(key);
+        }
+        cmd.env("POCKETUI_DEVICE", if host == "brick-card" { "brick" } else { "rg35xx-sp" });
+        match host {
+            "brick-card" => { cmd.env("POCKETUI_BRICK_STANDALONE", "1"); }
+            "linux" => {}
+            host => { cmd.env("POCKETUI_HOST", host); }
+        }
+    }
+
+    /// pocket-fb's socket: answers every request, and writes a picture of four known pixels for `pocket_grab`.
+    #[cfg(feature = "brick")]
+    fn screen_bridge(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use std::io::Read;
+        let grabs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let counted = grabs.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (Ok(mut stream), counted) = (stream, counted.clone()) else { return };
+                std::thread::spawn(move || {
+                    let mut head = [0; 14];
+                    while stream.read_exact(&mut head).is_ok() {
+                        let mut body = vec![0; u32::from_ne_bytes(head[6..10].try_into().unwrap()) as usize];
+                        if stream.read_exact(&mut body).is_err() { return; }
+                        if let Some(file) = String::from_utf8_lossy(&body).strip_prefix("pocket_grab ") {
+                            let mut picture = png::Encoder::new(std::fs::File::create(file).unwrap(), 2, 2);
+                            picture.set_color(png::ColorType::Rgb);
+                            picture.write_header().unwrap().write_image_data(&SCREEN).unwrap();
+                            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let reply = br#"[{"success":true}]"#;
+                        let mut message = b"i3-ipc".to_vec();
+                        message.extend_from_slice(&(reply.len() as u32).to_ne_bytes());
+                        message.extend_from_slice(&head[10..14]);
+                        message.extend_from_slice(reply);
+                        if stream.write_all(&message).is_err() { return; }
+                    }
+                });
+            }
+        });
+        grabs
+    }
+
+    #[cfg(feature = "brick")]
+    const SCREEN: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 8, 7];
+
+    /// The pictures in the folder HOME + A fills outside a game.
+    #[cfg(feature = "brick")]
+    fn ui_shots(ui: &Driver) -> Vec<PathBuf> {
+        let Ok(dir) = std::fs::read_dir(ui.card.tmp.join("shots/pocket-ui")) else { return Vec::new() };
+        dir.map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect()
+    }
+
+    #[cfg(feature = "brick")]
+    fn shelf_on(host: &str, settings: &str, kids: bool) -> (Driver, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let mut grabs = None;
+        let ui = Driver::start("home-a", true, |tmp, cmd| {
+            on_host(cmd, host);
+            if !settings.is_empty() { std::fs::write(tmp.join("data/settings.json"), settings).unwrap(); }
+            if kids {
+                let game = tmp.join("gb/Tobu Tobu Girl (World).gb");
+                std::fs::write(tmp.join("data/kids.json"), serde_json::json!({"on": true, "pin": "0000", "games": [game], "theme": "pink", "minutes": 45}).to_string()).unwrap();
+            }
+            let socket = tmp.join("screen.sock");
+            grabs = Some(screen_bridge(&socket));
+            // Any `grim` here would be the wrong way to the screen on these cards; elsewhere HOME + A must not ask for one.
+            let bin = tmp.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            executable(&bin.join("grim"), "#!/bin/sh\nexit 1\n");
+            // A player and its core, so that A has a game to start.
+            std::fs::write(tmp.join("host"), "").unwrap();
+            std::fs::write(tmp.join("gambatte_libretro.so"), "core").unwrap();
+            cmd.env("POCKETUI_HOST_BIN", tmp.join("host")).env("POCKETUI_CORES", tmp).env("POCKETUI_STATES", tmp.join("states"));
+            cmd.env("SWAYSOCK", socket).env("POCKETUI_SCREENSHOTS", tmp.join("shots"))
+                .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+        });
+        (ui, grabs.unwrap())
+    }
+
+    /// HOME + A on the shelf, as the pad sends it (HOME down, A down, A up, HOME up): one picture of the screen on every card
+    /// of our own, no game started by the A and no quick settings opened by HOME. A alone and HOME alone still do their own.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn home_and_a_on_the_shelf_take_one_picture_and_nothing_else() {
+        use std::sync::atomic::Ordering;
+        for (host, layout, a) in [
+            ("paperplane", "", "a"), ("baseos", "", "a"), ("brick-card", "", "a"),
+            // The button printed A is B's role in the other Button layout.
+            ("paperplane", r#","button_layout":"xbox""#, "b"),
+        ] {
+            let at = format!("{host} {layout}");
+            let settings = format!(r#"{{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off"{layout}}}"#);
+            let (mut ui, grabs) = shelf_on(host, &settings, false);
+            ui.sees("Game Boy");
+            // Into the list, where A starts a game.
+            ui.send("a");
+            let list = ui.sees("Tobu Tobu Girl");
+            for shot in 1..=2 {
+                let before = ui.log().matches("screenshot: saved ").count();
+                ui.send(&format!("tbtn 0 home down\ntbtn 0 {a} down\ntbtn 0 {a} up\ntbtn 0 home up"));
+                ui.wait(|d| d.log().matches("screenshot: saved ").count() > before);
+                ui.sees("Screenshot saved");
+                assert_eq!(grabs.load(Ordering::SeqCst), shot, "{at}: one picture each time");
+            }
+            let shots = ui_shots(&ui);
+            assert_eq!(shots.len(), 2, "{at}: {shots:?}");
+            for shot in &shots {
+                let picture = pocket_ui::image::load_png(shot).unwrap();
+                assert_eq!((picture.w, picture.h), (2, 2), "{at}");
+                assert_eq!(picture.px.iter().map(|p| p & 0xffffff).collect::<Vec<_>>(), [0xff0000, 0x00ff00, 0x0000ff, 0x090807], "{at}");
+            }
+            let after = ui.frame();
+            assert!(after.contains("Tobu Tobu Girl") && !after.contains("Brightness"), "{at}: still in the list, no quick settings\nbefore: {list}\nafter: {after}");
+            assert!(!ui.log().contains("test game pid") && !ui.log().contains("launch gb "), "{at}: {}", ui.log());
+            // HOME alone opens the quick settings, A alone starts the game.
+            ui.send("tbtn 0 home down\ntbtn 0 home up");
+            ui.sees("Brightness");
+            ui.send("tbtn 0 home down\ntbtn 0 home up");
+            ui.wait_frame(|f| !f.contains("Brightness"));
+            ui.send("tbtn 0 a down\ntbtn 0 a up");
+            ui.wait(|d| d.log().contains("test game pid"));
+            assert_eq!(grabs.load(Ordering::SeqCst), 2, "{at}");
+        }
+    }
+
+    /// Where another system owns the screen, and in Kids Mode, HOME + A takes no picture: A does what it does alone.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn home_and_a_stay_a_plain_a_in_kids_mode_and_on_other_systems() {
+        for (host, kids) in [("linux", false), ("darkos", false), ("paperplane", true), ("brick-card", true)] {
+            let (mut ui, grabs) = shelf_on(host, "", kids);
+            if !kids {
+                ui.sees("Game Boy");
+                ui.send("a");
+            }
+            ui.sees("Tobu Tobu Girl");
+            ui.send("tbtn 0 home down\ntbtn 0 a down\ntbtn 0 a up\ntbtn 0 home up");
+            ui.wait(|d| d.log().contains("test game pid"));
+            assert_eq!(grabs.load(std::sync::atomic::Ordering::SeqCst), 0, "{host}");
+            assert!(ui_shots(&ui).is_empty(), "{host}");
+        }
+    }
+
+    /// A port in the card's `ports` folder, with PaperPlaneOS's own list of systems or one that names Ports and Game Boy.
+    #[cfg(feature = "brick")]
+    fn ports_card(tmp: &Path, own_list: bool) -> PathBuf {
+        let ports = tmp.join("ports");
+        std::fs::create_dir(&ports).unwrap();
+        let port = ports.join("Example.sh");
+        std::fs::write(&port, "#!/bin/sh\nexit 0\n").unwrap();
+        let list = if own_list {
+            std::fs::read_to_string(format!("{ROOT}/deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/es_systems.cfg")).unwrap()
+                .replace("/storage/roms/", &format!("{}/", tmp.display()))
+        } else {
+            let system = |id: &str, name: &str, ext: &str| format!("<system><name>{id}</name><fullname>{name}</fullname><path>{}</path><extension>{ext}</extension><command>true</command></system>", tmp.join(id).display());
+            format!("<systemList>{}{}</systemList>", system("ports", "Ports", ".sh"), system("gb", "Game Boy", ".gb"))
+        };
+        std::fs::write(tmp.join("es_systems.cfg"), list).unwrap();
+        port
+    }
+
+    /// PaperPlaneOS's own list of systems puts no shelf up for a script in Roms/ports. A list that names Ports does, so the
+    /// walk along the shelves would meet it.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_ports_folder_has_no_shelf_on_paperplane() {
+        for own_list in [true, false] {
+            let mut ui = Driver::start("ports-shelf", true, |tmp, cmd| {
+                on_host(cmd, "paperplane");
+                ports_card(tmp, own_list);
+            });
+            let mut seen = ui.sees("Game Boy");
+            for _ in 0..6 {
+                ui.send("right");
+                seen.push_str(&ui.frame());
+            }
+            assert_eq!(seen.contains("Ports"), !own_list, "the card's own list: {own_list}\n{seen}");
+        }
+    }
+
+    /// A port left in Recent games on PaperPlaneOS says why it doesn't start, before PortMaster's setup or ROCKNIX's
+    /// `runemu.sh` is asked, whatever the list of systems names. On the other hosts the same entry still starts their own way.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_port_starts_everywhere_but_on_paperplane() {
+        for (host, own_list) in [("paperplane", true), ("paperplane", false), ("baseos", false), ("brick-card", false), ("darkos", false), ("linux", false)] {
+            let at = format!("{host}, the card's own list: {own_list}");
+            let mut ui = Driver::start("ports", true, |tmp, cmd| {
+                on_host(cmd, host);
+                let port = ports_card(tmp, own_list);
+                let recent = serde_json::json!([{"system": "ports", "name": "Example", "path": port, "last_played": pocket_ui::recents::now_secs() - 60, "play_secs": 600}]);
+                std::fs::write(tmp.join("data/recents.json"), recent.to_string()).unwrap();
+                // Everything a port start asks for, written down instead of done: `sh` runs PortMaster's setup and the cards'
+                // own helper, `nsenter` goes into dArkOS.
+                let bin = tmp.join("bin");
+                std::fs::create_dir(&bin).unwrap();
+                let asked = tmp.join("asked").display().to_string();
+                executable(&bin.join("sh"), &format!("#!/bin/sh\ncase \"$1\" in *portmaster*) echo \"$*\" >>'{asked}'; exit 0;; esac\nexec /bin/sh \"$@\"\n"));
+                executable(&bin.join("nsenter"), &format!("#!/bin/sh\necho \"nsenter $*\" >>'{asked}'\n"));
+                executable(&tmp.join("runemu.sh"), &format!("#!/bin/sh\necho \"runemu.sh $*\" >>'{asked}'\n"));
+                executable(&tmp.join("pocket-core"), "#!/bin/sh\nexit 0\n");
+                cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+                    .env("POCKETUI_HOST_BIN", tmp.join("pocket-core")).env("POCKETUI_RUNEMU", tmp.join("runemu.sh"))
+                    .env("BRICK_PORTMASTER_HELPER", tmp.join("portmaster-helper"))
+                    .env("DARKOS_LAUNCHER_PID", "1").env("DARKOS_ROOT", tmp)
+                    .env("POCKETUI_TEST_REAL_CORE", "1");
+            });
+            // Home: Continue is the port.
+            ui.sees("Example");
+            ui.send("a");
+            if host == "paperplane" {
+                let said = ui.sees("Ports can't start on this system");
+                assert!(said.contains("The game itself is fine."), "{at}: {said}");
+                assert!(!ui.log().contains("test game pid"), "{at}: {}", ui.log());
+                assert_eq!(std::fs::read_to_string(ui.card.tmp.join("asked")).unwrap_or_default(), "", "{at}");
+                continue;
+            }
+            let port = ui.card.tmp.join("ports/Example.sh").display().to_string();
+            ui.wait(|d| std::fs::read_to_string(d.card.tmp.join("asked")).is_ok_and(|t| t.lines().any(|l| l.contains(&port))));
+            let asked = std::fs::read_to_string(ui.card.tmp.join("asked")).unwrap();
+            let way = asked.lines().find(|l| l.contains(&port)).unwrap();
+            match host {
+                "baseos" | "brick-card" => assert!(way.contains("portmaster-helper run"), "{at}: {asked}"),
+                "darkos" => assert!(way.starts_with("nsenter "), "{at}: {asked}"),
+                _ => assert!(way.starts_with("runemu.sh ") && asked.contains("portmaster-setup.sh"), "{at}: {asked}"),
+            }
+        }
+    }
+
+    /// Runs on when the system starts no thread to write the choice: the player is told, the game still plays as before, and
+    /// the same page saves it once there is a thread. The next start finds what was saved.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_choice_without_a_writer_thread_is_told_and_can_be_saved_again() {
+        // The notice's first line; the rest of it wraps.
+        const REFUSED: &str = "The emulator choice couldn't be saved on the card.";
+        let prepare = |tmp: &Path, cmd: &mut Command| {
+            on_host(cmd, "paperplane");
+            cmd.env("POCKETUI_HOST_BIN", tmp.join("host")).env("POCKETUI_CORES", tmp).env("POCKETUI_SYSTEM_CFG", tmp.join("system.cfg"))
+                .env("POCKETUI_STATES", tmp.join("states"));
+        };
+        // FCEUmm for this game, from Runs on's first row: Right, Save changes, This game.
+        let save = |ui: &mut Driver| {
+            ui.sees("Default (pocket-core · Nestopia)");
+            ui.send("right");
+            ui.sees("pocket-core · FCEUmm");
+            ui.send("down\na\ndown\na");
+        };
+        for again in [false, true] {
+            let mut ui = Driver::start("no-writer-thread", true, |tmp, cmd| {
+                std::fs::create_dir(tmp.join("nes")).unwrap();
+                std::fs::write(tmp.join("nes/Block Demo.nes"), vec![1; 32768]).unwrap();
+                let list = std::fs::read_to_string(format!("{ROOT}/deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/es_systems.cfg")).unwrap();
+                std::fs::write(tmp.join("es_systems.cfg"), list.replace("/storage/roms/", &format!("{}/", tmp.display()))).unwrap();
+                std::fs::remove_dir_all(tmp.join("gb")).unwrap();
+                std::fs::remove_dir_all(tmp.join("segacd")).unwrap();
+                for core in ["nestopia", "fceumm"] { std::fs::write(tmp.join(format!("{core}_libretro.so")), "core").unwrap(); }
+                std::fs::write(tmp.join("host"), "").unwrap();
+                std::fs::write(tmp.join("system.cfg"), "audio.volume=60\n").unwrap();
+                std::fs::write(tmp.join("no-writer-thread"), "").unwrap();
+                prepare(tmp, cmd);
+            });
+            ui.sees("Nintendo");
+            ui.send("a");
+            ui.sees("Block Demo");
+            ui.send("x");
+            ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
+            ui.send("start");
+            ui.sees("Game options");
+            // Down to Runs on, the row whose line asks which emulator plays.
+            for _ in 0..12 {
+                if ui.frame().contains("Which emulator plays this game or this console") { break; }
+                ui.send("down");
+            }
+            ui.send("a");
+            save(&mut ui);
+            ui.sees(REFUSED);
+            assert!(ui.log().contains("no thread to write it"), "{}", ui.log());
+            let cfg = ui.card.tmp.join("system.cfg");
+            assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "audio.volume=60\n");
+            // A closes the notice; the page under it is back on what the file says.
+            ui.send("a");
+            let page = ui.wait_frame(|f| !f.contains(REFUSED));
+            assert!(page.contains("Default (pocket-core · Nestopia)") && page.contains("Not saved."), "{page}");
+            if again {
+                std::fs::remove_file(ui.card.tmp.join("no-writer-thread")).unwrap();
+                ui.send("up");
+                save(&mut ui);
+                ui.wait(|d| d.log().contains("emulator choice: wrote "));
+                let saved = std::fs::read_to_string(&cfg).unwrap();
+                assert!(saved.contains("audio.volume=60\n") && saved.contains("nes[\"Block Demo.nes\"].core=fceumm\n"), "{saved}");
+                ui.restart(prepare);
+                ui.sees("Nintendo");
+                ui.send("a");
+            } else {
+                // Off Runs on, Game options and the card.
+                ui.send("b");
+                ui.wait_frame(|f| f.contains("Game options") && !f.contains("Save changes"));
+                ui.send("b");
+                ui.wait_frame(|f| !f.contains("Game options ·"));
+                ui.send("b");
+            }
+            ui.sees("Block Demo");
+            ui.send("a");
+            ui.wait(|d| d.log().contains("test game pid"));
+            let core = if again { "fceumm" } else { "nestopia" };
+            assert!(ui.log().contains(&format!("(emulator pocket-core, core {core})")), "{core}: {}", ui.log());
+        }
+    }
+
+    #[cfg(feature = "brick")]
+    fn paperplane_game(disabled: bool, player: bool, core: bool) -> Driver {
+        let mut ui = Driver::start("paperplane-game", true, |tmp, cmd| {
+            let bin = tmp.join("pocket-core");
+            if player {
+                executable(&bin, r#"#!/bin/sh
+[ "$1" != --restore-system ] || exit 0
+printf '%s\n' "$@" > "$0.new"
+mv "$0.new" "$0.args"
+exec "$POCKETUI_CORES/run-game"
+"#);
+            }
+            if core { std::fs::write(tmp.join("gambatte_libretro.so"), "fixture").unwrap(); }
+            cmd.env("POCKETUI_HOST", "paperplane").env("POCKETUI_DEVICE", "rg35xx-plus")
+                .env("POCKETUI_HOST_BIN", bin).env("POCKETUI_CORES", tmp)
+                .env("POCKETUI_TEST_REAL_CORE", "1").env("POCKETUI_STATES", tmp.join("states"))
+                .env_remove("POCKETUI_PAPERPLANE_NO_GAMES");
+            if disabled { cmd.env("POCKETUI_PAPERPLANE_NO_GAMES", "1"); }
+        });
+        ui.sees("Game Boy");
+        ui.send("a");
+        ui.sees("Tobu Tobu Girl");
+        ui.send("a");
+        ui
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_launches_game_boy_through_the_card_player() {
+        let mut ui = paperplane_game(false, true, true);
+        assert!(!ui.frame().contains("Games can't start in this preview."));
+        let args = ui.written("pocket-core.args");
+        let dir = ui.card.tmp.display();
+        assert_eq!(args, format!("{dir}/gambatte_libretro.so\n{dir}/gb/Tobu Tobu Girl (World).gb\n--system\ngb\n"));
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_preview_requires_explicit_opt_out() {
+        let mut ui = paperplane_game(true, true, true);
+        assert!(ui.frame().contains("Games can't start in this preview."));
+        assert!(!ui.log().contains("test game pid"));
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_names_the_missing_player() {
+        let mut ui = paperplane_game(false, false, true);
+        assert!(ui.frame().contains("pocket-core (not installed)"));
+        assert!(!ui.log().contains("test game pid"));
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_names_the_missing_core() {
+        let mut ui = paperplane_game(false, true, false);
+        ui.wait(|d| d.log().contains("test game pid") || d.frame().to_lowercase().contains("gambatte"));
+        assert!(!ui.log().contains("test game pid"));
     }
 
     /// Decision of 05.12.2026: on the Brick a new Game Boy Advance game starts on armGBA; one whose Continue

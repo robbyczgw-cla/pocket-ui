@@ -13,9 +13,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::romm::Fetched;
+use crate::romm::{Failure, Fetched};
 
-/// An answer: the HTTP status (0: none came) and the body.
+/// An answer: the HTTP status (0: none came) and the body. Without an answer the body names the reason when the way to
+/// the server knows it ([`Answer::without`]); [`Answer::failure`] reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Answer {
     pub status: u16,
@@ -26,6 +27,33 @@ impl Answer {
     pub fn none() -> Answer {
         Answer::default()
     }
+
+    /// No answer, and why. The status stays 0, so everything that waits for a server that is away goes on waiting.
+    pub fn without(why: Failure) -> Answer {
+        let body = REASONS.iter().find(|(_, f)| *f == why).map_or(&b""[..], |(name, _)| name.as_bytes());
+        Answer { status: 0, body: body.to_vec() }
+    }
+
+    /// What went wrong (`None`: it worked).
+    pub fn failure(&self) -> Option<Failure> {
+        let known = REASONS.iter().find(|(name, _)| self.status == 0 && self.body == name.as_bytes());
+        known.map(|(_, f)| f.clone()).or_else(|| Failure::of_status(self.status))
+    }
+}
+
+/// The reasons for no answer that have words of their own. The names are also `RommHttp.java`'s (`ERR\n<name>`).
+const REASONS: [(&str, Failure); 3] = [("tool", Failure::NoTool), ("name", Failure::UnknownName), ("certificate", Failure::Untrusted)];
+
+/// The server's name wasn't found. Without a network no name is, and then the name isn't what is wrong.
+pub fn name_not_found(online: bool) -> Failure {
+    if online { Failure::UnknownName } else { Failure::Unreachable }
+}
+
+/// Whether there is a way out of this device now. Connecting a UDP socket only looks up the route: nothing is sent.
+pub fn has_route() -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|s| s.connect((Ipv4Addr::new(192, 0, 2, 1), 9))).is_ok()
+        || UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).and_then(|s| s.connect((Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9))).is_ok()
 }
 
 /// The way to the server. `system` gives the platform's; tests answer from a list or a local server.
@@ -167,11 +195,67 @@ fn split_status(out: &[u8]) -> (Vec<u8>, u16) {
 
 pub struct Curl {
     pub user_agent: String,
+    /// Where curl is looked for instead of this process's `PATH` (the tests').
+    path: Option<std::ffi::OsString>,
+    online: fn() -> bool,
 }
 
 impl Curl {
     pub fn new() -> Curl {
-        Curl { user_agent: user_agent() }
+        Curl { user_agent: user_agent(), path: None, online: has_route }
+    }
+
+    /// Only the curl in `path`, with or without a network around it.
+    #[cfg(test)]
+    pub(crate) fn found_in(path: &Path, online: bool) -> Curl {
+        Curl { path: Some(path.into()), online: if online { || true } else { || false }, ..Curl::new() }
+    }
+
+    fn command(&self) -> std::process::Command {
+        let mut cmd = std::process::Command::new("curl");
+        // First, or curl reads the home folder's `.curlrc`: it could switch the certificate check off or write the
+        // token into a trace.
+        cmd.arg("-q").arg("-sS").arg("--connect-timeout").arg(CONNECT.as_secs().to_string()).arg("-A").arg(&self.user_agent);
+        if let Some(path) = &self.path {
+            cmd.env("PATH", path);
+        }
+        cmd
+    }
+
+    /// Why curl couldn't be started.
+    fn not_started(e: &std::io::Error) -> Failure {
+        if e.kind() == std::io::ErrorKind::NotFound { Failure::NoTool } else { Failure::Unreachable }
+    }
+
+    /// The exit codes of curl that say why there was no answer.
+    fn reason(&self, code: Option<i32>) -> Option<Failure> {
+        match code? {
+            6 => Some(name_not_found((self.online)())),
+            60 => Some(Failure::Untrusted),
+            _ => None,
+        }
+    }
+
+    /// Runs one request with `config` on stdin.
+    fn ask(&self, mut cmd: std::process::Command, config: &str) -> Answer {
+        use std::process::Stdio;
+        cmd.args(["-w", "\n%{http_code}", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => return Answer::without(Self::not_started(&e)),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(config.as_bytes());
+        }
+        let Ok(out) = child.wait_with_output() else { return Answer::none() };
+        if let Some(why) = self.reason(out.status.code()) {
+            return Answer::without(why);
+        }
+        let (body, status) = split_status(&out.stdout);
+        if !out.status.success() || status == 0 {
+            return Answer::none();
+        }
+        Answer { status, body }
     }
 }
 
@@ -183,30 +267,12 @@ impl Default for Curl {
 
 impl Net for Curl {
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new("curl");
-        cmd.args(["-sS", "-L", "--max-redirs", "4", "--max-time"])
+        let mut cmd = self.command();
+        cmd.args(["-L", "--max-redirs", "4", "--max-time"])
             .arg(CALL_TIME.as_secs().to_string())
-            .arg("--connect-timeout")
-            .arg(CONNECT.as_secs().to_string())
             .arg("--max-filesize")
-            .arg(MAX_ANSWER.to_string())
-            .arg("-A")
-            .arg(&self.user_agent)
-            .args(["-w", "\n%{http_code}", "-K", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else { return Answer::none() };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(curl_config(method, url, token, json).as_bytes());
-        }
-        let Ok(out) = child.wait_with_output() else { return Answer::none() };
-        let (body, status) = split_status(&out.stdout);
-        if !out.status.success() || status == 0 {
-            return Answer::none();
-        }
-        Answer { status, body }
+            .arg(MAX_ANSWER.to_string());
+        self.ask(cmd, &curl_config(method, url, token, json))
     }
 
     fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
@@ -214,44 +280,20 @@ impl Net for Curl {
     }
 
     fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
-        use std::process::{Command, Stdio};
         let Some(cfg) = Self::upload_config(url, token, fields, field, name, file) else { return Answer::none() };
-        let mut cmd = Command::new("curl");
+        let mut cmd = self.command();
         // No redirects: curl would send the save on to another host too (the plain and Android ways follow a 307/308
         // within the same host only).
-        cmd.args(["-sS", "--max-time"])
-            .arg(CALL_TIME.as_secs().to_string())
-            .arg("--connect-timeout")
-            .arg(CONNECT.as_secs().to_string())
-            .arg("--max-filesize")
-            .arg(MAX_ANSWER.to_string())
-            .arg("-A")
-            .arg(&self.user_agent)
-            .args(["-w", "\n%{http_code}", "-K", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else { return Answer::none() };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(cfg.as_bytes());
-        }
-        let Ok(out) = child.wait_with_output() else { return Answer::none() };
-        let (body, status) = split_status(&out.stdout);
-        if !out.status.success() || status == 0 {
-            return Answer::none();
-        }
-        Answer { status, body }
+        cmd.arg("--max-time").arg(CALL_TIME.as_secs().to_string()).arg("--max-filesize").arg(MAX_ANSWER.to_string());
+        self.ask(cmd, &cfg)
     }
 
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
-        let mut cmd = Command::new("curl");
-        cmd.args(["-sS", "-f", "-L", "--max-redirs", "4", "--connect-timeout"])
-            .arg(CONNECT.as_secs().to_string())
+        let mut cmd = self.command();
+        cmd.args(["-f", "-L", "--max-redirs", "4"])
             .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &STALL.as_secs().to_string()])
-            .arg("-A")
-            .arg(&self.user_agent)
             .args(["-w", "%{http_code}"]);
         if size > 0 {
             cmd.arg("--max-filesize").arg(size.to_string());
@@ -260,7 +302,10 @@ impl Net for Curl {
             cmd.args(["-C", "-"]);
         }
         cmd.arg("-o").arg(part).args(["-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else { return Fetched::Unreachable };
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => return Fetched::without(Self::not_started(&e)),
+        };
         if let Some(mut stdin) = child.stdin.take() {
             // No token (ScreenScraper's pictures, `screenscraper`): no Authorization header at all.
             let _ = stdin.write_all(curl_config("GET", url, Some(token).filter(|t| !t.is_empty()), None).as_bytes());
@@ -276,11 +321,14 @@ impl Net for Curl {
                     }
                     let code = std::str::from_utf8(&out).ok().and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0);
                     progress(len(part));
+                    if let Some(why) = self.reason(status.code()) {
+                        return Fetched::without(why);
+                    }
                     return match status.code() {
                         Some(0) if matches!(code, 200 | 206) => Fetched::Done,
                         Some(0) => Fetched::Status(code),
                         Some(22) => Fetched::Status(code),
-                        Some(6 | 7) => Fetched::Unreachable,
+                        Some(7) => Fetched::Unreachable,
                         Some(28) if len(part) == 0 && code == 0 => Fetched::Unreachable,
                         Some(23) => write_failure(part),
                         // The server can't go on from the middle (no ranges): the next try starts the file anew.
@@ -365,6 +413,27 @@ struct Head {
     range_start: Option<u64>,
 }
 
+/// A host whose name has no address.
+#[derive(Debug)]
+struct NameNotFound(std::io::Error);
+
+impl std::fmt::Display for NameNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "name not found: {}", self.0)
+    }
+}
+
+impl std::error::Error for NameNotFound {}
+
+fn is_unknown_name(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<NameNotFound>())
+}
+
+/// Why [`Plain`] got no answer.
+fn plain_reason(e: &std::io::Error, online: fn() -> bool) -> Failure {
+    if is_unknown_name(e) { name_not_found(online()) } else { Failure::Unreachable }
+}
+
 /// A small HTTP/1.1 client: one connection per request (`Connection: close`), lengths and chunked bodies, redirects
 /// within plain HTTP. Only `http://`; nothing else is ever sent by it.
 pub struct Plain {
@@ -379,7 +448,7 @@ impl Plain {
     fn connect(host: &str, port: u16) -> std::io::Result<std::net::TcpStream> {
         use std::net::ToSocketAddrs;
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address");
-        for addr in (host, port).to_socket_addrs()? {
+        for addr in (host, port).to_socket_addrs().map_err(|e| std::io::Error::other(NameNotFound(e)))? {
             match std::net::TcpStream::connect_timeout(&addr, CONNECT) {
                 Ok(s) => {
                     s.set_read_timeout(Some(STALL))?;
@@ -595,7 +664,10 @@ fn copy_body(head: &Head, r: &mut impl BufRead, out: &mut dyn Write, max: u64, e
 impl Net for Plain {
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
         let started = Instant::now();
-        let Ok((head, mut r)) = self.send_following(method, url, token, json, 0) else { return Answer::none() };
+        let (head, mut r) = match self.send_following(method, url, token, json, 0) {
+            Ok(x) => x,
+            Err(e) => return Answer::without(plain_reason(&e, has_route)),
+        };
         let mut body = Vec::new();
         let ok = copy_body(&head, &mut r, &mut body, MAX_ANSWER, &mut |_| started.elapsed() < CALL_TIME).is_ok();
         if !ok && (200..300).contains(&head.status) {
@@ -611,7 +683,7 @@ impl Net for Plain {
     fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
         let Ok(bytes) = std::fs::read(file) else { return Answer::none() };
         let (content_type, body) = multipart_with_fields(fields, field, name, &bytes);
-        self.post_form(url, token, &content_type, &body).unwrap_or_else(|_| Answer::none())
+        self.post_form(url, token, &content_type, &body).unwrap_or_else(|e| Answer::without(plain_reason(&e, has_route)))
     }
 
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
@@ -620,7 +692,8 @@ impl Net for Plain {
         let (head, mut r) = match self.send_following("GET", url, Some(token), None, have) {
             Ok(x) => x,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidInput) => return Fetched::Unreachable,
-            Err(_) if have == 0 => return Fetched::Unreachable,
+            // A name without an address says more than "it broke", also when there is a part to go on from.
+            Err(e) if have == 0 || is_unknown_name(&e) => return Fetched::without(plain_reason(&e, has_route)),
             Err(_) => return Fetched::Broke,
         };
         let append = head.status == 206 && head.range_start == Some(have) && have > 0;
@@ -653,9 +726,18 @@ impl Net for Plain {
 
 // ---- Android ------------------------------------------------------------------------------------------------------
 
+/// The reason in the Activity's `ERR\n<why>`.
+fn bridge_reason(reply: &str, online: fn() -> bool) -> Failure {
+    match reply.strip_prefix("ERR\n").and_then(|why| REASONS.iter().find(|(name, _)| *name == why)) {
+        Some((_, Failure::UnknownName)) => name_not_found(online()),
+        Some((_, why)) => why.clone(),
+        None => Failure::Unreachable,
+    }
+}
+
 /// What the Activity answers: `OK\n<status>\n<body>`, or `ERR\n<why>` when nothing came back.
 pub fn parse_bridge(reply: &str) -> Answer {
-    let Some(rest) = reply.strip_prefix("OK\n") else { return Answer::none() };
+    let Some(rest) = reply.strip_prefix("OK\n") else { return Answer::without(bridge_reason(reply, has_route)) };
     let (status, body) = rest.split_once('\n').unwrap_or((rest, ""));
     match status.trim().parse::<u16>() {
         Ok(status) if status > 0 => Answer { status, body: body.as_bytes().to_vec() },
@@ -769,7 +851,7 @@ impl Net for AndroidNet {
         match reply.as_deref() {
             Ok("OK") => Fetched::Done,
             Ok(r) if r.starts_with("HTTP ") => Fetched::Status(r[5..].trim().parse().unwrap_or(0)),
-            Ok("ERR\nunreachable") => Fetched::Unreachable,
+            Ok(r @ ("ERR\nunreachable" | "ERR\nname" | "ERR\ncertificate")) => Fetched::without(bridge_reason(r, has_route)),
             Ok("ERR\nstopped") => Fetched::Stopped,
             Ok("ERR\nnospace") => Fetched::NoSpace,
             Ok("ERR\nwrite") => Fetched::CantWrite,
@@ -862,6 +944,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each way to the server through a curl that ends with `exit` (None: there is no curl): what the player is told.
+    fn told(exit: Option<i32>, online: bool) -> String {
+        let dir = crate::testutil::TestDir::new("romm-curl");
+        if let Some(code) = exit {
+            // As the real one: no answer is the status 000.
+            crate::testutil::write_executable(&dir.join("curl"), format!("#!/bin/sh\nprintf '\\n000'\nexit {code}\n"));
+        }
+        let save = dir.join("save.srm");
+        std::fs::write(&save, b"level 3").unwrap();
+        let net = Curl::found_in(&dir.join(""), online);
+        let call = net.call("GET", "https://romm.example/api/heartbeat", Some("tok"), None);
+        let upload = net.upload("https://romm.example/api/saves", "tok", "saveFile", "Golden Sun.srm", &save);
+        assert_eq!((call.status, upload.status), (0, 0), "curl {exit:?}: never taken for an answer");
+        let part = dir.join("game.part");
+        let fetched = match net.fetch("https://romm.example/game", "tok", &part, 9, &AtomicBool::new(false), &|_| ()) {
+            Fetched::Unreachable => Failure::Unreachable,
+            Fetched::Unanswered(why) => why,
+            other => panic!("curl {exit:?}: {other:?}"),
+        };
+        let whys = [call.failure().unwrap(), upload.failure().unwrap(), fetched];
+        assert!(whys.iter().all(|f| *f == whys[0] && f.no_answer()), "curl {exit:?}: every way says the same: {whys:?}");
+        whys[0].words()
+    }
+
+    #[test]
+    fn no_answer_says_what_the_player_can_do() {
+        let as_ever = "Can't reach your RomM server. Check Wi-Fi and that the server is on.";
+        assert_eq!(told(None, true), "This system has no secure download tool, so RomM can't connect.");
+        assert_eq!(told(Some(6), true), "That name wasn't found on your network. Try the server's IP address.");
+        assert_eq!(told(Some(6), false), as_ever, "without a network no name is found");
+        assert_eq!(told(Some(60), true), "Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.");
+        for code in [7, 28] {
+            assert_eq!(told(Some(code), true), as_ever, "curl {code}");
+        }
+    }
+
+    /// The plain client (Android at home) knows a name without an address too (RFC 6761: `.invalid` never has one).
+    #[test]
+    fn a_name_nobody_knows_is_told_from_a_server_that_is_off() {
+        let plain = Plain::new();
+        let unknown = plain.send("GET", "http://romm.invalid/", None, None, 0).err().unwrap();
+        assert_eq!(plain_reason(&unknown, || true), Failure::UnknownName);
+        assert_eq!(plain_reason(&unknown, || false), Failure::Unreachable);
+        // A port that was just given back: nobody listens there.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let off = plain.send("GET", &format!("http://127.0.0.1:{port}/"), None, None, 0).err().unwrap();
+        assert_eq!(plain_reason(&off, || true), Failure::Unreachable);
+        // A download that goes on from its part says it as well, and the part stays as it is.
+        let dir = crate::testutil::TestDir::new("romm-resume-name");
+        let part = dir.join("game.part");
+        std::fs::write(&part, b"half").unwrap();
+        let go = |url: &str| plain.fetch(url, "tok", &part, 9, &AtomicBool::new(false), &|_| ());
+        assert_eq!(go("http://romm.invalid/game"), Fetched::without(name_not_found(has_route())));
+        assert_eq!(go(&format!("http://127.0.0.1:{port}/game")), Fetched::Broke);
+        assert_eq!(std::fs::read(&part).unwrap(), b"half");
+    }
+
+    /// A `.curlrc` in the home folder changes none of the three requests. This one would write every header into a file.
+    #[test]
+    fn a_curlrc_at_home_never_reaches_the_requests() {
+        use crate::testutil::{HttpMock, Reply};
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("curl")).find(|c| c.is_file()).expect("this test needs a curl");
+        let dir = crate::testutil::TestDir::new("romm-curlrc");
+        let (home, bin, trace) = (dir.join("home"), dir.join("bin"), dir.join("trace"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(home.join(".curlrc"), format!("trace-ascii = \"{}\"\n", trace.display())).unwrap();
+        // The real curl, at home in that folder.
+        let there = bin.join("curl");
+        crate::testutil::write_executable(&there, format!("#!/bin/sh\nunset CURL_HOME XDG_CONFIG_HOME\nHOME='{}'\nexport HOME\nexec '{}' \"$@\"\n", home.display(), real.display()));
+        let mock = HttpMock::new(vec![("/ask".into(), Reply::ok(b"{}".to_vec())), ("/save".into(), Reply::ok(b"{}".to_vec())), ("/game".into(), Reply::ok(b"rom".to_vec()))]);
+        assert!(std::process::Command::new(&there).args(["-sS", &format!("{}/ask", mock.url)]).output().unwrap().status.success());
+        assert!(trace.is_file(), "curl reads that file when nothing keeps it from it");
+        std::fs::remove_file(&trace).unwrap();
+
+        let net = Curl::found_in(&bin, true);
+        assert_eq!(net.call("GET", &format!("{}/ask", mock.url), Some("tok"), None), Answer { status: 200, body: b"{}".to_vec() });
+        let part = dir.join("game.part");
+        assert_eq!(net.fetch(&format!("{}/game", mock.url), "tok", &part, 3, &AtomicBool::new(false), &|_| ()), Fetched::Done);
+        assert_eq!(std::fs::read(&part).unwrap(), b"rom");
+        assert_eq!(net.upload(&format!("{}/save", mock.url), "tok", "saveFile", "Golden Sun.srm", &part).status, 200);
+        assert_eq!(mock.asked(), 4);
+        assert!(!trace.exists(), "a request wrote its headers where .curlrc said");
+    }
+
+    /// The names are Java's (`RommHttp.why`, scripts/android/test/RommHttpTest.java).
+    #[test]
+    fn the_bridges_reasons_are_the_same() {
+        assert_eq!(bridge_reason("ERR\nname", || true), Failure::UnknownName);
+        assert_eq!(bridge_reason("ERR\nname", || false), Failure::Unreachable);
+        assert_eq!(bridge_reason("ERR\ncertificate", || true), Failure::Untrusted);
+        assert_eq!(parse_bridge("ERR\ncertificate").failure(), Some(Failure::Untrusted));
+        for other in ["ERR\nunreachable", "ERR\ntoo many redirects", "ERR\n", ""] {
+            assert_eq!(bridge_reason(other, || true), Failure::Unreachable, "{other:?}");
+        }
+        // A server's own answer is never read as one of our reasons.
+        assert_eq!(Answer { status: 200, body: b"certificate".to_vec() }.failure(), None);
+        assert_eq!(Answer { status: 502, body: b"name".to_vec() }.failure(), Some(Failure::Server(502)));
     }
 
     #[test]

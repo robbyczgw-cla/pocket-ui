@@ -175,6 +175,9 @@ Errors show up in plain English right on the RomM page or when a download can't 
 | What you see | What to do |
 |---|---|
 | Can't reach your RomM server | Check Wi-Fi, make sure the server is running and double-check the address. |
+| That name wasn't found on your network | Check the spelling of the name. If your server's address starts with `http://`, its IP address works too, like `192.0.2.10:8080`. For `https://`, keep the name the certificate was made for. |
+| Your server's certificate isn't trusted here | Check that the date and time are right and that you typed the name the certificate was made for. The server also has to send its whole certificate chain, and the chain has to end at an authority this system trusts. Keep `https://`: without it, your sign-in crosses the network unprotected. |
+| This system has no secure download tool | The system on this card was built without curl. Install a system or pocket-ui version that includes it. |
 | That address answers, but not as a RomM server | Something else answered at that address (a router or another app). Check the port. |
 | RomM doesn't accept this Pocket any more | The Pocket's token was revoked in RomM. Pair it again. |
 | This RomM is older than 5.0 | Use **Pair with a code** instead. |

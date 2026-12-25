@@ -9590,6 +9590,8 @@ fn romm_words(f: &pocket_ui::romm::Failure) -> String {
     use pocket_ui::romm::Failure as F;
     match f {
         F::Unreachable => t("Can't reach your RomM server"),
+        F::UnknownName => t("Server not found. Try its IP address"),
+        F::Untrusted => t("Untrusted certificate. Check the clock"),
         F::SignedOut | F::NoAccess => t("RomM did not take the sign-in in romm.json"),
         F::NotRomm => t("That address is not a RomM server"),
         F::NoRoom(_) => t("Not enough free space on the card"),
@@ -14964,6 +14966,57 @@ mod tests {
         // B returns cleanly to Settings > Games & player on Row::Romm.
         assert!(app.key(Key::B));
         assert_eq!(app.screen, Screen::Settings(cat, row));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A download that got no answer says why in the game's own row, in every language the mini offers: never in another
+    /// language's words, and the game's name stays whole beside it on both screens, in both letters and sizes.
+    #[test]
+    fn a_failed_download_says_why_in_every_language_beside_the_games_name() {
+        use crate::settings::{Style, TextSize};
+        use pocket_ui::romm::Failure;
+        use std::sync::{Arc, Mutex};
+        let _lang = pocket_ui::i18n::for_this_thread(pocket_ui::i18n::Lang::En);
+        let d = temp("romm-why");
+        let mut app = App::new(gba_card(&d, &["Golden Sun"]), &d.join("data"));
+        let game = crate::romm::Remote { id: 2, system: "gba".into(), file: "Mother 3.gba".into(), name: "Mother 3".into(), size: 1 << 20, md5: None };
+        *app.romm.list.lock().unwrap() = Some(crate::romm::List { games: vec![game.clone()], skipped: 0 });
+        *app.romm.status.lock().unwrap() = crate::romm::Status::Ready { synced: None };
+        app.romm.config = Some(crate::romm::Config { server: "http://192.0.2.10:8080".into(), auth: crate::romm::Auth::Token("rmm_x".into()) });
+        app.screen = Screen::Romm(1);
+        let mut seen = std::collections::HashSet::new();
+        for lang in words::CHOICES.into_iter().flatten() {
+            let _l = pocket_ui::i18n::for_this_thread(lang);
+            words::set(lang);
+            for why in [Failure::UnknownName, Failure::Untrusted] {
+                let line = romm_words(&why);
+                assert!(seen.insert(line.clone()), "{lang:?} {why:?} is said in another language: {line}");
+                for (w, h) in [(W, H), (640, 480)] {
+                    app.set_screen(w, h);
+                    for style in [Style::Retro, Style::Barlow] {
+                        for size in [TextSize::Normal, TextSize::Large] {
+                            app.settings.style = style;
+                            app.settings.text_size = size;
+                            app.restyle();
+                            let what = format!("{lang:?} {w}x{h} {style:?} {size:?}: {line}");
+                            app.romm.download = None;
+                            let before = painted_at(&mut app);
+                            app.romm.download = Some(crate::romm::Download { game: game.clone(), progress: Default::default(), result: Arc::new(Mutex::new(Some(Err(why.clone())))) });
+                            let after = painted_at(&mut app);
+                            // The chosen row, from the page's own measures: the name's pixels stay, the words right of it change.
+                            let (left, top) = (app.s(LEFT) + app.s(6), app.s(110) + app.s(52));
+                            let px = app.px(25);
+                            let end = left + app.text.width(Face::Title, px, "Mother 3");
+                            let changed: Vec<i32> = (0..app.h).flat_map(|y| (0..app.w).map(move |x| (x, y))).filter(|(x, y)| before[(y * app.w + x) as usize] != after[(y * app.w + x) as usize]).inspect(|(_, y)| assert!((top..top + app.s(52)).contains(y), "{what}: something else on the page moved")).map(|(x, _)| x).collect();
+                            let first = *changed.iter().min().unwrap_or_else(|| panic!("{what}: not on the page"));
+                            assert!(first > end, "{what}: runs into the game's name, {first} is left of {end}");
+                            assert_eq!(edges_clear(&after, app.w, app.h, &wall_of(&app)[..]), None, "{what}: something at the picture's edge");
+                        }
+                    }
+                }
+            }
+        }
+        words::set(pocket_ui::i18n::Lang::En);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

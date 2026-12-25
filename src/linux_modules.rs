@@ -650,11 +650,15 @@ pub mod darkos;
 #[cfg(feature = "brick")]
 pub mod baseos;
 #[cfg(feature = "brick")]
+pub mod paperplane;
+#[cfg(feature = "brick")]
 pub mod brick_gl;
 #[cfg(feature = "brick")]
 pub mod brick_gbm;
 #[cfg(feature = "brick")]
 pub mod brick_gpu;
+#[cfg(feature = "brick")]
+pub mod brick_dmabuf;
 #[cfg(feature = "brick")]
 pub mod brick_gles;
 #[cfg(feature = "brick")]

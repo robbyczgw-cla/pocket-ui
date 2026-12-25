@@ -1,0 +1,19 @@
+#!/bin/sh
+# Screenshot shim for pocket-fb IPC (`grim -t png -` or `grim FILE`).
+FB=${BRICK_FB:-$(dirname "$0")/../../../bin/pocket-fb}
+SOCK=${SWAYSOCK:-}
+out=-
+while [ $# -gt 0 ]; do
+  case $1 in
+    -t|-s|-g|-o|-l|-c) shift ;;
+    -*) ;;
+    *) out=$1 ;;
+  esac
+  shift
+done
+[ -n "$SOCK" ] && [ -x "$FB" ] || exit 1
+tmp=${BRICK_GRIM_TMP:-${XDG_RUNTIME_DIR:-/tmp}}/grim-$$.png
+rm -f "$tmp"
+"$FB" --ipc-send "$SOCK" "pocket_grab $tmp" >/dev/null 2>&1 || { rm -f "$tmp"; exit 1; }
+[ -s "$tmp" ] || { rm -f "$tmp"; exit 1; }
+if [ "$out" = - ]; then cat "$tmp"; rm -f "$tmp"; else mv "$tmp" "$out"; fi

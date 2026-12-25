@@ -47,7 +47,18 @@ impl App {
 
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         self.box_key.disarm();
+        #[cfg(all(feature = "brick", target_os = "linux"))]
+        if pocket_ui::paperplane::host() && std::env::var("POCKETUI_PAPERPLANE_NO_GAMES").as_deref() == Ok("1") {
+            self.toast = Some((pocket_ui::i18n::tr("Games can't start in this preview."), std::time::Instant::now()));
+            return;
+        }
         if self.pending_launch.is_some() { return; }
+        // Before anything is prepared for it: a port left in Recent games, or in a list of the player's own.
+        if system == "ports" && !pocket_ui::ports::can_start() {
+            println!("launch refused: no ports on this system, not starting {}", path.display());
+            self.notice = Some(Notice::new(pocket_ui::ports::CANT_START));
+            return;
+        }
         // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
         // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`).
         if self.save_backup.importing() {
@@ -81,6 +92,12 @@ impl App {
         let system = sys.own_id(&path).to_string();
         // Android (a phone, `play_route`): our player is always there, it is the APK's.
         let host = std::path::Path::new(super::host_bin()).exists() || pocket_ui::play_route::phone().is_some();
+        // A UI-only card has no external launcher to fall back to.
+        #[cfg(all(feature = "brick", target_os = "linux"))]
+        if pocket_ui::paperplane::host() && !host {
+            self.notice = Some(Notice::new(format!("{} (not installed)", pocket_ui::emu_choice::POCKET_CORE)));
+            return;
+        }
         // The route, and a saved choice it had to pass over: said at the start, never kept quiet (`swap_note`).
         // A one-shot BaseOS native PICO-8 failure retry for a normal cart resolves directly to full hosted FAKE-08.
         let (resolved, dropped) = if let Some(forced) =
@@ -419,6 +436,10 @@ fn prepare_with_external_check(
     }
     if let Some(msg) = pocket_ui::library_cache::missing_game(name, path) { return (Outcome::Missing(msg), fan(false)); }
     if let Some(msg) = pocket_ui::library_cache::empty_game(name, path) { return (Outcome::Empty(msg), fan(false)); }
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    if hosted && pocket_ui::paperplane::host() && !pocket_ui::store::core_path(core).is_file() {
+        return (Outcome::Empty(pocket_ui::fallback::core_missing_here(name, core)), fan(false));
+    }
     pocket_ui::trace::step("launch files checked");
     #[cfg(target_os = "linux")]
     {
@@ -523,6 +544,162 @@ fn platform_note(system: &str, path: &std::path::Path, emulator: &str, core: &st
         mode7_without_core: &mode7,
     };
     pocket_ui::swap_note::platform(system, &pocket_ui::emu_choice::Runner::new(emulator, core), from, &here)
+}
+
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+mod paperplane_bundle_tests {
+    use super::*;
+    use super::super::app_emu_choice::{inputs_for, installed_here, resolve_noting_with};
+    use pocket_ui::emu_choice::{self, Cfg, Runner, POCKET_CORE};
+    use pocket_ui::emu_choice_page::{Action, EmuChoicePage, Row, Subject};
+    use pocket_ui::pad::Button;
+    use pocket_ui::library::System;
+    use std::path::{Path, PathBuf};
+
+    const BUNDLE: &str = "PAPERPLANE_TEST_BUNDLE";
+    const DIR: &str = "PAPERPLANE_TEST_DIR";
+    /// The first core of a console with two in the card's own list, and the other one.
+    const PAIRS: [(&str, &str, &str); 6] = [("nes", "nestopia", "fceumm"), ("dreamcast", "flycast", "nodosumi"), ("gba", "gpsp", "mgba"),
+        ("n64", "mupen64plus_next", "parallel_n64"), ("megadrive", "genesis_plus_gx", "picodrive"), ("saturn", "yabasanshiro", "yabause")];
+
+    fn page(sys: &System, game: &Path, cfg: &Path) -> EmuChoicePage {
+        let i = inputs_for(sys, Some(game), true, false);
+        let subject = Subject {
+            system: sys.name.clone(), system_name: sys.fullname.clone(),
+            game: Some(("Game".into(), game.file_name().unwrap().to_str().unwrap().into())),
+            emulators: sys.emulators.clone(), phone: None, pocket_core: i.pocket_core.map(str::to_string), pocket_cores: i.pocket_cores,
+            default_override: i.default_override.map(|(e, c)| (e.to_string(), c.to_string())), file_ok: i.file_ok, fell_back: i.fell_back,
+        };
+        EmuChoicePage::new(subject, Cfg::read(cfg), Cfg::default(), |r| installed_here(r, &sys.name))
+    }
+
+    /// Every core Right reaches from the default.
+    fn offered(mut page: EmuChoicePage) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..12 {
+            page.press(Button::Right, super::super::CONFIRM, super::super::CANCEL);
+            if page.runner.is_pocket_core() && !seen.contains(&page.runner.core) { seen.push(page.runner.core.clone()); }
+        }
+        seen
+    }
+
+    /// What the next start plays with `cfg` on the card, and why it doesn't start, if it doesn't.
+    fn start(sys: &System, game: &Path, cfg: &Path, data: &Path) -> (String, Option<String>) {
+        emu_choice::set_cached(Cfg::choices_only(&std::fs::read_to_string(cfg).unwrap_or_default()));
+        let (resolved, _) = resolve_noting_with(sys, Some(game), inputs_for(sys, Some(game), true, false));
+        assert_eq!(resolved.runner.emulator, POCKET_CORE);
+        let core = resolved.runner.core;
+        let run = frozen::Game { system: sys.name.clone(), path: game.into(), emulator: POCKET_CORE.into(), core: core.clone(), mark: None, patches: Vec::new() };
+        let outcome = prepare_with_external_check("Game", &run, data, false, false, false, false, Vec::new(), None, None, (resolved.from, None),
+            |_| pocket_ui::perf_fan::FanKeeper::system(), |_, _| None, false).0;
+        match outcome {
+            Outcome::Ready { .. } => (core, None),
+            Outcome::Empty(why) => (core, Some(why)),
+            _ => panic!("{} on {core}: neither started nor said why", sys.name),
+        }
+    }
+
+    /// The card's own list of systems with a full, a one-sided and an empty core package, from Runs on through system.cfg to
+    /// the start: only cores that are there are offered, what was saved plays, and a saved core that went is named instead
+    /// of swapped (its moments belong to it).
+    #[test]
+    fn runs_on_offers_only_the_cores_in_the_package() {
+        let dir = pocket_ui_test_dir();
+        let list = include_str!("../deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/es_systems.cfg");
+        for (bundle, first, other) in [("full", true, true), ("first", true, false), ("other", false, true), ("empty", false, false)] {
+            let at = dir.path().join(bundle);
+            let cores = at.join("cores");
+            std::fs::create_dir_all(&cores).unwrap();
+            for (system, a, b) in PAIRS {
+                for core in [first.then_some(a), other.then_some(b)].into_iter().flatten() {
+                    std::fs::write(cores.join(format!("{core}_libretro.so")), b"core").unwrap();
+                }
+                std::fs::create_dir_all(at.join("roms").join(system)).unwrap();
+                std::fs::write(at.join("roms").join(system).join(game_name(system)), vec![1; 32768]).unwrap();
+            }
+            std::fs::create_dir_all(at.join("states/gba")).unwrap();
+            std::fs::write(at.join("roms/gba/Played.gba"), vec![1; 32768]).unwrap();
+            // mGBA's moment: no gpSP header.
+            std::fs::write(at.join("states/gba/Played.pstate.auto"), vec![7u8; 397_888]).unwrap();
+            std::fs::write(at.join("es_systems.cfg"), list.replace("/storage/roms", at.join("roms").to_str().unwrap())).unwrap();
+            crate::hosts::check_hosts_with(|cmd, _| {
+                cmd.env(BUNDLE, bundle).env(DIR, &at).env("POCKETUI_CORES", &cores).env("POCKETUI_STATES", at.join("states"));
+            }, |host| if host == "paperplane" { check() });
+        }
+    }
+
+    fn pocket_ui_test_dir() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("pocketui-bundles-").tempdir().unwrap()
+    }
+
+    fn game_name(system: &str) -> &'static str {
+        match system { "nes" => "Game.nes", "dreamcast" | "saturn" => "Game.chd", "gba" => "Game.gba", "n64" => "Game.z64", _ => "Game.md" }
+    }
+
+    fn check() {
+        let (bundle, at) = (std::env::var(BUNDLE).unwrap(), PathBuf::from(std::env::var_os(DIR).unwrap()));
+        let systems = pocket_ui::library::load(&at.join("es_systems.cfg")).unwrap();
+        let (first, other) = (matches!(&*bundle, "full" | "first"), matches!(&*bundle, "full" | "other"));
+        let data = at.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        for (system, a, b) in PAIRS {
+            let sys = systems.iter().find(|s| s.name == system).unwrap();
+            let game = at.join("roms").join(system).join(game_name(system));
+            let file = game.file_name().unwrap().to_str().unwrap();
+            let cfg = at.join(format!("{system}.cfg"));
+            let what = format!("{system} with the {bundle} package");
+            let here: Vec<&str> = [first.then_some(a), other.then_some(b)].into_iter().flatten().collect();
+
+            // Without a choice: the usual core, or the one that plays the same games.
+            let (usual, refused) = start(sys, &game, &cfg, &data);
+            assert_eq!(refused.is_none(), here.contains(&usual.as_str()), "{what}: {usual}, {refused:?}");
+            if let Some(why) = &refused { assert!(why.contains(&usual), "{what}: {why}"); }
+
+            // Runs on: every core that is there and no other; the default stands first either way.
+            let mut found = offered(page(sys, &game, &cfg));
+            found.retain(|core| *core != usual);
+            assert_eq!(found, here.iter().copied().filter(|core| *core != usual).collect::<Vec<_>>(), "{what}");
+
+            // Each of them saved for the game, read back from the file as after a restart, and started.
+            for core in &found {
+                let mut open = page(sys, &game, &cfg);
+                while open.runner.core != *core { open.press(Button::Right, super::super::CONFIRM, super::super::CANCEL); }
+                while open.row() != Row::Save { open.press(Button::Down, super::super::CONFIRM, super::super::CANCEL); }
+                open.press(super::super::CONFIRM, super::super::CONFIRM, super::super::CANCEL);
+                open.press(Button::Down, super::super::CONFIRM, super::super::CANCEL);
+                let Action::Save { edits, .. } = open.press(super::super::CONFIRM, super::super::CONFIRM, super::super::CANCEL) else { panic!("{what}: not saved") };
+                assert!(edits.iter().all(|(k, _)| k.contains(file)), "{what}, for this game: {edits:?}");
+                emu_choice::write_here(&edits, &cfg).unwrap();
+                assert_eq!(start(sys, &game, &cfg, &data), (core.clone(), None), "{what}, saved");
+                std::fs::remove_file(&cfg).unwrap();
+            }
+
+            // Saved while it was there, gone now: the page says so, and the start names it instead of taking another.
+            for core in [a, b].into_iter().filter(|core| !here.contains(core) && *core != usual) {
+                std::fs::write(&cfg, format!("{system}.emulator=pocket-core\n{system}.core={core}\n")).unwrap();
+                let open = page(sys, &game, &cfg);
+                assert_eq!(open.runner, Runner::new(POCKET_CORE, core), "{what}");
+                // The console's choice is what a game without its own starts with: the default of the game's page.
+                assert!(open.describe(Row::RunsOn)[1].starts_with("Not installed on this Pocket"), "{what}: {:?}", open.describe(Row::RunsOn));
+                std::fs::write(&cfg, format!("{system}[\"{file}\"].emulator=pocket-core\n{system}[\"{file}\"].core={core}\n")).unwrap();
+                let open = page(sys, &game, &cfg);
+                assert_eq!(open.value(Row::RunsOn), format!("pocket-core · {} (not installed)", emu_choice::core_label(core)), "{what}");
+                let (played, why) = start(sys, &game, &cfg, &data);
+                assert_eq!(played, core, "{what}");
+                assert!(why.as_ref().is_some_and(|w| w.contains(core)), "{what}: {why:?}");
+                std::fs::remove_file(&cfg).unwrap();
+            }
+        }
+        // Game Boy Advance on this chip: a new game takes gpSP where it is, one with mGBA's moment stays with mGBA, and
+        // without mGBA it says so rather than hand the moment to gpSP.
+        let gba = systems.iter().find(|s| s.name == "gba").unwrap();
+        let none = at.join("none.cfg");
+        let (fresh, _) = start(gba, &at.join("roms/gba/Game.gba"), &none, &data);
+        assert_eq!(fresh, if first { "gpsp" } else { "mgba" }, "{bundle}");
+        let (played, why) = start(gba, &at.join("roms/gba/Played.gba"), &none, &data);
+        assert_eq!((played.as_str(), why.is_none()), ("mgba", other), "{bundle}: {why:?}");
+        assert_eq!(std::fs::read(at.join("states/gba/Played.pstate.auto")).unwrap(), vec![7u8; 397_888], "{bundle}: the moment stays");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

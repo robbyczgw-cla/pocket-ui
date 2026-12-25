@@ -579,7 +579,7 @@ impl App {
             let ready = match path {
                 DrawPath::Gl { ready } => ready,
                 DrawPath::Soft => match (self.last_frame.as_ref(), self.boot_wait.as_mut()) {
-                    (None, _) => false,
+                    (None, _) => self.brick_on_gpu(),
                     (Some(frame), Some(wait)) => {
                         wait.see(frame_lit(frame), Instant::now());
                         true
@@ -668,6 +668,14 @@ impl App {
         self.quiet_picture = self.hud.quiet();
         #[cfg(feature = "brick")] self.sync_brick_direct();
         #[cfg(feature = "brick")] if self.brick_gles.as_ref().is_some_and(|h| h.direct()) { self.brick_direct_show(); return; }
+        // The bridge has the picture already (`BrickGles::on_gpu`): its settings and what is over it still go out from here.
+        #[cfg(feature = "brick")]
+        if self.soft.is_some() && self.brick_on_gpu() {
+            self.sync_brick_picture();
+            self.picture_out(DrawPath::Soft);
+            self.sync_brick_hud();
+            return;
+        }
         if self.soft.is_some() && self.last_frame.is_some() {
             #[cfg(feature = "brick")]
             {
@@ -1218,6 +1226,11 @@ impl App {
             Some(h) => {
                 let seen_before = h.frames_seen();
                 h.hold_off(self.dark || self.hold || self.crt_on);
+                if let Some(soft) = self.soft.as_ref().filter(|_| h.wants_window()) {
+                    h.offer(soft.window(), self.brick_picture.asked.then_some(self.brick_picture.on), self.shown_at.is_some());
+                }
+                let look = &self.hud.look;
+                h.set_gain(if pocket_ui::soft_screen::tinted(look) { look.multipliers() } else { pocket_ui::brick_gl::NO_GAIN });
                 let out = h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height));
                 tick_resume_on_hw_frame(&mut self.resume_in, h.frames_seen() > seen_before);
                 self.rendered |= h.frames_seen() > 0;
@@ -1225,7 +1238,7 @@ impl App {
             }
             None => frame,
         };
-        if frame.is_some() {
+        if frame.is_some() || self.brick_on_gpu() {
             let shown_before = std::mem::replace(&mut self.last_frame, frame);
             self.core.recycle(shown_before, Vec::new());
         }
@@ -1361,6 +1374,14 @@ impl App {
     /// Brick, where `gfx.hw` stays empty). Run-ahead, Earlier's in-play captures and Pixel Path treat both alike.
     fn hw_rendered(&self) -> bool {
         core_renders_in_gl(self.gfx.as_ref().is_some_and(|g| g.hw.is_some()), self.uses_brick_gles())
+    }
+
+    /// The newest picture went to the bridge in GPU memory: `last_frame` is empty then, `hw_snapshot` reads it.
+    fn brick_on_gpu(&self) -> bool {
+        #[cfg(feature = "brick")]
+        { self.brick_gles.as_ref().is_some_and(|h| h.on_gpu()) }
+        #[cfg(not(feature = "brick"))]
+        { false }
     }
 
     fn uses_brick_gles(&self) -> bool {
@@ -2869,6 +2890,10 @@ impl App {
                     if woke.was_sleeping {
                         #[cfg(feature = "brick")]
                         self.ex.dark(false);
+                        #[cfg(feature = "brick")]
+                        if let Some(h) = self.brick_gles.as_mut() {
+                            h.awake();
+                        }
                         // Woken into the pause menu on BaseOS: the stream stays closed for the menu's sounds until resume.
                         #[cfg(feature = "brick")]
                         if let Some(a) = &self.audio {
@@ -3198,6 +3223,14 @@ impl ApplicationHandler for App {
             self.publish_status(Some(Quit::Save));
             pocket_ui::fast_switch::mark("exit save done");
             el.exit();
+        }
+    }
+
+    /// The window's connection ends with the event loop: what the bridge has of a 3D core's pictures goes back before that.
+    #[cfg(feature = "brick")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(h) = self.brick_gles.as_mut() {
+            h.end_handover();
         }
     }
 
@@ -4367,14 +4400,15 @@ impl App {
             return;
         }
         #[cfg(feature = "brick")]
-        if self.brick_picture.on && self.last_frame.is_some() {
+        if self.brick_picture.on && (self.last_frame.is_some() || self.brick_on_gpu()) {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_preview(seq, (sw, sh), (w, h)) {
                 println!("preview {seq}: {w}x{h} by the bridge's GPU in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
                 return;
             }
         }
-        let Some(frame) = self.last_frame.as_ref() else {
+        let read = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
+        let Some(frame) = self.last_frame.as_ref().or(read.as_ref()) else {
             println!("preview {seq}: no picture of the game yet");
             return;
         };
@@ -4410,14 +4444,15 @@ impl App {
         // With the GPU's picture path the bridge draws the background with the shaders and the frame (a Picture choice just made shows
         // behind the menu at once); the settings go out first.
         #[cfg(feature = "brick")]
-        if self.brick_picture.on && self.last_frame.is_some() {
+        if self.brick_picture.on && (self.last_frame.is_some() || self.brick_on_gpu()) {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_shot(seq, sw, sh) {
                 println!("menu shot {seq}: {sw}x{sh} by the bridge's GPU in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
                 return;
             }
         }
-        let Some(frame) = self.last_frame.as_ref() else { return };
+        let read = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
+        let Some(frame) = self.last_frame.as_ref().or(read.as_ref()) else { return };
         let mut px = vec![0u32; sw as usize * sh as usize];
         #[cfg(not(feature = "brick"))]
         let rect = {
@@ -4533,6 +4568,9 @@ impl App {
         if !took {
             println!("brick picture: the bridge took no settings, back to the CPU copy");
             bp.on = false;
+            if let Some(h) = self.brick_gles.as_mut() {
+                h.picture_refused();
+            }
         }
     }
 

@@ -214,6 +214,8 @@ pub fn expected_public_channel(android: bool, brick: bool, darkos: bool, baseos:
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn current_expected_public_channel() -> &'static str {
     #[cfg(feature = "brick")]
+    if crate::paperplane::host() { return ""; }
+    #[cfg(feature = "brick")]
     let brick = crate::device::brick();
     #[cfg(not(feature = "brick"))]
     let brick = false;
@@ -292,7 +294,7 @@ pub fn usage_request(
     now_unix: u64,
     built_unix: i64,
 ) -> Option<String> {
-    if mock || has_override || !release_build || channel_url != expected_channel || !usage_due(state, now_unix, built_unix) {
+    if expected_channel.is_empty() || mock || has_override || !release_build || channel_url != expected_channel || !usage_due(state, now_unix, built_unix) {
         return None;
     }
     usage_url(version, family)

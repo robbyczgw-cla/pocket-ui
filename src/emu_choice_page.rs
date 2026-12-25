@@ -401,6 +401,11 @@ impl EmuChoicePage {
         emu_choice::label(r, &self.subject.emulators)
     }
 
+    /// Whether the emulator on show can start here; one the console's list doesn't name counts as there.
+    fn runner_installed(&self) -> bool {
+        self.choices.iter().find(|(r, _)| *r == self.runner).is_none_or(|(_, ok)| *ok)
+    }
+
     pub fn value(&self, row: Row) -> String {
         match row {
             // Nothing plays it (Android without an app for it, a console without an emulator): as the Emulators list says it,
@@ -410,6 +415,8 @@ impl EmuChoicePage {
                 self.subject.phone.as_ref().and_then(|_| crate::consoles::app_missing(&self.subject.system)).unwrap_or_else(|| NO_EMULATOR.to_string())
             }
             Row::RunsOn if self.runner == self.default => format!("Default ({})", self.runner_label(&self.runner)),
+            // A choice saved before what plays it went: said in the row itself, not only in its explanation.
+            Row::RunsOn if self.subject.phone.is_none() && !self.runner_installed() => format!("{} (not installed)", self.runner_label(&self.runner)),
             Row::RunsOn => self.runner_label(&self.runner),
             Row::Ra(i) => {
                 let s = &RA_SETTINGS[i];
@@ -484,7 +491,7 @@ impl EmuChoicePage {
                 if self.runner.emulator.is_empty() {
                     return [what, NO_EMULATOR_LINE.to_string()];
                 }
-                let installed = self.choices.iter().find(|(r, _)| *r == self.runner).is_none_or(|(_, ok)| *ok);
+                let installed = self.runner_installed();
                 let mut choice = emu_choice::note(&self.runner, &self.subject.system);
                 if !installed {
                     choice = format!("Not installed on this Pocket, so it can't start. {choice}");
@@ -1270,6 +1277,23 @@ mod tests {
             }),
         };
         EmuChoicePage::new(subject, Cfg::parse(cfg), Cfg::default(), |r| !r.is_pocket_core() || present)
+    }
+
+    /// A saved choice that is gone says so in the player's language, plain and between the selected row's arrows: the lines for
+    /// "pocket-core · {s}" and its like, which keep the emulator's name, must not take the note for a part of it.
+    #[test]
+    fn a_missing_choice_is_named_in_every_language() {
+        use crate::i18n::{tr_in, Lang};
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::En) {
+            let note = tr_in(lang, "Cemu (not installed)").replace("Cemu", "");
+            assert!(!note.contains("not installed"), "{lang:?}: {note}");
+            for (kind, core) in [("pocket-core", "gpSP"), ("pocket-core", "Mupen64Plus-Next"), ("RetroArch", "mGBA"), ("Standalone", "DuckStation")] {
+                for (before, after) in [("", ""), ("‹ ", " ›")] {
+                    let said = tr_in(lang, &format!("{before}{kind} · {core} (not installed){after}"));
+                    assert!(said.contains(core) && said.contains(&note) && !said.contains("not installed"), "{lang:?}: {said}");
+                }
+            }
+        }
     }
 
     /// Snapshots 03.12.2026: GameCube on a phone without an app for it said "No emulator yet" in Settings › Games ›

@@ -521,12 +521,12 @@ pub fn route(system: &str, bios_dir: &Path) -> Option<&'static str> {
 
 /// `route` on `model`.
 pub fn route_for(system: &str, bios_dir: &Path, model: Option<crate::device::Model>) -> Option<&'static str> {
-    route_for_host(system, bios_dir, model, crate::device::baseos_host())
+    route_for_host(system, bios_dir, model, crate::card_host::here())
 }
 
-/// `route_for` with explicit BaseOS host flag (pure for tests). BaseOS runs all bundled ARM64
+/// `route_for` with an explicit `card_host::here` (pure for tests). BaseOS and PaperPlaneOS run all bundled ARM64
 /// cores through `pocket-core` rather than delegating N64 and Dreamcast to ROCKNIX standalones.
-pub fn route_for_host(system: &str, bios_dir: &Path, model: Option<crate::device::Model>, baseos: bool) -> Option<&'static str> {
+pub fn route_for_host(system: &str, bios_dir: &Path, model: Option<crate::device::Model>, card_host: bool) -> Option<&'static str> {
     if two_screens_rocknix_first(system, model) {
         return None;
     }
@@ -535,7 +535,7 @@ pub fn route_for_host(system: &str, bios_dir: &Path, model: Option<crate::device
     if system == "nds" {
         return Some(crate::ds::default_for_model(model));
     }
-    route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()) && !baseos)
+    route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()) && !card_host)
 }
 
 /// Systems a two-screen handheld (`Model::two_screens`, the RG DS Plus) starts with ROCKNIX's own emulator: DS, whose
@@ -1123,6 +1123,19 @@ mod tests {
         for light in ["gb", "gba", "snes", "nes", "megadrive"] {
             assert_eq!(route_on(light, bios, true), route_on(light, bios, false), "{light}");
         }
+    }
+
+    /// N64 and Dreamcast on an H700 handheld: ROCKNIX has standalone emulators for them, our own cards only pocket-core.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn routes_per_host() {
+        crate::paperplane::check_hosts(|h| {
+            let card = matches!(h, "paperplane" | "baseos" | "brick-card");
+            let bios = Path::new("/nonexistent/bios");
+            assert_eq!(route("n64", bios), card.then_some("mupen64plus_next"));
+            assert_eq!(route("dreamcast", bios), card.then_some("flycast"));
+            assert_eq!(route("snes", bios), route_on("snes", bios, false), "a light system is the same everywhere");
+        });
     }
 
     #[test]

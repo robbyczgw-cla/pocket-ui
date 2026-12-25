@@ -454,6 +454,13 @@ pub fn motor_found() -> Option<bool> {
     }
 }
 
+/// Hosts where the Haptics rows are there only with a motor: dArkOS, BaseOS and PaperPlaneOS run on handhelds that have
+/// none. pocket-ui looks for it at the start (`look_for_motor`).
+#[cfg(feature = "brick")]
+pub fn motor_decides() -> bool {
+    crate::darkos::host() || crate::card_host::here()
+}
+
 /// Looks once, on a thread of its own, for the device the menu ticks and port 0 would rumble (`Haptics::open`, the
 /// worker's choice). For a handheld whose kernel may have no motor at all (the dArkOS port: `darkos::hides` leaves out
 /// Haptics then). Opening and closing the event nodes takes the kernel up to 45 ms each: never on the UI thread.

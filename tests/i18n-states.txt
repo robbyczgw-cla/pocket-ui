@@ -1081,6 +1081,9 @@ romm:pairing
 romm:code
 romm:typing
 romm:error
+romm:notool
+romm:noname
+romm:certificate
 romm:old
 romm:busy
 romm:unpair
