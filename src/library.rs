@@ -573,11 +573,13 @@ pub fn load_shown_with_known(es_systems: &Path, data_dir: &Path, use_cartridge_n
 }
 
 
-static ALL_SYSTEMS_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static ALL_SYSTEMS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// Number of times `all_systems` actually parsed `es_systems.cfg` from disk (tests).
+/// Number of times `all_systems` actually parsed `es_systems.cfg` from disk on this thread (tests: others run beside them).
 pub fn all_systems_parses() -> usize {
-    ALL_SYSTEMS_PARSES.load(std::sync::atomic::Ordering::Relaxed)
+    ALL_SYSTEMS_PARSES.get()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -609,19 +611,26 @@ fn systems_stamp(es_systems: &Path) -> SystemsStamp {
 /// Every game system in `es_systems` (not Tools or Music), sorted by full name.
 /// Results are cached in memory per `(path, file stamp)` so launches and background workers do not re-parse XML.
 pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (SystemsStamp, Vec<SysInfo>)>>> =
+    all_systems_status(es_systems).map(|(systems, _)| systems)
+}
+
+/// [`all_systems`], and what reading the list found: with a [`SystemListFallback`] the systems are the built-in ones, not
+/// the player's.
+pub fn all_systems_status(es_systems: &Path) -> Result<(Vec<SysInfo>, SystemListStatus), String> {
+    type Read = (SystemsStamp, Vec<SysInfo>, SystemListStatus);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Read>>> =
         std::sync::OnceLock::new();
     let stamp = systems_stamp(es_systems);
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(guard) = cache.lock() {
-        if let Some((cached_stamp, systems)) = guard.get(es_systems) {
+        if let Some((cached_stamp, systems, status)) = guard.get(es_systems) {
             if *cached_stamp == stamp {
-                return Ok(systems.clone());
+                return Ok((systems.clone(), status.clone()));
             }
         }
     }
-    ALL_SYSTEMS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (xml, _) = system_list::read(es_systems);
+    ALL_SYSTEMS_PARSES.set(ALL_SYSTEMS_PARSES.get() + 1);
+    let (xml, status) = system_list::read(es_systems);
     let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{}: {e}", es_systems.display()))?;
     let child_text = |node: roxmltree::Node, tag: &str| {
         node.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).map(|t| t.trim().to_string())
@@ -652,13 +661,17 @@ pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
         })
         .collect();
     all.sort_by_key(|s| s.name.to_lowercase());
+    // A read that failed is no answer to keep: the same file may be readable the next time.
+    if matches!(status.fallback, Some(SystemListFallback::Unreadable(_))) {
+        return Ok((all, status));
+    }
     if let Ok(mut guard) = cache.lock() {
         if guard.len() >= 16 {
             guard.clear();
         }
-        guard.insert(es_systems.to_path_buf(), (stamp, all.clone()));
+        guard.insert(es_systems.to_path_buf(), (stamp, all.clone(), status.clone()));
     }
-    Ok(all)
+    Ok((all, status))
 }
 
 /// How many games `dir` holds for the system `system` taking `exts`, counted the way the shelf finds them.

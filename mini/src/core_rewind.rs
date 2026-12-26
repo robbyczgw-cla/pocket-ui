@@ -729,7 +729,7 @@ impl AutoResumeStore {
 
     /// The store's own lock (`<dir>/.lock`, held while a generation is written or the store cleared): one writer at a
     /// time, a second one is refused at once.
-    fn lock(&self) -> Result<std::fs::File, String> {
+    fn lock(&self) -> Result<crate::core::saves::FlockGuard, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         crate::core::saves::lock_exclusive(&self.dir.join(".lock")).map_err(|e| format!("{}: {e}", self.dir.display()))
     }

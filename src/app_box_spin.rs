@@ -35,6 +35,8 @@ struct MadeKey {
     back: Option<u64>,
     progress_fp: Option<u64>,
     art_ptr: Option<usize>,
+    /// Which making of the game's facts is printed on the back (`BoxSpin::facts_came`).
+    facts: u32,
     look: (pocket_ui::palette::Palette, pocket_ui::font_style::FontStyle, pocket_ui::i18n::Lang, u32),
 }
 
@@ -56,8 +58,10 @@ pub(crate) struct BoxSpin {
     made: Option<(MadeKey, Rc<Faces>)>,
     /// Independent of the textures: a save arriving under a scan only changes the hint bar.
     offer_save: bool,
-    /// The game's card as its back shows it: made once per game.
+    /// The game's card as its back shows it: made once per game, and again when its facts change (`facts_came`).
     data: Option<(PathBuf, CardData)>,
+    /// How often the facts printed on a back were thrown away (`MadeKey::facts`).
+    facts: u32,
     /// The calm background at one size and palette.
     backdrop: Option<((i32, i32, u32, i32, i32), Vec<u32>)>,
     /// Cached `box_spin::fit_extent(size)` keyed by the bit pattern of `faces.size`.
@@ -86,6 +90,21 @@ impl BoxSpin {
     /// The retained frame already shows the box of `faces` at this turn and detail.
     fn shows(&self, yaw: f32, pitch: f32, faces: &Rc<Faces>, detail: box_spin::Detail) -> bool {
         self.detail == Some(detail) && self.last_turn.as_ref().is_some_and(|(y, p, f)| *y == yaw && *p == pitch && Rc::ptr_eq(f, faces))
+    }
+
+    /// What the back says of the game at `path` (None: of any) is there now, or is another: it is made again as it is
+    /// painted next, after a turn under way. False: no back says any of it; a scanned one never does.
+    fn facts_came(&mut self, path: Option<&Path>) -> bool {
+        if self.data.as_ref().is_none_or(|(of, _)| path.is_some_and(|p| p != of)) {
+            return false;
+        }
+        let of = self.data.take().map(|(of, _)| of);
+        // The box in front may be another game's by now, or show a scan that came since: its pictures stay as they are.
+        let printed = self.made.as_ref().is_some_and(|(k, _)| Some(&k.path) == of.as_ref() && k.back.is_none());
+        if printed {
+            self.facts += 1;
+        }
+        printed
     }
 
     /// Cached `box_spin::fit_extent(size)`, avoiding 72-turn projections on every spin frame.
@@ -354,7 +373,6 @@ impl App {
             || self.launch_at.is_some()
             || self.running.is_some()
             || self.fader.animating(now)
-            || self.boot_fade.darkness(now).is_some()
             || self.motion_animating(now)
             || pocket_ui::text::boxes::on()
             || pocket_ui::frame_dump::on()
@@ -561,6 +579,7 @@ impl App {
             back: real_back.as_ref().map(|b| b.fingerprint()),
             progress_fp: progress_fingerprint(progress_card.as_deref(), progress_line.as_ref().map(|(l, _)| l.as_str())),
             art_ptr: case_art.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize),
+            facts: bs.facts,
             look: (pal(), self.text.style(), pocket_ui::i18n::current(), pocket_ui::type_scale::px(24)),
         };
         if let Some((k, f)) = bs.made.as_ref() {
@@ -616,6 +635,18 @@ impl App {
         Some(faces)
     }
 
+    /// The facts on the boxes' backs changed (`BoxSpin::facts_came`): the box below and Spin the box show them without a
+    /// button.
+    pub(crate) fn box_facts_came(&mut self, path: Option<&Path>) {
+        if self.box_spin.facts_came(path) {
+            self.second_redraw();
+        }
+        if self.box_inspect.facts_came(path) {
+            self.box_inspect.retained_clean = false;
+            self.request_redraw();
+        }
+    }
+
     /// The game's card as its back shows it, from what is here: the game's facts, the player's EmulationStation gamelist,
     /// RomM, a Wikipedia text already read. Nothing is fetched for it (the card above fetches when it opens).
     fn box_spin_card(&mut self, system: &str, name: &str, path: &Path) -> CardData {
@@ -629,7 +660,7 @@ impl App {
             data.leave_out_unsayable();
         }
         if matches!(data.summary, pocket_ui::game_card_model::Summary::None) {
-            if let Some(text) = self.romm.loaded().and_then(|r| r.catalog.as_ref()).and_then(|c| c.find(system, path)).and_then(|e| e.summary.clone()) {
+            if let Some(text) = self.romm_summary(system, path) {
                 data.summary = pocket_ui::game_card_model::Summary::Romm(text);
             }
         }
@@ -754,6 +785,87 @@ impl App {
 }
 
 impl App {
+    /// `--snapshot second:box-late:<system>:<name>[:held|turning]` and `spin-late:…` (Spin the box): the box's back, with
+    /// what it says of the achievements and RomM read on their threads (`startup::Later`). Under
+    /// `POCKETUI_TEST_LATER=until:<dir>` it is painted before they are there, then they are let go and handled as the
+    /// event loop does. `held`: never let go. `turning`: they come while a finger turns the box. Without the held
+    /// readers all is there from the start. Prints how often the pictures were made at each step.
+    pub(crate) fn box_late_snapshot(&mut self, below: Option<Item>, path: &Path, how: &str, c: &mut Canvas) {
+        use pocket_ui::startup::{test_later, TestLater};
+        use pocket_ui::touch::Phase;
+        // What the save says of the game, as its thread answers for a game without one: nothing.
+        self.case_answer(path.to_path_buf(), None, None, None);
+        let held = match test_later() {
+            Some(TestLater::Until(dir)) => Some(dir.clone()),
+            _ => None,
+        };
+        let (tx, came) = std::sync::mpsc::channel();
+        if held.is_some() {
+            for name in ["romm", "achievements"] {
+                let tx = tx.clone();
+                let ready = move || drop(tx.send(name));
+                if name == "romm" { self.romm.start(ready) } else { self.achievements.start(ready) }
+            }
+        }
+        let t0 = pocket_ui::frame_clock::now();
+        let mut now = t0;
+        // Painted twice, as a running window does: the first frame asks for the pictures, the second has them.
+        let paint = |app: &mut App, c: &mut Canvas| {
+            for _ in 0..2 {
+                match below {
+                    Some(item) => app.paint_in_appearance(c, &mut |app, c| {
+                        let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
+                        pocket_ui::type_scale::on_second_display(panel, panel, || app.paint_box_spin(c, item, path));
+                    }),
+                    None => app.paint(c),
+                }
+            }
+        };
+        let touch = |app: &mut App, phase: Phase, x: f32, now: Instant| {
+            if below.is_some() {
+                let (w, h) = (app.box_spin.logical.0 as f32, app.box_spin.logical.1 as f32);
+                app.box_spin_touch(phase, (x * w, 0.45 * h), now);
+            } else {
+                let (w, h) = app.box_inspect.logical;
+                app.inspect_touch(phase, (x * w as f32, 0.4 * h as f32), (w.max(1) as u32, h.max(1) as u32), now);
+            }
+        };
+        let makes = |app: &App| if below.is_some() { app.box_spin.makes } else { app.box_inspect.makes };
+        let turn = |app: &mut App, to: f32| {
+            let spin = if below.is_some() { Some(&mut app.box_spin.spin) } else { app.card.as_mut().and_then(|o| o.card.inspect_mut()).map(|i| &mut i.spin) };
+            if let Some(spin) = spin {
+                spin.set(to.to_radians(), 0.0);
+            }
+        };
+        paint(self, c);
+        turn(self, 180.0);
+        paint(self, c);
+        println!("box late: before makes {}", makes(self));
+        if how == "turning" {
+            touch(self, Phase::Down, 0.5, now);
+            for i in 1..=4 {
+                now += Duration::from_millis(16);
+                touch(self, Phase::Move, 0.5 + 0.02 * i as f32, now);
+            }
+        }
+        if let Some(dir) = held.filter(|_| how != "held") {
+            for name in ["romm", "achievements"] {
+                std::fs::write(dir.join(name), "").expect("letting a held reader go");
+                came.recv().expect("the reader's notice");
+                self.later_ready(name);
+            }
+        }
+        if how == "turning" {
+            paint(self, c);
+            println!("box late: turning makes {}", makes(self));
+            now += Duration::from_millis(200);
+            touch(self, Phase::Up, 0.58, now);
+            turn(self, 180.0);
+        }
+        paint(self, c);
+        println!("box late: after makes {}", makes(self));
+    }
+
     /// `--snapshot spin:<system>:<name>[:<moves>]`, step one: the card is open on its Game details; the player's keys go
     /// to Manual & media, down its rows to Spin the box and A, as a player's do (`card_input_at`). False when it did
     /// not open.
@@ -1119,6 +1231,7 @@ mod tests {
             back: None,
             progress_fp: None,
             art_ptr: None,
+            facts: 0,
             look: (pal(), pocket_ui::font_style::FontStyle::Barlow, pocket_ui::i18n::Lang::En, 24),
         };
         let card = pocket_ui::case_knows_card::ProgressCard::new(
@@ -1139,5 +1252,7 @@ mod tests {
         assert!(with_card != with_updated, "changed save progress must rebuild 3D box faces once");
         let with_art = MadeKey { art_ptr: Some(0x1234), ..with_card.clone() };
         assert!(with_card != with_art, "arriving ROM art must rebuild 3D box faces once");
+        let with_facts = MadeKey { facts: 1, ..base.clone() };
+        assert!(base != with_facts, "facts that came late must rebuild 3D box faces once");
     }
 }

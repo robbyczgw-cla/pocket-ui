@@ -477,7 +477,7 @@ impl App {
     }
 
     fn card_delete_planned(&mut self, path: PathBuf, plan: Result<Plan, String>) {
-        let synced = self.sync.prefs.enabled && (self.sync.prefs.saves || self.sync.prefs.states);
+        let synced = self.sync.get().prefs.enabled && (self.sync.get().prefs.saves || self.sync.get().prefs.states);
         let Some(open) = self.card.as_mut().filter(|o| o.path == path) else { return };
         let info = plan.as_ref().map(|p| DeleteInfo {
             game_bytes: p.game_bytes(),

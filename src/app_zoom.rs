@@ -49,12 +49,13 @@ impl App {
     }
 
     /// HOME + X in a pocket-core game (Options → Shortcuts → Zoom on): the pause menu opens straight on Zoom, B goes back
-    /// into the game. Returns whether the press was ours. The picture comes a frame or two after the menu (`app_menu_open`),
+    /// into the game. HOME counts only on the controller X was pressed on (`source`, any of its devices). Returns whether the
+    /// press was ours. The picture comes a frame or two after the menu (`app_menu_open`),
     /// so until then the page is up and black (`menu_shot_arrived` opens it); no main page flashes by.
-    pub(crate) fn zoom_key(&mut self, button: Button) -> bool {
+    pub(crate) fn zoom_key(&mut self, button: Button, source: usize) -> bool {
         use pocket_ui::button_layout;
         // Positional like HOME + Y and HOME + A: the top face button, whatever the layout calls it.
-        if !self.home_down || self.menu.is_some() || button_layout::get().role(Button::North) != button {
+        if !self.pad.same_controller_holds(source, Button::Mode) || self.menu.is_some() || button_layout::get().role(Button::North) != button {
             return false;
         }
         if self.kids_live() || self.big_on() {

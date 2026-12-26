@@ -86,10 +86,13 @@ impl App {
         let roster = matches!(pe, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
         let gone = matches!(pe, PadEvent::Disconnected { .. });
         if gone {
-            // A pulled controller cancels any pending X hold before `Mux` emits its synthetic release (`box_key`).
+            // A pulled controller cancels any pending X hold before `Mux` emits its synthetic release (`box_key`), and its own
+            // Y's on the Lens (`curator_page::ClearKey`).
             self.box_key.cancel_on_pad(&pe);
+            self.curator.clear_key.cancel_on_pad(&pe);
         }
-        let mut merged = self.pad.merge(pe);
+        // The Lens hears its Y let go by the controller that pressed it, also while another one holds Y (`ClearKey::merge`).
+        let mut merged = self.curator.clear_key.merge(&mut self.pad, pe);
         // The power key's release that `Mux` makes up for a device that went away is no release: sleep forgets the press
         // (it confirmed a held power menu entry). Other buttons' releases stay.
         if gone {

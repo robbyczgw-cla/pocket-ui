@@ -175,12 +175,11 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// The record's lock (`<data dir>/last-restart.lock`, `flock`): a crash's write and the start's clean-up never cross, also
 /// between pocket-ui and pocket-core. `wait` false: None when it is busy (the clean-up then leaves the file as it is).
-fn lock(dir: &Path, wait: bool) -> Option<std::fs::File> {
-    use std::os::fd::AsRawFd;
+fn lock(dir: &Path, wait: bool) -> Option<crate::fsutil::FlockGuard> {
+    use crate::fsutil::FlockGuard;
     let _ = std::fs::create_dir_all(dir);
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{FILE}.lock"))).ok()?;
-    let op = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
-    (unsafe { libc::flock(f.as_raw_fd(), op) } == 0).then_some(f)
+    if wait { FlockGuard::wait(f).ok() } else { FlockGuard::try_lock(f).ok().flatten() }
 }
 
 /// `r` as `dir`'s record, whole or not at all: a new file of its own renamed over the old one.
@@ -349,8 +348,11 @@ mod tests {
         let held = lock(&dir, true).unwrap();
         std::fs::write(dir.join(FILE), format!("{EPOCH} D 0.9.0\n")).unwrap();
         assert!(forget_old(&dir, DEC6).is_none() && dir.join(FILE).exists(), "busy: an old record is not removed now");
+        // Free again though a program starting meanwhile still holds the file.
+        let inherited = held.try_clone().unwrap();
         drop(held);
         assert!(forget_old(&dir, DEC6).is_none() && !dir.join(FILE).exists(), "free again: it goes");
+        drop(inherited);
         record(&dir, Cause::App, DEC6);
         // The memory: a later read wins over an earlier, slower one.
         set_shown(None);

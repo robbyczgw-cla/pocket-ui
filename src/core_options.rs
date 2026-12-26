@@ -905,6 +905,33 @@ pub struct OptionLayers {
     pub saved: Vec<(String, String)>,
 }
 
+impl OptionLayers {
+    /// The layers of a start in Android's player. The pinned Flycast there names every option `reicast_*`, while the device
+    /// tiers and game profiles name them `flycast_*`: their values go in under both names, or none of them would reach the
+    /// core. A `reicast_*` value already in the list stays (`render_scale::StartOption::place_recommended`).
+    ///
+    /// Not for Linux: dArkOS's Flycast reads `reicast_*` too, and there its start script turns `reicast_threaded_rendering`
+    /// off in the RetroArch file beneath these layers, because that build crashes saving a state with it on.
+    pub fn for_android(
+        core: &str,
+        mut recommended: Vec<(String, String)>,
+        mut game_profile: Vec<(String, String)>,
+        saved: Vec<(String, String)>,
+    ) -> Self {
+        if core == "flycast" {
+            for layer in [&mut recommended, &mut game_profile] {
+                let named: Vec<_> = layer
+                    .iter()
+                    .filter_map(|(k, v)| Some((format!("reicast_{}", k.strip_prefix("flycast_")?), v.clone())))
+                    .filter(|(k, _)| !layer.iter().any(|(have, _)| have == k))
+                    .collect();
+                layer.extend(named);
+            }
+        }
+        OptionLayers { underlay: Vec::new(), recommended, game_profile, saved }
+    }
+}
+
 /// All options of the running core and their current values.
 #[derive(Default)]
 pub struct OptionSet {

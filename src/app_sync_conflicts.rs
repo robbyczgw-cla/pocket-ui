@@ -6,7 +6,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pocket_ui::game_card::{CuratorRow, RowKind};
@@ -21,6 +20,7 @@ use pocket_ui::sync_page::Event;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
+use super::app_sync::{game_over, Watch};
 use super::{App, Item, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 
 /// The first look, once the start's own reading is done.
@@ -39,15 +39,7 @@ enum Msg {
     Playing(bool),
 }
 
-static WATCH: OnceLock<Mutex<mpsc::Sender<Msg>>> = OnceLock::new();
-
-fn send(m: Msg) {
-    if let Some(tx) = WATCH.get() {
-        if let Ok(tx) = tx.lock() {
-            let _ = tx.send(m);
-        }
-    }
-}
+static WATCH: Watch<Msg> = Watch::new();
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -127,11 +119,13 @@ fn on_card(e: &Entry, system: &str, path: &Path) -> bool {
 }
 
 /// The watcher thread: looks when asked and every few minutes, never while a game runs, and reports a change.
-fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, report: impl Fn(Vec<Group>)) {
+/// `playing`: a game runs already.
+fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, mut playing: bool, report: impl Fn(Vec<Group>)) {
+    pocket_ui::mark!("watch", "conflicts playing={}", u8::from(playing));
     let layout = device_layout();
     let mut prefs = Prefs::load(&data_dir);
     let mut due = vec![Instant::now() + FIRST_LOOK];
-    let (mut playing, mut was_on) = (false, false);
+    let mut was_on = false;
     let mut last: Vec<Group> = Vec::new();
     loop {
         let now = Instant::now();
@@ -144,6 +138,7 @@ fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, report: impl Fn(Vec<Group>)
             }
             Ok(Msg::Playing(on)) => {
                 playing = on;
+                pocket_ui::mark!("watch", "conflicts playing={}", u8::from(playing));
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -182,14 +177,14 @@ impl App {
     /// After the first frame: the thread that looks for saves with two versions (it waits a while before its first look).
     pub(crate) fn sync_conflicts_start(&mut self) {
         let (tx, rx) = mpsc::channel();
-        if WATCH.set(Mutex::new(tx)).is_err() {
-            return;
-        }
+        let Some(playing) = WATCH.begin(tx) else { return };
         let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         let report = move |groups| {
             let _ = proxy.send_event(UserEvent::Sync(Event::Conflicts(groups)));
         };
-        let _ = std::thread::Builder::new().name("sync-conflicts".into()).spawn(move || watch(rx, data_dir, report));
+        if std::thread::Builder::new().name("sync-conflicts".into()).spawn(move || watch(rx, data_dir, playing, report)).is_err() {
+            WATCH.gone();
+        }
     }
 
     /// Look again (now, or after a game a little later too). Returns at once.
@@ -198,16 +193,18 @@ impl App {
         // through too, Syncthing on or not (`app_pocket_sync.rs`).
         let with_pockets = with_pockets(prefs, self.pocket_sync_on());
         let prefs = &with_pockets;
-        send(Msg::Playing(false));
-        send(Msg::Look { prefs: prefs.clone(), after: Duration::ZERO });
+        if game_over(after_game, self.running.is_some()) {
+            WATCH.playing(false, Msg::Playing(false));
+        }
+        WATCH.send(Msg::Look { prefs: prefs.clone(), after: Duration::ZERO });
         if after_game {
-            send(Msg::Look { prefs: prefs.clone(), after: AFTER_GAME_AGAIN });
+            WATCH.send(Msg::Look { prefs: prefs.clone(), after: AFTER_GAME_AGAIN });
         }
     }
 
     /// A game starts: nothing is looked for until it ends.
     pub(crate) fn sync_conflicts_playing(&self) {
-        send(Msg::Playing(true));
+        WATCH.playing(true, Msg::Playing(true));
     }
 
     /// The groups the search found, tied to the library's games.
@@ -246,7 +243,7 @@ impl App {
         let entries = self.conflict_entries(groups);
         let card = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone()));
         let data_dir = self.data_dir.clone();
-        let ui = &mut self.sync.conflicts;
+        let ui = &mut self.sync.get_mut().conflicts;
         let present: HashSet<&PathBuf> = entries.iter().flat_map(copies).collect();
         let before = ui.seen.len();
         ui.seen.retain(|p| present.contains(p));
@@ -267,8 +264,8 @@ impl App {
 
     /// The card's row and the Sync page's count follow the list.
     pub(crate) fn conflicts_refresh(&mut self) {
-        let n = self.sync.conflicts.found.len();
-        if let Some(p) = self.sync.page.as_mut() {
+        let n = self.sync.get().conflicts.found.len();
+        if let Some(p) = self.sync.get_mut().page.as_mut() {
             p.waiting = n;
         }
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
@@ -297,7 +294,7 @@ impl App {
     /// A on the card's line: the versions of this game's saves.
     pub(crate) fn open_conflicts_for_card(&mut self) {
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
-        let ui = &mut self.sync.conflicts;
+        let ui = &mut self.sync.get_mut().conflicts;
         let mine: Vec<Entry> = ui.found.iter().filter(|e| on_card(e, &system, &path)).cloned().collect();
         if mine.is_empty() {
             pocket_ui::ui_sound::refuse();
@@ -309,7 +306,7 @@ impl App {
 
     /// A on Settings → Sync → Two versions: every save waiting.
     pub(crate) fn open_conflicts_all(&mut self) {
-        let ui = &mut self.sync.conflicts;
+        let ui = &mut self.sync.get_mut().conflicts;
         ui.page = Some(ConflictPage::new(ui.found.clone(), false));
         ui.from_card = false;
     }
@@ -329,10 +326,10 @@ impl App {
     }
 
     pub(crate) fn conflicts_input(&mut self, b: Button) {
-        let Some(p) = self.sync.conflicts.page.as_mut() else { return };
+        let Some(p) = self.sync.get_mut().conflicts.page.as_mut() else { return };
         match p.press(b, CONFIRM, CANCEL) {
             page::Action::Nothing => {}
-            page::Action::Close => self.sync.conflicts.page = None,
+            page::Action::Close => self.sync.get_mut().conflicts.page = None,
             page::Action::Keep { entry, pick } => {
                 let Some(group) = p.entries.get(entry).map(|e| e.group.clone()) else { return };
                 let proxy = self.proxy.clone();
@@ -374,7 +371,7 @@ impl App {
     pub(crate) fn conflict_kept(&mut self, original: PathBuf, result: Result<PathBuf, String>) {
         let done = result.is_ok();
         let text = result.map(|folder| format!("Kept. The other version is in {}.", shown_folder(&folder)));
-        let ui = &mut self.sync.conflicts;
+        let ui = &mut self.sync.get_mut().conflicts;
         if done {
             ui.found.retain(|e| e.group.original != original);
         }
@@ -386,7 +383,7 @@ impl App {
         }
         self.conflicts_refresh();
         if done {
-            let prefs = self.sync.prefs.clone();
+            let prefs = self.sync.get().prefs.clone();
             self.sync_conflicts_look(&prefs, false);
         }
     }
@@ -401,7 +398,7 @@ impl App {
             return;
         }
         let data_dir = self.data_dir.clone();
-        let ui = &mut self.sync.conflicts;
+        let ui = &mut self.sync.get_mut().conflicts;
         let new: Vec<&Entry> = ui.found.iter().filter(|e| copies(e).any(|p| !ui.seen.contains(p))).collect();
         let text = page::notice(&new);
         let all: Vec<PathBuf> = ui.found.iter().flat_map(copies).cloned().collect();
@@ -416,7 +413,7 @@ impl App {
 
     /// The page: the list of saves waiting, or one save's versions.
     pub(crate) fn paint_conflicts(&mut self, c: &mut Canvas) {
-        let Some(p) = self.sync.conflicts.page.take() else { return };
+        let Some(p) = self.sync.get_mut().conflicts.page.take() else { return };
         c.clear(pal().void);
         let pad = NU_PAD;
         let (left, right) = (pad + NU_BTN_PAD, c.w - pad - NU_BTN_PAD);
@@ -440,7 +437,7 @@ impl App {
                 self.nu_hints(c, hints);
             }
         }
-        self.sync.conflicts.page = Some(p);
+        self.sync.get_mut().conflicts.page = Some(p);
     }
 
     fn paint_conflict_list(&mut self, c: &mut Canvas, p: &ConflictPage, top: i32, left: i32, right: i32) {
@@ -577,9 +574,9 @@ impl App {
         let row: usize = parts.next().and_then(|r| r.parse().ok()).unwrap_or(0);
         if what == "none" {
             // Settings → Sync → Two versions with nothing found (A does nothing there; the page is opened directly).
-            self.sync.page = Some(pocket_ui::sync_page::SyncPage::new(self.sync.prefs.clone(), None));
-            self.sync.conflicts.page = Some(ConflictPage::new(Vec::new(), false));
-            self.sync.conflicts.from_card = false;
+            self.sync.get_mut().page = Some(pocket_ui::sync_page::SyncPage::new(self.sync.get().prefs.clone(), None));
+            self.sync.get_mut().conflicts.page = Some(ConflictPage::new(Vec::new(), false));
+            self.sync.get_mut().conflicts.from_card = false;
             self.settings_page = Some(super::SettingsPage::Sync);
             return true;
         }
@@ -596,7 +593,7 @@ impl App {
                 self.show_card(Item::Game(s, g), system, name, path);
                 if what == "choose" {
                     self.open_conflicts_for_card();
-                    if let Some(p) = self.sync.conflicts.page.as_mut() {
+                    if let Some(p) = self.sync.get_mut().conflicts.page.as_mut() {
                         p.sel = row.min(p.len().saturating_sub(1));
                     }
                 } else if let Some(open) = self.card.as_mut() {
@@ -620,13 +617,13 @@ impl App {
             })
             .collect();
         self.conflicts_found(groups);
-        if let Some(p) = self.sync.page.as_mut() {
+        if let Some(p) = self.sync.get_mut().page.as_mut() {
             p.sel = 2;
         }
         if mode == "list" || mode == "card" {
             self.open_conflicts_all();
             if mode == "card" {
-                if let Some(p) = self.sync.conflicts.page.as_mut() {
+                if let Some(p) = self.sync.get_mut().conflicts.page.as_mut() {
                     p.press(Button::Down, CONFIRM, CANCEL);
                     p.press(CONFIRM, CONFIRM, CANCEL);
                 }

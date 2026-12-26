@@ -1605,6 +1605,12 @@ impl CabinetUi {
         self.timing.made.push((what, since.elapsed()));
     }
 
+    /// The standing spines the last frame asked for (`App::stand_pic`), and the bytes of their pixels.
+    pub(crate) fn spines_of_frame(&self) -> (usize, usize) {
+        let mine = self.stand.values().filter(|(_, used)| *used == self.frame);
+        mine.fold((0, 0), |(n, bytes), (p, _)| (n + 1, bytes + p.image_bytes(false)))
+    }
+
     /// [`Timing::part`] of this frame.
     fn part(&mut self, what: &'static str, lap: &mut Duration) {
         self.timing.part(what, lap);
@@ -4332,7 +4338,8 @@ impl App {
             _ => 0,
         };
         let Some(&after) = AFTER_MS.get(tries as usize) else { return None };
-        let due = self.last_input + Duration::from_millis(after);
+        let rest = self.start_work.rest_from(self.last_input)?;
+        let due = rest + Duration::from_millis(after);
         if now < due {
             return Some(due);
         }
@@ -4341,7 +4348,7 @@ impl App {
         pocket_ui::mark!("shelf-warm", "insert");
         self.warm_focused_insert(w as i32, h as i32);
         self.cabinet.insert_warm = Some((item, tries + 1));
-        AFTER_MS.get(tries as usize + 1).map(|a| self.last_input + Duration::from_millis(*a))
+        AFTER_MS.get(tries as usize + 1).map(|a| rest + Duration::from_millis(*a))
     }
 
     pub(crate) fn paint_insert(&mut self, c: &mut Canvas, now: Instant) {
@@ -6788,10 +6795,11 @@ impl App {
         if !idle || self.lived_left() == 0 {
             return None;
         }
-        let due = self.last_input + LIVED_WARM_AFTER;
+        let due = self.start_work.rest_from(self.last_input)? + LIVED_WARM_AFTER;
         if now < due {
             return Some(due);
         }
+        pocket_ui::mark!("shelf-warm", "lived");
         (self.lived_warm(LIVED_WARM_BUDGET) > 0).then(|| now + Duration::from_millis(16))
     }
 
@@ -6813,12 +6821,13 @@ impl App {
         if !idle || self.cabinet.warm_geometry.is_none() {
             return None;
         }
-        let due = self.last_input + CABINET_WARM_AFTER;
+        let rest = self.start_work.rest_from(self.last_input)?;
+        let due = rest + CABINET_WARM_AFTER;
         if now < due {
             return Some(due);
         }
         // Covers' colours still on their way remake those spines: looked at again for a while after the move.
-        let colours = self.cabinet.pending > 0 && now < self.last_input + CABINET_WARM_COLOURS;
+        let colours = self.cabinet.pending > 0 && now < rest + CABINET_WARM_COLOURS;
         pocket_ui::mark!("shelf-warm", "cabinet");
         (self.cabinet_warm(CABINET_WARM_BUDGET) > 0 || colours).then(|| now + Duration::from_millis(16))
     }

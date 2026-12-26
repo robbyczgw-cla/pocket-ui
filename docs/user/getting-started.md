@@ -62,7 +62,7 @@ built-in boot menu picks which OS starts:
 
 Your choice sticks: from now on, powering on boots straight into pocket-ui whenever the SD card is inserted.
 
-**What boot looks like:** you'll see Retroid's logo, a brief black screen, and then a dark boot screen with a "pocket-ui" progress bar while the system loads (~20 seconds) before your shelf fades in. First boot shows "Getting ready for the first start…", and any boot taking over a minute shows "Still starting…". If startup takes longer than usual for a known reason, pocket-ui explains what it's doing after about 10 seconds: after an unexpected power-off it checks the GAMES drive first ("Checking the card after an unexpected power-off…", with a progress bar and time remaining), and with a large new library it shows "Reading your games…" until your shelf is ready.
+**What boot looks like:** you'll see Retroid's logo, a brief black screen, and then a dark boot screen with a "pocket-ui" progress bar while the system loads (~20 seconds) before your shelf appears. First boot shows "Getting ready for the first start…", and any boot taking over a minute shows "Still starting…". If startup takes longer than usual for a known reason, pocket-ui explains what it's doing after about 10 seconds: after an unexpected power-off it checks the GAMES drive first ("Checking the card after an unexpected power-off…", with a progress bar and time remaining), and with a large new library it shows "Reading your games…" until your shelf is ready.
 
 **Switching back to Android:** hold Volume Down + Power, toggle **Switch boot mode** back to **Boot mode: Android**, and
 select **Start**. You can leave the SD card in.

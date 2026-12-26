@@ -15,7 +15,8 @@
   <a href="https://pocketui.xyz/try"><img src="docs/media/hero.webp" width="600" alt="The pocket-ui shelf with Axelay beside a Super Nintendo and a small TV, above a row of game boxes."></a><br>
   <a href="https://pocketui.xyz/try"><strong>Try it in your browser</strong></a> ·
   <a href="https://pocketui.xyz/#watch-trailer">Watch the trailer (2:45)</a> ·
-  <a href="https://discord.gg/sDqUV4M49g">Join Discord</a>
+  <a href="https://discord.gg/sDqUV4M49g">Join Discord</a> ·
+  <a href="https://www.youtube.com/@robbycz">YouTube</a>
 </p>
 
 ## Quick start
@@ -46,7 +47,7 @@ Want real spines and box backs? Turn on ScreenScraper in **Settings → Games �
   Unzip `pocket-ui-mini-1.0.0.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
   New installs start with the built-in player turned on, with four save slots, screenshots and 60 fps **Pixel Transparency** (**Subtle**, **Authentic** and **Strong**). Change it any time in Settings under **Games & player → Built-in player**.
 
-**Anbernic H700:** start with the stable image for your model, or try **BaseOS H700 Edition (New in 1.0)** on a spare microSD card, with one image per model for 12 Anbernic H700 handhelds (RG35XX 2024 and Plus share one). Built-in BaseOS system update support arrives in 1.0.1 (**Settings → System → Updates**, over Wi-Fi or offline `.bosupd`).
+**Anbernic H700:** start with **BaseOS H700 Edition**, our recommended choice. Flash it to a spare microSD card. There is one image per model for 12 Anbernic H700 handhelds (RG35XX 2024 and Plus share one). BaseOS system updates install from **Settings → System → Updates**, over Wi-Fi or from an offline `.bosupd` file. Prefer ROCKNIX? The ROCKNIX image for your model is there as an alternative.
 
 **Pre-alpha builds:** TrimUI Smart Pro S and the OS images for RG556, RG Rotate and RG Vita Pro are test builds. Use them at your own risk, with no warranty, on a spare microSD card.
 

@@ -164,17 +164,22 @@ pub fn pick<'m>(medias: &'m [Media], lang: &str, rom_said: &[String], stem: &str
     let manuals: Vec<&Media> = medias.iter().filter(|m| m.kind == "manuel" && !skip(&m.region)).collect();
     let mut order: Vec<String> = language_regions(lang).iter().map(|r| r.to_string()).collect();
     order.extend(region_order(rom_said, stem));
-    order.iter().find_map(|r| manuals.iter().find(|m| &m.region == r).copied()).or_else(|| manuals.first().copied())
+    first_by_region(manuals.into_iter(), &order)
 }
 
 /// What the index says of the game's manual: (ScreenScraper's system for it, the game, the manual to fetch). None:
 /// ScreenScraper knows no manual for it (or none that can be read), or the game was not looked up yet. Reads the
 /// system's index file: on the loading thread.
 pub fn available(data_dir: &Path, system: &str, rom: &Path, lang: &str) -> Option<(u32, u64, Media)> {
+    available_where(data_dir, system, rom, lang, &|_| false)
+}
+
+/// [`available`] without the regions `skip` says no to.
+fn available_where(data_dir: &Path, system: &str, rom: &Path, lang: &str, skip: &dyn Fn(&str) -> bool) -> Option<(u32, u64, Media)> {
     let stem = rom.file_stem().and_then(|s| s.to_str())?;
     let index = Index::load(data_dir, system);
     let (_, _, Entry::Found { game, system: game_system, medias, rom_regions, .. }) = index.files.get(stem)? else { return None };
-    let marked = |r: &str| crate::background_io::exists(unreadable_mark(data_dir, system, rom, r));
+    let marked = |r: &str| skip(r) || crate::background_io::exists(unreadable_mark(data_dir, system, rom, r));
     let media = pick(medias, lang, rom_regions, stem, &marked)?.clone();
     let sys = if *game_system != 0 { *game_system } else { system_id(system)? };
     Some((sys, *game, media))
@@ -281,7 +286,7 @@ impl<'a> Client<'a> {
     /// every request; a 429 is waited out as for a picture.
     /// `progress`: the bytes that came so far, as they come.
     pub fn manual(&mut self, system_id: u32, game: u64, media: &Media, dir: &Path, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(u64) + Sync)) -> Result<Fetched, Refusal> {
-        let params = [("systemeid", system_id.to_string()), ("jeuid", game.to_string()), ("media", format!("{}({})", media.kind, media.region))];
+        let params = [("systemeid", system_id.to_string()), ("jeuid", game.to_string()), ("media", media.asked_as())];
         let url = self.url("mediaManuelJeu.php", &params);
         let (Some(game_dir), Some(data)) = (dir.parent(), data_of(dir)) else { return Ok(Fetched::NoAnswer) };
         // The PDF is fetched into the game's folder: never one behind a link.
@@ -391,7 +396,8 @@ pub enum Opened {
 }
 
 /// Opens the game's manual on the caller's thread (the App's loading thread): the one for the player's language from
-/// the card, else fetched now (one request: the developer id, the player's account if any, the day's ledger).
+/// the card, else fetched now (one request: the developer id, the player's account if any, the day's ledger). When that
+/// one can't be had now, another region's that is on the card opens instead.
 /// `online`: whether a download can be tried.
 pub fn open(net: &dyn Net, data_dir: &Path, system: &str, rom: &Path, lang: &str, online: bool, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(u64) + Sync)) -> Opened {
     let _one = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
@@ -399,8 +405,12 @@ pub fn open(net: &dyn Net, data_dir: &Path, system: &str, rom: &Path, lang: &str
     if let Some(pages) = kept(data_dir, system, rom, &media.region) {
         return Opened::Pages(pages);
     }
+    let on_card = || {
+        let (_, _, other) = available_where(data_dir, system, rom, lang, &|r| kept(data_dir, system, rom, r).is_none())?;
+        kept(data_dir, system, rom, &other.region)
+    };
     if !online {
-        return Opened::Offline;
+        return on_card().map_or(Opened::Offline, Opened::Pages);
     }
     let Some(dev) = dev() else { return Opened::Ended(Ok(Fetched::NoAnswer)) };
     let clock = RealClock::new();
@@ -411,7 +421,8 @@ pub fn open(net: &dyn Net, data_dir: &Path, system: &str, rom: &Path, lang: &str
             Some(pages) => Opened::Pages(pages),
             None => Opened::Ended(Ok(Fetched::NoAnswer)),
         },
-        other => Opened::Ended(other),
+        Ok(Fetched::Stopped) => Opened::Ended(Ok(Fetched::Stopped)),
+        other => on_card().map_or(Opened::Ended(other), Opened::Pages),
     }
 }
 
@@ -430,7 +441,7 @@ pub fn pick_map<'m>(medias: &'m [Media], lang: &str, rom_said: &[String], stem: 
     let maps: Vec<&Media> = medias.iter().filter(|m| m.kind == Face::Map.media()).collect();
     let mut order: Vec<String> = language_regions(lang).iter().map(|r| r.to_string()).collect();
     order.extend(region_order(rom_said, stem));
-    order.iter().find_map(|r| maps.iter().find(|m| &m.region == r).copied()).or_else(|| maps.first().copied())
+    first_by_region(maps.into_iter(), &order)
 }
 
 /// What the index says of the game's map: (ScreenScraper's system for it, the game, the map). None: no map listed, or

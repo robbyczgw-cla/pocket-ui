@@ -167,7 +167,7 @@ are untouched. The firmware's sleep hook can restart ogage after wake without br
 **RetroArch's HOME shortcuts.** A game in dArkOS's own command (Runs on → dArkOS) whose command starts dArkOS's RetroArch
 (`/usr/local/bin/retroarch` or `retroarch32`, also as `%EMULATOR%`) gets pocket-ui's HOME shortcuts, as on ROCKNIX: HOME + R1
 save, L1 load, R2 fast-forward, L2 held rewind, A screenshot, Y the FPS, X RetroArch's menu, START quit (twice: dArkOS's
-`quit_press_twice`). Before the start pocket-ui writes them, with the game's Options → Shortcuts (Kids Mode, Easy), into
+`quit_press_twice`, with Quick quit on as well: pocket-ui leaves these keys to RetroArch here, `app_quick_quit::handles`). Before the start pocket-ui writes them, with the game's Options → Shortcuts (Kids Mode, Easy), into
 `/tmp/pocket-ui-darkos/retroarch-shortcuts.cfg` (`ra_hotkeys::prepare_darkos`), and host-launch.py puts
 `--appendconfig=<that file>` behind the program in dArkOS's command template. dArkOS's `~ark/.config/retroarch/retroarch.cfg`
 is never written. The hotkey button is pocket-ui's HOME, numbered from the pad's key bitmap the way RetroArch's udev driver

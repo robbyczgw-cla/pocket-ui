@@ -693,18 +693,77 @@ pub fn existing(data_dir: &Path, face: Face, system: &str, rom: &Path) -> Option
 pub struct Media {
     pub kind: String,
     pub region: String,
+    /// Which disc, card or floppy of a set it is of (`support`, from 1); None for a picture of the whole game or of a
+    /// game on one medium.
+    pub support: Option<u32>,
     pub format: String,
 }
 
-/// The picture of `face` to fetch from what a game has: the first region of `order` that has one, else any. A disc's or
-/// cartridge's picture listed only by number (`support-2D-1`, `support-2D-2`: one for each disc of a set) is the lowest
-/// numbered one, disc 1's; a picture of the plain type always comes before it.
-pub fn pick_media<'m>(medias: &'m [Media], face: Face, order: &[String]) -> Option<&'m Media> {
-    let by_region = |of_kind: Vec<&'m Media>| order.iter().find_map(|r| of_kind.iter().find(|m| &m.region == r).copied()).or_else(|| of_kind.first().copied());
-    by_region(medias.iter().filter(|m| m.kind == face.media()).collect()).or_else(|| {
-        let first = medias.iter().filter_map(|m| support_number(&m.kind, face)).min()?;
-        by_region(medias.iter().filter(|m| support_number(&m.kind, face) == Some(first)).collect())
-    })
+impl Media {
+    /// The picture as `media=` asks for it: `support-2D(us)[1]`, `box-2D(eu)`, `support-2D[1]` without a region. The
+    /// number is part of its name: `support-2D(us)` is answered with `NOMEDIA` where only `support-2D(us)[1]` exists.
+    pub fn asked_as(&self) -> String {
+        let region = if self.region.is_empty() { String::new() } else { format!("({})", self.region) };
+        let support = self.support.map(|n| format!("[{n}]")).unwrap_or_default();
+        format!("{}{region}{support}", self.kind)
+    }
+}
+
+/// The place of a picture's region in `order`; one not in it comes last.
+fn region_rank(order: &[String], region: &str) -> usize {
+    order.iter().position(|r| r == region).unwrap_or(order.len())
+}
+
+/// The picture of `face` to fetch from what a game has, for disc `disc` of its set (1: the only disc, the first one, or
+/// a playlist; only a disc's or cartridge's own picture differs from disc to disc): one of that very disc, a picture
+/// without a number counting as disc 1's; then one of the plain type before one with the number in its type
+/// (`support-2D-2`); then the first region of `order` that has one, else any; then the one without a number, then the
+/// lowest number.
+pub fn pick_media<'m>(medias: &'m [Media], face: Face, order: &[String], disc: u32) -> Option<&'m Media> {
+    let disc = if matches!(face, Face::Support | Face::SupportTexture) { disc } else { 1 };
+    let numbered = |m: &'m Media| {
+        if m.kind == face.media() { Some((m, false, m.support)) } else { support_number(&m.kind, face).map(|n| (m, true, Some(n))) }
+    };
+    medias
+        .iter()
+        .filter_map(numbered)
+        .min_by_key(|(m, in_type, n)| (n.unwrap_or(1) != disc, *in_type, region_rank(order, &m.region), *n))
+        .map(|(m, ..)| m)
+}
+
+/// Of `medias` that are for the whole set (manuals, maps), the one to fetch: the first region of `order` that has one,
+/// else any; its number only decides between two of one region (none first, then the lowest).
+fn first_by_region<'m>(medias: impl Iterator<Item = &'m Media>, order: &[String]) -> Option<&'m Media> {
+    medias.min_by_key(|m| (region_rank(order, &m.region), m.support))
+}
+
+/// Which disc of its set the game file `rom` is, from 1. A playlist starts at its first disc. Else what the file's own
+/// name says ("(Disc 2)", "Disk B"), then the Redump list's (`listed`, for "SLES_556.73.bin"), then `rom_support`,
+/// ScreenScraper's number for the ROM (0: not said).
+fn disc_of(rom: &Path, listed: Option<&str>, rom_support: u32) -> u32 {
+    if is_playlist(rom) {
+        return 1;
+    }
+    let said = |name: &str| {
+        crate::multidisc::parse_disc_stem(name).map(|d| match d.order {
+            crate::multidisc::DiscOrder::Number(n) => n,
+            crate::multidisc::DiscOrder::Letter(c) => (c as u32).saturating_sub('A' as u32) + 1,
+        })
+    };
+    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    said(stem).or_else(|| listed.and_then(|l| said(Path::new(l).file_stem()?.to_str()?))).unwrap_or(rom_support).max(1)
+}
+
+fn is_playlist(rom: &Path) -> bool {
+    rom.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
+}
+
+/// Whether ScreenScraper may list the game's disc or label pictures by number: every disc system, and on any other
+/// system a playlist or a file named as one of a set ("(Disk 1)").
+fn may_be_a_set(system: &str, rom: &Path) -> bool {
+    disc::rom_type(system) == "iso"
+        || is_playlist(rom)
+        || rom.file_stem().and_then(|s| s.to_str()).is_some_and(|s| crate::multidisc::parse_disc_stem(s).is_some())
 }
 
 /// The number in a numbered support picture's type: 2 for `support-2D-2` asked as [`Face::Support`]. None for the plain
@@ -734,6 +793,18 @@ fn text(v: &Value, key: &str) -> String {
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
+}
+
+/// Which medium of a set a listed picture is of: its `support`, else the `[2]` that ends the `media` in its address.
+/// None for a picture without a number.
+fn media_support(m: &Value) -> Option<u32> {
+    let from_address = || {
+        let address = text(m, "url");
+        let media = address.split(['?', '&']).find_map(|p| p.strip_prefix("media="))?;
+        let media = media.replace("%5B", "[").replace("%5b", "[").replace("%5D", "]").replace("%5d", "]");
+        media.strip_suffix(']')?.rsplit_once('[')?.1.parse().ok()
+    };
+    Some(num(m, "support")).filter(|n| *n > 0).or_else(from_address).filter(|n| *n > 0)
 }
 
 /// What `ssuser` says of the account's limits and today's use (`ssuserInfos`, and every `jeuInfos`).
@@ -800,7 +871,18 @@ pub struct Series {
     pub number: Option<u32>,
 }
 
-/// A list of ScreenScraper's named things (`familles`, `numeros`): each one's name, the main ones first.
+/// `items` with every key once: the first one of each stays, in the order they come in.
+pub(crate) fn first_of_each<T, K: PartialEq + ?Sized>(items: impl IntoIterator<Item = T>, key: impl Fn(&T) -> &K) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    for item in items {
+        if !out.iter().any(|known| key(known) == key(&item)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// A list of ScreenScraper's named things (`familles`, `numeros`): each one's name once, the main ones first.
 fn named(list: Option<&Value>) -> Vec<String> {
     let Some(items) = list.and_then(Value::as_array) else { return Vec::new() };
     let mut out: Vec<(bool, String)> = items
@@ -814,7 +896,7 @@ fn named(list: Option<&Value>) -> Vec<String> {
         })
         .collect();
     out.sort_by_key(|(main, _)| !*main);
-    out.into_iter().map(|(_, n)| n).collect()
+    first_of_each(out.into_iter().map(|(_, n)| n), |n| n)
 }
 
 /// What `jeuInfos` says of a game, as far as the pictures need it.
@@ -826,6 +908,10 @@ pub struct Game {
     pub system: u32,
     /// The regions ScreenScraper gives the ROM (`rom.romregions`, "fr,us").
     pub rom_regions: Vec<String>,
+    /// Which disc of its set the ROM is (`rom.romnumsupport`); 0: not said.
+    pub rom_support: u32,
+    /// The checksum of the ROM the answer is about (`rom.romcrc`); None: not said.
+    pub rom_crc: Option<u32>,
     pub medias: Vec<Media>,
     pub series: Series,
 }
@@ -845,6 +931,8 @@ pub fn parse_game(body: &[u8]) -> Option<(Game, Option<Quota>)> {
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    let rom_support = jeu.get("rom").map_or(0, |r| num(r, "romnumsupport"));
+    let rom_crc = jeu.get("rom").and_then(|r| u32::from_str_radix(text(r, "romcrc").trim(), 16).ok());
     let medias = jeu
         .get("medias")
         .and_then(Value::as_array)
@@ -852,16 +940,16 @@ pub fn parse_game(body: &[u8]) -> Option<(Game, Option<Quota>)> {
             let of_parent = |wanted: &dyn Fn(&str) -> bool| -> Vec<Media> {
                 list.iter()
                     .filter(|m| wanted(&text(m, "parent")))
-                    .map(|m| Media { kind: text(m, "type"), region: text(m, "region").to_ascii_lowercase(), format: text(m, "format") })
+                    .map(|m| Media { kind: text(m, "type"), region: text(m, "region").to_ascii_lowercase(), support: media_support(m), format: text(m, "format") })
                     .filter(|m| !m.kind.is_empty())
                     .collect()
             };
             let mut medias = of_parent(&|p| p.is_empty() || p == "jeu");
             // A disc's or cartridge's own picture may hang on the ROM instead of the game. The game's come first, so
-            // one of the same type and region is still the one taken; nothing else of a ROM's is.
+            // one of the same type, region and number is still the one taken; nothing else of a ROM's is.
             for m in of_parent(&|p| p == "rom") {
                 let support = [Face::Support, Face::SupportTexture].iter().any(|f| m.kind == f.media() || support_number(&m.kind, *f).is_some());
-                if support && !medias.iter().any(|g| (&g.kind, &g.region) == (&m.kind, &m.region)) {
+                if support && !medias.iter().any(|g| (&g.kind, &g.region, g.support) == (&m.kind, &m.region, m.support)) {
                     medias.push(m);
                 }
             }
@@ -870,7 +958,7 @@ pub fn parse_game(body: &[u8]) -> Option<(Game, Option<Quota>)> {
         .unwrap_or_default();
     let quota = response.get("ssuser").map(Quota::from_ssuser);
     let series = Series { families: named(jeu.get("familles")), number: named(jeu.get("numeros")).iter().find_map(|n| n.parse().ok()) };
-    Some((Game { id, system, rom_regions, medias, series }, quota))
+    Some((Game { id, system, rom_regions, rom_support, rom_crc, medias, series }, quota))
 }
 
 /// The account's numbers from an `ssuserInfos` answer.
@@ -1007,7 +1095,8 @@ const DAY_FILE: &str = "day.json";
 
 /// What one quota (a guest's, or an account's) has used today on this handheld, kept in the handheld's data folder so a
 /// new start, a new run or a second games card the same day goes on counting. Counts only grow within a day: the
-/// server's own counts (which move in steps of ten) raise them, never lower them. Changed only through [`book`] and
+/// server's own counts (which move in steps of ten) raise them, never lower them; only a booking whose request didn't go
+/// after all is taken back ([`Client::unreserve`]). Changed only through [`book`] and
 /// its siblings, under one lock for the whole program, on the file as it is on the card.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
@@ -1230,6 +1319,17 @@ impl Ledger {
         Ok(())
     }
 
+    /// Takes [`Ledger::book`]'s last booking, of `kind`, back.
+    fn unbook(&mut self, kind: Booking) {
+        if self.per_day == 0 {
+            self.probes = self.probes.saturating_sub(1);
+        }
+        if kind == Booking::Game {
+            self.games = self.games.saturating_sub(1);
+        }
+        self.requests = self.requests.saturating_sub(1);
+    }
+
     /// What an answer's `ssuser` said: the limits, and today's counts where they are higher than this handheld's.
     pub fn take(&mut self, q: &Quota) {
         if q.per_day > 0 {
@@ -1257,14 +1357,61 @@ pub fn day_over(data_dir: &Path, login: Option<&Login>, now: u64) -> Option<Refu
 /// What ScreenScraper said of one game file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// Known: its id, its system (0: the one asked by) and the pictures it has (`type(region)`).
-    Found { game: u64, system: u32, medias: Vec<Media>, rom_regions: Vec<String>, series: Series },
+    /// Known: its id, its system (0: the one asked by) and the pictures it has.
+    Found { game: u64, system: u32, medias: Vec<Media>, rom_regions: Vec<String>, rom_support: RomSupport, series: Series },
     /// Not known by this checksum: not asked again until the file changes.
     Missing,
 }
 
+/// Which disc of its set a known game's file is, and whether its line has its pictures' numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RomSupport {
+    /// A line from before pictures were kept with their number: its disc and label pictures can't be relied on
+    /// ([`misses_numbers`]).
+    Unnumbered,
+    /// Such a line once its game was asked for again, whatever came of it ([`tried`]): never asked for by its id any more,
+    /// not even to learn the day's limit.
+    Asked,
+    /// The file's disc, as far as ScreenScraper's answer is surely about this file (0: not said).
+    Disc(u32),
+}
+
+impl RomSupport {
+    /// The file's disc; 0: not said.
+    fn disc(self) -> u32 {
+        match self {
+            RomSupport::Disc(n) => n,
+            RomSupport::Unnumbered | RomSupport::Asked => 0,
+        }
+    }
+
+    /// Its mark in the index line; None: a line without one.
+    fn mark(self) -> Option<String> {
+        match self {
+            RomSupport::Unnumbered => None,
+            RomSupport::Asked => Some("#?".to_string()),
+            RomSupport::Disc(n) => Some(format!("#{n}")),
+        }
+    }
+
+    fn from_mark(mark: Option<&str>) -> RomSupport {
+        match mark {
+            None => RomSupport::Unnumbered,
+            Some("?") => RomSupport::Asked,
+            Some(n) => RomSupport::Disc(n.parse().unwrap_or(0)),
+        }
+    }
+
+    /// The same once the game was asked for by its id.
+    fn asked(self) -> RomSupport {
+        if self == RomSupport::Unnumbered { RomSupport::Asked } else { self }
+    }
+}
+
 /// `<data>/screenscraper/<system>.tsv`: one line per game file, `stem  crc  size  state`, state `-` (not known) or
-/// `<game id> <rom regions> <type(region).format>,…`. Valid for a file while its CRC and size are the same.
+/// `<game id> <rom regions> #<rom support>,<type(region)[support].format>,…`. Valid for a file while its CRC and size are
+/// the same. The `#` marks a line whose pictures have their numbers, `#?` an older one that was asked for again
+/// ([`RomSupport`]); a version that doesn't know it passes over it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
     files: BTreeMap<String, (u32, u64, Entry)>,
@@ -1275,13 +1422,59 @@ fn index_file(data_dir: &Path, system: &str) -> PathBuf {
 }
 
 fn media_text(m: &Media) -> String {
-    format!("{}({}).{}", m.kind, m.region, m.format)
+    let support = m.support.map(|n| format!("[{n}]")).unwrap_or_default();
+    format!("{}({}){support}.{}", m.kind, m.region, m.format)
 }
 
 fn media_from(s: &str) -> Option<Media> {
     let (kind, rest) = s.split_once('(')?;
-    let (region, format) = rest.split_once(')')?;
-    Some(Media { kind: kind.to_string(), region: region.to_string(), format: format.trim_start_matches('.').to_string() })
+    let (region, rest) = rest.split_once(')')?;
+    let (support, format) = match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((n, format)) => (Some(n.parse().ok()?), format),
+        None => (None, rest),
+    };
+    Some(Media { kind: kind.to_string(), region: region.to_string(), support, format: format.trim_start_matches('.').to_string() })
+}
+
+/// Whether the known game's line is from before pictures were kept with their number and may be of a set: its disc and
+/// label pictures were asked for without it, answered with `NOMEDIA` and taken off the line. It is asked for once more
+/// when one of them is still missing.
+fn misses_numbers(entry: &Entry, system: &str, rom: &Path) -> bool {
+    matches!(entry, Entry::Found { rom_support: RomSupport::Unnumbered, .. }) && may_be_a_set(system, rom)
+}
+
+/// The line as it is noted right before its one more question goes: all it knows, and the mark that it was asked.
+fn tried(entry: &Entry) -> Entry {
+    let mut entry = entry.clone();
+    if let Entry::Found { rom_support, .. } = &mut entry {
+        *rom_support = rom_support.asked();
+    }
+    entry
+}
+
+/// The known game `old` with what a later answer about the same game (`new`, asked for by its id) says: its pictures are
+/// added, and nothing known before is lost when the answer lacks it (a manual, a map, a box back, the series). Only a
+/// picture kept without its number gives way to the numbered ones of its type, a disc's own in every region, any other in
+/// its own region: it doesn't exist under the plain name. Its series are added after the known ones, each once. An answer
+/// to an id says nothing of the ROM, so what the line says of it stays, except that the regions the file names itself
+/// (`own`) are used where there are any.
+fn refreshed(old: &Entry, new: Game, own: Vec<String>) -> Entry {
+    let Entry::Found { game, system, medias, rom_regions, rom_support, series } = old else { return old.clone() };
+    let own_print = |m: &Media| m.kind == Face::Support.media() || m.kind == Face::SupportTexture.media();
+    let given_way = |m: &Media| {
+        m.support.is_none() && new.medias.iter().any(|n| n.support.is_some() && n.kind == m.kind && (n.region == m.region || own_print(m)))
+    };
+    let same = |a: &Media, b: &Media| (&a.kind, &a.region, a.support) == (&b.kind, &b.region, b.support);
+    let families = first_of_each(series.families.iter().cloned().chain(new.series.families), |name| name);
+    let kept: Vec<Media> = medias.iter().filter(|m| !given_way(m) && !new.medias.iter().any(|n| same(n, m))).cloned().collect();
+    Entry::Found {
+        game: *game,
+        system: if new.system == 0 { *system } else { new.system },
+        medias: new.medias.into_iter().chain(kept).collect(),
+        rom_regions: if own.is_empty() { rom_regions.clone() } else { own },
+        rom_support: rom_support.asked(),
+        series: Series { families, number: new.series.number.or(series.number) },
+    }
 }
 
 impl Index {
@@ -1309,9 +1502,11 @@ impl Index {
                     };
                     let regions = parts.next().unwrap_or("-");
                     let rom_regions = if regions == "-" { Vec::new() } else { regions.split(',').map(str::to_string).collect() };
-                    let medias = parts.next().unwrap_or("").split(',').filter_map(media_from).collect();
-                    let families = if families == "-" { Vec::new() } else { families.split(';').map(str::to_string).collect() };
-                    Entry::Found { game, system, medias, rom_regions, series: Series { families, number: number.parse().ok() } }
+                    let listed = parts.next().unwrap_or("");
+                    let rom_support = RomSupport::from_mark(listed.split(',').find_map(|m| m.strip_prefix('#')));
+                    let medias = listed.split(',').filter_map(media_from).collect();
+                    let families = if families == "-" { Vec::new() } else { first_of_each(families.split(';').map(str::to_string), |name| name) };
+                    Entry::Found { game, system, medias, rom_regions, rom_support, series: Series { families, number: number.parse().ok() } }
                 };
                 Some((stem.to_string(), (u32::from_str_radix(crc, 16).ok()?, size.parse().ok()?, entry)))
             })
@@ -1324,12 +1519,13 @@ impl Index {
         for (stem, (crc, size, entry)) in &self.files {
             let (state, families, number) = match entry {
                 Entry::Missing => ("-".to_string(), "-".to_string(), "-".to_string()),
-                Entry::Found { game, system, medias, rom_regions, series } => {
+                Entry::Found { game, system, medias, rom_regions, rom_support, series } => {
                     let regions = if rom_regions.is_empty() { "-".to_string() } else { rom_regions.join(",") };
                     let id = if *system == 0 { game.to_string() } else { format!("{game}@{system}") };
                     let families = if series.families.is_empty() { "-".to_string() } else { series.families.join(";") };
                     let number = series.number.map_or_else(|| "-".to_string(), |n| n.to_string());
-                    (format!("{id} {regions} {}", medias.iter().map(media_text).collect::<Vec<_>>().join(",")), families, number)
+                    let listed: Vec<String> = rom_support.mark().into_iter().chain(medias.iter().map(media_text)).collect();
+                    (format!("{id} {regions} {}", listed.join(",")), families, number)
                 }
             };
             out.push_str(&format!("{stem}\t{crc:08X}\t{size}\t{state}\t{families}\t{number}\n"));
@@ -1341,6 +1537,15 @@ impl Index {
     /// What is known of the file `stem` with this identity (a changed file is unknown again).
     pub fn get(&self, stem: &str, id: &Identity) -> Option<&Entry> {
         self.files.get(stem).filter(|(crc, size, _)| (*crc, *size) == (id.crc, id.size)).map(|(_, _, e)| e)
+    }
+
+    /// The line that stands for the file `rom`: its own ([`Index::get`]), else a known game's under the identity 1.0.0
+    /// gave the same playlist ([`disc::former_identity`]).
+    fn line(&self, system: &str, rom: &Path, stem: &str, id: &Identity) -> Option<&Entry> {
+        self.get(stem, id).or_else(|| {
+            let former = disc::former_identity(system, rom, id)?;
+            self.get(stem, &former).filter(|e| matches!(e, Entry::Found { .. }))
+        })
     }
 
     pub fn set(&mut self, stem: &str, id: &Identity, entry: Entry) {
@@ -1473,7 +1678,8 @@ pub enum Reply {
     Bad,
     /// No answer, a server error or a page that is no answer: asked again on the next run.
     NoAnswer,
-    /// Not sent: a guest's games are used up for today ([`NotBooked::GameHeld`]).
+    /// Not sent: a guest's games are used up for today ([`NotBooked::GameHeld`]), or the card didn't take the note that a
+    /// question that may go only once goes now ([`Client::game_by_id`]).
     Held,
 }
 
@@ -1648,6 +1854,20 @@ impl<'a> Client<'a> {
         Ok(())
     }
 
+    /// Takes back the booking just made: its request didn't go after all. The caller has held `LANE` since. A card that
+    /// refuses this leaves it counted.
+    fn unreserve(&mut self, kind: Booking) {
+        let (Some(d), day) = (self.day_dir.clone(), self.booked_day) else { return };
+        let undone = transact(&d, &quota_of(self.login.as_ref()), day * 86_400, |l| {
+            if l.day == day {
+                l.unbook(kind);
+            }
+        });
+        if let Ok(((), l)) = undone {
+            self.ledger = l;
+        }
+    }
+
     /// Writes an answer's part on the day its request was booked on (a newer day is left as it is); kept for the next
     /// booking when the card refuses it.
     fn apply(&mut self, day: u64, part: Unsaved) {
@@ -1707,7 +1927,14 @@ impl<'a> Client<'a> {
         self.get_as(Booking::Ask, endpoint, params, stop)
     }
 
-    fn get_as(&mut self, mut kind: Booking, endpoint: &str, params: &[(&str, String)], stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+    fn get_as(&mut self, kind: Booking, endpoint: &str, params: &[(&str, String)], stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+        self.send(kind, endpoint, params, None, stop)
+    }
+
+    /// `once`: this may go to the server a single time, ever. It is called when the request is booked and nothing holds it
+    /// back any more, and notes that on the card; only when that worked (true) the request goes, else [`Reply::Held`]. A
+    /// 429 is waited out but not asked again.
+    fn send(&mut self, mut kind: Booking, endpoint: &str, params: &[(&str, String)], mut once: Option<&mut dyn FnMut() -> bool>, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
         let url = self.url(endpoint, params);
         let mut busy = 0;
         loop {
@@ -1720,12 +1947,17 @@ impl<'a> Client<'a> {
                 Err(NotBooked::Refused(r)) => return Err(r),
                 Err(NotBooked::GameHeld) => return Ok(Some(Reply::Held)),
             }
-            // A game is counted once; a retry after 429 is one more request of it.
-            kind = if kind == Booking::Game { Booking::Ask } else { kind };
             // A stop that came while this waited (Off, a sign-out): checked right before it goes.
             if stop() {
+                self.unreserve(kind);
                 return Ok(None);
             }
+            if once.as_mut().is_some_and(|note| !note()) {
+                self.unreserve(kind);
+                return Ok(Some(Reply::Held));
+            }
+            // A game is counted once; a retry after 429 is one more request of it.
+            kind = if kind == Booking::Game { Booking::Ask } else { kind };
             let Answer { status, body } = self.net.call("GET", &url, None, None);
             // What the answer says of the quota is in the day's file before the next request may be booked.
             let refusal = refusal_for(status, &body, self.login.is_some());
@@ -1743,7 +1975,11 @@ impl<'a> Client<'a> {
                     if !self.clock.wait(BUSY_WAIT, stop) {
                         return Ok(None);
                     }
-                    continue;
+                    if once.is_some() {
+                        Reply::NoAnswer
+                    } else {
+                        continue;
+                    }
                 }
                 429 => return Err(Refusal::Busy),
                 _ => Reply::NoAnswer,
@@ -1754,6 +1990,11 @@ impl<'a> Client<'a> {
             }
             return Ok(Some(reply));
         }
+    }
+
+    /// Whether the server's name can be found now, so that a request would leave the handheld ([`Net::resolves`]).
+    fn reachable(&self) -> bool {
+        self.net.resolves(&self.base)
     }
 
     /// The account's limits and today's use (`ssuserInfos`). Only for an account: a guest's is refused (403).
@@ -1785,6 +2026,13 @@ impl<'a> Client<'a> {
     pub fn game_by_name(&mut self, system_id: u32, name: &str, new_game: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
         let params = [("systemeid", system_id.to_string()), ("romtype", "rom".to_string()), ("romnom", name.to_string())];
         self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
+    }
+
+    /// A game already known, by ScreenScraper's id for it (`gameid`): one question instead of a search. Its answer lists the
+    /// game's pictures and says nothing of the ROM. `once`: see [`Client::send`].
+    fn game_by_id(&mut self, system_id: u32, game: u64, once: Option<&mut dyn FnMut() -> bool>, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+        let params = [("systemeid", system_id.to_string()), ("gameid", game.to_string())];
+        self.send(Booking::Ask, "jeuInfos.php", &params, once, stop)
     }
 
     /// A disc or large card image by what it says of itself and its name (`romtype`: `"iso"` for discs, `"rom"` for
@@ -1829,8 +2077,7 @@ impl<'a> Client<'a> {
         let params = [
             ("systemeid", system_id.to_string()),
             ("jeuid", game.to_string()),
-            // A picture of no region is asked for by its type alone.
-            ("media", if media.region.is_empty() { media.kind.clone() } else { format!("{}({})", media.kind, media.region) }),
+            ("media", media.asked_as()),
             ("outputformat", "png".to_string()),
             ("maxwidth", edge.clone()),
             ("maxheight", edge),
@@ -1857,6 +2104,7 @@ impl<'a> Client<'a> {
                     Err(NotBooked::GameHeld) => return Ok(Some(Got::NoAnswer)),
                 }
                 if stop() {
+                    self.unreserve(Booking::Media);
                     return Ok(None);
                 }
                 let fetched = self.net.fetch(&url, "", &part, MAX_MEDIA_BYTES, &stopping, &|_| {
@@ -2138,6 +2386,24 @@ impl<'a> IndexBatch<'a> {
         slot.dirty = true;
     }
 
+    /// Puts the line on the card now (with whatever waits); false when the card doesn't take it, and nothing is changed.
+    fn set_now(&mut self, sys: &str, stem: &str, id: &Identity, entry: Entry) -> bool {
+        let data_dir = self.data_dir;
+        let slot = self.ensure_sys(sys);
+        let before = slot.index.files.get(stem).cloned();
+        slot.index.set(stem, id, entry);
+        let saved = slot.index.save(data_dir, sys).is_ok();
+        if saved {
+            slot.dirty = false;
+            slot.dirty_games = 0;
+        } else if let Some(before) = before {
+            slot.index.files.insert(stem.to_string(), before);
+        } else {
+            slot.index.files.remove(stem);
+        }
+        saved
+    }
+
     fn note_game_done(&mut self, sys: &str) {
         if let Some(slot) = self.by_sys.get_mut(sys) {
             if slot.dirty {
@@ -2207,26 +2473,20 @@ pub fn run_until(
     // The games that lack a wanted picture at all (nothing is asked for a game that has them; when both support faces
     // are requested, a usable preferred support file already satisfies the support slot).
     let both_support = want.contains(&Face::SupportTexture) && want.contains(&Face::Support);
-    let todo: Vec<&(String, PathBuf)> = games
-        .iter()
-        .filter(|(sys, rom)| {
-            if crate::fsutil::is_empty_file(rom) {
-                return false;
+    let lacks = |f: Face, sys: &str, rom: &Path| {
+        if existing(data_dir, f, sys, rom).is_some() {
+            return false;
+        }
+        let [preferred, secondary] = support_faces_for(sys, rom);
+        if both_support && f == secondary {
+            if let Some(p) = existing(data_dir, preferred, sys, rom) {
+                return !support_usable(&p, preferred, sys, rom);
             }
-            let [preferred, secondary] = support_faces_for(sys, rom);
-            want.iter().any(|&f| {
-                if existing(data_dir, f, sys, rom).is_some() {
-                    return false;
-                }
-                if both_support && f == secondary {
-                    if let Some(p) = existing(data_dir, preferred, sys, rom) {
-                        return !support_usable(&p, preferred, sys, rom);
-                    }
-                }
-                true
-            })
-        })
-        .collect();
+        }
+        true
+    };
+    let todo: Vec<&(String, PathBuf)> =
+        games.iter().filter(|(sys, rom)| !crate::fsutil::is_empty_file(rom) && want.iter().any(|&f| lacks(f, sys, rom))).collect();
     if todo.is_empty() {
         return run;
     }
@@ -2253,7 +2513,7 @@ pub fn run_until(
     let mut present: HashMap<String, HashMap<String, u64>> = HashMap::new();
     let has_real_non_arcade = todo.iter().any(|(s, r)| !crate::arcade_names::is_arcade(s) && !is_placeholder(r));
     let total = todo.len();
-    for (done, (sys, rom)) in todo.into_iter().enumerate() {
+    'games: for (done, (sys, rom)) in todo.into_iter().enumerate() {
         if stop() {
             run.ended = Ended::Stopped;
             break;
@@ -2295,19 +2555,25 @@ pub fn run_until(
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         // While no answer has said the day's limit (a new handheld's first run over an index from a card), a known game
         // is asked for again: its answer says the limit, before any picture goes on a guess. Not an arcade set it
-        // didn't know: asked by name again it would only miss again.
-        let in_index = indexes.get(sys).get(&stem, &id).cloned();
+        // didn't know: asked by name again it would only miss again. Nor an older line that had its one more question.
+        let in_index = indexes.get(sys).line(sys, rom, &stem, &id).cloned();
+        let game_known = matches!(in_index, Some(Entry::Found { .. }));
         // A disc found by its name this run (not its serial): its pictures' misses are guarded like a guess's.
         let mut name_found = false;
         let mut index_dirty = false;
         let was_known = in_index.is_some();
-        let known = if client.limit_known() || (guess && in_index == Some(Entry::Missing)) { in_index } else { None };
+        // A set's line without its pictures' numbers is asked for once more when a disc or label picture is missing. Until
+        // then the line goes on standing for the game, without those pictures.
+        let outdated = in_index.as_ref().is_some_and(|e| {
+            misses_numbers(e, sys, rom) && want.iter().any(|&f| matches!(f, Face::Support | Face::SupportTexture) && lacks(f, sys, rom))
+        });
+        let known = if !outdated && (client.limit_known() || (guess && in_index == Some(Entry::Missing))) { in_index.clone() } else { None };
         // An arcade folder whose names keep missing (another naming, a folder of something else) stops costing the day's
         // unknown games: after `ARCADE_MISSES` misses in a row this run, and for good once `ARCADE_HOLD` of its files on
         // the card missed and none was found (until they change); never past half of the day's unknown games
         // (`misses_to_spare`, asked below once the account's counts are read: counts read before that are stale, and a
         // failed read must not hold the folder back for the day).
-        let held_back = guess && known.is_none() && {
+        let held_back = guess && known.is_none() && !game_known && {
             let here = present.entry(sys.clone()).or_insert_with(|| {
                 games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), logical_size(r)?))).collect()
             });
@@ -2321,11 +2587,64 @@ pub fn run_until(
         let allow_probe = !by_name && is_placeholder(rom) && !has_real_non_arcade;
         let entry = match known {
             Some(e) => e,
-            None => {
+            None => 'asked: {
                 match read_account(client) {
                     Err(why) => return end(client, run, why),
                     Ok(false) => return Run { ended: Ended::Stopped, ..run },
                     Ok(true) => {}
+                }
+                // A game known by its id is never searched for again: one question by that id, whose answer adds to what is
+                // known and can't take anything away.
+                if let Some(old @ Entry::Found { game, system, .. }) = &in_index {
+                    // The account's answer may just have said the limit. A look-up only for a set's numbers waits for a
+                    // day with misses to spare.
+                    if client.limit_known() && (!outdated || !client.misses_to_spare()) {
+                        break 'asked old.clone();
+                    }
+                    // Asked for by its id before: never again, not even to learn the limit. Its pictures wait until another
+                    // game's answer or the account says it.
+                    if matches!(old, Entry::Found { rom_support: RomSupport::Asked, .. }) {
+                        progress(Progress { done: done + 1, total, pictures: run.pictures });
+                        continue 'games;
+                    }
+                    let system = if *system == 0 { system_id } else { *system };
+                    // For a line without its numbers this is the one look-up it gets, whatever comes back: that is on the
+                    // card before the request goes. Offline nothing goes, and nothing is noted.
+                    let mut note = || indexes.set_now(sys, &stem, &id, tried(old));
+                    let once: Option<&mut dyn FnMut() -> bool> = if misses_numbers(old, sys, rom) {
+                        if !client.reachable() {
+                            return end(client, run, Refusal::Unreachable);
+                        }
+                        Some(&mut note)
+                    } else {
+                        None
+                    };
+                    let reply = match client.game_by_id(system, *game, once, stop) {
+                        Err(why) => return end(client, run, why),
+                        Ok(None) => return Run { ended: Ended::Stopped, ..run },
+                        Ok(Some(reply)) => reply,
+                    };
+                    if reply != Reply::Held {
+                        run.asked += 1;
+                    }
+                    if let Reply::Ok(body) = &reply {
+                        if let Some((new, _)) = parse_game(body).filter(|(new, _)| new.id == *game) {
+                            crate::screenscraper_facts::add(data_dir, sys, rom, crate::screenscraper_facts::parse(body));
+                            let own = ask.as_ref().map_or_else(Vec::new, |a| a.own_regions(&stem));
+                            indexes.set(sys, &stem, &id, refreshed(old, new, own));
+                            index_dirty = true;
+                        }
+                    }
+                    let now = indexes.get(sys).line(sys, rom, &stem, &id).cloned();
+                    if !client.limit_known() {
+                        // No picture goes on a guess at the day's limit.
+                        if index_dirty {
+                            indexes.note_game_done(sys);
+                        }
+                        progress(Progress { done: done + 1, total, pictures: run.pictures });
+                        continue 'games;
+                    }
+                    break 'asked now.unwrap_or_else(|| old.clone());
                 }
                 // The account's counts are read now (`ssuserInfos`): a day already half spent on unknown games asks no
                 // arcade set or disc by its name alone, and no disc at all once its limits are known (a disc's chain
@@ -2333,7 +2652,7 @@ pub fn run_until(
                 if (guess || (ask.is_some() && client.limit_known())) && !client.misses_to_spare_for(allow_probe) {
                     run.no_checksum += 1;
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
-                    continue;
+                    continue 'games;
                 }
                 let mut asked = None;
                 let mut held = false;
@@ -2363,7 +2682,12 @@ pub fn run_until(
                                 (Some((game, _)), Some(sure)) => {
                                     name_found = sure != disc::Sure::Serial;
                                     crate::screenscraper_facts::save(data_dir, sys, rom, &crate::screenscraper_facts::parse(&body));
-                                    asked = Some(Entry::Found { game: game.id, system: game.system, medias: game.medias, rom_regions: game.rom_regions, series: game.series });
+                                    // A serial or a title finds the game, not always this disc's ROM of it. A title may
+                                    // find another region's: the regions the file names itself come first then.
+                                    let rom_support = RomSupport::Disc(if sure == disc::Sure::SameFile { game.rom_support } else { 0 });
+                                    let own = if sure == disc::Sure::Title { ask.own_regions(&stem) } else { Vec::new() };
+                                    let rom_regions = if own.is_empty() { game.rom_regions } else { own };
+                                    asked = Some(Entry::Found { game: game.id, system: game.system, medias: game.medias, rom_regions, rom_support, series: game.series });
                                     break;
                                 }
                                 // Another game, or one not surely this disc: the next question may find it.
@@ -2403,7 +2727,9 @@ pub fn run_until(
                                 // The description, genre, players and dates came with it: kept for the card, no
                                 // request of their own (`screenscraper_facts`).
                                 crate::screenscraper_facts::save(data_dir, sys, rom, &crate::screenscraper_facts::parse(&body));
-                                asked = Some(Entry::Found { game: game.id, system: game.system, medias: game.medias, rom_regions: game.rom_regions, series: game.series });
+                                // Which disc the ROM is counts only when it is the very file, not one found by its name.
+                                let rom_support = RomSupport::Disc(if !by_name && game.rom_crc == Some(crc) { game.rom_support } else { 0 });
+                                asked = Some(Entry::Found { game: game.id, system: game.system, medias: game.medias, rom_regions: game.rom_regions, rom_support, series: game.series });
                                 break;
                             }
                             None => break,
@@ -2426,20 +2752,31 @@ pub fn run_until(
                         None => {}
                     }
                 }
+                // The same disc, found by its name before its serial could be read, and not found with it: what was known
+                // stays.
+                if asked == Some(Entry::Missing) {
+                    let unread = disc::identities_without_serial(sys, rom, &id);
+                    let index = indexes.get(sys);
+                    if let Some(old) = unread.iter().find_map(|id| index.get(&stem, id).filter(|e| matches!(e, Entry::Found { .. }))) {
+                        asked = Some(tried(old));
+                    }
+                }
                 let Some(entry) = asked else {
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
-                    continue;
+                    continue 'games;
                 };
                 indexes.set(sys, &stem, &id, entry.clone());
                 index_dirty = true;
                 entry
             }
         };
-        if let Entry::Found { game, system: game_system, medias, rom_regions, series } = &entry {
+        if let Entry::Found { game, system: game_system, medias, rom_regions, rom_support, series } = &entry {
             // `mediaJeu` by the game's own system, which may not be the folder's.
             let media_system = if *game_system == 0 { system_id } else { *game_system };
             run.found += 1;
             let order = region_order(rom_regions, &stem);
+            let disc = disc_of(rom, ask.as_ref().and_then(|a| a.list_file.as_deref()), rom_support.disc());
+            let unnumbered = misses_numbers(&entry, sys, rom);
             // Pictures `jeuInfos` lists but `mediaJeu` answers with nothing (`NOMEDIA`): left out of the index, so no
             // later run asks for them again.
             let mut nothing: Vec<Media> = Vec::new();
@@ -2455,7 +2792,10 @@ pub fn run_until(
                     }
                     continue;
                 }
-                let Some(media) = pick_media(medias, face, &order) else { continue };
+                if unnumbered && matches!(face, Face::Support | Face::SupportTexture) {
+                    continue;
+                }
+                let Some(media) = pick_media(medias, face, &order, disc) else { continue };
                 match read_account(client) {
                     Err(why) => return end(client, run, why),
                     Ok(false) => return Run { ended: Ended::Stopped, ..run },
@@ -2482,7 +2822,7 @@ pub fn run_until(
             }
             if !nothing.is_empty() {
                 let medias = medias.iter().filter(|m| !nothing.contains(m)).cloned().collect();
-                indexes.set(sys, &stem, &id, Entry::Found { game: *game, system: *game_system, medias, rom_regions: rom_regions.clone(), series: series.clone() });
+                indexes.set(sys, &stem, &id, Entry::Found { game: *game, system: *game_system, medias, rom_regions: rom_regions.clone(), rom_support: *rom_support, series: series.clone() });
                 index_dirty = true;
             }
         }

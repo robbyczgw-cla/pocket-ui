@@ -1288,6 +1288,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("hk_shot", "Android owns the Home key (no configurable HOME shortcuts page)"),
         ("hk_over", "Android owns the Home key (no configurable HOME shortcuts page)"),
         ("hk_zoom", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_quit", "Android owns the Home key (no configurable HOME shortcuts page)"),
         ("ff_speed", "Offered in Android player Options › Speed, rumble, fan"),
         ("rewind", "Offered in Android player Options › Speed, rumble, fan"),
         ("timeline", "Offered in Android player Options › Earlier states"),

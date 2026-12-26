@@ -82,7 +82,7 @@ In the list:
 | D-pad Up / Down | Move in the column the selection is in. L1 / R1 move six rows. |
 | D-pad Right, or A on a filter | Into its values. D-pad Left: back to the filters. |
 | A on a value | Pick it or drop it. |
-| Y | Clear the picks of the selected filter. |
+| Y | Tap: clear the picks of the selected filter. Hold for half a second: clear every filter. |
 | START | Show the games. B in that list comes back to the Lens. |
 | X | Save as a smart shelf (with the order). |
 | SELECT | The order of the games: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
@@ -165,6 +165,7 @@ use Options → Controls for that game.
 | MENU, tapped | Pause the game and open the pause menu. |
 | MENU + SELECT | Pause the game and open [Recent games](playing.md#recent-games). |
 | MENU + A | Take a [screenshot](playing.md#screenshots) of the game. Not a tap: the pause menu does not open. |
+| MENU + START | Quit the game in one step, once Options → Shortcuts → [Quick quit](options.md#shortcuts) is on (Off by default). It saves just like **Quit** in the pause menu, following [Continue where I quit](settings-playing.md#continue-where-i-quit). |
 | MENU + another button | Not a tap. These are the shortcuts below. |
 | SELECT + START, held for 1 second | Quit a game on pocket-ui's own host. It saves the moment first, whatever Settings → Playing → [Continue where I quit](settings-playing.md#continue-where-i-quit) says. |
 | All other buttons | Go to the game. On pocket-ui's own host you can change what each one presses (Options → Controls). |

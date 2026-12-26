@@ -182,6 +182,7 @@ mod app_pixel_path;
 /// The pause menu at once: pocket-core paused before it is covered, its picture after the menu is up.
 mod app_menu_open;
 mod app_players;
+mod app_quick_quit;
 mod app_zoom;
 /// The pause menu's Disc row: changing discs of multi-disc games on pocket-ui's own host.
 mod app_disc;
@@ -314,8 +315,6 @@ thread_local! {
 
 const PULL: Duration = Duration::from_millis(120);
 const FADE: Duration = pocket_ui::insert_scene::FADE;
-/// What the start puts off until the first frame (`App::after_first_frame`) runs by this time even without one.
-const AFTER_FIRST_FRAME_AT_LATEST: Duration = Duration::from_secs(2);
 /// Frames go on this long after a fade, so that its last one is drawn at the end (the launch picture at full strength,
 /// not left at 95 % over the shelf).
 const LAST_FADE_FRAME: Duration = Duration::from_millis(50);
@@ -374,6 +373,53 @@ mod saving_wait_tests {
 }
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(70);
+/// A frame that took this long held the event loop up: a release that came meanwhile still waits in its queue.
+const STALLED_FRAME: Duration = Duration::from_millis(150);
+
+/// What a held button's repeat does on a tick (`held_repeat_action`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RepeatAction {
+    /// Not due yet.
+    Wait,
+    /// Due: one step.
+    Fire,
+    /// Due only because a slow frame ran past its time: asked again at this moment.
+    Defer(Instant),
+}
+
+/// Whether the repeat of a held button, due at `next`, goes on at `now`. `last_draw` is when the last frame's painting began
+/// and ended. A stalled frame that ran over `next` proves nothing about the button: a short tap's release may wait behind it,
+/// and firing would turn one tap into two steps. Put off, the release is read first and ends the hold; a button that is really
+/// held repeats on after `REPEAT_DELAY`.
+///
+/// Each step is put off once (`put_off`: the moment it was put off to). By then the input that waited behind the first slow
+/// frame has been read and the button is still down, so the step is due even when that moment falls into the next slow frame:
+/// on a page that always paints slowly, holding goes on, one step at a time.
+fn held_repeat_action(next: Instant, now: Instant, last_draw: Option<(Instant, Instant)>, put_off: &mut Option<Instant>) -> RepeatAction {
+    if now < next {
+        return RepeatAction::Wait;
+    }
+    let waited = put_off.take() == Some(next);
+    match last_draw {
+        Some((began, ended)) if !waited && ended >= next && ended.saturating_duration_since(began) >= STALLED_FRAME => {
+            let later = now + REPEAT_DELAY;
+            *put_off = Some(later);
+            RepeatAction::Defer(later)
+        }
+        _ => RepeatAction::Fire,
+    }
+}
+
+/// Which directions repeat while held in the setup, on its step `at` (`Setup::at`). Left and Right on the look step (the
+/// first start's, and Settings → Look → Layout) change the look and paint every preview anew, one press at a time; Up and Down
+/// only move between its rows.
+fn setup_repeat_allowed(at: &str, b: Button) -> bool {
+    match b {
+        Button::Up | Button::Down => true,
+        Button::Left | Button::Right => at != "look",
+        _ => false,
+    }
+}
 
 /// The held navigation button after a button event, whichever page the event goes to: it ends when it is
 /// let go or when another button is pressed, which may open a page whose input never shows the original page
@@ -502,6 +548,8 @@ enum UserEvent {
     KidsTick,
     /// The frame kept at Quit is written (`app_switcher`, on a thread): the Cabinet's TV reads its picture again.
     KeptFrameWritten,
+    /// A value read on a thread is there (`startup::Later`, by its name): what left it out shows it (`App::later_ready`).
+    LaterReady(&'static str),
     /// The `shelf-props` folders were read and the set changed (`shelf_props::load_in_background`): the shelves' pictures
     /// are made again (`Room::key`).
     ShelfProps,
@@ -1629,6 +1677,8 @@ struct Running {
     options: options::Session,
     /// pocket-core: the options only a start applies, as this one had them (`core_reload`).
     started_with: pocket_ui::core_reload::Started,
+    /// RetroArch: whose HOME + START is for this start (`ra_hotkeys::start`, `app_quick_quit`).
+    quit_keys: pocket_ui::ra_hotkeys::QuitKeys,
 }
 
 /// Applying options that need a new start (`emu_settings::Restart`; pocket-core's: `app_core_reload`), and the game to start
@@ -2176,11 +2226,10 @@ struct App {
     pending_launch: Option<app_launch::Pending>,
     /// A phone game's first start loading Java (`j2me_java`): its progress over the start, B stops it.
     java_fetch: Option<std::sync::Arc<pocket_ui::j2me_java::Fetch>>,
-    drew_first: bool,
-    /// The first frames after the Pocket started fade in from black (`boot_fade`, docs/BOOT-SPLASH.md).
-    boot_fade: pocket_ui::boot_fade::BootFade,
-    /// `after_first_frame` ran.
-    after_first_done: bool,
+    /// The first picture and what waits for it (`startup::StartWork`).
+    start_work: pocket_ui::startup::StartWork,
+    /// Shown pictures the trace has described (`trace::pictures`).
+    pictures_traced: u32,
     data_dir: PathBuf,
     theme: Theme,
     /// Discovered custom JSON themes from `<data>/themes/` and `<roms>/pocket-ui/themes/`.
@@ -2279,12 +2328,14 @@ struct App {
     raise: app_menu_open::Raise,
     /// When the last frame was presented; quiet pages time their refreshes from it.
     frame_at: Instant,
+    /// When the last frame's painting began and ended (`held_repeat_action`).
+    last_draw: Option<(Instant, Instant)>,
+    /// The moment a slow frame put the held button's next step off to (`held_repeat_action`).
+    repeat_put_off: Option<Instant>,
     /// The next animation frame's deadline, with painting inside the refresh budget.
     frame_due: Instant,
     /// Whether the frame on screen was painted while something moved: then one more comes (`frame_pace::Settle`).
     settle: pocket_ui::frame_pace::Settle,
-    /// HOME is held in a game (HOME + SELECT opens the switcher).
-    home_down: bool,
     /// Latched on Android `Button::Back` press so press and release map consistently to `Button::Mode` or `CANCEL`.
     back_as_mode: bool,
     favorites: pocket_ui::favorites::Favorites,
@@ -2433,6 +2484,8 @@ struct App {
     tailscale: pocket_ui::startup::Later<app_tailscale::TailscaleUi>,
     /// Settings > Games > RomM and the RomM games' downloads (`app_romm.rs`).
     romm: pocket_ui::startup::Later<app_romm::RommUi>,
+    /// RomM's news from before its state was read (`App::later_ready`), in the order it came.
+    romm_early: pocket_ui::startup::Held<app_romm::RommNews>,
     /// Settings > Web companion and its server (`app_web.rs`).
     web: pocket_ui::startup::Later<app_web::WebUi>,
     /// Pocket-to-Pocket sync (`app_pocket_sync.rs`): its switch is read at the start (one small file), its service starts later.
@@ -2855,7 +2908,7 @@ impl App {
             Place::Kids(_) => self.kids_repeat_allowed(b),
             Place::Settings { page, .. } => self.settings_repeat_allowed(page, b),
             Place::Tour => dpad,
-            Place::Setup { .. } => dpad,
+            Place::Setup { at, .. } => setup_repeat_allowed(&at, b),
             Place::PortFiles => vertical || matches!(b, Button::L1 | Button::R1),
             Place::Curator(_) => nav,
             Place::MysteryBox => vertical,
@@ -3238,7 +3291,7 @@ impl App {
         let pgid = spawn_app(self.proxy.clone(), cmd);
         control::note_game(pgid);
         let emulator = pocket_ui::moonlight::EMULATOR.to_string();
-        self.running = Some(Running { system: emulator.clone(), name, path: PathBuf::new(), emulator, core: String::new(), started: Instant::now(), pgid, options: Default::default(), started_with: Default::default() });
+        self.running = Some(Running { system: emulator.clone(), name, path: PathBuf::new(), emulator, core: String::new(), started: Instant::now(), pgid, options: Default::default(), started_with: Default::default(), quit_keys: Default::default() });
         self.launch_at = Some(Instant::now());
         self.loading_start();
         self.held = None;
@@ -3443,12 +3496,12 @@ impl App {
         }
         // RetroArch on ROCKNIX: pocket-core's HOME shortcuts, with this game's switches (`ra_hotkeys`). Not the dArkOS
         // port's or Android's RetroArch, whose configuration is theirs.
+        let mut quit_keys = pocket_ui::ra_hotkeys::QuitKeys::default();
         if emulator == "retroarch" && !pocket_ui::device::darkos_port() && !pocket_ui::device::android_profile() {
             let values = options::GameSettings::load(&self.data_dir, &system, &path).effective();
             let on = pocket_ui::ra_hotkeys::enabled(&values, self.kids_live(), self.big_on());
-            if let Err(e) = pocket_ui::ra_hotkeys::prepare(&pocket_ui::ra_hotkeys::Paths::device(), on) {
-                eprintln!("ra_hotkeys: {e}");
-            }
+            let paths = test_driver_dir().map_or_else(|| pocket_ui::ra_hotkeys::Paths::device(&self.data_dir), |dir| pocket_ui::ra_hotkeys::Paths::under(dir));
+            quit_keys = pocket_ui::ra_hotkeys::start(&paths, on);
         }
         // The dArkOS port's games in dArkOS's command: the same shortcuts for its RetroArch, in a file of this session that
         // host-launch.py hands over as --appendconfig (dArkOS's retroarch.cfg stays as it is).
@@ -3505,7 +3558,7 @@ impl App {
         // The battery per game: this game's stretches on battery go to its ledger (`battery_games`).
         pocket_ui::battery_history::set_game(pocket_ui::battery_games::Key::recorded(&system, &path, &emulator));
         pocket_ui::trace::step("launch bookkeeping ready");
-        self.running = Some(Running { system, name, path, emulator, core, started: Instant::now(), pgid, options: Default::default(), started_with: Default::default() });
+        self.running = Some(Running { system, name, path, emulator, core, started: Instant::now(), pgid, options: Default::default(), started_with: Default::default(), quit_keys });
         #[cfg(target_os = "linux")]
         if !pocket_ui::proc::mock() {
             let proxy = self.proxy.clone();
@@ -3961,7 +4014,7 @@ impl App {
             }
             return;
         }
-        if self.switcher_in_game_input(button, pressed) {
+        if self.switcher_in_game_input(button, pressed, source) {
             return;
         }
         // The Players page needs to know which controller pressed (`app_players`).
@@ -3981,12 +4034,17 @@ impl App {
         let (tap, open_menu) = pocket_ui::hotkeys::home_tap_step(self.home_tap, button, pressed);
         self.home_tap = tap;
         // HOME + A: a screenshot of the screen, for the games pocket-core does not host (`app_screenshot`). A is the
-        // button printed A whatever the Button layout says (`button_layout::is_printed_a`), as in pocket-core.
-        if pressed && self.home_down && pocket_ui::button_layout::get().is_printed_a(button) {
+        // button printed A whatever the Button layout says (`button_layout::is_printed_a`), as in pocket-core. HOME and the
+        // other button of a shortcut count together only on one controller (`PadState::same_controller_holds`).
+        if pressed && self.pad.same_controller_holds(source, Button::Mode) && pocket_ui::button_layout::get().is_printed_a(button) {
             self.screenshot_key();
         }
         // HOME + X: Zoom, when Options → Shortcuts → Zoom is on (`app_zoom`).
-        if pressed && self.zoom_key(button) {
+        if pressed && self.zoom_key(button, source) {
+            return;
+        }
+        // HOME + START: Quit, when Options → Shortcuts → Quick quit is on (`app_quick_quit`).
+        if pressed && self.quick_quit_key(button, source) {
             return;
         }
         if open_menu {
@@ -5443,8 +5501,12 @@ impl App {
     /// Downloaded games, all but the RomM games not on the card (`romm_shelf`; their card fetches theirs).
     fn art_games(&self) -> Vec<(String, PathBuf)> {
         let games = self.all_games();
-        // `get`: right after the start this waits the few milliseconds the read of `<data>/romm/` may still take.
-        if !self.romm.get().shelf.art_downloaded_only() {
+        // Right after the start RomM's state may still be on its way: the art waits for it (`later_ready`).
+        let Some(romm) = self.romm.shown() else {
+            pocket_ui::romm_shelf::ART_WAITED.store(true, std::sync::atomic::Ordering::Release);
+            return Vec::new();
+        };
+        if !romm.shelf.art_downloaded_only() {
             return games;
         }
         // A shelf from before this start's first read of the library (the cached one) doesn't say which RomM games are
@@ -7031,7 +7093,7 @@ impl App {
     }
 
     fn resume_shelf_after_update(&mut self) {
-        if !self.after_first_done || self.updates.restart_at.is_some() || pocket_ui::proc::mock() || pocket_ui::background_io::paused() {
+        if !self.start_work.jobs_done() || self.updates.restart_at.is_some() || pocket_ui::proc::mock() || pocket_ui::background_io::paused() {
             return;
         }
         if self.identify.due() || self.cover_run.resume_due() {
@@ -7456,7 +7518,7 @@ impl App {
         // Only a shelf that is drawn moves (`app_where`): not behind a page, Kids Mode or a game.
         let shelf_visible = self.shelf_in_front();
         self.setup.as_ref().is_some_and(|s| s.animating()) || self.switcher.as_ref().is_some_and(|s| s.animating()) ||
-        self.pending_launch.is_some() || self.quit.is_some() || self.save_filling() || self.kids_animating() || self.pull_moving(Instant::now()) || self.motion_animating(Instant::now()) || self.sync_note_active() || self.tailscale_animating() || self.romm_animating() || self.bluetooth_animating() || self.tools_animating() || self.multidisc_animating() || self.test_buttons_animating() || self.game_check_animating() || self.pc_streaming_animating() || self.backup_animating() || (self.updates.restart_at.is_some() && self.running.is_none()) || self.launch_at.is_some_and(|t| t.elapsed() < FADE + self.cabinet.launch_delay() + LAST_FADE_FRAME) || (self.theme == Theme::Cabinet && shelf_visible && self.cabinet.animating(Instant::now())) || (self.theme == Theme::Shelf && shelf_visible && self.shelf_media_animating(Instant::now())) || (shelf_visible && self.crate_animating(Instant::now())) || self.stream_message_due() || self.exit_since.is_some() || (if self.sys.quiet_game_controls(&self.sys_ctx()) { self.sys.animating_on_screen(Instant::now()) } else { self.sys.animating(Instant::now()) }) || (self.manual.moving() && self.settings_page == Some(SettingsPage::Manual)) || self.appearance_animating() || self.card.as_ref().is_some_and(|o| o.card.animating(Instant::now())) || self.find_animating() || self.boot_fade.active() || self.ejecting() || (self.theme == Theme::Cabinet && shelf_visible && self.ajar_sliding(Instant::now()))
+        self.pending_launch.is_some() || self.quit.is_some() || self.save_filling() || self.kids_animating() || self.pull_moving(Instant::now()) || self.motion_animating(Instant::now()) || self.sync_note_active() || self.tailscale_animating() || self.romm_animating() || self.bluetooth_animating() || self.tools_animating() || self.multidisc_animating() || self.test_buttons_animating() || self.game_check_animating() || self.pc_streaming_animating() || self.backup_animating() || (self.updates.restart_at.is_some() && self.running.is_none()) || self.launch_at.is_some_and(|t| t.elapsed() < FADE + self.cabinet.launch_delay() + LAST_FADE_FRAME) || (self.theme == Theme::Cabinet && shelf_visible && self.cabinet.animating(Instant::now())) || (self.theme == Theme::Shelf && shelf_visible && self.shelf_media_animating(Instant::now())) || (shelf_visible && self.crate_animating(Instant::now())) || self.stream_message_due() || self.exit_since.is_some() || (if self.sys.quiet_game_controls(&self.sys_ctx()) { self.sys.animating_on_screen(Instant::now()) } else { self.sys.animating(Instant::now()) }) || (self.manual.moving() && self.settings_page == Some(SettingsPage::Manual)) || self.appearance_animating() || self.card.as_ref().is_some_and(|o| o.card.animating(Instant::now())) || self.find_animating() || self.ejecting() || (self.theme == Theme::Cabinet && shelf_visible && self.ajar_sliding(Instant::now()))
     }
 
     fn openness(&self, i: usize) -> f32 {
@@ -7630,6 +7692,7 @@ impl App {
                 self.surface = surface;
                 if drawn {
                     self.frame_at = Instant::now();
+                    self.last_draw = Some((started, self.frame_at));
                     self.settle.painted(moving);
                     self.frame_due = pocket_ui::frame_pace::after_paint(started, self.frame_at, FRAME);
                     if pocket_ui::trace::on() {
@@ -7647,6 +7710,7 @@ impl App {
                 self.surface = surface;
                 if drawn {
                     self.frame_at = Instant::now();
+                    self.last_draw = Some((started, self.frame_at));
                     self.settle.painted(moving);
                     self.frame_due = pocket_ui::frame_pace::after_paint(started, self.frame_at, FRAME);
                     if pocket_ui::trace::on() {
@@ -7663,6 +7727,7 @@ impl App {
         }
         // A page that has just opened slides in (`app_motion`).
         self.motion_frame_begin(started);
+        let mut described = None;
         let drawn = surface.draw_scaled(w, h, &mut |c| {
             self.paint_main_frame(c, true);
             // The Wi-Fi bench reads what the player sees from a running pocket-ui (POCKETUI_VISIBLE_TEXT, as the
@@ -7674,12 +7739,21 @@ impl App {
             // Painted natively that is the panel's own picture (640x480), else the design canvas as before.
             let (sw, sh) = (c.stride() as u32, (c.pixels().len() / c.stride().max(1)) as u32);
             pocket_ui::frame_dump::capture(c.pixels(), sw, sh);
+            if self.pictures_traced < pocket_ui::trace::pictures() {
+                described = Some(pocket_ui::trace::Picture::of(c.pixels()));
+            }
         });
         self.surface = surface;
+        // Refused by the compositor: painted, but nobody saw it. Nothing below counts it.
         if !drawn {
             return;
         }
+        if let Some(picture) = described {
+            self.pictures_traced += 1;
+            pocket_ui::mark!("picture", "{} {picture}", self.pictures_traced);
+        }
         self.frame_at = Instant::now();
+        self.last_draw = Some((started, self.frame_at));
         self.settle.painted(moving);
         #[cfg(all(target_os = "android", feature = "handheld"))]
         app_android::paint_took(self.frame_at - started, self.surface.stages(), &format!("{:?}", self.painted));
@@ -7699,14 +7773,10 @@ impl App {
         if let Some((seq, read, shown)) = self.menu.as_mut().and_then(|m| m.live.shown()) {
             println!("preview {seq}: read after {read:.0} ms, on screen {shown:.0} ms after the change");
         }
-        if !self.drew_first {
-            self.drew_first = true;
+        if self.start_work.picture_shown(self.frame_at) {
             pocket_ui::startup::mark("drawn");
             let uptime = pocket_ui::startup::uptime_secs().map_or_else(String::new, |u| format!(" at uptime {u:.3}s"));
             println!("first frame after {:?}{uptime} ({} ms)", self.started.elapsed(), pocket_ui::startup::report(self.started));
-            // What the start put off until the first frame is on screen (docs/ARCHITECTURE.md, Start).
-            self.after_first_frame();
-            self.frozen_refresh();
         }
     }
 
@@ -7740,12 +7810,7 @@ impl App {
             // buttons first (before 0.9: under the dialog it took them unseen).
             app.paint_tv_sheet(c);
         });
-        // After a boot: the first frames come up from black (`boot_fade`).
         let now = Instant::now();
-        if let Some(dark) = self.boot_fade.darkness(now).filter(|_| live) {
-            c.fade(dark);
-            self.box_inspect.retained_clean = false;
-        }
         self.paint_loading(c);
         if self.launch_at.is_some()
             || self.android_files_ask
@@ -8834,7 +8899,7 @@ fn run_snapshot_batch(app: &mut App, spec_path: &std::path::Path, default_colour
         app.settings_page = None;
         app.multidisc = Default::default();
         if app.web.loaded().is_some() {
-            app.web.page = None;
+            app.web.get_mut().page = None;
         }
         app.notice = None;
         app.toast = None;
@@ -8925,7 +8990,7 @@ fn snapshot(app: &mut App, args: &[String]) {
     // POCKETUI_SNAPSHOT_ART_ROM=<rom>: its pictures for that made-up team (`app_case_knows::snapshot_art`).
     // POCKETUI_SNAPSHOT_RA=<unlocked>/<total>: signed in, every game's RetroAchievements tally (`app_achievements`).
     if let Ok(spec) = std::env::var("POCKETUI_SNAPSHOT_RA") {
-        app.achievements.make_up(&spec);
+        app.achievements.get_mut().make_up(&spec);
     }
     app.case_knows.made_up_art = std::env::var("POCKETUI_SNAPSHOT_ART_ROM").ok().and_then(|r| app_case_knows::snapshot_art(app.case_knows.made_up.as_ref(), &r));
     // POCKETUI_SNAPSHOT_TV=1: the picture is on a TV (`display_out`), at the snapshot's size; `speaker`: a TV that gets
@@ -8976,9 +9041,10 @@ fn snapshot(app: &mut App, args: &[String]) {
     }
     // What a running pocket-ui reads on threads (shown as "Loading…" until then) is read before the picture.
     pocket_ui::battery_history::load_now(&app.data_dir);
-    // The player's shelf props, read on a thread at a real start (`shelf_props::load_for_data_dir`).
-    if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShelfProps) {
-        pocket_ui::shelf_props::keep(pocket_ui::shelf_props::scan(&pocket_ui::shelf_props::current_dirs(&app.data_dir)));
+    // The player's shelf props, read on a thread at a real start (`shelf_props::load_for_data_dir`). "bench-room-props"
+    // looks at that first read itself.
+    if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShelfProps) && !state.starts_with("bench-room-props") {
+        pocket_ui::shelf_props::reload_from(&app.data_dir);
     }
     // The player's EmulationStation gamelists (`app_gamelist`): the card's description and the covers come from them.
     app.gamelist_load_now();
@@ -9226,6 +9292,23 @@ fn snapshot(app: &mut App, args: &[String]) {
         );
         print_design_sites();
         return;
+    }
+    // "bench-room-props:<shelf state>": the room before and after each read of the `shelf-props` folder in one process, as
+    // a running pocket-ui meets it: a picture first, then one after every line on stdin, each read before it.
+    if let Some(shelf) = state.strip_prefix("bench-room-props:") {
+        app.shelf_snapshot(shelf);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut before = None;
+        for step in 0.. {
+            app.paint(&mut snap_canvas(&mut buf, w, h));
+            let made = app_cabinet::ROOM_REBUILDS.load(std::sync::atomic::Ordering::Relaxed);
+            write_png(&buf, w, h, &format!("{out}-{step}.png"));
+            println!("bench-room-props step={step} rebuilds={}", made - *before.get_or_insert(made));
+            if !std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
+                return;
+            }
+            pocket_ui::shelf_props::reload_from(&app.data_dir);
+        }
     }
     // Host regression journey: winit's provisional size settles before launch. Feed the same
     // frame admission used by redraw; a stale full size would leave the pause menu blank.
@@ -9752,6 +9835,25 @@ fn snapshot(app: &mut App, args: &[String]) {
         }
         return;
     }
+    // "spin-late:<system>:<name>[:held|turning]": Spin the box at its back, with late facts (`App::box_late_snapshot`).
+    if let Some(rest) = state.strip_prefix("spin-late:") {
+        app.cabinet.inline = true;
+        let mut parts = rest.splitn(3, ':');
+        let (system, name, how) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        app.curator_snapshot(&format!("card:{system}:{name}"));
+        let mut buf = vec![0u32; (w * h) as usize];
+        let t0 = Instant::now();
+        pocket_ui::frame_clock::freeze(t0);
+        app.paint(&mut snap_canvas(&mut buf, w, h));
+        if !app.spin_snapshot_open(t0) {
+            println!("spin the box: did not open at {}", app.where_now().place);
+        }
+        if let Some(path) = app.card.as_ref().map(|o| o.path.clone()) {
+            app.box_late_snapshot(None, &path, how, &mut snap_canvas(&mut buf, w, h));
+        }
+        write_png(&buf, w, h, out);
+        return;
+    }
     // "box:<system>:<name>[:<keys>]": the game's card as its box (`game_box`): `r` turns it over, `d` scrolls the
     // back; POCKETUI_SNAPSHOT_FLIP_MS paints the last turn that long after it began.
     let boxed = state.strip_prefix("box:").map(|r| format!("card:{r}"));
@@ -9965,6 +10067,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         pgid: None,
         options: Default::default(),
         started_with: Default::default(),
+        quit_keys: Default::default(),
     });
     let frame = args.get(2).and_then(|p| image::load_image(std::path::Path::new(p)));
     // The pause menu's "Paused here · played 42 min today" (`pause_page::paused_here`): this morning's 40 minutes of the
@@ -10317,7 +10420,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         _ => None,
     };
     if let Some((system, name, path, emulator)) = guest {
-        app.running = Some(Running { system: system.into(), name: name.into(), path: PathBuf::from(path), emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default() });
+        app.running = Some(Running { system: system.into(), name: name.into(), path: PathBuf::from(path), emulator: emulator.into(), core: String::new(), started: Instant::now(), pgid: None, options: Default::default(), started_with: Default::default(), quit_keys: Default::default() });
     }
     if game_standalone {
         let xbox = menu_kind == Some("xbox");
@@ -10331,6 +10434,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             pgid: None,
             options: Default::default(),
             started_with: Default::default(),
+            quit_keys: Default::default(),
         });
     }
     // "hardcore-menu", or ":hardcore" / ":hardcore-ask" after a state: RetroAchievements' Hardcore holds (`app_achievements`).
@@ -10615,7 +10719,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             (m.hosted, m.retroarch, m.settings) = (false, true, None);
         }
         use pocket_ui::shortcut_list::{retroarch, Game};
-        app.show_shortcut_list(retroarch(Game { on: Default::default(), rewind: true, kids: false, easy: false }));
+        app.show_shortcut_list(retroarch(Game { on: Default::default(), rewind: true, kids: false, easy: false, quit: Default::default() }));
         if let Some(m) = app.menu.as_mut() {
             m.page = Page::ShortcutList { sel: n(0) };
         }
@@ -11165,6 +11269,14 @@ fn start_input(started: Instant) -> std::sync::Arc<pocket_ui::pad::Early<UserEve
         })
         .expect("input thread");
     out
+}
+
+/// Tells the event loop that the value `name` was read (`startup::Later::start`, `App::later_ready`).
+fn later_notice(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, name: &'static str) -> impl FnOnce() + Send + 'static {
+    let proxy = proxy.clone();
+    move || {
+        let _ = proxy.send_event(UserEvent::LaterReady(name));
+    }
 }
 
 /// A private input and capture harness for user journeys, headless by default. Normal starts never enable it.
@@ -11758,6 +11870,22 @@ impl App {
                         self.request_redraw();
                         return;
                     }
+                    // A tap on the lower screen the way Android's second display and the browser hand it over: straight to
+                    // `second_touch`, past the upper screen's touches.
+                    if page == "lower-tap" {
+                        use pocket_ui::touch::{Phase, TouchEvent};
+                        for phase in [Phase::Down, Phase::Up] {
+                            if let Some(why) = self.second_touch(el, TouchEvent { phase, x: 0.5, y: 0.5 }) {
+                                self.touch_ignored(why);
+                            }
+                        }
+                        return;
+                    }
+                    // TV mode's sheet, as a remote's held OK opens it (`app_tv`).
+                    if page == "tv-sheet" {
+                        self.open_tv_sheet();
+                        return;
+                    }
                     // The shelf's folders read again now, as when a games card comes or a games folder is added, with the
                     // count of files the shelf can't read (`library_rescan`).
                     if page == "rescan" {
@@ -11768,6 +11896,7 @@ impl App {
                         "achievements" => self.open_achievements(),
                         "battery" => { pocket_ui::battery_history::load_now(&self.data_dir); Some(SettingsPage::Battery(0)) },
                         "backup" => self.open_backup_at(dir.join("backups"), dir.join("saves-backups")),
+                        "romm" => self.open_romm(),
                         "sync" => self.open_sync(),
                         "storage" => self.open_storage(),
                         "tools" => self.open_tools(),
@@ -11970,6 +12099,11 @@ impl App {
             UserEvent::Gallery(e) => self.gallery_event(e),
             UserEvent::AlbumPicture(file, img) => self.album_picture(file, img),
             UserEvent::Curator(e) => self.curator_event(e),
+            // Each arm asks for the frames it needs.
+            UserEvent::LaterReady(name) => {
+                self.later_ready(name);
+                return;
+            }
             UserEvent::AchievementsLogin(generation, result) => {
                 self.achievements_login(generation, result);
                 return;
@@ -12240,8 +12374,9 @@ impl App {
                 self.port_files_input(button);
             }
             UserEvent::Pad(_) if self.port_files.is_some() && self.running.is_none() => {}
-            UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.curator.page.is_some() && self.running.is_none() => {
-                self.curator_input(button);
+            // Releases too: Y on the Lens clears on its release or its hold (`curator_button`).
+            UserEvent::Pad(PadEvent::Button { source, button, pressed }) if self.curator.page.is_some() && self.running.is_none() => {
+                self.curator_button(button, pressed, source);
             }
             UserEvent::Pad(_) if self.curator.page.is_some() && self.running.is_none() => {}
             UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.mystery_box_open() => {
@@ -12369,6 +12504,7 @@ impl App {
 
     /// The window to draw in: made in `resumed`, or the early window of a slow start (`app_start_wait`).
     fn adopt_window(&mut self, window: Rc<Window>) {
+        self.start_work.view_back(Instant::now());
         // Made here and again whenever a frame fails (see `frame`); drawing makes the first one.
         let for_surface = window.clone();
         #[cfg(not(all(target_os = "android", feature = "handheld")))]
@@ -12440,10 +12576,17 @@ impl ApplicationHandler<UserEvent> for App {
         if matches!(&ev, UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if *button != Button::Select) {
             self.select_key.disarm();
         }
-        // Any other pad input or touch while X is down cancels a pending X hold immediately (`box_key`).
+        // Any other pad input or touch while X is down cancels a pending X hold immediately (`box_key`), and Y's on the Lens
+        // (`curator_page::ClearKey`).
         match &ev {
-            UserEvent::Pad(pe) => self.box_key.cancel_on_pad(pe),
-            UserEvent::Touch(_) => self.box_key.disarm(),
+            UserEvent::Pad(pe) => {
+                self.box_key.cancel_on_pad(pe);
+                self.curator.clear_key.cancel_on_pad(pe);
+            }
+            UserEvent::Touch(_) => {
+                self.box_key.disarm();
+                self.curator.clear_key.disarm();
+            }
             _ => {}
         }
         // The same rule as sleep's (`pad::counts_as_input`): a resting or drifting stick is nobody using the device.
@@ -12640,6 +12783,7 @@ impl ApplicationHandler<UserEvent> for App {
                     open.card.release_all(Instant::now());
                 }
                 self.box_key.disarm();
+                self.curator.clear_key.disarm();
                 self.select_key.disarm();
                 self.start_tap.disarm();
                 self.touch_pointer.reset();
@@ -12714,15 +12858,40 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // SELECT held alone on the shelf: Recent games, while it is still down (`select_key`).
         self.select_hold_tick();
+        // Y held on the Lens: every filter cleared, while Y is still down (`curator_page::ClearKey`).
+        self.lens_clear_tick();
         // Artwork kept on a microSD card: the card taken out or put back shows at once (`app_media_place`).
         self.media_place_tick();
         // X held on a game on the shelf: its 3D box, while X is still down (`box_key`).
         self.box_hold_tick();
-        // A frame is on screen and the loop has turned since: a freshly installed version works, and the launcher's
-        // black screen guard is told (`rescue::note_first_frame`, once, off this thread).
-        if self.drew_first && test_driver_dir().is_none() {
+        // What the start put off until the first picture is on screen, and has been for a moment (docs/ARCHITECTURE.md,
+        // Start); without a picture it runs a little later anyway.
+        let mut start_wake = None;
+        if pocket_ui::trace::on() && self.start_work.picture_seen() && !TURNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            pocket_ui::mark!("turned");
+        }
+        match self.start_work.turn(Instant::now()) {
+            pocket_ui::startup::Turn::Idle => {}
+            pocket_ui::startup::Turn::At(due) => start_wake = Some(due),
+            pocket_ui::startup::Turn::Now { jobs, picture } => {
+                if jobs {
+                    self.after_first_frame();
+                }
+                if picture {
+                    self.frozen_refresh();
+                    pocket_ui::mark!("start-picture");
+                }
+            }
+        }
+        // A picture was shown and the start's work after it is done: a freshly installed version works, and the launcher's
+        // black screen guard is told (`rescue::note_first_frame`, once, off this thread). A start that dies before this,
+        // or shows nothing, is confirmed by nobody.
+        if self.start_work.settled() && test_driver_dir().is_none() {
             let first = !update::frame_presented();
             update::mark_frame_presented();
+            if first {
+                pocket_ui::mark!("frame-noted");
+            }
             if first && pocket_ui::device::baseos_host() {
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
@@ -12737,10 +12906,6 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The search index after the first frame, and what its threads brought (`app_search`).
         self.find_tick();
-        // A start whose first frame doesn't come (a game started at once, sway slow): what waited for it runs anyway.
-        if !self.drew_first && !self.after_first_done && self.started.elapsed() >= AFTER_FIRST_FRAME_AT_LATEST {
-            self.after_first_frame();
-        }
         // A game list read again after the start, swapped in once nothing holds a game by its place (`app_library`).
         self.library_apply_pending();
         self.games_card_say();
@@ -12788,7 +12953,11 @@ impl ApplicationHandler<UserEvent> for App {
             self.held = None;
         }
         if let Some((b, next)) = self.held {
-            if now >= next {
+            let action = held_repeat_action(next, now, self.last_draw, &mut self.repeat_put_off);
+            if let RepeatAction::Defer(later) = action {
+                self.held = Some((b, later));
+            }
+            if action == RepeatAction::Fire {
                 let before = self.feedback_view();
                 self.repeat_step(b);
                 if pocket_ui::rumble::menu_haptics() || pocket_ui::nav_probe::on() {
@@ -12831,6 +13000,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.request_redraw();
         }
         let mut wake = self.held.map(|(_, next)| next);
+        if let Some(due) = start_wake {
+            wake = Some(wake.map_or(due, |w| w.min(due)));
+        }
         if let Some(q) = self.quit.as_ref().and_then(Escalation::next) {
             wake = Some(wake.map_or(q, |w| w.min(q)));
         }
@@ -12849,6 +13021,9 @@ impl ApplicationHandler<UserEvent> for App {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         if let Some(at) = self.box_key.wake() {
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        if let Some(at) = self.curator.clear_key.wake() {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         // Pocket TV runs strictly BEFORE `sleep.tick` so `screensaver_hold` is acquired at `enter_after == screen_off`
@@ -12897,15 +13072,16 @@ impl ApplicationHandler<UserEvent> for App {
             self.sys.show_sleep_failure(Instant::now());
             self.request_redraw();
         }
-        // Keep sound responsive while browsing (pauses to read included), then release the silent stream so PipeWire can suspend.
+        // Keep sound responsive while browsing (pauses to read included), then release the silent stream so PipeWire can
+        // suspend, or the sound chip's amplifier can rest (`ui_sound::warm_until`: soon after the last press there).
         // Wait for the first frame so `keep_warm` neither pulls WAV decoding ahead of the shelf nor clobbers `stop_for`.
-        if self.after_first_done {
-            let sound_until = self.last_input + pocket_ui::ui_sound::WARM_LEASE;
-            let sound_warm = self.running.is_none() && self.pending_launch.is_none() && self.sleep.state() == pocket_ui::sleep::State::Awake
+        if self.start_work.jobs_done() {
+            let sound_wanted = self.running.is_none() && self.pending_launch.is_none() && self.sleep.state() == pocket_ui::sleep::State::Awake
                 && !self.pocket_tv.is_active()
-                && self.sound.on && self.sound.volume > 0 && pocket_ui::ui_sound::warm_lease_holds(now.saturating_duration_since(self.last_input));
-            pocket_ui::ui_sound::keep_warm(sound_warm);
-            if sound_warm { wake = Some(wake.map_or(sound_until, |w| w.min(sound_until))); }
+                && self.sound.on && self.sound.volume > 0;
+            let sound_until = sound_wanted.then(|| pocket_ui::ui_sound::warm_until(self.last_input, now)).flatten();
+            pocket_ui::ui_sound::keep_warm(sound_until.is_some());
+            if let Some(until) = sound_until { wake = Some(wake.map_or(until, |w| w.min(until))); }
         }
         // H700 at zero volume: the speaker route (the codec's PCM clock, and its amplifier) stays powered only while a
         // game, app or tool runs or starts; on the shelf it is off, so no stream there can wake the amplifier.
@@ -12920,7 +13096,9 @@ impl ApplicationHandler<UserEvent> for App {
         // The web companion: starts once the Pocket is up; what it reads follows games and Curator (`app_web.rs`).
         self.web_sync();
         // Pocket-to-Pocket sync: its service follows the switch and knows when a game runs (`app_pocket_sync.rs`).
-        self.pocket_sync_tick();
+        if let Some(t) = self.pocket_sync_tick(now) {
+            wake = Some(wake.map_or(t, |w| w.min(t)));
+        }
         // Curator's index, on its own thread, once the first frame is up and no game runs.
         self.curator_tick();
         // The power button has been held long enough.
@@ -13515,7 +13693,7 @@ impl App {
     }
 
     fn play_sound(&self, sound: pocket_ui::ui_sound::Sound) {
-        if !self.after_first_done {
+        if !self.start_work.jobs_done() {
             return;
         }
         let ctx = pocket_ui::ui_sound::Ctx {
@@ -13529,7 +13707,7 @@ impl App {
 
     /// [`play_sound`](Self::play_sound) `after` from now, `db` quieter or louder (`ui_sound::play_after`).
     fn play_sound_after(&self, sound: pocket_ui::ui_sound::Sound, after: Duration, db: f32) -> bool {
-        if !self.after_first_done {
+        if !self.start_work.jobs_done() {
             return false;
         }
         let ctx = pocket_ui::ui_sound::Ctx {
@@ -13624,11 +13802,10 @@ impl App {
 
     /// The first frame is on screen: what the start put off for it (docs/ARCHITECTURE.md, Start). With a cold page
     /// cache every read before the first frame waits for the card, so only what that frame shows is read before it.
-    /// Once; also when no frame came within `AFTER_FIRST_FRAME_AT_LATEST`.
+    /// Called once, from a turn of the event loop (`startup::StartWork::turn`); also when no picture came in time.
     fn after_first_frame(&mut self) {
-        if std::mem::replace(&mut self.after_first_done, true) {
-            return;
-        }
+        pocket_ui::mark!("start-work", "begin");
+        pocket_ui::startup::test_hold_start_work();
         // Start the update search before scheduling shelf reads, so they can wait for the card.
         self.card_update_start();
         // The game list read again (it came from the cache), or the cache written (`app_library`).
@@ -13636,17 +13813,18 @@ impl App {
         // Save/state play-evidence directory scan runs off the critical path after the first frame (`app_played`).
         self.played_refresh();
         // The pages' state the first frame doesn't show, each on a thread (`startup::Later`).
-        self.sync.start();
+        self.sync.start(later_notice(&self.proxy, "sync"));
         // The look for saves with two versions, on a thread that waits a while first (`app_sync_conflicts`).
         self.sync_conflicts_start();
         // Library data merged with the other devices, on a thread that waits a while first (`app_library_sync`).
         self.library_sync_start();
-        self.tailscale.start();
-        self.romm.start();
+        self.tailscale.start(later_notice(&self.proxy, "tailscale"));
+        self.romm.start(later_notice(&self.proxy, "romm"));
         self.romm_after_start();
-        self.web.start();
-        self.bluetooth.start();
-        self.achievements.start();
+        self.web.start(later_notice(&self.proxy, "web"));
+        self.bluetooth.start(later_notice(&self.proxy, "bluetooth"));
+        // On its way since the start (`main`); this is for a start that had no thread for it then.
+        self.achievements.start(later_notice(&self.proxy, "achievements"));
         // Is the card nearly full? A statvfs on a thread; a notice on the shelf once (`app_storage`).
         self.storage_check("at start");
         // The games recognised by their checksum, on a thread of the lowest priority that waits a moment first; the
@@ -13673,6 +13851,47 @@ impl App {
         self.companion.prewarm_for_startup();
         // The threads and programs the start put off (`startup::after_first_frame`).
         pocket_ui::startup::first_frame_done();
+        pocket_ui::mark!("start-work", "end");
+    }
+
+    /// A run of snapshots: no reader's thread and no event loop, so what is painted is read as it is painted, and RomM's
+    /// games are nobody's.
+    fn paints_without_threads(&mut self) {
+        pocket_ui::startup::read_in_place(true);
+        self.romm_early.open();
+        self.pocket_sync_set_owned(Vec::new());
+    }
+
+    /// A value read on a thread is there (`startup::Later`): what was painted or worked out without it follows now, without
+    /// a button. Nothing before this waited for it.
+    pub(crate) fn later_ready(&mut self, name: &'static str) {
+        pocket_ui::mark!("later", "{name}");
+        match name {
+            "romm" => {
+                self.romm_saves_owned_update();
+                // From here on RomM's news goes straight in; what came before goes first, in the order it came.
+                for news in self.romm_early.open() {
+                    self.romm_news(news);
+                }
+                if pocket_ui::romm_shelf::ART_WAITED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    self.auto_covers("RomM read");
+                }
+                self.romm_quick_sync();
+            }
+            "achievements" if self.achievements.loaded().is_some_and(|a| a.signed_in()) => {
+                self.lower_deck_follow();
+                self.request_redraw();
+                self.second_redraw();
+            }
+            _ => {}
+        }
+        if matches!(name, "romm" | "achievements" | "sync") {
+            self.card_facts_came(None);
+        }
+        // The list of pages says a word of each, an open page more.
+        if self.settings_page.is_some() {
+            self.request_redraw();
+        }
     }
 
     /// The game in front (Home's first recent game, the one Continue starts) and the core its launch would load,
@@ -13693,7 +13912,7 @@ impl App {
             .take(8)
             .collect();
         pocket_ui::core_prewarm::set_quiet(self.core_prewarm_quiet());
-        pocket_ui::core_prewarm::start(self.drew_first, move || core_prewarm_front(&candidates));
+        pocket_ui::core_prewarm::start(self.start_work.picture_seen(), move || core_prewarm_front(&candidates));
     }
 
     /// A game starts or runs, or the device isn't awake: the warm-up doesn't begin, or stops at its next piece.
@@ -13710,6 +13929,9 @@ fn core_prewarm_front(candidates: &[(System, PathBuf, bool)]) -> Option<pocket_u
     let r = app_emu_choice::resolve_with(sys, Some(path), inputs).runner;
     Some(pocket_ui::core_prewarm::Front { core_path: pocket_ui::store::core_path(&r.core), emulator: r.emulator, core: r.core })
 }
+
+/// The trace has the first turn of the loop after the first picture (`turned`).
+static TURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Told by `about_to_wait` whether a game runs behind a closed menu; the pad reader thins out the sticks then.
 static STICKS: pocket_ui::idle::StickThrottle = pocket_ui::idle::StickThrottle::new();
@@ -13932,11 +14154,12 @@ fn main() {
     let started = Instant::now();
     // Speed guard (scripts/latency.sh): process start, off unless POCKETUI_TRACE is set.
     pocket_ui::mark!("ui-start");
-    // A freshly installed version is kept once its first frame is on screen. If it hangs before
+    // A freshly installed version is kept once its first picture was shown and the start's work after it is done
+    // (`startup::StartWork::settled`). If it hangs before
     // that (this thread runs from the very start), it exits non-zero and the launcher rolls back.
     if !snapshot_requested() {
         std::thread::spawn(move || {
-            let root = std::path::Path::new(update::APP_ROOT);
+            let root = &update::app_root();
             // The folder of this pocket-ui (releases/<version>/ through the links): its pocket-core is checked before the update is kept.
             let release = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
             use update::observation::{record_health, HealthObservation};
@@ -14094,13 +14317,6 @@ fn main() {
     pocket_ui::region_pairs::set_american(pocket_ui::region_pairs::american_start(
         settings.language.unwrap_or_else(pocket_ui::i18n::Lang::system_default), &region_zone()));
     pocket_ui::motion::set_cozy(settings.animations_or_default() == pocket_ui::settings::Animations::Cozy);
-    // The first start since the device started fades in from black after the boot screen (`boot_fade`); the mark is
-    // left even with Motion Off, so that turning it on later doesn't fade a restart.
-    // Android's handheld view: every start of its process comes from Android's splash (the boot screen's picture,
-    // `boot_fade::ANDROID_START`).
-    let boot_fade = !snapshot_requested()
-        && (pocket_ui::boot_fade::first_since_boot(std::path::Path::new(pocket_ui::boot_fade::MARK)) || pocket_ui::boot_fade::ANDROID_START)
-        && pocket_ui::motion::allowed(pocket_ui::motion::Kind::Fade);
     // Which face button confirms (`button_layout`).
     pocket_ui::button_layout::set(settings.button_layout);
     // Settings → Look → Theme, Style: the hints' Button symbols (`POCKETUI_PROMPTS` for the snapshots).
@@ -14279,6 +14495,11 @@ fn main() {
         let data_dir = data_dir.clone();
         Later::new("achievements", move || app_achievements::AchievementsUi::load(&data_dir))
     };
+    // Read beside the window and the library, so the badge on the selected case is usually in the first frame. A card too
+    // slow for that shows it with a later one: the first frame never waits. Not where nothing reads on threads (below).
+    if !snapshot_requested() && test_driver_dir().is_none() {
+        achievements_ui.start(later_notice(&proxy, "achievements"));
+    }
     #[cfg(target_os = "linux")]
     control::games_open_fullscreen_soon();
     pocket_ui::startup::mark("sway rules");
@@ -14388,9 +14609,8 @@ fn main() {
         launch_at: None,
         pending_launch: None,
         java_fetch: None,
-        drew_first: false,
-        boot_fade: pocket_ui::boot_fade::BootFade::new(boot_fade),
-        after_first_done: false,
+        start_work: pocket_ui::startup::StartWork::new(started),
+        pictures_traced: 0,
         theme: settings.theme,
         appearance: settings.appearance,
         fader: pocket_ui::appearance::Fader::at(pocket_ui::appearance::wants_light_now(settings.appearance)),
@@ -14455,9 +14675,10 @@ fn main() {
         menu_shot: Default::default(),
         raise: Default::default(),
         frame_at: Instant::now(),
+        last_draw: None,
+        repeat_put_off: None,
         frame_due: Instant::now(),
         settle: Default::default(),
-        home_down: false,
         back_as_mode: false,
         favorites,
         marquee: Default::default(),
@@ -14539,6 +14760,7 @@ fn main() {
         sync: sync_ui,
         tailscale: tailscale_ui,
         romm: romm_ui,
+        romm_early: Default::default(),
         web: web_ui,
         pocket_sync: pocket_sync_ui,
         perf: perf_ui,
@@ -14674,8 +14896,25 @@ fn main() {
     if test_driver_dir().is_some() {
         // Keep input, async replies, game exits and menu actions real. Device startup jobs (mounts, services,
         // downloads and rescue markers) belong to an actual device, not a mock-only headless test.
-        app.drew_first = true;
-        app.after_first_done = true;
+        app.start_work.over(Instant::now());
+        if pocket_ui::startup::test_later().is_some() {
+            // A journey that holds the readers back (`POCKETUI_TEST_LATER`): they start as at a real start.
+            app.sync.start(later_notice(&app.proxy, "sync"));
+            app.tailscale.start(later_notice(&app.proxy, "tailscale"));
+            app.romm.start(later_notice(&app.proxy, "romm"));
+            app.web.start(later_notice(&app.proxy, "web"));
+            app.bluetooth.start(later_notice(&app.proxy, "bluetooth"));
+            app.achievements.start(later_notice(&app.proxy, "achievements"));
+        } else {
+            // Nothing is read on threads here: what is painted is read then, the three a loop turn asks for now.
+            pocket_ui::startup::read_in_place(true);
+            app.web.get();
+            app.achievements.get();
+            app.romm.get();
+            app.romm_early.open();
+            // RomM's list is not worked out here: every save is Pocket Sync's.
+            app.pocket_sync_set_owned(Vec::new());
+        }
         // Easy's moments, which a real start reads once the launcher knows of its first frame (this run has none).
         app.big_first_frame_noted();
         app.library_system_list_check();
@@ -14717,11 +14956,14 @@ fn main() {
             event_loop.run_app(&mut app).expect("run test driver");
         }
         pocket_ui::fsutil::settle();
+        // As at a real end (below): a companion nobody read must not hold it.
+        app.web_exit();
         return;
     }
     if let Some(i) = std::env::args().position(|a| a == "--snapshot") {
         let args: Vec<String> = std::env::args().skip(i + 1).collect();
         app_status_corner::snapshot_knobs();
+        app.paints_without_threads();
         snapshot(&mut app, &args);
         // The made-up saves must not pile up in /tmp: say so when they stay behind (a state that made none is fine).
         match std::fs::remove_dir_all(snapshot_tmp()) {
@@ -14742,6 +14984,7 @@ fn main() {
             std::process::exit(2);
         };
         app_status_corner::snapshot_knobs();
+        app.paints_without_threads();
         run_snapshot_batch(&mut app, std::path::Path::new(&spec_path), settings.colours, settings.theme);
         match std::fs::remove_dir_all(snapshot_tmp()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("snapshot: could not remove {}: {e}", snapshot_tmp().display()),
@@ -15192,6 +15435,79 @@ mod repeat_tests {
         assert_eq!(repeat_after(right, Button::Right, false), None);
         assert_eq!(repeat_after(left, Button::Start, true), None);
         assert_eq!(repeat_after(right, Button::East, true), None);
+    }
+
+    /// A tap on Settings → Look → Theme, or any page that paints slowly: the frame it asked for runs past the repeat's time
+    /// with the release still queued behind it. The repeat waits, the release ends it, and one tap stays one step.
+    #[test]
+    fn a_frame_that_stalls_past_the_repeat_never_doubles_a_tap() {
+        use super::{held_repeat_action, RepeatAction, REPEAT_DELAY};
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let next = t0 + REPEAT_DELAY;
+        let stalled = Some((at(5), at(350)));
+        let mut put_off = None;
+        assert_eq!(held_repeat_action(next, at(355), stalled, &mut put_off), RepeatAction::Defer(at(655)));
+        // The release, read next, ends the hold.
+        assert_eq!(repeat_after(Some((Button::Right, at(655))), Button::Right, false), None);
+        // Still held: nothing until then, one step after it. The same slow frame puts it off only once.
+        assert_eq!(held_repeat_action(at(655), at(360), stalled, &mut put_off), RepeatAction::Wait);
+        assert_eq!(held_repeat_action(at(655), at(655), stalled, &mut put_off), RepeatAction::Fire);
+        // Ordinary frames, and a slow one that was over before the repeat was due, change nothing about holding.
+        assert_eq!(held_repeat_action(next, at(306), Some((at(290), at(306))), &mut put_off), RepeatAction::Fire);
+        assert_eq!(held_repeat_action(next, at(300), Some((at(5), at(250))), &mut put_off), RepeatAction::Fire);
+        assert_eq!(held_repeat_action(next, at(299), None, &mut put_off), RepeatAction::Wait);
+        assert_eq!(held_repeat_action(next, at(300), None, &mut put_off), RepeatAction::Fire);
+    }
+
+    /// A page whose every frame takes 200 ms, each a new one: holding a button goes on step by step instead of being put off
+    /// for ever, each step only after what waited behind a slow frame was read, and a release still ends it at once.
+    #[test]
+    fn holding_goes_on_while_every_frame_is_slow() {
+        use super::{held_repeat_action, RepeatAction, REPEAT_DELAY, REPEAT_EVERY};
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let steps = |released: Option<u64>| {
+            let (mut held, mut put_off, mut steps) = (Some((Button::Down, t0 + REPEAT_DELAY)), None, Vec::new());
+            for frame in 0..20u64 {
+                let (began, ended) = (frame * 200, (frame + 1) * 200);
+                // The event loop's order: the input that came before this frame, the frame, then the repeat.
+                if released.is_some_and(|r| r < began) {
+                    held = repeat_after(held, Button::Down, false);
+                }
+                let Some((b, next)) = held else { break };
+                match held_repeat_action(next, at(ended), Some((at(began), at(ended))), &mut put_off) {
+                    RepeatAction::Wait => {}
+                    RepeatAction::Defer(later) => held = Some((b, later)),
+                    RepeatAction::Fire => {
+                        steps.push(ended);
+                        held = Some((b, at(ended) + REPEAT_EVERY));
+                    }
+                }
+            }
+            steps
+        };
+        let held = steps(None);
+        assert!(held.len() >= 5, "4 s of holding: {held:?}");
+        assert!(held.windows(2).all(|w| w[1] - w[0] <= 800), "no long gap: {held:?}");
+        assert!(steps(Some(250)).is_empty(), "a tap let go during a slow frame stays one step");
+        let first = held[0];
+        assert_eq!(steps(Some(first + 50)), [first], "let go right after a step: no more of them");
+    }
+
+    /// The look step, in the first start and as Settings → Look → Layout: Left and Right step once a press. Its rows, and
+    /// every other step of the setup, repeat as before.
+    #[test]
+    fn the_look_step_changes_the_look_once_a_press() {
+        use super::setup_repeat_allowed;
+        for b in [Button::Left, Button::Right] {
+            assert!(!setup_repeat_allowed("look", b), "{b:?}");
+            assert!(setup_repeat_allowed("wifi", b), "{b:?}");
+        }
+        for b in [Button::Up, Button::Down] {
+            assert!(setup_repeat_allowed("look", b), "{b:?}");
+        }
+        assert!(!setup_repeat_allowed("welcome", Button::East));
     }
 
     #[test]

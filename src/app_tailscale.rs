@@ -73,14 +73,14 @@ impl App {
     /// Text for the Settings list: "On >" / "Off >", and "No network yet >" while it is on but Wi-Fi is not joined.
     /// From memory only: the status corner's last read of Wi-Fi, and what the page last saw of a cable.
     pub(crate) fn tailscale_list_value(&self) -> String {
-        let t = &self.tailscale;
+        let Some(t) = self.tailscale.shown() else { return ">".into() };
         let offline = t.on && !pocket_ui::status_corner::status().wifi && !t.wired;
         format!("{} >", if offline { tailscale::NO_NETWORK } else if t.on { "On" } else { "Off" })
     }
 
     pub(crate) fn open_tailscale(&mut self) -> Option<SettingsPage> {
-        let page = TailscalePage::new(self.tailscale.prefs.hostname.clone());
-        let (alive, proxy, tools) = (page.alive.clone(), self.proxy.clone(), self.tailscale.tools.clone());
+        let page = TailscalePage::new(self.tailscale.get().prefs.hostname.clone());
+        let (alive, proxy, tools) = (page.alive.clone(), self.proxy.clone(), self.tailscale.get().tools.clone());
         // The page asks now and then while it is open. `snapshot` is bounded by timeouts, and the UI never waits for it.
         std::thread::spawn(move || {
             while alive.load(Ordering::Relaxed) {
@@ -92,7 +92,7 @@ impl App {
                 }
             }
         });
-        self.tailscale.page = Some(page);
+        self.tailscale.get_mut().page = Some(page);
         Some(SettingsPage::Tailscale)
     }
 
@@ -101,16 +101,16 @@ impl App {
     }
 
     pub(crate) fn tailscale_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let (proxy, tools) = (self.proxy.clone(), self.tailscale.tools.clone());
-        let hostname = self.tailscale.prefs.hostname.clone();
-        let Some(page) = self.tailscale.page.as_mut() else {
+        let (proxy, tools) = (self.proxy.clone(), self.tailscale.get().tools.clone());
+        let hostname = self.tailscale.get().prefs.hostname.clone();
+        let Some(page) = self.tailscale.get_mut().page.as_mut() else {
             return Some(super::settings_back("Tailscale"));
         };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
-                self.tailscale.page = None;
+                self.tailscale.get_mut().page = None;
                 return Some(super::settings_back("Tailscale"));
             }
             Action::SetEnabled(on) => {
@@ -171,25 +171,25 @@ impl App {
 
     pub(crate) fn tailscale_event(&mut self, e: Event) {
         if let Event::HostnameSet { name, result: Ok(()) } = &e {
-            self.tailscale.prefs.hostname = Some(name.clone());
-            self.tailscale.prefs.save(&self.data_dir);
+            self.tailscale.get_mut().prefs.hostname = Some(name.clone());
+            self.tailscale.get().prefs.save(&self.data_dir);
         }
         if let Event::Poll(snap) = &e {
             // Online while the corner shows no Wi-Fi: a cable.
-            self.tailscale.wired = !snap.offline && !pocket_ui::status_corner::status().wifi;
+            self.tailscale.get_mut().wired = !snap.offline && !pocket_ui::status_corner::status().wifi;
         }
-        if let Some(page) = self.tailscale.page.as_mut() {
+        if let Some(page) = self.tailscale.get_mut().page.as_mut() {
             page.event(e);
             // The page knows which poll to believe (a poll under way during a switch is not); the list shows what it shows.
             if page.snap.is_some() {
-                self.tailscale.on = page.on();
+                self.tailscale.get_mut().on = page.on();
             }
         }
     }
 
     /// Where the page's selection and switch stand: a change is what the menu sounds answer.
     pub(crate) fn tailscale_row(&self) -> Option<(usize, bool, u8)> {
-        self.tailscale.page.as_ref().map(|p| (p.sel, p.on(), view_kind(&p.view)))
+        self.tailscale.loaded()?.page.as_ref().map(|p| (p.sel, p.on(), view_kind(&p.view)))
     }
 
     /// Something moves on screen: the switch is working, or the sign-in waits for its address.
@@ -249,13 +249,13 @@ impl App {
             "error" => page.error = Some("Timed out".into()),
             _ => {}
         }
-        self.tailscale.page = Some(page);
+        self.tailscale.get_mut().page = Some(page);
         self.settings_page = Some(SettingsPage::Tailscale);
         true
     }
 
     pub(crate) fn paint_tailscale(&mut self, c: &mut Canvas) {
-        let Some(page) = self.tailscale.page.take() else { return };
+        let Some(page) = self.tailscale.get_mut().page.take() else { return };
         c.clear(pal().void);
         match &page.view {
             View::List => self.paint_tailscale_list(c, &page),
@@ -278,7 +278,7 @@ impl App {
                 );
             }
         }
-        self.tailscale.page = Some(page);
+        self.tailscale.get_mut().page = Some(page);
     }
 
     fn paint_tailscale_list(&mut self, c: &mut Canvas, page: &TailscalePage) {

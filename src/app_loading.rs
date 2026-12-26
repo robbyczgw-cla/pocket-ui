@@ -157,9 +157,11 @@ impl App {
         let mut stopped = false;
         while self.pending_launch.is_some() && Instant::now() < deadline {
             self.loading_wake(Instant::now());
+            // Asked before the frame is painted: a download that gets there meanwhile is not in this picture yet.
+            let half = self.loading.since.is_some() && self.romm.loaded().and_then(|r| r.fetch.as_ref()).is_some_and(|f| f.progress.fraction() >= 0.5);
             let (frame, w, h) = self.paint_headless(Instant::now());
             self.launch_response_painted();
-            if !stopped && self.loading.since.is_some() && self.romm.loaded().and_then(|r| r.fetch.as_ref()).is_some_and(|f| f.progress.fraction() >= 0.5) {
+            if !stopped && half {
                 super::write_png(&frame, w, h, out);
                 stopped = self.download_press(CANCEL);
             }

@@ -581,6 +581,10 @@ pub struct Catalog {
     /// The server had more than [`MAX_GAMES`].
     #[serde(default)]
     pub cut: bool,
+    /// Read while a part of this Pocket's system list was damaged, and no whole list of the server came before it: which
+    /// games are RomM's is not known from it ([`Catalog::keep_from`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     /// RomM's MD5 of each file of a game (by file name), by game id: save sync takes a game on the card for RomM's only
     /// when its files are RomM's (`romm_saves::is_romms_file`). Lists read before 0.9 have none.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -616,6 +620,44 @@ impl std::fmt::Debug for FindIndex {
 }
 
 impl Catalog {
+    /// For a list that was read while a part of this Pocket's system list was damaged: the games of the damaged systems are
+    /// missing in it, or stand in another system that takes their files. Every game of `old`, the list before it, stays as
+    /// it is there until a list is read with every system; this one only adds what is new. Without an `old` list to go by,
+    /// it is [`Catalog::incomplete`].
+    pub fn keep_from(&mut self, old: Option<&Catalog>) {
+        let old = old.filter(|o| o.server == self.server);
+        self.incomplete = (self.skipped > 0 || !self.games.is_empty()) && old.is_none_or(|o| o.incomplete);
+        if let Some(old) = old {
+            self.put_first(old.games.iter().collect(), &old.md5s);
+        }
+    }
+
+    /// For a list that was read with an undamaged system list: a system that `old`, the list before it, has games of may
+    /// be gone from `systems` as a whole, which looks like any other list without it. What the server has for it was only
+    /// counted then, so its games stay as they are in `old` until a list is read with that system again. Every other
+    /// system's games are the server's: one that was deleted there goes.
+    pub fn keep_absent(&mut self, old: Option<&Catalog>, systems: &[crate::library::SysInfo]) {
+        let Some(old) = old.filter(|o| o.server == self.server) else { return };
+        let absent: Vec<&Entry> = old.games.iter().filter(|e| !systems.iter().any(|s| s.id == e.system)).collect();
+        if absent.is_empty() {
+            return;
+        }
+        // Where `old` doesn't say everything, it doesn't of these systems either.
+        self.incomplete = old.incomplete;
+        self.put_first(absent, &old.md5s);
+    }
+
+    /// `kept`, games of the list before this one, stand in it as they were there; of its own games only the others stay.
+    fn put_first(&mut self, kept: Vec<&Entry>, md5s: &HashMap<u64, Vec<(String, String)>>) {
+        let ids: std::collections::HashSet<u64> = kept.iter().map(|e| e.id).collect();
+        let files: std::collections::HashSet<(&str, String)> = kept.iter().map(|e| (e.system.as_str(), e.file.to_lowercase())).collect();
+        let new = std::mem::take(&mut self.games).into_iter().filter(|e| !ids.contains(&e.id) && !files.contains(&(e.system.as_str(), e.file.to_lowercase())));
+        self.games = kept.iter().map(|e| (*e).clone()).chain(new).collect();
+        self.md5s.retain(|id, _| !ids.contains(id));
+        self.md5s.extend(md5s.iter().filter(|(id, _)| ids.contains(id)).map(|(id, md5s)| (*id, md5s.clone())));
+        self.index = FindIndex::default();
+    }
+
     /// The game of `system` at `path` (the shelf's path of a RomM game, before or after its download): the first one in
     /// the list, by name through [`FindIndex`]. Prefers an exact filename match and falls back to case-insensitive
     /// matching so FAT32/exFAT cards still sync when a file differs only in letter case; that fallback names a game
@@ -853,10 +895,19 @@ pub fn save_catalog(data_dir: &Path, cat: &Catalog) -> std::io::Result<()> {
 
 /// The list as the last refresh kept it, for the account that is paired now (a list of another server is no list).
 pub fn load_catalog(data_dir: &Path) -> Option<Catalog> {
-    let account = account(data_dir)?;
-    let text = crate::background_io::read(dir(data_dir).join(CATALOG_FILE)).ok()?;
-    let cat: Catalog = serde_json::from_slice(&text).ok()?;
-    (cat.server == account.server).then_some(cat)
+    read_catalog(data_dir, &account(data_dir)?).ok().flatten()
+}
+
+/// The list kept for `account`, telling one that is there but can't be read (`Err`) from none kept for this pairing yet.
+/// The pairing is the caller's: read here once more, one that fails this time would pass for "no list".
+pub fn read_catalog(data_dir: &Path, account: &Account) -> Result<Option<Catalog>, String> {
+    let text = match crate::background_io::read(dir(data_dir).join(CATALOG_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{CATALOG_FILE}: {e}")),
+    };
+    let cat: Catalog = serde_json::from_slice(&text).map_err(|e| format!("{CATALOG_FILE}: {e}"))?;
+    Ok((cat.server == account.server).then_some(cat))
 }
 
 // ---- the shelf ----------------------------------------------------------------------------------------------------

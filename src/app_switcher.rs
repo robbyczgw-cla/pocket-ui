@@ -338,11 +338,9 @@ impl App {
     }
 
     /// In a game: HOME + SELECT opens the switcher (over the pause menu, which pauses the game), and
-    /// SELECT does in the pause menu. Returns true when the event was the switcher's.
-    pub(crate) fn switcher_in_game_input(&mut self, button: Button, pressed: bool) -> bool {
-        if button == Button::Mode {
-            self.home_down = pressed;
-        }
+    /// SELECT does in the pause menu. HOME counts only on the controller SELECT was pressed on (`source`, any of its
+    /// devices). Returns true when the event was the switcher's.
+    pub(crate) fn switcher_in_game_input(&mut self, button: Button, pressed: bool, source: usize) -> bool {
         if self.switcher.is_some() {
             if pressed {
                 self.switcher_input(button);
@@ -355,12 +353,10 @@ impl App {
         // Easy has no game switcher, on purpose: HOME + SELECT and SELECT in the pause menu do nothing (and no hint
         // names them). A HOME held for SELECT is no tap that opens the pause menu either.
         if self.big_on() {
-            if self.home_down {
-                self.home_tap = false;
-            }
+            self.home_tap = false;
             return true;
         }
-        if self.menu.is_none() && self.home_down {
+        if self.menu.is_none() && self.pad.same_controller_holds(source, Button::Mode) {
             // Not a HOME tap: the release must not open the pause menu on its own.
             self.home_tap = false;
             self.open_menu();
@@ -378,7 +374,6 @@ impl App {
 
     /// After a game ended: start the game chosen in the switcher, if any.
     pub(crate) fn after_game_for_switcher(&mut self, retried: bool) {
-        self.home_down = false;
         self.switcher = None;
         if let Some((system, name, path)) = self.switch_to.take() {
             // The existing error file carries text. Keep only save failures on the shelf; other notices retain

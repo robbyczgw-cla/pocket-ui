@@ -167,6 +167,7 @@ impl App {
             pgid,
             options: Default::default(),
             started_with: Default::default(),
+            quit_keys: Default::default(),
         });
         self.launch_at = Some(Instant::now());
         self.held = None;

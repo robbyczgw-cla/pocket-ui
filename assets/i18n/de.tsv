@@ -1806,6 +1806,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X zeigt das Spielbild größer.
 B goes back to the game.	Mit B zurück ins Spiel.
+Quick quit	Schnell beenden
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START beendet das Spiel in einem Schritt.
+It saves just like Quit in the pause menu.	Gesichert wird wie bei Beenden im Pausenmenü.
+Press once to quit. RetroArch saves your spot for Continue.	Einmal drücken: Das Spiel endet, RetroArch merkt sich die Stelle für Fortsetzen.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Spiel beenden, sobald Schnell beenden unter Optionen › Tastenkürzel an ist.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y schaltet weiter zwischen Aus, FPS, FPS + Sensoren
 and Pixel Path, until you quit or change Over the game.	und Pixel Path, bis du beendest oder Anzeige im Spiel änderst.
 Settings you rarely need.	Einstellungen, die du selten brauchst.
@@ -4180,6 +4186,7 @@ Connected to {s}. Press B to go back.	Verbunden mit {s}. Mit B geht es zurück.
 Choose your ROM folder	ROM-Ordner auswählen
 Show games	Spiele anzeigen
 Clear filters	Filter zurücksetzen
+All filters cleared	Alle Filter geleert
 X Info	X Info
 A Play	A Spielen
 Save · Slot {n}	Speichern · Slot {n}

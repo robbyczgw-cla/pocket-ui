@@ -401,3 +401,94 @@ fn decorations_off_hides_all_props_and_lamps_across_all_themes() {
     let removed_deck = diff_count(&on_deck, &off_deck, desk_lamp_zone);
     assert!(removed_deck > 400, "firefly lower deck: Decorations Off must remove MoonLamp & glow (diff {removed_deck})");
 }
+
+/// A plain square in one colour, as a PNG a player might copy.
+fn block_png(rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, 16, 16);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let px: Vec<u8> = (0..256).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    out
+}
+
+/// The player's shelf props in one running pocket-ui: an empty folder read after the first picture leaves the wood and
+/// tiles as they are; a picture put in shows, one replaced under its own name shows the new pixels and none of the old,
+/// and one taken away leaves the shelf as it was. The room is made again only when the shelf looks different.
+#[test]
+fn a_shelf_prop_shows_until_it_goes_and_an_empty_folder_keeps_the_room() {
+    use std::io::{BufRead, Write};
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let lib = library(&tmp);
+    let magenta = |(r, g, b): (u8, u8, u8)| r > 150 && b > 150 && g < 60;
+    let cyan = |(r, g, b): (u8, u8, u8)| g > 150 && b > 150 && r < 60;
+    for look in ["cabinet", "shelf"] {
+        let data = history(&lib, &tmp, "new");
+        let props = data.join("shelf-props");
+        std::fs::create_dir_all(&props).unwrap();
+        std::fs::write(
+            data.join("settings.json"),
+            serde_json::json!({ "theme": look, "appearance": "dark", "onboarded": true, "seasons": "off", "extras": {
+                "window": false, "evening_tv_glow": false, "time_of_day_light": false, "decorations": false } }).to_string(),
+        )
+        .unwrap();
+        let out = tmp.join(format!("props-{look}"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.1);
+        }
+        let mut ui = cmd
+            .args(["--snapshot", &format!("bench-room-props:snes:{look}:games:0"), out.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_SNAPSHOT_SIZE", "1280x720")
+            .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+            .env("POCKETUI_DATA", &data)
+            .env("POCKETUI_ROOM_TIME", "15:00")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run pocket-ui");
+        let mut keys = ui.stdin.take().unwrap();
+        let mut lines = std::io::BufReader::new(ui.stdout.take().unwrap()).lines();
+        let mut step = 0;
+        // The picture after `change` to the folder and another read, and how often the room was made again so far.
+        let mut next = |change: &dyn Fn()| -> (usize, Shot) {
+            if step > 0 {
+                change();
+                writeln!(keys, "read").unwrap();
+            }
+            let head = format!("bench-room-props step={step} rebuilds=");
+            let line = lines.by_ref().map(|l| l.unwrap()).find(|l| l.starts_with(&head)).expect("the next picture");
+            let mut reader = png::Decoder::new(std::fs::File::open(format!("{}-{step}.png", out.display())).unwrap()).read_info().unwrap();
+            let mut px = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut px).unwrap();
+            step += 1;
+            (line[head.len()..].trim().parse().unwrap(), Shot { w: info.width as i32, h: info.height as i32, px })
+        };
+        let seen = |s: &Shot| (s.count((0, 0, s.w, s.h), magenta), s.count((0, 0, s.w, s.h), cyan));
+        let file = props.join("a.png");
+        let (_, first) = next(&|| {});
+        assert_eq!(seen(&first), (0, 0), "{look}: neither colour is in the room itself");
+        let (made, empty) = next(&|| {});
+        assert_eq!(made, 0, "{look}: an empty folder changes nothing, the room stays as made");
+        assert!(empty.same_below_clock(&first), "{look}: and looks the same");
+        let (made, shot) = next(&|| std::fs::write(&file, block_png([255, 0, 255])).unwrap());
+        let (m, c) = seen(&shot);
+        assert!(made == 1 && m > 50 && c == 0, "{look}: the picture put in stands on the shelf (rebuilds {made}, magenta {m}, cyan {c})");
+        let (made, again) = next(&|| {});
+        assert!(made == 1 && again.same_below_clock(&shot), "{look}: read again unchanged (rebuilds {made})");
+        let (made, shot) = next(&|| std::fs::write(&file, block_png([0, 255, 255])).unwrap());
+        let (m, c) = seen(&shot);
+        assert!(made == 2 && m == 0 && c > 50, "{look}: replaced under its own name (rebuilds {made}, magenta {m}, cyan {c})");
+        let (made, gone) = next(&|| std::fs::remove_file(&file).unwrap());
+        assert_eq!((made, seen(&gone)), (3, (0, 0)), "{look}: taken away");
+        assert!(gone.same_below_clock(&first), "{look}: the shelf is as it was before");
+        drop(next);
+        drop(keys);
+        assert!(ui.wait().unwrap().success());
+    }
+}

@@ -18,9 +18,57 @@ fn script(path: &Path, body: &str) {
 /// The tests that set the process environment (PATH, BRICK_*) take turns.
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// One test's turn with the process environment, a TrimUI Brick's: none of the `BRICK_*` and `POCKETUI_*` the shell that
+/// started the tests has (another handheld's `POCKETUI_DEVICE` sends the stand-ins down that handheld's path, with the
+/// host's own `killall` and `wpa_cli`). Dropped, also by a failing test, it puts everything back as it was.
+struct BrickEnv {
+    before: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl BrickEnv {
+    fn new() -> BrickEnv {
+        let turn = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let before: Vec<_> = std::env::vars_os().collect();
+        for (name, _) in &before {
+            if name.to_str().is_some_and(|n| n.starts_with("BRICK_") || n.starts_with("POCKETUI_")) {
+                // SAFETY: every test in this binary that touches the environment or starts a program holds ENV.
+                unsafe { std::env::remove_var(name) };
+            }
+        }
+        // SAFETY: as above.
+        unsafe { std::env::set_var("POCKETUI_DEVICE", "brick") };
+        BrickEnv { before, _turn: turn }
+    }
+}
+
+impl Drop for BrickEnv {
+    fn drop(&mut self) {
+        for (name, _) in std::env::vars_os() {
+            if !self.before.iter().any(|(had, _)| *had == name) {
+                // SAFETY: `_turn` is still held here.
+                unsafe { std::env::remove_var(name) };
+            }
+        }
+        for (name, value) in &self.before {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
+type Vars = std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>;
+
+/// Fails with the names of the variables that differ, never a value: the shell's environment can hold passwords and keys, and
+/// a test log is kept and passed on.
+fn assert_same_environment(before: &Vars, after: &Vars) {
+    let names: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name)).collect();
+    assert!(names.is_empty(), "the environment is not back as it was: {names:?} (values left out)");
+}
+
 #[test]
 fn the_stand_ins_answer_pocket_uis_hardware_seam() {
-    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = BrickEnv::new();
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let hw = d.join("hwroot");
@@ -75,7 +123,13 @@ esac"#,
     script(&d.join("ifconfig"), &format!("echo ifconfig $* >>{}", calls.display()));
     let hwtool = d.join("brick-hw");
     script(&hwtool, &format!("case \"$1\" in bl-get) echo 178 ;; *) echo brick-hw $* >>{} ;; esac", calls.display()));
-    // SAFETY: one test in this binary, nothing else reads the environment meanwhile.
+    // The firmware's network tools: a supplicant that runs, no Bluetooth. The Wi-Fi switch below calls them as Sleep does.
+    script(&d.join("pidof"), "[ \"$1\" = wpa_supplicant ] && echo 1");
+    script(&d.join("bluetooth"), "exit 1");
+    for tool in ["ubus", "wpa", "killall", "wpa_cli"] {
+        script(&d.join(tool), &format!("echo {tool} $* >>{}", calls.display()));
+    }
+    // SAFETY: the tests in this binary that read these hold ENV.
     unsafe {
         std::env::set_var("PATH", format!("{}:{}", hw.join("usr/bin").display(), std::env::var("PATH").unwrap()));
         std::env::set_var("BRICK_AMIXER", &amixer);
@@ -87,6 +141,15 @@ esac"#,
         std::env::set_var("BRICK_IFCONFIG", d.join("ifconfig"));
         std::env::set_var("BRICK_UDHCPC", "true");
         std::env::set_var("BRICK_HW", &hwtool);
+        std::env::set_var("BRICK_LED_ANIM", d.join("led_anim"));
+        std::env::set_var("BRICK_REBOOT", "false");
+        std::env::set_var("BRICK_SYNC", "true");
+        std::env::set_var("BRICK_PIDOF", d.join("pidof"));
+        std::env::set_var("BRICK_BT", d.join("bluetooth"));
+        std::env::set_var("BRICK_UBUS", d.join("ubus"));
+        std::env::set_var("BRICK_WPA_INIT", d.join("wpa"));
+        std::env::set_var("BRICK_KILLALL", d.join("killall"));
+        std::env::set_var("BRICK_WPA_CLI", d.join("wpa_cli"));
     }
 
     let real = RealHw::with_root(&hw);
@@ -151,19 +214,120 @@ esac"#,
     real.set_wifi(true).unwrap();
     assert_eq!(real.wifi(), Some(true));
 
-    // Power: suspend writes "mem" and puts the screen back; poweroff calls the firmware's.
+    // Power: Sleep goes through the stand-in to brick-suspend, here on a kernel of its own (its power states, its count of
+    // successful suspends) with a network client that runs. The kernel takes "mem" only with the screen dark, the input
+    // daemon paused and Wi-Fi down.
+    let board = d.join("board");
+    let stats = board.join("sys/kernel/debug/suspend_stats");
+    for sub in ["sys/kernel/debug", "tmp"] {
+        std::fs::create_dir_all(board.join(sub)).unwrap();
+    }
+    std::fs::write(&stats, "success: 0\nfail: 0\n").unwrap();
+    std::fs::write(&power, "freeze mem\n").unwrap();
+    std::fs::write(&calls, "").unwrap();
+    script(&d.join("enter"), &format!(
+        "grep -q 'bl-set 0' {c} && grep -q 'wlan0 down' {c} && test -e {b}/tmp/system_suspend || exit 4\necho enter >>{c}\necho mem >{p}\necho 'success: 1' >{s}",
+        c = calls.display(), b = board.display(), p = power.display(), s = stats.display()
+    ));
+    // SAFETY: the tests in this binary that read these hold ENV.
+    unsafe {
+        std::env::set_var("BRICK_SUSPEND_ROOT", &board);
+        std::env::set_var("BRICK_SUSPEND_ENTER", d.join("enter"));
+        std::env::set_var("BRICK_SUSPEND_SETTLE", "0");
+    }
     real.power(PowerAction::Sleep).unwrap();
     assert_eq!(std::fs::read_to_string(&power).unwrap().trim(), "mem");
+    // The radios come back in the background; the transition's lock goes when they are.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while board.join("tmp/brick-suspend.lock").exists() {
+        assert!(std::time::Instant::now() < deadline, "the radios never came back: {}", std::fs::read_to_string(&calls).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let slept = std::fs::read_to_string(&calls).unwrap();
+    let mut rest = slept.as_str();
+    for step in ["brick-hw bl-set 0", "ubus call service delete", "ifconfig wlan0 down", "enter", "brick-hw bl-set 178", "ifconfig wlan0 up", "wpa start"] {
+        let at = rest.find(step).unwrap_or_else(|| panic!("{step} is missing or out of turn: {slept}"));
+        rest = &rest[at + step.len()..];
+    }
+    for other in ["killall ", "wpa_cli "] {
+        assert!(!slept.contains(other), "the Brick's Wi-Fi stops through ubus, never {other}: {slept}");
+    }
+    assert!(!board.join("tmp/system_suspend").exists(), "the input daemon goes on");
     // (poweroff and reboot go through RealHw::power's shutdown log under /storage; the stand-in itself is called here)
     assert!(std::process::Command::new(hw.join("usr/bin/systemctl")).arg("poweroff").status().unwrap().success());
     let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(log.contains("brick-hw bl-set 0") && log.contains("brick-hw bl-set 178"), "{log}");
-    assert!(log.contains("ifconfig wlan0 down") && log.contains("ifconfig wlan0 up") && log.contains("poweroff"), "{log}");
+    assert!(log.contains("poweroff"), "{log}");
+}
+
+/// The stand-ins' test again, started from a shell set up for another TrimUI handheld: it still tests the Brick, and no tool
+/// of the machine it runs on is called (the Smart Pro S path ends the network programs with `killall`).
+#[test]
+fn a_shell_set_up_for_another_handheld_changes_nothing() {
+    let _env = BrickEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let host = d.join("host-calls");
+    // The machine's own tools, in front of the real ones, and what such a shell exports in their place.
+    for tool in ["killall", "pidof", "wpa_cli", "wpa_supplicant", "udhcpc", "ubus", "ifconfig", "rfkill", "modprobe", "poweroff", "reboot", "inherited"] {
+        script(&d.join(tool), &format!("echo \"{tool} $*\" >>{}", host.display()));
+    }
+    let path = format!("{}:{}", d.display(), std::env::var("PATH").unwrap());
+    for (device, exported) in [("brick", false), ("smartpros", false), ("smartpros", true), ("brickpro", true)] {
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--exact", "the_stand_ins_answer_pocket_uis_hardware_seam", "--test-threads=1"]).env("PATH", &path).env("POCKETUI_DEVICE", device);
+        if exported {
+            for name in ["BRICK_KILLALL", "BRICK_WPA_CLI", "BRICK_VOLUME", "BRICK_WPA_SUPPLICANT", "BRICK_REBOOT"] {
+                test.env(name, d.join("inherited"));
+            }
+        }
+        let out = test.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let called = std::fs::read_to_string(&host).unwrap_or_default();
+        assert!(called.is_empty(), "{device}, exported {exported}: the machine's own tools ran:\n{called}\n{said}");
+        assert!(out.status.success() && said.contains("1 passed"), "{device}, exported {exported}: {said}");
+    }
+}
+
+/// A test's changes to the environment end with it, also when it fails.
+#[test]
+fn the_environment_is_back_after_a_test() {
+    let before = {
+        let _turn = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::vars_os().collect::<Vars>()
+    };
+    let failed = std::panic::catch_unwind(|| {
+        let _env = BrickEnv::new();
+        assert_eq!(std::env::var("POCKETUI_DEVICE").as_deref(), Ok("brick"));
+        // SAFETY: `_env` holds ENV.
+        unsafe {
+            std::env::set_var("BRICK_ONLY_IN_THIS_TEST", "1");
+            std::env::set_var("PATH", "/nowhere");
+        }
+        panic!("on purpose");
+    });
+    assert!(failed.is_err());
+    let _turn = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    assert_same_environment(&before, &std::env::vars_os().collect());
+}
+
+/// What a changed environment leaves in the log: the names concerned, no value and no other name.
+#[test]
+fn a_changed_environment_is_reported_by_name_only() {
+    let vars = |list: &[(&str, &str)]| list.iter().map(|(name, value)| (name.into(), value.into())).collect::<Vars>();
+    let before = vars(&[("CHANGED", "value-1"), ("GONE", "value-2"), ("KEPT", "value-3")]);
+    let after = vars(&[("CHANGED", "value-4"), ("KEPT", "value-3"), ("NEW", "value-5")]);
+    assert_same_environment(&before, &before);
+    let failed = std::panic::catch_unwind(|| assert_same_environment(&before, &after)).expect_err("a difference fails");
+    let said = failed.downcast_ref::<String>().expect("a message");
+    for name in ["CHANGED", "GONE", "NEW"] {
+        assert!(said.contains(name), "{name} is missing: {said}");
+    }
+    assert!(!said.contains("value-") && !said.contains("KEPT"), "{said}");
 }
 
 #[test]
 fn linked_brick_battery_and_its_usb_input_agree_in_quick_settings_and_the_guard() {
-    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = BrickEnv::new();
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let hw = d.join("hwroot");
@@ -208,7 +372,7 @@ fn linked_brick_battery_and_its_usb_input_agree_in_quick_settings_and_the_guard(
 /// systemd-timesyncd` over a fake ntpd).
 #[test]
 fn the_cards_clock_answers_the_time_page() {
-    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = BrickEnv::new();
     use pocket_ui::system_ctl::NtpState;
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -275,7 +439,7 @@ fn the_cards_clock_answers_the_time_page() {
 /// to the firmware default (Asia/Shanghai).
 #[test]
 fn brick_timezone_persists_through_autohw_and_restarts() {
-    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = BrickEnv::new();
     use pocket_ui::system_ctl::AutoHw;
 
     let dir = tempfile::tempdir().unwrap();
@@ -352,6 +516,7 @@ fn brick_timezone_persists_through_autohw_and_restarts() {
 /// that prints the real one's formats.
 #[test]
 fn the_nmcli_stand_in_speaks_what_pocket_uis_wifi_parsers_read() {
+    let _env = BrickEnv::new();
     use pocket_ui::wifi::{parse_active_ssid, parse_profiles, parse_scan, parse_ssid_hidden};
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

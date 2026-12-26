@@ -529,10 +529,12 @@ mod tests {
         let script = dir.path().join("scripts/game-profiles-gen.py");
         let n64_path = dir.path().join("assets/data/game-profiles/n64.toml");
         let dc_path = dir.path().join("assets/data/game-profiles/dreamcast.toml");
+        let psp_path = dir.path().join("assets/data/game-profiles/psp.toml");
         let ps2_path = dir.path().join("assets/data/game-profiles/ps2.toml");
         let rust_path = dir.path().join("src/game_profiles_data.rs");
         let clean_n64 = std::fs::read_to_string(&n64_path).unwrap();
         let clean_dc = std::fs::read_to_string(&dc_path).unwrap();
+        let clean_psp = std::fs::read_to_string(&psp_path).unwrap();
         let clean_ps2 = std::fs::read_to_string(&ps2_path).unwrap();
         let clean_rust = std::fs::read_to_string(&rust_path).unwrap();
 
@@ -568,6 +570,35 @@ mod tests {
                 "invalid for core",
             ),
             (
+                "flycast option the core does not have",
+                &dc_path,
+                &clean_dc,
+                "\n[[profile]]\nid = \"bad-dsp\"\ntitle = \"Bad DSP\"\ntitles = [\"bad dsp\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"flycast\"\ntiers = [\"low\"]\noptions = { \"flycast_dsp\" = \"disabled\" }\n",
+                "not in the allowlist",
+            ),
+            (
+                "n64 low tier without framebuffer emulation at 640x480",
+                &n64_path,
+                &clean_n64,
+                "\n[[profile]]\nid = \"bad-fb\"\ntitle = \"Bad FB\"\ncodes = [\"ZZX\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = { \"mupen64plus-EnableFBEmulation\" = \"False\" }\n",
+                "draws at",
+            ),
+            (
+                // The default for Vulkan is fine alone and so is the rule; a start with Vulkan gets both.
+                "n64 low tier default for Vulkan under a rule for every renderer",
+                &n64_path,
+                &clean_n64,
+                "\n[[tier_default]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\nrequires = [\"vulkan_parallel_rdp\"]\noptions = { \"mupen64plus-EnableFBEmulation\" = \"False\", \"mupen64plus-43screensize\" = \"320x240\" }\n\n[[profile]]\nid = \"bad-mix\"\ntitle = \"Bad Mix\"\ncodes = [\"ZZV\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = { \"mupen64plus-43screensize\" = \"640x480\" }\n",
+                "profile 'bad-mix' rule[0] (with Vulkan): with EnableFBEmulation 'False' tier 'low' draws at 640x480",
+            ),
+            (
+                "psp frameskip",
+                &psp_path,
+                &clean_psp,
+                "\n[[profile]]\nid = \"bad-skip\"\ntitle = \"Bad Skip\"\ntitles = [\"bad skip\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"ppsspp\"\ntiers = [\"mid\"]\noptions = { \"ppsspp_frameskip\" = \"1\" }\n",
+                "must stay \"disabled\"",
+            ),
+            (
                 "invalid armsx2 option key",
                 &ps2_path,
                 &clean_ps2,
@@ -583,6 +614,67 @@ mod tests {
             assert!(!out.status.success(), "{label}: must fail");
             assert!(err.contains(expect_err), "{label}: expected {expect_err:?} in stderr, got: {err}");
         }
+
+        // Left out, framebuffer emulation is whatever a RetroArch file beneath the profiles says: Low has to name it.
+        let named = "\"mupen64plus-EnableFBEmulation\" = \"True\", \"mupen64plus-EnableNativeResFactor\" = \"1\"";
+        assert_eq!(clean_n64.matches(named).count(), 1, "the Low tier default names both");
+        std::fs::write(&n64_path, clean_n64.replace(named, "\"mupen64plus-EnableNativeResFactor\" = \"1\"")).unwrap();
+        let inherited = run_gen_check(&script);
+        std::fs::write(&n64_path, &clean_n64).unwrap();
+        let err = String::from_utf8_lossy(&inherited.stderr);
+        assert!(err.contains("n64 tier_default (without Vulkan): with EnableFBEmulation 'False' tier 'low' draws at the size it inherits"), "{err}");
+
+        // Framebuffer emulation may go off on Low when the rule names the small picture itself.
+        std::fs::write(&n64_path, format!("{clean_n64}\n[[profile]]\nid = \"small-fb\"\ntitle = \"Small FB\"\ncodes = [\"ZZW\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"low\"]\noptions = {{ \"mupen64plus-EnableFBEmulation\" = \"False\", \"mupen64plus-43screensize\" = \"320x240\" }}\n")).unwrap();
+        let small = run_gen_check(&script);
+        std::fs::write(&n64_path, &clean_n64).unwrap();
+        assert!(String::from_utf8_lossy(&small.stderr).contains("differs from"), "only the generated file is behind: {}", String::from_utf8_lossy(&small.stderr));
+
+        // The Resolution row sets only the factor on High and Ultra: each has to end up with framebuffer emulation on, whether
+        // its default leaves the key out, turns it off, or a game's rule does.
+        let head = "[[tier_default]]\ncore = \"mupen64plus_next\"\ntiers = [\"high\", \"ultra\"]\n";
+        let (above, rest) = clean_n64.split_once(head).expect("High and Ultra share one default");
+        let (options, below) = rest.split_once('\n').unwrap();
+        let on = ", \"mupen64plus-EnableFBEmulation\" = \"True\"";
+        assert_eq!(options.matches(on).count(), 1, "the High and Ultra default names it");
+        let (open, off) = (options.replace(on, ""), options.replace(on, ", \"mupen64plus-EnableFBEmulation\" = \"False\""));
+        let split = |high: &str, ultra: &str| {
+            let default = |tier: &str, options: &str| format!("[[tier_default]]\ncore = \"mupen64plus_next\"\ntiers = [\"{tier}\"]\n{options}\n");
+            format!("{above}{}\n{}{below}", default("high", high), default("ultra", ultra))
+        };
+        let rule = |tier: &str, options: &str| {
+            format!("{clean_n64}\n[[profile]]\nid = \"fb-rule\"\ntitle = \"FB Rule\"\ncodes = [\"ZZU\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"mupen64plus_next\"\ntiers = [\"{tier}\"]\noptions = {{ {options} }}\n")
+        };
+        let no_fb = "\"mupen64plus-EnableFBEmulation\" = \"False\"";
+        let refused = [
+            ("both leave it open", format!("{above}{head}{open}\n{below}"), "n64 tier_default (without Vulkan): tier 'high' leaves EnableFBEmulation open"),
+            ("only High leaves it open", split(&open, options), "n64 tier_default (without Vulkan): tier 'high' leaves EnableFBEmulation open"),
+            ("only Ultra leaves it open", split(options, &open), "n64 tier_default (without Vulkan): tier 'ultra' leaves EnableFBEmulation open"),
+            ("only High turns it off", split(&off, options), "n64 tier_default (without Vulkan): tier 'high' has EnableFBEmulation 'False'"),
+            ("only Ultra turns it off", split(options, &off), "n64 tier_default (without Vulkan): tier 'ultra' has EnableFBEmulation 'False'"),
+            ("a rule turns it off on High", rule("high", no_fb), "profile 'fb-rule' rule[0] (without Vulkan): tier 'high' has EnableFBEmulation 'False'"),
+            ("a rule turns it off on Ultra", rule("ultra", no_fb), "profile 'fb-rule' rule[0] (without Vulkan): tier 'ultra' has EnableFBEmulation 'False'"),
+        ];
+        let mut missed = Vec::new();
+        for (what, toml, expect) in refused {
+            std::fs::write(&n64_path, toml).unwrap();
+            let out = run_gen_check(&script);
+            let err = String::from_utf8_lossy(&out.stderr);
+            if out.status.success() || !err.contains(expect) {
+                missed.push(format!("{what}: {}", err.trim()));
+            }
+        }
+        // Named on each of the two, or with ParaLLEl drawing, which has no such option, only the generated file is behind.
+        let parallel = format!("\"mupen64plus-rdp-plugin\" = \"parallel\", {no_fb}");
+        for (what, toml) in [("a default each", split(options, options)), ("ParaLLEl on Ultra", rule("ultra", &parallel))] {
+            std::fs::write(&n64_path, toml).unwrap();
+            let err = String::from_utf8_lossy(&run_gen_check(&script).stderr).into_owned();
+            if !err.contains("differs from") {
+                missed.push(format!("{what} is fine: {}", err.trim()));
+            }
+        }
+        std::fs::write(&n64_path, &clean_n64).unwrap();
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
 
         // Hand-edited drift in generated Rust file must fail.
         let tampered = format!("{clean_rust}\n// hand edit\n");
@@ -639,19 +731,250 @@ mod tests {
         let gow_id = RomIdentity::from_stem("God of War - Chains of Olympus (USA) [UCUS-98653]");
         let gow_low = resolve("psp", "ppsspp", &gow_id, DeviceTier::Low, caps);
         assert_eq!(gow_low.profile.map(|p| p.id), Some("god-of-war-chains-of-olympus"));
-        assert!(gow_low.game_options.contains(&("ppsspp_auto_frameskip", "enabled")));
+        assert!(gow_low.game_options.contains(&("ppsspp_lower_resolution_for_effects", "Aggressive")));
         let gow_high = resolve("psp", "ppsspp", &gow_id, DeviceTier::High, caps);
         assert!(gow_high.game_options.is_empty(), "High tier stays unthrottled");
         assert!(gow_high.tier_options.contains(&("ppsspp_spline_quality", "High")));
 
-        // 3. N64 Low tier (F-Zero X) disables FB emulation on Low while High keeps standard Async tier default.
+        // 3. N64 Low tier (F-Zero X) keeps the RDRAM copies off while High keeps the standard Async tier default
+        // (its resolution: `every_low_tier_n64_game_draws_at_the_consoles_own_resolution`).
         let fz_id = RomIdentity::from_stem("F-Zero X (USA)");
         let fz_low = resolve("n64", "mupen64plus_next", &fz_id, DeviceTier::Low, caps);
         assert_eq!(fz_low.profile.map(|p| p.id), Some("f-zero-x"));
-        assert!(fz_low.game_options.contains(&("mupen64plus-EnableFBEmulation", "False")));
+        assert!(fz_low.game_options.contains(&("mupen64plus-EnableCopyColorToRDRAM", "Off")));
         let fz_high = resolve("n64", "mupen64plus_next", &fz_id, DeviceTier::High, caps);
         assert!(fz_high.game_options.is_empty());
         assert!(fz_high.tier_options.contains(&("mupen64plus-EnableCopyColorToRDRAM", "Async")));
+    }
+
+    /// An option as a core declares it: its values and the one it starts with.
+    fn option(key: &str, values: &[&str], default: &str) -> crate::core_options::OptionDef {
+        crate::core_options::OptionDef {
+            key: key.into(),
+            label: key.into(),
+            values: values.iter().map(|v| (v.to_string(), v.to_string())).collect(),
+            default: default.into(),
+            visible: true,
+            ..Default::default()
+        }
+    }
+
+    /// Every game with a profile for `core`, and one without, on every tier with and without the Vulkan renderer.
+    fn every_start(system: &'static str, core: &'static str) -> Vec<(String, ResolvedProfile)> {
+        let mut ids: Vec<(&str, RomIdentity)> = vec![("a game without a profile", RomIdentity::from_stem("Zzyzx"))];
+        for p in PROFILES.iter().filter(|p| p.system == system && p.rules.iter().any(|r| r.core == core)) {
+            let id = RomIdentity {
+                crc_pair: p.crcs.first().map(|c| c.to_string()),
+                disc_serial: p.serials.first().map(|c| c.to_string()),
+                game_code: p.codes.first().map(|c| c.to_string()),
+                game_code_base: p.codes.first().map(|c| c.chars().take(3).collect()),
+                internal_name: p.internal_names.first().map(|c| c.to_string()),
+                file_stem: p.titles.first().map(|c| c.to_string()).unwrap_or_default(),
+                alt_stem: None,
+            };
+            ids.push((p.id, id));
+        }
+        assert!(ids.len() > 1, "{system}/{core} has profiles");
+        let mut out = Vec::new();
+        for (name, id) in &ids {
+            for tier in DeviceTier::ALL {
+                for vulkan_parallel_rdp in [false, true] {
+                    let r = resolve(system, core, id, tier, Capabilities { vulkan_parallel_rdp });
+                    assert_eq!(r.profile.map(|p| p.id), PROFILES.iter().find(|p| p.id == *name).map(|p| p.id), "{name} is found");
+                    out.push((format!("{name} on {tier:?} (vulkan {vulkan_parallel_rdp})"), r));
+                }
+            }
+        }
+        out
+    }
+
+    /// The options a start gives the core, over what RetroArch's files say (`underlay`).
+    fn started(core: &str, r: &ResolvedProfile, underlay: &[(&str, &str)], defs: Vec<crate::core_options::OptionDef>) -> crate::core_options::OptionSet {
+        let layers = crate::core_options::OptionLayers {
+            underlay: underlay.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            recommended: r.tier_owned_pairs(),
+            game_profile: r.game_owned_pairs(),
+            saved: Vec::new(),
+        };
+        let mut set = crate::core_options::OptionSet::with_layers(crate::core_options::curation(core), &layers);
+        set.declare(vec![], defs);
+        set
+    }
+
+    /// The N64 core's options that decide how large it draws; `fb` is this build's default for framebuffer emulation (the
+    /// core has builds with either).
+    fn n64_picture_options(fb: &str) -> Vec<crate::core_options::OptionDef> {
+        vec![
+            option("mupen64plus-rdp-plugin", &["angrylion", "parallel", "gliden64"], "gliden64"),
+            option("mupen64plus-43screensize", &["320x240", "640x480", "960x720"], "640x480"),
+            option("mupen64plus-EnableNativeResFactor", &["0", "1", "2", "3", "4"], "0"),
+            option("mupen64plus-EnableFBEmulation", &["False", "True"], fb),
+        ]
+    }
+
+    /// The size GLideN64 draws a 4:3 game at, None with another renderer. It takes the native resolution factor only with
+    /// framebuffer emulation on; without it the picture is as large as `43screensize`, 640x480 unless something says otherwise.
+    fn n64_drawn(set: &crate::core_options::OptionSet) -> Option<String> {
+        if set.get("mupen64plus-rdp-plugin") != Some("gliden64") {
+            return None;
+        }
+        let factor: u32 = set.get("mupen64plus-EnableNativeResFactor").unwrap().parse().unwrap();
+        Some(if set.get("mupen64plus-EnableFBEmulation") == Some("True") && factor > 0 {
+            format!("{}x{}", 320 * factor, 240 * factor)
+        } else {
+            set.get("mupen64plus-43screensize").unwrap().to_string()
+        })
+    }
+
+    /// What can stand beneath the profiles: (what RetroArch's file says of framebuffer emulation, the core's own default).
+    const N64_BENEATH: [(Option<&str>, &str); 6] =
+        [(None, "True"), (None, "False"), (Some("True"), "True"), (Some("True"), "False"), (Some("False"), "True"), (Some("False"), "False")];
+
+    fn n64_underlay(fb: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+        fb.map(|v| ("mupen64plus-EnableFBEmulation", v)).into_iter().collect()
+    }
+
+    /// F-Zero X ran at 14 fps at 640x480 on an H700, 52 at 320x240. Low draws every game, listed or not, at the console's own
+    /// size, also over a RetroArch file or a core build that has framebuffer emulation off.
+    #[test]
+    fn every_low_tier_n64_game_draws_at_the_consoles_own_resolution() {
+        let mut wrong = Vec::new();
+        for (what, r) in every_start("n64", "mupen64plus_next").iter().filter(|(_, r)| r.tier == DeviceTier::Low) {
+            for (retroarch, core) in N64_BENEATH {
+                let set = started("mupen64plus_next", r, &n64_underlay(retroarch), n64_picture_options(core));
+                if let Some(drawn) = n64_drawn(&set).filter(|d| d != "320x240") {
+                    wrong.push(format!("{what}, RetroArch {retroarch:?}, core {core}: {drawn}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} starts are not at 320x240:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The Resolution row sets only the factor, so on every handheld that has the row it must count: its default and each
+    /// choice, over a RetroArch file or a core build that has framebuffer emulation off.
+    #[test]
+    fn the_n64_resolution_row_decides_the_picture_over_retroarchs_file() {
+        use crate::core_options::{curation, OptionLayers, OptionSet};
+        use crate::render_scale::{for_start, range, Class};
+        let mut rows = 0;
+        for class in [Class::Sm8250, Class::Sm8550, Class::T820, Class::T618] {
+            let Some(offered) = range(class, "n64") else { continue };
+            rows += 1;
+            let tier = crate::device_tier::from_class(class);
+            for (what, r) in every_start("n64", "mupen64plus_next").iter().filter(|(_, r)| r.tier == tier) {
+                for (retroarch, core) in N64_BENEATH {
+                    for chosen in std::iter::once(None).chain((1..=offered.max).map(Some)) {
+                        let value = chosen.map(|f| f.to_string());
+                        let start = for_start(Some(offered), "mupen64plus_next", value.as_deref()).unwrap();
+                        // As pocket-core lays them (`bin/pocket_core.rs`): a choice before everything, the default over the tier's.
+                        let (mut recommended, mut saved) = (r.tier_owned_pairs(), Vec::new());
+                        if start.first {
+                            start.place(&mut saved);
+                        } else {
+                            start.place_recommended(&mut recommended);
+                        }
+                        let layers = OptionLayers {
+                            underlay: n64_underlay(retroarch).iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                            recommended,
+                            game_profile: r.game_owned_pairs(),
+                            saved: saved.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                        };
+                        let mut set = OptionSet::with_layers(curation("mupen64plus_next"), &layers);
+                        set.declare(vec![], n64_picture_options(core));
+                        let factor = u32::from(chosen.unwrap_or(offered.default));
+                        if let Some(drawn) = n64_drawn(&set) {
+                            assert_eq!(drawn, format!("{}x{}", 320 * factor, 240 * factor), "{class:?}, {what}, row {chosen:?}, RetroArch {retroarch:?}, core {core}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(rows > 0, "a handheld has the row");
+    }
+
+    /// The player's own framebuffer emulation and size on the Emulator page still come first.
+    #[test]
+    fn a_players_own_n64_picture_options_beat_the_low_tier() {
+        let r = resolve("n64", "mupen64plus_next", &RomIdentity::from_stem("F-Zero X (USA)"), DeviceTier::Low, Capabilities::default());
+        assert_eq!(r.profile.map(|p| p.id), Some("f-zero-x"));
+        let layers = crate::core_options::OptionLayers {
+            underlay: vec![("mupen64plus-EnableFBEmulation".into(), "True".into())],
+            recommended: r.tier_owned_pairs(),
+            game_profile: r.game_owned_pairs(),
+            saved: vec![("mupen64plus-EnableFBEmulation".into(), "False".into()), ("mupen64plus-43screensize".into(), "960x720".into())],
+        };
+        let mut set = crate::core_options::OptionSet::with_layers(crate::core_options::curation("mupen64plus_next"), &layers);
+        set.declare(vec![], n64_picture_options("True"));
+        assert_eq!(set.get("mupen64plus-EnableFBEmulation"), Some("False"));
+        assert_eq!(n64_drawn(&set).as_deref(), Some("960x720"));
+    }
+
+    /// Frameskip makes 30 fps PSP games run too fast in the libretro core and halved the Brick's visible frame rate
+    /// (`core_options::retroarch_ignored`): no tier default and no game profile turns it on.
+    #[test]
+    fn no_psp_game_starts_with_frameskip() {
+        for (what, r) in every_start("psp", "ppsspp") {
+            let set = started("ppsspp", &r, &[], vec![
+                option("ppsspp_frameskip", &["disabled", "1", "2", "3"], "disabled"),
+                option("ppsspp_auto_frameskip", &["disabled", "enabled"], "disabled"),
+            ]);
+            for key in ["ppsspp_frameskip", "ppsspp_auto_frameskip"] {
+                assert_eq!(set.get(key), Some("disabled"), "{what}: {key}");
+            }
+            let other: Vec<_> = r.options.iter().filter(|(k, v)| crate::core_options::retroarch_ignored("ppsspp", k) && *v != "disabled").collect();
+            assert!(other.is_empty(), "{what}: {other:?}");
+        }
+    }
+
+    /// The options of the Flycast both Android and the TrimUI card pin (c3763d8, shell/libretro/libretro_core_options.h) that
+    /// a tier or profile sets: it names every one `reicast_*`.
+    fn pinned_flycast() -> Vec<crate::core_options::OptionDef> {
+        vec![
+            option("reicast_internal_resolution", &["320x240", "640x480", "1280x960", "1920x1440"], "640x480"),
+            option("reicast_cable_type", &["VGA", "TV (RGB)", "TV (Composite)"], "TV (Composite)"),
+            option("reicast_alpha_sorting", &["per-strip (fast, least accurate)", "per-triangle (normal)"], "per-triangle (normal)"),
+            option("reicast_mipmapping", &["disabled", "enabled"], "enabled"),
+            option("reicast_anisotropic_filtering", &["off", "2", "4", "8", "16"], "4"),
+            option("reicast_enable_dsp", &["disabled", "enabled"], "enabled"),
+            option("reicast_threaded_rendering", &["disabled", "enabled"], "enabled"),
+            option("reicast_auto_skip_frame", &["disabled", "some", "more"], "disabled"),
+            option("reicast_delay_frame_swapping", &["disabled", "enabled"], "enabled"),
+        ]
+    }
+
+    /// Everything a Dreamcast tier or profile asks for reaches the core of Android's player.
+    #[test]
+    fn every_dreamcast_choice_reaches_androids_flycast() {
+        use crate::core_options::{android_curation, OptionLayers, OptionSet};
+        for (what, r) in every_start("dreamcast", "flycast") {
+            let layers = OptionLayers::for_android("flycast", r.tier_owned_pairs(), r.game_owned_pairs(), Vec::new());
+            let mut set = OptionSet::with_layers(android_curation("flycast"), &layers);
+            set.declare(vec![], pinned_flycast());
+            for (key, value) in &r.options {
+                let name = key.replacen("flycast_", "reicast_", 1);
+                assert_eq!(set.get(&name), Some(*value), "{what}: {name}");
+            }
+        }
+        // The player's own choice and a resolution this handheld was measured for still come first.
+        let sonic = resolve("dreamcast", "flycast", &RomIdentity::from_stem("Sonic Adventure 2 (USA)"), DeviceTier::Low, Capabilities::default());
+        let mut recommended = sonic.tier_owned_pairs();
+        recommended.push(("reicast_internal_resolution".into(), "1280x960".into()));
+        let saved = vec![("reicast_auto_skip_frame".to_string(), "disabled".to_string())];
+        let mut set = OptionSet::with_layers(android_curation("flycast"), &OptionLayers::for_android("flycast", recommended, sonic.game_owned_pairs(), saved));
+        set.declare(vec![], pinned_flycast());
+        assert_eq!(set.get("reicast_internal_resolution"), Some("1280x960"));
+        assert_eq!(set.get("reicast_auto_skip_frame"), Some("disabled"));
+        assert_eq!(set.get("reicast_alpha_sorting"), Some("per-strip (fast, least accurate)"));
+    }
+
+    /// dArkOS's Flycast crashes saving a state while it renders on a thread of its own; deploy/darkos/start.sh turns that off
+    /// in the RetroArch file, beneath the profiles. They must not turn it back on there.
+    #[test]
+    fn no_profile_undoes_darkos_flycast_crash_workaround() {
+        for (what, r) in every_start("dreamcast", "flycast") {
+            let set = started("flycast", &r, &[("reicast_threaded_rendering", "disabled")], pinned_flycast());
+            assert_eq!(set.get("reicast_threaded_rendering"), Some("disabled"), "{what}");
+        }
     }
 
     #[test]

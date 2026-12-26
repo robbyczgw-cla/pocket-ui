@@ -107,6 +107,7 @@ fn recover(xml: &str) -> (String, Vec<Issue>) {
     let mut header = String::from("<systemList>");
     let mut issues = Vec::new();
     let mut start = None;
+    let (mut opened, mut closed) = (false, false);
     let mut spans = Vec::new();
     let mut at = 0;
     while let Some((from, end, tag)) = next_tag(xml, at) {
@@ -114,7 +115,9 @@ fn recover(xml: &str) -> (String, Vec<Issue>) {
         let tag = tag.trim();
         let name = tag.split_whitespace().next().unwrap_or("");
         match name {
+            "/systemList" => closed = true,
             "systemList" if !tag.ends_with('/') => {
+                opened = true;
                 let candidate = repair_text(&xml[from..end]);
                 let empty = format!("{}</systemList>", candidate);
                 if roxmltree::Document::parse(&empty).is_ok() { header = candidate; }
@@ -134,6 +137,8 @@ fn recover(xml: &str) -> (String, Vec<Issue>) {
     if let Some(prev) = start { spans.push((prev, xml.len())); }
     let mut out = header.clone();
     out.push('\n');
+    // Cut off right behind an entry: every entry that is there is whole, how many are missing nobody can tell.
+    let cut = opened && !closed && !spans.is_empty();
     for (from, end) in spans {
         let fragment = repair_text(&xml[from..end]);
         // Preserve namespace declarations on the list when checking a surviving system.
@@ -152,6 +157,9 @@ fn recover(xml: &str) -> (String, Vec<Issue>) {
             .or_else(|| fragment.split_once("<name>")?.1.split_once("</name>").map(|(s, _)| s.trim().to_string()))
             .filter(|s| !s.is_empty()).unwrap_or_else(|| "es_systems.cfg".to_string());
         issues.push(Issue { name, line: xml[..from].bytes().filter(|b| *b == b'\n').count() + 1, reason });
+    }
+    if cut && issues.is_empty() {
+        issues.push(Issue { name: "es_systems.cfg".to_string(), line: xml.trim_end().lines().count(), reason: "the list ends before its end tag".to_string() });
     }
     out.push_str("</systemList>");
     (out, issues)

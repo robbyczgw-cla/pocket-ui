@@ -24,6 +24,8 @@ impl App {
     pub(crate) fn open_tv_sheet(&mut self) {
         let sheet = Sheet::new(pocket_ui::tv_mode::last_bar());
         println!("tv: held OK, the sheet offers {:?}", sheet.entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>());
+        // The sheet lies over the page from here: a Y still down on the Lens under it clears nothing.
+        self.curator.clear_key.disarm();
         self.tv_sheet = Some(sheet);
         self.request_redraw();
     }

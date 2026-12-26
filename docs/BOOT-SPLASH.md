@@ -1,4 +1,4 @@
-# The boot screen: a quiet start, pocket-splash, and the fade into the shelf
+# The boot screen: a quiet start, pocket-splash, and the shelf
 
 Status 2026-10-27: the first reboot on the owner's Mini V2 with the quiet start applied and the unit installed has
 happened; the boot screen itself has not been seen on a device yet. That boot's journal measured the two things the
@@ -45,7 +45,7 @@ Now:
    - Settings → Look → Motion: Off shows the picture still, with no fades; Reduced keeps the fades (nothing on
      it moves anyway).
 4. When sway's unit starts, the picture fades to black (250 ms). sway comes up on black.
-5. pocket-ui's first frame fades in from black (300 ms), in the dark and the light look alike.
+5. pocket-ui's first picture is the shelf as it is, at full brightness ([below](#the-shelf-after-it)).
 
 Snapshots (`pocket-splash --snapshot`, below): the normal picture, the first start's line, the late line at 1920x1080,
 and a frame of the fade-out.
@@ -304,7 +304,7 @@ a quicker start never shows it), fading in like the other lines:
   this wait was black. Now, when the list is not read 1.5 s after pocket-ui's start (`app_start_wait::SHOW_AFTER`; a cached
   start takes milliseconds), pocket-ui opens its window early and shows the same picture with that line at once (the start
   has been long already), the bar under the wordmark changing colour as on the boot screen. When the list is there the
-  picture fades to black (250 ms) and the same window goes to the shelf, whose first frame fades in as after the boot screen.
+  picture fades to black (250 ms) and the same window goes to the shelf, whose first picture is as bright as after the boot screen.
   Presses that came meanwhile reach the shelf first, in order. On every Linux handheld: the ROCKNIX image, the TrimUI card
   and the dArkOS port; Android shows its own start picture until the first frame. While the picture is up, pocket-ui beats
   in `<frame file>.waiting` every 2 s; ROCKNIX's launcher (`deploy/run-pocket-ui.sh`) then holds its black screen guard
@@ -324,13 +324,12 @@ partitions after a power cut (`check_disks`, before `/flash/post-flash.sh` is re
 `mount-storage.sh` takes of a system update it staged. There only the early picture shows (its art is made ahead, without
 these lines); a line there needs new early art and a boot path tested on a device first.
 
-## The fade into the shelf
+## The shelf after it
 
-`src/boot_fade.rs`: pocket-ui's first frames after the Pocket started come up from black over 300 ms (eased out), so
-the boot reads as one: the mark, dip to black, shelf. Only at the first start since the device started: pocket-ui leaves
-`/run/pocket-ui-started` (a tmpfs, empty at every start), so Restart pocket-ui, a restart by the launcher or an update
-show the first frame as it is, and waking from sleep starts nothing. The fade starts at the first frame painted, not
-at the program's start, and adds nothing to the time to the first frame. Motion Off: no fade (the mark is still left).
+pocket-splash fades to black, sway comes up on black, and pocket-ui's first picture is the shelf at full brightness, after a
+boot, a restart and an update alike, on every device. Nothing dims it: the first picture costs the most time to paint of
+the whole start, and any veil over it would only put the shelf off further
+(`tests/brick_fb.rs`, `the_first_picture_is_as_bright_as_the_shelf`).
 
 ## On Android
 
@@ -342,9 +341,8 @@ shows only the middle circle two thirds as wide; at the Mini V2's density 2.0 th
 `pocket-splash --android-icon android/res/drawable-nodpi/splash_mark.png` writes it; `splash::tests` fails when the
 file in the APK no longer matches the code. From Android 12 the theme's `windowSplashScreenAnimatedIcon` shows it and the
 window stays black (a surface made again later, back from a game, never flashes the picture); before 12 the window's
-background is the picture on black (`drawable/splash_window`). Then the Handheld view's first frame fades in from black
-over 300 ms, as the shelf does after pocket-splash: on Android every start of its process is such a start
-(`boot_fade::ANDROID_START`). The player keeps its plain black splash.
+background is the picture on black (`drawable/splash_window`). Then the Handheld view's first picture is the
+shelf as it is, as after pocket-splash. The player keeps its plain black splash.
 
 ## Tests
 
@@ -354,7 +352,7 @@ over 300 ms, as the shelf does after pocket-splash: on Android every start of it
   screen is taken and when a write fails, sway seen in a fake `/proc`, and `sway-touch.sh` and its kin *not* seen as
   sway, the wait for the frame buffer against a fake one that appears late and one that never appears, the wait ending
   for sway and for a stop, the unit's keys parsed, the Motion setting read leniently, the CPU
-  budget, Android's start picture inside the splash circle and the same as the APK's file), `boot_fade::tests`, and in the
+  budget, Android's start picture inside the splash circle and the same as the APK's file), and in the
   program the size and offsets of the kernel's two structs.
 - `deploy/test-grub-quiet.sh` (gate), `deploy/package/test-package.sh` (gate: the unit and its link installed,
   never started, kept on a second run, removed by uninstall and `--keep-programs`, a foreign unit left alone).
@@ -403,7 +401,8 @@ On the owner's card, after `scripts/dev.sh deploy` and `scripts/boot-quiet.sh ap
    'pocket-splash|sway|essway'` for when each started; `dmesg | grep -i -E 'fb|drm.*(timed out|WARN)'` for anything
    the frame buffer writes or pans caused.
 4. The touch screen still lands where the finger is, and the picture is turned as before (fbcon was not touched).
-5. Restart pocket-ui from the power menu: no fade this time. Sleep and wake: no fade.
+5. The shelf is there at once after the boot screen's own fade, as bright as later; the same after Restart pocket-ui from
+   the power menu and after sleep.
 6. Undo test (optional): `scripts/boot-quiet.sh undo`, restart: the text is back; `apply` again.
 
 ## Open

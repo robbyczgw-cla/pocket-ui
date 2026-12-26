@@ -124,8 +124,10 @@ pub struct Renderer {
     gl: glow::Context,
     texture: glow::Texture,
     programs: Programs,
-    /// (width, height, pixel format) of the texture's current storage; width 0 until a frame came.
+    /// (width, height, pixel format) of the current frame; width 0 until a frame came.
     tex_size: (u32, u32, u32),
+    /// What `texture` itself has storage for: `tex_size` unless a hardware texture is bound directly.
+    storage: (u32, u32, u32),
     swizzle: i32,
     /// The texture's (magnification, minification) filters as last set.
     filters: Option<(u32, u32)>,
@@ -258,6 +260,7 @@ impl Renderer {
             texture,
             programs,
             tex_size: (0, 0, u32::MAX),
+            storage: (0, 0, u32::MAX),
             swizzle: 0,
             filters: None,
             direct_hw: None,
@@ -487,13 +490,14 @@ impl Renderer {
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, prep.row_length);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, prep.alignment);
             let size = (width, height, format);
-            if self.tex_size != size {
+            if self.storage != size {
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, prep.internal as i32, width as i32, height as i32, 0, prep.gl_format, prep.kind, Some(prep.data));
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, crate::video_program::max_mip_level(height));
-                self.tex_size = size;
+                self.storage = size;
             } else {
                 gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32, prep.gl_format, prep.kind, glow::PixelUnpackData::Slice(prep.data));
             }
+            self.tex_size = size;
             self.swizzle = prep.swizzle;
         }
         self.mips_dirty = true;
@@ -507,12 +511,13 @@ impl Renderer {
         let gl = &self.gl;
         let (w, h) = (w.max(1), h.max(1));
         unsafe {
-            if self.tex_size != (w, h, FORMAT_HW) {
+            if self.storage != (w, h, FORMAT_HW) {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, crate::video_program::max_mip_level(h));
-                self.tex_size = (w, h, FORMAT_HW);
+                self.storage = (w, h, FORMAT_HW);
             }
+            self.tex_size = (w, h, FORMAT_HW);
             let (read, draw) = match self.copy_fbos {
                 Some(f) => f,
                 None => match (gl.create_framebuffer(), gl.create_framebuffer()) {
@@ -528,6 +533,8 @@ impl Renderer {
             self.invalidator.invalidate_color(glow::DRAW_FRAMEBUFFER);
             let (y0, y1) = if bottom_left_origin { (h as i32, 0) } else { (0, h as i32) };
             gl.blit_framebuffer(0, 0, w as i32, h as i32, 0, y0, w as i32, y1, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            // Left attached, the source would keep its memory after its owner deletes it.
+            gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.swizzle = 0;
@@ -599,6 +606,8 @@ impl Renderer {
             gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(src_tex), 0);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
             gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut data));
+            // As in `copy_texture`: nothing here keeps a deleted picture's memory.
+            gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         let data = rgba_to_upright_xrgb(data, w, h, flip_y);
@@ -656,6 +665,9 @@ impl Renderer {
     pub fn draw(&mut self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) {
         if self.direct_hw.is_some() && !can_sample_direct_hw(settings) {
             self.materialize_hw_texture();
+            // The copy leaves the screen's framebuffer bound; a preview draws into its own.
+            // SAFETY: the renderer's context is current; `target` is its own framebuffer or the screen's.
+            unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.target) };
         }
         let (view_w, view_h) = (view_w.max(1), view_h.max(1));
         self.frame_pending = false;
@@ -1295,6 +1307,8 @@ mod tests {
         static LOCK: Mutex<()> = Mutex::new(());
         static LOG: Mutex<Vec<Ev>> = Mutex::new(Vec::new());
         static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+        /// The texture attached last to the framebuffer that reads.
+        static READ_FROM: AtomicU32 = AtomicU32::new(0);
 
         unsafe extern "C" fn mock_gen(_n: i32, ids: *mut u32) {
             if !ids.is_null() {
@@ -1332,7 +1346,11 @@ mod tests {
         unsafe extern "C" fn mock_noop_2(_a: u32, _b: u32) {}
         unsafe extern "C" fn mock_noop_3(_a: u32, _b: u32, _c: u32) {}
         unsafe extern "C" fn mock_noop_4(_a: u32, _b: i32, _c: i32, _d: i32) {}
-        unsafe extern "C" fn mock_noop_5(_a: u32, _b: u32, _c: u32, _d: u32, _e: i32) {}
+        unsafe extern "C" fn mock_attach(target: u32, _at: u32, _kind: u32, texture: u32, _level: i32) {
+            if target == glow::READ_FRAMEBUFFER {
+                READ_FROM.store(texture, Ordering::Relaxed);
+            }
+        }
         unsafe extern "C" fn mock_shader_src(_s: u32, _c: i32, _p: *const *const c_char, _l: *const i32) {}
         unsafe extern "C" fn mock_tex_image(_t: u32, _l: i32, _i: i32, _w: i32, _h: i32, _b: i32, _f: u32, _k: u32, _p: *const c_void) {}
         unsafe extern "C" fn mock_tex_sub_image(_t: u32, _l: i32, _x: i32, _y: i32, _w: i32, _h: i32, _f: u32, _k: u32, _p: *const c_void) {}
@@ -1387,7 +1405,7 @@ mod tests {
                     "glTexParameteri" | "glDrawArrays" => mock_noop_3 as *const c_void,
                     "glTexImage2D" => mock_tex_image as *const c_void,
                     "glTexSubImage2D" => mock_tex_sub_image as *const c_void,
-                    "glFramebufferTexture2D" => mock_noop_5 as *const c_void,
+                    "glFramebufferTexture2D" => mock_attach as *const c_void,
                     "glCreateShader" => mock_create as *const c_void,
                     "glCreateProgram" => mock_create_program as *const c_void,
                     "glShaderSource" => mock_shader_src as *const c_void,
@@ -1427,6 +1445,11 @@ mod tests {
                 ],
                 "copy_texture must invalidate before blit (ext={expect_ext})"
             );
+            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a copied texture stays attached to the read framebuffer");
+            READ_FROM.store(u32::MAX, Ordering::Relaxed);
+            assert!(renderer.read_frame().is_some());
+            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a texture read back stays attached to the read framebuffer");
+            LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
             // 2. render_offscreen_over discards the offscreen color buffer after read_pixels.
             let _ = renderer.render_offscreen(160, 120, 4.0 / 3.0, &VideoSettings::default());

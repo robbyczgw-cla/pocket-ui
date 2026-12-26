@@ -65,6 +65,30 @@ pub(crate) fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
     executable::publish(path, contents).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
+/// A second descriptor for `path`, which this process has open right now: the same open file, as a program another thread
+/// is starting holds it between its `fork` and its `exec`. Call it while the code under test has the file open and keep the
+/// copy: a lock (`flock`) its owner let go of must be free all the same (`fsutil::FlockGuard`).
+#[cfg(target_os = "linux")]
+pub(crate) fn inherited_copy(path: &Path) -> std::fs::File {
+    use std::os::fd::BorrowedFd;
+    let path = path.canonicalize().unwrap();
+    for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if std::fs::read_link(entry.path()).is_ok_and(|to| to == path) {
+            let fd = entry.file_name().to_string_lossy().parse().unwrap();
+            // SAFETY: the caller's code under test keeps this descriptor open during the call.
+            return unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().unwrap().into();
+        }
+    }
+    panic!("{} is not open", path.display());
+}
+
+/// Whether the lock on `path` can be had now (asked through an open file of its own, and let go again).
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_is_free(path: &Path) -> bool {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    crate::fsutil::FlockGuard::try_lock(file).unwrap().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +134,110 @@ mod tests {
 /// test binary reused from a shared build folder would read the files of a copy that is gone.
 pub(crate) fn manifest_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into()))
+}
+
+/// The hosts the sound differs on: the label and the environment pocket-ui runs with there.
+#[cfg(all(target_os = "linux", feature = "brick"))]
+const SOUND_HOSTS: [(&str, &[(&str, &str)]); 5] = [
+    ("pipewire", &[("POCKETUI_DEVICE", "rg35xx-plus")]),
+    ("baseos", &[("POCKETUI_HOST", "baseos"), ("POCKETUI_DEVICE", "rg35xx-plus")]),
+    ("baseos-bluetooth", &[("POCKETUI_HOST", "baseos"), ("POCKETUI_DEVICE", "rg35xx-plus")]),
+    ("darkos", &[("POCKETUI_HOST", "darkos")]),
+    ("brick", &[("POCKETUI_DEVICE", "brick")]),
+];
+
+/// Runs the unit test `name` (its whole path) once per host in `only` (empty: every one of [`SOUND_HOSTS`]), side by side
+/// in processes of their own. The child finds the host in `POCKETUI_TEST_SOUND_HOST` and its folder in
+/// `POCKETUI_TEST_SOUND_DIR`: the host's state files, a `pactl` and `pw-metadata` that note every start in `pactl.log` and
+/// `pw-metadata.log`, and BaseOS's own `volume` helper, noted in `volume.log`, on a stand-in `amixer` whose USB card
+/// answers after `amixer-slow` seconds. With a file `volume-broken` the helper fails.
+#[cfg(all(target_os = "linux", feature = "brick"))]
+pub(crate) fn on_sound_hosts(name: &str, only: &[&str]) {
+    let runs: Vec<_> = SOUND_HOSTS
+        .iter()
+        .filter(|(host, _)| only.is_empty() || only.contains(host))
+        .map(|(host, env)| {
+            let dir = TestDir::new("sound-host");
+            for sub in ["bin", "run", "state", "sys", "proc", "root/usr/bin"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            let program = |name: &str, body: String| {
+                let log = dir.join(format!("{name}.log"));
+                std::fs::write(&log, "").unwrap();
+                write_executable(&dir.join("bin").join(name), format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >>'{}'\n{body}\n", log.display()));
+            };
+            program("pactl", "case \"$1\" in get-sink-volume) echo 'Volume: front-left: 26214 / 40% / 0 dB' ;; get-default-sink) echo alsa_output.speaker ;; *) echo 'Mute: no' ;; esac".into());
+            program("pw-metadata", if *host == "pipewire" {
+                "echo \"update: id:0 key:'default.audio.sink' value:'{\\\"name\\\":\\\"alsa_output.speaker\\\"}' type:'Spa:String:JSON'\"".into()
+            } else {
+                "exit 1".into()
+            });
+            let here = dir.display();
+            program("volume", format!("[ ! -e '{here}/volume-broken' ] || exit 1\nexec sh '{}' \"$@\"", manifest_dir().join("deploy/baseos/hwroot/usr/bin/volume").display()));
+            program("amixer", format!("case \"$*\" in '-c 3 scontrols') sleep \"$(cat '{here}/amixer-slow' 2>/dev/null || echo 0)\"; echo \"Simple mixer control 'PCM',0\" ;; '-c 3 sget PCM') echo '  Capabilities: pvolume pswitch' ;; esac"));
+            std::fs::write(dir.join("state/baseos-volume"), "40\n").unwrap();
+            std::fs::write(dir.join("state/brick-volume-curve3"), "40\n").unwrap();
+            if *host == "baseos-bluetooth" {
+                std::fs::write(dir.join("run/bt-audio"), "AA:BB:CC:DD:EE:FF\n").unwrap();
+            }
+            let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env_remove("POCKETUI_HOST")
+                .env_remove("POCKETUI_MOCK")
+                .env_remove("POCKETUI_HW_ROOT")
+                .envs(env.iter().copied())
+                .env("POCKETUI_TEST_SOUND_HOST", host)
+                .env("POCKETUI_TEST_SOUND_DIR", &*dir)
+                .env("PATH", path)
+                .envs(["BASEOS_STATE", "BRICK_STATE"].map(|k| (k, dir.join("state"))))
+                .envs(["BASEOS_RUN", "BRICK_RUN"].map(|k| (k, dir.join("run"))))
+                .env("BASEOS_SYS_SOUND", dir.join("sys"))
+                .env("BASEOS_PROC_ASOUND", dir.join("proc"))
+                .env("BASEOS_VOLUME_CMD", dir.join("bin/volume"))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            (host, dir, child)
+        })
+        .collect();
+    assert!(!runs.is_empty(), "no such host: {only:?}");
+    for (host, _dir, child) in runs {
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{host}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// A USB sound card (card 3) in the folder of [`on_sound_hosts`], there until dropped.
+#[cfg(all(target_os = "linux", feature = "brick"))]
+pub(crate) struct UsbCard(std::path::PathBuf);
+
+#[cfg(all(target_os = "linux", feature = "brick"))]
+impl UsbCard {
+    pub(crate) fn connect(dir: &Path, usbid: &str) -> UsbCard {
+        let (sys, proc) = (dir.join("sys/card3"), dir.join("proc/card3"));
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::write(proc.join("usbid"), format!("{usbid}\n")).unwrap();
+        // Whole in one step, as nothing looks at a card half made.
+        let new = dir.join("card3.new");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("id"), "DAC\n").unwrap();
+        std::fs::write(new.join("pcmC3D0p"), "").unwrap();
+        std::fs::rename(&new, &sys).unwrap();
+        UsbCard(dir.to_path_buf())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "brick"))]
+impl Drop for UsbCard {
+    fn drop(&mut self) {
+        let gone = self.0.join("card3.gone");
+        std::fs::rename(self.0.join("sys/card3"), &gone).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        std::fs::remove_dir_all(self.0.join("proc/card3")).unwrap();
+    }
 }
 
 #[path = "test_clock.rs"]

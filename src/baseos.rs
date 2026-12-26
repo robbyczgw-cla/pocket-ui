@@ -363,6 +363,11 @@ pub fn stick_leds_woke() {
     }
 }
 
+/// The LED line's lock, so two writers (also across a process handoff) never mix their frames; None while another writes.
+fn uart_turn(tty: &std::fs::File) -> Option<crate::fsutil::FlockGuard> {
+    crate::fsutil::FlockGuard::try_lock(tty.try_clone().ok()?).ok()?
+}
+
 fn write_uart_frame(tty_path: &Path, frame: &[u8], drain: bool) -> bool {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -379,11 +384,10 @@ fn write_uart_frame(tty_path: &Path, frame: &[u8], drain: bool) -> bool {
 
     // SAFETY: `fd` is a valid open descriptor owned by `file`.
     let is_tty = unsafe { libc::isatty(fd) } == 1;
+    let _turn;
     if is_tty {
-        // SAFETY: serializes concurrent writers across process handoffs; non-blocking.
-        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-            return false;
-        }
+        let Some(turn) = uart_turn(&file) else { return false };
+        _turn = turn;
         // SAFETY: `tio` is initialized by `tcgetattr` before modification.
         let configured = unsafe {
             let mut tio: libc::termios = std::mem::zeroed();
@@ -1213,18 +1217,77 @@ pub fn active_audio_target() -> BaseosAudioTarget {
     )
 }
 
+/// How the `volume` helper set up the USB sound card connected as `conn_key` (`hw` or `softvol`), from its note
+/// `<run>/usb-mixer`. None before it did, also when the note is another connection's.
+pub(crate) fn usb_mixer_mode(run: &Path, conn_key: &str) -> Option<String> {
+    let note = std::fs::read_to_string(run.join("usb-mixer")).ok()?;
+    let (mode, key) = note.trim().split_once(' ')?;
+    (key == conn_key && matches!(mode, "hw" | "softvol")).then(|| mode.to_string())
+}
+
+/// Whether the `volume` helper has set the mixers up for where the sound goes now: this very USB card (a new one stays
+/// silent until then), or the chip's speaker without a USB card's note left over (the helper keeps the speaker off while
+/// one is connected). Bluetooth and HDMI have services of their own that call the helper.
+fn volume_matches_route() -> Result<(), String> {
+    let run = env_path_or("BASEOS_RUN", "/tmp/pocket-ui-baseos");
+    match active_audio_target() {
+        BaseosAudioTarget::Usb { .. } => match usb_audio_card() {
+            Some(usb) if usb_mixer_mode(&run, &usb.conn_key).is_none() => Err(usb.conn_key),
+            _ => Ok(()),
+        },
+        BaseosAudioTarget::Codec if run.join("usb-mixer").exists() => Err("codec".into()),
+        _ => Ok(()),
+    }
+}
+
+/// How often [`settle_volume`] starts the helper for the same connection.
+const SETTLE_TRIES: u32 = 3;
+
+/// True once the mixers fit where the sound goes ([`volume_matches_route`]). If they don't, the `volume` helper is started
+/// on a thread of its own ([`sync_volume_async`]), at most [`SETTLE_TRIES`] times for one connection. A helper that
+/// doesn't manage it is left alone then, and the answer stays false until the mixers do fit, whoever set them up.
+///
+/// A route change seen by an open stream starts the helper too, but a USB card can come or go while no stream is open and
+/// nobody looks. So whoever opens one asks here: the menu sounds, a game's writer and the watcher beside every game.
+pub fn settle_volume() -> bool {
+    static ASKED: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+    if !host() || crate::proc::mock() {
+        return true;
+    }
+    // Read before the look at the mixers: a helper that ends in between has done its work by then.
+    let running = VOLUME_SYNC_RUNNING.load(std::sync::atomic::Ordering::Acquire);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let Err(connection) = volume_matches_route() else {
+        *asked = None;
+        return true;
+    };
+    if running {
+        return false;
+    }
+    let tries = asked.as_ref().filter(|(c, _)| *c == connection).map_or(0, |(_, n)| *n);
+    if tries < SETTLE_TRIES {
+        *asked = Some((connection, tries + 1));
+        sync_volume_async();
+    }
+    false
+}
+
+/// [`sync_volume_async`]'s helper is running, and another run was asked for meanwhile.
+static VOLUME_SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VOLUME_SYNC_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Triggers a coalesced, non-blocking `volume restore` on BaseOS so the built-in speaker is muted when
 /// a USB-C DAC connects (and USB mixer / `usb-softvol` configured) and re-enabled immediately on unplug.
 pub fn sync_volume_async() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
+    use VOLUME_SYNC_QUEUED as QUEUED;
+    use VOLUME_SYNC_RUNNING as RUNNING;
 
     if !host() || crate::proc::mock() {
         return;
     }
     #[cfg(feature = "brick")]
     crate::audio_route::invalidate_digital_route_gain_cache();
-    static QUEUED: AtomicBool = AtomicBool::new(false);
-    static RUNNING: AtomicBool = AtomicBool::new(false);
 
     QUEUED.store(true, Ordering::Release);
     if RUNNING.swap(true, Ordering::AcqRel) {
@@ -1265,6 +1328,22 @@ pub fn sync_volume_async() {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// The next stick light frame goes out although a program starting meanwhile still holds the line's file.
+    #[test]
+    fn the_led_lines_turn_ends_with_the_frame() {
+        let dir = TestDir::new("baseos-uart-turn");
+        let path = dir.join("tty");
+        std::fs::write(&path, b"").unwrap();
+        let open = || std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let line = open();
+        let turn = uart_turn(&line).expect("nobody writes");
+        assert!(uart_turn(&open()).is_none(), "one frame at a time");
+        drop(turn);
+        // `line` is the same open file and stays open here, as that program's copy would.
+        assert!(uart_turn(&open()).is_some(), "the next frame");
+        drop(line);
+    }
 
     #[test]
     fn all_eleven_baseos_targets_map_to_known_h700_boards_and_rg28xx_rotates() {

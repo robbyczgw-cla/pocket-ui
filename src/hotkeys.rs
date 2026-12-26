@@ -1,4 +1,4 @@
-//! In-game shortcuts of pocket-core: HOME held plus another button.
+//! In-game shortcuts of pocket-core: HOME held plus another button of the same controller.
 //!
 //! While HOME is down the game gets no buttons, so a shortcut never presses anything in the game.
 //! A HOME tap with nothing else pressed is not ours: pocket-ui sees the same events and opens the
@@ -7,7 +7,7 @@
 //! The Mini V2's L2/R2 are analog triggers; they count as pressed from half travel. The d-pad
 //! arrives as buttons (hat events are turned into Left/Right/Up/Down by `pad`).
 
-use crate::pad::{Button, PadEvent};
+use crate::pad::{Button, Mux, PadEvent};
 #[cfg(test)]
 use crate::pad::Axis;
 
@@ -40,37 +40,30 @@ pub struct Enabled {
     /// HOME + X, Zoom (`hk_zoom`): off unless switched on. pocket-ui acts on it (the pause menu opens on Zoom, `app_zoom`);
     /// it is here so that the settings are one set and Kids Mode's `none` covers it.
     pub zoom: bool,
+    /// HOME + START, Quick quit (`hk_quit`): off unless switched on. pocket-ui acts on it (`app_quick_quit`); it is here for the
+    /// same reasons as `zoom`, and because RetroArch's own quit on these keys follows it (`ra_hotkeys`).
+    pub quick_quit: bool,
 }
 
 impl Default for Enabled {
     fn default() -> Self {
-        Enabled { save: true, load: true, slot: true, fast_forward: true, rewind: true, over_game: true, screenshot: true, zoom: false }
+        Enabled { save: true, load: true, slot: true, fast_forward: true, rewind: true, over_game: true, screenshot: true, zoom: false, quick_quit: false }
     }
 }
 
 impl Enabled {
     /// Kids Mode: nothing but the HOME tap, which is pocket-ui's.
     pub fn none() -> Self {
-        Enabled { save: false, load: false, slot: false, fast_forward: false, rewind: false, over_game: false, screenshot: false, zoom: false }
+        Enabled { save: false, load: false, slot: false, fast_forward: false, rewind: false, over_game: false, screenshot: false, zoom: false, quick_quit: false }
     }
 }
 
 #[derive(Default)]
 pub struct Hotkeys {
     pub enabled: Enabled,
-    home: bool,
-    l1: bool,
-    r1: bool,
-    left: bool,
-    right: bool,
-    l2: bool,
-    r2: bool,
-    y: bool,
-    /// The right face button, "A" on the Mini V2 (`Button::East`).
-    a: bool,
-    /// The Brick's F1 and F2 (`brick_hw`): held, and what each does (set from the player's choice; none elsewhere).
-    #[cfg(feature = "brick")]
-    f_down: [bool; 2],
+    /// What every controller holds, each on its own: HOME on one and a button on another are no shortcut.
+    pads: Mux,
+    /// What the Brick's F1 and F2 (`brick_hw`) do (set from the player's choice; none elsewhere).
     #[cfg(feature = "brick")]
     f_action: [Option<Action>; 2],
     #[cfg(feature = "brick")]
@@ -90,10 +83,21 @@ impl Hotkeys {
         if on { self.pending.clear(); }
     }
 
-    /// Feeds one input event; completed shortcuts are queued for `take`.
+    /// Feeds one input event of one device; completed shortcuts are queued for `take`. The devices of one controller
+    /// (`Connected`) count together, one never introduced as the handheld's own.
     pub fn feed(&mut self, e: &PadEvent) {
         match *e {
-            PadEvent::Button { button, pressed, .. } => self.button(button, pressed),
+            PadEvent::Button { button, pressed, source } => {
+                let before = self.pads.held_with(source);
+                self.pads.feed(e.clone());
+                // A shortcut fires when its button goes down: not on a repeat, nor from the controller's second device.
+                if pressed && before & button.bit() == 0 && !self.suppressed {
+                    self.pressed(button, before & Button::Mode.bit() != 0);
+                }
+            }
+            PadEvent::Connected { .. } | PadEvent::Disconnected { .. } => {
+                self.pads.feed(e.clone());
+            }
             // pad has already thresholded (with hysteresis) and remapped triggers as buttons.
             // Reading the raw axis here too would fire the old shortcut after a device remap.
             _ => {}
@@ -115,11 +119,7 @@ impl Hotkeys {
     }
 
     #[cfg(feature = "brick")]
-    fn f_key(&mut self, i: usize, pressed: bool) {
-        let was = std::mem::replace(&mut self.f_down[i], pressed);
-        if !pressed || was || self.suppressed {
-            return;
-        }
+    fn f_key(&mut self, i: usize) {
         let e = self.enabled;
         match self.f_action[i] {
             Some(a @ Action::Save) if e.save => self.pending.push(a),
@@ -131,29 +131,13 @@ impl Hotkeys {
         }
     }
 
-    fn button(&mut self, button: Button, pressed: bool) {
+    /// `button` went down on a controller, which holds HOME already or not.
+    fn pressed(&mut self, button: Button, home: bool) {
         #[cfg(feature = "brick")]
         if matches!(button, Button::F1 | Button::F2) {
-            return self.f_key((button == Button::F2) as usize, pressed);
+            return self.f_key((button == Button::F2) as usize);
         }
-        let slot = match button {
-            Button::Mode => {
-                self.home = pressed;
-                return;
-            }
-            Button::L1 => &mut self.l1,
-            Button::R1 => &mut self.r1,
-            Button::Left => &mut self.left,
-            Button::Right => &mut self.right,
-            Button::L2 => &mut self.l2,
-            Button::R2 => &mut self.r2,
-            Button::West => &mut self.y,
-            Button::East => &mut self.a,
-            _ => return,
-        };
-        let was = std::mem::replace(slot, pressed);
-        // A shortcut fires when its button goes down while HOME is already held.
-        if !pressed || was || !self.home || self.suppressed {
+        if !home {
             return;
         }
         let e = self.enabled;
@@ -170,21 +154,21 @@ impl Hotkeys {
         self.pending.push(action);
     }
 
-    /// HOME is down: the game's buttons are held back.
+    /// HOME is down on any controller: the game's buttons are held back.
     pub fn home_held(&self) -> bool {
-        self.home
+        self.pads.is_pressed(Button::Mode)
     }
 
-    /// HOME + L2 (or a Brick F-key bound to Rewind) is held and the shortcut is on.
+    /// HOME + L2 on one controller (or a Brick F-key bound to Rewind) is held and the shortcut is on.
     pub fn rewind_held(&self) -> bool {
         if self.suppressed || !self.enabled.rewind {
             return false;
         }
         #[cfg(feature = "brick")]
-        if (self.f_rewind[0] && self.f_down[0]) || (self.f_rewind[1] && self.f_down[1]) {
+        if (self.f_rewind[0] && self.pads.is_pressed(Button::F1)) || (self.f_rewind[1] && self.pads.is_pressed(Button::F2)) {
             return true;
         }
-        self.home && self.l2
+        self.pads.one_controller_holds(Button::Mode.bit() | Button::L2.bit())
     }
 
     /// The shortcuts completed since the last call.
@@ -285,6 +269,82 @@ mod tests {
         press(&mut h, Button::Mode, false);
         tap(&mut h, Button::R1);
         assert!(h.take().is_empty(), "HOME released");
+    }
+
+    /// The handheld's pad (1) and its keys (3), and another player's controller (2).
+    fn two_controllers() -> Hotkeys {
+        use crate::pad::Controller;
+        let mut h = Hotkeys::default();
+        let other = Controller { key: "bt:a".into(), name: "Pro Controller".into(), gamepad: true, node: String::new() };
+        for (source, controller) in [(1, Controller::builtin()), (2, other), (3, Controller::builtin())] {
+            h.feed(&PadEvent::Connected { source, controller });
+        }
+        h
+    }
+
+    const EVERY: [(Button, Action); 7] = [
+        (Button::R1, Action::Save),
+        (Button::L1, Action::Load),
+        (Button::Left, Action::SlotPrev),
+        (Button::Right, Action::SlotNext),
+        (Button::R2, Action::ToggleFastForward),
+        (Button::West, Action::NextOverGame),
+        (Button::East, Action::Screenshot),
+    ];
+
+    /// HOME on one controller and the button on another are two players' own buttons, whichever has HOME: no shortcut and no
+    /// rewind. The game still gets no buttons while HOME is down anywhere.
+    #[test]
+    fn home_and_the_button_on_two_controllers_are_no_shortcut() {
+        for (home, other) in [(1, 2), (2, 1), (2, 3)] {
+            let mut h = two_controllers();
+            h.feed(&PadEvent::Button { source: home, button: Button::Mode, pressed: true });
+            for (button, _) in EVERY.into_iter().chain([(Button::L2, Action::Save)]) {
+                h.feed(&PadEvent::Button { source: other, button, pressed: true });
+                assert!(!h.rewind_held(), "HOME on {home}, {button:?} on {other}");
+                assert!(h.take().is_empty(), "HOME on {home}, {button:?} on {other}");
+            }
+            assert!(h.home_held());
+            // The other player still holds them all: HOME's own controller gets its shortcuts, once each.
+            for (button, action) in EVERY {
+                h.feed(&PadEvent::Button { source: home, button, pressed: true });
+                assert_eq!(h.take(), [action], "{button:?} on {home}");
+            }
+            h.feed(&PadEvent::Button { source: home, button: Button::L2, pressed: true });
+            assert!(h.rewind_held());
+        }
+    }
+
+    /// One controller read as two devices (the handheld's pad and its keys): HOME on one and the button on the other work.
+    #[test]
+    fn home_and_the_button_on_two_devices_of_one_controller_are_a_shortcut() {
+        for (home, other) in [(1, 3), (3, 1)] {
+            let mut h = two_controllers();
+            h.feed(&PadEvent::Button { source: home, button: Button::Mode, pressed: true });
+            for (button, action) in EVERY {
+                h.feed(&PadEvent::Button { source: other, button, pressed: true });
+                assert_eq!(h.take(), [action], "HOME on {home}, {button:?} on {other}");
+                // The same button on the first device too: still that one press.
+                h.feed(&PadEvent::Button { source: home, button, pressed: true });
+                assert!(h.take().is_empty(), "{button:?} on {home} as well");
+            }
+            h.feed(&PadEvent::Button { source: other, button: Button::L2, pressed: true });
+            assert!(h.rewind_held());
+        }
+    }
+
+    /// A controller that goes away lets go of its HOME, and only of its own.
+    #[test]
+    fn a_controller_that_leaves_lets_go_of_its_home() {
+        let mut h = two_controllers();
+        h.feed(&PadEvent::Button { source: 2, button: Button::Mode, pressed: true });
+        h.feed(&PadEvent::Button { source: 1, button: Button::Mode, pressed: true });
+        h.feed(&PadEvent::Disconnected { source: 2 });
+        assert!(h.home_held(), "the handheld's HOME is still down");
+        h.feed(&PadEvent::Button { source: 1, button: Button::Mode, pressed: false });
+        assert!(!h.home_held());
+        h.feed(&PadEvent::Button { source: 1, button: Button::East, pressed: true });
+        assert!(h.take().is_empty());
     }
 
     #[test]

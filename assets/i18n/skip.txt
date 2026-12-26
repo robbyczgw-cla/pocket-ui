@@ -379,6 +379,7 @@ couldn't write {s}: {s}
 # src/frame.rs
 resize: {s}
 present: {s}
+present: refused by a test
 
 # src/fsutil.rs
 card writer: {s} on the SD card
@@ -437,6 +438,7 @@ Das
 systemList
 <systemList>
 missing system name or ROM folder
+the list ends before its end tag
 
 # src/rewind_recorder.rs: log lines
 rewind: {s}
@@ -463,6 +465,7 @@ load {s}: {s}
 
 # src/app_identify.rs
 games recognised
+RomM read
 after look up again
 
 # src/main.rs
@@ -3667,3 +3670,9 @@ the log's writer ended
 
 # src/update/system.rs
 WILL APPLY on the next boot
+
+# src/app_romm.rs
+no list for this pairing any more
+RomM's list was read with a damaged system list
+RomM has games for {s}, which is not in the system list
+system list: {s}, line {s}: {s}

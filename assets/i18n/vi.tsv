@@ -1810,6 +1810,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X phóng lớn hình ảnh game đang tạm dừng.
 B goes back to the game.	Nhấn B để quay lại game.
+Quick quit	Thoát nhanh
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START thoát game chỉ trong một bước.
+It saves just like Quit in the pause menu.	Lưu giống như mục Thoát trong menu tạm dừng.
+Press once to quit. RetroArch saves your spot for Continue.	Nhấn một lần để thoát. RetroArch lưu lại chỗ chơi cho mục Tiếp tục.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Thoát game, khi Thoát nhanh đã bật trong Tùy chọn › Phím tắt.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y chuyển lần lượt giữa Tắt, FPS, FPS + cảm biến
 and Pixel Path, until you quit or change Over the game.	và Pixel Path, cho đến khi bạn thoát hoặc đổi Hiển thị trên game.
 Settings you rarely need.	Những cài đặt bạn ít khi cần tới.
@@ -4183,6 +4189,7 @@ Connected to {s}. Press B to go back.	Đã kết nối {s}. Nhấn B để quay 
 Choose your ROM folder	Chọn thư mục ROM
 Show games	Hiện game
 Clear filters	Xóa bộ lọc
+All filters cleared	Đã xóa mọi bộ lọc
 X Info	X Thông tin
 A Play	A Chơi
 Save · Slot {n}	Lưu · Ô {n}

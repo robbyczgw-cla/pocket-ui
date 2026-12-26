@@ -48,14 +48,13 @@ const SAFE_GOVERNOR: &str = "schedutil";
 /// a crash included). Each [`Lease::take`] opens the file anew, so two threads of one process exclude each other too.
 #[derive(Debug)]
 pub struct Lease {
-    _file: std::fs::File,
+    _file: crate::fsutil::FlockGuard,
 }
 
 impl Lease {
     /// Waits up to `wait` for the lease (polling every few milliseconds, so `give_up` can end the wait early: a
     /// port that ended meanwhile). None when it didn't come, `give_up` said so, or the lock file can't be opened.
     pub fn take(path: &Path, wait: Duration, give_up: impl Fn() -> bool) -> Option<Lease> {
-        use std::os::unix::io::AsRawFd;
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -64,16 +63,10 @@ impl Lease {
             .map_err(|e| eprintln!("power: can't open {}: {e}", path.display()))
             .ok()?;
         let end = Instant::now() + wait;
-        loop {
-            // SAFETY: flock on a descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Some(Lease { _file: file });
-            }
-            if give_up() || Instant::now() >= end {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::fsutil::FlockGuard::poll(file, Duration::from_millis(5), || give_up() || Instant::now() >= end)
+            .map_err(|e| eprintln!("power: can't lock {}: {e}", path.display()))
+            .ok()?
+            .map(|lock| Lease { _file: lock })
     }
 
     /// A game's start (pocket-core, a standalone emulator): the lease on the real system, after the game before has
@@ -1729,12 +1722,11 @@ mod tests {
         })
         .is_none());
         assert!(gave_up.load(std::sync::atomic::Ordering::SeqCst), "the 5 s wait was not given up");
+        // Free again for the first one who asks, though a program another thread is starting still holds the file.
+        let inherited = a._file.try_clone().unwrap();
         drop(a);
-        // Free again: the next attempt gets it. Not the *first* one: a child another test thread forked (every
-        // `Command::spawn` in the tests) has a copy of this descriptor until it execs, and flock is released only when
-        // the last copy is gone (the window that makes `testutil::write_executable` write through a child). So this
-        // waits for the lease as the games do, and a lease that is never given back still fails here.
-        assert!(Lease::take(&path, LEASE_WAIT, || false).is_some(), "free again");
+        assert!(Lease::take(&path, Duration::ZERO, || false).is_some(), "free again");
+        drop(inherited);
         assert!(Lease::take(&f.0.join("no/such/dir/lock"), Duration::ZERO, || false).is_none());
     }
 

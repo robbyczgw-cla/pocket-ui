@@ -102,15 +102,33 @@ and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs
   a guess's.
 - **Its index line** has the serial's CRC-32 (0 without one) and the data file's size: a disc whose serial is read
   later, or a changed file, is asked again. A playlist's lines carry a mark in the CRC (`PLAYLIST_BY_ITS_DISC`): lines
-  from before its first disc's name was asked don't count, so each playlist that lacks a picture is asked for once more.
+  from before its first disc's name was asked don't count as misses, so each playlist not found then is asked for once
+  more. A playlist found then is still known (`former_identity`: the same serial and size without the mark). A disc found
+  by its name before its serial could be read, and not found with the serial, keeps what was known.
 - **Unknown games**: a disc without a serial is a guess like an arcade set (`ARCADE_MISSES`, `ARCADE_HOLD`,
   `misses_to_spare`); a disc with one asks its serial like a cartridge its checksum, and its name questions only while
   `misses_to_spare`.
 - **Order** (`prioritize_recognized`): recognised cartridges, discs with a serial, the rest, arcade sets last.
 - **Labels**: each medium fetches its preferred label face first (`support-2D` for discs and UMDs, `support-texture` for
   cartridges and cards); the secondary face is fetched only when the preferred face is missing or unusable. These two
-  types also count when they hang on the ROM (`parent` `rom`) instead of the game, and, where a game has none of the plain
-  type, numbered (`support-2D-1`, one per disc): the lowest number, disc 1's (`pick_media`).
+  types also count when they hang on the ROM (`parent` `rom`) instead of the game, and with the number in the type
+  (`support-2D-1`, one per disc), after the plain type.
+- **Sets of discs**: for a game on several discs each picture of a disc has its number, in `support` and at the end of its
+  address (`media=support-2D(us)[1]`). The number is part of the name `mediaJeu` wants (`Media::asked_as`): without it
+  the answer is `NOMEDIA`. Any type of picture may have one; it is read, kept in the index and sent for all of them.
+  `pick_media` takes the picture of the file's own disc, then the region, then one without a number, then the lowest
+  number. Which disc a file is (`disc_of`): its name ("(Disc 2)"), the Redump list's name, or `rom.romnumsupport` when the
+  answer's ROM is the very file (its name and size, or its checksum; never a game found by its name alone); a playlist and
+  a file that doesn't say count as disc 1. A manual and a map are for the whole set: the player's language and the region
+  decide, the number only between two of one region.
+- **A known game is asked for by its id** (`Client::game_by_id`, `gameid`), one question and never the search above: to get
+  the numbered pictures of a set an older version noted without them, or to learn the day's limit. `systemeid`
+  and `gameid` are all the server needs, and its answer has no `rom` element. It only adds (`refreshed`): what the line knew and the answer lacks stays (manual, map, box pictures; each
+  series; the facts, texts and genres by language and years by region); an answer about another id, a miss, an error page or none changes nothing.
+  Facts are only added to a file that could be read, or where there is none yet (`screenscraper_facts::add`). When a game or
+  an update takes the card while the answer is on its way, or the file is damaged or can't be read, the file stays as it is
+  and the facts of that answer are dropped; the pictures and series it named are still noted. A line marked `#?` isn't asked
+  again for them ("Look up artwork again" does). A language, region or series named twice is kept once, the first one.
 - **Correcting a match**: "Look up artwork again" on the card (`app_identify::look_up_again`) also calls
   `screenscraper::forget_all` (the index line, spine, back, box texture, labels, logo, facts) and starts a run.
 - **Live probe** (03.12.2026, the developer id as a guest, 10 requests, header-only test discs named by their serial;
@@ -130,7 +148,8 @@ and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs
 `region_order`: the regions ScreenScraper gives the ROM (`rom.romregions`), else the ones its file name's tags name
 (`rom_regions`: "(USA, Europe)" → `us`, `eu`; "(J)" → `jp`; "(Germany)" → `de`), then `wor`, `us`, `eu`, then `jp` and
 `ss`. `pick_media` takes the first region of that order the game has a picture of, else any of that type (a Japanese
-box back beats none).
+box back beats none). A disc found by its title alone may have been answered with another region's ROM: the regions the
+file names itself (`DiscAsk::own_regions`: its name, the list's, a playlist's first disc's, its serial) go first then.
 
 ## Keeping ScreenScraper's rules
 
@@ -158,7 +177,7 @@ The API makes quota handling the client's job.
     an answer said, a miss, a day's end), each one transaction under one lock: the file read as it is on the card,
     checked field by field (`entry_from`: whole numbers, a known day's end; anything else is damaged), the day turned
     over for every count first, the limits checked, the booking made (a new game and its request in one), the file
-    written atomically. Answers only raise counts, never lower them. A look (`Ledger::load`, `day_over`) never writes.
+    written atomically. Answers only raise counts, never lower them (`Client::unreserve` alone takes one back). A look (`Ledger::load`, `day_over`) never writes.
   - **An answer is taken in once, under the lane** (`Client::answered`): its miss (404), its day's end (430, 431) and its
     `ssuser` limits go into the file, on the day its request was booked on (an answer after midnight counts on the day
     before), before the next request anywhere in the program may be booked. Callers only read the answer's own data.
@@ -167,12 +186,14 @@ The API makes quota handling the client's job.
   - **The row's "Today"** is read from the file when a run or a sign-in ends (`Client::day_count`), not from a
     client's last look.
   - **Booked before it goes** (`Client::reserve`, under `LANE`); a stop (Off, a sign-out) is checked after the booking,
-    right before the request goes, and a request booked but not sent stays counted.
+    right before the request goes, and the booking of a request that isn't sent then is taken back
+    (`Client::unreserve`). When the card refuses that write, the booking stays counted, so the day can end early but
+    never late.
   - **Midnight** (French, UTC+1) turns the day inside every booking, not only at a run's start: a game asked after
     midnight is one of the new day's.
   - **A limit not said yet** (a new handheld, or a day's file without it) is never spent on a guess: only requests whose
     answer says it (`jeuInfos`, `ssuserInfos`), at most `PROBES` (5) a day, counted in the file (a restart gets no fresh
-    five); no picture at all until it is known. A known game is asked for again to learn it. A guest's limit of 1 leaves
+    five); no picture at all until it is known. A known game is asked for again to learn it, never one whose line says `#?`. A guest's limit of 1 leaves
     it nothing (half rounds to nought), never "no limit".
   - **The day's file** lives in the data folder (`/storage/.config/pocket-ui/screenscraper/day.json` on ROCKNIX, the
     app's own storage on Android): the handheld's own folder, not the games card; a second system card is a second
@@ -238,12 +259,19 @@ ones, showing nothing on the shelf (the line comes only once a spine did, and th
 
 A picture already there (downloaded from libretro, or the player's own) is never replaced; `existing` is what the
 renderer will ask. The index, `<data>/screenscraper/<system>.tsv`, has a line per game file: `stem  CRC  size  state`, the
-state `-` (not known) or `<game id>[@<system id>] <ROM regions> <type(region).format>,…` (every picture ScreenScraper has of
-it; `@<system id>` when the game is under another system than the folder's, a Game Boy Color game in `gb` is under 10,
+state `-` (not known) or `<game id>[@<system id>] <ROM regions> #<disc>,<type(region)[number].format>,…` (every picture ScreenScraper has of
+it, `[number]` only for one disc of a set; `@<system id>` when the game is under another system than the folder's, a Game Boy Color game in `gb` is under 10,
 and `mediaJeu` wants that one; a picture `mediaJeu` answered with `NOMEDIA` is taken off the list, so it is not asked
 for again). It is
 valid while the file's CRC and size are the same. A stopped run goes on from it: a known game's missing pictures are
-fetched by its id without asking for the game again. `forget` drops a game's line ("Look up artwork again").
+fetched by its id without asking for the game again. The `#` (with the ROM's own disc number, 0 when not said) marks a line
+written since the numbers are kept, `#?` an older one that had its one more question (`RomSupport`). A line without it, of a disc system, a playlist or a file named as one of a set, is
+asked for once more when a disc or label picture is missing (`misses_numbers`): older versions asked for a set's
+pictures without their number and struck them off. That is one request per file, ever: the `#?` is put on the card after the
+request is booked and right before it goes, so a refusal, a miss, an error page, no answer or a power cut after that doesn't
+bring a second one ("Look up artwork again" does), nor does an unknown day's limit: a guest's `#?` line is passed over
+until another game's answer says the limit. While the day is over, half of its misses are spent or the server's name
+can't be found (offline, `Net::resolves`), nothing goes and nothing is noted. `forget` drops a game's line ("Look up artwork again").
 
 ## Licence and credit
 

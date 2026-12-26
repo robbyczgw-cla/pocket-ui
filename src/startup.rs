@@ -3,6 +3,7 @@
 //! only during the start; costs nothing measurable.
 
 use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 static MARKS: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
@@ -346,99 +347,354 @@ fn spawn_job(name: &'static str, job: Job) {
     }
 }
 
-/// A value read on a thread once the first frame is on screen (`start`), for what the first frame doesn't show
-/// (Settings pages, the Store, the web companion). Used before that, or before its thread is done, it is read or
-/// waited for right there, so it is never missing, only later; such an early use is logged
-/// ("startup: … needed before the first frame"), which says the move gained nothing for that start.
+/// The first picture has the screen to itself at least this long before the put-off work begins: two frames.
+pub const PICTURE_FIRST: Duration = Duration::from_millis(34);
+/// Without a picture the work begins this long after the start, or after the view came back.
+pub const WITHOUT_PICTURE: Duration = Duration::from_secs(2);
+
+/// What a turn of the event loop does about the start's put-off work ([`StartWork::turn`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    Idle,
+    /// Nothing yet: look again then.
+    At(Instant),
+    /// `jobs`: the put-off work. `picture`: what follows the first picture. In this order, each once in a process.
+    Now { jobs: bool, picture: bool },
+}
+
+/// When the work the start put off runs, and whether the start has settled: a picture was really shown and the work
+/// after it is done. Only then is the start confirmed (an update kept, the launcher told, docs/ARCHITECTURE.md, Start).
+/// No clock of its own: every method is told the time.
+pub struct StartWork {
+    since: Instant,
+    shown: Option<Instant>,
+    /// Android: the view is not in front.
+    behind: bool,
+    /// The first picture of the process was reported.
+    told: bool,
+    jobs_done: bool,
+    picture_done: bool,
+}
+
+impl StartWork {
+    pub fn new(since: Instant) -> StartWork {
+        StartWork { since, shown: None, behind: false, told: false, jobs_done: false, picture_done: false }
+    }
+
+    /// A picture was handed to the screen (never for one that was refused). True for the first of the process.
+    pub fn picture_shown(&mut self, now: Instant) -> bool {
+        if self.behind {
+            return false;
+        }
+        self.shown.get_or_insert(now);
+        !std::mem::replace(&mut self.told, true)
+    }
+
+    /// What is due now. What it hands out counts as done from here on: the work itself asks.
+    pub fn turn(&mut self, now: Instant) -> Turn {
+        if self.behind {
+            return Turn::Idle;
+        }
+        if let Some(shown) = self.shown.filter(|_| !self.picture_done) {
+            let due = shown + PICTURE_FIRST;
+            if now < due {
+                return Turn::At(due);
+            }
+            self.picture_done = true;
+            return Turn::Now { jobs: !std::mem::replace(&mut self.jobs_done, true), picture: true };
+        }
+        if self.jobs_done {
+            return Turn::Idle;
+        }
+        // No picture (a game started at once, a slow compositor): the work can't wait for ever, but it confirms nothing.
+        let due = self.since + WITHOUT_PICTURE;
+        if now < due {
+            return Turn::At(due);
+        }
+        self.jobs_done = true;
+        Turn::Now { jobs: true, picture: false }
+    }
+
+    /// A picture is on the screen, or was.
+    pub fn picture_seen(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// The put-off work has begun, with or without a picture.
+    pub fn jobs_done(&self) -> bool {
+        self.jobs_done
+    }
+
+    /// A picture was shown and the work after it ran: the only ground for confirming a start.
+    pub fn settled(&self) -> bool {
+        self.picture_done && self.jobs_done
+    }
+
+    /// From when idle work counts its pause: the last input, but never from before the first picture; None until the
+    /// start has settled.
+    pub fn rest_from(&self, last_input: Instant) -> Option<Instant> {
+        let shown = self.shown.filter(|_| self.settled())?;
+        Some(shown.max(last_input))
+    }
+
+    /// Android: the view went to the background, its picture with it. One that nothing followed yet doesn't count.
+    pub fn view_left(&mut self) {
+        self.behind = true;
+        if !self.picture_done {
+            self.shown = None;
+        }
+    }
+
+    /// The view is there (again). Back from the background, both waits start over; what is done stays done.
+    pub fn view_back(&mut self, now: Instant) {
+        if std::mem::take(&mut self.behind) {
+            self.since = now;
+        }
+    }
+
+    /// The test driver has no start of its own: all of it is over.
+    pub fn over(&mut self, now: Instant) {
+        self.shown = Some(now);
+        (self.told, self.jobs_done, self.picture_done) = (true, true, true);
+    }
+}
+
+/// `<var>=until:<file>` with `POCKETUI_MOCK`: a test holds this back until the file is there (docs/dev/environment.md).
+fn test_until(var: &str) -> Option<PathBuf> {
+    std::env::var_os("POCKETUI_MOCK")?;
+    std::env::var(var).ok()?.strip_prefix("until:").map(PathBuf::from)
+}
+
+/// `POCKETUI_TEST_PRESENT`: a painted frame is refused, as a compositor may (`frame::Presenter`).
+pub fn test_refuses_pictures() -> bool {
+    static UNTIL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    UNTIL.get_or_init(|| test_until("POCKETUI_TEST_PRESENT")).as_ref().is_some_and(|f| !f.exists())
+}
+
+/// `POCKETUI_TEST_START_WORK`: the put-off work stands still once it has begun.
+pub fn test_hold_start_work() {
+    if let Some(go) = test_until("POCKETUI_TEST_START_WORK") {
+        while !go.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// How a test holds the values read on threads back ([`Later`]); only with `POCKETUI_MOCK`.
+pub enum TestLater {
+    /// No value ever arrives.
+    Stuck,
+    /// Each reader waits for the file with its name in this folder, then goes the real way.
+    Until(PathBuf),
+}
+
+/// `POCKETUI_TEST_LATER=stuck|until:<dir>` (docs/dev/environment.md).
+pub fn test_later() -> Option<&'static TestLater> {
+    static ASKED: std::sync::OnceLock<Option<TestLater>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            std::env::var_os("POCKETUI_MOCK")?;
+            let how = std::env::var("POCKETUI_TEST_LATER").ok()?;
+            match how.strip_prefix("until:") {
+                Some(dir) => Some(TestLater::Until(dir.into())),
+                None => (how == "stuck").then_some(TestLater::Stuck),
+            }
+        })
+        .as_ref()
+}
+
+/// On a reader's own thread: a test holds it here until it lets `name` go on. Nothing otherwise.
+pub fn test_hold(name: &str) {
+    match test_later() {
+        None => {}
+        Some(TestLater::Stuck) => loop {
+            std::thread::park();
+        },
+        Some(TestLater::Until(dir)) => {
+            let go = dir.join(name);
+            while !go.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// [`Later::shown`] reads a value that isn't there on the spot (`read_in_place`).
+static READ_IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For a run that paints without the real start (a snapshot, the test driver): nothing reads its values on threads, so
+/// what it paints is read as it is painted ([`Later::shown`]). Stays off while a test holds the readers back.
+pub fn read_in_place(on: bool) {
+    READ_IN_PLACE.store(on && test_later().is_none(), std::sync::atomic::Ordering::Release);
+}
+
+/// A value read on a thread of its own (`start`), for what the first frame can do without (Settings pages, the Store,
+/// the web companion, RomM, the achievements). The event loop and the painting take it when it is there (`loaded`,
+/// `shown`) and never wait; `start`'s notice brings what they left out. A page opened or a game started before that
+/// waits for it (`get`); such a wait is logged with the line that asked.
 pub struct Later<T> {
     name: &'static str,
     value: std::cell::OnceCell<T>,
     pending: std::cell::RefCell<Pending<T>>,
+    /// `start` was called: its notice is given once.
+    started: std::cell::Cell<bool>,
 }
 
 enum Pending<T> {
-    Waiting(Box<dyn FnOnce() -> T + Send>),
-    Running(std::thread::JoinHandle<T>),
+    Waiting(Load<T>),
+    Running(std::sync::mpsc::Receiver<T>),
     Done,
 }
 
+type Load<T> = Box<dyn FnOnce() -> T + Send>;
+type Ready = Box<dyn FnOnce() + Send>;
+
 impl<T: Send + 'static> Later<T> {
-    /// `load` runs on a thread at `start`, or here at the first use before that.
+    /// `load` runs on a thread at `start`, or here at a use that can't wait for that.
     pub fn new(name: &'static str, load: impl FnOnce() -> T + Send + 'static) -> Later<T> {
-        Later { name, value: std::cell::OnceCell::new(), pending: std::cell::RefCell::new(Pending::Waiting(Box::new(load))) }
+        Later::made(name, std::cell::OnceCell::new(), Pending::Waiting(Box::new(load)))
     }
 
     /// Already there (snapshots, tests).
     pub fn ready(name: &'static str, value: T) -> Later<T> {
-        let value = std::cell::OnceCell::from(value);
-        Later { name, value, pending: std::cell::RefCell::new(Pending::Done) }
+        Later::made(name, std::cell::OnceCell::from(value), Pending::Done)
     }
 
-    /// Starts reading it on a thread of its own (once; nothing when it is there already).
-    pub fn start(&self) {
-        let mut p = self.pending.borrow_mut();
-        if let Pending::Waiting(_) = &*p {
-            let Pending::Waiting(load) = std::mem::replace(&mut *p, Pending::Done) else { unreachable!() };
-            // A shared slot for the closure, so that a failed spawn can still run it here.
-            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(load)));
-            let theirs = slot.clone();
-            let spawned = std::thread::Builder::new().name(format!("later-{}", self.name)).spawn(move || {
-                let load = theirs.lock().unwrap_or_else(|e| e.into_inner()).take().expect("loaded once");
-                load()
-            });
-            *p = match spawned {
-                Ok(h) => Pending::Running(h),
-                Err(_) => Pending::Waiting(slot.lock().unwrap_or_else(|e| e.into_inner()).take().expect("not started")),
-            };
+    fn made(name: &'static str, value: std::cell::OnceCell<T>, pending: Pending<T>) -> Later<T> {
+        Later { name, value, pending: std::cell::RefCell::new(pending), started: std::cell::Cell::new(false) }
+    }
+
+    /// Reads it on a thread and calls `ready` once the value can be taken: once, at the first call, also when an
+    /// earlier use has read the value already. Later calls do nothing.
+    pub fn start(&self, ready: impl FnOnce() + Send + 'static) {
+        self.start_on(Box::new(ready), |name, job| std::thread::Builder::new().name(name).spawn(job).is_ok());
+    }
+
+    /// `start` with the thread from `spawn` (false: there is none to be had).
+    fn start_on(&self, ready: Ready, spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> bool) {
+        if self.started.replace(true) {
+            return;
+        }
+        let was = std::mem::replace(&mut *self.pending.borrow_mut(), Pending::Done);
+        let Pending::Waiting(load) = was else {
+            // Read already, by a use before this.
+            ready();
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.pending.borrow_mut() = Pending::Running(rx);
+        // Both in one slot, so that without a thread both can still run here.
+        let slot = std::sync::Arc::new(Mutex::new(Some((load, ready))));
+        let theirs = slot.clone();
+        let name = self.name;
+        let began = spawn(format!("later-{name}"), Box::new(move || {
+            let (load, ready) = theirs.lock().unwrap_or_else(|e| e.into_inner()).take().expect("loaded once");
+            test_hold(name);
+            // The value first: whoever hears the notice finds it, while this thread still runs.
+            let _ = tx.send(load());
+            ready();
+        }));
+        if !began {
+            let (load, ready) = slot.lock().unwrap_or_else(|e| e.into_inner()).take().expect("not started");
+            *self.pending.borrow_mut() = Pending::Done;
+            let _ = self.value.set(load());
+            ready();
         }
     }
 
-    /// The value once its thread is done, without waiting; None before.
+    /// The value when it is there. Never waits.
     pub fn loaded(&self) -> Option<&T> {
-        if self.value.get().is_none() && matches!(&*self.pending.borrow(), Pending::Running(h) if h.is_finished()) {
-            return Some(self.get());
+        if self.value.get().is_none() {
+            let came = match &*self.pending.borrow() {
+                Pending::Running(rx) => rx.try_recv(),
+                Pending::Waiting(_) | Pending::Done => Err(std::sync::mpsc::TryRecvError::Empty),
+            };
+            match came {
+                Ok(v) => {
+                    *self.pending.borrow_mut() = Pending::Done;
+                    let _ = self.value.set(v);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("startup: reading {} failed", self.name),
+            }
         }
         self.value.get()
     }
 
-    /// The value: read now, or its thread waited for, if need be.
-    pub fn get(&self) -> &T {
-        self.value.get_or_init(|| match std::mem::replace(&mut *self.pending.borrow_mut(), Pending::Done) {
-            Pending::Waiting(load) => {
-                let t0 = Instant::now();
-                let v = load();
-                println!("startup: {} needed before the first frame, read in {:?}", self.name, t0.elapsed());
-                v
-            }
-            Pending::Running(h) => {
-                let t0 = Instant::now();
-                let v = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                let waited = t0.elapsed();
-                if waited >= Duration::from_millis(1) {
-                    println!("startup: waited {waited:?} for {}", self.name);
-                }
-                v
-            }
-            Pending::Done => unreachable!("Later::{}: value taken", self.name),
-        })
+    /// `loaded` for painting. A snapshot or the test driver has no thread for it and reads it here (`read_in_place`).
+    #[track_caller]
+    pub fn shown(&self) -> Option<&T> {
+        match self.loaded() {
+            None if READ_IN_PLACE.load(std::sync::atomic::Ordering::Acquire) => Some(self.get()),
+            v => v,
+        }
     }
 
+    /// The value: read now, or its thread waited for, if need be. Never from the event loop's turns or the painting.
+    #[track_caller]
+    pub fn get(&self) -> &T {
+        if self.loaded().is_none() {
+            let by = std::panic::Location::caller();
+            // A run that holds the readers back would wait here forever: it says who asked.
+            assert!(test_later().is_none(), "startup: {} is waited for at {by}", self.name);
+            let t0 = Instant::now();
+            let was = std::mem::replace(&mut *self.pending.borrow_mut(), Pending::Done);
+            let value = match was {
+                Pending::Waiting(load) => {
+                    let v = load();
+                    if !READ_IN_PLACE.load(std::sync::atomic::Ordering::Acquire) {
+                        println!("startup: {} needed before the first frame, read in {:?} at {by}", self.name, t0.elapsed());
+                    }
+                    v
+                }
+                Pending::Running(rx) => {
+                    let v = rx.recv().unwrap_or_else(|_| panic!("startup: reading {} failed", self.name));
+                    let waited = t0.elapsed();
+                    if waited >= Duration::from_millis(1) {
+                        println!("startup: waited {waited:?} for {} at {by}", self.name);
+                    }
+                    v
+                }
+                Pending::Done => unreachable!("Later::{}: value taken", self.name),
+            };
+            let _ = self.value.set(value);
+        }
+        self.value.get().expect("just read")
+    }
+
+    #[track_caller]
     pub fn get_mut(&mut self) -> &mut T {
         self.get();
         self.value.get_mut().expect("just read")
     }
 }
 
-impl<T: Send + 'static> std::ops::Deref for Later<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        self.get()
+/// News for a reader that is not there yet: kept in the order it came until `open`, let through after it.
+pub struct Held<T> {
+    open: bool,
+    items: Vec<T>,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Held<T> {
+        Held { open: false, items: Vec::new() }
     }
 }
 
-impl<T: Send + 'static> std::ops::DerefMut for Later<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        self.get_mut()
+impl<T> Held<T> {
+    /// Some: handle it now. None: kept for `open`.
+    pub fn admit(&mut self, item: T) -> Option<T> {
+        if self.open {
+            return Some(item);
+        }
+        self.items.push(item);
+        None
+    }
+
+    /// Lets everything through from here on, also what handling the kept news brings, and hands out what was kept.
+    pub fn open(&mut self) -> Vec<T> {
+        self.open = true;
+        std::mem::take(&mut self.items)
     }
 }
 
@@ -490,6 +746,100 @@ mod tests {
         assert!(!path.exists(), "completion or an error removes the loading note");
         drop(watch_load_at(path.clone(), Duration::from_secs(3)));
         assert!(!path.exists(), "a quick load never flashes a loading note");
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The put-off work leaves the first picture its two frames, runs once, and settles only what was shown.
+    #[test]
+    fn start_work_follows_the_first_picture() {
+        let t0 = Instant::now();
+        let mut w = StartWork::new(t0);
+        assert_eq!(w.turn(t0), Turn::At(t0 + WITHOUT_PICTURE));
+        let shown = t0 + ms(80);
+        assert!(w.picture_shown(shown), "the first of the process");
+        assert!(!w.picture_shown(shown + ms(10)), "reported once");
+        assert!(w.picture_seen() && !w.jobs_done() && !w.settled());
+        assert_eq!(w.turn(shown), Turn::At(shown + ms(34)));
+        assert_eq!(w.turn(shown + ms(33)), Turn::At(shown + ms(34)), "a second picture doesn't move it");
+        assert_eq!(w.rest_from(t0), None, "nothing is made ahead before the start's work");
+        assert_eq!(w.turn(shown + ms(34)), Turn::Now { jobs: true, picture: true });
+        assert!(w.jobs_done() && w.settled());
+        for later in [34, 35, 5000] {
+            assert_eq!(w.turn(shown + ms(later)), Turn::Idle);
+        }
+        assert_eq!(w.rest_from(t0), Some(shown), "the start's own moment is no input");
+        assert_eq!(w.rest_from(shown + ms(700)), Some(shown + ms(700)));
+    }
+
+    #[test]
+    fn start_work_without_a_picture_confirms_nothing_until_one_comes() {
+        let t0 = Instant::now();
+        let mut w = StartWork::new(t0);
+        assert_eq!(w.turn(t0 + ms(1999)), Turn::At(t0 + ms(2000)));
+        assert_eq!(w.turn(t0 + ms(2000)), Turn::Now { jobs: true, picture: false });
+        assert!(w.jobs_done() && !w.picture_seen() && !w.settled());
+        assert_eq!(w.turn(t0 + ms(9000)), Turn::Idle);
+        assert_eq!(w.rest_from(t0), None);
+        // The picture comes after all: only what follows it is left.
+        let shown = t0 + ms(9100);
+        assert!(w.picture_shown(shown) && !w.settled());
+        assert_eq!(w.turn(shown), Turn::At(shown + ms(34)));
+        assert_eq!(w.turn(shown + ms(40)), Turn::Now { jobs: false, picture: true });
+        assert!(w.settled());
+        assert_eq!(w.turn(shown + ms(41)), Turn::Idle);
+    }
+
+    /// Android takes the window away at any moment of the start: nothing runs behind, the waits start over with the view,
+    /// the work never comes twice, and a picture that is gone confirms nothing.
+    #[test]
+    fn a_view_that_left_starts_over_and_never_twice() {
+        // How far the start was as the view left: (a picture was shown, how long after it or the start, jobs, settled).
+        for (picture, at, had_jobs, had_settled) in
+            [(false, 500, false, false), (true, 10, false, false), (false, 2000, true, false), (true, 34, true, true)]
+        {
+            let case = format!("picture {picture}, {at} ms");
+            let t0 = Instant::now();
+            let mut w = StartWork::new(t0);
+            let mut jobs = 0;
+            let mut turn = |w: &mut StartWork, now| {
+                let t = w.turn(now);
+                jobs += u32::from(matches!(t, Turn::Now { jobs: true, .. }));
+                t
+            };
+            if picture {
+                w.picture_shown(t0);
+            }
+            turn(&mut w, t0 + ms(at));
+            assert_eq!((w.jobs_done(), w.settled()), (had_jobs, had_settled), "{case}");
+            w.view_left();
+            for behind in [at + 1, at + 40, at + 60_000] {
+                assert_eq!(turn(&mut w, t0 + ms(behind)), Turn::Idle, "{case}: behind");
+            }
+            assert_eq!(w.picture_seen(), had_settled, "{case}: a picture nothing followed is gone");
+            let back = t0 + ms(at + 70_000);
+            w.view_back(back);
+            assert_eq!((w.jobs_done(), w.settled()), (had_jobs, had_settled), "{case}: what is done stays done");
+            if had_settled {
+                assert_eq!(turn(&mut w, back + ms(5000)), Turn::Idle, "{case}");
+            } else {
+                assert_eq!(turn(&mut w, back), if had_jobs { Turn::Idle } else { Turn::At(back + WITHOUT_PICTURE) }, "{case}");
+                let shown = back + ms(100);
+                w.picture_shown(shown);
+                assert_eq!(turn(&mut w, shown + ms(33)), Turn::At(shown + ms(34)), "{case}");
+                assert!(!w.settled(), "{case}");
+                assert_eq!(turn(&mut w, shown + ms(34)), Turn::Now { jobs: !had_jobs, picture: true }, "{case}");
+                assert!(w.settled(), "{case}");
+            }
+            assert_eq!(jobs, 1, "{case}");
+        }
+        // Linux adopts its first window the same way: nothing left, so nothing starts over.
+        let t0 = Instant::now();
+        let mut w = StartWork::new(t0);
+        w.view_back(t0 + ms(900));
+        assert_eq!(w.turn(t0 + ms(900)), Turn::At(t0 + ms(2000)));
     }
 
     #[test]
@@ -551,8 +901,8 @@ mod tests {
         assert!(early.loaded().is_none());
         // Used before the first frame: read here, on this thread, once.
         let here = std::thread::current().name().map(str::to_string);
-        assert_eq!(*early, here);
-        early.start();
+        assert_eq!(*early.get(), here);
+        early.start(|| {});
         assert_eq!(*early.get_mut(), here);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
 
@@ -561,15 +911,129 @@ mod tests {
             r.fetch_add(1, Ordering::SeqCst);
             std::thread::current().name().map(str::to_string)
         });
-        late.start();
-        late.start();
+        late.start(|| {});
+        late.start(|| {});
         let t0 = Instant::now();
         while late.loaded().is_none() && t0.elapsed() < crate::testutil::timeout(Duration::from_secs(5)) {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(late.loaded().cloned(), Some(Some("later-late".to_string())), "read on its own thread");
         assert_eq!(reads.load(Ordering::SeqCst), 2, "once each");
-        assert_eq!(*Later::ready("there", 7), 7);
+        assert_eq!(*Later::ready("there", 7).get(), 7);
+    }
+
+    /// The notice comes while the reader's thread still runs: the value has to be there by then, or the picture it asks
+    /// for shows nothing new and no other follows.
+    #[test]
+    fn a_value_is_there_when_its_notice_comes() {
+        use std::sync::mpsc::channel;
+        let long = crate::testutil::timeout(Duration::from_secs(10));
+        let ((go, may_load), (told, notice), (end, may_end)) = (channel::<()>(), channel::<()>(), channel::<()>());
+        let later = Later::new("slow", move || {
+            may_load.recv().unwrap();
+            7
+        });
+        assert_eq!(later.loaded(), None);
+        later.start(move || {
+            told.send(()).unwrap();
+            // The thread is held open past its notice.
+            let _ = may_end.recv();
+        });
+        assert_eq!(later.loaded(), None, "still reading: not there, and not waited for");
+        assert_eq!(later.shown(), None);
+        go.send(()).unwrap();
+        notice.recv_timeout(long).expect("the notice");
+        assert_eq!(later.loaded(), Some(&7), "there with the notice, the thread still running");
+        drop(end);
+    }
+
+    /// Whatever read the value first, whoever waits for news of it hears exactly once.
+    #[test]
+    fn a_notice_comes_once_whoever_read_it_first() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc::channel;
+        use std::sync::Arc;
+        let long = crate::testutil::timeout(Duration::from_secs(10));
+        let count = || {
+            let (n, (tx, rx)) = (Arc::new(AtomicUsize::new(0)), channel::<()>());
+            let theirs = n.clone();
+            (n, rx, move || {
+                theirs.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.send(());
+            })
+        };
+        // Used before `start`: told at once, on this thread.
+        let used = Later::new("used", || 1);
+        assert_eq!(*used.get(), 1);
+        let (n, _rx, tell) = count();
+        used.start(tell);
+        assert_eq!(n.load(Ordering::SeqCst), 1, "read before the start");
+        // There from the beginning.
+        let there = Later::ready("there", 2);
+        let (n, _rx, tell) = count();
+        there.start(tell);
+        assert_eq!(n.load(Ordering::SeqCst), 1, "there already");
+        // No thread to be had: read here, then told.
+        let alone = Later::new("alone", || 3);
+        let (n, _rx, tell) = count();
+        alone.start_on(Box::new(tell), |_, job| {
+            drop(job);
+            false
+        });
+        assert_eq!((alone.loaded(), n.load(Ordering::SeqCst)), (Some(&3), 1), "without a thread");
+        // Waited for while its thread reads.
+        let ((go, may_load), (n, rx, tell)) = (channel::<()>(), count());
+        let asked = Later::new("asked", move || {
+            may_load.recv().unwrap();
+            4
+        });
+        asked.start(tell);
+        go.send(()).unwrap();
+        assert_eq!(*asked.get(), 4);
+        rx.recv_timeout(long).expect("told although it was waited for");
+        // A second start, for each of them.
+        for later in [&used, &there, &alone, &asked] {
+            let (again, _rx, tell) = count();
+            later.start(tell);
+            assert_eq!(again.load(Ordering::SeqCst), 0, "a second start of {} says nothing", later.name);
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 1, "once");
+    }
+
+    /// News for a reader that isn't there yet, in the order it came: also what comes after the value was read but before
+    /// its notice, and what handling the news brings itself.
+    #[test]
+    fn early_news_goes_in_the_order_it_came() {
+        use std::sync::mpsc::channel;
+        fn take(held: &mut Held<&'static str>, item: &'static str, seen: &mut Vec<&'static str>) {
+            let Some(item) = held.admit(item) else { return };
+            seen.push(item);
+            if item == "2" {
+                take(held, "inner", seen);
+            }
+        }
+        let long = crate::testutil::timeout(Duration::from_secs(10));
+        let ((go, may_load), (told, notice)) = (channel::<()>(), channel::<()>());
+        let reader = Later::new("reader", move || may_load.recv().unwrap());
+        let (mut held, mut seen) = (Held::default(), Vec::new());
+        take(&mut held, "1", &mut seen);
+        reader.start(move || told.send(()).unwrap());
+        take(&mut held, "2", &mut seen);
+        go.send(()).unwrap();
+        notice.recv_timeout(long).expect("the notice");
+        assert!(reader.loaded().is_some());
+        // The notice is on its way through the event loop: this news is there before it.
+        take(&mut held, "3", &mut seen);
+        assert!(seen.is_empty(), "nothing goes in before the notice is handled: {seen:?}");
+        for item in held.open() {
+            // Let through by `open` already.
+            seen.push(item);
+            if item == "2" {
+                take(&mut held, "inner", &mut seen);
+            }
+        }
+        take(&mut held, "late", &mut seen);
+        assert_eq!(seen, ["1", "2", "inner", "3", "late"]);
     }
 
     #[test]

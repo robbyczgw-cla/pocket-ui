@@ -163,7 +163,7 @@ impl App {
         if play_log::enabled() != on {
             play_log::set_enabled(on);
         }
-        if !on || !self.drew_first || self.setup.is_some() {
+        if !on || !self.start_work.settled() || self.setup.is_some() {
             return;
         }
         play_log::open();

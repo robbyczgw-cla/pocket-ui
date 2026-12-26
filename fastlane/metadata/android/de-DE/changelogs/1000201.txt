@@ -1,0 +1,4 @@
+• Die Kiste zeichnet bei großen Sammlungen nur sichtbare Rücken, behebt den Speicherabsturz auf Android und macht Tauschen flüssiger
+• Beim Kaltstart erscheint das Regal sofort hell, ohne Schwarzblende und ohne Upload-Pause
+• ScreenScraper ordnet Mehr-Disc-Labels nach Disc-Nummer zu und nutzt Disc 1 für Playlists
+• Y in Lens kurz halten löscht alle Filter; Dreamcast-Flycast-, N64- und PSP-Profile sind ebenfalls korrigiert

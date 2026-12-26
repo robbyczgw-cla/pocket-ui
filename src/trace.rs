@@ -107,6 +107,53 @@ macro_rules! mark {
     };
 }
 
+/// What a shown picture looks like, in numbers a test can compare (`POCKETUI_TRACE_PICTURES`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picture {
+    /// The mean brightness, 0 to 255.
+    pub mean: f64,
+    /// The share of pixels at least a quarter bright, in per cent.
+    pub lit: f64,
+    /// How many colours there are.
+    pub colours: usize,
+    pub hash: u64,
+}
+
+impl Picture {
+    /// Of 0RGB pixels.
+    pub fn of(pixels: &[u32]) -> Picture {
+        use std::hash::{Hash, Hasher};
+        let (mut sum, mut lit) = (0u64, 0usize);
+        let mut colours = std::collections::HashSet::new();
+        for p in pixels {
+            let [_, r, g, b] = p.to_be_bytes();
+            let y = (u64::from(r) * 77 + u64::from(g) * 150 + u64::from(b) * 29) >> 8;
+            sum += y;
+            lit += usize::from(y >= 64);
+            colours.insert(p & 0xff_ffff);
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        pixels.hash(&mut hash);
+        let n = pixels.len().max(1) as f64;
+        Picture { mean: sum as f64 / n, lit: lit as f64 * 100.0 / n, colours: colours.len(), hash: hash.finish() }
+    }
+}
+
+impl std::fmt::Display for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "mean={:.2} lit={:.2} colours={} hash={:016x}", self.mean, self.lit, self.colours, self.hash)
+    }
+}
+
+/// `POCKETUI_TRACE_PICTURES=<n>` with `POCKETUI_MOCK`: how many shown pictures the trace describes (`picture`).
+pub fn pictures() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let asked = std::env::var_os("POCKETUI_MOCK").and(std::env::var("POCKETUI_TRACE_PICTURES").ok());
+        asked.and_then(|n| n.parse().ok()).filter(|_| on()).unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -88,6 +88,10 @@ impl Observation {
     pub(crate) fn with_native_pause(drain: SndControl, prepare: SndControl) -> Self {
         Self { non_graph_alsa: true, native_pause: Some((drain, prepare)), ..Self::default() }
     }
+    #[cfg(all(test, feature = "brick"))]
+    pub(crate) fn opened_on(target: crate::baseos::BaseosAudioTarget) -> Self {
+        Self { non_graph_alsa: true, opened_baseos_target: Some(target), ..Self::default() }
+    }
     fn alsa(lib: &Library, pcm: *mut c_void) -> Self {
         let mut out = Self::default();
         // SAFETY: symbols are used only while the Sink retains this Library, on its owning writer.

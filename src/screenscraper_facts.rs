@@ -11,12 +11,14 @@
 //!   with ScreenScraper On or Off, as the downloaded spines do (Off only sends nothing); a game without a file has
 //!   exactly today's card.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::game_card_model::{CardData, Summary};
+use crate::screenscraper::first_of_each;
 
 /// The longest description kept (characters): a box's back, not an article.
 const MAX_TEXT: usize = 4000;
@@ -138,12 +140,13 @@ fn clean(s: &str) -> String {
     out
 }
 
-/// The facts of a `jeuInfos` answer (`response.jeu`); empty for one without any.
+/// The facts of a `jeuInfos` answer (`response.jeu`); empty for one without any. A language or region it names twice
+/// (`en` and `EN`) counts once, with the first one that says something.
 pub fn parse(body: &[u8]) -> Facts {
     let Ok(v) = serde_json::from_slice::<Value>(body) else { return Facts::default() };
     let Some(jeu) = v.get("response").and_then(|r| r.get("jeu")) else { return Facts::default() };
     let named = |key: &str| jeu.get(key).map(|x| clean(&text(x, "text"))).unwrap_or_default();
-    let synopsis = jeu
+    let synopsis: Vec<(String, String)> = jeu
         .get("synopsis")
         .and_then(Value::as_array)
         .map(|list| {
@@ -156,7 +159,7 @@ pub fn parse(body: &[u8]) -> Facts {
     // The main genre (`principale`), else the first.
     let genres = jeu.get("genres").and_then(Value::as_array);
     let main = genres.and_then(|g| g.iter().find(|x| text(x, "principale") == "1").or_else(|| g.first()));
-    let genre = main
+    let genre: Vec<(String, String)> = main
         .and_then(|g| g.get("noms").and_then(Value::as_array))
         .map(|names| {
             names
@@ -166,7 +169,7 @@ pub fn parse(body: &[u8]) -> Facts {
                 .collect()
         })
         .unwrap_or_default();
-    let released = jeu
+    let released: Vec<(String, u16)> = jeu
         .get("dates")
         .and_then(Value::as_array)
         .map(|list| {
@@ -182,7 +185,15 @@ pub fn parse(body: &[u8]) -> Facts {
     // "1-4", "1 - 4" as one form; anything else (a word) is left out.
     let players: String = named("joueurs").chars().filter(|c| !c.is_whitespace()).collect();
     let players = if players.chars().all(|c| c.is_ascii_digit() || c == '-') && players.starts_with(|c: char| c.is_ascii_digit()) { players } else { String::new() };
-    Facts { synopsis, genre, players, developer: named("developpeur"), publisher: named("editeur"), released, rating }
+    Facts {
+        synopsis: first_of_each(synopsis, |(lang, _)| lang),
+        genre: first_of_each(genre, |(lang, _)| lang),
+        players,
+        developer: named("developpeur"),
+        publisher: named("editeur"),
+        released: first_of_each(released, |(region, _)| region),
+        rating,
+    }
 }
 
 fn file(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
@@ -209,10 +220,43 @@ pub fn save(data_dir: &Path, system: &str, rom: &Path, facts: &Facts) {
     }
 }
 
+/// Keeps what a later answer about the same game says; a fact it lacks stays as it was known, a text and a genre in each
+/// language, a year in each region. What is known has to be read for that: when the file is there but can't be read (a game
+/// or an update took the card while the answer was on its way, a card error, a broken file), it stays as it is and the
+/// answer's facts are dropped.
+pub fn add(data_dir: &Path, system: &str, rom: &Path, new: Facts) {
+    let Ok(old) = read(data_dir, system, rom) else { return };
+    let old = old.unwrap_or_default();
+    // By language or region: the new answer's, then the known ones it doesn't have.
+    fn list<T>(new: Vec<(String, T)>, old: Vec<(String, T)>) -> Vec<(String, T)> {
+        first_of_each(new.into_iter().chain(old), |(key, _)| key)
+    }
+    let word = |new: String, old: String| if new.is_empty() { old } else { new };
+    let all = Facts {
+        synopsis: list(new.synopsis, old.synopsis),
+        genre: list(new.genre, old.genre),
+        players: word(new.players, old.players),
+        developer: word(new.developer, old.developer),
+        publisher: word(new.publisher, old.publisher),
+        released: list(new.released, old.released),
+        rating: new.rating.or(old.rating),
+    };
+    save(data_dir, system, rom, &all);
+}
+
 /// A game's facts on the card; None without (never asked, not known, a broken file). Threads only.
 pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Option<Facts> {
-    let text = crate::background_io::read_to_string(file(data_dir, system, rom)).ok()?;
-    serde_json::from_str::<Facts>(&text).ok().filter(|f| !f.is_empty())
+    read(data_dir, system, rom).ok()?.filter(|f| !f.is_empty())
+}
+
+/// What the card has of a game's facts: `Ok(None)` only when there is no file. Any other failure is an error, so that
+/// nobody takes a file that couldn't be read for one that isn't there.
+fn read(data_dir: &Path, system: &str, rom: &Path) -> io::Result<Option<Facts>> {
+    match crate::background_io::read_to_string(file(data_dir, system, rom)) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Adds to the card what it lacks (module docs); `lang` the interface's language ("de"), `stem` the ROM's file name

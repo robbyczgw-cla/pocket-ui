@@ -482,13 +482,13 @@ pub fn on_card(sd: &Path, data: &Path) -> bool {
     data != sd && data.strip_prefix(sd).is_ok_and(|rel| rel.components().all(|c| matches!(c, std::path::Component::Normal(_))))
 }
 
-pub fn lock(sd: &Path, data: &Path) -> Result<std::fs::File, String> {
+pub fn lock(sd: &Path, data: &Path) -> Result<saves::FlockGuard, String> {
     if !on_card(sd, data) { return Err("Move POCKET_MINI_DATA onto the SD card".into()); }
     directory(sd, data, true)?;
     saves::lock_exclusive(&data.join("player.lock")).map_err(|_| "A game or sync is running. Try again later".into())
 }
 
-pub fn ready(sd: &Path, data: &Path) -> Result<std::fs::File, String> {
+pub fn ready(sd: &Path, data: &Path) -> Result<saves::FlockGuard, String> {
     let lock = lock(sd, data)?;
     recover_locked(sd, data)?;
     Ok(lock)

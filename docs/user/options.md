@@ -246,6 +246,7 @@ Pause menu → Options → **Shortcuts** toggles each HOME + button combo in poc
 | **Screenshot** | HOME + A | Save a [screenshot](playing.md#screenshots) silently without pausing. |
 | **Over the game** | HOME + Y | Cycle [Over the game](pause-menu.md#over-the-game) (Off → FPS → FPS + sensors → Pixel Path) until you quit. |
 | **Zoom** | HOME + X | Magnify the paused frame ([Zoom](big-text.md#zoom); B returns; Off by default). |
+| **Quick quit** | HOME + START | Quit the game in one step. It saves just like **Quit** in the pause menu, following [Continue where I quit](settings-playing.md#continue-where-i-quit), and asks first if the SD card can't take the save. Off by default, and never in Kids Mode. |
 
 Brief toasts confirm actions ("Saved to slot 3", "Slot 4 is empty", "Screenshot saved"). Inputs never leak into the game
 while HOME is held, and analogue L2/R2 trigger halfway down. Disable any shortcut here individually.
@@ -263,14 +264,15 @@ RetroArch games on pocket-ui OS get the same HOME combos automatically (respecti
 | HOME + A | Capture a screenshot into Settings → Games → Screenshots. |
 | HOME + Y | Toggle RetroArch's FPS counter (follows Over the game switch). |
 | HOME + X | Open RetroArch's own menu. |
-| HOME + START, twice | Quit RetroArch and save Continue state (double-tap prevents accidents). |
+| HOME + START, twice | Quit RetroArch and save Continue state (double-tap prevents accidents). With **Quick quit** On, one press is enough. |
 
 HOME still opens the pause menu and HOME + SELECT opens [Recent games](playing.md#recent-games). **Change slot** and
 **Zoom** aren't available in RetroArch; check Pause menu → Options (Runs on) → **Shortcuts** mid-game for the exact
 active list.
 
 On ROCKNIX, pocket-ui writes only hotkey lines to `retroarch.cfg` and sets `system.autohotkeys=0` (using your pad's HOME
-key, or SELECT if it has none). In pocket-ui for Android and pocket-ui beta for dArkOS, RetroArch keeps its own keys.
+key, or SELECT if it has none). In pocket-ui for Android and pocket-ui beta for dArkOS, RetroArch keeps its own keys,
+including its two-press quit.
 
 ## Speed, rumble, fan
 
@@ -390,7 +392,7 @@ Press **START** on a game card or open **Game options** under **Your game** in D
 | **Runs on** | Emulator selection ([Runs on](#runs-on); B returns here). |
 | **Picture** | Opens [Picture](#picture) settings for this game: Screen scaling, Look (Sharpness & Effect under Custom), Screen frame (+ colour/finish), Screen orientation, Resolution (N64/PSP/Dreamcast/PS1/DS), Mode 7 (SNES) and Widescreen (Dreamcast), previewed once in-game. |
 | **Controls** | Button remapping and stick/D-pad options ([Controls](#controls)). |
-| **Speed & shortcuts** | Opens [Speed, rumble, fan](#speed-rumble-fan) (Fast-forward speed, Rewind, Earlier states, Over the game, Rumble, Performance, Fan, Run-ahead) and all [Shortcuts](#shortcuts) (Save state, Load state, Change slot, Fast-forward, Rewind, Screenshot, Over the game, Zoom). |
+| **Speed & shortcuts** | Opens [Speed, rumble, fan](#speed-rumble-fan) (Fast-forward speed, Rewind, Earlier states, Over the game, Rumble, Performance, Fan, Run-ahead) and all [Shortcuts](#shortcuts) (Save state, Load state, Change slot, Fast-forward, Rewind, Screenshot, Over the game, Zoom, Quick quit). |
 | **ROM patch** | Choose the original game or a [patch](patches-msu1.md) when patches are available. |
 | **Resolution** and emulator rows | [Options](options-big.md) for PS2, GameCube, Wii, 3DS and Xbox (applied next launch). |
 | **Reset game options** | Clears this game's override so it inherits its console defaults again (shown only when customised). |

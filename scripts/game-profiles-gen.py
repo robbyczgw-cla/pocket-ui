@@ -38,6 +38,10 @@ CORE_OPTION_SCHEMA = {
         "mupen64plus-rdp-plugin": {"angrylion", "parallel", "gliden64"},
         "mupen64plus-rsp-plugin": {"cxd4", "parallel", "hle"},
         "mupen64plus-ThreadedRenderer": {"True", "False"},
+        "mupen64plus-43screensize": {
+            "320x240", "640x480", "960x720", "1280x960", "1440x1080", "1600x1200", "1920x1440",
+            "2240x1680", "2560x1920", "2880x2160", "3200x2400", "3520x2640", "3840x2880",
+        },
         "mupen64plus-EnableNativeResFactor": {"0", "1", "2", "3", "4", "5", "6", "7", "8"},
         "mupen64plus-EnableFBEmulation": {"False", "True"},
         "mupen64plus-EnableCopyAuxToRDRAM": {"False", "True"},
@@ -87,10 +91,9 @@ CORE_OPTION_SCHEMA = {
         },
         "flycast_anisotropic_filtering": {"off", "2", "4", "8", "16"},
         "flycast_mipmapping": {"disabled", "enabled"},
-        "flycast_dsp": {"disabled", "enabled"},
-        "flycast_div_matching": {"auto", "enabled", "disabled"},
+        "flycast_enable_dsp": {"disabled", "enabled"},
         "flycast_delay_frame_swapping": {"disabled", "enabled"},
-        "flycast_cable_type": {"TV (Composite)", "TV (RGB)", "VGA (RGB)"},
+        "flycast_cable_type": {"TV (Composite)", "TV (RGB)", "VGA"},
         "flycast_auto_skip_frame": {"disabled", "some", "more"},
     },
     "armsx2": {
@@ -106,6 +109,11 @@ CORE_OPTION_SCHEMA = {
         "EmuCore/Gamefixes::OPHFlagHack": {"true", "false"},
     },
 }
+
+# PPSSPP options no rule may turn on. Skipping frames keeps the libretro core from reporting repeated pictures, so 30 fps
+# games run at 200% to 400% speed at 60 Hz; on the TrimUI Brick it also halved the visible frame rate. `core_options::
+# retroarch_ignored` drops the same keys from RetroArch's files, but a rule here would sit above that filter.
+PPSSPP_FRAMESKIP = ("ppsspp_frameskip", "ppsspp_auto_frameskip")
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 CRC_RE = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{8}$")
@@ -190,6 +198,81 @@ def validate_rule_common(where, entry, allowed_keys):
         "requires_vulkan_parallel_rdp": "vulkan_parallel_rdp" in seen_req,
         "options": pairs,
     }
+
+
+def low_tier_n64_picture(options):
+    """The 4:3 pictures GLideN64 may draw with `options`, by what `EnableFBEmulation` ends up as. A key left out is not the
+    core's default: a RetroArch file beneath the profiles or another build of the core may say either."""
+    fb = options.get("mupen64plus-EnableFBEmulation")
+    factor = options.get("mupen64plus-EnableNativeResFactor")
+    size = options.get("mupen64plus-43screensize")
+    drawn = {}
+    if fb != "False":
+        # The factor counts only with framebuffer emulation; 0 or nothing means the output size.
+        drawn["True"] = f"{320 * int(factor)}x{240 * int(factor)}" if factor not in (None, "0") else size
+    if fb != "True":
+        drawn["False"] = size
+    return drawn
+
+
+def check_effective(where, core, tier, options):
+    """`options` is what the core gets on `tier`: the tier defaults with a profile's rule laid over them."""
+    if core == "ppsspp":
+        for key in PPSSPP_FRAMESKIP:
+            if options.get(key, "disabled") != "disabled":
+                fail(f"{where}: {key!r} must stay \"disabled\" on tier {tier!r} (frameskip breaks PPSSPP's pacing)")
+    if core != "mupen64plus_next" or options.get("mupen64plus-rdp-plugin") == "parallel":
+        return
+    if tier in ("high", "ultra"):
+        # The Resolution row sets only the factor, and that counts only with framebuffer emulation.
+        fb = options.get("mupen64plus-EnableFBEmulation")
+        if fb != "True":
+            fail(
+                f"{where}: tier {tier!r} {'leaves EnableFBEmulation open' if fb is None else f'has EnableFBEmulation {fb!r}'}, "
+                'so the Resolution row may have no effect; set "mupen64plus-EnableFBEmulation" = "True"'
+            )
+    if tier == "low":
+        for fb, picture in low_tier_n64_picture(options).items():
+            if picture != "320x240":
+                fail(
+                    f"{where}: with EnableFBEmulation {fb!r} tier 'low' draws at {picture or 'the size it inherits (640x480)'}; "
+                    'set "mupen64plus-EnableFBEmulation" = "True" with "mupen64plus-EnableNativeResFactor" = "1", '
+                    'or "mupen64plus-43screensize" = "320x240"'
+                )
+
+
+def effective(tier_defaults, system, core, tier, vulkan, rules):
+    """The options of one start, chosen as `game_profiles::resolve` does: every matching tier default in order, then the
+    first matching rule. A rule or default without a requirement also applies where Vulkan is there."""
+
+    def matches(entry):
+        return entry["core"] == core and tier in entry["tiers"] and (vulkan or not entry["requires_vulkan_parallel_rdp"])
+
+    merged = {}
+    for td in tier_defaults:
+        if td["system"] == system and matches(td):
+            merged.update(td["options"])
+    idx = next((i for i, rule in enumerate(rules) if matches(rule)), None)
+    if idx is not None:
+        merged.update(rules[idx]["options"])
+    return merged, idx
+
+
+def validate_effective(tier_defaults, profiles):
+    """Checks what the core gets in every start: each core and tier, with and without Vulkan, for a game without a profile
+    and for every profile."""
+    cores = sorted({(td["system"], td["core"]) for td in tier_defaults} | {(p["system"], r["core"]) for p in profiles for r in p["rules"]})
+    for system, core in cores:
+        starts = [(f"{system} tier_default", [])]
+        starts += [(f"{system} profile {p['id']!r}", p["rules"]) for p in profiles if p["system"] == system]
+        for tier in TIER_ORDER:
+            for vulkan in (False, True):
+                for where, rules in starts:
+                    options, idx = effective(tier_defaults, system, core, tier, vulkan, rules)
+                    if rules and idx is None:
+                        continue  # no rule here: the tier default alone, checked above
+                    rule = "" if idx is None else f" rule[{idx}]"
+                    check_effective(f"{where}{rule} ({'with' if vulkan else 'without'} Vulkan)", core, tier, options)
 
 
 def normalize_words(s):
@@ -356,6 +439,7 @@ def load():
                 }
             )
 
+    validate_effective(tier_defaults, profiles)
     return tier_defaults, profiles
 
 

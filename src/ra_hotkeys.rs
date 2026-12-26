@@ -21,7 +21,12 @@
 //!   off. **HOME + SELECT** opens Recent games (pocket-ui), as in every game.
 //! - **Not in RetroArch games:** HOME + Left / Right (pocket-ui gives RetroArch one save: the pause menu's Save and Load
 //!   are its slot 0, `quit::Saver::RetroArch`, and a slot changed behind it would make them miss), Zoom (pocket-core's
-//!   picture). HOME + X stays RetroArch's menu and HOME + START its quit, as ROCKNIX set them.
+//!   picture). HOME + X stays RetroArch's menu, as ROCKNIX set it.
+//! - **HOME + START** is RetroArch's quit, as ROCKNIX set it, until Options → Shortcuts → Quick quit is on. Then pocket-ui
+//!   quits on the first press (`app_quick_quit`) and RetroArch's own quit is off: with both, one press would ask twice.
+//!   The button RetroArch really quits with (`active_quit`, START or not) is kept in [`QUIT_FILE`] before it goes, and comes
+//!   back once pocket-ui no longer takes the keys. A button that can't be kept is not taken off. Without the pad's autoconfig
+//!   ROCKNIX gets the hotkeys back too, unless the quit is on another button than START, which ROCKNIX would move to START.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,10 +42,22 @@ pub const INPUT_DEVICES: &str = "/proc/bus/input/devices";
 /// setsettings.sh's switch: "1" makes it write the hotkey lines at every start (`configure_hotkeys`).
 pub const AUTOHOTKEYS: &str = "system.autohotkeys";
 
+/// RetroArch's quit button (HOME held).
+const EXIT: &str = "input_exit_emulator_btn";
+/// The pad's START in its autoconfig.
+const START: &str = "input_start_btn";
+/// In pocket-ui's data folder: the button of RetroArch's own quit as its line in `retroarch.cfg`, and the pad's START as its
+/// line in the autoconfig, both from the last start with an autoconfig. While that is missing, nothing else says which button
+/// Quick quit took off, or whether the quit is on START at all. The START line may be missing: START isn't known then.
+pub const QUIT_FILE: &str = "retroarch-quit.cfg";
+
 /// A button no udev pad has (it has 64 at most).
 pub const NEVER_BTN: &str = "100";
 /// An axis no udev pad has (32 at most).
 pub const NEVER_AXIS: &str = "+100";
+
+/// How many buttons a udev pad has in RetroArch at most (udev_joypad.c).
+const UDEV_BUTTONS: u32 = 64;
 
 /// The InputPlumber pad setsettings.sh takes first when it is there.
 const DUALSENSE: &str = "Sony Interactive Entertainment DualSense Wireless Controller";
@@ -91,7 +108,7 @@ impl Pad {
             (_, _, Some(l), Some(r)) => (Some(Bind::Axis(l)), Some(Bind::Axis(r))),
             _ => (None, None),
         };
-        Pad { hotkey, a: get("input_a_btn"), x: get("input_x_btn"), y: get("input_y_btn"), l: get("input_l_btn"), r: get("input_r_btn"), start: get("input_start_btn"), l2, r2 }
+        Pad { hotkey, a: get("input_a_btn"), x: get("input_x_btn"), y: get("input_y_btn"), l: get("input_l_btn"), r: get("input_r_btn"), start: get(START), l2, r2 }
     }
 }
 
@@ -133,9 +150,9 @@ pub fn lines(pad: &Pad, on: Enabled) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |k: &str, v: String| out.push((k.to_string(), v));
     push("input_enable_hotkey_btn", pad.hotkey.clone());
-    // ROCKNIX's two that pocket-core has no switch for: HOME + START quits (RetroArch writes its auto state first),
-    // HOME + X is RetroArch's menu.
-    push("input_exit_emulator_btn", btn(true, &pad.start));
+    // HOME + START quits (RetroArch writes its auto state first), unless pocket-ui's Quick quit has these keys.
+    push(EXIT, btn(!on.quick_quit, &pad.start));
+    // ROCKNIX's own, which pocket-core has no switch for: HOME + X is RetroArch's menu.
     push("input_menu_toggle_btn", btn(true, &pad.x));
     push("input_save_state_btn", btn(on.save, &pad.r));
     push("input_save_state_axis", NEVER_AXIS.into());
@@ -186,50 +203,196 @@ pub fn with_lines(cfg: &str, lines: &[(String, String)]) -> String {
 }
 
 /// The files `prepare` reads and writes, so that tests can point it elsewhere.
-pub struct Paths<'a> {
-    pub retroarch_cfg: &'a Path,
-    pub joypads: &'a Path,
-    pub input_devices: &'a Path,
-    pub system_cfg: &'a Path,
+pub struct Paths {
+    pub retroarch_cfg: PathBuf,
+    pub joypads: PathBuf,
+    pub input_devices: PathBuf,
+    pub system_cfg: PathBuf,
+    /// [`QUIT_FILE`].
+    pub quit: PathBuf,
 }
 
-impl Paths<'static> {
-    pub fn device() -> Paths<'static> {
+impl Paths {
+    pub fn device(data_dir: &Path) -> Paths {
         Paths {
-            retroarch_cfg: Path::new(RETROARCH_CFG),
-            joypads: Path::new(JOYPADS),
-            input_devices: Path::new(INPUT_DEVICES),
-            system_cfg: Path::new(crate::system_cfg::PATH),
+            retroarch_cfg: RETROARCH_CFG.into(),
+            joypads: JOYPADS.into(),
+            input_devices: INPUT_DEVICES.into(),
+            system_cfg: crate::system_cfg::PATH.into(),
+            quit: data_dir.join(QUIT_FILE),
+        }
+    }
+
+    /// All of them in one folder, for tests: never the running system's.
+    pub fn under(dir: &Path) -> Paths {
+        Paths {
+            retroarch_cfg: dir.join("retroarch.cfg"),
+            joypads: dir.join("joypads"),
+            input_devices: dir.join("devices"),
+            system_cfg: dir.join("system.cfg"),
+            quit: dir.join(QUIT_FILE),
         }
     }
 }
 
+/// Whose HOME + START is in a RetroArch game, from its start to its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuitKeys {
+    /// RetroArch's own quit, on the second press.
+    #[default]
+    RetroArch,
+    /// pocket-ui's, on the first press: Quick quit is on and RetroArch's own quit is off (`app_quick_quit`).
+    PocketUi,
+    /// Neither's, as far as the files say: RetroArch has no button for its quit, or another one than START, and pocket-ui
+    /// doesn't take the keys.
+    Nobody,
+}
+
+/// Whether a button in a RetroArch config can be pressed at all: one of the 64 a udev pad may have, or a hat direction
+/// ("h0left"). [`NEVER_BTN`], "nul" and anything from a broken file can't.
+fn reachable(button: &str) -> bool {
+    let hat = |b: &str| {
+        let mut chars = b.chars();
+        chars.next() == Some('h') && chars.next().is_some_and(|c| c.is_ascii_digit()) && matches!(chars.as_str(), "up" | "down" | "left" | "right")
+    };
+    let number = |b: &str| b.bytes().all(|c| c.is_ascii_digit()) && b.parse::<u32>().is_ok_and(|n| n < UDEV_BUTTONS);
+    number(button) || hat(button)
+}
+
+/// The button RetroArch quits with as its config stands: its own line, or the autoconfig's where that is unset. None when
+/// neither names one that can be pressed.
+fn configured_quit(cfg: &str, autoconfig: Option<&str>) -> Option<String> {
+    let set = |text| value(text, EXIT).filter(|v| !matches!(*v, "" | "nul"));
+    set(cfg).or_else(|| autoconfig.and_then(set)).filter(|b| reachable(b)).map(str::to_string)
+}
+
+/// The button RetroArch would quit with at this start without pocket-ui: START where setsettings.sh writes the hotkeys, else
+/// what the config says. An autoconfig without START gives setsettings.sh nothing to write: the config's button counts then.
+fn active_quit(cfg: &str, autoconfig: &str, start: &Option<String>, rocknix_writes: bool) -> Option<String> {
+    start.clone().filter(|_| rocknix_writes).or_else(|| configured_quit(cfg, Some(autoconfig)))
+}
+
+/// `prepare` before a RetroArch start, a failure logged. Returns whose HOME + START is for this start.
+pub fn start(paths: &Paths, on: Enabled) -> QuitKeys {
+    if let Err(e) = prepare(paths, on) {
+        eprintln!("ra_hotkeys: {e}");
+    }
+    quit_keys(paths, on)
+}
+
+/// Whose HOME + START is in the RetroArch about to start, read back from the files it starts with, whatever `prepare` could do.
+/// pocket-ui's only when RetroArch's quit is surely off: its config names the button no pad has, and setsettings.sh won't
+/// write the hotkeys over it.
+fn quit_keys(paths: &Paths, on: Enabled) -> QuitKeys {
+    let cfg = std::fs::read_to_string(&paths.retroarch_cfg).unwrap_or_default();
+    let rocknix_writes = rocknix_writes_hotkeys(paths);
+    if on.quick_quit && value(&cfg, EXIT) == Some(NEVER_BTN) && !rocknix_writes {
+        return QuitKeys::PocketUi;
+    }
+    let autoconfig = pad_autoconfig(paths);
+    let start = autoconfig.as_deref().and_then(|p| Pad::from_autoconfig(p).start).filter(|b| reachable(b));
+    let bound = if rocknix_writes && autoconfig.is_some() {
+        start.is_some()
+    } else {
+        // A quit on another button than START is not on these keys. Without the autoconfig, START is the one last seen.
+        let start = start.or_else(|| kept_button(paths, START));
+        configured_quit(&cfg, autoconfig.as_deref()).is_some_and(|quit| start.is_none_or(|start| start == quit))
+    };
+    if bound { QuitKeys::RetroArch } else { QuitKeys::Nobody }
+}
+
+/// Whether setsettings.sh writes the hotkey lines itself at the next start. Its start value is on, so only "0" says no.
+fn rocknix_writes_hotkeys(paths: &Paths) -> bool {
+    crate::system_cfg::SystemCfg::at(&paths.system_cfg).get(AUTOHOTKEYS).as_deref() != Some("0")
+}
+
+/// The built-in pad's autoconfig, when there is one.
+fn pad_autoconfig(paths: &Paths) -> Option<String> {
+    let devices = std::fs::read_to_string(&paths.input_devices).unwrap_or_default();
+    controller_name(&devices).and_then(|name| std::fs::read_to_string(paths.joypads.join(format!("{name}.cfg"))).ok())
+}
+
+/// The button [`QUIT_FILE`] keeps for `key`, if it is one that can be pressed: nothing else from a broken file.
+fn kept_button(paths: &Paths, key: &str) -> Option<String> {
+    let kept = std::fs::read_to_string(&paths.quit).ok()?;
+    value(&kept, key).filter(|b| reachable(b)).map(str::to_string)
+}
+
+/// The button of RetroArch's own quit in [`QUIT_FILE`].
+fn kept_quit(paths: &Paths) -> Option<String> {
+    kept_button(paths, EXIT)
+}
+
 /// Before a RetroArch start, enable the pause menu commands in the player's config and apply the game's hotkeys.
-/// Returns whether pocket-ui prepared the hotkeys. Without a pad autoconfig, ROCKNIX still configures them.
+/// Returns whether pocket-ui prepared the hotkeys. Without a pad autoconfig, ROCKNIX still configures them; a quit that Quick
+/// quit took off at an earlier start gets its button back then, unless pocket-ui still takes its place.
 pub fn prepare(paths: &Paths, on: Enabled) -> std::io::Result<bool> {
-    let Ok(cfg) = std::fs::read_to_string(paths.retroarch_cfg) else { return Ok(false) };
-    let devices = std::fs::read_to_string(paths.input_devices).unwrap_or_default();
-    let autoconfig = controller_name(&devices)
-        .and_then(|name| std::fs::read_to_string(paths.joypads.join(format!("{name}.cfg"))).ok());
+    let Ok(cfg) = std::fs::read_to_string(&paths.retroarch_cfg) else { return Ok(false) };
     let mut settings = vec![
         ("network_cmd_enable".into(), "true".into()),
         ("network_cmd_port".into(), crate::control::RETROARCH_CMD_PORT.to_string()),
     ];
-    if let Some(autoconfig) = &autoconfig {
-        settings.extend(lines(&Pad::from_autoconfig(autoconfig), on));
-    }
+    let mut kept = Ok(());
+    let mut keep_after = None;
+    let autoconfig = pad_autoconfig(paths);
+    // What `system.autohotkeys` has to be afterwards; None: it stays.
+    let autohotkeys = if let Some(autoconfig) = &autoconfig {
+        let (mut pad, mut on) = (Pad::from_autoconfig(autoconfig), on);
+        pad.start = pad.start.filter(|b| reachable(b));
+        let known = (kept_quit(paths), kept_button(paths, START));
+        // The quit RetroArch has, or the kept one where Quick quit took it off. One on START goes where this pad has START.
+        let active = active_quit(&cfg, autoconfig, &pad.start, rocknix_writes_hotkeys(paths));
+        let quit = active.clone().or_else(|| known.0.clone());
+        let start = pad.start.or_else(|| known.1.clone());
+        let quit = quit.filter(|b| known.1.as_ref() != Some(b)).or_else(|| start.clone());
+        let now = (quit.clone(), start);
+        if now.0.is_some() && now != known {
+            let fmt = |pair: &(Option<String>, Option<String>)| {
+                let line = |key: &str, button: &Option<String>| button.as_ref().map(|b| format!("{key} = \"{b}\"\n")).unwrap_or_default();
+                line(EXIT, &pair.0) + &line(START, &pair.1)
+            };
+            // Don't record a new START ahead of a failed config write: the next start would mistake the old START for a custom exit.
+            let defer = !on.quick_quit || (active.is_some() && active != now.0);
+            if defer {
+                if on.quick_quit && known.0 != active {
+                    kept = crate::fsutil::write_atomic(&paths.quit, fmt(&(active.clone(), known.1.clone())).as_bytes());
+                    on.quick_quit &= kept.is_ok();
+                }
+                if kept.is_ok() {
+                    keep_after = Some(fmt(&now));
+                }
+            } else {
+                kept = crate::fsutil::write_atomic(&paths.quit, fmt(&now).as_bytes());
+                // Not kept, not taken off: the quit stays RetroArch's for this start, on the button it has.
+                on.quick_quit &= kept.is_ok();
+            }
+        }
+        pad.start = quit;
+        settings.extend(lines(&pad, on));
+        Some("0")
+    } else if value(&cfg, EXIT) == Some(NEVER_BTN) && (!on.quick_quit || rocknix_writes_hotkeys(paths)) {
+        let (quit, start) = (kept_quit(paths), kept_button(paths, START));
+        // ROCKNIX would write START over a quit on another button as soon as the autoconfig is back: its switch stays then.
+        let elsewhere = quit.is_some() && start.is_some() && quit != start;
+        settings.extend(quit.map(|button| (EXIT.to_string(), button)));
+        (!elsewhere).then_some("1")
+    } else {
+        None
+    };
     let new = with_lines(&cfg, &settings);
     if new != cfg {
-        crate::fsutil::write_atomic(paths.retroarch_cfg, new.as_bytes())?;
+        crate::fsutil::write_atomic(&paths.retroarch_cfg, new.as_bytes())?;
     }
-    if autoconfig.is_none() {
-        return Ok(false);
+    if let Some(bytes) = keep_after {
+        kept = crate::fsutil::write_atomic(&paths.quit, bytes.as_bytes());
     }
-    let sys = crate::system_cfg::SystemCfg::at(paths.system_cfg);
-    if sys.get(AUTOHOTKEYS).as_deref() != Some("0") {
-        sys.set(AUTOHOTKEYS, "0")?;
+    if let Some(wanted) = autohotkeys {
+        let sys = crate::system_cfg::SystemCfg::at(&paths.system_cfg);
+        if sys.get(AUTOHOTKEYS).as_deref() != Some(wanted) {
+            sys.set(AUTOHOTKEYS, wanted)?;
+        }
     }
-    Ok(true)
+    kept.map(|()| autoconfig.is_some())
 }
 
 // ---- The dArkOS port ------------------------------------------------------------------------------------------------
@@ -273,9 +436,10 @@ pub fn udev_button(block: &str, code: u16) -> Option<String> {
 }
 
 /// The session's lines for dArkOS's RetroArch: the ROCKNIX set (`lines`) on pocket-ui's HOME, HOME + A RetroArch's
-/// screenshot into `screenshots`, rewind enabled while its shortcut is on.
+/// screenshot into `screenshots`, rewind enabled while its shortcut is on. HOME + START stays RetroArch's quit whatever Quick
+/// quit says: pocket-ui does not take these keys there (`app_quick_quit`), and with neither there would be no quit on them.
 pub fn darkos_lines(pad: &Pad, on: Enabled, screenshots: &Path) -> Vec<(String, String)> {
-    let mut out = lines(pad, on);
+    let mut out = lines(pad, Enabled { quick_quit: false, ..on });
     out.retain(|(k, _)| k != "input_screenshot_btn");
     out.push(("input_screenshot_btn".into(), btn(on.screenshot, &pad.a)));
     for (k, v) in [
@@ -482,6 +646,27 @@ input_enable_hotkey_btn = "8"
         assert_eq!(get(&l, "input_load_state_btn"), "4");
     }
 
+    /// Quick quit on: HOME + START is pocket-ui's, so RetroArch's own quit is on a button no pad has. Never "nul", which the
+    /// autoconfig would fill with START again. Off (the default) and in Kids Mode RetroArch's quit stays.
+    #[test]
+    fn quick_quit_takes_retroarchs_own_quit_away() {
+        for pad in [H700, DS5] {
+            let pad = Pad::from_autoconfig(pad);
+            assert_eq!(get(&lines(&pad, Enabled { quick_quit: true, ..on() }), "input_exit_emulator_btn"), NEVER_BTN);
+            assert_eq!(get(&lines(&pad, on()), "input_exit_emulator_btn"), "9");
+            let values: BTreeMap<String, String> = [("hk_quit".to_string(), "on".to_string())].into();
+            assert_eq!(get(&lines(&pad, enabled(&values, false, false)), "input_exit_emulator_btn"), NEVER_BTN);
+            assert_eq!(get(&lines(&pad, enabled(&values, true, false)), "input_exit_emulator_btn"), "9", "Kids Mode");
+        }
+    }
+
+    /// pocket-ui leaves HOME + START alone in dArkOS's own command: RetroArch's quit must stay there.
+    #[test]
+    fn darkos_keeps_retroarchs_quit_with_quick_quit_on() {
+        let l = darkos_lines(&Pad::from_autoconfig(H700), Enabled { quick_quit: true, ..on() }, Path::new("/shots"));
+        assert_eq!(get(&l, "input_exit_emulator_btn"), "9");
+    }
+
     #[test]
     fn a_pad_without_a_home_button_keeps_rocknix_hotkey_button() {
         assert_eq!(Pad::from_autoconfig(RK3566).hotkey, "8");
@@ -546,7 +731,7 @@ input_enable_hotkey_btn = "8"
                 if let Some(b) = &bytes {
                     std::fs::write(file, b).unwrap();
                 }
-                let paths = Paths { retroarch_cfg: &ra, joypads: &dir.join("joypads"), input_devices: &devices, system_cfg: &sys };
+                let paths = Paths::under(&dir);
                 let wrote = prepare(&paths, Enabled::default()).unwrap_or(false);
                 let after = std::fs::read(&ra).unwrap_or_default();
                 if wrote {
@@ -572,8 +757,8 @@ input_enable_hotkey_btn = "8"
     #[test]
     fn pause_menu_commands_are_enabled_even_without_a_pad() {
         let dir = crate::testutil::TestDir::new("ra-pause-commands");
-        let (ra, sys, devices, joypads) = (dir.join("retroarch.cfg"), dir.join("system.cfg"), dir.join("devices"), dir.join("joypads"));
-        let paths = Paths { retroarch_cfg: &ra, joypads: &joypads, input_devices: &devices, system_cfg: &sys };
+        let (ra, sys) = (dir.join("retroarch.cfg"), dir.join("system.cfg"));
+        let paths = Paths::under(&dir);
         let other = "# Player settings\nvideo_driver = \"gl\"\ninput_save_state_btn = \"5\"\n";
         for network in ["network_cmd_enable = \"false\"\nnetwork_cmd_port = \"12345\"\n", ""] {
             std::fs::write(&ra, format!("{other}{network}")).unwrap();
@@ -714,9 +899,16 @@ input_enable_hotkey_btn = "8"
         std::fs::write(&ra, "video_driver = \"gl\"\ninput_save_state_btn = \"5\"\n").unwrap();
         std::fs::write(&sys, "system.autohotkeys=1\nglobal.autosave=1\n").unwrap();
         std::fs::write(&devices, "N: Name=\"H700 Gamepad\"\nH: Handlers=event1 js0\n").unwrap();
-        let paths = Paths { retroarch_cfg: &ra, joypads: &dir.join("joypads"), input_devices: &devices, system_cfg: &sys };
+        let paths = Paths::under(&dir);
         assert!(!prepare(&paths, on()).unwrap(), "no autoconfig: ROCKNIX keeps its own");
         assert_eq!(std::fs::read_to_string(&sys).unwrap(), "system.autohotkeys=1\nglobal.autosave=1\n");
+        // With Quick quit on too: RetroArch's quit is still on HOME + START, so the keys are not pocket-ui's.
+        let quick = Enabled { quick_quit: true, ..on() };
+        let own = "video_driver = \"gl\"\ninput_enable_hotkey_btn = \"10\"\ninput_exit_emulator_btn = \"9\"\n";
+        std::fs::write(&ra, own).unwrap();
+        assert_eq!(start(&paths, quick), QuitKeys::RetroArch, "no autoconfig: RetroArch keeps its quit, and the keys");
+        assert!(std::fs::read_to_string(&ra).unwrap().starts_with(own));
+        std::fs::write(&ra, "video_driver = \"gl\"\ninput_save_state_btn = \"5\"\n").unwrap();
         std::fs::write(dir.join("joypads/H700 Gamepad.cfg"), H700).unwrap();
         assert!(prepare(&paths, Enabled { save: false, ..on() }).unwrap());
         let cfg = std::fs::read_to_string(&ra).unwrap();
@@ -727,5 +919,333 @@ input_enable_hotkey_btn = "8"
         assert_eq!(value(&cfg, "network_cmd_port"), Some("55355"));
         let sys_now = std::fs::read_to_string(&sys).unwrap();
         assert!(sys_now.contains("system.autohotkeys=0") && sys_now.contains("global.autosave=1"), "{sys_now}");
+    }
+
+    /// A card with an H700 pad, RetroArch's own quit on START and ROCKNIX's hotkey generation on.
+    fn rocknix_card(name: &str) -> (crate::testutil::TestDir, Paths) {
+        let dir = crate::testutil::TestDir::new(name);
+        let paths = Paths::under(&dir);
+        std::fs::create_dir_all(&paths.joypads).unwrap();
+        std::fs::write(&paths.retroarch_cfg, "input_enable_hotkey_btn = \"10\"\ninput_exit_emulator_btn = \"9\"\n").unwrap();
+        std::fs::write(&paths.system_cfg, "system.autohotkeys=1\n").unwrap();
+        std::fs::write(&paths.input_devices, "N: Name=\"H700 Gamepad\"\nH: Handlers=event1 js0\n").unwrap();
+        std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), H700).unwrap();
+        (dir, paths)
+    }
+
+    /// HOME + START has one owner per start: pocket-ui's with Quick quit on once RetroArch's quit is off, RetroArch's else.
+    #[test]
+    fn the_quit_keys_are_pocket_uis_only_once_retroarchs_quit_is_off() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        let quit = |p: &Paths| value(&std::fs::read_to_string(&p.retroarch_cfg).unwrap(), "input_exit_emulator_btn").map(str::to_string);
+        let (_dir, paths) = rocknix_card("ra-quit-owner");
+        assert_eq!(start(&paths, on()), QuitKeys::RetroArch, "Quick quit off");
+        assert_eq!(quit(&paths).as_deref(), Some("9"));
+        assert_eq!(start(&paths, quick), QuitKeys::PocketUi);
+        assert_eq!(quit(&paths).as_deref(), Some(NEVER_BTN));
+        // The pad's autoconfig is gone at the next start: RetroArch's quit is off as before, so the keys still do something.
+        std::fs::remove_dir_all(&paths.joypads).unwrap();
+        assert_eq!(start(&paths, quick), QuitKeys::PocketUi);
+        // Not once ROCKNIX writes the hotkeys itself again, or nothing says that it leaves them alone: RetroArch's quit is back.
+        let taken = std::fs::read(&paths.retroarch_cfg).unwrap();
+        for system_cfg in [Some("system.autohotkeys=1\n"), None] {
+            std::fs::write(&paths.retroarch_cfg, &taken).unwrap();
+            match system_cfg {
+                Some(text) => std::fs::write(&paths.system_cfg, text).unwrap(),
+                None => std::fs::remove_file(&paths.system_cfg).unwrap(),
+            }
+            assert_eq!(start(&paths, quick), QuitKeys::RetroArch, "{system_cfg:?}");
+            assert_eq!(quit(&paths).as_deref(), Some("9"), "{system_cfg:?}");
+        }
+    }
+
+    /// Quick quit on, then off while the pad's autoconfig is missing: RetroArch's quit has its button back and ROCKNIX the
+    /// hotkeys, so what the list of shortcuts says is true.
+    #[test]
+    fn quick_quit_switched_off_without_an_autoconfig_gives_retroarch_its_quit_back() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        let quit_line = |quit| {
+            let game = crate::shortcut_list::Game { on: on(), rewind: true, kids: false, easy: false, quit };
+            crate::shortcut_list::retroarch(game).into_iter().find(|l| l.keys == "HOME + START").map(|l| l.desc)
+        };
+        let state = |p: &Paths| {
+            let cfg = std::fs::read_to_string(&p.retroarch_cfg).unwrap();
+            let sys = crate::system_cfg::SystemCfg::at(&p.system_cfg).get(AUTOHOTKEYS);
+            (value(&cfg, EXIT).unwrap().to_string(), sys.unwrap())
+        };
+        let on_then_no_autoconfig = |name: &str| {
+            let (dir, paths) = rocknix_card(name);
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi);
+            assert_eq!(state(&paths), (NEVER_BTN.into(), "0".into()));
+            std::fs::remove_dir_all(&paths.joypads).unwrap();
+            (dir, paths)
+        };
+        let (_dir, paths) = on_then_no_autoconfig("ra-quit-back");
+        for again in 0..2 {
+            assert_eq!(start(&paths, on()), QuitKeys::RetroArch, "{again}");
+            assert_eq!(state(&paths), ("9".into(), "1".into()), "{again}");
+        }
+        assert!(quit_line(QuitKeys::RetroArch).unwrap().starts_with("Press twice"));
+        // Quick quit on again, still no autoconfig: the quit is RetroArch's now, so are the keys.
+        assert_eq!(start(&paths, quick), QuitKeys::RetroArch);
+        // Kids Mode is a start without Quick quit too.
+        let (_dir, paths) = on_then_no_autoconfig("ra-quit-back-kids");
+        assert_eq!(start(&paths, Enabled::none()), QuitKeys::RetroArch);
+        assert_eq!(state(&paths), ("9".into(), "1".into()));
+        // The button isn't known any more, or the config can't be written: the keys do nothing, and the list doesn't name them.
+        for broken in ["", "input_exit_emulator_btn = \"100\"\n", "input_exit_emulator_btn = \"9; rm\"\n"] {
+            let (_dir, paths) = on_then_no_autoconfig("ra-quit-back-unknown");
+            std::fs::write(&paths.quit, broken).unwrap();
+            assert_eq!(start(&paths, on()), QuitKeys::Nobody, "{broken:?}");
+            assert_eq!(state(&paths), (NEVER_BTN.into(), "1".into()), "{broken:?}");
+        }
+        let (_dir, paths) = on_then_no_autoconfig("ra-quit-back-full");
+        crate::fsutil::card_refuses(&paths.retroarch_cfg, libc::ENOSPC);
+        let keys = start(&paths, on());
+        crate::fsutil::card_works_again(&paths.retroarch_cfg);
+        assert_eq!((keys, quit_line(keys)), (QuitKeys::Nobody, None));
+        assert_eq!(start(&paths, on()), QuitKeys::RetroArch, "written again");
+    }
+
+    /// A config or a switch that can't be written, or a config that can't be read: the quit stays RetroArch's, and so do the keys.
+    #[test]
+    fn a_failed_write_leaves_the_quit_keys_to_retroarch() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        // The config is there but can't be read as text.
+        let (_dir, paths) = rocknix_card("ra-quit-unreadable");
+        std::fs::write(&paths.retroarch_cfg, b"input_exit_emulator_btn = \"9\"\n\xff\xfe").unwrap();
+        assert!(!prepare(&paths, quick).unwrap());
+        assert_ne!(start(&paths, quick), QuitKeys::PocketUi);
+        // The switch can't be written: ROCKNIX will write its own quit over ours. Nor can the config: its quit is still there.
+        // Nor can the file that keeps the quit's button: the quit isn't taken off then.
+        for (name, file) in [("ra-quit-switch", "system.cfg"), ("ra-quit-config", "retroarch.cfg"), ("ra-quit-kept", QUIT_FILE)] {
+            let (dir, paths) = rocknix_card(name);
+            let file = dir.join(file);
+            crate::fsutil::card_refuses(&file, libc::ENOSPC);
+            let (prepared, ours) = (prepare(&paths, quick), start(&paths, quick));
+            crate::fsutil::card_works_again(&file);
+            assert!(prepared.is_err(), "{name}");
+            assert_eq!(ours, QuitKeys::RetroArch, "{name}");
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "{name}: written again, the keys are pocket-ui's");
+        }
+    }
+
+    fn quit_button(paths: &Paths) -> String {
+        value(&std::fs::read_to_string(&paths.retroarch_cfg).unwrap(), EXIT).unwrap_or("no line").to_string()
+    }
+
+    /// A card whose player quits RetroArch with HOME + button 7 while START is 9, ROCKNIX's hotkey generation off.
+    fn card_with_quit_on_7(name: &str) -> (crate::testutil::TestDir, Paths) {
+        let (dir, paths) = rocknix_card(name);
+        std::fs::write(&paths.retroarch_cfg, "input_enable_hotkey_btn = \"10\"\ninput_exit_emulator_btn = \"7\"\n").unwrap();
+        std::fs::write(&paths.system_cfg, "system.autohotkeys=0\n").unwrap();
+        (dir, paths)
+    }
+
+    /// The quit that comes back is the button RetroArch really had, not the pad's START.
+    #[test]
+    fn a_quit_on_another_button_than_start_comes_back_on_that_button() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        let (_dir, paths) = card_with_quit_on_7("ra-quit-other");
+        // The second start finds the quit already off: what was kept stays.
+        for again in 0..2 {
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "{again}");
+            assert_eq!(quit_button(&paths), NEVER_BTN, "{again}");
+        }
+        std::fs::remove_dir_all(&paths.joypads).unwrap();
+        start(&paths, on());
+        assert_eq!(quit_button(&paths), "7");
+
+        // The config has no line of its own: RetroArch quits with the autoconfig's button, so that one comes back.
+        for own in ["", "input_exit_emulator_btn = \"nul\"\n"] {
+            let (_dir, paths) = card_with_quit_on_7("ra-quit-other-autoconfig");
+            std::fs::write(&paths.retroarch_cfg, own).unwrap();
+            std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), H700.replace("input_exit_emulator_btn = \"9\"", "input_exit_emulator_btn = \"h0up\"")).unwrap();
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "{own:?}");
+            std::fs::remove_dir_all(&paths.joypads).unwrap();
+            start(&paths, on());
+            assert_eq!(quit_button(&paths), "h0up", "{own:?}");
+        }
+
+        // While ROCKNIX writes the hotkeys, its START is the quit, whatever an old line says.
+        let (_dir, paths) = card_with_quit_on_7("ra-quit-other-rocknix");
+        std::fs::write(&paths.system_cfg, "system.autohotkeys=1\n").unwrap();
+        assert_eq!(start(&paths, quick), QuitKeys::PocketUi);
+        std::fs::remove_dir_all(&paths.joypads).unwrap();
+        assert_eq!(start(&paths, on()), QuitKeys::RetroArch);
+        assert_eq!(quit_button(&paths), "9");
+    }
+
+    /// The button can't be kept: the quit stays where it was, neither off nor moved to START, and HOME + START is nobody's.
+    #[test]
+    fn a_quit_on_another_button_stays_there_when_it_cannot_be_kept() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        let (_dir, paths) = card_with_quit_on_7("ra-quit-other-full");
+        crate::fsutil::card_refuses(&paths.quit, libc::ENOSPC);
+        let (prepared, keys) = (prepare(&paths, quick), start(&paths, quick));
+        crate::fsutil::card_works_again(&paths.quit);
+        assert!(prepared.is_err());
+        assert_eq!((quit_button(&paths).as_str(), keys), ("7", QuitKeys::Nobody));
+        assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "written again");
+    }
+
+    /// A readable pad file with HOME and no START: RetroArch's quit is kept before it goes and never lost.
+    #[test]
+    fn a_pad_file_without_start_does_not_lose_the_quit() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        for autohotkeys in ["0", "1"] {
+            let card = |name: &str| {
+                let (dir, paths) = rocknix_card(name);
+                std::fs::write(&paths.system_cfg, format!("system.autohotkeys={autohotkeys}\n")).unwrap();
+                std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), "input_enable_hotkey_btn = \"10\"\n").unwrap();
+                (dir, paths)
+            };
+            // Quick quit on, then off without the pad file, and with it.
+            for pad_file in [false, true] {
+                let (_dir, paths) = card("ra-quit-no-start");
+                assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "{autohotkeys} {pad_file}");
+                assert_eq!(quit_button(&paths), NEVER_BTN, "{autohotkeys} {pad_file}");
+                if !pad_file {
+                    std::fs::remove_dir_all(&paths.joypads).unwrap();
+                }
+                assert_eq!(start(&paths, on()), QuitKeys::RetroArch, "{autohotkeys} {pad_file}");
+                assert_eq!(quit_button(&paths), "9", "{autohotkeys} {pad_file}");
+            }
+            // Never switched on: the quit isn't touched.
+            let (_dir, paths) = card("ra-quit-no-start-off");
+            assert_eq!(start(&paths, on()), QuitKeys::RetroArch, "{autohotkeys}");
+            assert_eq!(quit_button(&paths), "9", "{autohotkeys}");
+            // It can't be kept: it stays.
+            let (_dir, paths) = card("ra-quit-no-start-full");
+            crate::fsutil::card_refuses(&paths.quit, libc::ENOSPC);
+            let keys = start(&paths, quick);
+            crate::fsutil::card_works_again(&paths.quit);
+            assert_eq!((quit_button(&paths).as_str(), keys), ("9", QuitKeys::RetroArch), "{autohotkeys}");
+        }
+    }
+
+    /// A kept button no pad has is dropped: not written into the config, and no quit the list would promise.
+    #[test]
+    fn a_kept_button_no_pad_has_is_dropped() {
+        let quick = Enabled { quick_quit: true, ..on() };
+        for broken in ["99", "64", "100", "nul", "+7", "h0", "99999999999999999999"] {
+            let (_dir, paths) = rocknix_card("ra-quit-kept-broken");
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi);
+            std::fs::write(&paths.quit, format!("input_exit_emulator_btn = \"{broken}\"\n")).unwrap();
+            let pad_file = std::fs::read(paths.joypads.join("H700 Gamepad.cfg")).unwrap();
+            std::fs::remove_dir_all(&paths.joypads).unwrap();
+            let keys = start(&paths, on());
+            assert_eq!((quit_button(&paths).as_str(), keys), (NEVER_BTN, QuitKeys::Nobody), "{broken}");
+            let game = crate::shortcut_list::Game { on: on(), rewind: true, kids: false, easy: false, quit: keys };
+            assert!(!crate::shortcut_list::retroarch(game).iter().any(|l| l.keys == "HOME + START"), "{broken}");
+            // With the pad file back, START takes the broken one's place.
+            std::fs::create_dir_all(&paths.joypads).unwrap();
+            std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), pad_file).unwrap();
+            assert_eq!(start(&paths, quick), QuitKeys::PocketUi, "{broken}");
+            assert_eq!(kept_quit(&paths).as_deref(), Some("9"), "{broken}");
+        }
+        // The same button in the config itself is no quit either.
+        let (_dir, paths) = rocknix_card("ra-quit-config-broken");
+        std::fs::remove_dir_all(&paths.joypads).unwrap();
+        std::fs::write(&paths.retroarch_cfg, "input_exit_emulator_btn = \"99\"\n").unwrap();
+        assert_eq!(start(&paths, on()), QuitKeys::Nobody);
+        for good in ["0", "9", "63", "h0left"] {
+            std::fs::write(&paths.quit, format!("input_exit_emulator_btn = \"{good}\"\n")).unwrap();
+            assert_eq!(kept_quit(&paths).as_deref(), Some(good));
+        }
+    }
+
+    /// `card_with_quit_on_7` after a start with Quick quit on, which took the quit off. `pad_file`: the autoconfig is still there.
+    fn quit_on_7_taken_off(name: &str, pad_file: bool) -> (crate::testutil::TestDir, Paths) {
+        let (dir, paths) = card_with_quit_on_7(name);
+        assert_eq!(start(&paths, Enabled { quick_quit: true, ..on() }), QuitKeys::PocketUi);
+        assert_eq!(quit_button(&paths), NEVER_BTN);
+        if !pad_file {
+            std::fs::remove_dir_all(&paths.joypads).unwrap();
+        }
+        (dir, paths)
+    }
+
+    /// A start with Quick quit off: RetroArch's quit button after it, whose HOME + START is, and whether the list names those keys.
+    fn start_without_quick_quit(paths: &Paths) -> (String, QuitKeys, bool) {
+        let quit = start(paths, on());
+        let game = crate::shortcut_list::Game { on: on(), rewind: true, kids: false, easy: false, quit };
+        (quit_button(paths), quit, crate::shortcut_list::retroarch(game).iter().any(|l| l.keys == "HOME + START"))
+    }
+
+    /// What `start_without_quick_quit` gives for a quit on button 7 while START is 9.
+    fn quit_on_7() -> (String, QuitKeys, bool) {
+        ("7".into(), QuitKeys::Nobody, false)
+    }
+
+    #[test]
+    fn a_quit_on_another_button_comes_back_with_the_pad_file() {
+        let (_dir, paths) = quit_on_7_taken_off("ra-quit-7-pad", true);
+        for again in 0..2 {
+            assert_eq!(start_without_quick_quit(&paths), quit_on_7(), "{again}");
+        }
+    }
+
+    #[test]
+    fn a_quit_on_another_button_comes_back_without_the_pad_file() {
+        let (_dir, paths) = quit_on_7_taken_off("ra-quit-7-no-pad", false);
+        assert_eq!(start_without_quick_quit(&paths), quit_on_7());
+    }
+
+    /// The start after the one that put the quit back finds an ordinary config: it still knows that 7 is not START.
+    #[test]
+    fn a_quit_on_another_button_is_still_known_at_the_next_start() {
+        let (_dir, paths) = quit_on_7_taken_off("ra-quit-7-next", false);
+        start(&paths, on());
+        for again in 0..2 {
+            assert_eq!(start_without_quick_quit(&paths), quit_on_7(), "{again}");
+        }
+    }
+
+    /// The pad file is back after a start without it: the quit is not moved to START.
+    #[test]
+    fn a_quit_on_another_button_stays_there_once_the_pad_file_is_back() {
+        let (_dir, paths) = quit_on_7_taken_off("ra-quit-7-pad-back", false);
+        start(&paths, on());
+        std::fs::create_dir_all(&paths.joypads).unwrap();
+        std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), H700).unwrap();
+        assert_eq!(start_without_quick_quit(&paths), quit_on_7());
+    }
+
+    /// A quit on START is on START of whatever pad the next start finds, with Quick quit on before or not.
+    #[test]
+    fn a_quit_on_start_follows_the_pads_start() {
+        for quick_quit in [false, true] {
+            let (_dir, paths) = rocknix_card("ra-quit-other-pad");
+            start(&paths, Enabled { quick_quit, ..on() });
+            std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), H700.replace("input_start_btn = \"9\"", "input_start_btn = \"11\"")).unwrap();
+            assert_eq!(start_without_quick_quit(&paths), ("11".into(), QuitKeys::RetroArch, true), "{quick_quit}");
+        }
+    }
+
+    /// A config write that fails during a pad swap leaves the previous START record intact so the next writable start recovers.
+    #[test]
+    fn a_failed_config_write_during_a_pad_swap_recovers_on_the_next_start() {
+        for failed_quick_quit in [false, true] {
+            let (_dir, paths) = rocknix_card("ra-quit-swap-full");
+            assert_eq!(start_without_quick_quit(&paths), ("9".into(), QuitKeys::RetroArch, true), "{failed_quick_quit}");
+            std::fs::write(paths.joypads.join("H700 Gamepad.cfg"), H700.replace("input_start_btn = \"9\"", "input_start_btn = \"11\"")).unwrap();
+            crate::fsutil::card_refuses(&paths.retroarch_cfg, libc::ENOSPC);
+            assert!(prepare(&paths, Enabled { quick_quit: failed_quick_quit, ..on() }).is_err(), "{failed_quick_quit}");
+            crate::fsutil::card_works_again(&paths.retroarch_cfg);
+            for again in 0..2 {
+                assert_eq!(start_without_quick_quit(&paths), ("11".into(), QuitKeys::RetroArch, true), "{failed_quick_quit} {again}");
+            }
+        }
+    }
+
+    /// A kept file with the quit alone, or with a START no pad has: the quit comes back, and START isn't known.
+    #[test]
+    fn a_kept_file_without_a_usable_start_still_gives_the_quit_back() {
+        for start_line in ["", "input_start_btn = \"99\"\n", "input_start_btn = \"nul\"\n"] {
+            let (_dir, paths) = quit_on_7_taken_off("ra-quit-7-one-line", false);
+            std::fs::write(&paths.quit, format!("input_exit_emulator_btn = \"7\"\n{start_line}")).unwrap();
+            assert_eq!(start_without_quick_quit(&paths), ("7".into(), QuitKeys::RetroArch, true), "{start_line:?}");
+        }
     }
 }

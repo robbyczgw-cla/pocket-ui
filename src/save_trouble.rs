@@ -19,6 +19,15 @@ use std::path::Path;
 /// Where pocket-core leaves the kind of trouble while its game's save can't be written (tmpfs).
 pub const FILE: &str = "/tmp/pocket-core.save-trouble";
 
+/// [`FILE`]; host test runs (`POCKET_CORE_TEST`) keep theirs in their own temporary folder, as the command pipe.
+pub fn file() -> std::path::PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() {
+        std::env::temp_dir().join("pocket-core.save-trouble")
+    } else {
+        std::path::PathBuf::from(FILE)
+    }
+}
+
 /// Why the save didn't reach the card, as far as the player can do something about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Trouble {

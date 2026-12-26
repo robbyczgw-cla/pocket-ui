@@ -298,8 +298,42 @@ pub struct Store {
     on_received: Mutex<Option<Box<dyn Fn() + Send>>>,
     restore_blocked: AtomicBool,
     stopped: AtomicBool,
-    owned_elsewhere: Mutex<HashSet<String>>,
+    owned_elsewhere: Mutex<Owned>,
+    #[cfg(test)]
+    pub(super) owned_step: Mutex<Option<OwnedHook>>,
+    /// Called after each save read for another Pocket, before the next one and before the answer.
+    #[cfg(test)]
+    pub(super) read_step: Mutex<Option<ReadHook>>,
+    /// Called with the request's path once it was let in, before anything is looked up for its answer.
+    #[cfg(test)]
+    pub(super) ask_step: Mutex<Option<ReadHook>>,
 }
+
+/// The games another owner keeps (RomM save sync), and which list says so. The lists are numbered in the order they
+/// begin; the store is open while the newest one is the one applied. All of it under one lock: a list that ends late
+/// can neither put its games in nor open the store once a newer one has begun.
+#[derive(Default)]
+struct Owned {
+    keys: HashSet<String>,
+    newest: u64,
+    applied: u64,
+}
+
+/// Where a test holds a list up, both with the lock held.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OwnedStep {
+    /// `await_owned`: the new list has its number.
+    Begun,
+    /// `set_owned_if_newest`: the list is the newest, its games are not in yet.
+    Checked,
+}
+
+#[cfg(test)]
+pub(super) type OwnedHook = Arc<dyn Fn(OwnedStep) + Send + Sync>;
+
+#[cfg(test)]
+pub(super) type ReadHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn owned_keys<'a>(layout: &Layout, games: impl Iterator<Item = &'a Path>) -> HashSet<String> {
     let roots: Vec<PathBuf> = match layout.keyed() {
@@ -331,28 +365,112 @@ impl Store {
             on_received: Mutex::new(None),
             restore_blocked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
-            owned_elsewhere: Mutex::new(HashSet::new()),
+            owned_elsewhere: Mutex::new(Owned::default()),
+            #[cfg(test)]
+            owned_step: Mutex::new(None),
+            #[cfg(test)]
+            read_step: Mutex::new(None),
+            #[cfg(test)]
+            ask_step: Mutex::new(None),
         }
     }
 
-    pub fn set_owned_elsewhere(&self, keys: HashSet<String>) {
-        *self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+    fn owned(&self) -> std::sync::MutexGuard<'_, Owned> {
+        self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn set_owned_elsewhere_if(&self, keys: HashSet<String>, still: impl FnOnce() -> bool) {
-        let mut owned = self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner());
-        if still() {
-            *owned = keys;
+    #[cfg(test)]
+    fn at_owned_step(&self, step: OwnedStep) {
+        let hook = self.owned_step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(step);
         }
+    }
+
+    #[cfg(test)]
+    fn at_ask_step(&self, path: &str) {
+        let hook = self.ask_step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
+
+    /// The games another owner keeps, all at once (tests).
+    #[cfg(test)]
+    pub(super) fn set_owned_elsewhere(&self, keys: HashSet<String>) {
+        let list = self.await_owned();
+        assert!(self.set_owned_if_newest(list, keys));
+    }
+
+    /// A newer list of the games another owner keeps begins: from this step on nothing goes to or comes from another
+    /// Pocket until that list is in (`set_owned_if_newest`). Returns its number.
+    pub fn await_owned(&self) -> u64 {
+        let mut owned = self.owned();
+        owned.newest += 1;
+        #[cfg(test)]
+        self.at_owned_step(OwnedStep::Begun);
+        owned.newest
+    }
+
+    /// Puts `keys` in and opens the store when `list` is still the newest. False: a newer one has begun, nothing changed.
+    pub fn set_owned_if_newest(&self, list: u64, keys: HashSet<String>) -> bool {
+        let old = {
+            let mut owned = self.owned();
+            if owned.newest != list {
+                return false;
+            }
+            #[cfg(test)]
+            self.at_owned_step(OwnedStep::Checked);
+            owned.applied = list;
+            std::mem::replace(&mut owned.keys, keys)
+        };
+        // Up to 50 000 names: freed without the lock.
+        drop(old);
+        true
+    }
+
+    /// The newest list is not in yet: nothing moves.
+    pub fn owned_waiting(&self) -> bool {
+        let owned = self.owned();
+        owned.applied != owned.newest
+    }
+
+    /// The newest list's number: a different one after a sync means that the list changed under it.
+    pub fn owned_list(&self) -> u64 {
+        self.owned().newest
     }
 
     fn owned_by_another(&self, rel: &str) -> bool {
-        let owned = self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner());
-        !owned.is_empty() && owned.contains(&owned_key(rel))
+        let owned = self.owned();
+        !owned.keys.is_empty() && owned.keys.contains(&owned_key(rel))
     }
 
+    /// Nothing may go to or come from another Pocket now: a restore is unfinished, Pocket Sync is off, or the games
+    /// another owner keeps are not known yet.
     fn sync_blocked(&self) -> bool {
-        self.restore_blocked.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire)
+        self.restore_blocked.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) || self.owned_waiting()
+    }
+
+    /// Open since `list` (`owned_list`) was the newest: what was read meanwhile may still go to another Pocket. False
+    /// also when a newer list is in already: the reads before it went by the older one.
+    fn open_since(&self, list: u64) -> bool {
+        !self.sync_blocked() && self.owned_list() == list
+    }
+
+    /// Reads a save to answer another Pocket; None: closed since `list`, nothing read so far may go out.
+    fn probe_for_peer(&self, rel: &str, list: u64) -> Option<SaveProbe> {
+        if !self.open_since(list) {
+            return None;
+        }
+        let probe = self.probe_save(rel);
+        #[cfg(test)]
+        {
+            let hook = self.read_step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(hook) = hook {
+                hook(rel);
+            }
+        }
+        self.open_since(list).then_some(probe)
     }
 
     pub fn log(&self) -> Log {
@@ -1527,8 +1645,11 @@ type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
 fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, body: &[u8]) -> Answer {
     let store = &svc.store;
+    let list = store.owned_list();
     let restore_blocked = store.sync_blocked();
     let busy = (svc.busy)() || restore_blocked;
+    // Closed, or closed while the answer was read (`Store::open_since`): the other Pocket hears "busy" and nothing else.
+    let closed = || (423, vec![], b"saves can't go now".to_vec());
     let write = method != "GET";
     if write && busy {
         return (423, vec![], b"a game is running".to_vec());
@@ -1536,11 +1657,19 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
     match (method, path) {
         ("GET", "/challenge") => (200, vec![], b"ok".to_vec()),
         ("GET", "/index") => {
-            if busy {
+            let not_now = || {
                 let v = json!({"id": store.me.id, "name": store.me.name, "busy": true, "saves": []});
-                return (200, vec![], v.to_string().into_bytes());
+                (200, vec![], v.to_string().into_bytes())
+            };
+            if busy {
+                return not_now();
             }
-            match store.index_checked() {
+            let index = store.index_checked();
+            // Closed while it was read: what it holds is no answer.
+            if !store.open_since(list) {
+                return not_now();
+            }
+            match index {
                 Some(idx) => {
                     let v = json!({"id": store.me.id, "name": store.me.name, "busy": false,
                                    "saves": idx.iter().map(Entry::to_json).collect::<Vec<_>>()});
@@ -1560,7 +1689,7 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
             let req_rel = query(target, "rel");
             let req_crc = query(target, "crc").filter(|c| !c.is_empty()).and_then(|c| u32::from_str_radix(&c, 16).ok());
             let ext = query(target, "ext").unwrap_or_else(|| "srm".to_string());
-            if busy {
+            let not_now = || {
                 let v = json!({
                     "id": store.me.id,
                     "name": store.me.name,
@@ -1575,8 +1704,13 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                     "format": ext,
                     "save": null,
                 });
-                return (200, vec![], v.to_string().into_bytes());
+                (200, vec![], v.to_string().into_bytes())
+            };
+            if busy {
+                return not_now();
             }
+            #[cfg(test)]
+            store.at_ask_step(path);
             let crc_path = store.dir.join("crc-cache.json");
             let mut crcs = CrcCache::load(&crc_path);
             let before_crcs = crcs.clone();
@@ -1585,6 +1719,10 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
             });
             if crcs != before_crcs {
                 let _ = crcs.save(&crc_path);
+            }
+            // Closed while it was looked at: that comes first, whatever the look found.
+            if !store.open_since(list) {
+                return not_now();
             }
             let Some(gs) = inspected else {
                 return (409, vec![], b"record unavailable".to_vec());
@@ -1607,20 +1745,31 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                 "format": ext,
                 "save": save_json,
             });
+            if !store.open_since(list) {
+                return not_now();
+            }
             (200, vec![], v.to_string().into_bytes())
         }
         ("GET", "/file") => {
             if restore_blocked {
-                return (423, vec![], b"restore pending".to_vec());
+                return closed();
             }
             let Some(rel) = query(target, "rel") else { return (400, vec![], vec![]) };
-            if safe_rel(&rel).is_none() || store.owned_by_another(&rel) {
+            #[cfg(test)]
+            store.at_ask_step(path);
+            let refused = safe_rel(&rel).is_none() || store.owned_by_another(&rel);
+            // A game that became another owner's under this very request: the list changed, and that is "busy".
+            if !store.open_since(list) {
+                return closed();
+            }
+            if refused {
                 return (400, vec![], vec![]);
             }
-            match store.probe_save(&rel) {
-                SaveProbe::Present { bytes, mtime, .. } => (200, vec![("X-Pocket-Mtime", mtime.to_string())], bytes),
-                SaveProbe::Missing => (404, vec![], vec![]),
-                SaveProbe::Unreadable(_) => (500, vec![], b"unreadable".to_vec()),
+            match store.probe_for_peer(&rel, list) {
+                Some(SaveProbe::Present { bytes, mtime, .. }) => (200, vec![("X-Pocket-Mtime", mtime.to_string())], bytes),
+                Some(SaveProbe::Missing) => (404, vec![], vec![]),
+                Some(SaveProbe::Unreadable(_)) => (500, vec![], b"unreadable".to_vec()),
+                None => closed(),
             }
         }
         ("PUT", "/file") => {
@@ -1686,7 +1835,8 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
             let mut parts: Vec<Vec<u8>> = Vec::new();
             let mut total_bytes: usize = 0;
             for rel in rels.iter().take(MAX_BATCH) {
-                match store.probe_save(rel) {
+                let Some(probe) = store.probe_for_peer(rel, list) else { return closed() };
+                match probe {
                     SaveProbe::Present { bytes, mtime, .. } => {
                         if total_bytes > 0 && total_bytes.saturating_add(bytes.len()) > MAX_BUNDLE_PAYLOAD {
                             return (413, vec![], vec![]);
@@ -1702,7 +1852,12 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                 }
             }
             let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-            (200, vec![], bundle(&json!({"files": head}), &refs))
+            let answer = bundle(&json!({"files": head}), &refs);
+            // The whole bundle goes by one list, or none of it goes.
+            if !store.open_since(list) {
+                return closed();
+            }
+            (200, vec![], answer)
         }
         ("POST", "/offer") => {
             let (Some(rel), Some(e)) = (query(target, "rel"), entry_of(target, body)) else { return (400, vec![], vec![]) };
@@ -2125,7 +2280,10 @@ pub fn pair_expected(
 }
 
 pub fn sync_with(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Report, SyncError> {
-    let blocked = || busy() || store.sync_blocked();
+    // A new list of the games another owner keeps ends this sync, also when it is in at once: what was read and packed
+    // before it may hold a game that is no longer Pocket Sync's.
+    let list = store.owned_list();
+    let blocked = || busy() || !store.open_since(list);
     if blocked() {
         return Err(SyncError::Busy);
     }

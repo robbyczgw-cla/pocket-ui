@@ -914,3 +914,9 @@ impl Request {
 pub fn set_framebuffer(name: u32) {
     FBO.store(name, Ordering::Relaxed);
 }
+
+/// A GLES 3 core with depth and stencil, drawing bottom-up, without callbacks (the tests of `brick_gles`).
+#[cfg(all(test, feature = "brick"))]
+pub(crate) fn test_request() -> Request {
+    Request { api: Api::Gles(3, 0), depth: true, stencil: true, bottom_left_origin: true, context_reset: None, context_destroy: None }
+}

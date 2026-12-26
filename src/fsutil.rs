@@ -1060,6 +1060,83 @@ pub struct DirId {
     pub ino: u64,
 }
 
+/// An exclusive `flock(2)` on an open file, let go when this is dropped (or the process ends). It derefs to the file.
+///
+/// The lock belongs to the open file description, not to one descriptor: a helper another thread is just starting holds a
+/// copy between its `fork` and its `exec` (close-on-exec only acts at the `exec`), and closing the file here would leave
+/// the lock taken until then. The next non-blocking try would find it busy though its owner is done. So the drop unlocks
+/// first, and every `flock` that ends with a value goes through here.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct FlockGuard(File);
+
+#[cfg(unix)]
+impl FlockGuard {
+    /// The lock on `file`, waiting for whoever holds it.
+    pub fn wait(file: File) -> io::Result<FlockGuard> {
+        while !flock_once(&file, libc::LOCK_EX)? {}
+        Ok(FlockGuard(file))
+    }
+
+    /// The lock on `file` if nobody holds it now; `Ok(None)` when it is busy.
+    pub fn try_lock(file: File) -> io::Result<Option<FlockGuard>> {
+        Ok(flock_once(&file, libc::LOCK_EX | libc::LOCK_NB)?.then(|| FlockGuard(file)))
+    }
+
+    /// The lock on `file`, asked for again every `every` until `give_up` says so (`Ok(None)`).
+    pub fn poll(file: File, every: std::time::Duration, mut give_up: impl FnMut() -> bool) -> io::Result<Option<FlockGuard>> {
+        while !flock_once(&file, libc::LOCK_EX | libc::LOCK_NB)? {
+            if give_up() {
+                return Ok(None);
+            }
+            std::thread::sleep(every);
+        }
+        Ok(Some(FlockGuard(file)))
+    }
+}
+
+/// One `flock(2)` call, again after a signal: true with the lock, false when it is busy (`LOCK_NB`).
+#[cfg(unix)]
+fn flock_once(file: &File, op: libc::c_int) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: flock on a descriptor `file` keeps open.
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            return Ok(true);
+        }
+        let e = io::Error::last_os_error();
+        match e.kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::WouldBlock => return Ok(false),
+            _ => return Err(e),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is open until the file itself drops, after this body.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::Deref for FlockGuard {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::DerefMut for FlockGuard {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
 /// Handle-relative filesystem operations (`*at` syscalls) bound to verified directory descriptors.
 ///
 /// Every traversal resolves one normal component at a time with `O_NOFOLLOW`, so symlinks in any
@@ -1429,10 +1506,8 @@ pub mod dirfd {
         PublishedTempLeftBehind(io::Error),
     }
 
-    /// Advisory exclusive lock held on a file descriptor inside a verified directory.
-    pub struct FileLock {
-        _file: File,
-    }
+    /// Advisory exclusive lock on a file inside a verified directory.
+    pub use super::FlockGuard as FileLock;
 
     /// Open directory descriptor used to anchor every descendant operation safely.
     pub struct DirFd {
@@ -2209,21 +2284,10 @@ pub mod dirfd {
             }
             // SAFETY: raw is a fresh open descriptor owned by File.
             let file = unsafe { File::from_raw_fd(raw) };
-            let flags = if nonblocking { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
-            loop {
-                // SAFETY: file.as_raw_fd() is an open descriptor.
-                if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
-                    return Ok(FileLock { _file: file });
-                }
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "held by another writer"));
-                }
-                return Err(e);
+            if !nonblocking {
+                return FileLock::wait(file);
             }
+            FileLock::try_lock(file)?.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "held by another writer"))
         }
 
         /// Flushes directory metadata to storage, using checked `syncfs(2)` when the filesystem does
@@ -2519,6 +2583,37 @@ mod tests {
     }
     use crate::testutil::TestDir;
     use std::time::Duration;
+
+    /// A program another thread is starting holds a copy of every open file until its `exec`. A lock let go of is free at
+    /// once all the same, whichever way it was taken.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_lock_is_free_once_its_guard_is_gone_though_a_starting_program_holds_the_file() {
+        let d = TestDir::new("flock-guard");
+        let path = d.join("lock");
+        let open = || fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
+        let dir = dirfd::DirFd::open_root_no_follow(&d).unwrap();
+        let name = std::ffi::OsStr::new("lock");
+        let ways: [(&str, &dyn Fn() -> FlockGuard); 5] = [
+            ("wait", &|| FlockGuard::wait(open()).unwrap()),
+            ("try_lock", &|| FlockGuard::try_lock(open()).unwrap().expect("free")),
+            ("poll", &|| FlockGuard::poll(open(), Duration::from_millis(1), || true).unwrap().expect("free")),
+            ("in a folder", &|| dir.try_flock_exclusive(name).unwrap()),
+            ("in a folder, waiting", &|| dir.flock_exclusive(name).unwrap()),
+        ];
+        for (way, take) in ways {
+            let guard = take();
+            let inherited = guard.try_clone().unwrap();
+            assert!(FlockGuard::try_lock(open()).unwrap().is_none(), "{way}: held");
+            assert_eq!(dir.try_flock_exclusive(name).unwrap_err().kind(), io::ErrorKind::WouldBlock, "{way}: held");
+            let mut asked = 0;
+            let given_up = FlockGuard::poll(open(), Duration::from_millis(1), || { asked += 1; asked == 3 }).unwrap();
+            assert!(given_up.is_none() && asked == 3, "{way}: asked again until told to stop");
+            drop(guard);
+            assert!(FlockGuard::try_lock(open()).unwrap().is_some(), "{way}: free again");
+            drop(inherited);
+        }
+    }
 
     #[test]
     fn r36s_test7_a_flash_write_restores_the_read_only_mount_even_on_failure() {

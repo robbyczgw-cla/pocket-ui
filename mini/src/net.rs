@@ -149,7 +149,7 @@ pub fn allium_switch(allium_base: &Path) -> Option<bool> {
     Some(v.get("wifi").and_then(|w| w.as_bool()).unwrap_or(false))
 }
 
-pub fn radio_lock(base: &Path) -> Result<std::fs::File, String> {
+pub fn radio_lock(base: &Path) -> Result<crate::core::saves::FlockGuard, String> {
     crate::core::saves::lock_exclusive(&base.join(".mini-radio-lock")).map_err(|_| "Wi-Fi is busy".into())
 }
 
@@ -157,7 +157,7 @@ pub fn radio_lock(base: &Path) -> Result<std::fs::File, String> {
 pub trait Runner {
     /// Starts `scripts` one after the other in the background (they take seconds: `wifi-on.sh` waits for the chip).
     fn run(&self, scripts: Vec<std::path::PathBuf>);
-    fn run_locked(&self, scripts: Vec<std::path::PathBuf>, _lock: std::fs::File) {
+    fn run_locked(&self, scripts: Vec<std::path::PathBuf>, _lock: crate::core::saves::FlockGuard) {
         self.run(scripts);
     }
 }
@@ -166,7 +166,7 @@ pub trait Runner {
 pub struct Shell;
 
 impl Runner for Shell {
-    fn run_locked(&self, scripts: Vec<std::path::PathBuf>, lock: std::fs::File) {
+    fn run_locked(&self, scripts: Vec<std::path::PathBuf>, lock: crate::core::saves::FlockGuard) {
         let _ = std::thread::Builder::new().name("wifi-toggle".into()).stack_size(96 * 1024).spawn(move || {
             run_scripts_sync(&scripts);
             drop(lock);

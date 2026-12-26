@@ -57,13 +57,13 @@ title = "God of War: Chains of Olympus"
 serials = ["UCUS98653", "UCES00842", "UCJS10081"]
 titles = ["chains of olympus", "god of war chains of olympus"]
 summary = "Keeps heavy action scenes responsive on compact handhelds."
-why = "One of the heaviest PSP games; auto frameskip and aggressive effect scaling keep audio and controls responsive on Low-tier chips while leaving Mid and up untouched."
+why = "One of the heaviest PSP games; aggressive effect scaling keeps audio and controls responsive on Low-tier chips while leaving Mid and up untouched."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "god-of-war-ghost-of-sparta"
@@ -71,13 +71,13 @@ title = "God of War: Ghost of Sparta"
 serials = ["UCUS98737", "UCES01401", "UCJS10114"]
 titles = ["ghost of sparta", "god of war ghost of sparta"]
 summary = "Keeps demanding battles smooth on compact handhelds."
-why = "Ghost of Sparta pushes PSP hardware to its limit; auto frameskip and lighter effect buffers keep it playable on Low-tier chips."
+why = "Ghost of Sparta pushes PSP hardware to its limit; lighter effect buffers keep it playable on Low-tier chips."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "wipeout-pure"
@@ -85,13 +85,13 @@ title = "WipEout Pure"
 serials = ["UCUS98612", "UCES00001", "UCJS10007"]
 titles = ["wipeout pure"]
 summary = "Keeps fast anti-gravity racing steady on compact handhelds."
-why = "Light frameskip and aggressive effect downscaling prevent audio crackle on Low-tier handhelds."
+why = "Aggressive effect downscaling prevents audio crackle on Low-tier handhelds."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "wipeout-pulse"
@@ -99,13 +99,13 @@ title = "WipEout Pulse"
 serials = ["UCUS98712", "UCES00465"]
 titles = ["wipeout pulse"]
 summary = "Keeps high-speed tracks smooth on compact handhelds."
-why = "Dynamic bloom and track reflections benefit from lighter effect scaling and auto frameskip on Low-tier chips."
+why = "Dynamic bloom and track reflections benefit from lighter effect scaling on Low-tier chips."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "outrun-2006"
@@ -113,13 +113,13 @@ title = "OutRun 2006: Coast 2 Coast"
 serials = ["ULUS10064", "ULES00262"]
 titles = ["outrun 2006", "outrun 2006 coast 2 coast"]
 summary = "Steadies arcade driving speed on compact handhelds."
-why = "Auto frameskip and lighter effect rendering keep highway drifts responsive on Low-tier handhelds."
+why = "Lighter effect rendering keeps highway drifts responsive on Low-tier handhelds."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive" }
 
 [[profile]]
 id = "ridge-racer-psp"
@@ -141,13 +141,13 @@ title = "Tekken 6"
 serials = ["ULUS10466", "ULES01376", "ULJS00253"]
 titles = ["tekken 6"]
 summary = "Keeps fighting timing responsive on compact handhelds."
-why = "Auto frameskip and aggressive effect downscaling keep arena fights smooth on Low-tier chips."
+why = "Aggressive effect downscaling keeps arena fights smooth on Low-tier chips."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "gta-vice-city-stories"
@@ -155,13 +155,13 @@ title = "Grand Theft Auto: Vice City Stories"
 serials = ["ULUS10160", "ULES00502", "ULJM05297"]
 titles = ["vice city stories", "grand theft auto vice city stories"]
 summary = "Keeps open-world driving smooth on compact handhelds."
-why = "Auto frameskip and lighter post-processing prevent city slowdowns on Low-tier handhelds."
+why = "Lighter post-processing prevents city slowdowns on Low-tier handhelds."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "gta-liberty-city-stories"
@@ -169,13 +169,13 @@ title = "Grand Theft Auto: Liberty City Stories"
 serials = ["ULUS10041", "ULES00151", "ULJM05255"]
 titles = ["liberty city stories", "grand theft auto liberty city stories"]
 summary = "Steadies open-city speed on compact handhelds."
-why = "Auto frameskip and aggressive effect scaling keep street driving smooth on Low-tier chips."
+why = "Aggressive effect scaling keeps street driving smooth on Low-tier chips."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "burnout-legends"
@@ -183,13 +183,13 @@ title = "Burnout Legends"
 serials = ["ULUS10025", "ULES00125", "ULJM05049"]
 titles = ["burnout legends"]
 summary = "Keeps crashes and traffic smooth on compact handhelds."
-why = "Aggressive effect scaling and auto frameskip prevent drops during heavy crash sparks on Low-tier hardware."
+why = "Aggressive effect scaling prevents drops during heavy crash sparks on Low-tier hardware."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive" }
 
 [[profile]]
 id = "midnight-club-3-dub-edition"
@@ -197,13 +197,13 @@ title = "Midnight Club 3: DUB Edition"
 serials = ["ULUS10021", "ULES00108"]
 titles = ["midnight club 3", "midnight club 3 dub edition"]
 summary = "Steadies night racing on compact handhelds."
-why = "One of the heaviest PSP racers; auto frameskip and lighter effects keep audio and handling steady on Low-tier chips."
+why = "One of the heaviest PSP racers; lighter effects keep audio and handling steady on Low-tier chips."
 source = "PPSSPP handheld performance guide"
 
 [[profile.rule]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_auto_frameskip" = "enabled", "ppsspp_frameskip" = "1", "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
+options = { "ppsspp_lower_resolution_for_effects" = "Aggressive", "ppsspp_spline_quality" = "Low" }
 
 [[profile]]
 id = "monster-hunter-freedom-unite"

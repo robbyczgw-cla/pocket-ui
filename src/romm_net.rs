@@ -32,6 +32,12 @@ impl Answer {
 pub trait Net: Send + Sync {
     /// One request: `json` is sent as the body (a POST), `token` as `Authorization: Bearer`.
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer;
+    /// Whether the server's name in `url` can be found now: offline it can't, and nothing would be sent. Blocks for as long
+    /// as the system looks for it.
+    fn resolves(&self, url: &str) -> bool {
+        let _ = url;
+        true
+    }
     /// Appends `url`'s bytes to `part` from its current length (a range request), calling `progress` with the part's
     /// length as it grows. `size`: what the whole file should be (0: unknown). Ends early when `stop` is set.
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched;
@@ -181,7 +187,21 @@ impl Default for Curl {
     }
 }
 
+/// The system's look-up of the server's name in `url` ([`Net::resolves`]).
+fn name_resolves(url: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let server = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let server = server.rsplit_once('@').map_or(server, |(_, s)| s);
+    let found = if server.contains(':') { server.to_socket_addrs() } else { (server, 443).to_socket_addrs() };
+    found.is_ok_and(|mut addresses| addresses.next().is_some())
+}
+
 impl Net for Curl {
+    fn resolves(&self, url: &str) -> bool {
+        name_resolves(url)
+    }
+
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
         use std::process::{Command, Stdio};
         let mut cmd = Command::new("curl");
@@ -703,6 +723,10 @@ pub struct AndroidNet {
 
 #[cfg(target_os = "android")]
 impl Net for AndroidNet {
+    fn resolves(&self, url: &str) -> bool {
+        name_resolves(url)
+    }
+
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
         if url.starts_with("http://") {
             return self.plain.call(method, url, token, json);
@@ -782,6 +806,14 @@ impl Net for AndroidNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_servers_name_is_looked_up_without_a_request() {
+        for url in ["https://127.0.0.1/api2", "http://127.0.0.1:8080", "https://user@127.0.0.1"] {
+            assert!(name_resolves(url), "{url}");
+        }
+        assert!(!name_resolves("https://nothing.invalid/api2"));
+    }
 
     #[test]
     fn the_token_goes_through_stdin_quoted() {

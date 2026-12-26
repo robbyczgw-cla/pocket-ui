@@ -1795,6 +1795,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X로 일시정지된 게임 화면을 크게 봐요.
 B goes back to the game.	B로 게임으로 돌아가요.
+Quick quit	빠른 종료
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START로 게임을 바로 종료해요.
+It saves just like Quit in the pause menu.	저장은 일시정지 메뉴의 종료와 똑같이 해요.
+Press once to quit. RetroArch saves your spot for Continue.	한 번 누르면 게임이 끝나고 RetroArch가 계속하기 순간을 저장해요.
+Quit the game, once Quick quit is on in Options › Shortcuts.	게임 종료(옵션 › 단축키에서 빠른 종료를 켰을 때).
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y로 꺼짐, FPS, FPS + 센서,
 and Pixel Path, until you quit or change Over the game.	Pixel Path 순으로 전환해요 (종료 또는 오버레이 변경 전까지).
 Settings you rarely need.	거의 바꿀 일 없는 설정이에요.
@@ -4163,6 +4169,7 @@ Connected to {s}. Press B to go back.	{s}에 연결됐어요. 돌아가려면 B�
 Choose your ROM folder	ROM 폴더 선택
 Show games	게임 보기
 Clear filters	필터 초기화
+All filters cleared	모든 필터를 초기화했어요
 X Info	X 정보
 A Play	A 플레이
 Save · Slot {n}	저장 · 슬롯 {n}

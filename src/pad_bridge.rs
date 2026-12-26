@@ -203,13 +203,13 @@ fn sdl_mappings(base: u16) -> String {
 
 /// A frozen standalone keeps its devices. Another game must get different SDL IDs, so its
 /// whitelist cannot accidentally select the frozen game's seats. Locks survive SIGKILL safely.
-fn id_group() -> std::io::Result<(u16, std::fs::File)> {
+fn id_group() -> std::io::Result<(u16, crate::fsutil::FlockGuard)> {
     use std::os::unix::fs::OpenOptionsExt;
     for offset in 0..16383u32 {
         let group = (std::process::id() + offset) % 16383;
         let base = (group * 4 + 1) as u16;
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(format!("/tmp/pocket-controller-id-{base}.lock"))?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { return Ok((base, file)); }
+        if let Ok(Some(lock)) = crate::fsutil::FlockGuard::try_lock(file) { return Ok((base, lock)); }
     }
     Err(std::io::Error::other("no free controller bridge IDs"))
 }
@@ -325,7 +325,7 @@ pub fn run(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path) 
 }
 
 /// The four uinput seats of one game, their id group and its lock (`id_group`), with every event node present.
-fn seats() -> std::io::Result<(u16, std::fs::File, Vec<VirtualDevice>)> {
+fn seats() -> std::io::Result<(u16, crate::fsutil::FlockGuard, Vec<VirtualDevice>)> {
     let (base, ids) = id_group()?;
     eprintln!("controller bridge: ids {base}..{}", base + MAX as u16 - 1);
     let mut devices: Vec<_> = (0..MAX).map(|p| device_id(base + p as u16)).collect::<std::io::Result<_>>()?;
@@ -465,7 +465,7 @@ fn run_bridged(
     args: &[std::ffi::OsString],
     data: &Path,
     base: u16,
-    _ids: std::fs::File,
+    _ids: crate::fsutil::FlockGuard,
     mut devices: Vec<VirtualDevice>,
     mut port: Option<Port>,
 ) -> std::io::Result<i32> {

@@ -317,3 +317,95 @@ fn a_system_or_no_game_keeps_the_desk_below() {
     let none = shot(tmp.path(), stub.as_ref(), "second:box:none", size, &e);
     assert!(none.seen.contains("Choose a game: its console shows here."), "no game: the line\n{}", none.seen);
 }
+
+/// A game nothing on the card tells of: RomM's description and the account's achievements are all its back can say. With
+/// `achievements`, the account and the game's tally are there too.
+fn quiet_harbor(tmp: &Path, achievements: bool) {
+    use pocket_ui::achievements::{account::Account, snapshot::Summary};
+    let data = tmp.join("data");
+    let rom = tmp.join("roms/snes/Quiet Harbor (World).sfc");
+    std::fs::write(&rom, "x").unwrap();
+    let romm = data.join("romm");
+    std::fs::create_dir_all(&romm).unwrap();
+    std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam"}"#).unwrap();
+    std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+    std::fs::write(
+        romm.join("catalog.json"),
+        r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":7,"system":"snes","file":"Quiet Harbor (World).sfc","name":"Quiet Harbor","size":1,"summary":"A lighthouse keeper counts the boats that come home before the storm."}]}"#,
+    )
+    .unwrap();
+    if achievements {
+        Account { username: "sam".into(), token: "sample".into(), ..Account::default() }.save(&data).unwrap();
+        Summary { game_id: 9, title: "Quiet Harbor".into(), hash: String::new(), total: 40, unlocked: 12, updated: FIXTURE_NOW.parse().unwrap() }
+            .save_for(&data, Some("sam"), "snes", &rom);
+    }
+}
+
+/// How often the box's pictures were made after `step` (`box late: <step> makes <n>`).
+fn made(shot: &Shot, step: &str) -> u32 {
+    let line = shot.out.lines().find_map(|l| l.strip_prefix(&format!("box late: {step} makes ")));
+    line.unwrap_or_else(|| panic!("no step {step}:\n{}", shot.out)).trim().parse().unwrap()
+}
+
+/// The box's back when the achievements and RomM's description are read later than it is painted (`startup::Later`): it
+/// is there at once without them, and once they come it says them by itself, exactly as if they had been there from the
+/// start. Its pictures are made once more for that, never during a turn, and not at all where a scan is the back. The same
+/// for the box below and for Spin the box.
+#[test]
+fn late_facts_reach_the_back_below() {
+    let (size, dpi) = PANELS[0];
+    let below = android(dpi);
+    let below = envs(&below);
+    for (state, base) in [("second:box-late", below), ("spin-late", vec![])] {
+        for achievements in [false, true] {
+            let tmp = library();
+            quiet_harbor(tmp.path(), achievements);
+            let stub = wayland(tmp.path());
+            let at = format!("{state}, achievements {achievements}");
+            let run = |how: &str, held: bool| {
+                let go = tempfile::tempdir().unwrap();
+                let (until, trace) = (format!("until:{}", go.path().display()), go.path().join("trace").display().to_string());
+                let mut e = base.clone();
+                if held {
+                    e.push(("POCKETUI_TEST_LATER", &until));
+                    e.push(("POCKETUI_TRACE", &trace));
+                }
+                let s = shot(tmp.path(), stub.as_ref(), &format!("{state}:snes:quiet harbor{how}"), size, &e);
+                (s, std::fs::read_to_string(go.path().join("trace")).unwrap_or_default())
+            };
+            // All there from the start: what the back must say in the end.
+            let (all, _) = run("", false);
+            let (bare, _) = run(":held", true);
+            assert!(all.differs(&bare) > 0.002, "{at}: the back says more with the facts ({:.4})\nwith: {}\nwithout: {}", all.differs(&bare), all.seen, bare.seen);
+            let (late, trace) = run("", true);
+            assert_eq!(late.differs(&all), 0.0, "{at}: the facts that came late stand on the back as if they had been there");
+            assert_eq!((made(&late, "before"), made(&late, "after")), (1, 2), "{at}: made again once\n{}", late.out);
+            if state.starts_with("second") {
+                assert!(trace.contains("second-ask"), "{at}: the lower screen is asked for its frame\n{trace}");
+            }
+            // While a finger turns it the pictures stay; at rest it says the new facts.
+            let (turned, _) = run(":turning", true);
+            assert_eq!((made(&turned, "before"), made(&turned, "turning"), made(&turned, "after")), (1, 1, 2), "{at}: never made during a turn\n{}", turned.out);
+            assert_eq!(turned.differs(&all), 0.0, "{at}: at rest it says what came during the turn");
+        }
+        // A scanned back says nothing of ours: its pictures stay.
+        let tmp = library();
+        quiet_harbor(tmp.path(), true);
+        let settings = tmp.path().join("data/settings.json");
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        json["screenscraper"] = true.into();
+        json["screenscraper_backs"] = true.into();
+        std::fs::write(&settings, json.to_string()).unwrap();
+        write_cover(tmp.path());
+        let scan = tmp.path().join("data/boxbacks/snes/Quiet Harbor (World).png");
+        std::fs::create_dir_all(scan.parent().unwrap()).unwrap();
+        std::fs::copy(tmp.path().join("data/covers/snes/Secret of Mana (USA).png"), &scan).unwrap();
+        let stub = wayland(tmp.path());
+        let go = tempfile::tempdir().unwrap();
+        let until = format!("until:{}", go.path().display());
+        let mut e = base.clone();
+        e.push(("POCKETUI_TEST_LATER", &until));
+        let scanned = shot(tmp.path(), stub.as_ref(), &format!("{state}:snes:quiet harbor"), size, &e);
+        assert_eq!((made(&scanned, "before"), made(&scanned, "after")), (1, 1), "{state}: a scan stays as it is\n{}", scanned.out);
+    }
+}

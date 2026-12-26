@@ -762,12 +762,13 @@ impl App {
     }
 
     /// The buttons whose release or repeat does something of its own: HOME, START and SELECT (their taps), X on the shelf
-    /// (its tap opens the details, its hold the box: `box_key`), and navigation directions while a UI screen is in front.
-    /// Raw gameplay inputs while a game runs unpaused stay out of `press_pages`.
+    /// (its tap opens the details, its hold the box: `box_key`), Y on the Lens (its tap clears a filter, its hold all of them:
+    /// `curator_page::ClearKey`), and navigation directions while a UI screen is in front. Raw gameplay inputs while a game
+    /// runs unpaused stay out of `press_pages`.
     fn press_matters(&self, button: pocket_ui::pad::Button) -> bool {
         use pocket_ui::pad::Button::*;
         let in_ui = self.running.is_none() || self.menu.is_some() || self.switcher.is_some() || self.settings_page.is_some();
-        matches!(button, Mode | Start | Select) || (in_ui && matches!(button, North | Up | Down | Left | Right | L1 | R1 | L2 | R2))
+        matches!(button, Mode | Start | Select) || (in_ui && matches!(button, North | West | Up | Down | Left | Right | L1 | R1 | L2 | R2))
     }
 
     /// One rule for releases: a button's release counts on the page that saw its press. A press notes its page; a
@@ -805,6 +806,7 @@ impl App {
             Start => self.start_tap.disarm(),
             Select => self.select_key.disarm(),
             North => self.box_key.disarm(),
+            West => self.curator.clear_key.disarm(),
             _ => {}
         }
         if self.held.is_some_and(|(b, _)| b == button) {

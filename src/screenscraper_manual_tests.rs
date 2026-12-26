@@ -9,7 +9,7 @@ use std::sync::Mutex;
 const BASE: &str = "https://api.screenscraper.test/api2";
 
 fn m(kind: &str, region: &str) -> Media {
-    Media { kind: kind.into(), region: region.into(), format: "pdf".into() }
+    Media { kind: kind.into(), region: region.into(), support: None, format: "pdf".into() }
 }
 
 #[test]
@@ -21,6 +21,61 @@ fn the_players_language_comes_first_then_the_files_region_then_any() {
     assert_eq!(pick(&medias, "es", &[], "Game (Japan)", &|_| false).unwrap().region, "jp", "no Spanish one: the file's");
     assert_eq!(pick(&[m("manuel", "fr")], "en", &[], "Game", &|_| false).unwrap().region, "fr", "any, rather than none");
     assert_eq!(pick(&[m("box-2D", "us")], "en", &[], "Game", &|_| false), None, "no manual: none");
+}
+
+/// The language decides before the number, which only tells two of one region apart; the same for maps.
+#[test]
+fn a_manual_or_map_in_the_players_language_is_taken_whatever_its_number() {
+    let n = |kind: &str, region: &str, support: Option<u32>| Media { kind: kind.into(), region: region.into(), support, format: "pdf".into() };
+    for kind in ["manuel", "maps"] {
+        let first = |medias: &[Media], lang: &str, stem: &str| {
+            let got = if kind == "maps" { pick_map(medias, lang, &[], stem) } else { pick(medias, lang, &[], stem, &|_| false) };
+            got.map(Media::asked_as).unwrap()
+        };
+        let set = [n(kind, "us", Some(1)), n(kind, "de", Some(2)), n(kind, "de", Some(3)), n(kind, "eu", None)];
+        assert_eq!(first(&set, "de", "Game (USA)"), format!("{kind}(de)[2]"), "German before disc 1's American one");
+        assert_eq!(first(&set, "en", "Game (USA)"), format!("{kind}(us)[1]"));
+        assert_eq!(first(&set, "en", "Game (Europe)"), format!("{kind}(eu)"));
+        let plain = [n(kind, "us", None), n(kind, "de", Some(2))];
+        assert_eq!(first(&plain, "de", "Game (USA)"), format!("{kind}(de)[2]"), "nor before one without a number");
+        assert_eq!(first(&[n(kind, "us", Some(2)), n(kind, "us", None)], "de", "Game"), format!("{kind}(us)"), "one region: without a number first");
+        assert_eq!(first(&[n(kind, "", None)], "de", "Game"), kind, "no region, no empty brackets");
+        assert_eq!(first(&[n(kind, "", Some(1))], "de", "Game"), format!("{kind}[1]"));
+    }
+}
+
+/// A manual ScreenScraper lists without a region is still without one after the index was on the card, is asked for by its
+/// type alone and opens from the card.
+#[test]
+fn a_manual_of_no_region_is_asked_for_and_kept_without_one() {
+    let t = TestDir::new("manual-no-region");
+    let data = t.join("data");
+    let rom = t.join("roms/snes/Game.sfc");
+    let mut index = Index::default();
+    index.set("Game", &Identity { crc: 1, size: 1, alt: None, name: String::new() }, Entry::Found { game: 5, system: 0, medias: vec![m("manuel", "")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
+    index.save(&data, "snes").unwrap();
+    let (sys, game, media) = available(&data, "snes", &rom, "de").unwrap();
+    let net = Pdf::new(vec![(200, crate::manual_pdf::tests::scans(&[(20, 20, [9, 9, 9])]))]);
+    let mut client = Client::new(&net, &NoWait, BASE, dev(), None).unwrap();
+    client.keep_day(&data);
+    assert_eq!(client.manual(sys, game, &media, &dir_of(&data, "snes", &rom, &media.region), &|| false, &|_| {}), Ok(Fetched::Saved(1)));
+    assert!(net.asked.lock().unwrap()[0].ends_with("&media=manuel"));
+    assert!(matches!(open(&net, &data, "snes", &rom, "de", false, &|| false, &|_| {}), Opened::Pages(p) if p.len() == 1));
+}
+
+/// The American manual is on the card and a German one is listed since: without a network the one on the card opens.
+#[test]
+fn a_manual_on_the_card_opens_while_a_better_one_cant_be_had() {
+    let t = TestDir::new("manual-better");
+    let data = t.join("data");
+    let rom = t.join("roms/snes/Game (USA).sfc");
+    let mut index = Index::default();
+    index.set("Game (USA)", &Identity { crc: 1, size: 1, alt: None, name: String::new() }, Entry::Found { game: 5, system: 0, medias: vec![m("manuel", "de"), m("manuel", "us")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
+    index.save(&data, "snes").unwrap();
+    let net = Pdf::new(Vec::new());
+    assert_eq!(open(&net, &data, "snes", &rom, "de", false, &|| false, &|_| {}), Opened::Offline, "none on the card");
+    save_pages(&crate::manual_pdf::tests::scans(&[(20, 20, [9, 9, 9]), (20, 20, [9, 9, 9])]), &dir_of(&data, "snes", &rom, "us")).unwrap();
+    assert!(matches!(open(&net, &data, "snes", &rom, "de", false, &|| false, &|_| {}), Opened::Pages(p) if p.len() == 2));
 }
 
 struct Pdf {
@@ -144,7 +199,7 @@ fn an_unreadable_manual_is_marked_and_its_row_goes() {
     let rom = t.join("roms/snes/Game.sfc");
     let mut index = Index::default();
     let id = Identity { crc: 1, size: 1, alt: None, name: String::new() };
-    index.set("Game", &id, Entry::Found { game: 9, system: 0, medias: vec![m("manuel", "us")], rom_regions: vec![], series: Series::default() });
+    index.set("Game", &id, Entry::Found { game: 9, system: 0, medias: vec![m("manuel", "us")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
     index.save(&data, "snes").unwrap();
     assert_eq!(listed(&data, "snes").len(), 1);
     let text = b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /Resources << /Font << >> >> >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
@@ -252,8 +307,8 @@ fn the_index_says_whether_a_game_has_one_without_a_request() {
     let other = t.join("roms/snes/Other.sfc");
     let mut index = Index::default();
     let id = |crc| Identity { crc, size: 10, alt: None, name: String::new() };
-    index.set("Super Game (Europe)", &id(1), Entry::Found { game: 77, system: 0, medias: vec![m("box-2D", "eu"), m("manuel", "us"), m("manuel", "de")], rom_regions: vec![], series: Series::default() });
-    index.set("Other", &id(2), Entry::Found { game: 78, system: 0, medias: vec![m("box-2D", "eu")], rom_regions: vec![], series: Series::default() });
+    index.set("Super Game (Europe)", &id(1), Entry::Found { game: 77, system: 0, medias: vec![m("box-2D", "eu"), m("manuel", "us"), m("manuel", "de")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
+    index.set("Other", &id(2), Entry::Found { game: 78, system: 0, medias: vec![m("box-2D", "eu")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
     index.save(&data, "snes").unwrap();
     assert_eq!(available(&data, "snes", &rom, "de"), Some((4, 77, m("manuel", "de"))));
     assert_eq!(available(&data, "snes", &rom, "en").map(|a| a.2.region), Some("us".into()));
@@ -337,7 +392,7 @@ fn opening_takes_the_card_first_and_needs_the_network_only_to_fetch() {
     let data = t.join("data");
     let rom = t.join("roms/snes/Game (USA).sfc");
     let mut index = Index::default();
-    index.set("Game (USA)", &Identity { crc: 1, size: 1, alt: None, name: String::new() }, Entry::Found { game: 5, system: 0, medias: vec![m("manuel", "us")], rom_regions: vec![], series: Series::default() });
+    index.set("Game (USA)", &Identity { crc: 1, size: 1, alt: None, name: String::new() }, Entry::Found { game: 5, system: 0, medias: vec![m("manuel", "us")], rom_regions: vec![], rom_support: RomSupport::Disc(0), series: Series::default() });
     index.save(&data, "snes").unwrap();
     let net = Pdf::new(Vec::new());
     assert_eq!(open(&net, &data, "snes", &rom, "en", false, &|| false, &|_| {}), Opened::Offline);

@@ -239,7 +239,7 @@ fn a_game_whose_saves_romm_owns_is_left_out_both_ways() {
     a.write("gba/Golden Sun.rtc", b"A's clock");
     b.write("gba/Golden Sun.srm", b"B's run");
     a.write("gb/Tetris.srm", b"tetris");
-    a.store.set_owned_elsewhere(["gba/golden sun".to_string()].into_iter().collect());
+    a.store.set_owned_elsewhere(golden_sun());
     assert_eq!(owned_key("GBA/Golden Sun.SRM"), "gba/golden sun");
     let r = a.sync(&b).unwrap();
     assert_eq!(r.sent, ["gb/Tetris.srm"], "only the game Pocket Sync owns: {r:?}");
@@ -260,10 +260,351 @@ fn a_local_restore_of_a_game_romm_owns_books_nothing_and_never_fails() {
     let a = Pocket::new("A");
     a.write("gba/Golden Sun.gba", b"gs rom");
     a.write("gba/Golden Sun.srm", b"restored");
-    a.store.set_owned_elsewhere(["gba/golden sun".to_string()].into_iter().collect());
+    a.store.set_owned_elsewhere(golden_sun());
     let file = a.roms.join("gba/Golden Sun.srm");
     let r: Result<(), String> = a.store.run_local_restore(&[file.as_path()], || "conflict".to_string(), |e| e, || false, |commit| commit());
     assert_eq!(r, Ok(()));
+}
+
+fn golden_sun() -> HashSet<String> {
+    ["gba/golden sun".to_string()].into_iter().collect()
+}
+
+/// Two paired Pockets with Golden Sun played on both and Tetris on A.
+fn golden_sun_and_tetris() -> (Pocket, Pocket) {
+    let (a, b) = (Pocket::new("A"), Pocket::new("B"));
+    paired(&a, &b);
+    for p in [&a, &b] {
+        p.write("gba/Golden Sun.gba", b"gs rom");
+        p.write("gb/Tetris.gb", b"tetris rom");
+    }
+    a.write("gba/Golden Sun.srm", b"A's run");
+    b.write("gba/Golden Sun.srm", b"B's run");
+    a.write("gb/Tetris.srm", b"tetris");
+    (a, b)
+}
+
+/// The saves as they were at the start: nothing has moved.
+fn nothing_moved(a: &Pocket, b: &Pocket, when: &str) {
+    assert_eq!(a.read("gba/Golden Sun.srm").as_deref(), Some(&b"A's run"[..]), "{when}");
+    assert_eq!(b.read("gba/Golden Sun.srm").as_deref(), Some(&b"B's run"[..]), "{when}");
+    assert_eq!(a.read("gb/Tetris.srm").as_deref(), Some(&b"tetris"[..]), "{when}");
+    assert!(b.read("gb/Tetris.srm").is_none(), "{when}");
+    assert!(a.copies("gba/Golden Sun.srm").is_empty() && b.copies("gba/Golden Sun.srm").is_empty(), "{when}");
+}
+
+/// What B gets from A when it asks for the index, for Golden Sun's save, and to write one there; true: not now.
+fn asks(peer: &Peer, me: &str) -> Vec<(&'static str, bool, String)> {
+    let c = Conn { peer, me };
+    let file = format!("/file?rel={}", pct_encode("gba/Golden Sun.srm"));
+    let write = format!("{file}&vv={me}:9&mtime=0&expect={}", sha256_hex(b"A's run"));
+    let mut out = Vec::new();
+    for (kind, method, target, body) in [("index", "GET", "/index", &b""[..]), ("read", "GET", &file, b""), ("write", "PUT", &write, b"B's run")] {
+        match c.call(method, target, body) {
+            // Its 423: closed.
+            Err(SyncError::Busy) => out.push((kind, true, "busy".to_string())),
+            // The index says it in its answer.
+            Ok((st, _, body)) => {
+                let busy = kind == "index" && st == 200 && serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["busy"] == json!(true) && v["saves"] == json!([]));
+                out.push((kind, busy, format!("{st} {}", String::from_utf8_lossy(&body))));
+            }
+            // No answer at all is none that lets anything through.
+            Err(_) => {}
+        }
+    }
+    out
+}
+
+/// The newest list is in: Tetris goes over, Golden Sun stays RomM's on both sides.
+fn only_tetris_moves(a: &Pocket, b: &Pocket, when: &str) {
+    let r = a.sync(b).unwrap();
+    assert_eq!(r.sent, ["gb/Tetris.srm"], "{when}: {r:?}");
+    let r = b.sync(a).unwrap();
+    assert!(r.sent.is_empty() && r.fetched.is_empty() && r.asked.is_empty(), "{when}: {r:?}");
+    assert_eq!(b.read("gb/Tetris.srm").as_deref(), Some(&b"tetris"[..]), "{when}");
+    assert_eq!(a.read("gba/Golden Sun.srm").as_deref(), Some(&b"A's run"[..]), "{when}");
+    assert_eq!(b.read("gba/Golden Sun.srm").as_deref(), Some(&b"B's run"[..]), "{when}");
+}
+
+#[test]
+fn nothing_moves_until_the_newest_list_is_in() {
+    let (a, b) = golden_sun_and_tetris();
+    let b_asks = b.peer(&a);
+    let closed = |when: &str| {
+        assert_eq!(a.sync(&b), Err(SyncError::Busy), "{when}: A asks nobody");
+        assert_eq!(b.sync(&a), Err(SyncError::Busy), "{when}: A answers nobody");
+        let answers = asks(&b_asks, &b.store.me.id);
+        assert!(answers.len() == 3 && answers.iter().all(|(_, busy, _)| *busy), "{when}: {answers:?}");
+        nothing_moved(&a, &b, when);
+    };
+    let old = a.store.await_owned();
+    closed("RomM has not said which games are its own");
+    let new = a.store.await_owned();
+    assert!(!a.store.set_owned_if_newest(old, HashSet::new()), "an older list changes nothing");
+    closed("only an older list came");
+    assert!(a.store.set_owned_if_newest(new, golden_sun()));
+    only_tetris_moves(&a, &b, "the newest list is in");
+}
+
+/// A new list begins while the thread of an older one is putting its games in, in both orders. From the moment the new
+/// one has begun until it is in, a real peer gets "busy" for everything it asks.
+#[test]
+fn a_newer_list_closes_the_store_while_an_older_one_is_going_in() {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    for opened_before in [false, true] {
+        for old_first in [true, false] {
+            let when = format!("opened before: {opened_before}, the older list first: {old_first}");
+            let (a, b) = golden_sun_and_tetris();
+            if opened_before {
+                a.store.set_owned_elsewhere(HashSet::new());
+            }
+            let old = a.store.await_owned();
+            // Each step tells the test that it was reached and holds until the test lets it go on.
+            let (at_tx, at): (Sender<OwnedStep>, Receiver<OwnedStep>) = channel();
+            let (go, go_rx): (Sender<()>, Receiver<()>) = channel();
+            let gate = Mutex::new((at_tx, go_rx));
+            *a.store.owned_step.lock().unwrap() = Some(Arc::new(move |step| {
+                let gate = gate.lock().unwrap();
+                gate.0.send(step).unwrap();
+                gate.1.recv().unwrap();
+            }));
+            let long = crate::testutil::timeout(Duration::from_secs(20));
+            let store = a.store.clone();
+            let mut older = None;
+            if old_first {
+                let store = store.clone();
+                older = Some(std::thread::spawn(move || store.set_owned_if_newest(old, HashSet::new())));
+                assert_eq!(at.recv_timeout(long), Ok(OwnedStep::Checked), "{when}");
+            }
+            let newer = { let store = store.clone(); std::thread::spawn(move || store.await_owned()) };
+            if old_first {
+                // Where the new list could begin beside the older one's lock, it says so now; else the older one goes on first.
+                match at.recv_timeout(Duration::from_millis(200)) {
+                    Ok(step) => assert_eq!(step, OwnedStep::Begun, "{when}"),
+                    Err(_) => {
+                        go.send(()).unwrap();
+                        assert_eq!(at.recv_timeout(long), Ok(OwnedStep::Begun), "{when}");
+                    }
+                }
+            } else {
+                assert_eq!(at.recv_timeout(long), Ok(OwnedStep::Begun), "{when}");
+            }
+            // The new list has begun: B asks from here on, again and again.
+            let stop = Arc::new(AtomicBool::new(false));
+            let (said_tx, said) = channel();
+            let (peer, me, stop2) = (b.peer(&a), b.store.me.id.clone(), stop.clone());
+            let b_asks = std::thread::spawn(move || {
+                let mut all = Vec::new();
+                while !stop2.load(Ordering::Relaxed) {
+                    let answers = asks(&peer, &me);
+                    all.extend(answers);
+                    let _ = said_tx.send(());
+                }
+                all
+            });
+            // No answer comes while the step holds the lock; its missing is no fault, only what an answer says is.
+            let _ = said.recv_timeout(Duration::from_secs(1));
+            *a.store.owned_step.lock().unwrap() = None;
+            go.send(()).unwrap();
+            let between = newer.join().unwrap();
+            let older = older.map_or_else(|| store.set_owned_if_newest(old, HashSet::new()), |t| t.join().unwrap());
+            assert_eq!(older, old_first, "{when}: the older list counts only where it was in before the new one began");
+            said.recv_timeout(long).unwrap();
+            let newest = store.await_owned();
+            assert!(!store.set_owned_if_newest(old, HashSet::new()) && !store.set_owned_if_newest(between, HashSet::new()), "{when}");
+            while said.try_recv().is_ok() {}
+            said.recv_timeout(long).unwrap();
+            stop.store(true, Ordering::Relaxed);
+            let answers = b_asks.join().unwrap();
+            for kind in ["index", "read", "write"] {
+                assert!(answers.iter().any(|(k, _, _)| *k == kind), "{when}: B asked for it ({kind})");
+            }
+            assert!(answers.iter().all(|(_, busy, _)| *busy), "{when}: {:?}", answers.iter().find(|(_, busy, _)| !busy));
+            nothing_moved(&a, &b, &when);
+            assert!(store.set_owned_if_newest(newest, golden_sun()), "{when}");
+            only_tetris_moves(&a, &b, &when);
+        }
+    }
+}
+
+/// A list that changes while a sync runs ends it, also when the new one is in at once: Golden Sun was packed to be sent
+/// before it became RomM's.
+#[test]
+fn a_sync_under_way_ends_when_the_list_changes() {
+    for at in 1..=3 {
+        let (a, b) = golden_sun_and_tetris();
+        std::fs::remove_file(b.roms.join("gba/Golden Sun.srm")).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let r = sync_with(&a.store, &a.peer(&b), &|| {
+            asked.set(asked.get() + 1);
+            if asked.get() == at {
+                a.store.set_owned_elsewhere(golden_sun());
+            }
+            false
+        });
+        assert_eq!(r, Err(SyncError::Busy), "changed at look {at}");
+        assert!(b.read("gba/Golden Sun.srm").is_none(), "changed at look {at}: it is RomM's now");
+        assert_eq!(a.sync(&b).unwrap().sent, ["gb/Tetris.srm"], "the next one goes by the new list");
+    }
+}
+
+/// B asks A for two saves at once, or for one, and a new list begins on A while they are read: B hears "busy" and gets
+/// no byte of any save, whether the new list is still awaited or in already when the answer would go out.
+#[test]
+fn a_list_that_changes_while_saves_are_read_lets_none_of_them_out() {
+    let (tetris, golden) = ("gb/Tetris.srm", "gba/Golden Sun.srm");
+    let many = json!({"rels": [tetris, golden]}).to_string();
+    let one = format!("/file?rel={}", pct_encode(golden));
+    let game = "/game?system=gba&stem=Golden%20Sun&ext=srm";
+    for applied in [false, true] {
+        // The request, and the save after whose read the list changes.
+        for (method, target, body, after) in [
+            ("POST", "/get-many", many.as_str(), tetris),
+            ("POST", "/get-many", many.as_str(), golden),
+            ("GET", one.as_str(), "", golden),
+        ] {
+            let when = format!("{method} {target}, changed after {after}, the new list in: {applied}");
+            let (a, b) = golden_sun_and_tetris();
+            a.store.set_owned_elsewhere(HashSet::new());
+            let read = Arc::new(Mutex::new(Vec::new()));
+            let (store, seen) = (Arc::downgrade(&a.store), read.clone());
+            *a.store.read_step.lock().unwrap() = Some(Arc::new(move |rel| {
+                seen.lock().unwrap().push(rel.to_string());
+                let store = store.upgrade().unwrap();
+                if rel == after {
+                    let list = store.await_owned();
+                    if applied {
+                        assert!(store.set_owned_if_newest(list, golden_sun()));
+                    }
+                }
+            }));
+            let peer = b.peer(&a);
+            let c = Conn { peer: &peer, me: &b.store.me.id };
+            let answer = c.call(method, target, body.as_bytes()).map(|(st, _, bytes)| (st, String::from_utf8_lossy(&bytes).into_owned()));
+            assert_eq!(answer, Err(SyncError::Busy), "{when}");
+            assert_eq!(read.lock().unwrap().last().map(String::as_str), Some(after), "{when}: nothing is read after the change");
+            // The same in a whole sync that B begins.
+            if !applied {
+                assert_eq!(b.sync(&a), Err(SyncError::Busy), "{when}");
+                let (st, _, body) = c.call("GET", game, b"").unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert!(st == 200 && v["busy"] == json!(true) && v["save"].is_null(), "{when}: {v}");
+            }
+            nothing_moved(&a, &b, &when);
+            *a.store.read_step.lock().unwrap() = None;
+            a.store.set_owned_elsewhere(golden_sun());
+            only_tetris_moves(&a, &b, &when);
+        }
+    }
+}
+
+/// A new list begins while A looks a game up for B, before it knows whose the game is: B hears "busy", also where the
+/// look itself ends in a refusal (the game is another owner's by now, the record can't be read). With no change under it,
+/// the refusal is the answer.
+#[test]
+fn a_list_that_changes_during_a_question_about_one_game_is_busy_and_no_refusal() {
+    let file = format!("/file?rel={}", pct_encode("gba/Golden Sun.srm"));
+    let game = "/game?system=gba&stem=Golden%20Sun&ext=srm";
+    for changes in ["not", "begins", "is in already"] {
+        for (target, record_unreadable) in [(file.as_str(), false), (game, false), (game, true)] {
+            let when = format!("{target}, record unreadable: {record_unreadable}, the list changes: {changes}");
+            let (a, b) = golden_sun_and_tetris();
+            a.store.set_owned_elsewhere(if changes == "not" { golden_sun() } else { HashSet::new() });
+            if record_unreadable {
+                std::fs::write(a.store.dir.join("versions.json"), r#"{"format":99,"saves":{}}"#).unwrap();
+                assert!(a.store.versions(|_| ()).is_none(), "{when}");
+            }
+            let (store, steps) = (Arc::downgrade(&a.store), Arc::new(Mutex::new(0)));
+            let count = steps.clone();
+            *a.store.ask_step.lock().unwrap() = Some(Arc::new(move |_| {
+                *count.lock().unwrap() += 1;
+                let store = store.upgrade().unwrap();
+                if changes != "not" {
+                    let list = store.await_owned();
+                    if changes == "is in already" {
+                        assert!(store.set_owned_if_newest(list, golden_sun()));
+                    }
+                }
+            }));
+            let peer = b.peer(&a);
+            let answer = Conn { peer: &peer, me: &b.store.me.id }.call("GET", target, b"");
+            assert_eq!(*steps.lock().unwrap(), 1, "{when}: let in, and the change came after that");
+            match (answer, changes) {
+                (Err(SyncError::Busy), "begins" | "is in already") => assert_eq!(target, file, "{when}"),
+                (Ok((200, _, body)), "begins" | "is in already") => {
+                    let v: Value = serde_json::from_slice(&body).unwrap();
+                    assert!(target == game && v["busy"] == json!(true) && v["save"].is_null(), "{when}: {v}");
+                }
+                (Ok((st, _, body)), "not") => {
+                    let want = if target == file { 400 } else if record_unreadable { 409 } else { 200 };
+                    assert_eq!(st, want, "{when}");
+                    if st == 200 {
+                        let v: Value = serde_json::from_slice(&body).unwrap();
+                        assert!(v["busy"] == json!(false) && v["owned_elsewhere"] == json!(true) && v["save"].is_null(), "{when}: {v}");
+                    }
+                }
+                (answer, _) => panic!("{when}: {:?}", answer.map(|(st, _, body)| (st, String::from_utf8_lossy(&body).into_owned()))),
+            }
+        }
+    }
+}
+
+/// The same under a whole sync: B fetches both games' saves in one bundle and the list changes between the two.
+#[test]
+fn a_sync_that_fetches_a_bundle_gets_nothing_when_the_other_sides_list_changes() {
+    for applied in [false, true] {
+        let (a, b) = golden_sun_and_tetris();
+        std::fs::remove_file(b.roms.join("gba/Golden Sun.srm")).unwrap();
+        a.store.set_owned_elsewhere(HashSet::new());
+        let (store, reads) = (Arc::downgrade(&a.store), Arc::new(Mutex::new(0)));
+        let count = reads.clone();
+        *a.store.read_step.lock().unwrap() = Some(Arc::new(move |_| {
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                let store = store.upgrade().unwrap();
+                let list = store.await_owned();
+                if applied {
+                    assert!(store.set_owned_if_newest(list, golden_sun()));
+                }
+            }
+        }));
+        assert_eq!(b.sync(&a), Err(SyncError::Busy), "the new list in: {applied}");
+        assert_eq!(*reads.lock().unwrap(), 1, "the second save is not even read");
+        assert!(b.read("gba/Golden Sun.srm").is_none() && b.read("gb/Tetris.srm").is_none(), "the new list in: {applied}");
+        a.store.set_owned_elsewhere(golden_sun());
+        assert_eq!(b.sync(&a).unwrap().fetched, ["gb/Tetris.srm"], "the next one goes by the new list");
+        assert!(b.read("gba/Golden Sun.srm").is_none());
+    }
+}
+
+/// Older saves restores a game while RomM's list is awaited: it works, the record counts it as the newest play, and
+/// once the list is in the other Pocket takes it.
+#[test]
+fn a_local_restore_works_while_the_list_is_awaited() {
+    let (a, b) = (Pocket::new("A"), Pocket::new("B"));
+    paired(&a, &b);
+    a.write("gba/G.srm", b"earlier");
+    a.sync(&b).unwrap();
+    a.write("gba/G.srm", b"later");
+    a.sync(&b).unwrap();
+    let record = || a.store.versions(|v| v.0.get("gba/G.srm").cloned()).unwrap().unwrap();
+    let before = record();
+    let list = a.store.await_owned();
+    let file = a.roms.join("gba/G.srm");
+    let r: Result<(), String> = a.store.run_local_restore(&[file.as_path()], || "conflict".to_string(), |e| e, || false, |commit| {
+        std::fs::write(&file, b"earlier").unwrap();
+        commit()
+    });
+    assert_eq!(r, Ok(()), "a restore needs no other Pocket");
+    let after = record();
+    assert_eq!(after.sha, sha256_hex(b"earlier"), "it is in the record");
+    assert!(after.vv != before.vv && super::super::le(&before.vv, &after.vv), "as the newest play");
+    assert_eq!(a.sync(&b), Err(SyncError::Busy));
+    assert_eq!(b.read("gba/G.srm").as_deref(), Some(&b"later"[..]));
+    assert!(a.store.set_owned_if_newest(list, golden_sun()));
+    assert_eq!(b.sync(&a).unwrap().fetched, ["gba/G.srm"]);
+    assert_eq!(b.read("gba/G.srm").as_deref(), Some(&b"earlier"[..]), "the restored save wins there too");
 }
 
 #[test]

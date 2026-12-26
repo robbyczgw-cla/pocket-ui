@@ -108,6 +108,13 @@ pub fn put(what: impl Into<String>, x: i32, y: i32, w: i32, h: i32, rests: Rests
     });
 }
 
+/// [`put`] with a name made only while a check records: for rows of thousands of objects, most of them off the screen.
+pub fn put_with(what: impl FnOnce() -> String, x: i32, y: i32, w: i32, h: i32, rests: Rests, solid: bool) {
+    if recording() {
+        put(what(), x, y, w, h, rests, solid);
+    }
+}
+
 /// An object painted as picture `pic` at `(x, y)`: its box is the picture's visible pixels (a sprite's see-through
 /// rows under its foot would hide a gap).
 pub fn put_pic(what: impl Into<String>, pic: &crate::cabinet_art::Pic, x: i32, y: i32, rests: Rests, solid: bool) {
@@ -293,6 +300,16 @@ mod tests {
 
     fn obj(what: &str, x: i32, y: i32, w: i32, h: i32) -> Obj {
         Obj { what: what.into(), x, y, w, h, rests: Rests::Settled, solid: true, layer: 0 }
+    }
+
+    #[test]
+    fn a_name_is_made_only_while_a_check_records() {
+        record(false);
+        put_with(|| panic!("a name made with no check running"), 0, 0, 4, 4, Rests::Settled, true);
+        record(true);
+        put_with(|| "case 7".to_string(), 3, 5, 4, 10, Rests::Settled, true);
+        assert_eq!(take().0, [obj("case 7", 3, 5, 4, 10)]);
+        record(false);
     }
 
     #[test]

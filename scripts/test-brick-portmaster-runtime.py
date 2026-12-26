@@ -9,6 +9,7 @@ import shutil
 import shlex
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -16,8 +17,21 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proc_group import is_running, spawn_group
+
 ROOT = Path(__file__).resolve().parents[1]
 PM_REVISION = "9ed29285ecbb0610b7c86a0b77d0d9d1c74efd49"
+
+
+def _write_pid_code(env_var: str) -> str:
+    """Inline Python snippet that atomically writes the current PID to env_var."""
+    return (
+        f'p=pathlib.Path(os.environ["{env_var}"]);'
+        't=p.with_name(p.name+".tmp");'
+        't.write_text(str(os.getpid()));'
+        'os.replace(t,p)'
+    )
 
 
 class RuntimeTests(unittest.TestCase):
@@ -380,6 +394,42 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         self.assertIn("another installation", self.run_helper("remove-runtime", ok=False).stderr)
         self.assertTrue((self.current() / ".ready").exists())
 
+    def wait_for_pid(self, path: Path, *, timeout: float = 3.0, worker=None,
+                     stage: str | None = None, msg: str = "process did not start") -> int:
+        until = time.monotonic() + timeout
+        phase = f" stage={stage}" if stage is not None else ""
+        while time.monotonic() < until:
+            rc = worker.poll() if worker is not None else None
+            if rc is not None:
+                self.fail(f"{msg} (early exit rc={rc}{phase} marker={path})")
+            if path.exists():
+                raw = path.read_text().strip()
+                if raw.isdigit():
+                    rc = worker.poll() if worker is not None else None
+                    if rc is not None:
+                        self.fail(f"{msg} (early exit rc={rc}{phase} marker={path})")
+                    return int(raw)
+            time.sleep(.02)
+        rc = worker.poll() if worker is not None else None
+        if rc is not None:
+            self.fail(f"{msg} (early exit rc={rc}{phase} marker={path})")
+        self.fail(f"{msg} (timeout after {timeout}s{phase} marker={path})")
+
+    def test_wait_for_pid_rejects_early_exit_with_marker(self):
+        marker = self.root / "early-exit.pid"
+        with spawn_group(
+            [shutil.which("python3"), "-c", f'import os,pathlib,sys;{_write_pid_code("EARLY_PID")};sys.exit(17)'],
+            env=dict(self.env, EARLY_PID=str(marker)),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as worker:
+            worker.wait(timeout=5)
+            with self.assertRaisesRegex(AssertionError, r"early exit rc=17 stage=early marker=.*early-exit\.pid"):
+                self.wait_for_pid(marker, worker=worker, stage="early", msg="early worker")
+        missing = self.root / "missing.pid"
+        with self.assertRaisesRegex(AssertionError, r"timeout after 0\.05s stage=missing marker=.*missing\.pid"):
+            self.wait_for_pid(missing, timeout=0.05, stage="missing", msg="missing worker")
+
     def test_sigterm_checkpoints_download_and_keeps_active_generation(self):
         self.run_helper("ensure")
         self.pm_archive("two")
@@ -388,61 +438,79 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         original = updater.read_text()
         started = self.root / "downloader-started"
         self.env["DOWNLOADER_STARTED"] = str(started)
-        updater.write_text('#!/usr/bin/env python3\nimport os,sys,signal,time,pathlib\na=sys.argv[1:]\ndef stopped(*args):\n pathlib.Path(a[4]).write_bytes(b"partial checkpoint")\n sys.exit(1)\nsignal.signal(signal.SIGTERM,stopped)\npathlib.Path(os.environ["DOWNLOADER_STARTED"]).write_text(str(os.getpid()))\nwhile True: time.sleep(.02)\n')
+        updater.write_text(
+            '#!/usr/bin/env python3\nimport os,sys,signal,time,pathlib\na=sys.argv[1:]\n'
+            'def stopped(*args):\n pathlib.Path(a[4]).write_bytes(b"partial checkpoint")\n sys.exit(1)\n'
+            'signal.signal(signal.SIGTERM,stopped)\n'
+            + _write_pid_code("DOWNLOADER_STARTED")
+            + '\nwhile True: time.sleep(.02)\n'
+        )
         shell = shlex.split(os.environ.get("BRICK_PM_TEST_SHELL", "sh"))
-        worker = subprocess.Popen([*shell, str(self.app / "bin/portmaster"), "update"], env=self.env,
-                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            until = time.monotonic() + 3
-            while not started.exists() and time.monotonic() < until:
-                time.sleep(.02)
-            self.assertTrue(started.exists(), "fake downloader did not start")
+        with spawn_group([*shell, str(self.app / "bin/portmaster"), "update"], env=self.env,
+                          text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+            child_pid = self.wait_for_pid(started, worker=worker, stage="download", msg="fake downloader did not start")
             worker.send_signal(signal.SIGTERM)
             worker.communicate(timeout=5)
             self.assertNotEqual(worker.returncode, 0)
-            self.assertFalse(Path(f"/proc/{started.read_text()}").exists(), "cancel left its downloader running")
+            self.assertFalse(is_running(child_pid), "cancel left its downloader running")
             self.assertTrue(any(p.read_bytes() == b"partial checkpoint" for p in (self.current().parent / "cache").iterdir()))
             self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "one")
             self.assertFalse((self.current().parent / ".stage").exists())
             self.assertFalse((self.current().parent / ".lock").exists())
-        finally:
-            if worker.poll() is None:
-                worker.terminate()
-                worker.wait(timeout=5)
         updater.write_text(original)
         self.run_helper("ensure")
         self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "two")
 
-    def test_harbourmaster_sigterm_stops_held_curl_cleanly(self):
+    def held_download(self, before=""):
+        """HarbourMaster's download under way with a curl that never ends (`before` runs first in it): the command, curl's pid
+        file and the download's place."""
         started = self.root / "curl-started"
         dest = self.root / "held-download"
         self.env.update(DOWNLOADER_STARTED=str(started), CANCEL_DEST=str(dest),
                         BRICK_PORTMASTER_PROGRESS=str(self.root / "progress"))
-        (self.app / "bin/curl").write_text('#!/usr/bin/env python3\nimport os,sys,time,pathlib\na=sys.argv[1:]\npathlib.Path(a[a.index("--output")+1]).write_bytes(b"unfinished port")\npathlib.Path(os.environ["DOWNLOADER_STARTED"]).write_text(str(os.getpid()))\nwhile True: time.sleep(.02)\n')
+        (self.app / "bin/curl").write_text(
+            '#!/usr/bin/env python3\nimport os,sys,signal,time,pathlib\n'
+            + before
+            + 'a=sys.argv[1:]\npathlib.Path(a[a.index("--output")+1]).write_bytes(b"unfinished port")\n'
+            + _write_pid_code("DOWNLOADER_STARTED")
+            + '\nwhile True: time.sleep(.02)\n'
+        )
         harness = self.root / "cancel-worker.py"
         harness.write_text('import importlib.util,sys,os,pathlib\n'
                            f'spec=importlib.util.spec_from_file_location("bridge",{str(ROOT / "deploy/brick/portmaster-bridge.py")!r})\n'
                            'bridge=importlib.util.module_from_spec(spec);spec.loader.exec_module(bridge)\n'
                            'sys.exit(bridge.cancellation_guard(lambda: bridge.transfer("https://fixtures/held",pathlib.Path(os.environ["CANCEL_DEST"]))))\n')
-        worker = subprocess.Popen([shutil.which("python3"), str(harness)], env=self.env,
-                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return [shutil.which("python3"), str(harness)], started, dest
+
+    def test_a_failing_check_takes_the_download_in_its_own_session_along(self):
+        """The bridge gives curl a session of its own and up to 3 s after TERM: a test that fails meanwhile ends both, also
+        when curl does not listen."""
+        command, started, _ = self.held_download("signal.signal(signal.SIGTERM,signal.SIG_IGN)\n")
+        curl = None
         try:
-            until = time.monotonic() + 3
-            while not started.exists() and worker.poll() is None and time.monotonic() < until:
-                time.sleep(.02)
-            self.assertTrue(started.exists(), "held curl did not start")
+            with self.assertRaisesRegex(AssertionError, "a check that fails"):
+                with spawn_group(command, env=self.env, grace=.3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+                    curl = self.wait_for_pid(started, timeout=10, worker=worker, stage="held-curl-fail", msg="held curl did not start")
+                    self.assertNotEqual(os.getpgid(curl), worker.pid)
+                    raise AssertionError("a check that fails")
+            self.assertFalse(is_running(curl), "the download runs on after its test")
+        finally:
+            if curl is not None and is_running(curl):
+                os.killpg(os.getpgid(curl), signal.SIGKILL)
+
+    def test_harbourmaster_sigterm_stops_held_curl_cleanly(self):
+        command, started, dest = self.held_download()
+        with spawn_group(command, env=self.env,
+                          text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+            curl_pid = self.wait_for_pid(started, worker=worker, stage="harbourmaster-curl", msg="held curl did not start")
             worker.send_signal(signal.SIGTERM)
             output, errors = worker.communicate(timeout=5)
             self.assertEqual(worker.returncode, 130, output + errors)
             self.assertIn("Download cancelled.", errors)
             self.assertNotIn("Traceback", errors)
-            self.assertFalse(Path(f"/proc/{started.read_text()}").exists(), "cancel left curl running")
+            self.assertFalse(is_running(curl_pid), "cancel left curl running")
             self.assertFalse(Path(str(dest) + ".part").exists())
             self.assertEqual((self.root / "progress").read_text(), "cancelled|0|0\n")
-        finally:
-            if worker.poll() is None:
-                worker.terminate()
-                worker.wait(timeout=5)
 
     def test_sigterm_stops_unpack_and_validation_before_staging_cleanup(self):
         self.run_helper("ensure")
@@ -451,7 +519,7 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         delayed.write_text('import os,sys,time,pathlib\n'
                            'stage="validate" if sys.argv[1]=="-c" else "fonts" if "--prepare" in sys.argv else "portmaster"\n'
                            'if os.environ.get("HOLD_INSTALL_STAGE")==stage:\n'
-                           ' pathlib.Path(os.environ["EXTRACTOR_STARTED"]).write_text(str(os.getpid()))\n'
+                           ' ' + _write_pid_code("EXTRACTOR_STARTED") + '\n'
                            ' time.sleep(1.2)\n'
                            ' pathlib.Path(os.environ["LATE_EXTRACT_WRITE"]).write_text("orphan write")\n'
                            f'os.execv({host_python!r},[{host_python!r},*sys.argv[1:]])\n')
@@ -466,39 +534,38 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
                            'if a[0]=="--unpack-runtime":\n',
                            'if a[0]=="--unpack-runtime":\n'
                            ' if os.environ.get("HOLD_INSTALL_STAGE")=="python":\n'
-                           '  pathlib.Path(os.environ["EXTRACTOR_STARTED"]).write_text(str(os.getpid()))\n'
+                           '  ' + _write_pid_code("EXTRACTOR_STARTED") + '\n'
                            '  time.sleep(1.2)\n'
                            '  pathlib.Path(os.environ["LATE_EXTRACT_WRITE"]).write_text("orphan write")\n'))
         shell = shlex.split(os.environ.get("BRICK_PM_TEST_SHELL", "sh"))
         for stage in ("python", "portmaster", "fonts", "validate"):
             with self.subTest(stage=stage):
                 started, late = self.root / (stage + "-started"), self.root / (stage + "-late")
+                progress = self.root / (stage + "-progress")
                 self.env.update(HOLD_INSTALL_STAGE=stage, EXTRACTOR_STARTED=str(started),
-                                LATE_EXTRACT_WRITE=str(late))
-                worker = subprocess.Popen([*shell, str(self.app / "bin/portmaster"), "update"],
-                                          env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                LATE_EXTRACT_WRITE=str(late),
+                                BRICK_PORTMASTER_PROGRESS=str(progress))
                 child_pid = None
                 try:
-                    until = time.monotonic() + 3
-                    while not started.exists() and worker.poll() is None and time.monotonic() < until:
-                        time.sleep(.02)
-                    self.assertTrue(started.exists(), "held extractor did not start")
-                    child_pid = int(started.read_text())
-                    worker.send_signal(signal.SIGTERM)
-                    worker.communicate(timeout=5)
-                    self.assertNotEqual(worker.returncode, 0)
-                    self.assertFalse(Path(f"/proc/{child_pid}").exists(), "cancel left its extractor running")
-                    self.assertFalse(late.exists(), "extractor wrote after cancellation")
-                    self.assertFalse((self.current().parent / ".stage").exists())
-                    self.assertFalse((self.current().parent / ".lock").exists())
-                    self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "one")
-                    checksum = hashlib.sha256((self.fixtures / "python").read_bytes()).hexdigest()
-                    self.assertEqual((self.current().parent / "cache" / checksum).read_bytes(),
-                                     (self.fixtures / "python").read_bytes())
+                    with spawn_group([*shell, str(self.app / "bin/portmaster"), "update"],
+                                      env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+                        child_pid = self.wait_for_pid(started, worker=worker, stage=stage,
+                                                      msg="held extractor did not start")
+                        worker.send_signal(signal.SIGTERM)
+                        worker.communicate(timeout=5)
+                        self.assertNotEqual(worker.returncode, 0)
+                        self.assertTrue(progress.is_file(), f"stage={stage}: progress file missing after SIGTERM")
+                        self.assertEqual(progress.read_text(), "cancelled|0|0\n",
+                                         f"stage={stage}: cancel_install did not record cancelled|0|0")
+                        self.assertFalse(is_running(child_pid), "cancel left its extractor running")
+                        self.assertFalse(late.exists(), "extractor wrote after cancellation")
+                        self.assertFalse((self.current().parent / ".stage").exists())
+                        self.assertFalse((self.current().parent / ".lock").exists())
+                        self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "one")
+                        checksum = hashlib.sha256((self.fixtures / "python").read_bytes()).hexdigest()
+                        self.assertEqual((self.current().parent / "cache" / checksum).read_bytes(),
+                                         (self.fixtures / "python").read_bytes())
                 finally:
-                    if worker.poll() is None:
-                        worker.terminate()
-                        worker.wait(timeout=5)
                     if child_pid is not None:
                         try:
                             os.kill(child_pid, signal.SIGKILL)
@@ -506,6 +573,7 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
                             pass
         calls = (self.root / "curl.log").read_text().count('"--download-asset"')
         self.env["HOLD_INSTALL_STAGE"] = ""
+        self.env.pop("BRICK_PORTMASTER_PROGRESS", None)
         self.run_helper("ensure")
         self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "two")
         self.assertEqual((self.root / "curl.log").read_text().count('"--download-asset"'), calls)

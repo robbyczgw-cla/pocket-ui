@@ -49,6 +49,11 @@ impl Lens {
         self.picks.remove(facet.id());
     }
 
+    /// Y held: drops every pick of every facet.
+    pub fn clear_all(&mut self) {
+        self.picks.clear();
+    }
+
     /// Drops a value everywhere it is picked (a sticker that was deleted).
     pub fn forget(&mut self, facet: Facet, key: &str) {
         if let Some(keys) = self.picks.get_mut(facet.id()) {

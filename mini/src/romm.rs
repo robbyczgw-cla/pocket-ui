@@ -514,7 +514,7 @@ impl Place for MiniPlace {
 // A shelf start may wait for a local read or rename, never a request.
 // Acquire this before player.lock and release the file descriptor first.
 static CARD_IO: Mutex<()> = Mutex::new(());
-type LocalGuard = (std::fs::File, std::sync::MutexGuard<'static, ()>);
+type LocalGuard = (crate::core::saves::FlockGuard, std::sync::MutexGuard<'static, ()>);
 
 fn local_guard(sd: &Path, data: &Path, wanted: &dyn Fn() -> bool) -> Result<LocalGuard, String> {
     let guard = CARD_IO.lock().unwrap_or_else(|e| e.into_inner());

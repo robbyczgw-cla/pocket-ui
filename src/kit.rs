@@ -760,65 +760,67 @@ pub fn footer_lines(text: &mut Text, desc: &str, screen_w: i32, pill_x: i32, lin
             continue;
         }
         // The lines beside the pill are filled from the paragraph's end, the rest stands above across the page: a
-        // lone word stays off the pill's line ("a TV."). The lines are the interface's language already, so they are
-        // measured and wrapped as they are: never looked up again (a piece like "Shelf, Easy," would run the language
-        // table's patterns, which Settings' first frame must not, tests/settings_pages.rs).
-        let translating = text.translating();
-        text.set_translate(false);
-        let mut words: Vec<(&str, &str)> = if unbroken {
-            // The narrow lines' units, joined where two lines meet as they stood in the paragraph: nothing between two
-            // hanzi, a space between "RomM" and "サーバー".
-            let mut all: Vec<(&str, &str)> = Vec::new();
-            for l in &narrow {
-                let mut units = units_of(l);
-                if let (Some((_, before)), Some(first)) = (all.last(), units.first_mut()) {
-                    if shown.contains(&format!("{before}{}", first.1)) && !shown.contains(&format!("{before} {}", first.1)) {
-                        first.0 = "";
+        // lone word stays off the pill's line ("a TV."). The lines are the interface's language and this handheld's words
+        // already, so they are measured and wrapped as they are: never looked up again (a piece like "Shelf, Easy," would
+        // run the language table's patterns, which Settings' first frame must not, tests/settings_pages.rs) and never
+        // reworded (Pocket Sync's "your other Pockets" became "your other Bricks" on a TrimUI).
+        let part = text.literal(|text| {
+            let mut words: Vec<(&str, &str)> = if unbroken {
+                // The narrow lines' units, joined where two lines meet as they stood in the paragraph: nothing between two
+                // hanzi, a space between "RomM" and "サーバー".
+                let mut all: Vec<(&str, &str)> = Vec::new();
+                for l in &narrow {
+                    let mut units = units_of(l);
+                    if let (Some((_, before)), Some(first)) = (all.last(), units.first_mut()) {
+                        if shown.contains(&format!("{before}{}", first.1)) && !shown.contains(&format!("{before} {}", first.1)) {
+                            first.0 = "";
+                        }
                     }
+                    all.append(&mut units);
                 }
-                all.append(&mut units);
+                all
+            } else {
+                units_of(&shown)
+            };
+            let mut beside: Vec<String> = Vec::new();
+            for _ in 0..k {
+                let mut line: Vec<(&str, &str)> = Vec::new();
+                while let Some(&w) = words.last() {
+                    let candidate = join_units(&std::iter::once(w).chain(line.iter().copied()).collect::<Vec<_>>());
+                    if (!line.is_empty() || too_wide(w.1, text)) && text.width(Face::Body, px, &candidate) > column {
+                        break;
+                    }
+                    line.insert(0, w);
+                    words.pop();
+                }
+                beside.insert(0, join_units(&line));
             }
-            all
-        } else {
-            units_of(&shown)
-        };
-        let mut beside: Vec<String> = Vec::new();
-        for _ in 0..k {
-            let mut line: Vec<(&str, &str)> = Vec::new();
-            while let Some(&w) = words.last() {
-                let candidate = join_units(&std::iter::once(w).chain(line.iter().copied()).collect::<Vec<_>>());
-                if (!line.is_empty() || too_wide(w.1, text)) && text.width(Face::Body, px, &candidate) > column {
-                    break;
+            // A short line above gets words back from the first line beside the pill until the two are about as long
+            // ("LCD grid imitates a handheld screen," over "scanlines and CRT a TV.", not "LCD grid" alone on top).
+            let mut part = if words.is_empty() { Vec::new() } else { text.wrap_prose(Face::Body, px, &join_units(&words), wide) };
+            if let ([above], Some(first)) = (part.as_mut_slice(), beside.first_mut()) {
+                while text.width(Face::Body, px, above) < text.width(Face::Body, px, first) {
+                    let units = units_of(first);
+                    let [(_, word), rest @ ..] = units.as_slice() else { break };
+                    if rest.is_empty() {
+                        break;
+                    }
+                    // The glue the paragraph had between the two: nothing between hanzi, a space between "RomM" and "サ".
+                    let tail = units_of(above).last().map_or(String::new(), |(_, t)| t.to_string());
+                    let glue = if shown.contains(&format!("{tail}{word}")) && !shown.contains(&format!("{tail} {word}")) { "" } else { " " };
+                    let longer = format!("{above}{glue}{word}");
+                    if text.width(Face::Body, px, &longer) > wide {
+                        break;
+                    }
+                    let rest = join_units(rest);
+                    *above = longer;
+                    *first = rest;
                 }
-                line.insert(0, w);
-                words.pop();
             }
-            beside.insert(0, join_units(&line));
-        }
-        // A short line above gets words back from the first line beside the pill until the two are about as long
-        // ("LCD grid imitates a handheld screen," over "scanlines and CRT a TV.", not "LCD grid" alone on top).
-        let mut part = if words.is_empty() { Vec::new() } else { text.wrap_prose(Face::Body, px, &join_units(&words), wide) };
-        if let ([above], Some(first)) = (part.as_mut_slice(), beside.first_mut()) {
-            while text.width(Face::Body, px, above) < text.width(Face::Body, px, first) {
-                let units = units_of(first);
-                let [(_, word), rest @ ..] = units.as_slice() else { break };
-                if rest.is_empty() {
-                    break;
-                }
-                // The glue the paragraph had between the two: nothing between hanzi, a space between "RomM" and "サ".
-                let tail = units_of(above).last().map_or(String::new(), |(_, t)| t.to_string());
-                let glue = if shown.contains(&format!("{tail}{word}")) && !shown.contains(&format!("{tail} {word}")) { "" } else { " " };
-                let longer = format!("{above}{glue}{word}");
-                if text.width(Face::Body, px, &longer) > wide {
-                    break;
-                }
-                let rest = join_units(rest);
-                *above = longer;
-                *first = rest;
-            }
-        }
-        text.set_translate(translating);
-        part.extend(beside);
+            part.extend(beside);
+            part
+        });
+        text.keep_lines_of(p, &part);
         parts.push(part);
     }
     let out: Vec<String> = parts.into_iter().rev().flatten().collect();

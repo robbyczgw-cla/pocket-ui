@@ -82,6 +82,22 @@ pub struct DiscAsk {
     pub region: Option<&'static str>,
 }
 
+impl DiscAsk {
+    /// The regions the file itself says it is of: its name's tags, the list's name's, a playlist's first disc's, else its
+    /// serial's. Empty when it says none.
+    pub fn own_regions(&self, stem: &str) -> Vec<String> {
+        [Some(stem), self.list_file.as_deref(), self.first_disc.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(super::rom_regions)
+            .find(|r| !r.is_empty())
+            .unwrap_or_else(|| self.region.into_iter().collect())
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 /// The region a serial names: a PlayStation or PSP serial's letters ("SCUS", "SLES", "SLPS", "ULJM"), a GameCube, Wii,
 /// 3DS or DS game code's fourth letter ("GALE01" is American, "CTR-P-AMKP" European). None where it doesn't say.
 pub fn serial_region(system: &str, serial: &str) -> Option<&'static str> {
@@ -209,7 +225,7 @@ pub fn ask_for(
         (None, Some(s)) => list(s),
         (None, None) => None,
     };
-    let playlist = !is_placeholder && rom_type(system) == "iso" && rom.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"));
+    let playlist = is_marked_playlist(system, rom);
     let first_disc = if playlist { crate::disc_image::first_disc_name(rom, &stop).filter(|n| !generic(Path::new(n))) } else { None };
     let title = listed.clone().unwrap_or_else(|| crate::disc_serial::clean_stem(crate::covers::strip_release_number(stem)));
     let data_name = source.path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
@@ -240,6 +256,27 @@ pub fn ask_for(
 
 /// Told apart from the index lines of before `DiscAsk::first_disc` (`ask_for`).
 const PLAYLIST_BY_ITS_DISC: u32 = 0x4D33_5531;
+
+/// Whether the file's identity carries [`PLAYLIST_BY_ITS_DISC`]: a disc system's playlist whose text is on the card.
+fn is_marked_playlist(system: &str, rom: &Path) -> bool {
+    !super::is_placeholder(rom) && rom_type(system) == "iso" && super::is_playlist(rom)
+}
+
+/// The identity 1.0.0 noted the same playlist under: its disc's serial and size without the mark. A game found then is
+/// still known. None for any other file.
+pub fn former_identity(system: &str, rom: &Path, id: &Identity) -> Option<Identity> {
+    is_marked_playlist(system, rom).then(|| Identity { crc: id.crc ^ PLAYLIST_BY_ITS_DISC, ..id.clone() })
+}
+
+/// The identities the same disc has while no serial can be read off it, 1.0.0's playlists' among them; none for a file
+/// that isn't a disc.
+pub fn identities_without_serial(system: &str, rom: &Path, id: &Identity) -> Vec<Identity> {
+    if !is_disc(system) {
+        return Vec::new();
+    }
+    let marks: &[u32] = if is_marked_playlist(system, rom) { &[PLAYLIST_BY_ITS_DISC, 0] } else { &[0] };
+    marks.iter().map(|&crc| Identity { crc, ..id.clone() }).collect()
+}
 
 /// A data file named only by its place on the disc or in the set ("track03.bin", "Track 1.bin", "Disc 1.cue", "cd2.iso").
 fn generic(path: &Path) -> bool {

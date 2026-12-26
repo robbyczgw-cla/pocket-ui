@@ -139,9 +139,10 @@ finger's speed, slows down (`FRICTION_S`) and settles on a side it stops near. F
 double tap on it, turn it there the short way. The next game stands front on, and a drag still going on as the shelf
 moves on turns the new box no more until the finger lifts. A touch Android takes back (`ACTION_CANCEL`,
 `SecondDisplay.nativeTouch`) ends the drag without a tap or a flick. The pictures are made once per game and size (again
-only when a cover, screenshot or real back arrives); a turn only maps them, and the screen is painted only while the box
+only when a cover, screenshot or real back arrives, or what the back says of achievements or RomM); a turn only maps them, and the screen is painted only while the box
 moves (`Spin::wake`). A system or a row that is no game keeps the table. The start, the pause and the eject play on the
-table as with Game info. `--snapshot second:box:<system>:<name>[:<moves>]` plays moves through the touch path
+table as with Game info. `--snapshot second:box-late:<system>:<name>[:held|turning]` (and `spin-late:…`)
+paints a back whose achievements and RomM text are read late. `--snapshot second:box:<system>:<name>[:<moves>]` plays moves through the touch path
 (`App::box_spin_snapshot`; tests/second_screen_box.rs).
 
 ### The search's keys below

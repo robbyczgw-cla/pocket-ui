@@ -2032,7 +2032,7 @@ impl App {
     fn note_save_trouble(&mut self, now: Option<pocket_ui::save_trouble::Trouble>) {
         if self.hud.save_trouble != now {
             self.hud.save_trouble = now;
-            pocket_ui::save_trouble::publish_to(&save_runtime_file(pocket_ui::save_trouble::FILE), now);
+            pocket_ui::save_trouble::publish_to(&save_runtime_file(&pocket_ui::save_trouble::file().to_string_lossy()), now);
         }
     }
 
@@ -3838,7 +3838,7 @@ fn main() {
             std::env::var("MESA_SHADER_CACHE_DISABLE").unwrap_or_else(|_| "unset".into()));
     }
     // A note of the game before about saves that didn't reach the card is not this game's (`save_trouble`).
-    pocket_ui::save_trouble::publish_to(Path::new(pocket_ui::save_trouble::FILE), None);
+    pocket_ui::save_trouble::publish_to(&pocket_ui::save_trouble::file(), None);
     // A DraStic `.dsv` next to the game became the `.sav` (`dsv`): the toast comes once the window is up.
     let mut took_dsv = false;
     if let Some(h) = host {
@@ -3901,9 +3901,9 @@ fn main() {
         move || {
             let feed = input.clone();
             let names = pocket_ui::pad::linux::supervise(move |e| {
-                // Each player's input (`players::Inputs`); the HOME + button shortcuts listen to every controller
-                // together. HOME itself and the triggers never reach the game.
-                feed.feed(e, |merged| hotkeys.lock().unwrap().feed(merged));
+                // Each player's input (`players::Inputs`); the HOME + button shortcuts listen to every controller, both
+                // buttons on the same one. HOME itself and the triggers never reach the game.
+                feed.feed(e, |e| hotkeys.lock().unwrap().feed(e));
                 true
             });
             // Everyone found at the start is seated by the order; later ones are announced with a toast.

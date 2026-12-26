@@ -252,11 +252,15 @@ fn parse_index_after_keyword(s: &str, mut idx: usize, is_cd: bool, allow_letter_
         DiscOrder::Number(n)
     } else if b[idx].is_ascii_alphabetic() {
         // Letters need an explicit separator (avoid matching "Discworld", "CDROM", "Sidekick").
-        // Also avoid matching "CD-i" unless inside brackets or separated by space/underscore.
+        // After "CD" outside brackets a dash alone is not enough.
         if !has_sep || (is_cd && saw_dash && !saw_space_or_under && !allow_letter_dash) {
             return None;
         }
         let ch = (b[idx] as char).to_ascii_uppercase();
+        // "(CD-i)" is the console, not a set's ninth disc.
+        if is_cd && ch == 'I' {
+            return None;
+        }
         idx += 1;
         if idx < b.len() && b[idx].is_ascii_alphanumeric() {
             return None;
@@ -1328,12 +1332,17 @@ mod tests {
         let eur = parse_disc_stem("Final Fantasy VII (Europe) (Disc 1)").unwrap();
         assert_ne!(usa.group_key, eur.group_key);
 
+        assert_eq!(parse_disc_stem("Game (CD-i) (Disc 2)").unwrap().order, DiscOrder::Number(2), "the console's name, then the disc");
+
         // False positives must never match.
         for single in [
             "Discworld (USA)",
             "Sidewinder (USA)",
             "Sonic CD (USA)",
             "CD-i Demo",
+            "Game (CD-i)",
+            "Game [CD-i] (Europe)",
+            "Game (CD-I)",
             "Final Fantasy VII (USA)",
             "Game (Disc 0)",
             "2001 A Space Odyssey",

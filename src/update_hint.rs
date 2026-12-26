@@ -308,13 +308,8 @@ pub fn try_mutate_locked<R>(data: &Path, f: impl FnOnce(&mut State) -> (R, bool)
     std::fs::create_dir_all(data)?;
     #[cfg(unix)]
     let _flock = {
-        use std::os::unix::io::AsRawFd;
         let file = std::fs::OpenOptions::new().create(true).write(true).open(data.join("update-hint.lock"))?;
-        // SAFETY: valid open file descriptor; LOCK_EX is released when `file` drops at scope exit.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        file
+        crate::fsutil::FlockGuard::wait(file)?
     };
     let mut state = State::load(data);
     let (out, write) = f(&mut state);
@@ -653,6 +648,17 @@ mod tests {
     fn list(app: Option<&str>) -> Manifest {
         let release = |v: &str| Release { version: v.into(), url: format!("pocket-ui-{v}-aarch64.tar.gz"), preferred_sources: Vec::new(), mirrors: Vec::new(), sha256: String::new(), size: 1, notes: String::new() };
         Manifest { format: 1, app: app.map(release), os: Some(release("20261201")), ..Default::default() }
+    }
+
+    /// The next change gets the file's lock as soon as this one is written.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_hint_files_lock_ends_with_the_change() {
+        let d = TestDir::new("hint-lock");
+        let lock = d.join("update-hint.lock");
+        let inherited = try_mutate_locked(&d, |_| (crate::testutil::inherited_copy(&lock), true)).unwrap();
+        assert!(crate::testutil::lock_is_free(&lock));
+        drop(inherited);
     }
 
     /// 06.11.: a main build on the RG35XX Plus showed "pocket-ui 0.2.2 is ready" during a test.

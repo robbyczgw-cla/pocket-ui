@@ -544,6 +544,21 @@ fn a_garbled_client_does_not_take_the_bridge_down() {
     wait_for("the UI", || bridge.pixel() == GREEN_ON_FB);
 }
 
+/// The commands of the running pocket-ui `pid`, started without the test driver. Other real-UI checks can replace the shared
+/// FIFO name: this UI's descriptor is opened through /proc, so a command always reaches our own process, including when its
+/// FIFO has since been unlinked.
+fn own_fifo(pid: u32) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut fifo = None;
+    wait_for("our UI's command reader", || {
+        fifo = std::fs::read_dir(format!("/proc/{pid}/fd")).ok().into_iter().flatten().flatten()
+            .find(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.to_string_lossy().starts_with("/tmp/pocket-ui.in")))
+            .map(|e| e.path());
+        fifo.is_some()
+    });
+    std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(fifo.unwrap()).unwrap()
+}
+
 /// The real pocket-ui on the bridge, its usual winit and softbuffer: its first screen reaches the framebuffer.
 #[test]
 fn the_real_pocket_ui_reaches_the_framebuffer() {
@@ -596,17 +611,7 @@ fn the_real_pocket_ui_reaches_the_framebuffer() {
         std::thread::sleep(Duration::from_millis(100));
     };
     let loading = if painted {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Other real-UI checks can replace the shared FIFO name. Open this UI's descriptor through /proc,
-        // so the launch always reaches our own process, including when its FIFO has since been unlinked.
-        let mut fifo = None;
-        wait_for("our UI's command reader", || {
-            fifo = std::fs::read_dir(format!("/proc/{}/fd", ui.id())).ok().into_iter().flatten().flatten()
-                .find(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.to_string_lossy().starts_with("/tmp/pocket-ui.in")))
-                .map(|e| e.path());
-            fifo.is_some()
-        });
-        let mut input = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(fifo.unwrap()).unwrap();
+        let mut input = own_fifo(ui.id());
         writeln!(input, "play gb {}", rom.display()).unwrap();
         let until = Instant::now() + Duration::from_secs(7);
         let mut reached = false;
@@ -703,6 +708,484 @@ fn held_cabinet_navigation_spends_no_frame_time_on_shelf_preparation() {
     assert!(preparation.is_empty(), "shelf preparation used the animation's frame budget: {preparation:?}");
     wait_for("launch warming to resume after release", || read_trace().split_once(" Right up").is_some_and(|(_, after)| after.contains(" shelf-warm insert")));
 }
+
+/// pocket-ui on the bridge with a card whose account, achievements and RomM list say something of the game "Quiet Harbor".
+/// Ends with the test.
+struct LateUi {
+    ui: Child,
+    bridge: Bridge,
+}
+
+impl Drop for LateUi {
+    fn drop(&mut self) {
+        let _ = self.ui.kill();
+        let _ = self.ui.wait();
+    }
+}
+
+impl LateUi {
+    /// `later`: how the readers are held (`POCKETUI_TEST_LATER`; "until": each until its file is in `go/`). `driver`: under the
+    /// test driver, else the real start. `twin`: a second file of the game, so RomM can't tell whose save is whose.
+    fn start(later: &str, driver: bool, twin: bool) -> LateUi {
+        let (bridge, mut cmd) = LateUi::prepared(Path::new(env!("CARGO_BIN_EXE_pocket-ui")), twin);
+        if driver {
+            cmd.arg("--test-driver").arg(bridge.dir.path()).env("POCKETUI_TEST_WINDOW", "1");
+        }
+        let how = if later == "until" { format!("until:{}", bridge.path("go").display()) } else { later.into() };
+        LateUi { ui: cmd.env("POCKETUI_TEST_LATER", how).spawn().unwrap(), bridge }
+    }
+
+    /// The bridge, the card and the command that starts `program` on them.
+    fn prepared(program: &Path, twin: bool) -> (Bridge, Command) {
+        use pocket_ui::achievements::{account::Account, snapshot::Summary};
+        let bridge = Bridge::start_mode((1024, 768), 32, &[]);
+        let (roms, data, romm) = (bridge.path("gb"), bridge.path("data"), bridge.path("data/romm"));
+        for dir in [&roms, &romm, &bridge.path("go"), &bridge.path("bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let rom = roms.join("Quiet Harbor (World).gb");
+        std::fs::write(&rom, b"game").unwrap();
+        if twin {
+            std::fs::write(roms.join("Quiet Harbor (World).gbc"), b"game").unwrap();
+        }
+        std::fs::write(bridge.path("systems.cfg"), format!("<systemList><system><name>gb</name><fullname>Game Boy</fullname><path>{}</path><extension>.gb .gbc</extension><command>true</command></system></systemList>", roms.display())).unwrap();
+        std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off"}"#).unwrap();
+        std::fs::write(data.join("curator.json"), r#"{"lens":false}"#).unwrap();
+        std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam","saves":true}"#).unwrap();
+        std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+        std::fs::write(
+            romm.join("catalog.json"),
+            r#"{"server":"http://romm.test:8080","fetched":1,"games":[
+                {"id":7,"system":"gb","file":"Quiet Harbor (World).gb","name":"Quiet Harbor","size":4,"summary":"A lighthouse keeper counts the boats."},
+                {"id":8,"system":"gb","file":"Way Out.gb","name":"Way Out","size":9}]}"#,
+        )
+        .unwrap();
+        Account { username: "sam".into(), token: "sample".into(), ..Account::default() }.save(&data).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        Summary { game_id: 9, title: "Quiet Harbor".into(), hash: String::new(), total: 40, unlocked: 12, updated: now }.save_for(&data, Some("sam"), "gb", &rom);
+        fixture_executable::publish(&bridge.path("bin/curl"), "#!/bin/sh\nexit 7\n").unwrap();
+        let mut cmd = Command::new(program);
+        cmd.env("PATH", format!("{}:{}", bridge.path("bin").display(), std::env::var("PATH").unwrap_or_default()))
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_TEXT_SIZE", "normal")
+            .env("POCKETUI_ROOM_TIME", "12:00")
+            .env("POCKETUI_NO_AUTOSUSPEND", "1")
+            .env("POCKETUI_ES_SYSTEMS", bridge.path("systems.cfg"))
+            .env("POCKETUI_DATA", &data)
+            .env("POCKETUI_STATES", bridge.path("states"))
+            .env("POCKET_CORE_SAVE_DIR", bridge.path("saves"))
+            .env("POCKETUI_VISIBLE_TEXT", bridge.path("visible"))
+            .env("POCKETUI_FRAME_FILE", bridge.path("frame-file"))
+            .env("POCKETUI_TRACE", bridge.path("trace"))
+            .env("WAYLAND_DISPLAY", bridge.path("w"))
+            .env("SWAYSOCK", bridge.path("i"))
+            .env("XDG_RUNTIME_DIR", bridge.dir.path())
+            .stdout(std::fs::File::create(bridge.path("ui.log")).unwrap())
+            .stderr(std::fs::File::create(bridge.path("ui.err")).unwrap());
+        (bridge, cmd)
+    }
+
+    /// The look and motion of the settings, and Quiet Harbor as the game played last, so Home opens on it.
+    fn look(bridge: &Bridge, settings: &str) -> PathBuf {
+        let rom = bridge.path("gb/Quiet Harbor (World).gb");
+        std::fs::write(bridge.path("data/settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9",{settings}}}"#)).unwrap();
+        let recent = serde_json::json!([{"system": "gb", "name": "Quiet Harbor (World)", "path": rom, "last_played": 1_700_000_000, "play_secs": 600}]);
+        std::fs::write(bridge.path("data/recents.json"), recent.to_string()).unwrap();
+        rom
+    }
+
+    /// Whether the trace has a line of `event`.
+    fn traced(&self, event: &str) -> bool {
+        self.place(event).is_some()
+    }
+
+    /// The place of the first line of `event` in the trace, and its microseconds.
+    fn place(&self, event: &str) -> Option<(usize, u64)> {
+        let trace = self.read("trace");
+        let at = trace.lines().position(|l| format!("{l} ").contains(&format!(" {event} ")))?;
+        let us = trace.lines().nth(at)?.split_whitespace().find_map(|w| w.parse().ok());
+        Some((at, us.expect("a time on every line")))
+    }
+
+    fn until(&mut self, what: &str, ok: impl Fn(&LateUi) -> bool) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !ok(self) {
+            let ended = self.ui.try_wait().unwrap();
+            assert!(ended.is_none() && Instant::now() < until, "{what}: never came ({ended:?})\n{}\n--- log\n{}\n{}", self.read("trace"), self.read("ui.log"), self.read("ui.err"));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.bridge.path(name)).unwrap_or_default()
+    }
+
+    /// The words on the screen, once `ok` says so.
+    fn sees(&mut self, what: &str, ok: impl Fn(&str) -> bool) -> String {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let now = self.read("visible");
+            if ok(&now) {
+                return now;
+            }
+            let ended = self.ui.try_wait().unwrap();
+            assert!(ended.is_none() && Instant::now() < until, "{what}: not on the screen ({ended:?})\n{now}\n--- log\n{}\n{}", self.read("ui.log"), self.read("ui.err"));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn send(&mut self, commands: &str) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut fifo = None;
+        wait_for("the UI's command FIFO", || {
+            fifo = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(self.bridge.path("ui.in")).ok();
+            fifo.is_some()
+        });
+        writeln!(fifo.unwrap(), "{commands}").unwrap();
+    }
+
+    /// The screen has been the same for a while: nothing is on its way that would paint it again by itself.
+    fn still(&self) -> String {
+        let (mut last, mut since) = (self.read("trace"), Instant::now());
+        wait_for("a still screen", || {
+            let now = self.read("trace");
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+            since.elapsed() > Duration::from_millis(700)
+        });
+        self.read("visible")
+    }
+
+    /// Lets the reader `name` go on.
+    fn let_go(&self, name: &str) {
+        std::fs::write(self.bridge.path("go").join(name), "").unwrap();
+    }
+}
+
+/// How many lines of the screen say exactly `word`.
+fn lines(screen: &str, word: &str) -> usize {
+    screen.lines().filter(|l| *l == word).count()
+}
+
+/// A real window whose readers are late (`startup::Later`): the page, the shelf, the card and the panel are there without
+/// what they read, and show it once it comes, with no button in between. Red when the notice does not paint, does not make the
+/// card's rows again, or the panel does not say that its rows changed.
+#[test]
+fn late_reads_show_up_without_a_button() {
+    // Each view with the keys to it, what is on the screen before, the one reader that comes, and what it shows by itself.
+    let harbor = "a";
+    let views: [(&str, bool, &[(&str, &str)], &str, &[&str]); 7] = [
+        ("the badge on the shelf", false, &[(harbor, "Quiet Harbor")], "achievements", &["12/40"]),
+        ("the card's facts", false, &[(harbor, "Quiet Harbor"), ("x", "Game details"), ("down\na", "Full details")], "achievements", &["12 of 40 achievements"]),
+        ("the card's saves", false, &[(harbor, "Quiet Harbor"), ("x", "Game details"), ("right\na", "Save states")], "romm", &["Sync saves"]),
+        ("the card's full page", false, &[(harbor, "Quiet Harbor"), ("x", "Game details"), ("down\na", "Full details"), ("down\na", "Your game")], "achievements", &["12 of 40 achievements"]),
+        ("the card's description", false, &[(harbor, "Quiet Harbor"), ("x", "Game details"), ("down\na", "Full details"), ("a", "No description yet.")], "romm", &["A lighthouse keeper counts the boats."]),
+        ("the card's line about its save", true, &[(harbor, "Quiet Harbor"), ("x", "Game details"), ("down\na", "Full details"), ("down\na", "Your game")], "romm", &["Pocket Sync · Not"]),
+        ("the quick settings", false, &[(harbor, "Quiet Harbor"), ("home", "Brightness"), ("up", "Power")], "romm", &["RomM games", "Download this shelf"]),
+    ];
+    let mut bad = Vec::new();
+    for (name, twin, way, reader, comes) in views {
+        let mut d = LateUi::start("until", true, twin);
+        if name == "the quick settings" {
+            // A pairing that only reads: no list of its saves follows, whose news would paint the panel anyway.
+            std::fs::write(d.bridge.path("data/romm/account.json"), r#"{"server":"http://romm.test:8080","user":"sam"}"#).unwrap();
+        }
+        d.sees("Home", |s| s.contains("Game Boy"));
+        for (keys, there) in way {
+            d.send(keys);
+            d.sees(&format!("{name}: {there} after {keys:?}"), |s| s.contains(there));
+        }
+        let before = d.still();
+        for word in comes {
+            assert!(!before.contains(word), "{name}: {word:?} is there before it was read\n{before}");
+        }
+        if name == "the quick settings" {
+            // The open panel looks at the volume and the like every two seconds, and that answer waits for the next turn of
+            // the loop, which paints it: another reader's notice takes it first, so only RomM's rows can ask for a picture
+            // between RomM's notice and the one after it.
+            d.let_go("tailscale");
+            d.until("the notice before", |d| d.traced("later tailscale"));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        d.let_go(reader);
+        if name == "the quick settings" {
+            d.until("RomM's notice", |d| d.traced("later romm"));
+            d.let_go("bluetooth");
+            d.until("the next notice", |d| d.traced("later bluetooth"));
+            let trace = d.read("trace");
+            let turn = trace.lines().skip_while(|l| !l.contains(" later romm")).take_while(|l| !l.contains(" later bluetooth"));
+            if !turn.map(str::trim_end).any(|l| l.ends_with(" redraw")) {
+                bad.push(format!("{name}: RomM's rows asked for no picture\n{trace}"));
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !comes.iter().all(|w| d.read("visible").contains(w)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after = d.read("visible");
+        let missing: Vec<_> = comes.iter().filter(|w| !after.contains(**w)).collect();
+        if !missing.is_empty() {
+            bad.push(format!("{name}: {missing:?} never came\n{after}\n{}", d.read("ui.err")));
+        }
+    }
+    // Settings: a row says ">" alone until its page's state is read, then its value.
+    let mut d = LateUi::start("until", true, false);
+    d.sees("Home", |s| s.contains("Game Boy"));
+    d.send("start\nl1");
+    d.sees("Settings, Connections", |s| s.contains("Syncthing"));
+    let before = lines(&d.still(), "Off");
+    d.let_go("sync");
+    let until = Instant::now() + Duration::from_secs(10);
+    while lines(&d.read("visible"), "Off") <= before && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if lines(&d.read("visible"), "Off") != before + 1 {
+        bad.push(format!("Syncthing's value never came ({before} rows were Off)\n{}", d.read("visible")));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// A real start whose late readers never end: its first picture comes, its start work is done and the launcher is told
+/// (`POCKETUI_FRAME_FILE`), so the launcher's guard never takes a working pocket-ui for a black screen.
+#[test]
+fn a_start_whose_late_reads_never_end_still_tells_the_launcher() {
+    let mut d = LateUi::start("stuck", false, false);
+    d.sees("the first picture", |s| s.contains("Game Boy"));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !(d.bridge.path("frame-file").exists() && d.read("trace").lines().any(|l| l.contains("start-work end"))) {
+        let ended = d.ui.try_wait().unwrap();
+        assert!(ended.is_none() && Instant::now() < until, "told the launcher: {}, ended: {ended:?}\n{}\n{}", d.bridge.path("frame-file").exists(), d.read("ui.log"), d.read("ui.err"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The start's put-off work leaves the first picture alone: the loop turns, the picture stands for two frames, then the
+/// work runs, then the launcher hears. No look makes anything ahead before that (its pauses count from the picture, not from
+/// the start of the program).
+#[test]
+fn the_start_work_waits_for_the_first_picture() {
+    for (theme, warmers) in [("cabinet", &["infos", "insert"][..]), ("shelf", &["infos", "insert", "box"])] {
+        let (bridge, mut cmd) = LateUi::prepared(Path::new(env!("CARGO_BIN_EXE_pocket-ui")), false);
+        LateUi::look(&bridge, &format!(r#""theme":"{theme}","motion":"full","lived_in":true"#));
+        let mut d = LateUi { ui: cmd.env("POCKETUI_TRACE_PICTURES", "2").spawn().unwrap(), bridge };
+        for warmer in warmers {
+            d.until(&format!("{theme}: {warmer} made ahead"), |d| d.traced(&format!("shelf-warm {warmer}")));
+        }
+        d.until("the launcher's note", |d| d.bridge.path("frame-file").exists());
+        let trace = d.read("trace");
+        let order = ["picture 1", "turned", "start-work begin", "start-work end", "start-picture", "frame-noted"];
+        let places: Vec<_> = order.iter().map(|e| d.place(e).unwrap_or_else(|| panic!("{theme}: no {e}\n{trace}"))).collect();
+        assert!(places.is_sorted_by_key(|p| p.0), "{theme}: {order:?} at {places:?}\n{trace}");
+        let alone = places[2].1 - places[0].1;
+        assert!(alone >= 33_000, "{theme}: the first picture had {alone} us to itself\n{trace}");
+        let early: Vec<_> = trace.lines().take(places[3].0).filter(|l| l.contains(" shelf-warm ")).collect();
+        assert!(early.is_empty(), "{theme}: made ahead before the start's work was done: {early:?}");
+    }
+}
+
+/// A release folder of its own with this pocket-ui and pocket-core, just installed: the launcher's `update-pending` names it.
+/// The folder of the releases, and the pocket-ui in it.
+fn just_installed(dir: &Path) -> (PathBuf, PathBuf) {
+    let root = dir.join("app");
+    let release = root.join("releases/new");
+    std::fs::create_dir_all(&release).unwrap();
+    // By a program of its own: no other test's child can hold these files open for writing as they are started.
+    let copied = Command::new("cp").args([env!("CARGO_BIN_EXE_pocket-ui"), env!("CARGO_BIN_EXE_pocket-core")]).arg(&release).status().unwrap();
+    assert!(copied.success());
+    std::fs::write(root.join("update-pending"), pocket_ui::update::app_version()).unwrap();
+    (root, release.join("pocket-ui"))
+}
+
+/// A compositor that refuses every picture: the start's work runs after a while, but nothing counts as shown, so neither
+/// the launcher nor the update hears that this start works, and no look makes anything ahead. The first picture that is
+/// taken brings all of it, once.
+#[test]
+fn a_refused_picture_confirms_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, program) = just_installed(tmp.path());
+    let (bridge, mut cmd) = LateUi::prepared(&program, false);
+    let roms = bridge.path("gb");
+    for i in 0..30 {
+        std::fs::write(roms.join(format!("Still Water {i:02}.gb")), b"game").unwrap();
+    }
+    LateUi::look(&bridge, r#""theme":"shelf","motion":"off","lived_in":true"#);
+    std::fs::remove_file(bridge.path("data/recents.json")).unwrap();
+    let taken = bridge.path("taken");
+    cmd.env("POCKETUI_ROOT", &root).env("POCKETUI_TEST_PRESENT", format!("until:{}", taken.display())).env("POCKETUI_TRACE_PICTURES", "3");
+    let mut d = LateUi { ui: cmd.spawn().unwrap(), bridge };
+    d.sees("a painted picture", |s| s.contains("Game Boy"));
+    let mut fifo = own_fifo(d.ui.id());
+    writeln!(fifo, "a").unwrap();
+    d.sees("the games, painted", |s| s.contains("Not played yet"));
+    d.until("the start's work", |d| d.traced("start-work end"));
+    // The refused pictures come again and again: longer than any look's pause, and well inside the update's time.
+    let painted = Instant::now();
+    while painted.elapsed() < Duration::from_millis(2500) {
+        for event in ["picture 1", "turned", "start-picture", "frame-noted", "shelf-warm"] {
+            assert!(!d.traced(event), "{event} without a picture\n{}", d.read("trace"));
+        }
+        assert!(!d.bridge.path("frame-file").exists(), "the launcher was told of a picture nobody saw");
+        assert!(root.join("update-pending").exists(), "an update that showed nothing was kept");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(&taken, "").unwrap();
+    d.until("the update to be kept", |d| !root.join("update-pending").exists() && d.bridge.path("frame-file").exists());
+    d.until("the leaning cases made ahead", |d| d.traced("shelf-warm lived"));
+    let order = ["start-work end", "picture 1", "start-picture", "frame-noted"].map(|e| d.place(e).unwrap_or_else(|| panic!("no {e}")).0);
+    assert!(order.is_sorted(), "{order:?}\n{}", d.read("trace"));
+    let trace = d.read("trace");
+    let once = |e: &str| trace.lines().filter(|l| format!("{l} ").contains(&format!(" {e} "))).count();
+    assert_eq!(["start-work begin", "start-picture", "frame-noted"].map(once), [1, 1, 1], "{trace}");
+}
+
+/// A version whose start work hangs or dies after a good first picture is not kept: the launcher goes back.
+#[test]
+fn a_start_that_dies_in_its_work_is_not_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, program) = just_installed(tmp.path());
+    let (bridge, mut cmd) = LateUi::prepared(&program, false);
+    let never = bridge.path("never");
+    cmd.env("POCKETUI_ROOT", &root).env("POCKETUI_TEST_START_WORK", format!("until:{}", never.display())).env("POCKETUI_TRACE_PICTURES", "1");
+    let mut d = LateUi { ui: cmd.spawn().unwrap(), bridge };
+    d.until("the first picture and the work after it", |d| d.traced("picture 1") && d.traced("start-work begin"));
+    // Time for the watch over the update and the launcher's note, had they been told (each looks within 0.2 s).
+    std::thread::sleep(Duration::from_millis(1000));
+    d.ui.kill().unwrap();
+    d.ui.wait().unwrap();
+    assert!(!d.traced("start-work end") && !d.traced("frame-noted"), "{}", d.read("trace"));
+    assert!(!d.bridge.path("frame-file").exists(), "the launcher takes it for a working start");
+    assert!(root.join("update-pending").exists(), "the update was kept");
+}
+
+/// On start with a game: it usually begins before the threads that watch the saves and the library data are there. Whichever
+/// comes first, both know that it runs, hear of its end, and RomM's state, read early for the game, is announced once.
+#[test]
+fn a_game_started_at_once_keeps_the_watchers_still() {
+    let (bridge, mut cmd) = LateUi::prepared(Path::new(env!("CARGO_BIN_EXE_pocket-ui")), false);
+    let rom = LateUi::look(&bridge, r#""theme":"shelf","motion":"off","on_start":"continue""#);
+    let last = serde_json::json!({"path": rom, "ended": "ok", "app_version": pocket_ui::update::app_version()});
+    std::fs::write(bridge.path("data/last-game.json"), last.to_string()).unwrap();
+    // No save to fetch from RomM first: the game starts with the first picture.
+    std::fs::write(bridge.path("data/romm/account.json"), r#"{"server":"http://romm.test:8080","user":"sam"}"#).unwrap();
+    let (host, over) = (bridge.path("host"), bridge.path("over"));
+    fixture_executable::publish(&host, format!("#!/bin/sh\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\nexit 0\n", over.display())).unwrap();
+    let mut d = LateUi { ui: cmd.env("POCKETUI_HOST_BIN", &host).spawn().unwrap(), bridge };
+    d.until("both watchers", |d| d.traced("watch library") && d.traced("watch conflicts"));
+    d.until("RomM's state", |d| d.traced("later romm"));
+    assert!(d.read("ui.log").contains("on start: continuing"), "{}", d.read("ui.log"));
+    let said = |d: &LateUi, who: &str| -> Vec<String> {
+        d.read("trace").lines().filter_map(|l| Some(l.split_once(&format!(" watch {who} "))?.1.trim().to_string())).collect()
+    };
+    for who in ["library", "conflicts"] {
+        d.until(&format!("{who} knows of the game"), |d| said(d, who).last().is_some_and(|s| s == "playing=1"));
+    }
+    std::fs::write(&over, "").unwrap();
+    for who in ["library", "conflicts"] {
+        d.until(&format!("{who} hears the end"), |d| said(d, who).last().is_some_and(|s| s == "playing=0"));
+    }
+    assert_eq!(d.read("trace").lines().filter(|l| format!("{l} ").contains(" later romm ")).count(), 1, "{}", d.read("trace"));
+}
+
+/// One shown picture in the trace (`POCKETUI_TRACE_PICTURES`).
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    mean: f64,
+    lit: f64,
+    colours: usize,
+    hash: String,
+}
+
+/// Every picture shown so far, in order.
+fn pictures(trace: &str) -> Vec<Shown> {
+    trace
+        .lines()
+        .filter_map(|l| l.split_once(" picture "))
+        .map(|(_, l)| {
+            let field = |name: &str| l.split_whitespace().find_map(|w| w.strip_prefix(name)?.strip_prefix('=')).unwrap_or_else(|| panic!("no {name}: {l}")).to_string();
+            Shown { mean: field("mean").parse().unwrap(), lit: field("lit").parse().unwrap(), colours: field("colours").parse().unwrap(), hash: field("hash") }
+        })
+        .collect()
+}
+
+/// The first picture is the shelf as it stays, in every text size and style, with motion on too: nothing fades it in. What it
+/// is compared with must be a shelf: its words are on it, it is lit and colourful, and it is the same picture again after
+/// walking to the next case and back.
+#[test]
+fn the_first_picture_is_as_bright_as_the_shelf() {
+    // Each style on a thread of its own, its starts one after another.
+    std::thread::scope(|s| {
+        for (font, letters) in [("barlow", "departure"), ("retro", "departure"), ("retro", "pixelify")] {
+            s.spawn(move || first_pictures_in(font, letters));
+        }
+    });
+}
+
+fn first_pictures_in(font: &str, letters: &str) {
+    for size in ["normal", "large"] {
+        for motion in ["full", "off"] {
+            let case = format!("{font} {letters}, {size}, motion {motion}");
+            // The clock in the corner is the real one: a start over the end of a minute is made again.
+            let minute = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 60;
+            let (first, shelf) = loop {
+                let began = minute();
+                let seen = first_and_shelf(&case, font, letters, size, motion);
+                if minute() == began {
+                    break seen;
+                }
+            };
+            println!("{case}: first {first:?}, stays {shelf:?}");
+            if motion == "off" {
+                assert_eq!(first.hash, shelf.hash, "{case}: the first picture is not the shelf: {first:?}, {shelf:?}");
+            }
+            // With motion on the case in front still turns into its place then, a little narrower than it stays.
+            assert!(first.mean >= shelf.mean * 0.95 && first.lit >= shelf.lit * 0.98, "{case}: the first picture is darker than the shelf: {first:?}, {shelf:?}");
+        }
+    }
+}
+
+/// A start in this look: its first picture, and the shelf as it stays.
+fn first_and_shelf(case: &str, font: &str, letters: &str, size: &str, motion: &str) -> (Shown, Shown) {
+    let (bridge, mut cmd) = LateUi::prepared(Path::new(env!("CARGO_BIN_EXE_pocket-ui")), false);
+    LateUi::look(&bridge, &format!(r#""theme":"shelf","motion":"{motion}","art":"off","font":"{font}","retro_letters":"{letters}""#));
+    // Nothing to say of the game that is read after the first picture: what stays is the same picture then.
+    let rom = bridge.path("gb/Quiet Harbor (World).gb");
+    std::fs::remove_file(pocket_ui::achievements::snapshot::Summary::path_for(&bridge.path("data"), Some("sam"), "gb", &rom)).unwrap();
+    cmd.arg("--test-driver").arg(bridge.dir.path()).env("POCKETUI_TEST_WINDOW", "1");
+    cmd.env("POCKETUI_TEXT_SIZE", size).env("POCKETUI_MOCK_NOW", "1700000600").env("POCKETUI_TRACE_PICTURES", "100000");
+    let mut d = LateUi { ui: cmd.spawn().unwrap(), bridge };
+    d.sees(&format!("{case}: the shelf"), |s| s.contains("Game Boy") && s.contains("Quiet Harbor"));
+    // The shelf as it stays: the same picture before and after a walk to the next case and back.
+    let last = |d: &LateUi| {
+        d.still();
+        pictures(&d.read("trace")).last().cloned().expect("a shown picture")
+    };
+    let mut before = last(&d);
+    let mut stays = None;
+    for _ in 0..4 {
+        d.send("right");
+        let away = last(&d);
+        assert_ne!(away.hash, before.hash, "{case}: the walk changed nothing");
+        d.send("left");
+        let back = last(&d);
+        if back.hash == before.hash {
+            stays = Some(back);
+            break;
+        }
+        before = back;
+    }
+    let shelf = stays.unwrap_or_else(|| panic!("{case}: the shelf never stays the same\n{}", d.read("trace")));
+    let words = d.read("visible");
+    assert!(words.contains("Game Boy") && words.contains("Quiet Harbor"), "{case}: no shelf\n{words}");
+    assert!(shelf.lit >= LIT_SHELF && shelf.colours >= SHELF_COLOURS, "{case}: no shelf to compare with: {shelf:?}");
+    let first = pictures(&d.read("trace")).swap_remove(0);
+    (first, shelf)
+}
+
+/// The least a picture of the shelf above has: per cent of its pixels at least a quarter bright, and colours.
+const LIT_SHELF: f64 = 10.0;
+const SHELF_COLOURS: usize = 2000;
 
 /// The bridge with the GPU's way: Mesa's software GPU on a pbuffer when a computer has one, what was drawn read back into the file.
 fn gl_bridge(lib: Option<&str>, window: &str, log: &Path, dir: tempfile::TempDir) -> Bridge {

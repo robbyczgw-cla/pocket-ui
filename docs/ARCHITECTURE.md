@@ -42,7 +42,7 @@ kernel ─► systemd ─► sway.service ─► essway.service ─► run-pocke
 - The system is read-only (a squashfs). Everything pocket-ui writes is under `/storage`.
 - Before sway, from systemd's start, the boot screen `pocket-splash` (its own unit, `deploy/pocket-splash.service`,
   next to the drop-in in `/storage/.config/system.d`) draws on the frame buffer and fades out when sway's unit starts;
-  pocket-ui's first frame after a boot fades in from black (`boot_fade`). It never holds the boot up and never
+  pocket-ui's first picture is the shelf at full brightness. It never holds the boot up and never
   becomes DRM master ([BOOT-SPLASH.md](BOOT-SPLASH.md)).
 
 Update jobs and the quiet notice schedule have typed, process-local phases (`Updates`, `UpdateHintUi`). The update
@@ -100,7 +100,18 @@ never game names or paths; the existing save/handoff protocol remains authoritat
 pocket-ui's first frame should come as fast after a power-on as after a restart. At power-on the page cache is
 empty: every file pocket-ui reads (its own program included) comes from the SD card, and reads that run at the same
 time wait for each other. So only what the first frame shows is read before it; everything else waits for
-`App::after_first_frame` (src/main.rs), which runs once the first frame is handed to sway, or after 2 s without one.
+`App::after_first_frame` (src/main.rs).
+
+`startup::StartWork` says when that is. The first picture that was really shown (the compositor took it) has the screen to
+itself for two frames (`PICTURE_FIRST`, 34 ms at least); then a turn of the event loop runs `after_first_frame`, reads the
+moments' marks (`frozen_refresh`) and only then counts the start as settled: the update is confirmed
+(`update::watch_health`), the launcher's black screen guard is told (`rescue::note_first_frame`), BaseOS hears it. Without a
+picture 2 s after the start (a game On start began at once, a slow compositor) the work runs anyway, and nothing is
+confirmed until a picture comes. The looks make cases ahead (`box_warm_tick`, `insert_warm_tick`, `infos_warm_tick`,
+`lived_warm_tick`, `cabinet_warm_tick`) only once the start has settled, their pause counted from the first picture or the
+last button, whichever is later (`rest_from`). On Android a view that leaves before its picture was followed up starts both
+waits over when it is back; the work itself never runs twice.
+
 The steps and their times are logged as `first frame after … (logs …, event loop …, library …, drawn … ms)`
 (`src/startup.rs`; how to measure them cold: [LATENCY.md](LATENCY.md#cold-start)).
 
@@ -112,18 +123,19 @@ The steps and their times are logged as `first frame after … (logs …, event 
 | The type (`Text::new`, a thread) | |
 | The game list: `<data>/library-cache.json` (`src/library_cache.rs`, a thread); without a usable cache es_systems.cfg and every ROM folder (`library::load`) | the shelf |
 | `recents.json`, `favorites.json`, `library.json`, Curator's switches | Continue, the Favorites row, pinned stickers, the Lens and History rows |
+| The RetroAchievements account and tallies (`startup::Later`, a thread; the first frame does not wait) | the badge on the selected case |
 | legacy `fallback.json` (retired on load), the fan profile, sleep's settings | a game On start continues at once needs them |
 
 | After the first frame | How |
 |---|---|
 | The ROM folders read again when the list came from the cache | `app_library.rs`: a thread; a different list is swapped in like after Add games when nothing holds a game by its place (no game, game card, console page, menu, search, Curator; the other Settings pages count from the list as they open, so a game shown again in Storage is in Games and From EmulationStation at once), the selection kept on the same game or system; the cache is written only then. An equal list changes nothing. When the start began a game, after it |
 | The cache written when the list was read from the folders | a thread (`fsutil::write_atomic`) |
-| The state of Settings → Store, Sync, Tailscale, Web companion, Bluetooth, RetroAchievements | `startup::Later`: each read on a thread; used earlier (a game On start continues uses Sync), it is read at once |
+| The state of Settings → Sync, Tailscale, RomM, Web companion, Bluetooth | `startup::Later`: each read on a thread; painting and loop turns leave out what is not there and follow its notice (`UserEvent::LaterReady`); a page opened or a game started earlier (On start uses Sync) reads it at once |
 | GameCube and Dolphin defaults in system.cfg | a thread; `launch` runs them first if they haven't run (`emu_settings::apply_start_defaults_once`) |
 | `pactl` (the volume), the stick lights, the function keys (`input_sense`), the Wi-Fi watchdog (`nmcli`), Samba's shares, remote access, Store tools, the wait for Wi-Fi | `startup::after_first_frame`: each a thread |
 | The quick settings' levels and radios (backlight, `pactl`, rfkill, `systemctl is-active bluetooth`) | their worker, 1.5 s after the start (`Sys::tick`, `WARM_AFTER`), so the panel opens from memory |
 | The search index, Curator's index | as before (`find_tick`, `curator_tick`) |
-| The libretro core of the game in front (Home's first recent game, the one Continue starts) | `core_prewarm`: only when a shelf frame was drawn, never on Android; one thread at the lowest CPU and I/O priority resolves the core as the launch does (`app_emu_choice::inputs_for`, `store::core_path`) and reads the file into the page cache in 256 KB pieces (no `dlopen`, no `mlock`); one core, never FBNeo or ScummVM; on H700 also reads the selected player executable, the existing EGL/Mesa libraries (including the versioned Gallium driver), every library these and the player load in turn (their `DT_NEEDED` lists: libstdc++, X11/xcb, zstd …) and the files EGL reads at its start (glvnd's vendor list, Mesa's drirc), the core at most 35 MiB and the whole set under one 64 MiB cap; aliases are read once, missing or oversized files skipped; stops at the next piece when a game starts or the device sleeps. `POCKETUI_NO_CORE_PREWARM=1` turns it off (the measurement without it) |
+| The libretro core of the game in front (Home's first recent game, the one Continue starts) | `core_prewarm`: only when a shelf frame was shown, never on Android; one thread at the lowest CPU and I/O priority resolves the core as the launch does (`app_emu_choice::inputs_for`, `store::core_path`) and reads the file into the page cache in 256 KB pieces (no `dlopen`, no `mlock`); one core, never FBNeo or ScummVM; on H700 also reads the selected player executable, the existing EGL/Mesa libraries (including the versioned Gallium driver), every library these and the player load in turn (their `DT_NEEDED` lists: libstdc++, X11/xcb, zstd …) and the files EGL reads at its start (glvnd's vendor list, Mesa's drirc), the core at most 35 MiB and the whole set under one 64 MiB cap; aliases are read once, missing or oversized files skipped; stops at the next piece when a game starts or the device sleeps. `POCKETUI_NO_CORE_PREWARM=1` turns it off (the measurement without it) |
 
 The logind inhibitor for the power key (`systemd-inhibit`) is started on a thread at once (`sleep::InhibitorSlot`);
 until it is held the power key stays logind's, as when it can't be had.
@@ -271,7 +283,7 @@ HOME opens a menu that pocket-ui draws over the paused game (`QuickMenu`, `MainI
 
 | Emulator | Menu |
 |---|---|
-| pocket-core | Continue, Save, Load (8 slots with previews, Auto, Before load), Earlier (rolling states, `src/timeline.rs`, `app_earlier.rs`), Disc (multi-disc games), Options, Achievements (signed in), Zoom (`src/zoom.rs`, `app_zoom.rs`: the menu's own `shot` picture 2x/3x, nothing asked of the game; a main-page row only with Big text or Settings → Playing → Zoom in the pause menu, else a row of Options, or HOME + X when Options → Shortcuts → Zoom is on), Quick settings, Quit |
+| pocket-core | Continue, Save, Load (8 slots with previews, Auto, Before load), Earlier (rolling states, `src/timeline.rs`, `app_earlier.rs`), Disc (multi-disc games), Options, Achievements (signed in), Zoom (`src/zoom.rs`, `app_zoom.rs`: the menu's own `shot` picture 2x/3x, nothing asked of the game; a main-page row only with Big text or Settings → Playing → Zoom in the pause menu, else a row of Options, or HOME + X when Options → Shortcuts → Zoom is on), Quick settings, Quit (also HOME + START when Options → Shortcuts → Quick quit is on, `app_quick_quit.rs`; in every emulator but dArkOS's own command) |
 | pocket-core for ScummVM, PICO-8, TIC-80 (no save states) | Continue, Options, (Zoom, as above), Quick settings, Quit, and the console's line on where saving is |
 | ARMSX2, Dolphin, Azahar | Continue, Save, Load (the emulators' own slots, driven by their hotkeys or PINE), Options (`src/emu_settings.rs`), Quick settings, Quit; no Save and Load while ARMSX2 hasn't named the game yet |
 | RetroArch | Continue, Save, Load (one state, through RetroArch's network commands), Options ("Runs on"), Quick settings, Quit |
@@ -478,7 +490,7 @@ watchdog copies the profile's key back into `system.cfg` when they differ (`wifi
 | "Game options" page (START or Your game in Details) | `src/this_game_page.rs`, `app_this_game.rs` | Runs on first, a ROM patch picker when available, and the pause menu's own rows (`options::GROUPS`, `emu_menu`, `emu_settings`) for a game that is not running; every change is written at once as the game's own settings (`game-settings/<system>/<game>.json`, system.cfg), the files pocket-core and the pause menu read ([options.md](user/options.md#game-options)) |
 | Console button names (Android player: touch buttons, pause sheet's Controls) | `src/controls_card.rs`, `android/player/src/play_cards.rs` | which handheld button is which console button: `controls::Mapping` (the player's `ctl.*` remaps) over the console's names, from the table in `controls_card.rs` (read from the cores' input descriptors, extras such as turbo left out unless used) or the core's names filtered to plain button names (`plain_name`, never a raw core string). The shelf's controls card (a console's first start, the game card's Controls row, the pause menu's Controls card) went in 0.5 |
 | Emulator choice ("Runs on") | `src/emu_choice.rs`, `emu_choice_page.rs`, `app_emu_choice.rs`, `app_emulators.rs` (Settings › Games › Emulators: each console's resolved emulator from the cache, A opens its Runs on with `Opener::Settings`) | system.cfg's emulator and core keys read on a thread at start and resolved per launch (a map lookup); launch preparation checks the selected external player, and the read-only release probe uses the same resolver. The page reads system.cfg when it opens and writes on a thread under ROCKNIX's lock ([HOST.md](HOST.md#choosing-the-emulator-runs-on)) |
-| RetroArch's HOME shortcuts | `src/ra_hotkeys.rs`, `shortcut_list.rs`, `app_shortcut_list.rs` | before each RetroArch start: the hotkey lines of `retroarch.cfg` from the pad's autoconfig and Options → Shortcuts (a few KB read and written), `system.autohotkeys=0`; the pause menu's list is made when it opens ([HOST.md](HOST.md#what-pocket-ui-does)) |
+| RetroArch's HOME shortcuts | `src/ra_hotkeys.rs`, `shortcut_list.rs`, `app_shortcut_list.rs` | before each RetroArch start: the hotkey lines of `retroarch.cfg` from the pad's autoconfig and Options → Shortcuts (a few KB read and written), `system.autohotkeys=0`, the quit's button and the pad's START kept in `<data>/retroarch-quit.cfg` when they change; the pause menu's list is made when it opens ([HOST.md](HOST.md#what-pocket-ui-does)) |
 | Settings: categories | `SETTINGS_GROUPS` and `SETTINGS` (`src/main.rs`), `app_settings_groups.rs` | START opens the first category's list (`first_row`; Connections, or Look in Android's handheld view), the seven categories (Connections, Look, Controls & sound, Playing, Games, System, Help & tools; the tree of 2026-11-13, every row in one category, no row that opens a list of rows) as symbols at the top with L1/R1 (`App::paint_settings_header`: one line beside the widest status pill when every category's short name (`tab_label`) fits there, else every name over a slim line of symbols, one layout for all categories, tests/settings_tabbar_stable.rs; each symbol a tap, L1/R1 nav-probe hints); L1/R1 go round the categories; Up on a category's first row puts the focus on the symbols (`SettingsPage::Tabs(row)`, `@where` "settings:Tabs <category>"), where Left/Right (and L1/R1) switch the category live and Down or A go back into its rows; B closes Settings. The grouping is data: each category's rows in `SETTINGS_GROUPS`, and `SETTINGS`, the rows one after another, is built from it at compile time. `SettingsPage::List(row)` counts in `SETTINGS`, so a page's way back (`List(settings_row(NAME))`, also after a deep link) lands in its own category. Opening Settings reads nothing; a category's list works out the values of its own rows only |
 | Settings → Playing → Performance & fan | `src/perf_fan.rs`, `perf_fan_page.rs`, `app_perf_fan.rs`, `power.rs` | Game defaults under the per-console and per-game Options; the fan outside games ([HOST.md](HOST.md#settings--performance--fan-srcperf_fanrs-srcperf_fan_pagers-srcapp_perf_fanrs)) |
 | Quick settings' levels and radios | `src/quick.rs`, `quick_paint.rs`, `system_ctl.rs` (`Worker`) | One worker reads the backlight, volume and mute (`pactl`) and Bluetooth (`systemctl`) and asks `net_state` for the Wi-Fi radio (rfkill and `nmcli radio`, the one picture Settings → Wi-Fi shares): 1.5 s after the start, at every open and every 2 s while open; the panel, its power menu and the OSD paint only that memory ("…" before the first answer), a step before it is taken by the worker ([SYSTEM-CONTROLS.md](SYSTEM-CONTROLS.md#quick-settings-home-on-the-shelf)) |
@@ -766,6 +778,9 @@ arrive after selection; recovery chooses from the committed files visible at sel
 device-tier and per-game compatibility recommendations for known N64 headers/titles and PSP serials/filenames on both
 Linux and Android; explicit user `opt.*` choices always win, while curated profiles override imported RetroArch
 underlay options and survive Restore defaults.
+On Android the Dreamcast values also go in under the pinned Flycast's own `reicast_*` names (`OptionLayers::for_android`).
+The generator refuses a PSP rule that skips frames, and an N64 Low rule that turns framebuffer emulation off without
+setting 320x240 (GLideN64 ignores the native resolution factor then and draws at 640x480).
 Readbacks are skipped by default for Wild Arms XF and Crisis Core; this workaround still needs
 on-device correctness checks. Android's native player does not use the pocket-core watcher; its pinned PPSSPP build
 instead applies `ppsspp-pause-drain.patch`, using `ThreadFrameUntilCondition` during pause as the upstream stop path

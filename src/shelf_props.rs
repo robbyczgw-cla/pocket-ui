@@ -21,8 +21,9 @@
 //!   up to [`PER_SHELF`], a different pair on each shelf (`for_shelf`); whatever doesn't fit whole after the cases is left
 //!   out (`room_deco::place`), so a prop never stands over a case or is cut at the shelf's end.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::cabinet_art::Pic;
@@ -467,29 +468,96 @@ pub fn for_shelf(seed: u32, count: usize) -> Vec<usize> {
     (0..PER_SHELF.min(count)).map(|i| (start + i) % count).collect()
 }
 
-/// The props as last read, and a number that changes with every read (for the caches of shelf pictures).
-static LOADED: Mutex<Option<Arc<Vec<Prop>>>> = Mutex::new(None);
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The props as last read (None before the first read has finished), and a number that changes with every read that
+/// made the shelf look different (for the caches of shelf pictures). Under one lock, so they always belong together.
+#[derive(Default)]
+struct Kept {
+    props: Option<Arc<Vec<Prop>>>,
+    generation: u64,
+}
 
-/// The props read so far (none before the first read has finished).
-pub fn loaded() -> Arc<Vec<Prop>> {
-    LOADED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+impl Kept {
+    const fn new() -> Kept {
+        Kept { props: None, generation: 0 }
+    }
+
+    /// Keeps `props`; true when the shelf looks different. A first read that found nothing changes nothing: the
+    /// shelves were made without props already.
+    fn keep(&mut self, props: Vec<Prop>) -> bool {
+        let before = self.props.as_deref().map_or(&[][..], Vec::as_slice);
+        if before == props.as_slice() {
+            return false;
+        }
+        self.props = Some(Arc::new(props));
+        self.generation += 1;
+        true
+    }
+}
+
+static KEPT: Mutex<Kept> = Mutex::new(Kept::new());
+
+/// The props and the number that belongs to them, taken together.
+struct Read {
+    props: Arc<Vec<Prop>>,
+    generation: u64,
+}
+
+fn read(kept: &Mutex<Kept>) -> Read {
+    let read = {
+        let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        Read { props: kept.props.clone().unwrap_or_default(), generation: kept.generation }
+    };
+    #[cfg(test)]
+    tests::handed_out();
+    read
+}
+
+/// Whether no prop was read so far (none before the first read has finished): the hint in Settings.
+pub fn is_empty() -> bool {
+    read(&KEPT).props.is_empty()
 }
 
 /// Changes with every finished read that found a different set.
 pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Relaxed)
+    read(&KEPT).generation
 }
 
-/// Keeps `props` as the ones read; `true` when they differ from before.
-pub fn keep(props: Vec<Prop>) -> bool {
-    let mut now = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if now.as_deref() == Some(&props) {
-        return false;
+/// The props as drawn, per (prop, largest width, largest height, number of the read they came from), made once.
+#[derive(Default)]
+pub struct Pics(HashMap<(usize, i32, i32, u64), Rc<Pic>>);
+
+impl Pics {
+    /// The pictures for the shelf with the number `seed` ([`for_shelf`]), each as large as fits `max_w` x `max_h` at a
+    /// whole scale ([`pic`]).
+    pub fn on_shelf(&mut self, seed: u32, max_w: i32, max_h: i32) -> Vec<Rc<Pic>> {
+        self.on_shelf_of(&KEPT, seed, max_w, max_h)
     }
-    *now = Some(Arc::new(props));
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    true
+
+    /// Props and number come from one [`read`]: a set that arrives in between never has its number on older pictures,
+    /// which would stay in here.
+    fn on_shelf_of(&mut self, kept: &Mutex<Kept>, seed: u32, max_w: i32, max_h: i32) -> Vec<Rc<Pic>> {
+        let Read { props, generation } = read(kept);
+        for_shelf(seed, props.len())
+            .into_iter()
+            .filter_map(|i| {
+                let key = (i, max_w, max_h, generation);
+                if let Some(p) = self.0.get(&key) {
+                    return Some(p.clone());
+                }
+                let made = Rc::new(pic(&props[i], max_w, max_h)?);
+                if self.0.len() > 32 {
+                    self.0.clear();
+                }
+                self.0.insert(key, made.clone());
+                Some(made)
+            })
+            .collect()
+    }
+}
+
+/// Keeps `props` as the ones read; `true` when the shelf looks different from before.
+fn keep(props: Vec<Prop>) -> bool {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).keep(props)
 }
 
 /// Reads `dirs` on a thread of its own and keeps what it found; `done` is called when the set changed (the app asks
@@ -502,8 +570,9 @@ pub fn load_in_background(dirs: Vec<PathBuf>, done: impl FnOnce() + Send + 'stat
     });
 }
 
-/// Resolves `current_dirs(data_dir)`, scans them and updates the loaded set; `true` when the set changed.
-fn reload_from(data_dir: &Path) -> bool {
+/// Resolves `current_dirs(data_dir)`, scans them and updates the loaded set; `true` when the set changed. On this
+/// thread: what [`load_for_data_dir`] runs on its own (a snapshot reads them before its picture).
+pub fn reload_from(data_dir: &Path) -> bool {
     keep(scan(&current_dirs(data_dir)))
 }
 
@@ -521,6 +590,71 @@ pub fn load_for_data_dir(data_dir: PathBuf, done: impl FnOnce() + Send + 'static
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    thread_local! {
+        /// Runs once, on this thread, when props were handed out and the lock is free again.
+        static HANDED_OUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn handed_out() {
+        if let Some(then) = HANDED_OUT.with(|h| h.borrow_mut().take()) {
+            then();
+        }
+    }
+
+    fn block(name: &str, colour: u32) -> Prop {
+        Prop { name: name.into(), w: 4, h: 4, px: vec![colour; 16] }
+    }
+
+    #[test]
+    fn a_first_read_that_found_nothing_changes_nothing() {
+        let (red, blue) = (block("a.png", 0xffff_0000), block("a.png", 0xff00_00ff));
+        let kept = Mutex::new(Kept::new());
+        let mut last = 0;
+        for (step, set, changes) in [
+            ("nothing found at the start", vec![], false),
+            ("a first picture", vec![red.clone()], true),
+            ("the same again", vec![red.clone()], false),
+            ("other pixels under the same name", vec![blue], true),
+            ("the last one taken away", vec![], true),
+            ("still nothing", vec![], false),
+        ] {
+            assert_eq!(kept.lock().unwrap().keep(set.clone()), changes, "{step}");
+            let now = read(&kept);
+            assert_eq!(*now.props, set, "{step}: the number comes with its set");
+            assert_eq!(now.generation, last + u64::from(changes), "{step}");
+            last = now.generation;
+        }
+        assert_eq!(last, 3);
+    }
+
+    /// A new set that arrives between taking the props and keeping their picture: this picture may still show the old
+    /// ones, the next one never does.
+    #[test]
+    fn a_set_that_comes_while_a_picture_is_made_shows_next() {
+        const MAGENTA: u32 = 0xffff_00ff;
+        const CYAN: u32 = 0xff00_ffff;
+        let kept: &'static Mutex<Kept> = Box::leak(Box::new(Mutex::new(Kept::new())));
+        assert!(kept.lock().unwrap().keep(vec![block("a.png", MAGENTA)]));
+        HANDED_OUT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                assert!(kept.try_lock().expect("the lock is free").keep(vec![block("a.png", CYAN)]));
+            }))
+        });
+        let mut pics = Pics::default();
+        let mut colours = || {
+            let made = pics.on_shelf_of(kept, 7, 8, 8);
+            assert_eq!(made.len(), 1);
+            assert_eq!((made[0].w, made[0].h), (8, 8));
+            let mut seen: Vec<u32> = made[0].px.iter().copied().filter(|c| c >> 24 != 0).map(|c| c | 0xff00_0000).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen
+        };
+        assert_eq!(colours(), [MAGENTA], "the set as it was when the picture was begun");
+        assert_eq!(colours(), [CYAN], "the new set with the next picture");
+        assert_eq!(colours(), [CYAN], "and from the cache");
+    }
 
     /// A small test sprite drawn here (no third-party art): a little potted plant-like figure, 12 x 16, in a clear
     /// 16 x 20 picture so the trim has something to cut.
@@ -799,7 +933,7 @@ mod tests {
             // Startup scan finds props in legacy shelf-props beside bios in both Android ROM roots.
             assert!(reload_from(&data));
             let gen1 = generation();
-            let names: Vec<String> = loaded().iter().map(|p| p.name.clone()).collect();
+            let names: Vec<String> = read(&KEPT).props.iter().map(|p| p.name.clone()).collect();
             assert_eq!(names, vec!["plant.png", "card.png"]);
 
             // Player adds another prop in the primary pocket-ui/shelf-props folder and switches Shelf props off and back on.
@@ -811,7 +945,7 @@ mod tests {
             });
             rx.recv_timeout(std::time::Duration::from_secs(5)).expect("background reload notifies on change");
             assert!(generation() > gen1, "generation advances on re-enable reload");
-            let after: Vec<String> = loaded().iter().map(|p| p.name.clone()).collect();
+            let after: Vec<String> = read(&KEPT).props.iter().map(|p| p.name.clone()).collect();
             assert_eq!(after, vec!["lantern.png", "plant.png", "card.png"]);
         });
     }

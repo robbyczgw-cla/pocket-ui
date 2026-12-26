@@ -9,7 +9,7 @@ schema = 1
 [[tier_default]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_internal_resolution" = "640x480", "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_anisotropic_filtering" = "off", "flycast_mipmapping" = "disabled", "flycast_dsp" = "disabled" }
+options = { "flycast_internal_resolution" = "640x480", "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_anisotropic_filtering" = "off", "flycast_mipmapping" = "disabled", "flycast_enable_dsp" = "disabled" }
 
 [[tier_default]]
 core = "flycast"
@@ -19,7 +19,7 @@ options = { "flycast_internal_resolution" = "640x480", "flycast_threaded_renderi
 [[tier_default]]
 core = "flycast"
 tiers = ["high", "ultra"]
-options = { "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_dsp" = "enabled" }
+options = { "flycast_threaded_rendering" = "enabled", "flycast_alpha_sorting" = "per-triangle (normal)", "flycast_enable_dsp" = "enabled" }
 
 # Layer 4: Curated per-game Dreamcast profiles.
 
@@ -35,7 +35,7 @@ source = "Flycast handheld compatibility guide"
 [[profile.rule]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_enable_dsp" = "disabled" }
 
 [[profile]]
 id = "shenmue"
@@ -49,7 +49,7 @@ source = "Flycast handheld compatibility guide"
 [[profile.rule]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_enable_dsp" = "disabled" }
 
 [[profile]]
 id = "soulcalibur"
@@ -63,7 +63,7 @@ source = "Flycast handheld compatibility guide"
 [[profile.rule]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_dsp" = "disabled" }
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_enable_dsp" = "disabled" }
 
 [[profile]]
 id = "crazy-taxi"
@@ -91,7 +91,7 @@ source = "Flycast handheld compatibility guide"
 [[profile.rule]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_dsp" = "disabled" }
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_auto_skip_frame" = "some", "flycast_enable_dsp" = "disabled" }
 
 [[profile]]
 id = "jet-set-radio"
@@ -166,7 +166,7 @@ source = "Flycast compatibility list"
 [[profile.rule]]
 core = "flycast"
 tiers = ["low"]
-options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_dsp" = "disabled" }
+options = { "flycast_alpha_sorting" = "per-strip (fast, least accurate)", "flycast_enable_dsp" = "disabled" }
 
 [[profile]]
 id = "power-stone-2"

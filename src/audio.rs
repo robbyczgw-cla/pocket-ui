@@ -1425,6 +1425,9 @@ impl Audio {
                     );
                     if usb_sync {
                         crate::baseos::sync_volume_async();
+                    } else if check_now {
+                        // A USB card connected before the game's stream opened is no change: its mixer is asked for here.
+                        crate::baseos::settle_volume();
                     }
                     if !should_reopen {
                         return false;
@@ -4711,6 +4714,60 @@ mod tests {
         assert_eq!(&first_sound[..2], &[0, 0], "resumed PCM fades in smoothly");
         drop(audio);
         *NATIVE_NEXT.lock().unwrap() = None;
+    }
+
+    /// A game started right after a USB sound card was connected, with no menu sound in between: the card is no change to
+    /// the game, so nobody set its mixer up and the game stayed silent until a volume key. Its sound now comes by itself,
+    /// and not a sample of it before the mixer is ready or while muted.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_game_on_a_usb_card_connected_before_it_is_heard_without_a_volume_key() {
+        use crate::baseos::BaseosAudioTarget::Usb;
+        static LOUD: AtomicUsize = AtomicUsize::new(0);
+        static TOO_EARLY: AtomicUsize = AtomicUsize::new(0);
+        static WRITES: AtomicUsize = AtomicUsize::new(0);
+        if std::env::var_os("POCKETUI_TEST_SOUND_HOST").is_none() {
+            return crate::testutil::on_sound_hosts("audio::tests::a_game_on_a_usb_card_connected_before_it_is_heard_without_a_volume_key", &["baseos"]);
+        }
+        unsafe extern "C" fn write(_: *mut c_void, samples: *const c_void, frames: c_ulong) -> c_long {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let samples = unsafe { std::slice::from_raw_parts(samples.cast::<i16>(), frames as usize * 2) };
+            WRITES.fetch_add(1, Ordering::SeqCst);
+            if samples.iter().any(|s| *s != 0) {
+                LOUD.fetch_add(1, Ordering::SeqCst);
+                let run = std::path::PathBuf::from(std::env::var_os("BASEOS_RUN").unwrap());
+                let usb = crate::baseos::usb_audio_card().unwrap();
+                if crate::baseos::usb_mixer_mode(&run, &usb.conn_key).is_none() {
+                    TOO_EARLY.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            frames as c_long
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let _card = crate::testutil::UsbCard::connect(&dir, "0bda:4b11");
+        std::fs::write(dir.join("amixer-slow"), "0.4").unwrap();
+        let sink = Sink::Alsa {
+            _lib: None, pcm: std::ptr::NonNull::<c_void>::dangling().as_ptr(), writei: write, recover: fake_recover, delay: fake_delay,
+            close: fake_close, ring: Ring::Short,
+            observation: crate::platform::audio_backend::Observation::opened_on(Usb { card: 3, device: 0 }),
+        };
+        let mut audio = Audio::start(sink, 48000.0, false, None, |_| None);
+        let mut play = |time: std::time::Duration, until: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + time;
+            while !until() && std::time::Instant::now() < end {
+                audio.push(&vec![1500i16; 800 * 2]);
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        };
+        play(crate::testutil::timeout(std::time::Duration::from_secs(4)), &|| LOUD.load(Ordering::SeqCst) > 10);
+        assert!(WRITES.load(Ordering::SeqCst) > 0, "the stream plays");
+        assert!(LOUD.load(Ordering::SeqCst) > 10, "the game is silent on the new card");
+        assert_eq!(TOO_EARLY.load(Ordering::SeqCst), 0, "sound before the mixer was set up");
+        std::fs::write(dir.join("state/baseos-muted"), "1\n").unwrap();
+        play(std::time::Duration::from_millis(100), &|| false);
+        let loud = LOUD.load(Ordering::SeqCst);
+        play(std::time::Duration::from_millis(300), &|| false);
+        assert_eq!(LOUD.load(Ordering::SeqCst), loud, "muted");
     }
 
     fn capturing_audio_pipeline() -> (Audio, Arc<Mutex<Vec<Vec<i16>>>>) {

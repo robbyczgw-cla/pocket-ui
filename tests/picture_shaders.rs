@@ -2206,3 +2206,192 @@ fn generate_crt_phosphor_comparison_sheets() {
     }
     pocket_ui::type_scale::set(TextSize::Normal);
 }
+
+thread_local! {
+    static CONTEXT_IN_USE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The only GL context of this thread, until dropped. Making another one takes the thread from it, and a renderer still
+/// used after that draws with the new context's equally numbered objects.
+struct OnlyContext {
+    _context: pocket_ui::headless_gl::Headless,
+}
+
+impl Drop for OnlyContext {
+    fn drop(&mut self) {
+        CONTEXT_IN_USE.set(false);
+    }
+}
+
+fn required_renderer() -> (Renderer, OnlyContext) {
+    assert!(!CONTEXT_IN_USE.replace(true), "this thread's GL context is still in use: a second one would take over its renderer's objects");
+    let (gl, context) = pocket_ui::headless_gl::context().expect("headless GLES 3 context is required");
+    (Renderer::new(gl).expect("the plain variant compiles"), OnlyContext { _context: context })
+}
+
+fn quadrant_rgb(x: u32, y: u32, w: u32, h: u32) -> [u8; 3] {
+    match (x < w / 2, y < h / 2) {
+        (true, true) => [255, 0, 0],
+        (false, true) => [0, 255, 0],
+        (true, false) => [0, 0, 255],
+        (false, false) => [255, 255, 0],
+    }
+}
+
+fn make_hw_quadrant_texture(gl: &glow::Context, w: u32, h: u32, tex_w: u32, tex_h: u32) -> glow::Texture {
+    use glow::HasContext;
+    // Bottom-left origin: GL row 0 holds the bottom upright row.
+    let mut rgba = vec![0u8; (tex_w * tex_h * 4) as usize];
+    for gy in 0..h {
+        let uy = h - 1 - gy;
+        for gx in 0..w {
+            let [r, g, b] = quadrant_rgb(gx, uy, w, h);
+            let i = ((gy * tex_w + gx) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    unsafe {
+        let tex = gl.create_texture().expect("create hw texture");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, tex_w as i32, tex_h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&rgba));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        tex
+    }
+}
+
+#[test]
+fn directly_bound_hw_texture_materializes_and_renders_without_prior_upload() {
+    use glow::HasContext;
+    let (fw, fh) = (160u32, 120u32);
+    let (tex_w, tex_h) = (256u32, 128u32);
+
+    // 1. Pause handover path (`materialize_hw_texture` -> `read_frame`) on a fresh renderer with no CPU upload.
+    {
+        let (mut r, _h) = required_renderer();
+        let src = make_hw_quadrant_texture(r.gl(), fw, fh, tex_w, tex_h);
+        r.bind_hw_texture(src, fw, fh, (tex_w, tex_h), true);
+        unsafe { while r.gl().get_error() != glow::NO_ERROR {} }
+        r.materialize_hw_texture();
+        let err = unsafe { r.gl().get_error() };
+        assert_eq!(err, glow::NO_ERROR, "materialize_hw_texture produced GL error {err:#x}");
+        unsafe { r.gl().delete_texture(src) };
+        let mat = r.read_frame().expect("materialized frame");
+        assert_eq!((mat.width, mat.height), (fw, fh));
+        let px = |x: u32, y: u32| {
+            let i = ((y * fw + x) * 4) as usize;
+            [mat.data[i + 2], mat.data[i + 1], mat.data[i]]
+        };
+        for (label, x, y) in [("top-left", 40, 30), ("top-right", 120, 30), ("bottom-left", 40, 90), ("bottom-right", 120, 90)] {
+            assert_eq!(px(x, y), quadrant_rgb(x, y, fw, fh), "materialized {label} pixel");
+        }
+    }
+
+    // 2. Direct CRT and Soft Glow rendering on fresh renderers with no prior CPU upload.
+    for effect in ["crt", "softglow"] {
+        let (mut r, _h) = required_renderer();
+        r.set_frame_source("n64", &[]);
+        let src = make_hw_quadrant_texture(r.gl(), fw, fh, tex_w, tex_h);
+        r.bind_hw_texture(src, fw, fh, (tex_w, tex_h), true);
+        let s = settings(&[("scaling", "aspect"), ("effect", effect)]);
+        let out = r.render_offscreen(320, 240, 4.0 / 3.0, &s);
+        unsafe { r.gl().delete_texture(src) };
+        let mean = |cx: u32, cy: u32| -> [u32; 3] {
+            let mut sum = [0u32; 3];
+            for y in cy - 4..cy + 4 {
+                for x in cx - 4..cx + 4 {
+                    let i = ((y * 320 + x) * 4) as usize;
+                    for c in 0..3 {
+                        sum[c] += out[i + c] as u32;
+                    }
+                }
+            }
+            sum.map(|v| v / 64)
+        };
+        let tl = mean(80, 60);
+        let tr = mean(240, 60);
+        let bl = mean(80, 180);
+        let br = mean(240, 180);
+        assert!(tl[0] > 80 && tl[0] > tl[1].saturating_add(40) && tl[0] > tl[2].saturating_add(40), "{effect} top-left not red: {tl:?}");
+        assert!(tr[1] > 80 && tr[1] > tr[0].saturating_add(40) && tr[1] > tr[2].saturating_add(40), "{effect} top-right not green: {tr:?}");
+        assert!(bl[2] > 80 && bl[2] > bl[0].saturating_add(40) && bl[2] > bl[1].saturating_add(40), "{effect} bottom-left not blue: {bl:?}");
+        assert!(br[0] > 80 && br[1] > 80 && br[2] < br[0].saturating_sub(40), "{effect} bottom-right not yellow: {br:?}");
+    }
+}
+
+#[test]
+fn offscreen_shot_of_directly_bound_hw_texture_matches_shared_memory_for_crt_softglow_and_ambient() {
+    use glow::HasContext;
+    let (fw, fh) = (160u32, 120u32);
+    let (vw, vh) = (320u32, 240u32);
+    let upright = frame(fw, fh, |x, y| {
+        let [r, g, b] = quadrant_rgb(x, y, fw, fh);
+        (r as u32) << 16 | (g as u32) << 8 | b as u32
+    });
+    let stale_cyan = frame(64, 48, |_, _| 0x00ffff);
+
+    let cases = [
+        ("crt", settings(&[("scaling", "aspect"), ("effect", "crt")])),
+        ("softglow", settings(&[("scaling", "aspect"), ("effect", "softglow")])),
+        ("ambient", settings(&[("scaling", "integer-smaller"), ("frame", "ambient")])),
+    ];
+
+    // The references first, in a context that is gone before the next one is made: two contexts on one thread share
+    // nothing, so a renderer used after the other's context became current would draw with that one's objects.
+    let mem_shots: Vec<Vec<u8>> = {
+        let (mut mem_r, _h) = required_renderer();
+        mem_r.set_frame_source("n64", &[]);
+        cases
+            .iter()
+            .map(|(_, s)| {
+                mem_r.upload(&upright);
+                mem_r.render_offscreen(vw, vh, 4.0 / 3.0, s)
+            })
+            .collect()
+    };
+
+    let (mut hw_r, _h) = required_renderer();
+    hw_r.set_frame_source("n64", &[]);
+    for ((label, s), mem_shot) in cases.iter().zip(&mem_shots) {
+        // Prime the offscreen target with a different image so a render redirected to FB 0 shows stale cyan.
+        hw_r.upload(&stale_cyan);
+        let stale_shot = hw_r.render_offscreen(vw, vh, 4.0 / 3.0, s);
+        assert!(stale_shot != *mem_shot, "{label}: priming frame should differ from test image");
+
+        let src = make_hw_quadrant_texture(hw_r.gl(), fw, fh, fw, fh);
+        hw_r.bind_hw_texture(src, fw, fh, (fw, fh), true);
+        let hw_shot = hw_r.render_offscreen(vw, vh, 4.0 / 3.0, s);
+        unsafe { hw_r.gl().delete_texture(src) };
+
+        let mut max_diff = 0u8;
+        let mut worst = (0u32, 0u32, [0u8; 4], [0u8; 4]);
+        for y in 0..vh {
+            for x in 0..vw {
+                let i = ((y * vw + x) * 4) as usize;
+                for c in 0..3 {
+                    let d = hw_shot[i + c].abs_diff(mem_shot[i + c]);
+                    if d > max_diff {
+                        max_diff = d;
+                        worst = (x, y, [hw_shot[i], hw_shot[i + 1], hw_shot[i + 2], hw_shot[i + 3]], [mem_shot[i], mem_shot[i + 1], mem_shot[i + 2], mem_shot[i + 3]]);
+                    }
+                }
+            }
+        }
+        assert!(max_diff <= 2, "{label}: offscreen direct-hw shot diverged from shared memory (max_diff={max_diff} at ({},{}): hw={:?} mem={:?})", worst.0, worst.1, worst.2, worst.3);
+        let mut tl_sum = [0u32; 3];
+        for y in (vh / 3 - 4)..(vh / 3 + 4) {
+            for x in (vw / 3 - 4)..(vw / 3 + 4) {
+                let i = ((y * vw + x) * 4) as usize;
+                for c in 0..3 {
+                    tl_sum[c] += hw_shot[i + c] as u32;
+                }
+            }
+        }
+        let center_tl = tl_sum.map(|v| v / 64);
+        assert!(center_tl[0] > 60 && center_tl[2] < center_tl[0], "{label}: expected red in top-left quadrant, got {center_tl:?}");
+    }
+}

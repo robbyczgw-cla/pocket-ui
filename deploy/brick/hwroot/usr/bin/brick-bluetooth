@@ -113,7 +113,7 @@ ctl() {
 # The connected device that takes A2DP sound (its address), nothing when there is none. Asked only while the kernel has a link.
 audio_sink() {
   ls -d "$HCI":* >/dev/null 2>&1 || return 0
-  ctl devices | while read -r word mac _; do
+  ctl devices | while read -r word mac _ || [ -n "$word" ]; do
     [ "$word" = Device ] || continue
     info=$(ctl info "$mac")
     if echo "$info" | grep -q 'Connected: yes' && echo "$info" | grep -q 'UUID: Audio Sink'; then echo "$mac"; break; fi

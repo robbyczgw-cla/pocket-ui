@@ -143,7 +143,7 @@ The existing SIGKILL/C8 and Brick boot fixtures remain the durability checks. Th
   known-good -> releases/0.2.0    last version that ran POCKETUI_STABLE_SECS (120 s) with a picture (the launcher sets it)
   releases/dev-good/       a known good dev build, copied aside by dev.sh deploy before it overwrites releases/dev
   pocket-ui, pocket-core, portmaster-setup.sh -> current/…   (paths stay stable)
-  update-pending           version just installed, until it has presented its first frame
+  update-pending           version just installed, until it has shown its first picture
   rolled-back              version the launcher gave up on (shown once, then removed)
   es-fallback              why the launcher opened EmulationStation by itself (shown once, then removed)
 ```
@@ -182,9 +182,9 @@ then to safe mode; pruning keeps `current`, `previous` and `known-good` (the who
 Only the new version itself may remove `update-pending` (the old process is still alive for a
 moment after installing; it once confirmed the new version by mistake).
 
-`update-pending` goes away when the new version has **presented its first frame** and the event
-loop has turned once more (`update::watch_health`, started at the very beginning of `main`), not
-after a fixed time. Before it does, the new version syncs its own folder and checks that the pocket-core next to it
+`update-pending` goes away when the new version has **shown its first picture** and the work the start puts off until then
+has run (`startup::StartWork::settled`; `update::watch_health`, started at the very beginning of `main`), not
+after a fixed time. A picture the compositor refused doesn't count, and a version that dies in that work is not kept. Before it does, the new version syncs its own folder and checks that the pocket-core next to it
 prints its version (`update::release_settled`): a release installed by a pocket-ui up to 0.2.x, which did not sync, could
 otherwise be confirmed with a player the power cut had left empty. If that check fails it exits with 124 as below, and
 the launcher (or on the Brick card `start.sh`) goes back. A version that hangs before that is killed by the same thread after

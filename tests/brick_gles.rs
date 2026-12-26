@@ -113,7 +113,11 @@ fn run_with(direct: bool) -> Option<String> {
     assert!(wait_for("bridge sockets", || d.join("w").exists() && d.join("i").exists()));
     let log = d.join("core.log");
     std::fs::write(d.join("asound.conf"), "pcm.!default { type null }\n").unwrap();
+    // POCKET_CORE_TEST and TMPDIR: its command pipe goes into this folder. Without them it stays behind in the host's /tmp, where
+    // other tests take it for a running game's.
     let mut core = Command::new(env!("CARGO_BIN_EXE_pocket-core"))
+        .env("POCKET_CORE_TEST", "1")
+        .env("TMPDIR", d)
         .arg(d.join("glstub_libretro.so"))
         .arg(d.join("game.n64"))
         .args(["--system", "n64", "--bench", "3"])
@@ -164,6 +168,7 @@ fn run_with(direct: bool) -> Option<String> {
         eprintln!("no GLES on this host, nothing to check: {err}");
         return None;
     }
+    assert!(d.join("pocket-core.cmd").exists(), "the command pipe is this run's own\n{err}");
     assert!(seen, "the core's picture never reached the screen upright\n{err}");
     assert!(err.contains("read back to the CPU") && err.contains("frames read back"), "{err}");
     assert!(["read ", "convert "].iter().all(|k| err.contains(k)), "the read-back's time split: {err}");

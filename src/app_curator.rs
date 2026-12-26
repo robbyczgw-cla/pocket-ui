@@ -22,7 +22,7 @@ use pocket_ui::curator::sort::Order;
 use pocket_ui::curator::surprise::Rng;
 use pocket_ui::curator::today::Today;
 use pocket_ui::curator::{self, echoes, Facet, Index, Lens, LibraryGame, Player, SystemName};
-use pocket_ui::curator_page::{Col, EchoesPage, LensOut, LensPage, ListOut, Sheet, SheetOut, VersionRow, VersionsPage};
+use pocket_ui::curator_page::{Clear, ClearKey, ClearSpot, Col, EchoesPage, LensOut, LensPage, ListOut, Sheet, SheetOut, VersionRow, VersionsPage};
 use pocket_ui::game_card::{self, CuratorRow, RowKind};
 use pocket_ui::gfx::{mix, Canvas};
 use pocket_ui::keyboard::{Keyboard, Outcome};
@@ -145,6 +145,8 @@ pub(crate) struct CuratorUi {
     /// The player changed something the index shows: a new index when the thread is free.
     dirty: bool,
     pub page: Option<Page>,
+    /// Y on the Lens: a tap clears the highlighted facet, a hold every filter (`curator_page::ClearKey`).
+    pub clear_key: ClearKey,
     /// The Lens as last left, for this session, and the order its games were shown in.
     lens: Lens,
     order: Order,
@@ -254,7 +256,7 @@ impl App {
         // Play history's writer and migration (`app_history`), which also run while a game does.
         self.history_tick();
         let c = &self.curator;
-        if c.building || self.running.is_some() || self.pending_launch.is_some() || !self.drew_first || self.setup.is_some() {
+        if c.building || self.running.is_some() || self.pending_launch.is_some() || !self.start_work.settled() || self.setup.is_some() {
             return;
         }
         let need_catalog = c.built_gen != Some(c.library_gen);
@@ -921,6 +923,59 @@ impl App {
             page.clamp(ix);
         }
         self.curator.page = Some(Page::Lens(page));
+    }
+
+    /// A button of the pad while a Curator page is open. On the Lens Y waits for its release or its hold (`ClearKey`);
+    /// everything else is a press at once (`curator_input`), and its release does nothing.
+    pub(crate) fn curator_button(&mut self, b: Button, pressed: bool, source: usize) {
+        let spot = self.clear_spot();
+        if pressed {
+            if !self.curator.clear_key.pressed(b, source, spot, Instant::now()) {
+                self.curator_input(b);
+            }
+        } else if let Some(what) = self.curator.clear_key.released(b, source, spot, Instant::now()) {
+            // Its sound follows in `user_event`, as every button's does.
+            self.lens_clear(what);
+        }
+    }
+
+    /// What a Y on the open Lens is about; None without one, with nothing picked, before the index is there, and while a
+    /// game starts or runs or the screen is dark.
+    fn clear_spot(&self) -> Option<ClearSpot> {
+        if self.running.is_some() || self.pending_launch.is_some() || self.sleep.state() != pocket_ui::sleep::State::Awake {
+            return None;
+        }
+        let Some(Page::Lens(p)) = &self.curator.page else { return None };
+        p.clear_spot(self.curator.index.as_ref()?)
+    }
+
+    /// Y still held on the Lens for `curator_page::CLEAR_HOLD`: every filter goes while Y is down. Only on the page Y went
+    /// down on, with nothing over it.
+    pub(crate) fn lens_clear_tick(&mut self) {
+        if self.curator.clear_key.wake().is_none() {
+            return;
+        }
+        let spot = self.clear_spot().filter(|_| self.on_press_page(Button::West));
+        if let Some(what) = self.curator.clear_key.due(spot, Instant::now()) {
+            // The hold's sound, as for its release (no input event comes with it).
+            let before = self.feedback_view();
+            self.lens_clear(what);
+            self.sound_after(pocket_ui::ui_sound::Input::Release(Button::West), before);
+        }
+    }
+
+    fn lens_clear(&mut self, what: Clear) {
+        match what {
+            Clear::Facet => self.curator_input(Button::West),
+            Clear::All => {
+                let Some(Page::Lens(p)) = self.curator.page.as_mut() else { return };
+                p.lens.clear_all();
+                self.toast = Some(("All filters cleared".to_string(), Instant::now()));
+                // Curator's pages paint their toast themselves (`paint_curator_toast`): not a second one over the hints.
+                self.toast_over_page = false;
+            }
+        }
+        self.request_redraw();
     }
 
     /// Input while a Curator page is open.
@@ -1653,7 +1708,11 @@ impl App {
     fn paint_curator_toast(&mut self, c: &mut Canvas) {
         if let Some((msg, at)) = self.toast.clone() {
             if super::toast_age(at) < super::toast_len(&msg) {
+                // A longer line (a translation, Large text) is shortened to the screen, as on the shelf (`paint_status_toast`).
+                let msg = self.text.fit(Face::Body, 28, &msg, c.w - 2 * MARGIN - 48);
                 let w = self.text.width(Face::Body, 28, &msg) + 48;
+                // For the snapshot checks of Settings → Text size: the page under the pill is covered, not run into.
+                pocket_ui::text::boxes::covered_since(usize::MAX, c, (c.w / 2 - w / 2, 36, w, 52));
                 pocket_ui::retro::pill(c, c.w / 2 - w / 2, 36, w, 52, 26, KEYCAP);
                 self.text.draw(c, Face::Body, 28, c.w / 2 - w / 2 + 24, 72, CHALK, &msg);
             }
@@ -2119,7 +2178,7 @@ impl App {
     /// `setup:`, and L R for L1 R1), `save[:<keys>]` (naming the shelf those picks make), `card:<system>:<name>[:<downs>]`, `echoes:<system>:<name>`,
     /// `versions:<system>:<name>`, `stickers:<system>:<name>`, `settings[:<row>]`, `options`, `ready[:lens]` (before the
     /// index is there), `justplay-card[:<seed>[:<n>]]` (Just Play's card); play history's `history…` and `review…`
-    /// (`App::history_snapshot`). In the keys, `S` is SELECT (the Lens's order) and `s` START.
+    /// (`App::history_snapshot`). In the keys, `S` is SELECT (the Lens's order), `s` START and `Y` a held Y on the Lens.
     pub(crate) fn curator_snapshot(&mut self, rest: &str) {
         std::env::set_var("POCKETUI_SNAPSHOT_POCKET_CORE", "1");
         self.curator_build(true, true);
@@ -2133,6 +2192,11 @@ impl App {
         };
         let keys = |app: &mut App, keys: &str| {
             for k in keys.chars() {
+                // Y held on the Lens: every filter cleared, with its toast.
+                if k == 'Y' {
+                    app.lens_clear(Clear::All);
+                    continue;
+                }
                 let b = match k {
                     'r' => Button::Right,
                     'l' => Button::Left,

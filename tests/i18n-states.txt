@@ -631,6 +631,7 @@ picture-custom:3
 shortcuts
 shortcuts:6
 shortcuts:7
+shortcuts:8
 extras
 extras:2
 extras:5
@@ -805,6 +806,8 @@ curator:shelf:0
 curator:lens
 curator:lens:dddddra
 curator:lens:rddda
+# Y held: every filter cleared, with its toast.
+curator:lens:raY
 curator:save:dralddddra
 curator:ready
 details:snes:chrono

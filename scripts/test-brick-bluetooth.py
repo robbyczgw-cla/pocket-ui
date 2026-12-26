@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -10,6 +11,9 @@ import tarfile
 import tempfile
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proc_group import is_running, spawn_group
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'deploy/brick/hwroot/usr/bin'
@@ -112,10 +116,11 @@ else:
         (self.d / 'rfkill/rfkill1/name').write_text('phy0\n')
         self.env['BRICK_HCICONFIG'] = '/bin/false'
         hci = self.d / 'hci'
-        stale = subprocess.Popen([sys.executable, '-c', 'import os,signal,sys,time\n'
-                                  'signal.signal(signal.SIGTERM, lambda *_: (os.rmdir(sys.argv[1]), sys.exit(0)))\n'
-                                  'time.sleep(60)', str(hci)])
-        self.addCleanup(lambda: stale.poll() is None and stale.kill())
+        attached = spawn_group([sys.executable, '-c', 'import os,signal,sys,time\n'
+                                'signal.signal(signal.SIGTERM, lambda *_: (os.rmdir(sys.argv[1]), sys.exit(0)))\n'
+                                'time.sleep(60)', str(hci)])
+        stale = attached.__enter__()
+        self.addCleanup(attached.__exit__, None, None, None)
         attach = self.stub('BRICK_BT_ATTACH', 'hciattach', """import os, sys, time
 from pathlib import Path
 Path(os.environ['BRICK_BT_HCI']).mkdir(exist_ok=True)
@@ -293,7 +298,22 @@ root = Path(os.environ['BRICK_BT_FIRMWARE_PROC']).parent
         pid = int((self.d / 'run/bluetooth/bluealsa.pid').read_text())
         self.call('stop')
         self.assertFalse(route.exists(), 'stopped: the speaker')
-        self.assertFalse(os.path.exists('/proc/%d' % pid) and open('/proc/%d/stat' % pid).read().split()[2] != 'Z', 'BlueALSA ended')
+        self.assertFalse(is_running(pid), 'BlueALSA ended')
+
+    def test_a_headset_on_an_unfinished_last_line_still_counts(self):
+        """bluetoothctl's answer cut off before its last newline: the device on that line is asked like the others."""
+        ctl = Path(self.env['BRICK_BT_CTL'])
+        ctl.write_text(ctl.read_text().replace(
+            "print('Device AA:BB:CC:DD:EE:FF Headset\\nDevice 11:22:33:44:55:66 Pad')",
+            "print('Device 11:22:33:44:55:66 Pad\\nDevice AA:BB:CC:DD:EE:FF Headset', end='')"))
+        self.assertIn("Headset', end='')", ctl.read_text())
+        self.stub('BRICK_BLUEALSA', 'bluealsa', 'import time\nwhile True: time.sleep(0.1)\n')
+        self.stub('BRICK_VOLUME', 'volume', 'pass\n')
+        self.call('start')
+        (self.d / 'hci:12').mkdir()
+        Path(self.env['BRICK_DATA'] + '.connected').touch()
+        route = self.d / 'run/bt-audio'
+        self.wait_for('the headset becomes the route', lambda: route.exists() and route.read_text().strip() == 'AA:BB:CC:DD:EE:FF')
 
     def volume(self, *args):
         return subprocess.run([str(BIN / 'volume'), *args], env=self.env,
@@ -352,7 +372,6 @@ else: control(sys.argv[1:])
         self.assertTrue(log.read_text().splitlines()[-1].endswith('BT Volume 125'), 'unmuted: the exact pre-mute level, with hidden changes ignored')
 
     def test_stale_start_lock_is_recovered_and_term_releases_start_lock(self):
-        import signal
         lock = self.d / 'run/bluetooth/start.lock'
         lock.mkdir(parents=True)
         (lock / 'pid').write_text('999999\n')
@@ -364,9 +383,8 @@ else: control(sys.argv[1:])
         # Interrupting `start` mid-boot must remove start.lock so a later start succeeds.
         self.stub('BRICK_BT_DAEMON', 'bluetoothd', 'import time\ntime.sleep(30)\n')
         self.stub('BRICK_BT_CTL', 'bluetoothctl', 'import time\ntime.sleep(30)\n')
-        proc = subprocess.Popen([str(BIN / 'brick-bluetooth'), 'start'], env=self.env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
+        with spawn_group([str(BIN / 'brick-bluetooth'), 'start'], env=self.env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
             deadline = time.monotonic() + 5
             while not lock.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -374,11 +392,6 @@ else: control(sys.argv[1:])
             proc.send_signal(signal.SIGTERM)
             self.assertNotEqual(proc.wait(timeout=5), 0)
             self.assertFalse(lock.exists(), 'SIGTERM must release start.lock instead of stranding Bluetooth')
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
-            self.call('stop', check=False)
 
 if __name__ == '__main__':
     unittest.main()

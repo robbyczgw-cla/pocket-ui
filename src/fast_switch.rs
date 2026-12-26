@@ -70,7 +70,7 @@ pub fn saving(begins: bool) {
 fn publish_saving(file: &Path) {
     let me = std::process::id() as i32;
     if let Some((_, start)) = proc_stat(me).as_deref().and_then(group_and_start) {
-        let _ = crate::fsutil::replace_file(file, format!("{me} {start}").as_bytes());
+        let _ = crate::fsutil::replace_file(file, format!("{me} {start}\n").as_bytes());
     }
 }
 
@@ -448,6 +448,7 @@ mod tests {
         let stat = |pgrp: i32, start: u64| format!("41 (pocket (core) x) S 1 {pgrp} 41 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0");
         let live = |pgrp, start| move |pid: i32| (pid == 41).then(|| stat(pgrp, start));
         assert!(mark_holds("41 777", 40, live(40, 777)));
+        assert!(mark_holds("41 777\n", 40, live(40, 777)));
         assert!(!mark_holds("41 777", 39, live(40, 777)), "another game's group");
         assert!(!mark_holds("41 777", 40, live(40, 778)), "the pid used again by another process");
         assert!(!mark_holds("42 777", 40, live(40, 777)), "the writer is gone");
@@ -667,6 +668,7 @@ mod tests {
         forget_own_saving(&file);
         assert!(file.exists());
         publish_saving(&file);
+        assert!(std::fs::read_to_string(&file).unwrap().ends_with('\n'), "saving mark ends with a newline for shell readers");
         assert!(saving_at(&file, group));
         assert!(!saving_at(&file, group + 1), "another game's group");
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();

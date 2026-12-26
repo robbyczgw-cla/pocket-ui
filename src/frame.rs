@@ -272,6 +272,11 @@ impl<T: Target> Presenter<T> {
                 }
             };
             target.resize(w, h).map_err(|e| format!("resize: {e}"))?;
+            #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+            if crate::startup::test_refuses_pictures() {
+                paint(&mut vec![0; w.get() as usize * h.get() as usize]);
+                return Err("present: refused by a test".to_string());
+            }
             let r = target.paint_present(w.get(), &mut |pixels| {
                 let at = Instant::now();
                 let dirty = paint(pixels);

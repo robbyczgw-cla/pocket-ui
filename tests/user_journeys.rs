@@ -1106,6 +1106,261 @@ mod fifo {
         assert!(at("Curator") < at("Search") && at("Search") < at("Your 2026"), "Curator on top, the year below: {text}");
     }
 
+    /// Longer than Y is held on the Lens to clear every filter (`curator_page::CLEAR_HOLD`).
+    const PAST_CLEAR_HOLD: Duration = Duration::from_millis(900);
+    const ALL_CLEARED: &str = "All filters cleared";
+    const NO_PICKS: &str = "Nothing picked yet: every game";
+
+    /// What the Lens says is picked: the line under its title, painted after the number of games.
+    fn lens_picks(frame: &str) -> String {
+        let mut lines = frame.lines().skip_while(|l| *l != "Lens");
+        lines.find(|l| l.strip_suffix(" games").or(l.strip_suffix(" game")).is_some_and(|n| n.parse::<usize>().is_ok()));
+        lines.next().unwrap_or_else(|| panic!("no picks line on the Lens: {frame}")).to_string()
+    }
+
+    /// The open Lens over three known games, two controllers (11 the handheld's, 12 one of its own) and the record of sounds.
+    fn lens_card(name: &str) -> Driver {
+        let mut ui = Driver::start(name, true, |tmp, cmd| {
+            for game in ["Super Mario Land (World).gb", "Tetris (World).gb"] {
+                std::fs::write(tmp.join("gb").join(game), "x").unwrap();
+            }
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":true}"#).unwrap();
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"split"}"#).unwrap();
+            cmd.env("POCKETUI_NAV_PROBE", tmp.join("nav.txt"));
+        });
+        ui.wait(|d| d.log().contains("curator: "));
+        ui.send("tconnect 11 builtin Pocket\ntconnect 12 bt:lens-proof Pro Controller\nup\nup\nup\nup");
+        ui.sees("Curator");
+        ui.send("a");
+        ui.wait(|d| status_of(d).contains("\tplace=shelf:Curator\t"));
+        ui.send("a");
+        ui.wait(|d| status_of(d).contains("\tplace=curator:Lens\t"));
+        ui.sees(NO_PICKS);
+        ui
+    }
+
+    /// A pick in each of the first two facets, the cursor on the second; what the Lens says with the first alone, and with both.
+    fn pick_two(ui: &mut Driver) -> (String, String) {
+        ui.send("l1\nright\na\nleft");
+        let one = lens_picks(&ui.wait_frame(|f| lens_picks(f) != NO_PICKS));
+        ui.send("down\nright\na\nleft");
+        let two = lens_picks(&ui.wait_frame(|f| ![NO_PICKS, one.as_str()].contains(&lens_picks(f).as_str())));
+        (one, two)
+    }
+
+    /// The sounds the inputs since the last record asked for.
+    fn sounds(ui: &mut Driver) -> Vec<String> {
+        let record = nav_record(ui);
+        record.lines().filter_map(|l| l.strip_prefix("@feedback\t")).flat_map(str::split_whitespace).filter(|w| w.starts_with("sound:")).map(str::to_string).collect()
+    }
+
+    /// Y on the Lens: let go it clears the highlighted filter, as its hint says; held it clears every filter, also from a filter
+    /// with nothing picked, says so once and sounds once. With nothing picked it says nothing.
+    #[test]
+    fn y_on_the_lens_clears_one_filter_and_held_every_filter() {
+        let mut ui = lens_card("lens-y");
+        let (one, _) = pick_two(&mut ui);
+        sounds(&mut ui);
+        ui.send("y");
+        let text = ui.wait_frame(|f| lens_picks(f) == one);
+        assert!(!text.contains(ALL_CLEARED), "a tap is one filter: {text}");
+
+        // This filter is empty now: another tap changes nothing and is silent, and no hold comes after it.
+        sounds(&mut ui);
+        ui.send("y");
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        assert_eq!(sounds(&mut ui), Vec::<String>::new());
+        let text = ui.frame();
+        assert!(lens_picks(&text) == one && !text.contains(ALL_CLEARED), "{text}");
+
+        // Held here, the pick of the other filter goes too, while Y is still down; its release adds nothing.
+        ui.send("tbtn 11 y down");
+        let text = ui.sees(ALL_CLEARED);
+        assert_eq!(lens_picks(&text), NO_PICKS);
+        ui.send("tbtn 11 y up");
+        assert_eq!(lens_picks(&ui.frame()), NO_PICKS);
+        ui.wait_frame(|f| !f.contains(ALL_CLEARED));
+
+        // Nothing picked: a hold has nothing to clear and claims nothing.
+        sounds(&mut ui);
+        ui.send("tbtn 11 y down");
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        assert_eq!(sounds(&mut ui), Vec::<String>::new());
+        let text = ui.frame();
+        assert!(!text.contains(ALL_CLEARED), "{text}");
+        ui.send("tbtn 11 y up");
+        assert!(!ui.frame().contains(ALL_CLEARED));
+
+        // From a filter with picks of its own the hold takes both, too.
+        pick_two(&mut ui);
+        ui.send("tbtn 11 y down");
+        assert_eq!(lens_picks(&ui.sees(ALL_CLEARED)), NO_PICKS);
+        ui.send("tbtn 11 y up");
+    }
+
+    /// The tap and the hold are heard, each once: Y cleared as it went down before and had the press's sound.
+    #[test]
+    fn y_on_the_lens_sounds_once_for_a_tap_and_once_for_a_hold() {
+        let mut ui = lens_card("lens-y-sound");
+        let (one, _) = pick_two(&mut ui);
+        sounds(&mut ui);
+        ui.send("y");
+        let mut heard = Vec::new();
+        ui.wait(|d| { heard.extend(sounds(d)); !heard.is_empty() });
+        assert_eq!(heard, ["sound:Confirm"]);
+        assert_eq!(lens_picks(&ui.frame()), one);
+        ui.send("tbtn 11 y down");
+        let mut heard = Vec::new();
+        ui.wait(|d| { heard.extend(sounds(d)); !heard.is_empty() });
+        ui.send("tbtn 11 y up");
+        heard.extend(sounds(&mut ui));
+        assert_eq!(heard, ["sound:Confirm"]);
+        assert_eq!(lens_picks(&ui.frame()), NO_PICKS);
+    }
+
+    /// Any other input while Y is down ends it: neither the filter nor all of them go, also when Y is let go later. A controller
+    /// that disappears with Y down lets go of nothing on purpose.
+    #[test]
+    fn a_held_y_on_the_lens_ends_with_other_input_or_its_controller() {
+        let mut ui = lens_card("lens-y-cancel");
+        let (_, two) = pick_two(&mut ui);
+        for (meanwhile, after) in [
+            ("tbtn 11 l2 down\ntbtn 11 l2 up", "tbtn 11 y up"),
+            ("tbtn 12 l2 down\ntbtn 12 l2 up", "tbtn 11 y up"),
+            ("taxis 11 lx 0.9\ntaxis 11 lx 0", "tbtn 11 y up"),
+            // The empty strip above the page's title.
+            ("tap 0.5 0.01", "tbtn 11 y up"),
+            ("tdisconnect 11", "tconnect 11 builtin Pocket"),
+        ] {
+            ui.send(&format!("tbtn 11 y down\n{meanwhile}"));
+            std::thread::sleep(PAST_CLEAR_HOLD);
+            let text = ui.frame();
+            assert!(lens_picks(&text) == two && !text.contains(ALL_CLEARED), "{meanwhile}: {text}");
+            ui.send(after);
+            let text = ui.frame();
+            assert!(lens_picks(&text) == two && !text.contains(ALL_CLEARED), "{meanwhile}, then {after}: {text}");
+        }
+        // A second controller's Y neither ends the hold of the first nor lets go for it.
+        ui.send("tbtn 11 y down\ntbtn 12 y down\ntbtn 12 y up");
+        assert_eq!(lens_picks(&ui.sees(ALL_CLEARED)), NO_PICKS);
+        ui.send("tbtn 11 y up");
+        // Leaving the Lens with Y down keeps its picks for the next visit.
+        let (_, two) = pick_two(&mut ui);
+        ui.send("tbtn 11 y down\nb");
+        ui.wait(|d| status_of(d).contains("\tplace=shelf:Curator\t"));
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        ui.send("tbtn 11 y up\na");
+        ui.wait(|d| status_of(d).contains("\tplace=curator:Lens\t"));
+        assert_eq!(lens_picks(&ui.frame()), two);
+    }
+
+    /// Two controllers tap Y one over the other: the first one's tap clears its filter as it is let go, once, however long the
+    /// second one stays down. Let go the other way round, the first one's hold runs on.
+    #[test]
+    fn two_taps_of_y_on_two_controllers_are_not_one_hold_on_the_lens() {
+        let mut ui = lens_card("lens-y-two-pads");
+        let (one, _) = pick_two(&mut ui);
+        sounds(&mut ui);
+        ui.send("tbtn 11 y down\ntbtn 12 y down\ntbtn 11 y up");
+        let mut heard = Vec::new();
+        ui.wait(|d| { heard.extend(sounds(d)); !heard.is_empty() });
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        let text = ui.frame();
+        assert!(lens_picks(&text) == one && !text.contains(ALL_CLEARED), "the second one still down: {text}");
+        ui.send("tbtn 12 y up");
+        let text = ui.frame();
+        assert!(lens_picks(&text) == one && !text.contains(ALL_CLEARED), "both up: {text}");
+        heard.extend(sounds(&mut ui));
+        assert_eq!(heard, ["sound:Confirm"], "one tap, one sound");
+        // Both let go: the next hold is one of its own.
+        ui.send("tbtn 12 y down\ntbtn 11 y down\ntbtn 11 y up");
+        assert_eq!(lens_picks(&ui.sees(ALL_CLEARED)), NO_PICKS);
+        ui.send("tbtn 12 y up");
+    }
+
+    /// A controller pulled with Y down, in the order its reader tells it (`pad::Held::disconnect`) and in both button layouts:
+    /// no filter goes, nothing is said and nothing sounds. Another controller that goes away leaves the Y that is down alone.
+    #[test]
+    fn a_pulled_controller_clears_nothing_on_the_lens_and_ends_only_its_own_y() {
+        use pocket_ui::button_layout::{ButtonLayout, Remap};
+        use pocket_ui::pad::{Button, Held, PadEvent};
+        let mut ui = lens_card("lens-y-pulled");
+        let (one, two) = pick_two(&mut ui);
+        sounds(&mut ui);
+        for (layout, physical) in [(ButtonLayout::Nintendo, Button::West), (ButtonLayout::Xbox, Button::North)] {
+            let (mut held, mut remap) = (Held::default(), Remap::default());
+            let down = PadEvent::Button { source: 11, button: physical, pressed: true };
+            held.observe(&down);
+            let mut events = vec![down];
+            events.extend(held.disconnect(11));
+            let lines: Vec<String> = events
+                .into_iter()
+                .map(|e| match remap.event_with(layout, e) {
+                    PadEvent::Button { source, button: Button::West, pressed } => format!("tbtn {source} y {}", if pressed { "down" } else { "up" }),
+                    PadEvent::Disconnected { source } => format!("tdisconnect {source}"),
+                    other => panic!("{layout:?}: {other:?}"),
+                })
+                .collect();
+            ui.send(&lines.join("\n"));
+            std::thread::sleep(PAST_CLEAR_HOLD);
+            assert_eq!(sounds(&mut ui), Vec::<String>::new(), "{layout:?}");
+            let text = ui.frame();
+            assert!(lens_picks(&text) == two && !text.contains(ALL_CLEARED), "{layout:?}: {text}");
+            ui.send("tconnect 11 builtin Pocket");
+        }
+        // The other controller goes: the tap here is still a tap, the hold still a hold.
+        ui.send("tbtn 11 y down\ntdisconnect 12\ntbtn 11 y up");
+        ui.wait_frame(|f| lens_picks(f) == one);
+        ui.send("tconnect 12 bt:lens-proof Pro Controller\ntbtn 11 y down\ntdisconnect 12");
+        assert_eq!(lens_picks(&ui.sees(ALL_CLEARED)), NO_PICKS);
+        ui.send("tbtn 11 y up");
+    }
+
+    /// A tap on the lower screen that touches nothing there, and a remote's sheet opening over the page, end a held Y too:
+    /// both reach the App past the upper screen's touches and the pads.
+    #[test]
+    fn a_held_y_on_the_lens_ends_with_a_lower_screen_tap_and_under_the_tv_sheet() {
+        let mut ui = lens_card("lens-y-covered");
+        let (_, two) = pick_two(&mut ui);
+        ui.send("tbtn 11 y down\npage lower-tap");
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        let text = ui.frame();
+        assert!(lens_picks(&text) == two && !text.contains(ALL_CLEARED), "Y still down: {text}");
+        ui.send("tbtn 11 y up");
+        assert_eq!(lens_picks(&ui.frame()), two, "Y let go");
+
+        ui.send("tbtn 11 y down\npage tv-sheet");
+        ui.sees("More actions");
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        assert!(!ui.frame().contains(ALL_CLEARED), "Y still down under the sheet");
+        ui.send("tbtn 11 y up\nb");
+        let text = ui.wait_frame(|f| !f.contains("More actions"));
+        assert!(lens_picks(&text) == two && !text.contains(ALL_CLEARED), "the sheet closed: {text}");
+    }
+
+    /// A finger on the bar's "Y Clear" does what the word says: the highlighted filter, never all of them.
+    #[test]
+    fn a_tap_on_the_lens_s_clear_hint_clears_the_highlighted_filter() {
+        let mut ui = lens_card("lens-y-touch");
+        let (one, _) = pick_two(&mut ui);
+        let record = nav_record(&mut ui);
+        let hint = |record: &str| -> Option<(f32, f32)> {
+            record.lines().find_map(|l| {
+                let v: Vec<&str> = l.splitn(6, '\t').collect();
+                let n = |i: usize| v[i].parse::<f32>().unwrap();
+                (v.get(4..6) == Some(&["‹nav:hint›Y", "Clear"][..])).then(|| ((n(0) + n(2)) / 2.0 / 1240.0, (n(1) + n(3)) / 2.0 / 1080.0))
+            })
+        };
+        let (x, y) = hint(&record).unwrap_or_else(|| panic!("no Y Clear in the bar:\n{record}"));
+        ui.send(&format!("tap {x:.4} {y:.4}"));
+        ui.wait_frame(|f| lens_picks(f) == one);
+        std::thread::sleep(PAST_CLEAR_HOLD);
+        let text = ui.frame();
+        assert!(lens_picks(&text) == one && !text.contains(ALL_CLEARED), "{text}");
+        // This filter has nothing to clear now: no Y in the bar that a finger would press for nothing.
+        assert_eq!(hint(&nav_record(&mut ui)), None);
+    }
+
     /// The driver's `POCKETUI_POWEROFF_CMD`: records immediately whether `run-game.quit` already existed at the moment
     /// poweroff was invoked (into `power.quit-before`, before any delay so the write guard can never hide an early
     /// poweroff), then creates `power.log` and writes its line 0.2 s later so any test reading `power.log` before a
@@ -2595,6 +2850,8 @@ sleep 30
         d.sees("Copy to this handheld");
         d.send("a");
         d.wait(|d| d.card.tmp.join("gb/Old Friend.gb").exists() && d.card.tmp.join("gb/Old Friend.srm").exists());
+        // The copy is over, which the sentence below doesn't say: it is there while files are copied too, when B stops the copy.
+        d.sees("Copied 2 files from the other card.");
         d.sees("The other card stayed untouched.");
         d.send("b");
         let back = d.sees("Found 1 game");
@@ -3405,6 +3662,300 @@ exit 7
                 .env("POCKETUI_HOST_BIN", host)
                 .env("POCKETUI_STATES", tmp.join("states"));
         })
+    }
+
+    /// Every reader of `startup::Later` hangs for good (a card that stopped answering): every look still paints Home, a
+    /// game's row with its case, moves in it, the open card, the quick settings and the Settings list, and pocket-ui ends when
+    /// it is asked to. A value that was not read stays out; nothing waits for it.
+    #[test]
+    fn late_reads_that_never_end_hold_no_frame() {
+        use pocket_ui::achievements::{account::Account, snapshot::Summary};
+        for look in ["shelf", "cabinet", "split", "easy"] {
+            let mut d = Driver::start(&format!("late-stuck-{look}"), true, |tmp, cmd| {
+                let data = tmp.join("data");
+                std::fs::write(data.join("settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9","theme":"{look}","motion":"off","art":"off"}}"#)).unwrap();
+                std::fs::write(data.join("curator.json"), r#"{"lens":false}"#).unwrap();
+                std::fs::write(data.join("web.json"), r#"{"enabled":true}"#).unwrap();
+                std::fs::create_dir_all(data.join("romm")).unwrap();
+                std::fs::write(data.join("romm/account.json"), r#"{"server":"http://romm.test:8080","user":"sam","saves":true}"#).unwrap();
+                std::fs::write(data.join("romm/token"), "example_token_0123456789abcdef").unwrap();
+                std::fs::write(
+                    data.join("romm/catalog.json"),
+                    r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":7,"system":"gb","file":"Tobu Tobu Girl (World).gb","name":"Tobu Tobu Girl","size":9}]}"#,
+                )
+                .unwrap();
+                Account { username: "sam".into(), token: "sample".into(), ..Account::default() }.save(&data).unwrap();
+                Summary { game_id: 9, title: "Tobu Tobu Girl".into(), hash: String::new(), total: 40, unlocked: 12, updated: 1 }
+                    .save_for(&data, Some("sam"), "gb", &tmp.join("gb/Tobu Tobu Girl (World).gb"));
+                cmd.env("POCKETUI_TEST_LATER", "stuck");
+            });
+            let easy = look == "easy";
+            d.sees(if easy { "Tobu Tobu Girl" } else { "Game Boy" });
+            // The Cabinet has the games on its shelves: A would start one, and a start may wait.
+            let rows = matches!(look, "shelf" | "split");
+            if !easy {
+                if rows {
+                    d.send("a");
+                }
+                let row = d.sees("Tobu Tobu Girl");
+                assert!(!row.contains("12/40"), "{look}: the badge was never read: {row}");
+            }
+            // Each frame is waited for: it comes, and the process still lives.
+            for keys in ["down", "up", "right", "left"] {
+                d.send(keys);
+                d.frame();
+            }
+            if !easy {
+                if rows {
+                    // Round again to the game, whatever the moves left in front.
+                    d.send("b");
+                    d.sees("Game Boy");
+                    d.send("a");
+                }
+                d.sees("Tobu Tobu Girl");
+                d.send("x");
+                d.sees("Game details");
+                d.send("b");
+                d.wait_frame(|f| !f.contains("Game details"));
+            }
+            d.send("home");
+            let panel = d.sees("Brightness");
+            assert!(!panel.contains("RomM games"), "{look}: RomM was never read: {panel}");
+            d.send("b");
+            d.wait_frame(|f| !f.contains("Brightness"));
+            d.send("start");
+            d.sees("Layout");
+            d.send("l1");
+            let list = d.sees("Web companion");
+            // The row's own value follows its name: only the arrow into its page.
+            let after = list.lines().skip_while(|l| *l != "Web companion").nth(1).unwrap_or_default();
+            assert!(!["On", "Off"].contains(&after), "{look}: a value nobody read: {list}");
+            d.send("quit");
+            let until = Instant::now() + test_clock::timeout(Duration::from_secs(30));
+            let ended = loop {
+                if let Some(status) = d.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < until, "{look}: asked to end, it still runs: {}", d.log());
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(ended.success() && !d.log().contains("panicked"), "{look}: {ended}: {}", d.log());
+        }
+    }
+
+    /// Paired with another Pocket, RomM save sync on, and `broken` can't be read after the start: which saves are RomM's is
+    /// not known, so none goes out, neither by this Pocket's own sync nor when the other one asks. Once it is repaired,
+    /// without a restart, RomM's game stays here and the other game goes over. "refresh": the list is read from the server
+    /// while the entry is damaged, and pocket-ui starts once more, before the repair. "gone": the same with the whole entry
+    /// missing from a list that is fine otherwise, which nothing warns about; RomM can't be reached at the repair.
+    /// "built-in": there is no system list at all, but RomM has no games either: nothing to wait for, every save goes.
+    fn pocket_sync_waits_for_romms_games(broken: &str) {
+        use pocket_ui::pocket_sync::net::{self, Me, Peer, Peers, Service, Store, SyncError};
+        use pocket_ui::pocket_sync::Layout;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let other = tempfile::tempdir().unwrap();
+        let roms_of = |root: &Path| {
+            for (rel, bytes) in [("roms/gba/Golden Sun.gba", "gs rom"), ("roms/gb/Tetris.gb", "tetris rom")] {
+                std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+                std::fs::write(root.join(rel), bytes).unwrap();
+            }
+        };
+        roms_of(other.path());
+        let dir_b = other.path().join("pocket-sync");
+        let me_b = Me::load_or_new(&dir_b, Some("B")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_b = listener.local_addr().unwrap().port();
+        let port_a = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let peer = |me: &Me, port: u16| Peer { id: me.id.clone(), name: me.name.clone(), addr: format!("127.0.0.1:{port}"), key: [7; 32], proto: 2 };
+        let env = move |tmp: &Path, cmd: &mut Command| {
+            cmd.env("PATH", format!("{}:{}", tmp.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_TEST_LATER", format!("until:{}", tmp.join("go").display()))
+                .env("POCKETUI_BUILT_IN_ROMS", tmp.join("roms"))
+                .env("POCKETUI_POCKET_SYNC_LIVE", "1")
+                .env("POCKETUI_POCKET_SYNC_PORT", port_a.to_string())
+                .env("POCKETUI_POCKET_SYNC_ROMS", tmp.join("roms"));
+        };
+        let online = matches!(broken, "refresh" | "gone");
+        let mut me_a = None;
+        let mut repair = None;
+        let mut d = Driver::start(&format!("pocket-sync-{}", broken.replace(' ', "-")), true, |tmp, cmd| {
+            roms_of(tmp);
+            std::fs::write(tmp.join("roms/gba/Golden Sun.srm"), "RomM's").unwrap();
+            std::fs::write(tmp.join("roms/gb/Tetris.srm"), "tetris").unwrap();
+            let system = |id: &str| format!("<system><name>{id}</name><fullname>{id}</fullname><path>{}</path><extension>.{id}</extension><command>true</command></system>", tmp.join("roms").join(id).display());
+            let systems = format!("<systemList>{}{}</systemList>", system("gb"), system("gba"));
+            std::fs::write(tmp.join("es_systems.cfg"), &systems).unwrap();
+            let romm = tmp.join("data/romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam","saves":true}"#).unwrap();
+            std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            let games = match broken {
+                "built-in" => "",
+                // With a Game Boy game the server has deleted since.
+                "gone" => r#"{"id":7,"system":"gba","file":"Golden Sun.gba","name":"Golden Sun","size":6},{"id":9,"system":"gb","file":"Deleted.gb","name":"Deleted","size":6}"#,
+                _ => r#"{"id":7,"system":"gba","file":"Golden Sun.gba","name":"Golden Sun","size":6}"#,
+            };
+            let catalog = format!(r#"{{"server":"http://romm.test:8080","fetched":1,"games":[{games}]}}"#);
+            std::fs::write(romm.join("catalog.json"), &catalog).unwrap();
+            let (file, good) = match broken {
+                "catalog" => (romm.join("catalog.json"), catalog),
+                _ => (tmp.join("es_systems.cfg"), systems),
+            };
+            std::fs::remove_file(&file).unwrap();
+            match broken {
+                "catalog" => std::fs::write(&file, &good[..90]).unwrap(),
+                "systems" => std::fs::create_dir(&file).unwrap(),
+                "nameless entry" => std::fs::write(&file, good.replace("<name>gba</name>", "")).unwrap(),
+                "refresh" => std::fs::write(&file, good.replace(&format!("<path>{}</path>", tmp.join("roms/gba").display()), "")).unwrap(),
+                "gone" => {
+                    std::fs::write(&file, good.replace(&system("gba"), "")).unwrap();
+                    assert!(pocket_ui::library::all_systems_status(&file).is_ok_and(|(s, status)| status.is_clean() && s.len() == 1), "nothing to warn about");
+                }
+                "built-in" => {}
+                _ => unreachable!(),
+            }
+            assert!(std::fs::read_to_string(&file).map_or(true, |t| t != good), "{broken}: it is broken");
+            repair = Some((file, good));
+            let sync = tmp.join("data/pocket-sync");
+            let me = Me::load_or_new(&sync, Some("A")).unwrap();
+            std::fs::write(sync.join("prefs.json"), r#"{"enabled":true}"#).unwrap();
+            Peers(vec![peer(&me_b, port_b)]).save(&sync).unwrap();
+            me_a = Some(me);
+            // Its readers run as at a real start, nothing holds them.
+            for f in ["go/achievements", "go/bluetooth", "go/romm", "go/sync", "go/tailscale", "go/web", "go/owned"] {
+                std::fs::create_dir_all(tmp.join("go")).unwrap();
+                std::fs::write(tmp.join(f), "").unwrap();
+            }
+            std::fs::create_dir_all(tmp.join("bin")).unwrap();
+            // The server: not there, or with one Game Boy and one Game Boy Advance game, and one of a console no Pocket plays.
+            let server = "#!/bin/sh\nq=$(cat)\ncase $q in\n\
+                */api/platforms*) printf '%s\\n200' '[{\"id\":1,\"slug\":\"gb\",\"fs_slug\":\"gb\",\"name\":\"Game Boy\",\"rom_count\":1},{\"id\":2,\"slug\":\"gba\",\"fs_slug\":\"gba\",\"name\":\"Game Boy Advance\",\"rom_count\":1},{\"id\":3,\"slug\":\"ps5\",\"fs_slug\":\"ps5\",\"name\":\"PlayStation 5\",\"rom_count\":1}]' ;;\n\
+                *platform_ids=1\\&*) printf '%s\\n200' '{\"items\":[{\"id\":8,\"fs_name\":\"Homebrew Racer.gb\",\"name\":\"Homebrew Racer\",\"fs_size_bytes\":9}],\"total\":1}' ;;\n\
+                *platform_ids=2\\&*) printf '%s\\n200' '{\"items\":[{\"id\":7,\"fs_name\":\"Golden Sun.gba\",\"name\":\"Golden Sun\",\"fs_size_bytes\":6}],\"total\":1}' ;;\n\
+                *) printf '{}\\n404' ;;\nesac\n";
+            executable(&tmp.join("bin/curl"), if online { server } else { "#!/bin/sh\nexit 7\n" });
+            env(tmp, cmd);
+        });
+        let a = peer(&me_a.unwrap(), port_a);
+        Peers(vec![a.clone()]).save(&dir_b).unwrap();
+        let store = Arc::new(Store::new(dir_b, Layout::beside(other.path().join("roms")), me_b));
+        store.set_owned_if_newest(store.await_owned(), Default::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (svc, off) = (Arc::new(Service::new(store.clone(), Box::new(|| false), port_b)), stop.clone());
+        let serving = std::thread::spawn(move || net::serve(listener, svc, off));
+        let (golden, tetris) = (other.path().join("roms/gba/Golden Sun.srm"), other.path().join("roms/gb/Tetris.srm"));
+        if broken == "built-in" {
+            d.wait(|d| {
+                d.frame();
+                std::fs::read(&tetris).is_ok_and(|b| b == b"tetris") && std::fs::read(&golden).is_ok_and(|b| b == b"RomM's")
+            });
+            assert!(!d.log().contains("which saves are RomM's is not known"), "{}", d.log());
+            stop.store(true, Ordering::Relaxed);
+            serving.join().unwrap();
+            return;
+        }
+        // B asks and asks, from before A's service is up; A says why it waits.
+        let refuses = |d: &mut Driver| {
+            let mut refused = 0;
+            d.wait(|d| {
+                // A Pocket in the hand has loop turns all the time; the service starts in one.
+                d.frame();
+                match net::sync_with(&store, &a, &|| false) {
+                    Err(SyncError::Busy) => refused += 1,
+                    Err(SyncError::Unreachable) => assert_eq!(refused, 0, "{broken}: A stays there"),
+                    r => panic!("{broken}: B got an answer: {r:?}: {}", d.log()),
+                }
+                assert!(!golden.exists() && !tetris.exists(), "{broken}: a save came: {}", d.log());
+                std::thread::sleep(Duration::from_millis(50));
+                refused >= 5 && d.log().contains("which saves are RomM's is not known")
+            });
+        };
+        refuses(&mut d);
+        if online {
+            let waits = d.log().matches("which saves are RomM's is not known").count();
+            if broken == "refresh" {
+                // The note about the damaged entry stands in front and would take the A.
+                d.sees("Some systems couldn't be read.");
+                d.send("b");
+                d.wait_frame(|t| !t.contains("Some systems couldn't be read."));
+            }
+            d.send("page romm");
+            d.sees("Refresh the games");
+            d.send("down\na");
+            d.wait(|d| {
+                assert!(!d.log().contains("romm: list not read"), "{}", d.log());
+                d.log().contains("romm: list read") && (d.log().matches("which saves are RomM's is not known").count() > waits || golden.exists())
+            });
+            refuses(&mut d);
+            let kept = std::fs::read_to_string(d.card.tmp.join("data/romm/catalog.json")).unwrap();
+            assert!(kept.contains("Golden Sun.gba") && kept.contains("Homebrew Racer.gb"), "the old game stays, the new one came: {kept}");
+            assert!(!kept.contains("Deleted.gb"), "a system that is there follows the server: {kept}");
+            d.restart(env);
+            refuses(&mut d);
+            if broken == "gone" {
+                assert!(!d.log().contains("couldn't be read"), "{}", d.log());
+                // The repair alone does it, from the list on the card.
+                let off = d.card.tmp.join("curl-off");
+                executable(&off, "#!/bin/sh\nexit 7\n");
+                std::fs::rename(&off, d.card.tmp.join("bin/curl")).unwrap();
+            }
+        }
+        let (file, good) = repair.unwrap();
+        if file.is_dir() {
+            std::fs::remove_dir(&file).unwrap();
+        }
+        // In one step, as pocket-ui itself writes it.
+        let new = d.card.tmp.join("repaired");
+        std::fs::write(&new, good).unwrap();
+        std::fs::rename(&new, &file).unwrap();
+        // A's own sync, which waited all along, brings the free game by itself.
+        d.wait(|d| {
+            d.frame();
+            std::fs::read(&tetris).is_ok_and(|b| b == b"tetris")
+        });
+        assert!(!golden.exists(), "{broken}: {}", d.log());
+        let mut last = Err(SyncError::Busy);
+        d.wait(|_| {
+            last = net::sync_with(&store, &a, &|| false);
+            last != Err(SyncError::Busy)
+        });
+        let r = last.unwrap();
+        assert!(r.fetched.is_empty() && r.failed.is_empty() && !golden.exists(), "{broken}: RomM's game stays: {r:?}");
+        assert_eq!(std::fs::read(d.card.tmp.join("roms/gba/Golden Sun.srm")).unwrap(), b"RomM's");
+        stop.store(true, Ordering::Relaxed);
+        serving.join().unwrap();
+    }
+
+    #[test]
+    fn pocket_sync_waits_while_romms_list_cant_be_read() {
+        pocket_sync_waits_for_romms_games("catalog");
+    }
+
+    #[test]
+    fn pocket_sync_waits_while_the_system_folders_cant_be_read() {
+        pocket_sync_waits_for_romms_games("systems");
+    }
+
+    #[test]
+    fn pocket_sync_waits_while_a_system_entry_has_lost_its_name() {
+        pocket_sync_waits_for_romms_games("nameless entry");
+    }
+
+    #[test]
+    fn pocket_sync_waits_on_after_romms_list_was_read_with_a_damaged_system_and_after_a_restart() {
+        pocket_sync_waits_for_romms_games("refresh");
+    }
+
+    #[test]
+    fn pocket_sync_waits_on_after_romms_list_was_read_without_a_system_it_had_and_after_a_restart() {
+        pocket_sync_waits_for_romms_games("gone");
+    }
+
+    #[test]
+    fn pocket_sync_opens_with_the_built_in_systems_when_romm_has_no_games() {
+        pocket_sync_waits_for_romms_games("built-in");
     }
 
     /// RomM: a game of the server is on the shelf beside the card's; A downloads it once (into its system's folder, the
@@ -5365,6 +5916,418 @@ sleep 30
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(ordered.path().join("power.log")).unwrap(), "poweroff\n");
         assert_eq!(std::fs::read_to_string(ordered.path().join("power.quit-before")).unwrap(), "yes\n");
+    }
+
+    /// The cartridge's game with Quick quit on: HOME + START is its Quit too, which powers off after the game has ended.
+    #[test]
+    fn quick_quit_powers_off_after_the_cartridges_game() {
+        let mut ui = cartridge_driver("cartridge-quick-quit", false);
+        ui.wait(|d| d.card.tmp.join("run-game.started").exists());
+        // Read when the keys go down, so written after the start is as good as before it.
+        let settings = ui.card.tmp.join("data/game-settings/gb");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(settings.join("Lone Cart (World).json"), r#"{"hk_quit":"on"}"#).unwrap();
+        ui.send("homedown\nstart\nhomeup");
+        assert_eq!(ui.written("power.log"), "poweroff\n");
+        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.quit-before")).ok().as_deref(), Some("yes\n"), "the game ended first: {}", ui.log());
+    }
+
+    /// Reads what pocket-ui sends pocket-core's command pipe, on a thread that ends with this value.
+    struct Commands {
+        text: std::sync::Arc<std::sync::Mutex<String>>,
+        /// The pipe, open for reading and writing: opening it never waits for the other end, and the reader never sees it closed.
+        pipe: std::fs::File,
+        reader: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Commands {
+        /// The byte that ends the reader; no command has it.
+        const END: u8 = 4;
+
+        fn listen(fifo: &Path) -> Commands {
+            use std::io::Read;
+            let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let pipe = std::fs::OpenOptions::new().read(true).write(true).open(fifo).unwrap();
+            let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let (mut from, heard) = (pipe.try_clone().unwrap(), text.clone());
+            let reader = std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while let Ok(n) = from.read(&mut buf) {
+                    let end = buf[..n].iter().position(|b| *b == Commands::END);
+                    heard.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..end.unwrap_or(n)]));
+                    if end.is_some() {
+                        break;
+                    }
+                }
+            });
+            Commands { text, pipe, reader: Some(reader) }
+        }
+
+        /// The quit commands pocket-ui sent the game, in order.
+        fn quits(&self) -> Vec<String> {
+            self.text.lock().unwrap().lines().filter(|l| l.starts_with("quit")).map(str::to_string).collect()
+        }
+    }
+
+    impl Drop for Commands {
+        fn drop(&mut self) {
+            let woken = self.pipe.write_all(&[Commands::END]);
+            if let Some(reader) = self.reader.take() {
+                if woken.is_ok() {
+                    let _ = reader.join();
+                }
+            }
+        }
+    }
+
+    /// The reader of a fixture's command pipe has ended with it, whether or not anything was ever sent.
+    #[test]
+    fn a_fixtures_command_reader_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for sent in [false, true] {
+            let fifo = dir.path().join(format!("cmd-{sent}"));
+            let commands = Commands::listen(&fifo);
+            if sent {
+                std::fs::OpenOptions::new().write(true).open(&fifo).unwrap().write_all(b"pause\nquit nosave\n").unwrap();
+                let until = Instant::now() + test_clock::timeout(Duration::from_secs(30));
+                while commands.quits().is_empty() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(commands.quits(), ["quit nosave"]);
+            }
+            // The reader holds the only other reference.
+            let text = std::sync::Arc::downgrade(&commands.text);
+            drop(commands);
+            assert!(text.upgrade().is_none(), "sent={sent}: the reader is still there");
+        }
+    }
+
+    /// A Game Boy game running in a stand-in for `emulator`, its Quick quit set to `hk_quit`, and what pocket-ui sends
+    /// pocket-core's command pipe. RetroArch's end, `pkill`, is noted in `bin/pkill.log`. `prepare` adds files.
+    fn quick_quit_driver(name: &str, emulator: &'static str, hk_quit: &str, settings: &str, prepare: impl FnOnce(&Path)) -> (Driver, Commands) {
+        let mut commands = None;
+        let mut d = Driver::start(name, true, |tmp, cmd| {
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            std::fs::write(tmp.join("data/settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off",{settings}}}"#)).unwrap();
+            let own = tmp.join("data/game-settings/gb");
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("Tobu Tobu Girl (World).json"), format!(r#"{{"hk_quit":"{hk_quit}"}}"#)).unwrap();
+            let host = tmp.join("pocket-core-stand-in");
+            if emulator == "pocket-core" {
+                std::fs::write(&host, "").unwrap();
+            } else {
+                let cfg = tmp.join("es_systems.cfg");
+                let text = std::fs::read_to_string(&cfg).unwrap().replace("</command>", "</command><emulators><emulator name=\"retroarch\"><cores><core default=\"true\">gambatte</core></cores></emulator></emulators>");
+                std::fs::write(cfg, text).unwrap();
+            }
+            commands = Some(Commands::listen(&tmp.join("pocket-core.cmd")));
+            // RetroArch is ended with pkill: this one only writes down that it was asked, no process of the host is touched.
+            let bin = tmp.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            executable(&bin.join("pkill"), "#!/bin/sh\necho \"pkill $*\" >> \"$0.log\"\n");
+            cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_HOST_BIN", host)
+                .env("POCKETUI_STATES", tmp.join("states"))
+                .env("POCKET_CORE_TEST", "1")
+                .env("TMPDIR", tmp);
+            prepare(tmp);
+        });
+        // Home's console first; a child's shelf and Easy list the games at once.
+        if d.wait_frame(|f| f.contains("Game Boy") || f.contains("Tobu Tobu Girl")).contains("Tobu Tobu Girl") {
+            d.send("a");
+        } else {
+            d.send("a");
+            d.sees("Tobu Tobu Girl");
+            d.send("a");
+        }
+        d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
+        assert!(d.log().contains(&format!("(emulator {emulator}")), "{}", d.log());
+        (d, commands.unwrap())
+    }
+
+    const SHELF: &str = r#""theme":"shelf""#;
+
+    /// Quick quit is off unless the player switched it on: HOME + START does nothing then, not even open the menu when HOME
+    /// is let go, and a HOME tap still opens it.
+    #[test]
+    fn home_and_start_do_nothing_until_quick_quit_is_switched_on() {
+        let (mut d, said) = quick_quit_driver("quick-quit-off", "pocket-core", "off", SHELF, |_| {});
+        d.send("homedown\nstart\nhomeup");
+        let frame = d.frame();
+        assert!(!frame.contains("Continue") && !frame.contains("Save & quit"), "no menu: {frame}");
+        d.send("home");
+        d.sees("Save & quit");
+        assert!(said.quits().is_empty(), "nothing quit the game: {:?}", said.quits());
+        assert!(!d.card.tmp.join("run-game.quit").exists());
+    }
+
+    /// Quick quit on: HOME + START quits as the pause menu's Quit does, with the moment kept or left out as Continue where I
+    /// quit says, asked once, and letting go of HOME opens nothing: the shelf is back once the game has ended.
+    #[test]
+    fn quick_quit_ends_the_game_once_and_follows_continue_where_i_quit() {
+        for (name, settings, nosave) in [("quick-quit-keep", SHELF, false), ("quick-quit-nosave", r#""theme":"shelf","forget_where_quit":true"#, true)] {
+            let (mut d, said) = quick_quit_driver(name, "pocket-core", "on", settings, |_| {});
+            d.send("homedown\nstart\nhomeup");
+            d.wait(|_| !said.quits().is_empty());
+            d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+            let shelf = d.wait_frame(|f| f.contains("Tobu Tobu Girl") && !f.contains("Saving"));
+            assert!(!shelf.contains("Save & quit"), "{name}: no pause menu on the shelf: {shelf}");
+            let quits = said.quits();
+            assert_eq!(quits.len(), 1, "{name}: {quits:?}");
+            assert_eq!(quits[0] == "quit nosave", nosave, "{name}: {quits:?}");
+        }
+    }
+
+    /// Easy keeps the shortcut a player switched on, over its own short pause screen too.
+    #[test]
+    fn quick_quit_works_on_the_easy_look() {
+        let (mut d, said) = quick_quit_driver("quick-quit-easy", "pocket-core", "on", r#""theme":"big""#, |_| {});
+        d.send("homedown\nstart\nhomeup");
+        d.wait(|_| !said.quits().is_empty());
+        assert_eq!(said.quits().len(), 1, "{:?}", said.quits());
+    }
+
+    /// The card refuses the game's saves: Quick quit asks first, as Quit does, and nothing has quit until the answer.
+    #[test]
+    fn quick_quit_asks_first_while_saves_fail() {
+        let (mut d, said) = quick_quit_driver("quick-quit-trouble", "pocket-core", "on", SHELF, |tmp| std::fs::write(tmp.join("pocket-core.save-trouble"), "full").unwrap());
+        d.send("homedown\nstart\nhomeup");
+        d.sees(pocket_ui::save_trouble::QUESTION);
+        assert!(said.quits().is_empty(), "asked before it quits: {:?}", said.quits());
+        // The first row is Keep playing: A goes back into the game.
+        d.send("a");
+        d.wait(|d| !d.frame().contains(pocket_ui::save_trouble::QUESTION));
+        assert!(said.quits().is_empty() && !d.card.tmp.join("run-game.quit").exists(), "the game goes on: {:?}", said.quits());
+    }
+
+    /// Never in Kids Mode: a child's game goes on, whatever the console's settings say.
+    #[test]
+    fn quick_quit_is_off_in_kids_mode() {
+        let (mut d, said) = quick_quit_driver("quick-quit-kids", "pocket-core", "on", SHELF, |tmp| {
+            let game = tmp.join("gb/Tobu Tobu Girl (World).gb");
+            std::fs::write(tmp.join("data/kids.json"), serde_json::json!({"on": true, "pin": "0000", "games": [game], "theme": "blue"}).to_string()).unwrap();
+        });
+        d.send("homedown\nstart\nhomeup");
+        // Not even the pause screen came, which is Quit's first step; a tap still opens it.
+        let frame = d.frame();
+        assert!(!frame.contains("Stop"), "no pause screen: {frame}");
+        d.send("home");
+        d.sees("Stop");
+        assert!(said.quits().is_empty() && !d.card.tmp.join("run-game.quit").exists(), "{:?}", said.quits());
+    }
+
+    /// HOME let go while the screen is off: the game goes on in the dark and nobody passes the release on. Awake again, START is
+    /// START, however long HOME was held before; HOME + START then quits once.
+    #[test]
+    fn quick_quit_forgets_a_home_let_go_in_the_dark() {
+        let (mut d, said) = quick_quit_driver("quick-quit-dark", "pocket-core", "on", SHELF, |_| {});
+        d.send("homedown\ndark\nhomeup");
+        // Another button wakes the screen, and is used up by it.
+        d.send("b");
+        d.wait(|d| d.log().contains("sleep: awake ("));
+        // Presses count again a moment after waking (`WAKE_QUIET`): R1 gets through once they do.
+        std::thread::sleep(Duration::from_millis(900));
+        d.send("start");
+        let frame = d.frame();
+        assert!(!frame.contains("Saving") && !frame.contains("Continue"), "START alone: {frame}");
+        assert!(!d.log().contains("ignored Start"), "START came after the quiet time: {}", d.log());
+        assert!(said.quits().is_empty() && !d.card.tmp.join("run-game.quit").exists(), "{:?}", said.quits());
+        d.send("homedown\nstart\nhomeup");
+        d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+        assert_eq!(said.quits().len(), 1, "{:?}", said.quits());
+    }
+
+    /// Two players: HOME on one controller and START on the other quit nothing, whichever has HOME. On one controller they do,
+    /// also when its two buttons come from two devices (the handheld's pad and its keys), and once.
+    #[test]
+    fn quick_quit_takes_both_buttons_on_one_controller() {
+        let (mut d, said) = quick_quit_driver("quick-quit-pads", "pocket-core", "on", SHELF, |_| {});
+        d.send("tconnect 11 builtin Pocket\ntconnect 12 bt:quick-quit Pro Controller\ntconnect 13 builtin Pocket keys");
+        for (home, start) in [(11, 12), (12, 11), (12, 13)] {
+            d.send(&format!("tbtn {home} home down\ntbtn {start} start down\ntbtn {start} start up\ntbtn {home} home up"));
+            let frame = d.frame();
+            assert!(!frame.contains("Saving") && !frame.contains("Continue"), "HOME on {home}, START on {start}: {frame}");
+            assert!(said.quits().is_empty() && !d.card.tmp.join("run-game.quit").exists(), "HOME on {home}, START on {start}: {:?}", said.quits());
+        }
+        d.send("tbtn 13 home down\ntbtn 11 start down\ntbtn 11 start up\ntbtn 13 home up");
+        d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+        assert_eq!(said.quits().len(), 1, "{:?}", said.quits());
+    }
+
+    /// Two controllers for a running game: the handheld's pad (11) and its keys (13) as one, another player's (12).
+    const TWO_CONTROLLERS: &str = "tconnect 11 builtin Pocket\ntconnect 12 bt:shortcuts Pro Controller\ntconnect 13 builtin Pocket keys";
+    /// HOME and the other button on two controllers, and on two devices of one.
+    const APART: [(u8, u8); 3] = [(11, 12), (12, 11), (12, 13)];
+    const TOGETHER: [(u8, u8); 2] = [(11, 13), (13, 11)];
+
+    fn home_and(home: u8, other: u8, button: &str) -> String {
+        format!("tbtn {home} home down\ntbtn {other} {button} down\ntbtn {other} {button} up\ntbtn {home} home up")
+    }
+
+    /// HOME + SELECT (Recent games) and HOME + X (Zoom, switched on): both buttons on one controller, read as one device or
+    /// two. Two players' own buttons open nothing, and the game is not paused. The stand-in makes no picture to
+    /// enlarge, so Zoom ends on the ordinary pause menu (`zoom_picture_came`), which these keys open in no other way; where
+    /// another run left one, it is the Zoom page.
+    #[test]
+    fn recent_games_and_zoom_take_both_buttons_on_one_controller() {
+        for (button, pages) in [("select", ["Recent games"; 2]), ("x", ["Save & quit", "2x / 3x"])] {
+            let open = |frame: &str| pages.iter().any(|p| frame.contains(p));
+            for (home, other) in TOGETHER {
+                let (mut d, said) = quick_quit_driver(&format!("home-{button}-{home}"), "pocket-core", "off", SHELF, |tmp| {
+                    std::fs::write(tmp.join("data/game-settings/gb/Tobu Tobu Girl (World).json"), r#"{"hk_zoom":"on"}"#).unwrap();
+                });
+                d.send(TWO_CONTROLLERS);
+                let paused = |said: &Commands| said.text.lock().unwrap().lines().any(|l| l.starts_with("pause"));
+                for (home, other) in APART {
+                    d.send(&home_and(home, other, button));
+                    let frame = d.frame();
+                    assert!(!open(&frame) && !frame.contains("Continue"), "HOME on {home}, {button} on {other}: {frame}");
+                    assert!(!paused(&said), "HOME on {home}, {button} on {other}: {}", said.text.lock().unwrap());
+                }
+                d.send(&home_and(home, other, button));
+                d.wait_frame(open);
+                d.wait(|_| paused(&said));
+            }
+        }
+    }
+
+    /// HOME + A in a RetroArch game, pocket-ui's screenshot: both buttons on one controller, read as one device or two, and one
+    /// picture per press. The screen's reader, `grim`, only notes here that it was asked.
+    #[test]
+    fn the_screenshot_takes_both_buttons_on_one_controller() {
+        let (mut d, _said) = quick_quit_driver("home-a", "retroarch", "off", SHELF, |tmp| {
+            retroarch_files(tmp, true);
+            executable(&tmp.join("bin/grim"), "#!/bin/sh\necho \"grim $*\" >> \"$0.log\"\nexit 1\n");
+        });
+        // As a PNG: the pause menu's own picture of the screen is another format.
+        let shots = |d: &Driver| std::fs::read_to_string(d.card.tmp.join("bin/grim.log")).unwrap_or_default().matches("-t png").count();
+        d.send(TWO_CONTROLLERS);
+        for (home, other) in APART {
+            d.send(&home_and(home, other, "a"));
+        }
+        // The first pictures there are come from one controller's presses.
+        for (n, (home, other)) in TOGETHER.into_iter().enumerate() {
+            d.frame();
+            assert_eq!(shots(&d), n, "before HOME on {home}, A on {other}");
+            d.send(&home_and(home, other, "a"));
+            d.wait(|d| shots(d) > n);
+            // Done with this one: the thread takes one at a time.
+            d.wait(|d| d.log().matches("Screenshot not saved").count() > n);
+        }
+        assert_eq!(shots(&d), TOGETHER.len());
+    }
+
+    /// The files a RetroArch start reads and writes, in the card's folder: ROCKNIX's hotkeys with quit on HOME + START, and the
+    /// pad's autoconfig when it has one.
+    fn retroarch_files(tmp: &Path, autoconfig: bool) {
+        std::fs::write(tmp.join("retroarch.cfg"), "input_enable_hotkey_btn = \"10\"\ninput_exit_emulator_btn = \"9\"\n").unwrap();
+        std::fs::write(tmp.join("system.cfg"), "system.autohotkeys=1\n").unwrap();
+        std::fs::write(tmp.join("devices"), "N: Name=\"H700 Gamepad\"\nH: Handlers=event1 js0\n").unwrap();
+        std::fs::create_dir_all(tmp.join("joypads")).unwrap();
+        if autoconfig {
+            std::fs::write(tmp.join("joypads/H700 Gamepad.cfg"), "input_enable_hotkey_btn = \"10\"\ninput_start_btn = \"9\"\ninput_exit_emulator_btn = \"9\"\n").unwrap();
+        }
+    }
+
+    /// The running RetroArch game's list of shortcuts: HOME, Options (Runs on), Shortcuts.
+    fn open_retroarch_shortcuts(d: &mut Driver) {
+        d.send("home");
+        d.sees("Continue");
+        d.send("down\ndown\ndown\na");
+        d.sees("Runs on");
+        // Down to the Shortcuts row, which its explanation names.
+        for _ in 0..20 {
+            if d.frame().contains(pocket_ui::shortcut_list::ROW_DESC) {
+                break;
+            }
+            d.send("down");
+        }
+        d.send("a");
+        d.sees("Recent games");
+    }
+
+    /// What that list says about Quit, its last line.
+    fn retroarch_quit_line(d: &mut Driver) -> String {
+        open_retroarch_shortcuts(d);
+        d.send("up");
+        d.sees("RetroArch saves your spot")
+    }
+
+    /// A RetroArch game: one press ends it, asked for once, through pocket-ui's own way to end RetroArch.
+    #[test]
+    fn quick_quit_ends_a_retroarch_game_once() {
+        let (mut d, said) = quick_quit_driver("quick-quit-ra", "retroarch", "on", SHELF, |tmp| retroarch_files(tmp, true));
+        assert!(std::fs::read_to_string(d.card.tmp.join("retroarch.cfg")).unwrap().contains("input_exit_emulator_btn = \"100\""), "RetroArch's own quit is off");
+        d.send("homedown\nstart\nhomeup");
+        d.wait(|d| d.card.tmp.join("bin/pkill.log").exists());
+        d.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+        assert_eq!(std::fs::read_to_string(d.card.tmp.join("bin/pkill.log")).unwrap(), "pkill -TERM retroarch\n");
+        assert!(said.quits().is_empty(), "no command for pocket-core: {:?}", said.quits());
+    }
+
+    /// Where RetroArch's own quit couldn't be taken off HOME + START (here the pad has no autoconfig), the keys stay its own:
+    /// pocket-ui does not quit beside it, and the list of shortcuts says how many presses it takes.
+    #[test]
+    fn quick_quit_leaves_the_keys_to_retroarch_when_its_quit_stays_on() {
+        let (mut d, said) = quick_quit_driver("quick-quit-ra-own", "retroarch", "on", SHELF, |tmp| retroarch_files(tmp, false));
+        assert!(std::fs::read_to_string(d.card.tmp.join("retroarch.cfg")).unwrap().contains("input_exit_emulator_btn = \"9\""), "RetroArch's own quit stays");
+        d.send("homedown\nstart\nhomeup");
+        let frame = d.frame();
+        assert!(!frame.contains("Continue") && !frame.contains("Save & quit"), "no menu: {frame}");
+        let line = retroarch_quit_line(&mut d);
+        assert!(line.contains("Press twice to quit"), "{line}");
+        assert!(!d.card.tmp.join("bin/pkill.log").exists() && !d.card.tmp.join("run-game.quit").exists(), "{}", d.log());
+        assert!(said.quits().is_empty(), "{:?}", said.quits());
+
+        let (mut d, _said) = quick_quit_driver("quick-quit-ra-list", "retroarch", "on", SHELF, |tmp| retroarch_files(tmp, true));
+        let line = retroarch_quit_line(&mut d);
+        assert!(line.contains("Press once to quit"), "{line}");
+    }
+
+    /// Quick quit was on at an earlier start, which took RetroArch's quit off, and is off now that the pad's autoconfig is missing:
+    /// RetroArch has its quit back and the list says two presses. Where nothing knows its button any more, the list has no Quit.
+    #[test]
+    fn retroarch_has_its_quit_back_once_quick_quit_is_off() {
+        // 99 is a button no pad has: a broken file, which knows nothing.
+        for (kept, button) in [(true, Some("9")), (false, None), (false, Some("99"))] {
+            let (mut d, _said) = quick_quit_driver(&format!("quick-quit-ra-back-{}", button.unwrap_or("none")), "retroarch", "off", SHELF, |tmp| {
+                retroarch_files(tmp, false);
+                std::fs::write(tmp.join("retroarch.cfg"), "input_enable_hotkey_btn = \"10\"\ninput_exit_emulator_btn = \"100\"\n").unwrap();
+                std::fs::write(tmp.join("system.cfg"), "system.autohotkeys=0\n").unwrap();
+                if let Some(button) = button {
+                    std::fs::write(tmp.join(pocket_ui::ra_hotkeys::QUIT_FILE), format!("input_exit_emulator_btn = \"{button}\"\n")).unwrap();
+                }
+            });
+            let cfg = std::fs::read_to_string(d.card.tmp.join("retroarch.cfg")).unwrap();
+            assert!(cfg.contains(if kept { "input_exit_emulator_btn = \"9\"" } else { "input_exit_emulator_btn = \"100\"" }), "{cfg}");
+            assert_eq!(std::fs::read_to_string(d.card.tmp.join("system.cfg")).unwrap().trim(), "system.autohotkeys=1");
+            if kept {
+                let line = retroarch_quit_line(&mut d);
+                assert!(line.contains("Press twice to quit"), "{line}");
+            } else {
+                open_retroarch_shortcuts(&mut d);
+                d.send("up");
+                let list = d.sees("RetroArch's own settings.");
+                assert!(!list.contains("HOME + START"), "{list}");
+            }
+        }
+    }
+
+    /// A save RetroArch is still writing: HOME + START waits as the pause menu's Quit does, on the menu, and nothing ends the game.
+    #[test]
+    fn quick_quit_waits_for_a_save_retroarch_is_still_writing() {
+        let (mut d, _said) = quick_quit_driver("quick-quit-ra-save", "retroarch", "on", SHELF, |tmp| {
+            retroarch_files(tmp, true);
+            std::fs::create_dir_all(tmp.join("states/gb")).unwrap();
+        });
+        d.send("home");
+        d.sees("Continue");
+        // Save, back in the game, and the keys while the save is being looked for (`ra_state`, some seconds without a RetroArch).
+        d.send("down\na\nhomedown\nstart\nhomeup");
+        d.sees("Save & quit");
+        d.sees(pocket_ui::ra_state::Action::Save.unconfirmed());
+        assert!(!d.card.tmp.join("bin/pkill.log").exists() && !d.card.tmp.join("run-game.quit").exists(), "{}", d.log());
     }
 
     /// The pause menu's Shelf ends the cartridge's game and keeps the Pocket on, on the shelf with every game.

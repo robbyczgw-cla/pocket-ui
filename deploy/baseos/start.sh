@@ -21,6 +21,7 @@ ENTRY=${1:-baseos}
 UNSHARE=${BASEOS_UNSHARE:-unshare}
 CHROOT=${BASEOS_CHROOT:-chroot}
 MOUNT=${BASEOS_MOUNT:-mount}
+MKDIR=${BASEOS_MKDIR:-mkdir}
 ROOTFS=${BASEOS_ROOT:-/}
 FB=${BASEOS_FB:-/dev/fb0}
 SPLASH=${BASEOS_SPLASH:-/usr/bin/baseos-splash}
@@ -178,7 +179,7 @@ if [ "$ENTRY" != "--inside" ]; then
   tmark rng_ready "rc=$?"
   BASE_SCREEN=$SCREEN BASE_TURN=$TURN BASE_PANEL=$PANEL
   export BASEOS_TARGET="$TARGET"
-  export APP_REL CARD D P RUN LOG PENDING KNOWN_GOOD DEVICE SCREEN TURN PANEL BASE_SCREEN BASE_TURN BASE_PANEL TF2 ROCKNIX_TF2 UNSHARE CHROOT MOUNT ROOTFS FB
+  export APP_REL CARD D P RUN LOG PENDING KNOWN_GOOD DEVICE SCREEN TURN PANEL BASE_SCREEN BASE_TURN BASE_PANEL TF2 ROCKNIX_TF2 UNSHARE CHROOT MOUNT MKDIR ROOTFS FB
   exec "$UNSHARE" -m /bin/sh "$P/start.sh" --inside
   say "could not enter a private mount namespace ($UNSHARE -m)"
   exit 1
@@ -197,7 +198,7 @@ need_dir() {
   _miss=
   for dir in "$@"; do [ -d "$dir" ] || _miss=1; done
   [ -z "$_miss" ] && return 0
-  mkdir -p "$@" 2>>"$LOG"
+  "$MKDIR" -p "$@" 2>>"$LOG"
   for dir in "$@"; do
     [ -d "$dir" ] || fail_hold "could not create $dir" "CARD FOLDER ERROR, SEE BOOT.LOG"
   done
@@ -230,7 +231,7 @@ writable_dir() { # folder
 GAMES=$CARD
 if [ -n "${TF2:-}" ]; then
   up
-  if mkdir -p "$TF2/Roms" "$TF2/Saves/savestates" 2>>"$LOG" && [ -d "$TF2/Roms" ] && [ -d "$TF2/Saves/savestates" ] &&
+  if "$MKDIR" -p "$TF2/Roms" "$TF2/Saves/savestates" 2>>"$LOG" && [ -d "$TF2/Roms" ] && [ -d "$TF2/Saves/savestates" ] &&
      writable_dir "$TF2/Saves"; then
     GAMES=$TF2
     say "cards: games and saves from TF2 ($TF2/Roms, $TF2/Saves), pocket-ui and its settings on TF1 ($CARD)"
@@ -297,7 +298,7 @@ if [ "$GAMES" != "$CARD" ]; then
   for e in PPSSPP scummvm; do
     [ -d "$CARD/Roms/bios/$e" ] || continue
     [ -z "$(ls -A "$GAMES/Roms/bios/$e" 2>/dev/null)" ] || continue
-    if mkdir -p "$GAMES/Roms/bios/$e" 2>>"$LOG" && "$MOUNT" --bind "$CARD/Roms/bios/$e" "$VIEW/storage/roms/bios/$e" 2>>"$LOG"; then
+    if "$MKDIR" -p "$GAMES/Roms/bios/$e" 2>>"$LOG" && "$MOUNT" --bind "$CARD/Roms/bios/$e" "$VIEW/storage/roms/bios/$e" 2>>"$LOG"; then
       say "cards: Roms/bios/$e from TF1"
     else
       say "cards: could not show TF1's Roms/bios/$e on TF2 (PSP/ScummVM need their own copy there)"
@@ -327,6 +328,42 @@ copy_changed "$P/asoundrc" "$UHOME/.asoundrc"
 copy_changed "$P/es_systems.cfg" "$D/storage/.config/emulationstation/es_systems.cfg"
 
 tmark mounts_ready
+
+# Create missing per-system folders under $GAMES/Roms from es_systems.cfg (single source of truth).
+# Runs after all required mounts and need_dir calls so a nearly full card never blocks the save bind mount.
+# Zero mkdir forks when all folders already exist; failures are logged and never block startup.
+ensure_rom_dirs() {
+  [ -r "$P/es_systems.cfg" ] || return 0
+  _rom_root=$GAMES/Roms
+  _seen=' '
+  set --
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _rest=$_line
+    while :; do
+      case "$_rest" in
+        *'<path>/storage/roms/'*'</path>'*)
+          _rest=${_rest#*'<path>/storage/roms/'}
+          _sys=${_rest%%'</path>'*}
+          _rest=${_rest#*'</path>'}
+          case "$_sys" in
+            ''|.|..|*'..'*|-*|*[!A-Za-z0-9._-]*) continue ;;
+          esac
+          case "$_seen" in
+            *" $_sys "*) continue ;;
+          esac
+          _seen="$_seen$_sys "
+          [ -d "$_rom_root/$_sys" ] || set -- "$@" "$_rom_root/$_sys"
+          ;;
+        *) break ;;
+      esac
+    done
+  done <"$P/es_systems.cfg"
+  [ $# -eq 0 ] && return 0
+  if ! "$MKDIR" -p -- "$@" 2>>"$LOG"; then
+    say "could not create all ROM system folders under $_rom_root (continuing startup)"
+  fi
+}
+ensure_rom_dirs
 
 # 3. Hardware seam ($POCKETUI_HW_ROOT)
 rm -rf "$HW"

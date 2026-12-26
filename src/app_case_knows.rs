@@ -113,7 +113,7 @@ impl App {
             return Some((line, false));
         }
         // A snapshot with only made-up achievements has no thread answer to wait for.
-        let free = self.case_knows.says_nothing(path) || (self.case_knows.made_up.is_none() && self.achievements.made_up.is_some());
+        let free = self.case_knows.says_nothing(path) || (self.case_knows.made_up.is_none() && self.achievements.shown().is_some_and(|a| a.made_up.is_some()));
         free.then(|| self.achievements_line(system, path)).flatten().map(|l| (l, true))
     }
 

@@ -734,23 +734,18 @@ pub const RESTORE_RUNNING: &str = "Your saves for this game are still coming bac
 /// launcher's and the player's processes and goes with a process that dies (no stale lock).
 #[derive(Debug)]
 pub struct GameLock {
-    _file: std::fs::File,
+    _file: crate::fsutil::FlockGuard,
 }
 
 /// The lock of `key` if nobody holds it now; `Ok(None)` while a game plays or its restore runs.
 pub fn try_lock_game(data: &Path, key: &str) -> std::io::Result<Option<GameLock>> {
-    use std::os::fd::AsRawFd;
     if !is_key(key) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a game key"));
     }
     let dir = data.join(BUSY);
     std::fs::create_dir_all(&dir)?;
     let file = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(key))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(GameLock { _file: file }));
-    }
-    let e = std::io::Error::last_os_error();
-    if e.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) }
+    Ok(crate::fsutil::FlockGuard::try_lock(file)?.map(|file| GameLock { _file: file }))
 }
 
 /// The lock of `key`, waiting up to `wait` for a restore that holds it; `Ok(None)` when it is still held then. An error
@@ -952,6 +947,20 @@ mod tests {
 
     const ZELDA: &str = "00000000000000aa";
     const MARIO: &str = "00000000000000bb";
+
+    /// A game that ended is not "still playing" for the next start or restore because a program starting meanwhile holds
+    /// its lock file.
+    #[test]
+    fn a_games_lock_ends_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let playing = try_lock_game(d.path(), ZELDA).unwrap().expect("nobody plays");
+        assert!(try_lock_game(d.path(), ZELDA).unwrap().is_none(), "it plays");
+        assert!(try_lock_game(d.path(), MARIO).unwrap().is_some(), "another game is free");
+        let inherited = playing._file.try_clone().unwrap();
+        drop(playing);
+        assert!(try_lock_game(d.path(), ZELDA).unwrap().is_some(), "it ended");
+        drop(inherited);
+    }
 
     /// A folder as Android shows it: plain directories under a root, one folder per game.
     struct Dir {
