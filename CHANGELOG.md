@@ -5,6 +5,37 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-26
+
+### Highlights
+
+- **Cold starts.** The shelf appears fully lit from the first frame. Background work starts after the shelf appears, and checking for uploads no longer holds up the first few frames for up to a second.
+- **Large collections.** The Crate draws only the spines in view. This fixes an Android crash with thousands of games and speeds up picking and swapping cases.
+- **BaseOS H700 audio.** The speaker can power down after two quiet seconds, cutting down on crackle. This also helps on TrimUI Brick. USB-C audio adapters on BaseOS work without a volume button press, and PortMaster games play sound over Bluetooth, HDMI and USB-C again.
+- **Console folders on BaseOS H700.** At startup, BaseOS creates missing console folders under `Roms` on TF1 for a single card or on TF2 for a separate games card.
+- **ScreenScraper disc labels.** Multi-disc games use the label for each disc number. Playlists use Disc 1. Older scans get one more lookup per file for missing labels. Existing artwork, manuals, maps and game details stay in place.
+
+### New features
+
+- **Lens.** Hold **Y** for half a second to clear all filters. A tap still clears only the highlighted category.
+- **Quick quit on Linux.** **HOME + START** on one controller works like **Quit** in the pause menu. It’s **Off** by default and unavailable in **Kids mode**. In pocket-core, open **Options → Shortcuts → Quick quit** while paused. For supported RetroArch games, set **Game options → Speed & shortcuts → Shortcut: Quick quit** on the game’s card.
+
+### Fixes & polish
+
+- **Setup.** Left and right on the D-pad change the preview one step per press, even when it takes a moment to load.
+- **Shelf props.** Empty `shelf-props` folders no longer trigger a redraw at startup. Replacing a picture updates the shelf as soon as it loads.
+- **Pocket Sync.** When RomM save sync is on, Pocket Sync waits for the current game list and keeps excluding RomM saves even if a console is missing from a refresh.
+- **TrimUI Brick and Brick Pro.** Fixed blank pause previews and black screens with **Old TV**, **Bloom** and the **Ambient** frame in 3D games. Holding the power button gives a game extra time to finish saving.
+- **Sleep and audio.** Fixed cases where BaseOS missed the saved volume or a wireless connection after sleep, and where BaseOS or TrimUI Brick missed a connected Bluetooth audio device.
+- **N64 and PSP.** *F-Zero X* runs at 320×240 again on H700 handhelds. Ten PSP profiles, including *WipEout Pure* and *Tekken 6*, no longer force frame skipping.
+- **Dreamcast on Android.** Flycast applies the recommended settings for the handheld and game. Saved preferences still come first.
+- **File locks.** Starting another program no longer leaves files locked longer than needed during saves, game launches or audio recovery.
+- **Menu hints.** Text keeps its translation and device names when it wraps or gets shortened, including in Pocket Sync.
+
+**Thank you** to **Kage影 Oni鬼** for the Android Crate report and the Lens shortcut idea, **thaBadfish** for reporting the speaker crackle and missing ScreenScraper labels, **ForgedB** for Quick quit, the setup D-pad report and startup feedback, **kubrick89** for the PortMaster audio report and **hadesscion** on Reddit for spotting the missing folders on a single card.
+
+## [1.0.1] - 2026-12-25
+
 ### Highlights
 
 - **Web Companion accounts** · In your paired browser, open **More → Accounts** to sign in to RetroAchievements and optional ScreenScraper (if ScreenScraper is **Off**, it stays off). Credentials stay locally in `0600` files, and Web Companion never sends passwords back to the browser or into logs or diagnostics.
