@@ -636,18 +636,17 @@ impl Inputs {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// One event of one device (a pad thread). `merged` gets what changed for all controllers together: the HOME
-    /// shortcuts listen to every controller.
-    pub fn feed(&self, e: PadEvent, mut merged: impl FnMut(&PadEvent)) {
+    /// One event of one device (a pad thread). `shortcuts` hears it as it came, with its device: the HOME shortcuts listen
+    /// to every controller, each on its own (`Hotkeys::feed`).
+    pub fn feed(&self, e: PadEvent, shortcuts: impl FnOnce(&PadEvent)) {
         let mut g = self.lock();
+        shortcuts(&e);
         let roster = matches!(e, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
         let source = match e {
             PadEvent::Button { source, .. } | PadEvent::Axis { source, .. } | PadEvent::Raw { source, .. } => Some(source),
             _ => None,
         };
-        for m in g.mux.feed(e) {
-            merged(&m);
-        }
+        g.mux.feed(e);
         if roster {
             self.roster_changed(&mut g);
         } else if let Some(p) = source.and_then(|s| g.seats.player_of(g.mux.key_of(s))) {
@@ -971,11 +970,9 @@ mod tests {
         i.feed(button(1, Button::Up, true), |_| {});
         i.feed(button(2, Button::Up, true), |_| {});
         i.feed(PadEvent::Axis { source: 2, axis: Axis::RightY, value: 0.9 }, |_| {});
-        let mut merged = Vec::new();
-        i.feed(PadEvent::Disconnected { source: 2 }, |e| merged.push(e.clone()));
+        i.feed(PadEvent::Disconnected { source: 2 }, |_| {});
         assert_eq!(i.buttons(0), 1 << joypad::UP, "player 1 still holds Up");
         assert_eq!((i.buttons(1), i.sticks(1).analog(true)[3]), (0, 0), "player 2 has let go");
-        assert!(merged.iter().all(|e| !matches!(e, PadEvent::Button { button: Button::Up, .. })), "Up is still down for the shortcuts: {merged:?}");
         assert_eq!(i.take_notes(), ["DualSense disconnected (Player 2)"]);
         // Hotplug during the game: back as player 2, a new one as player 3.
         i.feed(PadEvent::Connected { source: 3, controller: pad("bt:a") }, |_| {});

@@ -80,6 +80,31 @@ impl Device {
     }
 }
 
+/// Numbers for the devices the launcher's key events come from (`PadEvent`'s `source`), in the order they first pressed
+/// something: with one number for all, a second controller's release passed for the first one's. winit's id is opaque, so
+/// it is only told apart, not read. 0 is no device: Android's Back and a remote's OK, which the app presses itself. A
+/// controller that comes back with another id gets another number, and none is used twice.
+pub struct Sources<D> {
+    seen: Vec<D>,
+}
+
+// Not derived: that asks for a default device, and winit's id has none.
+impl<D> Default for Sources<D> {
+    fn default() -> Self {
+        Sources { seen: Vec::new() }
+    }
+}
+
+impl<D: PartialEq> Sources<D> {
+    pub fn of(&mut self, device: D) -> usize {
+        let at = self.seen.iter().position(|d| *d == device).unwrap_or_else(|| {
+            self.seen.push(device);
+            self.seen.len() - 1
+        });
+        at + 1
+    }
+}
+
 struct Slot {
     device: Device,
     controller: Controller,
@@ -446,6 +471,15 @@ mod tests {
     const SOUTH_BUTTON: i32 = 96;
     const EAST_BUTTON: i32 = 97;
     const R2_KEY: i32 = 105;
+
+    #[test]
+    fn every_device_of_the_launchers_keys_keeps_a_number_of_its_own() {
+        /// As winit's id: told apart, nothing else.
+        #[derive(PartialEq)]
+        struct Id(i32);
+        let mut s = Sources::default();
+        assert_eq!([7, 12, 7, -1, 12].map(|id| s.of(Id(id))), [1, 2, 1, 3, 2]);
+    }
 
     #[test]
     fn confirm_stays_confirm_whatever_the_pad_swaps() {

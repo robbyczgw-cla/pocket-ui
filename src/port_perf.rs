@@ -765,7 +765,7 @@ fn apply_for_host(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &P
         println!("ports: performance profile of an earlier port undone");
     }
     // The group goes first: with it the note is only undone (`recover_now`) once this port no longer runs.
-    if let Err(e) = crate::fsutil::write_atomic(&paths.pgid, pgid.to_string().as_bytes()) {
+    if let Err(e) = crate::fsutil::write_atomic(&paths.pgid, format!("{pgid}\n").as_bytes()) {
         eprintln!("ports: can't note the port's group in {} ({e}); performance {} not applied", paths.pgid.display(), mode.value());
         return None;
     }
@@ -1177,7 +1177,7 @@ mod tests {
         let end = Arc::new(End::default());
         let worker = spawn_session(end.clone(), 100, Path::new(ROM), Wanted::Mode(Performance::Battery), &loaded_store(), paths.clone()).unwrap();
         until("the port's caps", || f.cpu("policy4", "scaling_max_freq") == "1286400" && paths.pgid.exists());
-        assert_eq!(std::fs::read_to_string(&paths.pgid).unwrap(), "100");
+        assert_eq!(std::fs::read_to_string(&paths.pgid).unwrap(), "100\n");
         end.set();
         // pocket-core's start (`Lease::for_game`, then `Extras::new`).
         let lease = Lease::take(&paths.lease, crate::power::LEASE_WAIT, || false).expect("the port's thread let go");
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(f.cpu("policy4", "scaling_max_freq"), "2419200", "no cap of A's");
         drop(held);
         until("B's profile", || f.cpu("policy4", "scaling_governor") == "performance");
-        assert_eq!(std::fs::read_to_string(&paths.pgid).unwrap(), "200", "B's group, untouched");
+        assert_eq!(std::fs::read_to_string(&paths.pgid).unwrap(), "200\n", "B's group, untouched");
         assert!(paths.restore.exists());
         b_end.set();
         b.join().unwrap();
@@ -1234,7 +1234,7 @@ mod tests {
         let b_end = Arc::new(End::default());
         let b = spawn_session(b_end.clone(), 200, Path::new(ROM), Wanted::Mode(Performance::Battery), &loaded_store(), paths.clone()).unwrap();
         a.join().unwrap();
-        until("B's caps", || std::fs::read_to_string(&paths.pgid).is_ok_and(|g| g == "200") && f.cpu("policy4", "scaling_max_freq") == "1286400");
+        until("B's caps", || std::fs::read_to_string(&paths.pgid).is_ok_and(|g| g == "200\n") && f.cpu("policy4", "scaling_max_freq") == "1286400");
         let note: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&paths.restore).unwrap()).unwrap();
         assert_eq!(note["ours"]["sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq"][1], "2419200", "B noted the system's limit");
         b_end.set();

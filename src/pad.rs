@@ -349,6 +349,16 @@ impl Mux {
         self.sources.values().filter(|s| s.controller.key == key).fold(0, |m, s| m | s.buttons)
     }
 
+    /// The buttons held on the controller `source` belongs to, on any of its devices.
+    pub fn held_with(&self, source: usize) -> u32 {
+        self.buttons_of(self.key_of(source))
+    }
+
+    /// Whether one controller holds all of `mask` (`Button::bit`): two controllers' buttons do not add up.
+    pub fn one_controller_holds(&self, mask: u32) -> bool {
+        self.sources.values().any(|s| self.buttons_of(&s.controller.key) & mask == mask)
+    }
+
     /// One controller's sticks and triggers, in `Axis::ALL` order.
     pub fn axes_of(&self, key: &str) -> [f32; 6] {
         std::array::from_fn(|i| furthest(self.sources.values().filter(|s| s.controller.key == key).map(|s| s.axes[i])))
@@ -425,6 +435,12 @@ impl PadState {
     /// Down on any controller.
     pub fn is_pressed(&self, b: Button) -> bool {
         self.mux.is_pressed(b)
+    }
+
+    /// Down now on the controller `source` belongs to, any of its devices: for two buttons that count together only on one
+    /// controller. It is the pad as it is, also after releases a page or the sleep never passed on.
+    pub fn same_controller_holds(&self, source: usize, b: Button) -> bool {
+        self.mux.held_with(source) & b.bit() != 0
     }
 
     /// The controllers connected now, in the order they came.
@@ -517,13 +533,13 @@ impl Held {
     }
 
     /// Events emitted when a controller disconnects: releases for held inputs except buttons whose release triggers a
-    /// tap or hold action (`Power`, `North`), followed by `Disconnected` so downstream handlers disarm before `Mux`
-    /// clears the pulled device's held state.
+    /// tap or hold action (`Power`, and `North` and `West`: X and Y, which of them is which the Button layout decides),
+    /// followed by `Disconnected` so downstream handlers disarm before `Mux` clears the pulled device's held state.
     pub fn disconnect(&mut self, source: usize) -> Vec<PadEvent> {
         let mut out: Vec<PadEvent> = self
             .release(source)
             .into_iter()
-            .filter(|e| !matches!(e, PadEvent::Button { button: Button::Power | Button::North, .. }))
+            .filter(|e| !matches!(e, PadEvent::Button { button: Button::Power | Button::North | Button::West, .. }))
             .collect();
         out.push(PadEvent::Disconnected { source });
         out
@@ -1823,6 +1839,34 @@ mod tests {
         assert_eq!(box_key.wake(), None, "box_key must be disarmed after disconnect");
         assert_eq!(box_key.due(Some(GAME_A), t0 + HOLD), None, "box_key must not fire hold after disconnect");
         assert!(!state.is_pressed(Button::North) && !state.is_pressed(Button::L2), "PadState clears held buttons on disconnect");
+    }
+
+    /// X and Y act as they are let go, and the Button layout swaps the two after the reader: a pulled controller makes up
+    /// a release of neither, in either layout. `Mux` still lets go of both, after `Disconnected`.
+    #[test]
+    fn a_pulled_controller_makes_up_no_release_of_x_or_y_in_either_layout() {
+        use crate::button_layout::{ButtonLayout, Remap};
+        for layout in ButtonLayout::ALL {
+            for held_button in [Button::West, Button::North] {
+                let (mut held, mut remap, mut state) = (Held::default(), Remap::default(), PadState::new(vec![]));
+                state.merge(PadEvent::Connected { source: 2, controller: pad("bt:aa", true) });
+                for button in [Button::L2, held_button] {
+                    let ev = PadEvent::Button { source: 2, button, pressed: true };
+                    held.observe(&ev);
+                    state.merge(remap.event_with(layout, ev));
+                }
+                let role = layout.role(held_button);
+                assert!(state.is_pressed(role), "{layout:?} {held_button:?}");
+                let events: Vec<PadEvent> = held.disconnect(2).into_iter().map(|e| remap.event_with(layout, e)).collect();
+                assert!(
+                    matches!(events.as_slice(), [PadEvent::Button { button: Button::L2, pressed: false, .. }, PadEvent::Disconnected { source: 2 }]),
+                    "{layout:?} {held_button:?}: {events:?}"
+                );
+                let merged: Vec<PadEvent> = events.into_iter().flat_map(|e| state.merge(e)).collect();
+                assert!(matches!(merged.last(), Some(PadEvent::Button { source: 2, button, pressed: false }) if *button == role), "{layout:?} {held_button:?}: {merged:?}");
+                assert!(!state.is_pressed(role) && !state.is_pressed(Button::L2), "{layout:?} {held_button:?}: nothing stays down");
+            }
+        }
     }
 }
 

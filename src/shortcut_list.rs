@@ -5,6 +5,7 @@
 //! pocket-core's games have the same list with their switches on Options → Shortcuts (`option_table`).
 
 use crate::hotkeys::Enabled;
+use crate::ra_hotkeys::QuitKeys;
 
 /// One line: what it does, the keys, a short explanation under the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub struct Game {
     pub kids: bool,
     /// Easy: no game switcher (`app_switcher`).
     pub easy: bool,
+    /// Whose HOME + START is since the game started.
+    pub quit: QuitKeys,
 }
 
 /// The lines for a RetroArch game, in the order of pocket-core's Options → Shortcuts.
@@ -55,7 +58,12 @@ pub fn retroarch(g: Game) -> Vec<Line> {
     ];
     v.extend(rows.into_iter().filter(|(on, _)| *on).map(|(_, l)| l));
     v.push(line("RetroArch's menu", "HOME + X", "RetroArch's own settings."));
-    v.push(line("Quit", "HOME + START", "Press twice to quit. RetroArch saves your spot for Continue."));
+    match g.quit {
+        // Quick quit: pocket-ui quits on the first press (`app_quick_quit`). RetroArch asks for a second one.
+        QuitKeys::PocketUi => v.push(line("Quit", "HOME + START", "Press once to quit. RetroArch saves your spot for Continue.")),
+        QuitKeys::RetroArch => v.push(line("Quit", "HOME + START", "Press twice to quit. RetroArch saves your spot for Continue.")),
+        QuitKeys::Nobody => {}
+    }
     v
 }
 
@@ -64,7 +72,7 @@ mod tests {
     use super::*;
 
     fn game() -> Game {
-        Game { on: Enabled::default(), rewind: true, kids: false, easy: false }
+        Game { on: Enabled::default(), rewind: true, kids: false, easy: false, quit: QuitKeys::RetroArch }
     }
 
     fn keys(v: &[Line]) -> Vec<&'static str> {
@@ -93,6 +101,21 @@ mod tests {
         let all = keys(&retroarch(game()));
         assert!(!all.iter().any(|k| k.contains("Left") || k.contains("Right")), "no slots in RetroArch games");
         assert!(!retroarch(game()).iter().any(|l| l.what == "Zoom"));
+    }
+
+    /// How many presses Quit takes, as `ra_hotkeys` left it at the start: the option as it is now doesn't matter. No line
+    /// where the keys do nothing.
+    #[test]
+    fn quit_says_one_press_with_quick_quit_two_without_and_nothing_where_the_keys_are_dead() {
+        for quick_quit in [false, true] {
+            let quit = |quit| {
+                let on = Enabled { quick_quit, ..Enabled::default() };
+                retroarch(Game { on, quit, ..game() }).into_iter().find(|l| l.keys == "HOME + START").map(|l| l.desc)
+            };
+            assert!(quit(QuitKeys::RetroArch).unwrap().starts_with("Press twice"));
+            assert!(quit(QuitKeys::PocketUi).unwrap().starts_with("Press once"));
+            assert_eq!(quit(QuitKeys::Nobody), None);
+        }
     }
 
     #[test]

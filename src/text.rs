@@ -1352,10 +1352,16 @@ impl Text {
 
     fn wrap_with(&mut self, face: Face, px: u32, s: &str, max: i32, no_widow: bool) -> Vec<String> {
         let lines = self.wrap_lines(face, px, s, max, no_widow);
-        if crate::i18n::sync_line(s) {
-            self.keep(&lines);
-        }
+        self.keep_lines_of(s, &lines);
         lines
+    }
+
+    /// `lines` are `english` as laid out for painting (here, or by the caller: `kit::footer_lines`). A Pocket Sync line's
+    /// pieces keep their words when painted; a piece of any other line is worded for this handheld as before.
+    pub(crate) fn keep_lines_of(&mut self, english: &str, lines: &[String]) {
+        if crate::i18n::sync_line(english) {
+            self.keep(lines);
+        }
     }
 
     /// `s`'s lines keep their words when painted (`kept`).
@@ -1490,9 +1496,9 @@ impl Text {
         if all.len() > lines {
             all.truncate(lines);
             if let Some(last) = all.last_mut() {
-                // Measured as it is painted: the lines are in the interface's language already.
-                let raw = self.raw;
-                self.raw = true;
+                // Measured as it is painted: the lines are in the interface's language and this handheld's words already.
+                let (raw, naming) = (self.raw, self.naming);
+                (self.raw, self.naming) = (true, true);
                 // Whole words: the last ones go until "… " fits ("Choose which to keep." never ends "Choose whic…").
                 let words: Vec<String> = last.split(' ').map(str::to_string).collect();
                 let mut shown = None;
@@ -1508,8 +1514,9 @@ impl Text {
                     let cut = self.fit(face, px, &format!("{last} …"), max);
                     if cut.ends_with('…') { cut } else { format!("{cut}…") }
                 });
-                self.raw = raw;
+                (self.raw, self.naming) = (raw, naming);
             }
+            self.keep_lines_of(s, &all);
         }
         all
     }
@@ -1585,9 +1592,7 @@ impl Text {
     /// Shortens `s` with an ellipsis until it fits into `max` pixels.
     pub fn fit(&mut self, face: Face, px: u32, english: &str, max: i32) -> String {
         let fitted = self.fit_line(face, px, english, max);
-        if crate::i18n::sync_line(english) {
-            self.keep(std::slice::from_ref(&fitted));
-        }
+        self.keep_lines_of(english, std::slice::from_ref(&fitted));
         fitted
     }
 

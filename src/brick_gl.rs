@@ -394,6 +394,11 @@ impl Egl {
         }
     }
 
+    /// Off screen on a GBM render device (`gbm-pbuffer`): what `alloc_dmabuf` needs.
+    pub fn on_render_device(&self) -> bool {
+        matches!(self.native, Native::Render(_))
+    }
+
     /// Memory for a picture the GPU draws and another process shows (`brick_gbm::DmaBo`): only with `gbm-pbuffer`.
     pub fn alloc_dmabuf(&self, size: (u32, u32)) -> Result<crate::brick_gbm::DmaBo, String> {
         match &self.native {
@@ -514,6 +519,15 @@ impl Egl {
 
     pub fn swap(&self) -> Result<(), String> {
         self.swap_with_code().map_err(|(_, e)| e)
+    }
+
+    /// After a swap that worked: where the picture is. With a display of our own its CRTC and framebuffer, None when it
+    /// reached none (another program has the display); elsewhere the window's owner shows it.
+    pub fn on_screen(&self) -> Option<String> {
+        match &self.native {
+            Native::Scanout(k) => k.borrow().on_screen().map(|(crtc, fb)| format!("CRTC {crtc}, buffer {fb}")),
+            _ => Some("the window's own page".into()),
+        }
     }
 }
 

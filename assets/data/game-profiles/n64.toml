@@ -6,10 +6,12 @@ system = "n64"
 schema = 1
 
 # Layer 3: Device-tier defaults for mupen64plus_next (applied below per-game profiles).
+# Framebuffer emulation is named wherever a resolution factor applies (Low's own, the Resolution row's on High and Ultra):
+# left out, a RetroArch file or a core build with "False" decides, and GLideN64 then draws at 640x480 whatever the factor says.
 [[tier_default]]
 core = "mupen64plus_next"
 tiers = ["low"]
-options = { "mupen64plus-ThreadedRenderer" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableNativeResFactor" = "1" }
+options = { "mupen64plus-ThreadedRenderer" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off", "mupen64plus-EnableFBEmulation" = "True", "mupen64plus-EnableNativeResFactor" = "1" }
 
 [[tier_default]]
 core = "mupen64plus_next"
@@ -19,7 +21,7 @@ options = { "mupen64plus-ThreadedRenderer" = "True", "mupen64plus-EnableCopyColo
 [[tier_default]]
 core = "mupen64plus_next"
 tiers = ["high", "ultra"]
-options = { "mupen64plus-ThreadedRenderer" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Async", "mupen64plus-EnableCopyDepthToRDRAM" = "Software" }
+options = { "mupen64plus-ThreadedRenderer" = "True", "mupen64plus-EnableCopyColorToRDRAM" = "Async", "mupen64plus-EnableCopyDepthToRDRAM" = "Software", "mupen64plus-EnableFBEmulation" = "True" }
 
 # Layer 4: Curated per-game compatibility profiles (first matching rule wins).
 
@@ -396,13 +398,13 @@ codes = ["CFZ"]
 internal_names = ["F-ZERO X"]
 titles = ["f zero x", "fzero x"]
 summary = "Keeps high-speed 60 fps racing smooth on compact handhelds."
-why = "Disabling unneeded framebuffer emulation and RDRAM copies keeps F-Zero X locked at full speed on Low-tier handhelds."
-source = "GLideN64.custom.ini + Low-tier testing"
+why = "Skipping RDRAM color and depth copies keeps racing fast on Low-tier chips. Framebuffer emulation stays on: without it GLideN64 ignores the native resolution factor and draws at 640x480, which cost three quarters of the speed on an H700."
+source = "Measured on an H700"
 
 [[profile.rule]]
 core = "mupen64plus_next"
 tiers = ["low"]
-options = { "mupen64plus-EnableFBEmulation" = "False", "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
+options = { "mupen64plus-EnableCopyColorToRDRAM" = "Off", "mupen64plus-EnableCopyDepthToRDRAM" = "Off" }
 
 [[profile]]
 id = "wave-race-64"

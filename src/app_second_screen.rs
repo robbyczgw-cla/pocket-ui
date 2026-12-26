@@ -649,6 +649,8 @@ impl App {
     /// On the deck of the shelf's game: that game's card above (X). With a card open: closed (B). Under the pause menu's
     /// main page: Continue, on its pill only. Anything else, a game or a dark screen: dropped, as before.
     pub(crate) fn second_touch(&mut self, el: &ActiveEventLoop, ev: TouchEvent) -> Option<touch::Ignored> {
+        // A finger here ends a Y held on the Lens as one on the upper screen does, also where it touches nothing.
+        self.curator.clear_key.disarm();
         // Wake the Linux live guide reader when the player taps the darkened lower panel after tapping `Off`.
         if self.live_guide_is_screen_off()
             && !self.kids_live()
@@ -760,8 +762,17 @@ impl App {
 
     /// Something the strip shows came from a thread (what a case knows, a real label, a cover): painted again.
     pub(crate) fn second_redraw(&self) {
+        pocket_ui::mark!("second-ask");
         if let Some(sec) = self.second.as_ref().filter(|s| s.power == Power::Lit) {
             sec.window.request_redraw();
+        }
+    }
+
+    /// The game the lower screen shows, looked at again for the Achievements panel: the account was read after its deck
+    /// was made (`make_deck` asks for the list as the game changes).
+    pub(crate) fn lower_deck_follow(&self) {
+        if let Some((system, path)) = self.second.as_ref().and_then(|s| s.deck.as_ref()).and_then(super::app_console_deck::Deck::game) {
+            self.achievements_lower_follow(system, path);
         }
     }
 
@@ -920,7 +931,7 @@ impl App {
         let parts: Vec<&str> = rest.split(':').collect();
         let system = |app: &App| parts.get(1).and_then(|n| app.systems.iter().position(|s| s.name == *n));
         let item = match parts.first().copied() {
-            Some("game" | "start" | "pause" | "eject" | "lower" | "trophies" | "trophies-empty" | "box" | "keys") => system(self).and_then(|s| {
+            Some("game" | "start" | "pause" | "eject" | "lower" | "trophies" | "trophies-empty" | "box" | "box-late" | "keys") => system(self).and_then(|s| {
                 let name = parts.get(2)?.to_lowercase();
                 let g = self.systems[s].games.iter().position(|g| g.name.to_lowercase().contains(&name))?;
                 Some(Item::Game(s, g))
@@ -935,11 +946,11 @@ impl App {
             if let Some((_, title, _)) = item.and_then(|i| self.card_game(i)) {
                 set.title = title;
             }
-            self.achievements.made_up_set = Some(set);
+            self.achievements.get_mut().made_up_set = Some(set);
         } else if parts.first() == Some(&"trophies-empty") {
             self.second_screen_on = true;
             self.second_screen_achievements = true;
-            self.achievements.made_up_set = Some(pocket_ui::achievements::snapshot::GameSet::default());
+            self.achievements.get_mut().made_up_set = Some(pocket_ui::achievements::snapshot::GameSet::default());
         }
         let ms: u64 = parts.get(3).and_then(|m| m.parse().ok()).unwrap_or(0);
         self.second_snapshot_density(c);
@@ -966,6 +977,16 @@ impl App {
                 return;
             }
             self.box_spin_snapshot(parts.get(3).copied().unwrap_or_default(), item, c);
+            return;
+        }
+        // `second:box-late:<system>:<name>[:held|turning]`: its back, with late facts (`App::box_late_snapshot`).
+        if parts.first() == Some(&"box-late") {
+            self.second_screen_on = true;
+            self.second_screen_achievements = false;
+            self.second_screen_box = true;
+            if let Some((item, path)) = item.and_then(|i| self.card_game(i).map(|g| (i, g.2))) {
+                self.box_late_snapshot(Some(item), &path, parts.get(3).copied().unwrap_or_default(), c);
+            }
             return;
         }
         if parts.first() == Some(&"companion") {
@@ -1277,7 +1298,7 @@ impl App {
     pub(crate) fn lower_reading(&mut self, system: &str, path: &std::path::Path, name: &str) -> pocket_ui::lower_reading::Reading {
         let wiki = self.game_info(system, path).and_then(|i| i.enwiki);
         let values = pocket_ui::options::GameSettings::load(&self.data_dir, system, path).values;
-        let set = self.achievements.game_set(&self.data_dir, system, path);
+        let set = self.achievements.get().game_set(&self.data_dir, system, path);
         let game = pocket_ui::lower_reading::Game { system, rom: path, title: name, wiki: wiki.as_deref(), controls: &values, achievements: set.as_ref() };
         pocket_ui::lower_reading::gather(
             &self.data_dir,

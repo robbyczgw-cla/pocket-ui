@@ -938,7 +938,7 @@ fn edit_profile<T>(path: &Path, edit: impl FnOnce(&str) -> Result<String, String
     result
 }
 
-fn own_profile(path: &Path) -> Result<std::fs::File, String> {
+fn own_profile(path: &Path) -> Result<crate::core::saves::FlockGuard, String> {
     let lock = crate::core::saves::lock_exclusive(&crate::core::saves::with_suffix(path, ".mini-lock")).map_err(|_| "Wi-Fi is busy")?;
     rollback(path)?;
     Ok(lock)
@@ -1202,7 +1202,7 @@ impl LinuxWifi {
         result
     }
 
-    fn radio_lock(&self) -> Result<Option<std::fs::File>, String> {
+    fn radio_lock(&self) -> Result<Option<crate::core::saves::FlockGuard>, String> {
         self.allium_base().filter(|p| p.is_dir()).as_deref().map(crate::net::radio_lock).transpose()
     }
 

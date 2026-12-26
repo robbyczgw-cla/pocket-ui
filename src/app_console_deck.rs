@@ -12,7 +12,7 @@
 //!
 //! Nothing here runs on a handheld with one screen: the deck is only made for the second window (`app_second_screen`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -177,6 +177,13 @@ struct Stand {
 struct RigStand {
     origin: (i32, i32),
     stand: Stand,
+}
+
+impl Deck {
+    /// The library system id and the file of the game it shows.
+    pub(crate) fn game(&self) -> Option<(&str, &Path)> {
+        self.game_system.as_deref().zip(self.path.as_deref())
+    }
 }
 
 impl App {

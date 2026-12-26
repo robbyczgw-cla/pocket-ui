@@ -321,15 +321,12 @@ pub fn way(m: Moment, from: (f32, f32), clear_from: f32, to: (f32, f32), clear_t
 }
 
 /// The left edges of a row's cases between two layouts `before` and `after` (the same cases, the ones going
-/// away and coming left out): each slides from its place before to its place after.
+/// away and coming left out): each slides from its place before to its place after. One pass over each list, as a crate
+/// can hold a whole card's games and slides on every frame of a swap.
 pub fn slide(before: &[(u64, i32)], after: &[(u64, i32)], s: f32) -> Vec<(u64, i32)> {
-    let mut out = Vec::new();
-    for &(id, x0) in before {
-        if let Some(&(_, x1)) = after.iter().find(|(j, _)| *j == id) {
-            out.push((id, (x0 as f32 + (x1 - x0) as f32 * s).round() as i32));
-        }
-    }
-    out
+    // Backwards, so an id that is there twice keeps its first place.
+    let to: std::collections::HashMap<u64, i32> = after.iter().rev().copied().collect();
+    before.iter().filter_map(|&(id, x0)| to.get(&id).map(|&x1| (id, (x0 as f32 + (x1 - x0) as f32 * s).round() as i32))).collect()
 }
 
 #[cfg(test)]
@@ -460,5 +457,26 @@ mod tests {
             assert!(at[0].1 + 30 <= at[1].1 || s > 0.0);
         }
         assert_eq!(slide(&before, &after, 1.0), vec![(1, 0), (3, 30)]);
+        // In `before`'s order, whatever the ids' order; a case that is only in `after` is left out.
+        assert_eq!(slide(&[(9, 0), (4, 20), (7, 40)], &[(7, 0), (5, 30), (9, 60)], 0.5), vec![(9, 30), (7, 20)]);
+    }
+
+    /// A crate of a big card's games slides on every frame of a swap. A search through one list for each case of the
+    /// other was 13 billion comparisons for 160,000 games, seconds a frame. Thread CPU, so a loaded host doesn't fail it.
+    #[test]
+    fn a_crate_of_a_big_card_slides_in_one_pass() {
+        let cpu = || {
+            let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+            std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+        };
+        let before: Vec<(u64, i32)> = (0..160_000).map(|i| (i, i as i32 * 30)).collect();
+        let after: Vec<(u64, i32)> = before.iter().filter(|(i, _)| *i != 80_000).map(|&(i, x)| (i, if i > 80_000 { x - 30 } else { x })).collect();
+        let t = cpu();
+        let at = slide(&before, &after, 0.5);
+        let took = cpu() - t;
+        assert_eq!(at.len(), 159_999);
+        assert_eq!((at[0], at[79_999], at[80_000], at[159_998]), ((0, 0), (79_999, 2_399_970), (80_001, 2_400_015), (159_999, 4_799_955)));
+        assert!(took < std::time::Duration::from_millis(500), "160,000 cases took {took:?} of CPU");
     }
 }

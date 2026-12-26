@@ -657,7 +657,7 @@ impl KeptScope {
             renderbuffer: false,
             array_buffer: false,
             pack: false,
-            unpack: hud_active || frame_pending,
+            unpack: hud_active || frame_pending || !can_sample_direct,
             scissor_box: shows_frame,
             blend: hud_active || !can_sample_direct,
             blend_color: !can_sample_direct,
@@ -692,7 +692,8 @@ pub(crate) trait StateGl {
     unsafe fn set_color_mask(&self, r: bool, g: bool, b: bool, a: bool);
     unsafe fn set_pixel_store(&self, param: u32, value: i32);
     unsafe fn clear_color_bit(&self);
-    unsafe fn attach_color_tex(&self, fbo: u32, tex: u32);
+    /// `tex` as the colour attachment of the framebuffer bound for drawing (ES 3).
+    unsafe fn attach_draw_tex(&self, tex: u32);
     unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]);
     /// `glReadBuffer` on the bound read framebuffer (ES 3).
     unsafe fn set_read_buffer(&self, src: u32);
@@ -744,10 +745,9 @@ impl StateGl for glow::Context {
     unsafe fn set_color_mask(&self, r: bool, g: bool, b: bool, a: bool) { self.color_mask(r, g, b, a); }
     unsafe fn set_pixel_store(&self, param: u32, value: i32) { self.pixel_store_i32(param, value); }
     unsafe fn clear_color_bit(&self) { self.clear(glow::COLOR_BUFFER_BIT); }
-    unsafe fn attach_color_tex(&self, fbo: u32, tex: u32) {
-        self.bind_framebuffer(glow::FRAMEBUFFER, std::num::NonZeroU32::new(fbo).map(glow::NativeFramebuffer));
+    unsafe fn attach_draw_tex(&self, tex: u32) {
         self.framebuffer_texture_2d(
-            glow::FRAMEBUFFER,
+            glow::DRAW_FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::TEXTURE_2D,
             std::num::NonZeroU32::new(tex).map(glow::NativeTexture),
@@ -984,24 +984,21 @@ impl Kept {
     }
 }
 
-/// Invalidates depth/stencil attachments on the core's FBO after a 3D frame completes so PowerVR
+/// Invalidates depth/stencil attachments of the core's FBO, bound for drawing, after a 3D frame completes so PowerVR
 /// TBDR drops them on-chip instead of writing dead depth/stencil tiles back to LPDDR4 RAM.
-unsafe fn invalidate_core_depth_stencil<G: StateGl>(gl: &G, fbo: u32, depth: bool, stencil: bool) {
-    if !depth && !stencil {
-        return;
-    }
-    gl.bind_fb(glow::FRAMEBUFFER, Some(fbo));
+unsafe fn invalidate_core_depth_stencil<G: StateGl>(gl: &G, depth: bool, stencil: bool) {
     match (depth, stencil) {
-        (true, true) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
-        (true, false) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]),
-        (false, true) => gl.invalidate_fb(glow::FRAMEBUFFER, &[glow::STENCIL_ATTACHMENT]),
+        (true, true) => gl.invalidate_fb(glow::DRAW_FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+        (true, false) => gl.invalidate_fb(glow::DRAW_FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]),
+        (false, true) => gl.invalidate_fb(glow::DRAW_FRAMEBUFFER, &[glow::STENCIL_ATTACHMENT]),
         (false, false) => {}
     }
 }
 
 /// Executes the zero-blit handoff on `gl`: discards dead depth/stencil on the core's FBO, returns the texture ID holding the finished
 /// frame (for direct sampling without `glBlitFramebuffer`), and attaches the colour texture `next` (one of `colors`) to the same FBO
-/// handle for the next core frame. Leaves the FBO bound.
+/// handle for the next core frame. The core's FBO stays bound for drawing: whoever draws next binds its own target. The read binding is
+/// never touched, since the steady direct scope doesn't save it (`KeptScope::draw`). GLES 3 only, as the direct way and the ring are.
 unsafe fn rotate_ping_pong_fbo<G: StateGl>(
     gl: &G,
     fbo: u32,
@@ -1011,19 +1008,20 @@ unsafe fn rotate_ping_pong_fbo<G: StateGl>(
     depth: bool,
     stencil: bool,
 ) -> u32 {
-    invalidate_core_depth_stencil(gl, fbo, depth, stencil);
+    gl.bind_fb(glow::DRAW_FRAMEBUFFER, Some(fbo));
+    invalidate_core_depth_stencil(gl, depth, stencil);
     let presented = colors[*write_idx];
     *write_idx = next;
-    gl.attach_color_tex(fbo, colors[next]);
+    gl.attach_draw_tex(colors[next]);
     presented
 }
 
-/// Runs `turn`, which binds the core's FBO, and binds what the core had bound again: all the state a turn of the ring touches.
-unsafe fn with_framebuffers_kept<G: StateGl>(gl: &G, turn: impl FnOnce()) {
-    let [draw, read] = [glow::DRAW_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER_BINDING].map(|p| gl.get_i32(p));
+/// Runs `turn`, which binds the core's FBO for drawing, and binds what the core had bound there again: all the state a turn of the ring
+/// touches. The core's read framebuffer stays bound throughout.
+unsafe fn with_draw_framebuffer_kept<G: StateGl>(gl: &G, turn: impl FnOnce()) {
+    let draw = gl.get_i32(glow::DRAW_FRAMEBUFFER_BINDING);
     turn();
     gl.bind_fb(glow::DRAW_FRAMEBUFFER, (draw > 0).then_some(draw as u32));
-    gl.bind_fb(glow::READ_FRAMEBUFFER, (read > 0).then_some(read as u32));
 }
 
 /// Runs `read` with the read framebuffer bound to `fbo`, `PIXEL_PACK_BUFFER` unbound, and pixel pack
@@ -1149,6 +1147,11 @@ impl BrickGles {
         if !egl.es3 && matches!(request.api, Api::Gles(3, _)) {
             return Err("the core wants GLES 3; only GLES 2 here".into());
         }
+        Self::with_context(egl, direct, request, max)
+    }
+
+    /// `new` once there is a context: our framebuffer in it at `max`, then the core's `context_reset`.
+    fn with_context(egl: Egl, direct: Option<Direct>, request: Request, max: (u32, u32)) -> Result<BrickGles, String> {
         // SAFETY: the context of `egl` is current on this thread from here on.
         let (fbo, color0, color1) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?, egl.gl.create_texture()?) };
         let dump_at = std::env::var("POCKET_CORE_BRICK_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok());
@@ -1165,7 +1168,7 @@ impl BrickGles {
             _ if direct.is_some() => Some("the direct way has the screen"),
             _ if wanted == Wanted::On && measure.readback_off => Some("readback=off measures without it"),
             _ if !egl.es3 => Some("no fences on GLES 2"),
-            _ if window != "gbm-pbuffer" => Some("the context has no GBM device"),
+            _ if !egl.on_render_device() => Some("the context has no GBM device"),
             _ => None,
         };
         if let Some(why) = not_here {
@@ -1742,6 +1745,9 @@ impl BrickGles {
             };
             Kept::neutral_scoped(gl, scope, vao_id);
             Self::present_fresh(gl, d, fbo, colors, &mut self.write_idx, tex_size, &request, no_clear, &mut self.pending_fbo_clear);
+            // Still bound here: the core's framebuffer with its next texture (a fresh frame), or whatever the core drew into last
+            // (a repeated one). The picture and the overlay go to the screen.
+            gl.bind_fb(glow::DRAW_FRAMEBUFFER, None);
             kept
         };
         d.layer.set_tint(hud.tint);
@@ -1753,11 +1759,9 @@ impl BrickGles {
                 }
             }
             if es3 {
-                // SAFETY: default window framebuffer is current; discard unused depth/stencil tiles on TBDR GPUs.
-                unsafe {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                    gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH, glow::STENCIL]);
-                }
+                // SAFETY: the screen is still the draw framebuffer; discard unused depth/stencil tiles on TBDR GPUs. The read binding
+                // stays the core's.
+                unsafe { gl.invalidate_framebuffer(glow::DRAW_FRAMEBUFFER, &[glow::DEPTH, glow::STENCIL]) };
             }
         }
         let drew = t.elapsed();
@@ -2028,7 +2032,12 @@ impl BrickGles {
     fn attach(&self, texture: glow::Texture) {
         let gl = &self.egl.gl;
         // SAFETY: the core's context is current; what it had bound is bound again.
-        unsafe { with_framebuffers_kept(gl, || gl.attach_color_tex(self.fbo.0.get(), texture.0.get())) };
+        unsafe {
+            with_draw_framebuffer_kept(gl, || {
+                gl.bind_fb(glow::DRAW_FRAMEBUFFER, Some(self.fbo.0.get()));
+                gl.attach_draw_tex(texture.0.get());
+            });
+        }
     }
 
     /// The core goes on in the ring's slot `write`; the frame in `show` is finished.
@@ -2038,7 +2047,7 @@ impl BrickGles {
         let (gl, mut at) = (&self.egl.gl, turn.show);
         // SAFETY: the core's context is current; what it had bound is bound again.
         unsafe {
-            with_framebuffers_kept(gl, || {
+            with_draw_framebuffer_kept(gl, || {
                 rotate_ping_pong_fbo(gl, self.fbo.0.get(), &textures, &mut at, turn.write, self.request.depth, self.request.stencil);
             });
         }
@@ -2647,7 +2656,8 @@ mod tests {
         #[derive(Debug, Clone, PartialEq)]
         enum Event {
             BindFb(u32, Option<u32>),
-            AttachColorTex(u32, u32),
+            /// (the framebuffer bound for drawing, the texture attached to it)
+            AttachDrawTex(u32, u32),
             InvalidateFb(u32, Vec<u32>),
             ClearColorBit,
         }
@@ -2819,12 +2829,9 @@ mod tests {
             unsafe fn clear_color_bit(&self) {
                 self.events.borrow_mut().push(Event::ClearColorBit);
             }
-            unsafe fn attach_color_tex(&self, fbo: u32, tex: u32) {
-                self.events.borrow_mut().push(Event::AttachColorTex(fbo, tex));
-                // The real one binds the framebuffer for it.
-                for binding in [glow::DRAW_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER_BINDING] {
-                    self.ints.borrow_mut().insert(binding, fbo as i32);
-                }
+            unsafe fn attach_draw_tex(&self, tex: u32) {
+                let fbo = self.ints.borrow()[&glow::DRAW_FRAMEBUFFER_BINDING] as u32;
+                self.events.borrow_mut().push(Event::AttachDrawTex(fbo, tex));
             }
             unsafe fn invalidate_fb(&self, target: u32, attachments: &[u32]) {
                 self.events.borrow_mut().push(Event::InvalidateFb(target, attachments.to_vec()));
@@ -2908,17 +2915,18 @@ mod tests {
             assert_eq!(
                 ev,
                 vec![
-                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
-                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
-                    Event::AttachColorTex(7, 202),
-                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
-                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
-                    Event::AttachColorTex(7, 101),
-                    Event::BindFb(glow::FRAMEBUFFER, Some(7)),
-                    Event::InvalidateFb(glow::FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT]),
-                    Event::AttachColorTex(7, 202),
+                    Event::BindFb(glow::DRAW_FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                    Event::AttachDrawTex(7, 202),
+                    Event::BindFb(glow::DRAW_FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]),
+                    Event::AttachDrawTex(7, 101),
+                    Event::BindFb(glow::DRAW_FRAMEBUFFER, Some(7)),
+                    Event::InvalidateFb(glow::DRAW_FRAMEBUFFER, vec![glow::DEPTH_ATTACHMENT]),
+                    Event::AttachDrawTex(7, 202),
                 ]
             );
+            assert_eq!(gl.ints.borrow()[&glow::READ_FRAMEBUFFER_BINDING], 8, "the core's read framebuffer stays bound");
             assert!(!ev.contains(&Event::ClearColorBit), "colour clear is deferred to before_run, never run mid-present");
 
             // Deferred before_run clear uses only 4 GL queries and restores every mutated core state.
@@ -2939,7 +2947,7 @@ mod tests {
 
         #[test]
         fn turning_the_ring_leaves_the_cores_gl_state() {
-            use super::super::with_framebuffers_kept;
+            use super::super::with_draw_framebuffer_kept;
             for textures in [&[101u32, 202][..], &[101, 202, 303, 404]] {
                 let gl = MockStateGl::core_state();
                 let state = |gl: &MockStateGl| (gl.ints.borrow().clone(), gl.i4.borrow().clone(), gl.f4.borrow().clone(), gl.caps.borrow().clone());
@@ -2952,12 +2960,12 @@ mod tests {
                     gl.events.borrow_mut().clear();
                     gl.gets.set(0);
                     let mut presented = 0;
-                    unsafe { with_framebuffers_kept(&gl, || presented = rotate_ping_pong_fbo(&gl, 21, textures, &mut write_idx, next, true, true)) };
+                    unsafe { with_draw_framebuffer_kept(&gl, || presented = rotate_ping_pong_fbo(&gl, 21, textures, &mut write_idx, next, true, true)) };
                     assert_eq!((presented, write_idx), (was, next));
-                    assert!(gl.events.borrow().contains(&Event::AttachColorTex(21, textures[next])));
+                    assert!(gl.events.borrow().contains(&Event::AttachDrawTex(21, textures[next])));
                     assert!(!gl.events.borrow().contains(&Event::ClearColorBit), "the finished picture stays as it is");
                     assert_eq!(state(&gl), before, "{} slots, turn {turn}", textures.len());
-                    assert_eq!(gl.gets.get(), 2, "only what it touches is looked up, on every frame");
+                    assert_eq!(gl.gets.get(), 1, "only what it touches is looked up, on every frame");
                 }
             }
         }
@@ -3008,6 +3016,288 @@ mod tests {
             }
             assert_eq!(saw, Some(glow::COLOR_ATTACHMENT0 as i32), "the read-back reads the colour attachment");
             assert_eq!(*gl.ints.borrow(), before_ints, "the core's read buffer is put back");
+        }
+
+        #[test]
+        fn non_direct_draw_scope_neutralizes_unpack_buffer_and_restores_it() {
+            use super::super::UNPACK_DEFAULTS;
+            use super::super::UNPACK_PIXEL;
+
+            let steady = KeptScope::draw(true, false, false, false);
+            assert!(!steady.unpack, "steady direct draw keeps unpack state untouched");
+
+            let gl = MockStateGl::core_state();
+            let scope = KeptScope::draw(false, false, false, false);
+            assert!(scope.unpack, "materializing copy needs unpack state neutralized");
+            let before_ints = gl.ints.borrow().clone();
+
+            unsafe {
+                let kept = Kept::take_scoped(&gl, scope);
+                Kept::neutral_scoped(&gl, scope, None);
+                assert_eq!(gl.ints.borrow().get(&glow::PIXEL_UNPACK_BUFFER_BINDING), Some(&0));
+                for (param, default) in UNPACK_PIXEL.iter().zip(UNPACK_DEFAULTS) {
+                    assert_eq!(gl.ints.borrow().get(param), Some(&default), "param {param:#x}");
+                }
+                kept.put_back(&gl);
+            }
+            assert_eq!(*gl.ints.borrow(), before_ints, "core unpack buffer and pixel store restored");
+        }
+
+        #[test]
+        fn real_gles_materialize_succeeds_with_bound_unpack_buffer_under_non_direct_scope() {
+            use glow::HasContext;
+
+            let (gl, _headless) = crate::headless_gl::context().expect("headless GLES 3 context required");
+            let mut renderer = crate::video::Renderer::new(gl).expect("renderer compiles");
+            let (w, h) = (32u32, 24u32);
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    // Bottom-left origin: row 0 is bottom (blue), top row is red.
+                    let (r, g, b) = if y >= h / 2 { (255, 0, 0) } else { (0, 0, 255) };
+                    rgba[i..i + 4].copy_from_slice(&[r, g, b, 255]);
+                }
+            }
+            let src = unsafe {
+                let gl = renderer.gl();
+                let tex = gl.create_texture().expect("src texture");
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&rgba));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                tex
+            };
+            let pbo = unsafe {
+                let gl = renderer.gl();
+                let buf = gl.create_buffer().expect("unpack buffer");
+                gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(buf));
+                // Tiny buffer so glTexImage2D(..., None) would fail or misbehave if still bound.
+                gl.buffer_data_size(glow::PIXEL_UNPACK_BUFFER, 4, glow::STATIC_DRAW);
+                buf
+            };
+            let scope = KeptScope::draw(false, false, false, false);
+            assert!(scope.unpack, "non-direct draw must neutralize PIXEL_UNPACK_BUFFER");
+            renderer.bind_hw_texture(src, w, h, (w, h), true);
+            unsafe {
+                while renderer.gl().get_error() != glow::NO_ERROR {}
+                let kept = Kept::take_scoped(renderer.gl(), scope);
+                Kept::neutral_scoped(renderer.gl(), scope, None);
+                renderer.materialize_hw_texture();
+                let err = renderer.gl().get_error();
+                assert_eq!(err, glow::NO_ERROR, "materialize_hw_texture hit GL error {err:#x}");
+                kept.put_back(renderer.gl());
+                let gl = renderer.gl();
+                assert_eq!(gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING), pbo.0.get() as i32);
+                gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+                gl.delete_buffer(pbo);
+                gl.delete_texture(src);
+            }
+            let frame = renderer.read_frame().expect("materialized frame");
+            let px = |x: u32, y: u32| {
+                let i = ((y * w + x) * 4) as usize;
+                [frame.data[i + 2], frame.data[i + 1], frame.data[i]]
+            };
+            assert_eq!(px(16, 4), [255, 0, 0], "top half must be red");
+            assert_eq!(px(16, 20), [0, 0, 255], "bottom half must be blue");
+        }
+    }
+
+    /// `show` as the game runs it, on a real GLES 3 driver: one pbuffer stands for the screen's window, the small one beside it is the
+    /// surface the core runs on, as on the device.
+    mod show_on_a_driver {
+        use super::super::*;
+
+        const SCREEN: (u32, u32) = (320, 240);
+        /// The core's framebuffer, and the frame in its corner.
+        const MAX: (u32, u32) = (256, 128);
+        const FRAME: (u32, u32) = (160, 120);
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        const YELLOW: [u8; 4] = [255, 255, 0, 255];
+        /// What is where no frame may be drawn.
+        const UNTOUCHED: [u8; 4] = [255, 0, 255, 255];
+        /// The screen before each `show`.
+        const STALE: [u8; 4] = [0, 255, 255, 255];
+
+        /// `Egl` ends the display it opened, which every `Egl` of the process shares.
+        static DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// A core that has the screen, its picture drawn with these settings.
+        fn core_on_the_screen(values: &[(&str, &str)]) -> BrickGles {
+            // Mesa's default display wants a desktop; this platform has pbuffers without one.
+            std::env::set_var("EGL_PLATFORM", "surfaceless");
+            let mut egl = Egl::open("pbuffer", (SCREEN.0 as i32, SCREEN.1 as i32), &mut |_| {}).expect("a GLES context on a pbuffer is required");
+            assert!(egl.es3, "GLES 3 is required");
+            egl.add_pbuffer().expect("the core's own surface");
+            let layer = crate::brick_picture::Layer::new(egl.another_gl()).expect("the picture's renderer");
+            let overlay = crate::overlay::Overlay::new(layer.gl()).expect("the overlay");
+            // Claimed without a bridge: nothing to tell it at the end.
+            let owner = Owner { claimed: true, ..Owner::default() };
+            let direct = Direct { screen: (SCREEN.0 as i32, SCREEN.1 as i32), owner, held: false, vao: None, layer, overlay: Some(overlay), last: None, fresh: false, shown: 0, draw: Duration::ZERO, swap: Duration::ZERO, worst: Duration::ZERO };
+            let mut hw = BrickGles::with_context(egl, Some(direct), hw_render::test_request(), MAX).expect("the core's framebuffer");
+            let values = values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            hw.set_picture(&crate::brick_picture::Request { system: "n64".into(), aspect: 4.0 / 3.0, turns: 0, frames_dirs: Vec::new(), values });
+            hw
+        }
+
+        /// A framebuffer with a texture of the core's own, all `UNTOUCHED`.
+        unsafe fn framebuffer_of_the_core(gl: &glow::Context) -> glow::Framebuffer {
+            let (fbo, tex) = (gl.create_framebuffer().unwrap(), gl.create_texture().unwrap());
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, MAX.0 as i32, MAX.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+            fill(gl, Some(fbo), UNTOUCHED);
+            fbo
+        }
+
+        unsafe fn fill(gl: &glow::Context, fbo: Option<glow::Framebuffer>, colour: [u8; 4]) {
+            let [r, g, b, a] = colour.map(|c| f32::from(c) / 255.0);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+            gl.clear_color(r, g, b, a);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+
+        /// RGBA, the bottom row first.
+        unsafe fn pixels(gl: &glow::Context, fbo: Option<glow::Framebuffer>, (w, h): (u32, u32)) -> Vec<[u8; 4]> {
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+            gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut data));
+            data.as_chunks::<4>().0.to_vec()
+        }
+
+        /// The core's finished frame in the texture it draws into, bottom up: red and green above, blue and yellow below.
+        unsafe fn core_draws_a_frame(hw: &mut BrickGles) {
+            let gl = &hw.egl.gl;
+            let (w, h) = (FRAME.0 as i32 / 2, FRAME.1 as i32 / 2);
+            gl.enable(glow::SCISSOR_TEST);
+            for (x, y, colour) in [(0, h, RED), (w, h, GREEN), (0, 0, BLUE), (w, 0, YELLOW)] {
+                gl.scissor(x, y, w, h);
+                fill(gl, Some(hw.fbo), colour);
+            }
+            gl.disable(glow::SCISSOR_TEST);
+            let d = hw.direct.as_mut().unwrap();
+            d.last = Some(FRAME);
+            d.fresh = true;
+        }
+
+        /// What one `show` left behind.
+        struct Shown {
+            label: String,
+            screen: Vec<[u8; 4]>,
+            /// The texture the core draws its next frame into.
+            next_frame: Vec<[u8; 4]>,
+            /// The core's own framebuffers: what is in them, and (as bound before, as bound after) for drawing and for reading.
+            core_pictures: [Vec<[u8; 4]>; 2],
+            draw: (i32, i32),
+            read: (i32, i32),
+            error: u32,
+        }
+
+        /// A new frame and the same one again, each without and with a badge over it, for pictures sampled from the core's texture and
+        /// ones that need a copy first.
+        fn every_kind_of_show() -> Vec<Shown> {
+            let _one = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = Vec::new();
+            for (picture, values) in [
+                ("plain", &[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "none"), ("frame", "none")][..]),
+                ("crt", &[("scaling", "aspect"), ("effect", "crt"), ("frame", "none")][..]),
+            ] {
+                let mut hw = core_on_the_screen(values);
+                assert_eq!(hw.direct.as_ref().unwrap().layer.can_sample_direct(), picture == "plain", "{picture}");
+                // SAFETY: the context of `hw` is current until it is dropped.
+                unsafe {
+                    let own = [framebuffer_of_the_core(&hw.egl.gl), framebuffer_of_the_core(&hw.egl.gl)];
+                    for badge in ["", "2x"] {
+                        for fresh in [true, false] {
+                            let next = match fresh {
+                                true => {
+                                    core_draws_a_frame(&mut hw);
+                                    hw.colors[hw.write_idx ^ 1]
+                                }
+                                false => hw.colors[hw.write_idx],
+                            };
+                            let gl = &hw.egl.gl;
+                            // The next frame's texture seen through a framebuffer of the test's.
+                            let probe = gl.create_framebuffer().unwrap();
+                            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(probe));
+                            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(next), 0);
+                            fill(gl, Some(probe), UNTOUCHED);
+                            hw.egl.on_window(true).unwrap();
+                            fill(gl, None, STALE);
+                            hw.egl.on_window(false).unwrap();
+                            // A core may leave any framebuffer bound; after a run without a new picture it is often the one it draws into.
+                            let (draw, read) = (if fresh { own[0] } else { hw.fbo }, own[1]);
+                            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(draw));
+                            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(read));
+                            while gl.get_error() != glow::NO_ERROR {}
+
+                            let mut hud = crate::overlay::Hud::default();
+                            hud.badge = badge.into();
+                            hw.show(&mut hud);
+
+                            let gl = &hw.egl.gl;
+                            let error = gl.get_error();
+                            let bound = |of: u32| gl.get_parameter_i32(of);
+                            let (draw, read) = ((draw.0.get() as i32, bound(glow::DRAW_FRAMEBUFFER_BINDING)), (read.0.get() as i32, bound(glow::READ_FRAMEBUFFER_BINDING)));
+                            let next_frame = pixels(gl, Some(probe), MAX);
+                            let core_pictures = own.map(|fbo| pixels(gl, Some(fbo), MAX));
+                            hw.egl.on_window(true).unwrap();
+                            let screen = pixels(gl, None, SCREEN);
+                            hw.egl.on_window(false).unwrap();
+                            gl.delete_framebuffer(probe);
+                            let label = format!("{picture}, {}, {}", if fresh { "new frame" } else { "same frame again" }, if badge.is_empty() { "nothing over it" } else { "a badge over it" });
+                            all.push(Shown { label, screen, next_frame, core_pictures, draw, read, error });
+                        }
+                    }
+                }
+            }
+            all
+        }
+
+        #[test]
+        fn every_frame_and_its_overlay_land_on_the_screen_and_not_in_the_cores_pictures() {
+            let all = every_kind_of_show();
+            for s in &all {
+                let label = &s.label;
+                // The mean of a patch in the middle of a quarter: the CRT darkens between its lines.
+                let quarter = |cx: u32, cy: u32| {
+                    let mut sum = [0u32; 3];
+                    for (x, y) in (cy - 8..cy + 8).flat_map(|y| (cx - 8..cx + 8).map(move |x| (x, y))) {
+                        let px = s.screen[(y * SCREEN.0 + x) as usize];
+                        (0..3).for_each(|c| sum[c] += u32::from(px[c]));
+                    }
+                    sum.map(|v| v / 256)
+                };
+                for (name, x, y, want) in [("top left", 80, 180, RED), ("top right", 240, 180, GREEN), ("bottom left", 80, 60, BLUE), ("bottom right", 240, 60, YELLOW)] {
+                    let got = quarter(x, y);
+                    let right = (0..3).all(|c| if want[c] == 255 { got[c] > 90 } else { got[c] < 60 });
+                    assert!(right, "{label}: {name} of the screen is {got:?}, the frame has {want:?} there");
+                }
+                assert!(s.next_frame.iter().all(|px| *px == UNTOUCHED), "{label}: drawn into the texture of the core's next frame");
+                assert!(s.core_pictures.iter().flatten().all(|px| *px == UNTOUCHED), "{label}: drawn into a framebuffer of the core's own");
+                assert_eq!(s.error, glow::NO_ERROR, "{label}: GL error {:#x}", s.error);
+            }
+            for quiet_and_badge in all.chunks(4) {
+                for (quiet, badge) in [(0, 2), (1, 3)] {
+                    let (quiet, badge) = (&quiet_and_badge[quiet], &quiet_and_badge[badge]);
+                    let changed = quiet.screen.iter().zip(&badge.screen).filter(|(a, b)| a != b).count();
+                    assert!(changed > 40, "{}: the badge is not on the screen ({changed} pixels differ)", badge.label);
+                }
+            }
+        }
+
+        #[test]
+        fn the_cores_draw_and_read_framebuffers_are_bound_again_after_every_frame() {
+            for s in every_kind_of_show() {
+                assert_ne!(s.draw.0, s.read.0, "{}: two different framebuffers to tell apart", s.label);
+                assert_eq!(s.read.1, s.read.0, "{}: the core's read framebuffer", s.label);
+                assert_eq!(s.draw.1, s.draw.0, "{}: the core's draw framebuffer", s.label);
+            }
         }
     }
 }

@@ -384,13 +384,7 @@ const IMPORT_LOCK: &str = "import.lock";
 fn locked<T>(data: &Path, work: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join(IMPORT_LOCK))?;
     #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: a valid descriptor owned by `file`, which outlives the lock; it is released when `file` closes.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
+    let file = crate::fsutil::FlockGuard::wait(file)?;
     let result = work();
     drop(file);
     result
@@ -652,6 +646,28 @@ mod tests {
     const ZELDA: &str = "00000000000000aa";
     const MARIO: &str = "00000000000000bb";
     const TETRIS: &str = "00000000000000cc";
+
+    /// The other view's process gets the import lock as soon as this one's work is done, also when it failed.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_import_lock_ends_with_the_work() {
+        let d = tempfile::tempdir().unwrap();
+        let lock = d.path().join(IMPORT_LOCK);
+        for fails in [false, true] {
+            let inherited = locked(d.path(), || {
+                assert!(!crate::testutil::lock_is_free(&lock), "held during the work");
+                Ok(crate::testutil::inherited_copy(&lock))
+            }).unwrap();
+            assert!(crate::testutil::lock_is_free(&lock));
+            drop(inherited);
+            let mut inherited = None;
+            let result = locked(d.path(), || {
+                inherited = Some(crate::testutil::inherited_copy(&lock));
+                if fails { Err(std::io::Error::other("full")) } else { Ok(()) }
+            });
+            assert!(result.is_err() == fails && crate::testutil::lock_is_free(&lock));
+        }
+    }
 
     fn write(data: &Path, name: &str, bytes: &[u8], written_s: u64) {
         let path = data.join(name);

@@ -887,8 +887,8 @@ pub fn hides_here(key: &str) -> bool {
     hides_on(current(), key, crate::brick_profile::standalone(), crate::brick_profile::picture_rows_out())
 }
 
-/// [`hides_here`] for device `d`: on a TrimUI Brick with the card's own Settings or NextUI's (`standalone`), and with or without
-/// the GPU's picture path (`pictures_out`).
+/// [`hides_here`] for device `d`: on a TrimUI Brick with the settings of pocket-ui's own card (`standalone`) or as an app on
+/// another system's card, and with or without the GPU's picture path (`pictures_out`).
 #[cfg(feature = "brick")]
 pub fn hides_on(d: &Device, key: &str, standalone: bool, pictures_out: bool) -> bool {
     let brick = matches!(d.model, Some(Model::Brick(_)));

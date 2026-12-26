@@ -154,6 +154,11 @@ pub trait Hw: Send + Sync {
     fn sound(&self) -> Option<crate::audio_route::Sound> {
         None
     }
+    /// Whether asking for the volume or mute starts programs that have nothing new to tell while nobody changes them: a
+    /// host without PipeWire whose level is in no file. Regular looks leave both out there (`quick::poll_all`).
+    fn volume_is_costly(&self) -> bool {
+        false
+    }
     /// Whether the Wi-Fi radio lets traffic through (rfkill soft and hard block); `None` if the machine has no radio.
     fn wifi(&self) -> Option<bool>;
     /// The radio as it really is: rfkill's soft and hard block, and NetworkManager's own switch.
@@ -720,6 +725,10 @@ impl Hw for RealHw {
         if let Some((pct, _)) = self.brick_volume_state().and_then(|state| brick_sink(&state)) {
             return Some(pct as u8);
         }
+        #[cfg(feature = "brick")]
+        if let Some((pct, _)) = crate::baseos::host().then(state_file_sink).flatten() {
+            return Some(pct as u8);
+        }
         run_out("pactl", &["get-sink-volume", "@DEFAULT_SINK@"], QUICK).as_deref().and_then(parse_pactl_volume)
     }
 
@@ -727,6 +736,10 @@ impl Hw for RealHw {
         #[cfg(feature = "brick")]
         if let Some(state) = self.brick_volume_state() {
             return Some(brick_muted(&state));
+        }
+        #[cfg(feature = "brick")]
+        if let Some((_, muted)) = crate::baseos::host().then(state_file_sink).flatten() {
+            return Some(muted);
         }
         run_out("pactl", &["get-sink-mute", "@DEFAULT_SINK@"], QUICK).as_deref().and_then(parse_pactl_mute)
     }
@@ -740,6 +753,11 @@ impl Hw for RealHw {
 
     fn sound(&self) -> Option<crate::audio_route::Sound> {
         Some(crate::audio_route::sound_now())
+    }
+
+    #[cfg(feature = "brick")]
+    fn volume_is_costly(&self) -> bool {
+        crate::audio_route::native_alsa_host() && state_file_sink().is_none()
     }
 
     fn wifi(&self) -> Option<bool> {
@@ -1588,6 +1606,9 @@ impl Hw for AutoHw {
             self.mock.sound()
         }
     }
+    fn volume_is_costly(&self) -> bool {
+        self.caps.volume && self.real.volume_is_costly()
+    }
     fn wifi(&self) -> Option<bool> {
         if self.wifi_absent() {
             None
@@ -1811,6 +1832,31 @@ pub fn brick_sink(state: &Path) -> Option<(u32, bool)> {
     Some((pct, brick_muted(state)))
 }
 
+/// BaseOS's sound as its `volume` helper keeps it in `BASEOS_STATE`: what `deploy/baseos/hwroot/usr/bin/pactl` answers,
+/// read without starting that shell script. Mute is looked at first, as the helper does, so an unmute never pairs with an
+/// older level; 0 % counts as muted, and no readable level is the helper's first one.
+#[cfg(feature = "brick")]
+pub fn baseos_sink(state: &Path) -> (u32, bool) {
+    let muted = state.join("baseos-muted").exists();
+    let pct = crate::audio_route::read_baseos_volume(state).map_or(60, u32::from);
+    (pct, muted || pct == 0)
+}
+
+/// The volume and mute on a host whose own `volume` helper keeps both in state files (BaseOS, the Brick), read from those
+/// files. None where a program has to be asked: PipeWire, dArkOS (its volume lives in an ALSA control), or a Brick
+/// without a stored volume yet.
+#[cfg(feature = "brick")]
+pub fn state_file_sink() -> Option<(u32, bool)> {
+    let state = |key: &str| std::env::var_os(key).filter(|p| !p.is_empty()).map(PathBuf::from);
+    if crate::baseos::host() {
+        return Some(baseos_sink(&state("BASEOS_STATE").unwrap_or_else(|| "/tmp".into())));
+    }
+    if crate::device::brick() {
+        return state("BRICK_STATE").and_then(|s| brick_sink(&s));
+    }
+    None
+}
+
 /// The slider's mute. The speaker amplifier override also applies while other outputs remain audible: only the slider
 /// marker freezes the shared headphone/Bluetooth volume.
 fn brick_muted(state: &Path) -> bool {
@@ -1982,6 +2028,30 @@ mod tests {
         assert_eq!(brick_sink(&d), Some((42, true)));
         std::fs::write(d.join("brick-volume-curve3"), "250\n").unwrap();
         assert_eq!(brick_sink(&d), Some((35, true)), "a damaged file is passed over");
+    }
+
+    /// Read in-process, BaseOS's sound is what its `pactl` stand-in says, for every state its `volume` helper leaves behind.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn baseoss_sound_from_its_state_files_is_what_its_pactl_answers() {
+        let d = TestDir::new("baseos-sink");
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/baseos/hwroot/usr/bin/pactl");
+        let ask = |what: &str| {
+            let out = Command::new("sh").arg(&shim).arg(what).env("BASEOS_STATE", &*d).env_remove("BASEOS_FIRST_VOLUME").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        for level in [None, Some("60\n"), Some("1\n"), Some("0\n"), Some("100\n"), Some("250\n"), Some(""), Some("junk\n")] {
+            for muted in [false, true] {
+                let (file, marker) = (d.join("baseos-volume"), d.join("baseos-muted"));
+                match level {
+                    Some(l) => std::fs::write(&file, l).unwrap(),
+                    None => { let _ = std::fs::remove_file(&file); }
+                }
+                if muted { std::fs::write(&marker, "").unwrap(); } else { let _ = std::fs::remove_file(&marker); }
+                let shell = (parse_pactl_volume(&ask("get-sink-volume")).unwrap() as u32, parse_pactl_mute(&ask("get-sink-mute")).unwrap());
+                assert_eq!(baseos_sink(&d), shell, "level {level:?}, muted {muted}");
+            }
+        }
     }
 
     #[test]

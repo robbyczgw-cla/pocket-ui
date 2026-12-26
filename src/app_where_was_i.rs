@@ -128,7 +128,7 @@ impl App {
             card.art = self.case_knows.made_up_art.clone();
         }
         // POCKETUI_SNAPSHOT_RA without a made-up save: the achievements line instead.
-        if let (Some(card), None, Some(line)) = (self.where_was_i.as_mut(), self.case_knows.made_up.as_ref(), self.achievements.made_up.as_ref().and_then(|m| pocket_ui::achievements::case_line::line(m)).filter(|_| pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ProgressFromSaves))) {
+        if let (Some(card), None, Some(line)) = (self.where_was_i.as_mut(), self.case_knows.made_up.as_ref(), self.achievements.get().made_up.as_ref().and_then(|m| pocket_ui::achievements::case_line::line(m)).filter(|_| pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ProgressFromSaves))) {
             card.progress = Some(line);
         }
         self.launch_at = Some(Instant::now() - Duration::from_secs(5));

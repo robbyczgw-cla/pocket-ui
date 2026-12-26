@@ -34,7 +34,7 @@ impl App {
         if !hosted {
             return None;
         }
-        save_trouble::read_from(std::path::Path::new(save_trouble::FILE))
+        save_trouble::read_from(&save_trouble::file())
     }
 
     /// On the shelf, once a run for each kind: settings or lists the card refused to save (full, read-only), so a

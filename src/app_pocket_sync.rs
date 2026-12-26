@@ -37,21 +37,39 @@ const RESTART_AFTER: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub(crate) enum Event {
     Paired(Result<String, SyncError>),
-    Synced(String, Result<Report, SyncError>),
+    /// The Pocket's id, what came of it, and whether the list of RomM's games changed under it: then it goes once more.
+    Synced(String, Result<Report, SyncError>, bool),
     Nearby(Vec<net::Found>),
-    /// Every paired Pocket, after a game or a start: (id, name, result) each.
-    All(Why, Vec<(String, String, Result<Report, SyncError>)>),
+    /// Every paired Pocket, after a game or a start: (id, name, result) each, and as for `Synced` whether it goes once more.
+    All(Why, Vec<(String, String, Result<Report, SyncError>)>, bool),
+    /// The games RomM save sync owns are in the `Store` (`PocketSyncUi::apply_owned`): what waited for them goes now.
+    OwnedReady,
     /// Another Pocket sent saves here (its own sync after a game there): `Store::take_received` has them.
     Received,
 }
+
+/// A list of RomM's games that could not be made (no thread to be had) is tried again this long after.
+const OWNED_AGAIN: Duration = Duration::from_secs(5);
+/// One that can't be read is read again after `OWNED_AGAIN`, then after twice as long each time, this often: a damaged file
+/// must not keep the Pocket busy.
+const OWNED_DOUBLINGS: u32 = 6;
 
 /// The saves listed on a Pocket's page.
 const SEEN_MAX: usize = 8;
 
 pub(crate) struct PocketSyncUi {
     dir: PathBuf,
-    /// Games whose saves RomM save sync owns (`app_romm`, `romm_saves`): Pocket Sync leaves them alone.
-    owned_games: Arc<Vec<PathBuf>>,
+    /// Games whose saves RomM save sync owns (`app_romm`, `romm_saves`): Pocket Sync leaves them alone. None: RomM has
+    /// not said yet, or works it out anew. The `Store` moves nothing until the newest list is in it
+    /// (`Store::await_owned`), whoever asks.
+    owned_games: Option<Arc<Vec<PathBuf>>>,
+    /// The next try to put that list into the `Store`; None: nothing to do.
+    owned_at: Option<Instant>,
+    /// How often in a row RomM's games could not be read.
+    owned_misses: u32,
+    /// Asked for while the list was awaited: one sync with every Pocket and one with each of these, once it is in.
+    all_due: Option<Why>,
+    now_due: Vec<String>,
     prefs: Prefs,
     page: Option<PocketPage>,
     store: Option<Arc<Store>>,
@@ -70,8 +88,11 @@ pub(crate) struct PocketSyncUi {
     line: Option<String>,
     /// Snapshots and tests: no service, no threads.
     still: bool,
-    /// A sync with every paired Pocket is running: a second one waits for the next occasion.
-    all_running: Arc<AtomicBool>,
+    /// Android: a sync with every Pocket needs no service here (after a game it is not up yet; this Pocket asks).
+    asks_alone: bool,
+    /// A sync with every paired Pocket is running, until its end was taken in here (`all_done`): the worker being through
+    /// is not enough, what it left over is not noted yet. An occasion meanwhile is noted, and one sync takes up all.
+    all_running: bool,
     /// The service started since the last sync with every Pocket: one runs when it is up.
     start_due: bool,
     /// Android: the service stopped when the view went to the background (it listens only in front). Its sockets close
@@ -81,6 +102,32 @@ pub(crate) struct PocketSyncUi {
     last_all: Option<Instant>,
 }
 
+/// A sync that may begin now, what it is for, and the list of RomM's games it began with (`Store::owned_list`).
+struct Go {
+    store: Arc<Store>,
+    peers: Vec<net::Peer>,
+    why: Why,
+    list: u64,
+}
+
+impl Go {
+    /// Whether the list changed under this sync: it ended early (`net::sync_with`), and what it left goes once more.
+    /// The other Pocket's "busy" alone says nothing about that.
+    fn cut(&self) -> bool {
+        self.store.owned_list() != self.list
+    }
+
+    /// The sync with every Pocket, on its worker. Its end counts where the event is taken in (`all_done`).
+    fn all(self, busy: &AtomicBool) -> Event {
+        let mut done = Vec::new();
+        for p in &self.peers {
+            let r = net::sync_with(&self.store, p, &|| busy.load(Ordering::Relaxed));
+            done.push((p.id.clone(), p.name.clone(), r));
+        }
+        Event::All(self.why, done, self.cut())
+    }
+}
+
 impl PocketSyncUi {
     pub(crate) fn load(data_dir: &Path) -> PocketSyncUi {
         let dir = data_dir.join("pocket-sync");
@@ -88,7 +135,11 @@ impl PocketSyncUi {
             prefs: Prefs::load(&dir),
             log: Log::load(&dir),
             dir,
-            owned_games: Arc::new(Vec::new()),
+            owned_games: None,
+            owned_at: None,
+            owned_misses: 0,
+            all_due: None,
+            now_due: Vec::new(),
             page: None,
             store: None,
             svc: None,
@@ -99,9 +150,9 @@ impl PocketSyncUi {
             syncing: HashSet::new(),
             problem: None,
             line: None,
-            // Snapshots and tests (`POCKETUI_MOCK`) run no service, unless a demo take asks for it.
-            still: std::env::var_os("POCKETUI_MOCK").is_some() && std::env::var_os("POCKETUI_POCKET_SYNC_LIVE").is_none(),
-            all_running: Arc::new(AtomicBool::new(false)),
+            still: still(),
+            asks_alone: cfg!(target_os = "android") && !still(),
+            all_running: false,
             start_due: false,
             stopped_at: None,
             last_all: None,
@@ -124,7 +175,7 @@ impl PocketSyncUi {
             #[cfg(target_os = "android")]
             let layout = super::app_android::pocket_sync_layout();
             let store = Arc::new(Store::new(self.dir.clone(), layout, me));
-            store.set_owned_elsewhere(net::owned_keys(&store.layout, self.owned_games.iter().map(PathBuf::as_path)));
+            self.take_store(&store);
             #[cfg(not(target_os = "android"))]
             if !self.still {
                 let pending = pocket_ui::save_history::pending_restore_paths(&pocket_ui::save_history::default_root())
@@ -134,6 +185,174 @@ impl PocketSyncUi {
             self.store = Some(store);
         }
         self.store.clone()
+    }
+
+    /// A new `Store` is closed until RomM's games are in it: none at once, others with the next loop turn, unknown
+    /// ones when RomM has said which (`pocket_sync_set_owned`).
+    fn take_store(&mut self, store: &Store) {
+        let list = store.await_owned();
+        match &self.owned_games {
+            Some(games) if games.is_empty() => {
+                store.set_owned_if_newest(list, HashSet::new());
+            }
+            Some(_) => self.owned_at = Some(Instant::now()),
+            None => {}
+        }
+    }
+
+    /// RomM works out anew which games it owns: nothing moves until that list is in.
+    fn owned_unknown(&mut self) {
+        self.owned_games = None;
+        self.owned_at = None;
+        if let Some(store) = &self.store {
+            store.await_owned();
+        }
+    }
+
+    /// A list, or its keys, could not be made: the `Store` stays closed, the next try comes with a later loop turn.
+    fn owned_failed(&mut self, now: Instant) {
+        self.owned_at = Some(now + OWNED_AGAIN);
+    }
+
+    /// RomM's games could not be read, so which they are stays unknown: closed, and read again later. How often in a row now.
+    fn owned_unread(&mut self, now: Instant) -> u32 {
+        self.owned_games = None;
+        self.owned_at = Some(now + OWNED_AGAIN * 2u32.pow(self.owned_misses.min(OWNED_DOUBLINGS)));
+        self.owned_misses = self.owned_misses.saturating_add(1);
+        self.owned_misses
+    }
+
+    /// RomM's games are known: none is an answer too.
+    fn owned_known(&mut self, games: Vec<PathBuf>) {
+        self.owned_games = Some(Arc::new(games));
+        self.owned_misses = 0;
+    }
+
+    /// Puts the known list into the `Store`. Its keys are made on a thread (a RomM list can hold 50 000 games); `ready` is
+    /// called where they are in and no newer list has begun meanwhile.
+    fn apply_owned(&mut self, now: Instant, spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> bool, ready: impl FnOnce() + Send + 'static) {
+        self.owned_at = None;
+        let (Some(games), Some(store)) = (self.owned_games.clone(), self.store.clone()) else { return };
+        let list = store.await_owned();
+        if games.is_empty() {
+            if store.set_owned_if_newest(list, HashSet::new()) {
+                ready();
+            }
+            return;
+        }
+        let began = spawn(Box::new(move || {
+            pocket_ui::startup::test_hold("owned");
+            let keys = net::owned_keys(&store.layout, games.iter().map(PathBuf::as_path));
+            if store.set_owned_if_newest(list, keys) {
+                ready();
+            }
+        }));
+        if !began {
+            self.owned_failed(now);
+        }
+    }
+
+    /// RomM's games are not in the `Store` yet.
+    fn owned_waiting(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.owned_waiting())
+    }
+
+    /// Notes a sync with every Pocket for later; one after a game says more than one after a start.
+    fn all_later(&mut self, why: Why) {
+        if self.all_due != Some(Why::AfterGame) {
+            self.all_due = Some(why);
+        }
+    }
+
+    /// A sync with every paired Pocket begins: `Some` when it may go now. Not while a game runs, not twice at once; while
+    /// RomM's games are awaited it is noted (`take_due`). One that begins takes up what was noted before (`Go::why`):
+    /// whoever begins it, no second one follows for that.
+    fn begin_all(&mut self, why: Why, game: bool, now: Instant) -> Option<Go> {
+        let up = self.running() || self.asks_alone;
+        if !self.prefs.enabled || !up || game {
+            return None;
+        }
+        let store = self.store()?;
+        if store.owned_waiting() {
+            self.all_later(why);
+            return None;
+        }
+        if self.all_running {
+            self.all_later(why);
+            return None;
+        }
+        self.last_all = Some(now);
+        // No game runs (checked above): the flag says so now, not at the next loop turn (Android calls this from the way
+        // back from the player, before a turn ran; the sync would have stopped at once as "busy").
+        self.busy.store(false, Ordering::Relaxed);
+        store.set_stopped(false);
+        let peers = self.peers();
+        self.all_later(why);
+        let why = self.all_due.take().unwrap_or(why);
+        if peers.is_empty() {
+            return None;
+        }
+        self.all_running = true;
+        Some(Go { list: store.owned_list(), store, peers, why })
+    }
+
+    /// The thread for it could not be had: the next occasion takes it up again.
+    fn all_failed(&mut self, why: Why) {
+        self.all_running = false;
+        self.all_later(why);
+    }
+
+    /// A sync with the paired Pocket `id` begins: its line says "Syncing" from here on, also while RomM's games are awaited.
+    fn begin_one(&mut self, id: &str) -> Option<Go> {
+        let peer = self.peers().into_iter().find(|p| p.id == id)?;
+        let store = self.store()?;
+        self.syncing.insert(peer.id.clone());
+        if store.owned_waiting() {
+            self.one_later(id);
+            return None;
+        }
+        Some(Go { list: store.owned_list(), store, peers: vec![peer], why: Why::Start })
+    }
+
+    fn one_later(&mut self, id: &str) {
+        self.syncing.insert(id.to_string());
+        if !self.now_due.iter().any(|d| d == id) {
+            self.now_due.push(id.to_string());
+        }
+    }
+
+    /// A sync with every Pocket is over; `cut` (`Go::cut`): once more when the new list is in, together with what was asked
+    /// for meanwhile. The next one may begin from here on, not before.
+    fn all_done(&mut self, why: Why, cut: bool) {
+        self.all_running = false;
+        if cut && self.prefs.enabled {
+            self.all_later(why);
+        }
+    }
+
+    /// The same for the sync with one Pocket.
+    fn one_done(&mut self, id: &str, cut: bool) {
+        self.syncing.remove(id);
+        if cut && self.prefs.enabled {
+            self.one_later(id);
+        }
+    }
+
+    /// What waited for RomM's games, handed out once they are in, no game runs and the view is in front.
+    fn take_due(&mut self, game: bool, behind: bool) -> (Vec<String>, Option<Why>) {
+        if game || behind || self.owned_waiting() {
+            return (Vec::new(), None);
+        }
+        let all = if self.all_running { None } else { self.all_due.take() };
+        (std::mem::take(&mut self.now_due), all)
+    }
+
+    /// Pocket Sync was switched off: nothing is owed any more.
+    fn forget_due(&mut self) {
+        self.all_due = None;
+        for id in self.now_due.drain(..) {
+            self.syncing.remove(&id);
+        }
     }
 
     fn running(&self) -> bool {
@@ -155,10 +374,10 @@ impl PocketSyncUi {
                 .map_or(true, |p| p.is_some());
             store.set_restore_blocked(pending);
         }
-        let listener = match TcpListener::bind(("0.0.0.0", net::PORT)) {
+        let listener = match TcpListener::bind(("0.0.0.0", port())) {
             Ok(l) => l,
             Err(e) => {
-                self.problem = Some(format!("Port {} is taken ({e}).", net::PORT));
+                self.problem = Some(format!("Port {} is taken ({e}).", port()));
                 return;
             }
         };
@@ -168,7 +387,7 @@ impl PocketSyncUi {
             let _ = proxy.send_event(UserEvent::PocketSync(Event::Received));
         }));
         let busy = self.busy.clone();
-        let svc = Arc::new(Service::new(store, Box::new(move || busy.load(Ordering::Relaxed)), net::PORT));
+        let svc = Arc::new(Service::new(store, Box::new(move || busy.load(Ordering::Relaxed)), port()));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, t) = (svc.clone(), stop.clone());
         let _ = std::thread::Builder::new().name("pocket-sync".into()).spawn(move || net::serve(listener, s, t));
@@ -188,6 +407,7 @@ impl PocketSyncUi {
             if let Some(store) = &self.store {
                 store.set_stopped(true);
             }
+            self.forget_due();
         }
         if let Some(s) = self.stop.take() {
             s.store(true, Ordering::Relaxed);
@@ -202,6 +422,29 @@ impl PocketSyncUi {
         match &self.svc {
             Some(s) => s.peers.lock().map(|p| p.0.clone()).unwrap_or_default(),
             None => Peers::load(&self.dir).0,
+        }
+    }
+}
+
+/// Snapshots and tests (`POCKETUI_MOCK`) run no service, unless a demo take asks for it.
+fn still() -> bool {
+    std::env::var_os("POCKETUI_MOCK").is_some() && std::env::var_os("POCKETUI_POCKET_SYNC_LIVE").is_none()
+}
+
+/// The port of this Pocket's service: `net::PORT`, in a test its own (`POCKETUI_POCKET_SYNC_PORT`, with `POCKETUI_MOCK`).
+fn port() -> u16 {
+    std::env::var_os("POCKETUI_MOCK")
+        .and_then(|_| std::env::var("POCKETUI_POCKET_SYNC_PORT").ok()?.parse().ok())
+        .unwrap_or(net::PORT)
+}
+
+/// Starts a named thread; false when the system has none to give.
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("pocket-sync: can't start a thread for {name}: {e}");
+            false
         }
     }
 }
@@ -242,20 +485,35 @@ fn outcome(name: &str, r: &Result<Report, SyncError>, game: &dyn Fn(&str) -> Str
 }
 
 impl App {
+    /// RomM save sync works out anew which games it owns (`app_romm`): until [`App::pocket_sync_set_owned`] names them, no
+    /// save goes to or comes from another Pocket.
+    pub(crate) fn pocket_sync_owned_unknown(&mut self) {
+        self.pocket_sync.owned_unknown();
+    }
+
+    /// That could not begin: tried again a few seconds later (`pocket_sync_tick`).
+    pub(crate) fn pocket_sync_owned_failed(&mut self) {
+        self.pocket_sync.owned_failed(Instant::now());
+    }
+
+    /// RomM's list or the system folders can't be read, so its games are unknown: nothing moves, and it is asked again
+    /// (`pocket_sync_tick`). How often in a row that was.
+    pub(crate) fn pocket_sync_owned_unread(&mut self) -> u32 {
+        self.pocket_sync.owned_unread(Instant::now())
+    }
+
     /// RomM save sync owns these games' saves now (`app_romm`): Pocket Sync leaves them out from here on; none gives
-    /// every game back to it. The keys are made on a thread (a RomM list can hold 50 000 games).
+    /// every game back to it.
     pub(crate) fn pocket_sync_set_owned(&mut self, games: Vec<PathBuf>) {
-        static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let games = Arc::new(games);
-        self.pocket_sync.owned_games = games.clone();
-        if let Some(store) = self.pocket_sync.store.clone() {
-            // Only the newest set counts: an older thread that ends later leaves it alone.
-            let mine = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
-            let _ = std::thread::Builder::new().name("pocket-sync-owned".into()).spawn(move || {
-                let keys = net::owned_keys(&store.layout, games.iter().map(PathBuf::as_path));
-                store.set_owned_elsewhere_if(keys, || LATEST.load(Ordering::Acquire) == mine);
-            });
-        }
+        self.pocket_sync.owned_known(games);
+        self.pocket_sync_apply_owned(Instant::now());
+    }
+
+    fn pocket_sync_apply_owned(&mut self, now: Instant) {
+        let proxy = self.proxy.clone();
+        self.pocket_sync.apply_owned(now, |keys| spawn("pocket-sync-owned", keys), move || {
+            let _ = proxy.send_event(UserEvent::PocketSync(Event::OwnedReady));
+        });
     }
 
     /// The paired Pockets by the first seven letters of their id (the device part of a copy's name), for the page of
@@ -452,7 +710,7 @@ impl App {
                 let _ = std::thread::Builder::new().name("pocket-sync-pair".into()).spawn(move || {
                     let res = {
                         let mut peers = svc.peers.lock().unwrap_or_else(|e| e.into_inner());
-                        net::pair(&store, &mut peers, found.addr, &code, net::PORT).map(|p| p.name)
+                        net::pair(&store, &mut peers, found.addr, &code, port()).map(|p| p.name)
                     };
                     let _ = proxy.send_event(UserEvent::PocketSync(Event::Paired(res)));
                 });
@@ -479,6 +737,7 @@ impl App {
                 }
                 ui.log = Log::load(&ui.dir);
                 ui.syncing.remove(&id);
+                ui.now_due.retain(|d| *d != id);
             }
             Action::Open(_) => {}
         }
@@ -533,19 +792,27 @@ impl App {
 
     /// A sync with one paired Pocket, on a thread.
     fn pocket_sync_now(&mut self, id: &str) {
-        let peer = self.pocket_sync.peers().into_iter().find(|p| p.id == id);
-        let (Some(store), Some(peer)) = (self.pocket_sync.store(), peer) else { return };
-        self.pocket_sync.syncing.insert(peer.id.clone());
+        let Some(go) = self.pocket_sync.begin_one(id) else { return };
         let busy = self.pocket_sync.busy.clone();
         let proxy = self.proxy.clone();
-        let _ = std::thread::Builder::new().name("pocket-sync-now".into()).spawn(move || {
-            let r = net::sync_with(&store, &peer, &|| busy.load(Ordering::Relaxed));
-            let _ = proxy.send_event(UserEvent::PocketSync(Event::Synced(peer.id.clone(), r)));
+        let began = spawn("pocket-sync-now", move || {
+            for p in &go.peers {
+                let r = net::sync_with(&go.store, p, &|| busy.load(Ordering::Relaxed));
+                let _ = proxy.send_event(UserEvent::PocketSync(Event::Synced(p.id.clone(), r, go.cut())));
+            }
         });
+        if !began {
+            self.pocket_sync_event(Event::Synced(id.to_string(), Err(SyncError::Busy), false));
+        }
     }
 
     pub(crate) fn pocket_sync_event(&mut self, e: Event) {
         match e {
+            // The loop turn that brings this takes up what waited (`pocket_sync_tick`).
+            Event::OwnedReady => {
+                self.card_synced_again();
+                return;
+            }
             Event::Paired(r) => {
                 self.pocket_sync.line = Some(match r {
                     Ok(name) => format!("Paired with {name}."),
@@ -555,20 +822,21 @@ impl App {
                     Err(_) => "Not paired.".into(),
                 });
             }
-            Event::Synced(id, r) => {
+            Event::Synced(id, r, cut) => {
                 // A question was put here: the card and the shelf show it as soon as the look finds the copy.
                 if r.as_ref().is_ok_and(|rep| !rep.asked.is_empty()) {
-                    let prefs = self.sync.prefs.clone();
+                    let prefs = self.sync.get().prefs.clone();
                     self.sync_conflicts_look(&prefs, false);
                 }
                 if r.as_ref().is_ok_and(|rep| !rep.fetched.is_empty()) {
                     self.curator.touch();
                     self.case_saves_came();
                 }
-                self.pocket_sync.syncing.remove(&id);
+                self.pocket_sync.one_done(&id, cut);
                 self.pocket_sync.log = Log::load(&self.pocket_sync.dir);
             }
-            Event::All(why, done) => {
+            Event::All(why, done, cut) => {
+                self.pocket_sync.all_done(why, cut);
                 self.pocket_sync.log = Log::load(&self.pocket_sync.dir);
                 let mut outcomes = Vec::new();
                 let mut asked = false;
@@ -577,7 +845,7 @@ impl App {
                     outcomes.extend(outcome(name, r, &|rel| self.pocket_sync_game(rel)));
                 }
                 if asked {
-                    let prefs = self.sync.prefs.clone();
+                    let prefs = self.sync.get().prefs.clone();
                     self.sync_conflicts_look(&prefs, false);
                 }
                 // The line only on the shelf, and never over a game.
@@ -629,22 +897,44 @@ impl App {
         }
     }
 
-    /// Each loop turn: the service follows the switch (a little after the start), and knows whether a game runs. Once
-    /// it is up, this Pocket fetches what the others saved meanwhile.
-    pub(crate) fn pocket_sync_tick(&mut self) {
-        self.pocket_sync.busy.store(self.running.is_some(), Ordering::Relaxed);
+    /// Each loop turn: the service follows the switch (a little after the start, and only while the view is in front),
+    /// and knows whether a game runs. Once it is up, this Pocket fetches what the others saved meanwhile. When it wants
+    /// to be called again.
+    pub(crate) fn pocket_sync_tick(&mut self, now: Instant) -> Option<Instant> {
+        let game = self.running.is_some();
+        let behind = super::app_web::view_behind();
         let ui = &mut self.pocket_sync;
+        ui.busy.store(game, Ordering::Relaxed);
         let settled = ui.stopped_at.map_or(true, |t| t.elapsed() >= RESTART_AFTER);
-        if ui.prefs.enabled && !ui.running() && ui.problem.is_none() && settled && self.started.elapsed() >= START_AFTER {
+        if ui.prefs.enabled && !ui.running() && ui.problem.is_none() && settled && !behind && self.started.elapsed() >= START_AFTER {
             ui.start(&self.proxy);
         }
-        if self.pocket_sync.start_due && self.running.is_none() {
+        // Switched off, nobody waits for the list: it is asked for once the switch is on again.
+        let on = self.pocket_sync.prefs.enabled;
+        if on && self.pocket_sync.owned_at.is_some_and(|at| now >= at) {
+            if self.pocket_sync.owned_games.is_some() {
+                self.pocket_sync_apply_owned(now);
+            } else {
+                self.pocket_sync.owned_at = None;
+                self.romm_saves_owned_update();
+            }
+        }
+        // What waited for RomM's games, before a sync the service's start asks for: one after a game is that one too.
+        let (one, all) = self.pocket_sync.take_due(game, behind);
+        for id in one {
+            self.pocket_sync_now(&id);
+        }
+        if let Some(why) = all {
+            self.pocket_sync_all(why);
+        }
+        if self.pocket_sync.start_due && !game && !behind {
             self.pocket_sync.start_due = false;
             // Android: back from a game, its sync has just begun; the service coming up after it fetches nothing new.
             if self.pocket_sync.last_all.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
                 self.pocket_sync_all(Why::Start);
             }
         }
+        self.pocket_sync.owned_at.filter(|_| on)
     }
 
     /// Android: the view went to the background (Home, a game, the screen off). The service stops: it listens only while
@@ -671,37 +961,15 @@ impl App {
 
     /// A sync with every paired Pocket, one after the other, on one thread. Not while a game runs, not twice at once.
     fn pocket_sync_all(&mut self, why: Why) {
-        let ui = &mut self.pocket_sync;
-        // Android: after a game the service is not up yet (it stopped in the background); the sync is this Pocket asking,
-        // it needs no service of its own.
-        let up = ui.running() || (cfg!(target_os = "android") && !ui.still);
-        if !ui.prefs.enabled || !up || self.running.is_some() || ui.all_running.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        ui.last_all = Some(Instant::now());
-        // No game runs (checked above): the flag says so now, not at the next loop turn (Android calls this from the way
-        // back from the player, before a turn ran; the sync would have stopped at once as "busy").
-        ui.busy.store(false, Ordering::Relaxed);
-        let peers = ui.peers();
-        let Some(store) = ui.store() else {
-            ui.all_running.store(false, Ordering::Release);
-            return;
-        };
-        store.set_stopped(false);
-        if peers.is_empty() {
-            ui.all_running.store(false, Ordering::Release);
-            return;
-        }
-        let (busy, flag, proxy) = (ui.busy.clone(), ui.all_running.clone(), self.proxy.clone());
-        let _ = std::thread::Builder::new().name("pocket-sync-all".into()).spawn(move || {
-            let mut done = Vec::new();
-            for p in peers {
-                let r = net::sync_with(&store, &p, &|| busy.load(Ordering::Relaxed));
-                done.push((p.id.clone(), p.name.clone(), r));
-            }
-            flag.store(false, Ordering::Release);
-            let _ = proxy.send_event(UserEvent::PocketSync(Event::All(why, done)));
+        let Some(go) = self.pocket_sync.begin_all(why, self.running.is_some(), Instant::now()) else { return };
+        let why = go.why;
+        let (busy, proxy) = (self.pocket_sync.busy.clone(), self.proxy.clone());
+        let began = spawn("pocket-sync-all", move || {
+            let _ = proxy.send_event(UserEvent::PocketSync(go.all(&busy)));
         });
+        if !began {
+            self.pocket_sync.all_failed(why);
+        }
     }
 
     /// The code's countdown and new Pockets nearby: a frame a second while the pairing view shows.
@@ -1139,5 +1407,280 @@ fn paint_mark(c: &mut Canvas, cx: i32, cy: i32, mark: Mark, color: u32) {
             stroke(c, &[(cx - 7, cy - 7), (cx + 7, cy + 7)]);
             stroke(c, &[(cx - 7, cy + 7), (cx + 7, cy - 7)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// A Pocket that is switched on, its service up (nothing listens in a test) and paired with `B2`, with one game of
+    /// each owner in `roms/gba`.
+    fn on(dir: &TempDir) -> PocketSyncUi {
+        let mut ui = PocketSyncUi::load(&dir.path().join("data"));
+        ui.still = false;
+        ui.asks_alone = false;
+        ui.prefs.enabled = true;
+        net::Peers(vec![net::Peer { id: "B2B2B2B2B2B2B2B2".into(), name: "B".into(), addr: "127.0.0.1:9".into(), key: [7; 32], proto: 2 }]).save(&ui.dir).unwrap();
+        ui
+    }
+
+    /// Switching it on: the `Store` and the service come up.
+    fn switch_on(ui: &mut PocketSyncUi, dir: &TempDir) {
+        let store = Arc::new(Store::new(ui.dir.clone(), Layout::beside(dir.path().join("roms")), Me { id: "A1A1A1A1A1A1A1A1".into(), name: "A".into() }));
+        ui.take_store(&store);
+        ui.svc = Some(Arc::new(Service::new(store.clone(), Box::new(|| false), 0)));
+        ui.store = Some(store);
+    }
+
+    const B: &str = "B2B2B2B2B2B2B2B2";
+
+    /// RomM's list with one game, as `pocket_sync_set_owned` keeps it.
+    fn owned(ui: &mut PocketSyncUi, dir: &TempDir) {
+        ui.owned_games = Some(Arc::new(vec![dir.path().join("roms/gba/Golden Sun.gba")]));
+    }
+
+    type Job = Box<dyn FnOnce() + Send>;
+
+    /// Hands the keys' thread to the test, which runs it when it likes.
+    fn apply(ui: &mut PocketSyncUi, now: Instant) -> (Option<Job>, std::sync::mpsc::Receiver<()>) {
+        let (tx, ready) = std::sync::mpsc::channel();
+        let mut job = None;
+        ui.apply_owned(now, |j| { job = Some(j); true }, move || tx.send(()).unwrap());
+        (job, ready)
+    }
+
+    #[test]
+    fn every_way_waits_and_then_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        // The ways into a sync, each while RomM has not said which games are its own: nothing begins, all is noted.
+        for (android, ways) in [(false, [Why::Start, Why::AfterGame, Why::Start]), (true, [Why::AfterGame, Why::Start, Why::Start])] {
+            let mut ui = on(&dir);
+            switch_on(&mut ui, &dir);
+            if android {
+                // Back from a game: the service stopped in the background and is not up yet.
+                ui.svc = None;
+                ui.asks_alone = true;
+            }
+            assert!(ui.owned_waiting(), "a new store is closed before RomM has said a word");
+            assert!(ui.begin_one(B).is_none(), "Sync now waits");
+            assert!(ui.begin_one(B).is_none(), "asked twice");
+            assert!(ui.syncing.contains(B), "and its line says Syncing meanwhile");
+            for why in ways {
+                assert!(ui.begin_all(why, false, now).is_none(), "{why:?} waits");
+            }
+            assert!(ui.begin_all(Why::Start, true, now).is_none(), "never while a game runs");
+            assert!(ui.last_all.is_none() && !ui.all_running, "none of them counts as a sync");
+            assert_eq!(ui.take_due(false, false), (vec![], None), "nothing is handed out while the list is awaited");
+            owned(&mut ui, &dir);
+            let (keys, ready) = apply(&mut ui, now);
+            assert!(ui.owned_waiting() && ready.try_recv().is_err(), "its keys are still being made");
+            assert_eq!(ui.take_due(false, false), (vec![], None));
+            keys.expect("a thread for the keys")();
+            assert!(ready.try_recv().is_ok() && !ui.owned_waiting(), "the list is in");
+            assert_eq!(ui.take_due(true, false), (vec![], None), "not over a game");
+            assert_eq!(ui.take_due(false, true), (vec![], None), "not in the background");
+            let (one, all) = ui.take_due(false, false);
+            assert_eq!((one, all), (vec![B.to_string()], Some(Why::AfterGame)), "each once, and after a game says more than after a start");
+            let go = ui.begin_all(Why::AfterGame, false, now).expect("now it runs");
+            assert!(ui.last_all.is_some() && go.peers.len() == 1 && !go.cut());
+            assert!(ui.begin_one(B).is_some());
+            assert_eq!(ui.take_due(false, false), (vec![], None), "and only once");
+        }
+    }
+
+    #[test]
+    fn a_list_without_games_opens_at_once_and_one_known_before_the_store_comes_with_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ui = on(&dir);
+        ui.owned_games = Some(Arc::new(Vec::new()));
+        switch_on(&mut ui, &dir);
+        assert!(!ui.owned_waiting(), "no game is RomM's: nothing to wait for");
+        assert!(ui.begin_all(Why::Start, false, Instant::now()).is_some());
+        let mut ui = on(&dir);
+        owned(&mut ui, &dir);
+        switch_on(&mut ui, &dir);
+        assert!(ui.owned_waiting() && ui.owned_at.is_some_and(|at| at <= Instant::now()), "the keys are made next");
+        let (keys, _ready) = apply(&mut ui, Instant::now());
+        assert!(ui.owned_at.is_none());
+        keys.unwrap()();
+        assert!(!ui.owned_waiting());
+        // RomM works the list out anew, and an older thread ends late.
+        let (late, ready) = apply(&mut ui, Instant::now());
+        ui.owned_unknown();
+        late.unwrap()();
+        assert!(ui.owned_waiting() && ready.try_recv().is_err(), "an old list opens nothing");
+    }
+
+    #[test]
+    fn a_thread_that_could_not_start_is_tried_again_and_blocks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut ui = on(&dir);
+        switch_on(&mut ui, &dir);
+        // The list itself: RomM's thread did not start.
+        ui.owned_unknown();
+        ui.owned_failed(now);
+        assert!(ui.owned_waiting() && ui.owned_at == Some(now + OWNED_AGAIN), "closed, and tried again");
+        // Its keys: this thread did not start either.
+        owned(&mut ui, &dir);
+        ui.apply_owned(now, |_| false, || panic!("nothing is in"));
+        assert!(ui.owned_waiting() && ui.owned_at == Some(now + OWNED_AGAIN), "still closed, and tried again");
+        assert!(ui.begin_all(Why::Start, false, now).is_none());
+        let (keys, _ready) = apply(&mut ui, now + OWNED_AGAIN);
+        keys.unwrap()();
+        assert_eq!(ui.take_due(false, false).1, Some(Why::Start));
+        // The sync's own thread: the next occasion runs, and what was asked for is not lost.
+        assert!(ui.begin_all(Why::AfterGame, false, now).is_some());
+        assert!(ui.begin_all(Why::Start, false, now).is_none(), "one at a time");
+        ui.all_failed(Why::AfterGame);
+        assert_eq!(ui.take_due(false, false).1, Some(Why::AfterGame));
+        assert!(ui.begin_all(Why::AfterGame, false, now).is_some());
+        assert!(ui.begin_one(B).is_some());
+        ui.one_done(B, false);
+        assert!(!ui.syncing.contains(B));
+    }
+
+    /// A new list that begins while a sync runs ends that sync early; it goes once more when the list is in. A sync the
+    /// other Pocket refused because it was busy does not.
+    #[test]
+    fn a_sync_cut_short_by_a_new_list_goes_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut ui = on(&dir);
+        ui.owned_games = Some(Arc::new(Vec::new()));
+        switch_on(&mut ui, &dir);
+        let (all, one) = (ui.begin_all(Why::AfterGame, false, now).unwrap(), ui.begin_one(B).unwrap());
+        assert!(!all.cut() && !one.cut());
+        ui.all_done(Why::AfterGame, all.cut());
+        ui.one_done(B, one.cut());
+        assert_eq!(ui.take_due(false, false), (vec![], None), "ended by itself: nothing more to do");
+        let (all, one) = (ui.begin_all(Why::AfterGame, false, now).unwrap(), ui.begin_one(B).unwrap());
+        ui.owned_unknown();
+        assert!(all.cut() && one.cut());
+        ui.all_done(Why::AfterGame, all.cut());
+        ui.one_done(B, one.cut());
+        assert!(ui.syncing.contains(B), "its line goes on saying Syncing");
+        assert_eq!(ui.take_due(false, false), (vec![], None), "not before the new list is in");
+        owned(&mut ui, &dir);
+        apply(&mut ui, now).0.unwrap()();
+        assert_eq!(ui.take_due(false, false), (vec![B.to_string()], Some(Why::AfterGame)));
+        assert_eq!(ui.take_due(false, false), (vec![], None), "once");
+        // Switched off meanwhile: nothing is owed.
+        assert!(ui.begin_one(B).is_some());
+        ui.owned_unknown();
+        assert!(ui.begin_all(Why::Start, false, now).is_none() && ui.begin_one(B).is_none());
+        ui.prefs.enabled = false;
+        ui.stop();
+        assert!(ui.all_due.is_none() && ui.now_due.is_empty() && ui.syncing.is_empty());
+    }
+
+    /// What a loop turn does with what waits (`pocket_sync_tick`): the sync with every Pocket that begins in it, if any.
+    fn turn(ui: &mut PocketSyncUi, begun: &mut usize) -> Option<Go> {
+        let why = ui.take_due(false, false).1?;
+        let go = ui.begin_all(why, false, Instant::now());
+        *begun += usize::from(go.is_some());
+        go
+    }
+
+    /// The worker is through, its end is on the way to the loop, and turns come in between, with another occasion noted
+    /// already: one sync makes up for all of it, not one for the occasion and one more for the list that changed.
+    #[test]
+    fn one_sync_makes_up_for_a_cut_one_and_what_was_asked_meanwhile() {
+        // The occasion comes before the worker is through, or after it.
+        for early in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ui = on(&dir);
+            ui.owned_known(Vec::new());
+            switch_on(&mut ui, &dir);
+            let mut begun = 0;
+            ui.all_later(Why::Start);
+            let go = turn(&mut ui, &mut begun).expect("the first one");
+            // A new list begins under it.
+            ui.owned_unknown();
+            if early {
+                assert!(ui.begin_all(Why::AfterGame, false, Instant::now()).is_none(), "noted");
+            }
+            let busy = AtomicBool::new(false);
+            let end = std::thread::spawn(move || go.all(&busy)).join().unwrap();
+            owned(&mut ui, &dir);
+            apply(&mut ui, Instant::now()).0.unwrap()();
+            if !early {
+                assert!(ui.begin_all(Why::AfterGame, false, Instant::now()).is_none(), "noted: the first one's end was not taken in");
+            }
+            // The list is in, the end is not: a turn begins nothing yet.
+            let between = turn(&mut ui, &mut begun);
+            let Event::All(why, _, cut) = end else { panic!("{end:?}") };
+            assert!(cut);
+            ui.all_done(why, cut);
+            let mut last = between.or_else(|| turn(&mut ui, &mut begun));
+            // Every later turn too, each sync's end taken in after it.
+            for _ in 0..4 {
+                if let Some(go) = last.take() {
+                    let Event::All(why, _, cut) = go.all(&AtomicBool::new(false)) else { unreachable!() };
+                    ui.all_done(why, cut);
+                }
+                last = turn(&mut ui, &mut begun);
+            }
+            assert_eq!(begun, 2, "the first one and one more (asked for early: {early})");
+        }
+    }
+
+    /// A sync that begins without a loop turn (a game ended, the Pocket woke) takes up what waited: one sync, not a second
+    /// one in the next turn. After a game says more than after a start, whichever of the two waited.
+    #[test]
+    fn a_sync_that_begins_directly_takes_up_what_waited() {
+        for (waits, direct) in [(Why::Start, Why::AfterGame), (Why::AfterGame, Why::Start), (Why::Start, Why::Start)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ui = on(&dir);
+            ui.owned_known(Vec::new());
+            switch_on(&mut ui, &dir);
+            let mut begun = 0;
+            ui.all_later(waits);
+            let go = turn(&mut ui, &mut begun).expect("the first one");
+            // The list changes under it, and the new one is in before the next turn, while a game plays.
+            ui.owned_unknown();
+            let Event::All(why, _, cut) = go.all(&AtomicBool::new(false)) else { unreachable!() };
+            assert!(cut && why == waits);
+            ui.all_done(why, cut);
+            ui.owned_known(Vec::new());
+            ui.apply_owned(Instant::now(), |_| false, || {});
+            assert_eq!(ui.take_due(true, false), (vec![], None), "not over a game");
+            // The game ends, or the Pocket wakes.
+            let mut next = ui.begin_all(direct, false, Instant::now());
+            begun += usize::from(next.is_some());
+            let want = if (waits, direct) == (Why::Start, Why::Start) { Why::Start } else { Why::AfterGame };
+            assert_eq!(next.as_ref().map(|go| go.why), Some(want), "{waits:?} waited, {direct:?} begins");
+            for _ in 0..4 {
+                if let Some(go) = next.take() {
+                    let Event::All(why, _, cut) = go.all(&AtomicBool::new(false)) else { unreachable!() };
+                    ui.all_done(why, cut);
+                }
+                next = turn(&mut ui, &mut begun);
+            }
+            assert_eq!(begun, 2, "the first one and one more ({waits:?} waited, {direct:?} begins)");
+        }
+    }
+
+    /// A list that can't be read is no empty one: closed, read again later and later, and at once in step when it is known.
+    #[test]
+    fn a_list_that_cant_be_read_keeps_it_closed_and_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut ui = on(&dir);
+        switch_on(&mut ui, &dir);
+        let mut waits = Vec::new();
+        for n in 1..=9 {
+            ui.owned_unknown();
+            assert_eq!(ui.owned_unread(now), n);
+            assert!(ui.owned_waiting() && ui.owned_games.is_none());
+            waits.push(ui.owned_at.unwrap().duration_since(now).as_secs());
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 320, 320]);
+        ui.owned_known(Vec::new());
+        ui.owned_unknown();
+        assert_eq!(ui.owned_unread(now), 1, "known in between: from the start again");
     }
 }

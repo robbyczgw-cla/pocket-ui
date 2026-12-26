@@ -41,6 +41,8 @@ type Answers = dyn Fn(&Asked, usize) -> Say + Send + Sync;
 struct Server {
     log: Mutex<Vec<Asked>>,
     answer: Box<Answers>,
+    /// Without a network: the server's name is not found.
+    offline: bool,
 }
 
 fn decode(s: &str) -> String {
@@ -61,7 +63,7 @@ fn decode(s: &str) -> String {
 
 impl Server {
     fn new(answer: impl Fn(&Asked, usize) -> Say + Send + Sync + 'static) -> Server {
-        Server { log: Mutex::new(Vec::new()), answer: Box::new(answer) }
+        Server { log: Mutex::new(Vec::new()), answer: Box::new(answer), offline: false }
     }
 
     /// The usual server: the account, the game, every picture.
@@ -121,6 +123,11 @@ fn transparent_png_bytes() -> Vec<u8> {
 }
 
 impl Net for Server {
+    fn resolves(&self, url: &str) -> bool {
+        assert_eq!(url, BASE);
+        !self.offline
+    }
+
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
         assert_eq!((method, token, json), ("GET", None, None));
         match self.ask(url) {
@@ -288,9 +295,9 @@ fn regions_follow_the_rom_then_world_us_europe() {
     assert_eq!(rom_regions("Tetris (World)"), ["wor"]);
     assert_eq!(rom_regions("Zelda (Germany)"), ["de"]);
     assert!(rom_regions("homebrew").is_empty());
-    let m = |kind: &str, region: &str| Media { kind: kind.into(), region: region.into(), format: "png".into() };
+    let m = |kind: &str, region: &str| Media { kind: kind.into(), region: region.into(), support: None, format: "png".into() };
     let medias = [m("box-2D", "jp"), m("box-2D", "us"), m("box-2D", "eu"), m("box-2D-back", "jp")];
-    let pick = |rom: &[String], stem: &str, face| pick_media(&medias, face, &region_order(rom, stem)).map(|m| m.region.clone());
+    let pick = |rom: &[String], stem: &str, face| pick_media(&medias, face, &region_order(rom, stem), 1).map(|m| m.region.clone());
     assert_eq!(pick(&[], "Game (Europe)", Face::Cover).as_deref(), Some("eu"), "the ROM's region first");
     assert_eq!(pick(&["jp".into()], "Game (Europe)", Face::Cover).as_deref(), Some("jp"), "what ScreenScraper says of the ROM beats the name");
     assert_eq!(pick(&[], "Game", Face::Cover).as_deref(), Some("us"), "no region: wor, then us");
@@ -350,13 +357,13 @@ fn the_index_keeps_what_was_found_and_forgets_a_changed_file() {
     let c = card("index");
     let id = Identity { crc: 0x36C0_8112, size: 4, alt: None, name: "a.gba".into() };
     let mut index = Index::default();
-    let medias = vec![Media { kind: "box-2D-back".into(), region: "eu".into(), format: "png".into() }];
-    index.set("a", &id, Entry::Found { game: 19512, system: 10, medias: medias.clone(), rom_regions: vec!["eu".into()], series: Series { families: vec!["Test Quest".into()], number: Some(2) } });
+    let medias = vec![Media { kind: "box-2D-back".into(), region: "eu".into(), support: None, format: "png".into() }];
+    index.set("a", &id, Entry::Found { game: 19512, system: 10, medias: medias.clone(), rom_regions: vec!["eu".into()], rom_support: RomSupport::Disc(0), series: Series { families: vec!["Test Quest".into()], number: Some(2) } });
     index.set("b", &id, Entry::Missing);
     index.save(&c.data, "gba").unwrap();
     let back = Index::load(&c.data, "gba");
     assert_eq!(back, index);
-    assert_eq!(back.get("a", &id), Some(&Entry::Found { game: 19512, system: 10, medias, rom_regions: vec!["eu".into()], series: Series { families: vec!["Test Quest".into()], number: Some(2) } }));
+    assert_eq!(back.get("a", &id), Some(&Entry::Found { game: 19512, system: 10, medias, rom_regions: vec!["eu".into()], rom_support: RomSupport::Disc(0), series: Series { families: vec!["Test Quest".into()], number: Some(2) } }));
     assert_eq!(back.get("a", &Identity { crc: 1, ..id.clone() }), None, "another file under the same name");
     assert_eq!(back.get("b", &id), Some(&Entry::Missing));
     forget(&c.data, "gba", Path::new("/roms/gba/b.gba"));
@@ -880,8 +887,8 @@ fn a_picture_answered_with_nomedia_is_not_asked_for_again() {
 #[test]
 fn a_european_rom_takes_the_uk_box_before_the_us_one() {
     let order = region_order(&["eu".to_string()], "Mario Kart DS (E)");
-    let medias = [Media { kind: "box-2D-side".into(), region: "us".into(), format: "png".into() }, Media { kind: "box-2D-side".into(), region: "uk".into(), format: "png".into() }];
-    assert_eq!(pick_media(&medias, Face::BoxSide, &order).map(|m| m.region.as_str()), Some("uk"));
+    let medias = [Media { kind: "box-2D-side".into(), region: "us".into(), support: None, format: "png".into() }, Media { kind: "box-2D-side".into(), region: "uk".into(), support: None, format: "png".into() }];
+    assert_eq!(pick_media(&medias, Face::BoxSide, &order, 1).map(|m| m.region.as_str()), Some("uk"));
 }
 
 /// The series shelf reads each known game's series from the index (`series_of`): ScreenScraper's `familles` (the main
@@ -907,7 +914,7 @@ fn a_games_series_is_kept_in_the_index_for_the_series_shelf() {
     std::fs::write(files.join("gba.tsv"), "Old Line (USA)\t0000ABCD\t64\t19512 us box-2D-side(us).png\nUnknown (USA)\t0000ABCE\t64\t-\n").unwrap();
     let mut index = Index::load(&c.data, "gba");
     assert!(matches!(index.get("Old Line (USA)", &Identity { crc: 0xABCD, size: 64, alt: None, name: String::new() }), Some(Entry::Found { series, .. }) if *series == Series::default()));
-    index.set("Metroid - Zero Mission (USA)", &Identity { crc: 1, size: 2, alt: None, name: String::new() }, Entry::Found { game: game.id, system: 0, medias: game.medias.clone(), rom_regions: Vec::new(), series: game.series.clone() });
+    index.set("Metroid - Zero Mission (USA)", &Identity { crc: 1, size: 2, alt: None, name: String::new() }, Entry::Found { game: game.id, system: 0, medias: game.medias.clone(), rom_regions: Vec::new(), rom_support: RomSupport::Disc(0), series: game.series.clone() });
     index.save(&c.data, "gba").unwrap();
     let series = series_of(&c.data, "gba");
     assert_eq!(series.len(), 1, "only games with a series: {series:?}");
@@ -1311,7 +1318,7 @@ fn known_game(c: &Card, requests: u32, day_at: u64) -> (String, PathBuf) {
     let game = c.game("gba", "A (USA).gba", &[1; 32]);
     let (g, _) = parse_game(FOUND.as_bytes()).unwrap();
     let mut index = Index::load(&c.data, "gba");
-    index.set("A (USA)", &identity("gba", &game.1, None).unwrap(), Entry::Found { game: g.id, system: g.system, medias: g.medias, rom_regions: g.rom_regions, series: g.series });
+    index.set("A (USA)", &identity("gba", &game.1, None).unwrap(), Entry::Found { game: g.id, system: g.system, medias: g.medias, rom_regions: g.rom_regions, rom_support: RomSupport::Disc(0), series: g.series });
     index.save(&c.data, "gba").unwrap();
     assert!(Ledger { day: french_day(day_at), requests, per_day: 10_000, ko_per_day: 1000, ..Ledger::default() }.save(&c.data, "guest"));
     game
@@ -1355,7 +1362,7 @@ fn a_days_end_is_on_the_card_before_the_next_request_can_be_booked() {
     let clock = FakeClock::default();
     let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
     client.keep_day(&c.data);
-    let r = client.download(12, 19512, Face::BoxSide, &Media { kind: "box-2D-side".into(), region: "us".into(), format: "png".into() }, &path(&c.data, Face::BoxSide, "gba", &game.1), &never);
+    let r = client.download(12, 19512, Face::BoxSide, &Media { kind: "box-2D-side".into(), region: "us".into(), support: None, format: "png".into() }, &path(&c.data, Face::BoxSide, "gba", &game.1), &never);
     assert_eq!(r, Err(Refusal::QuotaToday));
     assert_eq!(day_over(&c.data, None, now_unix()), Some(Refusal::QuotaToday), "written by the request itself");
     assert_eq!(book(&c.data, None, Booking::Ask, now_unix()), Err(NotBooked::Refused(Refusal::QuotaToday)), "the next booking sees it");
@@ -1385,7 +1392,7 @@ fn an_answer_the_card_refuses_holds_further_requests_back() {
     let clock = FakeClock::default();
     let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
     client.keep_day(&c.data);
-    let media = Media { kind: "box-2D-side".into(), region: "us".into(), format: "png".into() };
+    let media = Media { kind: "box-2D-side".into(), region: "us".into(), support: None, format: "png".into() };
     let dest = path(&c.data, Face::BoxSide, "gba", &game.1);
     assert_eq!(client.download(12, 19512, Face::BoxSide, &media, &dest, &never), Ok(Some(Got::Nothing)));
     let second = client.download(12, 19512, Face::BoxBack, &media, &path(&c.data, Face::BoxBack, "gba", &game.1), &never);
@@ -1428,7 +1435,7 @@ fn a_days_end_the_card_refused_stops_the_next_client_too() {
         eprintln!("skipped: this user writes into a read-only folder");
         return;
     }
-    let media = Media { kind: "box-2D-side".into(), region: "us".into(), format: "png".into() };
+    let media = Media { kind: "box-2D-side".into(), region: "us".into(), support: None, format: "png".into() };
     let dest = path(&c.data, Face::BoxSide, "gba", &game.1);
     {
         let d2 = dir.clone();
@@ -1854,7 +1861,7 @@ fn a_disc_picture_is_taken_by_type_then_region_and_a_numbered_one_only_without_a
         let mut body: Value = serde_json::from_str(FOUND).unwrap();
         body["response"]["jeu"]["medias"] = Value::Array(medias);
         let (game, _) = parse_game(body.to_string().as_bytes()).unwrap();
-        pick_media(&game.medias, face, &["us".to_string(), "eu".to_string()]).map(media_text)
+        pick_media(&game.medias, face, &["us".to_string(), "eu".to_string()], 1).map(media_text)
     };
     let (rom, jeu) = ("rom", "jeu");
     // The plain type first, whatever its region; then the lowest number; a region only orders those of one type.
@@ -2727,4 +2734,882 @@ fn mode_path_real_zip_cartridges_fetch_spines_and_skip_multi_game_zips() {
     assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "snes", &yoshi_zip)).is_some());
     assert!(crate::image::png_size(&path(&c.data, Face::BoxSide, "nds", &rune_zip)).is_some());
     assert!(!path(&c.data, Face::BoxSide, "snes", &multi_zip).exists(), "multi-game zip stays skipped");
+}
+
+// ---- sets of discs: pictures listed by number (`support`) -----------------------------------------------------------
+
+const SET_SERIAL_CNF: &str = "BOOT = cdrom:\\SLUS_005.94;1\r\n";
+
+/// A picture as `jeuInfos` lists it for one disc of a set: the number in `support` and at the end of its address.
+fn numbered(kind: &str, region: &str, n: u32) -> Value {
+    serde_json::json!({
+        "type": kind, "parent": "jeu", "region": region, "support": n.to_string(), "format": "png",
+        "url": format!("https://neoclone.screenscraper.fr/api2/mediaJeu.php?devid=x&systemeid=57&jeuid=19260&media={kind}({region})[{n}]"),
+    })
+}
+
+/// A `jeuInfos` answer for a game on two discs, each with its photo and its label scan.
+fn two_discs(system: u32, name: &str) -> String {
+    let mut body: Value = serde_json::from_str(&disc_found(system, "", name)).unwrap();
+    let jeu = &mut body["response"]["jeu"];
+    jeu["rom"]["romregions"] = "us".into();
+    let mut medias = vec![serde_json::json!({ "type": "box-2D-side", "parent": "jeu", "region": "us", "support": "", "format": "png" })];
+    for kind in ["support-2D", "support-texture"] {
+        medias.extend([numbered(kind, "us", 2), numbered(kind, "us", 1)]);
+    }
+    jeu["medias"] = Value::Array(medias);
+    body.to_string()
+}
+
+/// A round print of one colour as a palette PNG, clear around it.
+fn print_png(rgb: [u8; 3]) -> Vec<u8> {
+    let px: Vec<u8> = (0..64i32).flat_map(|y| (0..64i32).map(move |x| u8::from((x - 32).pow(2) + (y - 32).pow(2) <= 31 * 31))).collect();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, 64, 64);
+    enc.set_color(png::ColorType::Indexed);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_palette([[0; 3], rgb].concat());
+    enc.set_trns(vec![0, 255]);
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    out
+}
+
+const DISC_1: [u8; 3] = [208, 32, 32];
+const DISC_2: [u8; 3] = [32, 32, 208];
+
+/// `body` as the answer to a question by a game's id: that game, and nothing of a ROM. Any other question's as it is.
+fn by_id(body: String, a: &Asked) -> String {
+    let Some(id) = a.query.get("gameid") else { return body };
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    let jeu = body["response"]["jeu"].as_object_mut().unwrap();
+    jeu.insert("id".into(), id.as_str().into());
+    jeu.remove("rom");
+    body.to_string()
+}
+
+/// ScreenScraper for a game on two discs: disc 1's print is red, disc 2's blue, and a disc's picture asked for without
+/// its number is `NOMEDIA`.
+fn two_disc_server(system: u32, name: &'static str) -> Server {
+    Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, by_id(two_discs(system, name), a)),
+        _ => match a.query["media"].as_str() {
+            "support-2D(us)[1]" | "support-texture(us)[1]" => Say::Bytes(print_png(DISC_1)),
+            "support-2D(us)[2]" | "support-texture(us)[2]" => Say::Bytes(print_png(DISC_2)),
+            m if m.starts_with("support") => Say::Text("NOMEDIA"),
+            _ => Say::Png,
+        },
+    })
+}
+
+/// The colour in the middle of the upper half of the print the shelf's disc gets, as `(red, blue)`.
+fn printed(c: &Card, game: &(String, PathBuf)) -> Option<(u32, u32)> {
+    let target = crate::real_label::Target::of(&game.0, game.1.file_name()?.to_str()?)?;
+    let print = crate::real_label::make_best(&c.data, &game.0, &game.1, target)?;
+    let p = print.px[(print.h / 4 * print.w + print.w / 2) as usize];
+    Some((p >> 16 & 0xff, p & 0xff))
+}
+
+const LABELS: [Face; 2] = [Face::SupportTexture, Face::Support];
+
+fn is_disc_1(p: Option<(u32, u32)>) -> bool {
+    p.is_some_and(|(r, b)| r > 180 && b < 60)
+}
+
+fn is_disc_2(p: Option<(u32, u32)>) -> bool {
+    p.is_some_and(|(r, b)| b > 180 && r < 60)
+}
+
+/// Every way a set lies on the card, on every disc system, gets a printed disc: its own where the file is one disc, the
+/// first one's for a playlist, a single file of the whole set and a file that doesn't say.
+#[test]
+fn every_game_on_several_discs_gets_its_own_discs_print() {
+    let systems = [
+        "psx", "ps2", "psp", "saturn", "segacd", "dreamcast", "gamecube", "wii", "3do", "pcenginecd", "neogeocd", "amigacd32", "cdi", "xbox",
+    ];
+    for system in systems {
+        let id = system_id(system).unwrap();
+        let files = [
+            ("Two Discs (USA).m3u", true),
+            ("Two Discs (USA) (Disc 1).chd", true),
+            ("Two Discs (USA) (Disc 2).chd", false),
+            ("Two Discs (USA) (Disc 2).iso", false),
+            ("Two Discs [CD2].bin", false),
+            ("Two Discs (USA).pbp", true),
+        ];
+        for (file, first) in files {
+            let c = card(&format!("set-{system}"));
+            let game = disc(&c, system, file, if file.ends_with(".m3u") { b"Two Discs (USA) (Disc 1).chd\nTwo Discs (USA) (Disc 2).chd\n" } else { &[0; 4096] });
+            let server = two_disc_server(id, "Two Discs");
+            let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+            assert_eq!((r.found, r.pictures, r.ended), (1, 1, Ended::Done), "{system} {file}: {r:?} {:?}", server.media());
+            let print = printed(&c, &game);
+            assert!(if first { is_disc_1(print) } else { is_disc_2(print) }, "{system} {file}: {print:?} from {:?}", server.media());
+        }
+    }
+}
+
+/// The number survives a stopped run: the pictures fetched later from the index are asked for by it too.
+#[test]
+fn a_discs_number_is_kept_in_the_index() {
+    let c = card("set-index");
+    let game = disc(&c, "psx", "Two Discs (USA) (Disc 2).bin", &crate::disc_serial::test_image(SET_SERIAL_CNF, 2352));
+    let first = two_disc_server(57, "Two Discs");
+    run(&first, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    let later = two_disc_server(57, "Two Discs");
+    let r = run(&later, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+    assert_eq!((r.asked, r.pictures), (0, 1), "{:?}", later.endpoints());
+    assert!(is_disc_2(printed(&c, &game)), "{:?}", later.media());
+}
+
+/// Another game looked up earlier today: the day's limits are known, so a game in the index is not asked for again just
+/// to learn them.
+fn limits_known(c: &Card) {
+    let other = c.game("gba", "Test Quest (Europe).gba", &[7; 64]);
+    run(&Server::usual(), &FakeClock::default(), c, std::slice::from_ref(&other), &[Face::BoxSide], &never);
+}
+
+/// How an older version left a two-disc game: found, its disc pictures struck off after `NOMEDIA`, everything else there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// 1.0.1's line.
+    V101,
+    /// 1.0.0's: a playlist under its disc's own serial and size.
+    V100,
+}
+
+/// ScreenScraper's id of the game on the old lines.
+const OLD_GAME: u64 = 19260;
+
+/// The game `file` with the line an older version wrote, and the manual that version kept.
+fn left_behind(c: &Card, file: &str, left: Left) -> (String, PathBuf) {
+    let image = crate::disc_serial::test_image(SET_SERIAL_CNF, 2352);
+    let playlist = file.ends_with(".m3u");
+    if playlist {
+        disc(c, "psx", "Two Discs (USA) (Disc 1).bin", &image);
+    }
+    let game = disc(c, "psx", file, if playlist { b"Two Discs (USA) (Disc 1).bin\n" } else { &image });
+    let serial = crc32fast::hash(b"SLUS00594");
+    let crc = if playlist && left == Left::V101 { serial ^ 0x4D33_5531 } else { serial };
+    let stem = game.1.file_stem().unwrap().to_str().unwrap();
+    let line = format!("{stem}\t{crc:08X}\t{}\t{OLD_GAME}@57 us box-2D(us).png,box-2D-side(us).png,box-2D-back(us).png,manuel(us).pdf,maps(us).jpg\tTest Series\t2\n", image.len());
+    std::fs::create_dir_all(c.data.join(DIR)).unwrap();
+    std::fs::write(index_file(&c.data, "psx"), line).unwrap();
+    let pdf = crate::manual_pdf::tests::scans(&[(20, 20, [9, 9, 9]), (20, 20, [9, 9, 9])]);
+    manual::save_pages(&pdf, &manual::dir_of(&c.data, "psx", &game.1, "us")).unwrap();
+    crate::screenscraper_facts::save(&c.data, "psx", &game.1, &crate::screenscraper_facts::Facts { players: "1-2".into(), ..Default::default() });
+    game
+}
+
+/// Everything the older version knew is still there, read from the card again: the manual opens without a network, the
+/// series, the facts, and every picture that can still be fetched.
+fn nothing_lost(c: &Card, game: &(String, PathBuf), label: &str) {
+    let quiet = Server::new(|a, _| panic!("{} without a network", a.endpoint));
+    for lang in ["en", "de"] {
+        let opened = manual::open(&quiet, &c.data, "psx", &game.1, lang, false, &never, &|_| {});
+        assert!(matches!(&opened, manual::Opened::Pages(p) if p.len() == 2), "{label}: the manual, {lang}: {opened:?}");
+    }
+    let stem = game.1.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(series_of(&c.data, "psx").get(stem), Some(&(vec!["Test Series".to_string()], Some(2))), "{label}");
+    assert_eq!(crate::screenscraper_facts::load(&c.data, "psx", &game.1).unwrap().players, "1-2", "{label}");
+    assert_eq!(manual::map_available(&c.data, "psx", &game.1, "en").map(|(_, id, m)| (id, m.asked_as())), Some((OLD_GAME, "maps(us)".into())), "{label}");
+    let Some((_, _, Entry::Found { game: id, medias, .. })) = Index::load(&c.data, "psx").files.get(stem).cloned() else { panic!("{label}: the game is gone") };
+    assert_eq!(id, OLD_GAME, "{label}");
+    for kind in ["box-2D", "box-2D-side", "box-2D-back"] {
+        assert!(medias.iter().any(|m| m.kind == kind && m.region == "us"), "{label}: {kind} of {medias:?}");
+    }
+}
+
+fn lookups(server: &Server) -> Vec<Asked> {
+    server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").collect()
+}
+
+/// A clock `days` after now.
+fn days_on(days: u64) -> FakeClock {
+    let clock = FakeClock::default();
+    clock.unix.store(now_unix() + days * 86_400, std::sync::atomic::Ordering::SeqCst);
+    clock
+}
+
+const LEFT: [(&str, Left); 5] = [
+    ("Two Discs (USA).m3u", Left::V101),
+    ("Two Discs (USA).m3u", Left::V100),
+    ("Two Discs (USA) (Disc 2).bin", Left::V101),
+    ("Two Discs (USA) (Disc 1).bin", Left::V100),
+    ("Two Discs (USA).bin", Left::V101),
+];
+
+/// A set an older version left without its print gets it with one question by the id it knows, for a playlist and a single
+/// disc, from 1.0.0 and 1.0.1. The answer lists only the discs' pictures and a spine: nothing else is lost by it.
+#[test]
+fn a_set_an_older_version_left_without_its_print_gets_it_on_the_next_run() {
+    for (file, left) in LEFT {
+        let label = format!("{file} {left:?}");
+        let c = card("set-old-line");
+        let game = left_behind(&c, file, left);
+        nothing_lost(&c, &game, &format!("{label}, before"));
+        limits_known(&c);
+        let server = two_disc_server(57, "Two Discs");
+        let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+        assert_eq!((r.asked, r.pictures, r.ended), (1, 1, Ended::Done), "{label}: {r:?} {:?}", server.endpoints());
+        let asked = lookups(&server);
+        assert_eq!(asked.len(), 1, "{label}: {asked:?}");
+        assert_eq!((asked[0].query["gameid"].as_str(), asked[0].query["systemeid"].as_str()), ("19260", "57"), "{label}");
+        assert!(["serialnum", "romnom", "crc"].iter().all(|k| !asked[0].query.contains_key(*k)), "{label}: no search");
+        let print = printed(&c, &game);
+        assert!(if file.contains("(Disc 2)") { is_disc_2(print) } else { is_disc_1(print) }, "{label}: {print:?}");
+        nothing_lost(&c, &game, &label);
+        // A game whose print is there costs nothing.
+        let again = Server::new(|a, _| panic!("{} asked again", a.endpoint));
+        assert_eq!(run(&again, &days_on(1), &c, std::slice::from_ref(&game), &LABELS, &never).ended, Ended::Done);
+    }
+}
+
+/// Whatever comes back, an old line costs one look-up for good: every start is a new client, every run another day. The
+/// line goes on bringing the game's other pictures, and nothing it knew is lost.
+#[test]
+fn an_old_line_costs_one_look_up_whatever_the_answer() {
+    fn without_discs(a: &Asked, id: Option<&str>) -> Say {
+        let mut body: Value = serde_json::from_str(&by_id(two_discs(57, "Two Discs"), a)).unwrap();
+        body["response"]["jeu"]["medias"] = serde_json::json!([{ "type": "wheel", "parent": "jeu", "region": "us", "format": "png" }]);
+        if let Some(id) = id {
+            body["response"]["jeu"]["id"] = id.into();
+        }
+        Say::Json(200, body.to_string())
+    }
+    type Reply = Box<dyn Fn(&Asked) -> Say + Send + Sync>;
+    let answers: [(&str, fn() -> Reply); 11] = [
+        ("no disc picture", || Box::new(move |a| without_discs(a, None))),
+        ("another game", || Box::new(move |a| without_discs(a, Some("7")))),
+        ("404", || Box::new(|_| Say::Status(404))),
+        ("400", || Box::new(|_| Say::Status(400))),
+        ("a page", || Box::new(|_| Say::Json(200, "<html>busy</html>".into()))),
+        ("an empty answer", || Box::new(|_| Say::Json(200, "{}".into()))),
+        ("500", || Box::new(|_| Say::Status(500))),
+        ("silence", || Box::new(|_| Say::Silent)),
+        ("429", || Box::new(|_| Say::Status(429))),
+        ("430", || Box::new(|_| Say::Status(430))),
+        ("401", || Box::new(|_| Say::Status(401))),
+    ];
+    for (answer, reply) in answers {
+        for (file, left) in LEFT {
+            let label = format!("{answer}, {file} {left:?}");
+            let c = card("set-once");
+            let game = left_behind(&c, file, left);
+            limits_known(&c);
+            let mut sent = Vec::new();
+            for day in 0..4 {
+                let reply = reply();
+                let server = Server::new(move |a, _| match a.endpoint.as_str() {
+                    "ssuserInfos.php" => Say::Json(200, USER.into()),
+                    "jeuInfos.php" => reply(a),
+                    _ => Say::Png,
+                });
+                // The same day twice, then the next ones.
+                run(&server, &days_on(day / 2), &c, std::slice::from_ref(&game), &[Face::BoxBack, Face::SupportTexture, Face::Support], &never);
+                sent.push(lookups(&server).len());
+                nothing_lost(&c, &game, &label);
+                if day == 3 {
+                    assert!(server.endpoints().is_empty(), "{label}: nothing is left to ask: {:?}", server.endpoints());
+                }
+            }
+            assert_eq!(sent, [1, 0, 0, 0], "{label}");
+            assert!(path(&c.data, Face::BoxBack, "psx", &game.1).exists(), "{label}: its back came");
+        }
+    }
+}
+
+/// A picture a line lists without its number is asked for once after a failed look-up (a game on one disc has it so) and
+/// struck off when there is none.
+#[test]
+fn a_print_listed_without_a_number_still_comes_when_the_look_up_failed() {
+    for (label, picture) in [("one disc", true), ("a set", false)] {
+        let c = card("set-plain");
+        let game = left_behind(&c, "Two Discs (USA).bin", Left::V101);
+        let file = index_file(&c.data, "psx");
+        let text = std::fs::read_to_string(&file).unwrap().replace("manuel(us)", "support-2D(us).png,manuel(us)");
+        std::fs::write(&file, text).unwrap();
+        limits_known(&c);
+        let mut media = Vec::new();
+        for _ in 0..2 {
+            let server = Server::new(move |a, _| match a.endpoint.as_str() {
+                "ssuserInfos.php" => Say::Json(200, USER.into()),
+                "jeuInfos.php" => Say::Status(400),
+                _ if picture => Say::Bytes(print_png(DISC_1)),
+                _ => Say::Text("NOMEDIA"),
+            });
+            run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+            media.push(server.media());
+        }
+        assert_eq!(media, [vec!["support-2D(us)".to_string()], vec![]], "{label}");
+        assert_eq!(is_disc_1(printed(&c, &game)), picture, "{label}");
+    }
+}
+
+/// A picture an old line lists without its number gives way to the numbered ones the answer brings: under its plain name it
+/// would be asked for in vain. One of another region that is no disc's own stays.
+#[test]
+fn a_picture_noted_without_its_number_gives_way_to_the_numbered_ones() {
+    let c = card("set-plain-old");
+    let game = left_behind(&c, "Two Discs (USA) (Disc 1).bin", Left::V101);
+    let file = index_file(&c.data, "psx");
+    let text = std::fs::read_to_string(&file).unwrap().replace("manuel(us)", "support-2D(us).png,support-2D(wor).png,manuel(de).pdf,manuel(us)");
+    std::fs::write(&file, text).unwrap();
+    limits_known(&c);
+    let mut body: Value = serde_json::from_str(&two_discs(57, "Two Discs")).unwrap();
+    body["response"]["jeu"]["medias"].as_array_mut().unwrap().push(numbered("manuel", "us", 1));
+    let pictures = two_disc_server(57, "Two Discs");
+    let server = Server::new(move |a, n| if a.endpoint == "jeuInfos.php" { Say::Json(200, by_id(body.to_string(), a)) } else { (pictures.answer)(a, n) });
+    run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+    assert_eq!(server.media(), ["support-2D(us)[1]"]);
+    let manual = |lang: &str| manual::available(&c.data, "psx", &game.1, lang).unwrap().2.asked_as();
+    assert_eq!([manual("en"), manual("de")], ["manuel(us)[1]", "manuel(de)"]);
+    nothing_lost(&c, &game, "plain gives way");
+}
+
+/// While nothing goes to ScreenScraper the one look-up isn't used up: the day is over, this handheld's own count says so,
+/// half of the day's misses are spent, or there is no network. It goes when it can.
+#[test]
+fn an_old_lines_look_up_waits_while_nothing_may_go() {
+    let over = |f: fn(&mut Ledger)| move |c: &Card| assert!(note(&c.data, Some(&player()), now_unix(), f));
+    let day = |f: Box<dyn Fn(&Card)>| f;
+    let holds: [(&str, Box<dyn Fn(&Card)>); 5] = [
+        ("430 before", day(Box::new(over(|l| l.over = Some(Refusal::QuotaToday))))),
+        ("431 before", day(Box::new(over(|l| l.over = Some(Refusal::UnknownToday))))),
+        ("own count", day(Box::new(over(|l| l.requests = l.per_day)))),
+        ("half the misses", day(Box::new(over(|l| l.ko = l.ko_per_day / 2)))),
+        ("no network", day(Box::new(|_| {}))),
+    ];
+    for (hold, set) in holds {
+        for (file, left) in LEFT {
+            let label = format!("{hold}, {file} {left:?}");
+            let c = card("set-held");
+            let game = left_behind(&c, file, left);
+            limits_known(&c);
+            let line = std::fs::read_to_string(index_file(&c.data, "psx")).unwrap();
+            set(&c);
+            let mut server = two_disc_server(57, "Two Discs");
+            server.offline = hold == "no network";
+            for _ in 0..2 {
+                run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+            }
+            assert!(lookups(&server).is_empty(), "{label}");
+            assert_eq!(std::fs::read_to_string(index_file(&c.data, "psx")).unwrap(), line, "{label}: nothing is noted");
+            nothing_lost(&c, &game, &label);
+            let next = two_disc_server(57, "Two Discs");
+            run(&next, &days_on(1), &c, std::slice::from_ref(&game), &LABELS, &never);
+            assert_eq!(lookups(&next).len(), 1, "{label}: the next day");
+            assert!(printed(&c, &game).is_some(), "{label}");
+        }
+    }
+}
+
+/// Stopped anywhere (a game starts): either the look-up went and is noted, or neither; the print comes with the next run and
+/// one look-up in all.
+#[test]
+fn a_stop_never_uses_up_a_look_up_that_didnt_go() {
+    let (mut before, mut after) = (0, 0);
+    for at in 0..60 {
+        let c = card("set-stopped");
+        let game = left_behind(&c, "Two Discs (USA) (Disc 2).bin", Left::V101);
+        limits_known(&c);
+        let line = std::fs::read_to_string(index_file(&c.data, "psx")).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let stop = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= at;
+        let server = two_disc_server(57, "Two Discs");
+        let games = std::slice::from_ref(&game);
+        run(&server, &FakeClock::default(), &c, games, &LABELS, &stop);
+        let went = lookups(&server).len();
+        assert_eq!(std::fs::read_to_string(index_file(&c.data, "psx")).unwrap() != line, went == 1, "stopped at {at}");
+        if went == 1 { after += 1 } else { before += 1 }
+        let next = two_disc_server(57, "Two Discs");
+        run(&next, &FakeClock::default(), &c, games, &LABELS, &never);
+        assert_eq!(went + lookups(&next).len(), 1, "stopped at {at}");
+        assert!(is_disc_2(printed(&c, &game)), "stopped at {at}");
+    }
+    assert!(before > 3 && after > 3, "stopped before it went {before} times, after it {after} times");
+}
+
+/// The spines come first, on a handheld whose day's limit no answer has said yet. An account's own numbers say it and the
+/// known game is not asked for at all; a guest's question goes by the game's id, and a miss takes nothing away.
+#[test]
+fn a_known_game_survives_the_spines_pass_while_the_days_limit_is_unknown() {
+    for (file, left) in LEFT {
+        for (guest, answer) in [(false, 404), (true, 404), (true, 400), (true, 200)] {
+            let label = format!("{file} {left:?} guest {guest} {answer}");
+            let c = card("set-spines-first");
+            let game = left_behind(&c, file, left);
+            let server = Server::new(move |a, _| match a.endpoint.as_str() {
+                "ssuserInfos.php" => Say::Json(200, USER.into()),
+                "jeuInfos.php" if answer == 200 => Say::Json(200, "<html>".into()),
+                "jeuInfos.php" => Say::Status(answer),
+                _ => Say::Png,
+            });
+            let games = std::slice::from_ref(&game);
+            if guest {
+                guest_run(&server, &FakeClock::default(), &c, games, &[Face::BoxSide]);
+            } else {
+                run(&server, &FakeClock::default(), &c, games, &[Face::BoxSide], &never);
+                assert_eq!(server.media(), ["box-2D-side(us)"], "{label}: the spine comes at once");
+            }
+            let asked = lookups(&server);
+            assert_eq!(asked.len(), usize::from(guest), "{label}: {asked:?}");
+            assert!(asked.iter().all(|a| a.query["gameid"] == "19260"), "{label}: {asked:?}");
+            nothing_lost(&c, &game, &label);
+        }
+    }
+}
+
+/// A guest whose day's limit no answer has said: an old line costs one question by its id in all, over the spines' and the
+/// labels' pass, a new start and the next days, whatever came back. It doesn't hold the games behind it back, and once
+/// another game's answer says the limit its pictures come without a question of their own.
+#[test]
+fn a_guests_old_line_costs_one_look_up_while_the_days_limit_stays_unknown() {
+    let set_without_limits = |a: &Asked| {
+        let mut body: Value = serde_json::from_str(&by_id(two_discs(57, "Two Discs"), a)).unwrap();
+        body["response"].as_object_mut().unwrap().remove("ssuser");
+        Say::Json(200, body.to_string())
+    };
+    type Reply = fn(&Asked) -> Say;
+    let answers: [(&str, Reply); 6] = [
+        ("404", |_| Say::Status(404)),
+        ("400", |_| Say::Status(400)),
+        ("429", |_| Say::Status(429)),
+        ("a page", |_| Say::Json(200, "<html>busy</html>".into())),
+        ("silence", |_| Say::Silent),
+        ("the set, no limits", set_without_limits),
+    ];
+    let passes: [&[Face]; 2] = [&[Face::BoxSide], &LABELS];
+    for (answer, reply) in answers {
+        for (file, left) in LEFT {
+            let label = format!("{answer}, {file} {left:?}");
+            let c = card("set-guest-once");
+            let game = left_behind(&c, file, left);
+            let games = std::slice::from_ref(&game);
+            let mut sent = Vec::new();
+            // The first start, a second one the same day, and one on each of the next two days.
+            for day in [0, 0, 1, 2] {
+                let server = Server::new(move |a, _| if a.endpoint == "jeuInfos.php" { reply(a) } else { panic!("{} on a guess at the limit", a.endpoint) });
+                let clock = days_on(day);
+                let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+                for want in passes {
+                    let before = lookups(&server).len();
+                    run_until(&mut client, &c.data, games, want, &|_| {}, &never);
+                    sent.push(lookups(&server).len() - before);
+                }
+                assert!(!client.limit_known(), "{label}");
+                assert!(lookups(&server).iter().all(|a| a.query["gameid"] == "19260"), "{label}");
+                nothing_lost(&c, &game, &label);
+            }
+            assert_eq!(sent, [1, 0, 0, 0, 0, 0, 0, 0], "{label}");
+
+            // A new game behind it is still asked for, and its answer says the limit.
+            let both = [game.clone(), c.game("gba", "Test Quest (Europe).gba", &[7; 64])];
+            let server = Server::usual();
+            for want in passes {
+                guest_run(&server, &days_on(2), &c, &both, want);
+            }
+            guest_run(&server, &days_on(2), &c, &both, passes[0]);
+            assert!(lookups(&server).iter().all(|a| !a.query.contains_key("gameid")), "{label}: {:?}", lookups(&server));
+            assert_eq!(lookups(&server).len(), 1, "{label}: only the new game");
+            assert!(path(&c.data, Face::BoxSide, "psx", &game.1).exists(), "{label}: its spine came");
+            assert_eq!(existing(&c.data, Face::Support, "psx", &game.1).is_some(), answer == "the set, no limits", "{label}: its print");
+        }
+    }
+}
+
+/// Without a network a guest's old line keeps its one question, also while the limit is unknown.
+#[test]
+fn a_guests_one_look_up_waits_for_the_network() {
+    let c = card("set-guest-offline");
+    let game = left_behind(&c, "Two Discs (USA).m3u", Left::V100);
+    let games = std::slice::from_ref(&game);
+    let mut server = two_disc_server(57, "Two Discs");
+    server.offline = true;
+    for want in [&[Face::BoxSide][..], &LABELS] {
+        guest_run(&server, &FakeClock::default(), &c, games, want);
+    }
+    assert!(server.endpoints().is_empty(), "{:?}", server.endpoints());
+    server.offline = false;
+    guest_run(&server, &FakeClock::default(), &c, games, &LABELS);
+    guest_run(&server, &FakeClock::default(), &c, games, &LABELS);
+    assert_eq!(lookups(&server).len(), 1);
+    assert!(is_disc_1(printed(&c, &game)));
+}
+
+/// The day's file counts what went and nothing else: a stop between a booking and its request takes the booking back, for a
+/// new game, a known one's question and a picture, and so does a card that refuses the note of a one-time question.
+#[test]
+fn a_request_that_didnt_go_is_not_counted() {
+    for case in ["new game", "one look-up", "pictures"] {
+        let mut stopped_before_it_went = 0;
+        for at in 0..40 {
+            let c = card("unbooked");
+            let game = match case {
+                "new game" => c.game("gba", "A (USA).gba", &[1; 32]),
+                "one look-up" => left_behind(&c, "Two Discs (USA).m3u", Left::V100),
+                _ => known_game(&c, 0, now_unix()),
+            };
+            let server = Server::new(|a, _| if a.endpoint == "jeuInfos.php" { Say::Status(404) } else { Say::Png });
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let stop = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= at;
+            let clock = FakeClock::default();
+            let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+            run_until(&mut client, &c.data, std::slice::from_ref(&game), &[Face::BoxSide, Face::BoxBack], &|_| {}, &stop);
+            let went = server.asked().len() as u32;
+            let day = Ledger::load(&c.data, "guest", now_unix()).unwrap();
+            assert_eq!(day.requests, went, "{case}, stopped at {at}");
+            assert_eq!(day.probes, if case == "pictures" { 0 } else { went }, "{case}, stopped at {at}");
+            assert_eq!(day.games, if case == "new game" { went } else { 0 }, "{case}, stopped at {at}");
+            assert_eq!(client.ledger, day, "{case}, stopped at {at}: the client counts the same");
+            stopped_before_it_went += usize::from(went == 0);
+        }
+        assert!((3..40).contains(&stopped_before_it_went), "{case}: {stopped_before_it_went}");
+    }
+
+    let c = card("unnoted");
+    let server = Server::new(|a, _| panic!("{} without its note", a.endpoint));
+    let clock = FakeClock::default();
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+    client.keep_day(&c.data);
+    assert_eq!(client.game_by_id(57, OLD_GAME, Some(&mut || false), &never), Ok(Some(Reply::Held)));
+    assert_eq!(Ledger::load(&c.data, "guest", now_unix()).unwrap().requests, 0);
+}
+
+/// An answer by the id in English, for the USA and with one series adds to a German game's facts and its two series; the
+/// other languages and regions stay, read from the card again.
+#[test]
+fn an_answer_in_one_language_and_region_adds_to_what_was_known() {
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    for (family, series) in [("Side Series", vec!["Test Series", "Side Series"]), ("New Series", vec!["Test Series", "Side Series", "New Series"])] {
+        let c = card("set-partial");
+        let game = left_behind(&c, "Two Discs (USA).m3u", Left::V100);
+        let file = index_file(&c.data, "psx");
+        let text = std::fs::read_to_string(&file).unwrap().replace("Test Series", "Test Series;Side Series");
+        std::fs::write(&file, text).unwrap();
+        crate::screenscraper_facts::save(&c.data, "psx", &game.1, &crate::screenscraper_facts::Facts {
+            synopsis: pairs(&[("de", "Ein Spiel."), ("en", "An old text.")]),
+            genre: pairs(&[("de", "Rollenspiel")]),
+            released: vec![("eu".into(), 1999), ("us".into(), 1990)],
+            ..Default::default()
+        });
+        limits_known(&c);
+        let mut body: Value = serde_json::from_str(&two_discs(57, "Two Discs")).unwrap();
+        let jeu = body["response"]["jeu"].as_object_mut().unwrap();
+        jeu.insert("synopsis".into(), serde_json::json!([{ "langue": "en", "text": "A new text." }]));
+        jeu.insert("genres".into(), serde_json::json!([{ "principale": "1", "noms": [{ "langue": "en", "text": "Role playing" }] }]));
+        jeu.insert("dates".into(), serde_json::json!([{ "region": "us", "text": "1998-10-21" }]));
+        jeu.insert("familles".into(), serde_json::json!([{ "principale": "1", "noms": [{ "langue": "en", "text": family }] }]));
+        let pictures = two_disc_server(57, "Two Discs");
+        let server = Server::new(move |a, n| if a.endpoint == "jeuInfos.php" { Say::Json(200, by_id(body.to_string(), a)) } else { (pictures.answer)(a, n) });
+        run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+        assert_eq!(lookups(&server).len(), 1);
+        let f = crate::screenscraper_facts::load(&c.data, "psx", &game.1).unwrap();
+        assert_eq!((f.text_in("de"), f.text_in("en")), (Some("Ein Spiel."), Some("A new text.")));
+        assert_eq!((f.genre_in("de"), f.genre_in("en")), (Some("Rollenspiel"), Some("Role playing")));
+        assert_eq!((f.year_for("Two Discs (Europe)"), f.year_for("Two Discs (USA)")), (Some(1999), Some(1998)));
+        assert_eq!((f.synopsis.len(), f.genre.len(), f.released.len()), (2, 2, 2), "nothing twice: {f:?}");
+        assert_eq!(series_of(&c.data, "psx")["Two Discs (USA)"], (series.iter().map(|s| s.to_string()).collect(), Some(2)));
+    }
+}
+
+/// A game starts, or an update takes the card, while the answer to an id is on its way: the job may not read the card any
+/// more, so the facts that are there stay as they are, read from the card again, and the question is not sent twice.
+/// Either has let go again at once, which stops the job for good all the same: a pause held longer would stop the runs of
+/// the tests beside this one too.
+#[test]
+fn an_answer_that_comes_after_the_card_was_taken_leaves_the_facts_alone() {
+    use crate::background_io::{cancelled, job, pause_for_update, set_game_on};
+    let _lock = crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    type Take = fn();
+    let takes: [(&str, Take); 2] = [
+        ("a game", || {
+            set_game_on(true);
+            set_game_on(false);
+        }),
+        ("an update", || drop(pause_for_update())),
+    ];
+    for (label, take) in takes {
+        let c = card("set-card-taken");
+        let game = left_behind(&c, "Two Discs (USA).m3u", Left::V100);
+        let known = crate::screenscraper_facts::Facts {
+            synopsis: vec![("de".into(), "Ein Spiel.".into()), ("en".into(), "An old text.".into())],
+            genre: vec![("de".into(), "Rollenspiel".into())],
+            released: vec![("eu".into(), 1999), ("us".into(), 1990)],
+            ..Default::default()
+        };
+        crate::screenscraper_facts::save(&c.data, "psx", &game.1, &known);
+        limits_known(&c);
+        let mut body: Value = serde_json::from_str(&two_discs(57, "Two Discs")).unwrap();
+        let jeu = body["response"]["jeu"].as_object_mut().unwrap();
+        jeu.insert("synopsis".into(), serde_json::json!([{ "langue": "en", "text": "A new text." }]));
+        jeu.insert("dates".into(), serde_json::json!([{ "region": "us", "text": "1998-10-21" }]));
+        let server = Server::new(move |a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" => {
+                take();
+                Say::Json(200, by_id(body.to_string(), a))
+            }
+            other => panic!("{other} after the card was taken"),
+        });
+        let games = std::slice::from_ref(&game);
+        let mut ended = None;
+        let whole = job(|| ended = Some(run(&server, &FakeClock::default(), &c, games, &LABELS, &cancelled).ended));
+        assert_eq!((whole, ended), (None, Some(Ended::Stopped)), "{label}");
+        assert_eq!(lookups(&server).len(), 1, "{label}: the question had gone");
+        assert_eq!(crate::screenscraper_facts::load(&c.data, "psx", &game.1), Some(known), "{label}");
+
+        // The next run fetches the pictures that answer named, and asks nothing again.
+        let server = two_disc_server(57, "Two Discs");
+        run(&server, &FakeClock::default(), &c, games, &LABELS, &never);
+        assert!(lookups(&server).is_empty(), "{label}: {:?}", lookups(&server));
+        assert!(is_disc_1(printed(&c, &game)), "{label}");
+    }
+}
+
+/// A series an answer or an older line names twice is on the line once.
+#[test]
+fn a_series_named_twice_is_kept_once() {
+    let series = |names: &[&str]| Series { families: names.iter().map(|n| n.to_string()).collect(), number: None };
+    let old = Entry::Found { game: 7, system: 57, medias: Vec::new(), rom_regions: Vec::new(), rom_support: RomSupport::Unnumbered, series: series(&["A", "B", "A"]) };
+    let families = |e: &Entry| match e {
+        Entry::Found { series, .. } => series.families.clone(),
+        Entry::Missing => panic!("known"),
+    };
+    let new = Game { id: 7, series: series(&["C", "B", "C"]), ..Game::default() };
+    assert_eq!(families(&refreshed(&old, new, Vec::new())), ["A", "B", "C"]);
+
+    let family = |name: &str| serde_json::json!({ "principale": "0", "noms": [{ "langue": "en", "text": name }] });
+    let list = serde_json::json!([family("A"), family("B"), family("A")]);
+    assert_eq!(named(Some(&list)), ["A", "B"], "an answer");
+
+    let c = card("series-twice");
+    let mut index = Index::default();
+    index.set("Game", &Identity { crc: 1, size: 2, alt: None, name: "Game.bin".into() }, old);
+    index.save(&c.data, "psx").unwrap();
+    assert_eq!(series_of(&c.data, "psx")["Game"].0, ["A", "B"], "a line on the card");
+}
+
+/// 1.0.0's line stands for a playlist only as long as its disc has the same serial and size.
+#[test]
+fn an_old_playlists_line_is_not_taken_for_another_disc() {
+    let c = card("playlist-changed");
+    let game = left_behind(&c, "Two Discs (USA).m3u", Left::V100);
+    limits_known(&c);
+    disc(&c, "psx", "Two Discs (USA) (Disc 1).bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Status(404),
+        other => panic!("{other} of another disc"),
+    });
+    run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    assert_eq!(lookups(&server)[0].query["serialnum"], "SLES-55673", "looked up as the disc it is now");
+}
+
+/// Found by its name while its serial couldn't be read, and not found with it later: what was known stays.
+#[test]
+fn a_serial_read_later_that_finds_nothing_takes_nothing_away() {
+    for (file, mark) in [("Two Discs (USA).m3u", 0u32), ("Two Discs (USA).m3u", 0x4D33_5531), ("Two Discs (USA).bin", 0)] {
+        let label = format!("{file} {mark:08X}");
+        let c = card("serial-later");
+        let game = left_behind(&c, file, Left::V101);
+        let index = index_file(&c.data, "psx");
+        let text = std::fs::read_to_string(&index).unwrap();
+        let mut columns: Vec<String> = text.split('\t').map(str::to_string).collect();
+        columns[1] = format!("{mark:08X}");
+        std::fs::write(&index, columns.join("\t")).unwrap();
+        limits_known(&c);
+        let server = Server::new(|a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" => Say::Status(404),
+            _ => Say::Png,
+        });
+        run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+        assert!(!lookups(&server).is_empty(), "{label}: asked for by its serial");
+        nothing_lost(&c, &game, &label);
+        let again = Server::new(|a, _| panic!("{} asked again", a.endpoint));
+        run(&again, &days_on(1), &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    }
+}
+
+/// A title alone may find another region's ROM: the region the file names itself decides then, in its name, a playlist's
+/// first disc's or the list's. A file that names none goes by the answer.
+#[test]
+fn a_title_alone_doesnt_change_the_files_region() {
+    let set = |rom_region: &str| {
+        let mut body: Value = serde_json::from_str(&two_discs(57, "Two Discs")).unwrap();
+        let jeu = &mut body["response"]["jeu"];
+        jeu["rom"]["romregions"] = rom_region.into();
+        jeu["medias"] = ["jp", "us", "eu"].iter().flat_map(|r| [1, 2].map(|n| numbered("support-2D", r, n))).collect();
+        body.to_string()
+    };
+    for (file, said, want) in [
+        ("Two Discs (USA) (Disc 2).chd", "jp", "support-2D(us)[2]"),
+        ("Two Discs (Japan) (Disc 2).chd", "us", "support-2D(jp)[2]"),
+        ("Two Discs (Europe) (Disc 1).chd", "us,jp", "support-2D(eu)[1]"),
+        ("Two Discs (Disc 2).chd", "jp", "support-2D(jp)[2]"),
+        ("Two Discs.m3u", "jp", "support-2D(us)[1]"),
+    ] {
+        let c = card("title-region");
+        let game = disc(&c, "psx", file, if file.ends_with(".m3u") { b"Two Discs (USA) (Disc 1).chd\n" } else { &[0; 4096] });
+        let body = set(said);
+        let server = Server::new(move |a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" => Say::Json(200, body.clone()),
+            _ => Say::Png,
+        });
+        run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+        assert_eq!(server.media(), [want], "{file}, a ROM of {said}");
+    }
+}
+
+/// A file named by its serial is the disc the Redump list says; one that says nothing is the disc ScreenScraper says, but
+/// only when the answer is about the very file (name and size), not about a game of the same title.
+#[test]
+fn a_disc_that_doesnt_say_its_number_goes_by_the_list_or_the_very_file() {
+    let image = crate::disc_serial::test_image(SET_SERIAL_CNF, 2352);
+    let c = card("disc-2-list");
+    let game = disc(&c, "psx", "SLUS_005.94.bin", &image);
+    let list = c.data.join("identify").join(format!("{}.serials.tsv", crate::disc_serial::dat("psx").unwrap()));
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(&list, "SLUS00594\tTwo Discs (USA) (Disc 2)\n").unwrap();
+    let server = two_disc_server(57, "Two Discs");
+    run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+    assert!(is_disc_2(printed(&c, &game)), "the list: {:?}", server.media());
+
+    for (label, size, second) in [("the very file", 4096, true), ("only its title", 1000, false)] {
+        let c = card("disc-2-rom");
+        let game = disc(&c, "psx", "Two Discs (USA).bin", &[0; 4096]);
+        let mut body: Value = serde_json::from_str(&two_discs(57, "Two Discs")).unwrap();
+        let rom = &mut body["response"]["jeu"]["rom"];
+        rom["romfilename"] = "Two Discs (USA).bin".into();
+        rom["romsize"] = size.to_string().into();
+        rom["romnumsupport"] = "2".into();
+        let pictures = two_disc_server(57, "Two Discs");
+        let server = Server::new(move |a, n| if a.endpoint == "jeuInfos.php" { Say::Json(200, body.to_string()) } else { (pictures.answer)(a, n) });
+        run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+        let print = printed(&c, &game);
+        assert!(if second { is_disc_2(print) } else { is_disc_1(print) }, "{label}: {:?}", server.media());
+        // The same from the index.
+        std::fs::remove_file(path(&c.data, Face::Support, "psx", &game.1)).unwrap();
+        run(&two_disc_server(57, "Two Discs"), &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+        assert_eq!(is_disc_2(printed(&c, &game)), second, "{label}, from the index");
+    }
+}
+
+/// A cartridge's or an arcade set's number in a set comes from ScreenScraper only when its ROM has the file's checksum: a
+/// set found by its name alone, or an answer about another ROM, doesn't say it.
+#[test]
+fn a_roms_number_in_its_set_needs_the_files_checksum() {
+    let crc = crc32fast::hash(b"Game.gbabytes");
+    for (system, file, romcrc, want) in [
+        ("gba", "Game.gba", crc, "support-texture(us)[2]"),
+        ("gba", "Game.gba", crc ^ 1, "support-texture(us)[1]"),
+        ("cps2", "sf2ce.zip", 0, "support-texture(us)[1]"),
+    ] {
+        let c = card("rom-number");
+        let game = c.game(system, file, b"bytes");
+        let mut body: Value = serde_json::from_str(&two_discs(system_id(system).unwrap(), "Game")).unwrap();
+        body["response"]["jeu"]["rom"]["romcrc"] = format!("{romcrc:08X}").into();
+        body["response"]["jeu"]["rom"]["romnumsupport"] = "2".into();
+        let server = Server::new(move |a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            "jeuInfos.php" => Say::Json(200, body.to_string()),
+            _ => Say::Png,
+        });
+        run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::SupportTexture], &never);
+        assert_eq!(server.media(), [want], "{system} {file} {romcrc:08X}");
+    }
+}
+
+/// "(CD-i)" in a name is the console, not a ninth disc.
+#[test]
+fn a_cd_i_game_is_its_first_disc() {
+    let c = card("cd-i");
+    let game = disc(&c, "cdi", "Two Discs (CD-i).chd", &[0; 4096]);
+    let mut body: Value = serde_json::from_str(&two_discs(system_id("cdi").unwrap(), "Two Discs")).unwrap();
+    body["response"]["jeu"]["medias"] = [9, 2, 1].map(|n| numbered("support-2D", "us", n)).into_iter().collect();
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, body.to_string()),
+        _ => Say::Png,
+    });
+    run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &[Face::Support], &never);
+    assert_eq!(server.media(), ["support-2D(us)[1]"]);
+}
+
+/// The discs of a set in a folder picked on Android (nothing of them can be read here, only their names and sizes): each
+/// gets its own print, a playlist the first one's; a line an older version left there is asked for once by its id.
+#[test]
+fn a_sets_discs_in_a_picked_folder_get_their_own_prints() {
+    let docs = [
+        ("psx/Two Discs (USA) (Disc 1).chd", 400_000_000, true),
+        ("psx/Two Discs (USA) (Disc 2).chd", 410_000_000, false),
+        ("psx/Two Discs (USA) (Disc 2).bin", 420_000_000, false),
+        ("psx/Two Discs (USA).m3u", 80, true),
+    ];
+    for old in [false, true] {
+        let (c, _guard, mirror) = saf_card("saf-set", &docs.map(|(p, size, _)| (p, size)));
+        for (doc, size, first) in docs {
+            let game = ("psx".to_string(), mirror.join(doc));
+            let _ = std::fs::remove_dir_all(c.data.join("supports"));
+            let _ = std::fs::remove_file(index_file(&c.data, "psx"));
+            if old {
+                limits_known(&c);
+                let stem = game.1.file_stem().unwrap().to_str().unwrap();
+                std::fs::write(index_file(&c.data, "psx"), format!("{stem}\t00000000\t{size}\t{OLD_GAME}@57 us box-2D-side(us).png,manuel(us).pdf\n")).unwrap();
+            }
+            let server = two_disc_server(57, "Two Discs");
+            let r = run(&server, &FakeClock::default(), &c, std::slice::from_ref(&game), &LABELS, &never);
+            assert_eq!((r.found, r.pictures, lookups(&server).len()), (1, 1, 1), "{doc}, old {old}: {r:?}");
+            assert_eq!(lookups(&server)[0].query.contains_key("gameid"), old, "{doc}");
+            let print = printed(&c, &game);
+            assert!(if first { is_disc_1(print) } else { is_disc_2(print) }, "{doc}, old {old}: {:?}", server.media());
+            assert_eq!(manual::listed(&c.data, "psx").len(), usize::from(old), "{doc}: its manual stays listed");
+        }
+    }
+}
+
+/// The right disc's picture counts before the type it is listed under, and the plain type before a numbered one.
+#[test]
+fn a_disc_listed_only_under_a_numbered_type_gets_that_one() {
+    let m = |kind: &str, region: &str| Media { kind: kind.into(), region: region.into(), support: None, format: "png".into() };
+    let medias = [m("support-2D", "jp"), m("support-2D-1", "us"), m("support-2D-2", "us")];
+    let pick = |disc: u32| pick_media(&medias, Face::Support, &["us".to_string()], disc).map(Media::asked_as).unwrap();
+    assert_eq!([1, 2, 3].map(pick), ["support-2D(jp)", "support-2D-2(us)", "support-2D(jp)"]);
+}
+
+/// Which medium a picture is of comes from `support`, else from its address, for every type of picture.
+#[test]
+fn a_pictures_number_is_read_from_its_field_or_its_address() {
+    let read = |media: Value| {
+        let mut body: Value = serde_json::from_str(FOUND).unwrap();
+        body["response"]["jeu"]["medias"] = Value::Array(vec![media]);
+        parse_game(body.to_string().as_bytes()).unwrap().0.medias[0].asked_as()
+    };
+    let with = |support: Value, url: &str| serde_json::json!({ "type": "support-2D", "parent": "jeu", "region": "us", "support": support, "url": url, "format": "png" });
+    assert_eq!(read(numbered("support-2D", "us", 2)), "support-2D(us)[2]");
+    assert_eq!(read(with(3.into(), "")), "support-2D(us)[3]", "a plain number");
+    assert_eq!(read(with("".into(), "https://x/mediaJeu.php?media=support-2D(us)[2]&jeuid=1")), "support-2D(us)[2]");
+    assert_eq!(read(with(Value::Null, "https://x/mediaJeu.php?jeuid=1&media=support-2D(us)%5B2%5D")), "support-2D(us)[2]");
+    for single in ["", "https://x/mediaJeu.php?media=support-2D(us)"] {
+        assert_eq!(read(with("".into(), single)), "support-2D(us)");
+        assert_eq!(read(with("0".into(), single)), "support-2D(us)");
+    }
+    assert_eq!(read(numbered("box-2D", "eu", 1)), "box-2D(eu)[1]", "not only the disc's own");
+    assert_eq!(read(numbered("support-texture", "", 1)), "support-texture[1]", "no region");
+}
+
+/// The disc's own picture first, then the player's region, then the one without a number, then the lowest.
+#[test]
+fn the_picture_of_the_right_disc_is_taken_before_the_right_region() {
+    let m = |region: &str, support: Option<u32>| Media { kind: "support-2D".into(), region: region.into(), support, format: "png".into() };
+    let order = ["us".to_string(), "eu".to_string()];
+    let pick = |medias: &[Media], disc: u32| pick_media(medias, Face::Support, &order, disc).map(Media::asked_as).unwrap();
+    let set = [m("eu", Some(1)), m("us", Some(3)), m("us", Some(2)), m("us", Some(1)), m("eu", Some(4))];
+    assert_eq!([1, 2, 3, 4].map(|d| pick(&set, d)), ["support-2D(us)[1]", "support-2D(us)[2]", "support-2D(us)[3]", "support-2D(eu)[4]"]);
+    assert_eq!(pick(&set, 5), "support-2D(us)[1]", "no picture of that disc: the first one's");
+    let mixed = [m("us", Some(1)), m("us", None), m("us", Some(2))];
+    assert_eq!([1, 2, 3].map(|d| pick(&mixed, d)), ["support-2D(us)", "support-2D(us)[2]", "support-2D(us)"]);
+    assert_eq!(pick(&[m("jp", None), m("us", Some(1))], 1), "support-2D(us)[1]", "the player's region before another's");
 }

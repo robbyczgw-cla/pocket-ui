@@ -72,7 +72,7 @@ pub(crate) fn run(mut event_loop: EventLoop<UserEvent>, app: &mut App) {
     let (lines, end) = script.unwrap_or_default();
     // Ordinary running until the first frame is on screen (the window, the library, the covers).
     let started = std::time::Instant::now();
-    while !app.drew_first && started.elapsed() < FIRST_FRAME_AT_LATEST {
+    while !app.start_work.settled() && started.elapsed() < FIRST_FRAME_AT_LATEST {
         if let PumpStatus::Exit(_) = event_loop.pump_app_events(Some(Duration::from_millis(10)), app) {
             return;
         }

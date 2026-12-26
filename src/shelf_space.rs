@@ -52,9 +52,10 @@ impl ShelfSpace {
         let limit = v["limit"].as_u64().map(|n| n.clamp(1, MOST as u64) as u32);
         let shelf: Vec<PathBuf> = v["shelf"].as_array().map(|a| a.iter().filter_map(|p| p.as_str()).map(PathBuf::from).collect()).unwrap_or_default();
         let mut s = ShelfSpace { limit, shelf, index: HashSet::new() };
-        // A hand-edited file may name a game twice: keep the first, as `switch_on` would.
+        // A hand-edited file may name a game twice (keep the first) or more games than a shelf can have places (keep the
+        // first `MOST`), as `switch_on` would.
         let mut seen = HashSet::new();
-        s.shelf.retain(|p| seen.insert(p.clone()));
+        s.shelf.retain(|p| seen.len() < MOST as usize && seen.insert(p.clone()));
         s.index = seen;
         s
     }
@@ -291,6 +292,25 @@ mod tests {
         let read = ShelfSpace::load(&dir);
         assert_eq!(read.shelf, [p("a"), p("b")]);
         assert!(read.on_shelf(&p("b")) && !read.on_shelf(&p("c")));
+    }
+
+    /// A file with more games than a shelf can have places (edited by hand, brought over from another device): the first
+    /// `MOST` stand on the shelf, each once, the rest are in the crate; off, all of the kept ones wait for the next time.
+    #[test]
+    fn a_file_with_too_many_games_fills_the_shelf_and_no_more() {
+        let d = crate::testutil::TestDir::new("shelf-space-too-many");
+        let mut games: Vec<String> = (0..2_000).map(|i| format!("/roms/snes/Game {i:04}.sfc")).collect();
+        games.insert(1, games[0].clone());
+        for limit in [serde_json::json!(500), serde_json::json!(10), serde_json::Value::Null] {
+            std::fs::write(d.join(FILE), serde_json::json!({"limit": limit, "shelf": games}).to_string()).unwrap();
+            let mut s = ShelfSpace::load(&d);
+            assert_eq!(s.shelf.len(), MOST as usize, "limit {limit}");
+            assert_eq!((s.shelf[0].to_str(), s.shelf[499].to_str()), (Some("/roms/snes/Game 0000.sfc"), Some("/roms/snes/Game 0499.sfc")), "the first ones, in their order");
+            s.limit = Some(MOST);
+            assert_eq!(s.free(), 0);
+            assert!(s.shelf.iter().all(|g| s.on_shelf(g)));
+            assert!(!s.on_shelf(Path::new("/roms/snes/Game 0500.sfc")) && !s.on_shelf(Path::new("/roms/snes/Game 1999.sfc")));
+        }
     }
 
     /// The read of shelf_space.json against every damaged form of a valid file (`file_faults`: missing, empty, cut short,

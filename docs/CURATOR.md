@@ -199,7 +199,7 @@ The profile is recomputed in the background after each session.
     - X saves the Lens as a smart shelf, with a suggested name such as "GBA · Action · short". The name is stored in
       English. While it is still the Lens's suggestion for the shelf's own filters, its plate, title, case and spine
       show it in the interface's language; a name the player typed is painted as typed (`lens::shelf_shown_name`).
-    - Y clears the facet.
+    - Y clears the facet on its release; held for half a second it clears every facet (`curator_page::ClearKey`).
     - B goes back.
 - **Game card (X).**
   - An **Echoes** row with the top 3 inline. A opens the full list of 12, each with a cover and
@@ -602,7 +602,7 @@ scripts/curator-shots.sh            # every screen, dark and light, into screens
 
 States: `home[:<look>[:<row>]]` (Home on the Curator row, or `favorites`, the first pinned `shelf` or `sticker`, `nofavs`: a
 Favorites row with no games; covers are decoded on the spot), `hub[:<look>:<row>]` (in that look on that row, 0 the Lens), `options[:<keys>]` (`options:da`: the
-shelf's order), `shelf:<i>`, `lens[:<keys>]` (`S` SELECT, the order sheet; `s` START), `save[:<keys>]`, `ready[:lens]` (before the
+shelf's order), `shelf:<i>`, `lens[:<keys>]` (`S` SELECT, the order sheet; `s` START; `Y` a held Y), `save[:<keys>]`, `ready[:lens]` (before the
 index), `card:<system>:<name>[:<downs>|:<keys>]` (keys `y d r l`: `card:ps2:revenge:yddddrr` is the picker on My rating; `f` and `c` make the open card's rows again as a new index and the sync conflicts' scan do),
 `justplay-card[:<seed>[:<n>]]` and `justplay-card:empty` (Just Play's card with a fixed seed, `n` more picks; before the index), `echoes:…`, `versions:…`, `stickers:…`, `settings[:<row>]`, and since
 Curator 2 `cabinet:<keys>` (the Cabinet look

@@ -124,9 +124,9 @@ pub struct Renderer {
     gl: glow::Context,
     texture: glow::Texture,
     programs: Programs,
-    /// (width, height, pixel format) of the texture's current storage; width 0 until a frame came.
+    /// (width, height, pixel format) of the current frame; width 0 until a frame came.
     tex_size: (u32, u32, u32),
-    /// What `texture` itself has storage for: `tex_size` without a directly bound texture.
+    /// What `texture` itself has storage for: `tex_size` unless a hardware texture is bound directly.
     storage: (u32, u32, u32),
     swizzle: i32,
     /// The texture's (magnification, minification) filters as last set.
@@ -1455,10 +1455,10 @@ mod tests {
                 ],
                 "copy_texture must invalidate before blit (ext={expect_ext})"
             );
-            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a copied texture stays attached, and its memory with it");
+            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a copied texture stays attached to the read framebuffer, and its memory with it");
             READ_FROM.store(u32::MAX, Ordering::Relaxed);
             assert!(renderer.read_frame().is_some());
-            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a texture read back stays attached");
+            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a texture read back stays attached to the read framebuffer");
             LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
             // 2. render_offscreen_over discards the offscreen color buffer after read_pixels.

@@ -59,7 +59,7 @@ static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 struct HistoryGuard {
     _mem: MutexGuard<'static, ()>,
     #[cfg(unix)]
-    _flock: fs::File,
+    _flock: crate::fsutil::FlockGuard,
 }
 
 fn history_lock_path(history_root: &Path) -> PathBuf {
@@ -74,17 +74,12 @@ fn lock_history(history_root: &Path) -> io::Result<HistoryGuard> {
     let mem = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
     let flock = {
-        use std::os::unix::io::AsRawFd;
         let lock_path = history_lock_path(history_root);
         if let Some(parent) = lock_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
         let f = fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path)?;
-        // SAFETY: `f` owns a valid open file descriptor; `LOCK_EX` is released automatically on drop.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        f
+        crate::fsutil::FlockGuard::wait(f)?
     };
     Ok(HistoryGuard {
         _mem: mem,
@@ -3165,6 +3160,20 @@ mod tests {
             min_free_bytes: 0,
             periodic_cooldown_secs: PERIODIC_COOLDOWN_SECS,
         }
+    }
+
+    /// Another process gets a history's lock as soon as this one's work is done.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_historys_lock_ends_with_the_work() {
+        let d = TestDir::new("hist-lock");
+        let held = lock_history(&d).unwrap();
+        let inherited = held._flock.try_clone().unwrap();
+        assert!(!crate::testutil::lock_is_free(&history_lock_path(&d)));
+        drop(held);
+        assert!(crate::testutil::lock_is_free(&history_lock_path(&d)));
+        drop(inherited);
+        let _ = fs::remove_file(history_lock_path(&d));
     }
 
     #[test]

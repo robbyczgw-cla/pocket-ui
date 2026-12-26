@@ -1092,6 +1092,7 @@ Save changes	保存更改
 Which emulator plays this game. Save states don't carry over to another one.	选择运行此游戏的模拟器。不同模拟器之间的即时存档不互通。
 Which emulator plays this console's games. Save states don't carry over to another one.	选择运行此主机游戏的模拟器。不同模拟器之间的即时存档不互通。
 Not installed on this Pocket, so it can't start. {t}	未安装在这台 Pocket 上，无法启动。{t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	未保存：{t} 未安装在这台 Pocket 上，游戏无法用它启动。
 No presets found yet.	尚未找到预设。
 RetroArch reads it the next time the game starts.	RetroArch 将在下次启动游戏时读取此设置。
 Keeps these choices for this console or this game.	为此主机或此游戏保留这些选项。
@@ -1813,6 +1814,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X 放大查看暂停时的游戏画面。
 B goes back to the game.	按 B 返回游戏。
+Quick quit	快速退出
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START 一步退出游戏。
+It saves just like Quit in the pause menu.	存档方式与暂停菜单中的“退出”相同。
+Press once to quit. RetroArch saves your spot for Continue.	按一次退出，RetroArch 会保存当前进度供下次继续。
+Quit the game, once Quick quit is on in Options › Shortcuts.	退出游戏（需在“选项 › 快捷键”中开启“快速退出”）。
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y 可在关闭、FPS、FPS + 传感器
 and Pixel Path, until you quit or change Over the game.	与 Pixel Path 间切换，直到退出或更改“游戏内覆盖层”。
 Settings you rarely need.	较少用到的设置。
@@ -4186,6 +4193,7 @@ Connected to {s}. Press B to go back.	已连接到 {s}。按 B 返回。
 Choose your ROM folder	选择你的 ROM 文件夹
 Show games	显示游戏
 Clear filters	清除筛选
+All filters cleared	已清除所有筛选
 X Info	X 详情
 A Play	A 游玩
 Save · Slot {n}	保存 · 槽位 {n}

@@ -549,7 +549,7 @@ fn platform_note(system: &str, path: &std::path::Path, emulator: &str, core: &st
 #[cfg(all(test, target_os = "linux", feature = "brick"))]
 mod paperplane_bundle_tests {
     use super::*;
-    use super::super::app_emu_choice::{inputs_for, installed_here, resolve_noting_with};
+    use super::super::app_emu_choice::{inputs_for, installed_here, other_starts, resolve_noting_with};
     use pocket_ui::emu_choice::{self, Cfg, Runner, POCKET_CORE};
     use pocket_ui::emu_choice_page::{Action, EmuChoicePage, Row, Subject};
     use pocket_ui::pad::Button;
@@ -563,12 +563,17 @@ mod paperplane_bundle_tests {
         ("n64", "mupen64plus_next", "parallel_n64"), ("megadrive", "genesis_plus_gx", "picodrive"), ("saturn", "yabasanshiro", "yabause")];
 
     fn page(sys: &System, game: &Path, cfg: &Path) -> EmuChoicePage {
-        let i = inputs_for(sys, Some(game), true, false);
+        page_among(sys, Some(game), &[], cfg)
+    }
+
+    /// The page of `game`, or the console's own, with `games` on the shelf.
+    fn page_among(sys: &System, game: Option<&Path>, games: &[&Path], cfg: &Path) -> EmuChoicePage {
+        let i = inputs_for(sys, game, true, false);
         let subject = Subject {
             system: sys.name.clone(), system_name: sys.fullname.clone(),
-            game: Some(("Game".into(), game.file_name().unwrap().to_str().unwrap().into())),
+            game: game.map(|p| ("Game".into(), p.file_name().unwrap().to_str().unwrap().into())),
             emulators: sys.emulators.clone(), phone: None, pocket_core: i.pocket_core.map(str::to_string), pocket_cores: i.pocket_cores,
-            default_override: i.default_override.map(|(e, c)| (e.to_string(), c.to_string())), file_ok: i.file_ok, fell_back: i.fell_back,
+            default_override: i.default_override.map(|(e, c)| (e.to_string(), c.to_string())), others: other_starts(sys, || games.iter().map(|p| p.to_path_buf()).collect(), true, |_| false), file_ok: i.file_ok, fell_back: i.fell_back,
         };
         EmuChoicePage::new(subject, Cfg::read(cfg), Cfg::default(), |r| installed_here(r, &sys.name))
     }
@@ -583,9 +588,22 @@ mod paperplane_bundle_tests {
         seen
     }
 
+    /// The save choice at `at` (0 console, 1 game, 2 defaults), pressed on the open page.
+    fn save_at(open: &mut EmuChoicePage, at: usize) -> Action {
+        while open.row() != Row::Save { open.press(Button::Down, super::super::CONFIRM, super::super::CANCEL); }
+        open.press(super::super::CONFIRM, super::super::CONFIRM, super::super::CANCEL);
+        for _ in 0..at { open.press(Button::Down, super::super::CONFIRM, super::super::CANCEL); }
+        open.press(super::super::CONFIRM, super::super::CONFIRM, super::super::CANCEL)
+    }
+
     /// What the next start plays with `cfg` on the card, and why it doesn't start, if it doesn't.
     fn start(sys: &System, game: &Path, cfg: &Path, data: &Path) -> (String, Option<String>) {
         emu_choice::set_cached(Cfg::choices_only(&std::fs::read_to_string(cfg).unwrap_or_default()));
+        start_cached(sys, game, data)
+    }
+
+    /// [`start`] with the choices the running pocket-ui has in memory.
+    fn start_cached(sys: &System, game: &Path, data: &Path) -> (String, Option<String>) {
         let (resolved, _) = resolve_noting_with(sys, Some(game), inputs_for(sys, Some(game), true, false));
         assert_eq!(resolved.runner.emulator, POCKET_CORE);
         let core = resolved.runner.core;
@@ -674,6 +692,22 @@ mod paperplane_bundle_tests {
                 std::fs::remove_file(&cfg).unwrap();
             }
 
+            // The default isn't in the package, the game plays with the other core: the default is named as missing, and no
+            // save of it takes the working core away.
+            if let (Some(_), Some(core)) = (&refused, found.first()) {
+                let text = format!("{system}[\"{file}\"].emulator=pocket-core\n{system}[\"{file}\"].core={core}\n");
+                std::fs::write(&cfg, &text).unwrap();
+                for at in 0..3 {
+                    let mut open = page(sys, &game, &cfg);
+                    for _ in 0..12 { open.press(Button::Left, super::super::CONFIRM, super::super::CANCEL); }
+                    assert_eq!(open.value(Row::RunsOn), format!("Default ({} (not installed))", emu_choice::core_label(&usual)), "{what}");
+                    assert_eq!(save_at(&mut open, at), Action::Refused, "{what}, save choice {at}");
+                    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), text, "{what}");
+                    assert_eq!(start(sys, &game, &cfg, &data), (core.clone(), None), "{what}, still plays");
+                }
+                std::fs::remove_file(&cfg).unwrap();
+            }
+
             // Saved while it was there, gone now: the page says so, and the start names it instead of taking another.
             for core in [a, b].into_iter().filter(|core| !here.contains(core) && *core != usual) {
                 std::fs::write(&cfg, format!("{system}.emulator=pocket-core\n{system}.core={core}\n")).unwrap();
@@ -687,6 +721,16 @@ mod paperplane_bundle_tests {
                 let (played, why) = start(sys, &game, &cfg, &data);
                 assert_eq!(played, core, "{what}");
                 assert!(why.as_ref().is_some_and(|w| w.contains(core)), "{what}: {why:?}");
+                // It stays this game's: not handed on to the console's other games, which start as before.
+                let (before, second) = (std::fs::read(&cfg).unwrap(), game.with_file_name(format!("Second {file}")));
+                std::fs::write(&second, vec![1; 32768]).unwrap();
+                let others = start(sys, &second, &cfg, &data);
+                let mut open = page(sys, &game, &cfg);
+                assert_eq!(save_at(&mut open, 0), Action::Refused, "{what}");
+                assert!(open.note.as_ref().is_some_and(|n| n.contains(&emu_choice::core_label(core))), "{what}: {:?}", open.note);
+                assert_eq!(std::fs::read(&cfg).unwrap(), before, "{what}");
+                assert_eq!(start(sys, &second, &cfg, &data), others, "{what}: the second game");
+                std::fs::remove_file(&second).unwrap();
                 std::fs::remove_file(&cfg).unwrap();
             }
         }
@@ -698,7 +742,163 @@ mod paperplane_bundle_tests {
         assert_eq!(fresh, if first { "gpsp" } else { "mgba" }, "{bundle}");
         let (played, why) = start(gba, &at.join("roms/gba/Played.gba"), &none, &data);
         assert_eq!((played.as_str(), why.is_none()), ("mgba", other), "{bundle}: {why:?}");
+        saves_for_the_console_leave_every_game_its_core(gba, &at, &data, &bundle);
         assert_eq!(std::fs::read(at.join("states/gba/Played.pstate.auto")).unwrap(), vec![7u8; 397_888], "{bundle}: the moment stays");
+    }
+
+    /// gpSP chosen for the console, one game that starts with gpSP anyway and one whose mGBA moment asks for mGBA. Saving
+    /// gpSP for the console again, or going back to the defaults, on any of the pages: where mGBA isn't in the package the
+    /// second game plays only because of the console's choice, so that stays.
+    fn saves_for_the_console_leave_every_game_its_core(gba: &System, at: &Path, data: &Path, bundle: &str) {
+        let (game, played) = (at.join("roms/gba/Game.gba"), at.join("roms/gba/Played.gba"));
+        let (cfg, moment) = (at.join("console.cfg"), at.join("states/gba/Played.pstate.auto"));
+        let moment_before = std::fs::read(&moment).unwrap();
+        let chosen = "gba.emulator=pocket-core\ngba.core=gpsp\n";
+        let gpsp = || ("gpsp".to_string(), None);
+        let both = [game.as_path(), played.as_path()];
+        if bundle != "first" && bundle != "full" { return; }
+        for (on, defaults) in [(Some(&*game), 2), (Some(&*played), 2), (None, 1)] {
+            for (action, at) in [("saved for the console", 0), ("back to the defaults", defaults)] {
+                let what = format!("{bundle}: {action} on {on:?}");
+                std::fs::write(&cfg, chosen).unwrap();
+                assert_eq!((start(gba, &game, &cfg, data), start(gba, &played, &cfg, data)), (gpsp(), gpsp()), "{what}: before");
+                let mut open = page_among(gba, on, &both, &cfg);
+                assert_eq!(open.runner, Runner::new(POCKET_CORE, "gpsp"), "{what}");
+                let kept = match save_at(&mut open, at) {
+                    Action::Save { edits, .. } => {
+                        emu_choice::apply_to_cache(&edits);
+                        // What the App does next: the cache first, then the file.
+                        let cached = (start_cached(gba, &game, data), start_cached(gba, &played, data));
+                        emu_choice::write_here(&edits, &cfg).unwrap();
+                        assert_eq!((start(gba, &game, &cfg, data), start(gba, &played, &cfg, data)), cached, "{what}: read again");
+                        assert!(cached.0.1.is_none() && cached.1.1.is_none(), "{what}: {cached:?}");
+                        at == 0
+                    }
+                    Action::Refused => {
+                        assert!(open.note.as_ref().is_some_and(|n| n.contains("mGBA")), "{what}: {:?}", open.note);
+                        false
+                    }
+                    other => panic!("{what}: {other:?}"),
+                };
+                if bundle == "first" {
+                    assert_eq!(kept, at == 0, "{what}: the defaults are refused, the save isn't");
+                    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), chosen, "{what}");
+                    assert_eq!((start_cached(gba, &game, data), start_cached(gba, &played, data)), (gpsp(), gpsp()), "{what}: from memory");
+                    assert_eq!((start(gba, &game, &cfg, data), start(gba, &played, &cfg, data)), (gpsp(), gpsp()), "{what}: after a restart");
+                } else if on != Some(&*played) || at != 0 {
+                    // Both cores are here: the lines go, and the moment's core plays it.
+                    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "", "{what}");
+                    assert_eq!(start(gba, &played, &cfg, data), ("mgba".into(), None), "{what}");
+                }
+                assert_eq!(std::fs::read(&moment).unwrap(), moment_before, "{what}: the moment stays");
+            }
+        }
+        if bundle == "first" {
+            // Nobody needs the line: no such game on the shelf, or it has its own.
+            let own = "gba[\"Played.gba\"].emulator=pocket-core\ngba[\"Played.gba\"].core=gpsp\n";
+            for (games, text) in [(&both[..1], chosen.to_string()), (&both[..], format!("{chosen}{own}"))] {
+                for at in [0, 2] {
+                    std::fs::write(&cfg, &text).unwrap();
+                    let Action::Save { edits, .. } = save_at(&mut page_among(gba, Some(&game), games, &cfg), at) else { panic!("refused: {text}") };
+                    assert_eq!(edits, [("gba.emulator".to_string(), None), ("gba.core".to_string(), None)], "{text}");
+                }
+            }
+            // Without a choice before, saving the default makes none: the moment is not handed to gpSP, its game says what is missing.
+            std::fs::write(&cfg, "").unwrap();
+            assert_eq!(save_at(&mut page_among(gba, Some(&game), &both, &cfg), 0), Action::Save { edits: Vec::new(), clear_fallback: false });
+            let (core, why) = start(gba, &played, &cfg, data);
+            assert!(core == "mgba" && why.is_some_and(|w| w.contains("mgba")), "still mGBA's");
+        }
+        std::fs::remove_file(&cfg).unwrap();
+    }
+
+    /// The game that needs the console's gpSP is hidden from the shelf, with the library read as the App reads it. Saving
+    /// gpSP for the console again keeps the lines, going back to the defaults is refused, and shown again it starts. Each
+    /// in a process of its own, with the choices not read from system.cfg yet (`cold`) and read again before the save, and with
+    /// the game shown again while the list on the shelf is still the one without it (`waiting`). A game gone from the card
+    /// holds nothing, hidden (`gone`) or still on the shelf's old list (`deleted`).
+    #[test]
+    fn a_hidden_game_keeps_the_consoles_choice_it_needs() {
+        const CASE: &str = "PAPERPLANE_TEST_HIDDEN";
+        // Once in each process: a second case there would find the choices read.
+        let check = |host: &str| if host == "paperplane" {
+            let case = std::env::var(CASE).unwrap();
+            let (action, cache) = case.split_once(' ').unwrap();
+            hidden_game(&PathBuf::from(std::env::var_os(DIR).unwrap()), action == "save", cache);
+        };
+        if std::env::var_os(CASE).is_some() {
+            return crate::hosts::check_hosts_with(|_, _| {}, check);
+        }
+        let dir = pocket_ui_test_dir();
+        let list = include_str!("../deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/es_systems.cfg");
+        for case in ["save cold", "save read", "save waiting", "defaults cold", "defaults read", "defaults waiting", "save gone", "defaults gone", "save deleted", "defaults deleted"] {
+            let at = dir.path().join(case.replace(' ', "-"));
+            for folder in ["cores", "roms/gba", "states/gba", "data"] { std::fs::create_dir_all(at.join(folder)).unwrap(); }
+            std::fs::write(at.join("cores/gpsp_libretro.so"), b"core").unwrap();
+            for game in ["Game.gba", "Played.gba"] { std::fs::write(at.join("roms/gba").join(game), vec![1; 32768]).unwrap(); }
+            std::fs::write(at.join("states/gba/Played.pstate.auto"), vec![7u8; 397_888]).unwrap();
+            std::fs::write(at.join("es_systems.cfg"), list.replace("/storage/roms", at.join("roms").to_str().unwrap())).unwrap();
+            std::fs::write(at.join("system.cfg"), "nes.emulator=pocket-core\nnes.core=fceumm\ngba.emulator=pocket-core\ngba.core=gpsp\n").unwrap();
+            crate::hosts::check_hosts_with(|cmd, _| {
+                cmd.env(CASE, case).env(DIR, &at).env("POCKETUI_CORES", at.join("cores")).env("POCKETUI_STATES", at.join("states"))
+                    .env("POCKETUI_SYSTEM_CFG", at.join("system.cfg"));
+            }, check);
+        }
+    }
+
+    fn hidden_game(at: &Path, save: bool, cache: &str) {
+        let (es, data, cfg) = (at.join("es_systems.cfg"), at.join("data"), at.join("system.cfg"));
+        let (game, played, moment) = (at.join("roms/gba/Game.gba"), at.join("roms/gba/Played.gba"), at.join("states/gba/Played.pstate.auto"));
+        let shelf = || pocket_ui::library::load_shown(&es, &data).unwrap().into_iter().find(|s| s.name == "gba").unwrap();
+        let on_shelf = |sys: &System| sys.games.iter().map(|g| g.path.clone()).collect::<Vec<_>>();
+        let (before, moment_before) = (std::fs::read_to_string(&cfg).unwrap(), std::fs::read(&moment).unwrap());
+        let gpsp = || ("gpsp".to_string(), None);
+        let all = shelf();
+        assert_eq!(on_shelf(&all), [game.clone(), played.clone()]);
+
+        let mut meta = pocket_ui::library_meta::LibraryMeta::load(&data);
+        meta.set_hidden(&played, true).unwrap();
+        let hidden = shelf();
+        assert_eq!(on_shelf(&hidden), [game.clone()], "hidden");
+        // The list the App has: the new one isn't swapped in while a card or a page is open.
+        let gba = if cache == "deleted" { all } else { hidden };
+        if matches!(cache, "waiting" | "deleted") { meta.set_hidden(&played, false).unwrap(); }
+        let gone = matches!(cache, "gone" | "deleted");
+        if gone { std::fs::remove_file(&played).unwrap(); }
+        if cache == "read" { emu_choice::reload_cache(); }
+
+        // The other games as `App::emu_others` finds them for the save.
+        let installed = pocket_ui::library::installed_games(&es, None, "gba", &gba);
+        let installed: Vec<&Path> = installed.iter().map(PathBuf::as_path).collect();
+        let mut open = page_among(&gba, Some(&game), &installed, &cfg);
+        match save_at(&mut open, if save { 0 } else { 2 }) {
+            Action::Save { edits, .. } => {
+                assert!(save || gone, "the defaults were not refused: {edits:?}");
+                emu_choice::apply_to_cache(&edits);
+                emu_choice::write_here(&edits, &cfg).unwrap();
+            }
+            Action::Refused => {
+                assert!(!save && !gone, "refused: {:?}", open.note);
+                assert!(open.note.as_ref().is_some_and(|n| n.contains("mGBA")), "{:?}", open.note);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(emu_choice::cached().get("nes.core"), Some("fceumm"), "another console's choice stays in memory");
+        if gone {
+            assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "nes.emulator=pocket-core\nnes.core=fceumm\n", "nobody needs the lines");
+            return;
+        }
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), before);
+
+        // Shown again: it starts, from memory and with system.cfg read again, on its own moment.
+        meta.set_hidden(&played, false).unwrap();
+        let gba = shelf();
+        assert_eq!(on_shelf(&gba), [game.clone(), played.clone()], "shown again");
+        for from in ["memory", "system.cfg"] {
+            if from == "system.cfg" { emu_choice::reload_cache(); }
+            assert_eq!((start_cached(&gba, &game, &data), start_cached(&gba, &played, &data)), (gpsp(), gpsp()), "from {from}");
+        }
+        assert_eq!(std::fs::read(&moment).unwrap(), moment_before, "the moment stays");
     }
 }
 

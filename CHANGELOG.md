@@ -5,8 +5,6 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-25
-
 ### Highlights
 
 - **Web Companion accounts** · In your paired browser, open **More → Accounts** to sign in to RetroAchievements and optional ScreenScraper (if ScreenScraper is **Off**, it stays off). Credentials stay locally in `0600` files, and Web Companion never sends passwords back to the browser or into logs or diagnostics.

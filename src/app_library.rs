@@ -408,6 +408,9 @@ impl App {
         if self.setup.is_some() {
             self.start_first_start_migration_scan();
         }
+        if !self.library_swap_allowed() {
+            println!("library: the list read again waits for what is open");
+        }
         self.library_apply_pending();
     }
 
@@ -482,7 +485,7 @@ impl App {
             self.library_system_list_check();
         }
         self.identify_names_rescan();
-        if matches!(self.library_ui.after_start, AfterStart::Rescan) && self.after_first_done
+        if matches!(self.library_ui.after_start, AfterStart::Rescan) && self.start_work.jobs_done()
             && !pocket_ui::background_io::paused() && !self.library_ui.rescanning.load(Ordering::SeqCst)
         {
             self.library_ui.after_start = AfterStart::Nothing;

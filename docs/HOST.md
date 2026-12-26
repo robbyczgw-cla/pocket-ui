@@ -1070,7 +1070,15 @@ Sources: D = `github.com/ROCKNIX/distribution/blob/20261001/projects/ROCKNIX/pac
   RetroArch's current slot (normally slot 0). Without the pad's autoconfig, ROCKNIX keeps its own hotkeys.
   The pause menu lists them from Runs on (`shortcut_list`, `app_shortcut_list`).
   HOME + START quits only on the second press: ROCKNIX's `retroarch.cfg` has `quit_press_twice = "true"`, which pocket-ui
-  leaves as it is. Checked on the RG35XX Plus (ROCKNIX RetroArch, 21.11.2026) with these lines and `autohotkeys=0`: HOME + R1
+  leaves as it is. With Options → Shortcuts → Quick quit on (`hk_quit`) RetroArch's own quit gets button `100` too, and
+  pocket-ui quits on the first press through the pause menu's Quit (`app_quick_quit`). `ra_hotkeys::start` reads both files back
+  after writing: only when that button and `system.autohotkeys=0` are in them does pocket-ui take the keys for this start,
+  else (no autoconfig, a failed write) they stay RetroArch's, and the list in Runs on says two presses. Before the button goes
+  it is kept in `<data>/retroarch-quit.cfg`, with the pad's START beside it. A later start with Quick quit off puts it back,
+  without the pad's autoconfig too (there also when ROCKNIX writes the hotkeys again), and sets `system.autohotkeys=1` when
+  the autoconfig is missing. A quit on another button than START keeps that button and `system.autohotkeys` as it is, and
+  HOME + START isn't in the list. When the button isn't known either, HOME + START does
+  nothing and the list has no Quit line (`QuitKeys::Nobody`). Checked on the RG35XX Plus (ROCKNIX RetroArch, 21.11.2026) with these lines and `autohotkeys=0`: HOME + R1
   wrote the `.state`, with Save off (`100`) it didn't, HOME + A no longer paused, a HOME tap opened the pause menu.
 - **RetroArch pause menu commands on ROCKNIX**: pocket-ui enables the command listener on UDP 55355 before launching
   RetroArch. RetroArch listens on all IPv4 interfaces, so devices on the local network can also send commands.
@@ -2503,6 +2511,10 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
   15 s after unmuting. A warm shelf refreshes this check every 1.5 s even while the output is open: a mute releases
   the warm stream too, so PipeWire can suspend its sink. While closed and warm, a timer consumes the answer and
   retries after an unmute or stream failure without requiring another UI event (failed opens still back off 5 s).
+  Without PipeWire no program is started for it: BaseOS and the Brick answer from their state files
+  (`system_ctl::state_file_sink`), and dArkOS is asked only as the output opens (`ui_sound::mute_check_while_warm`).
+  Quick settings and Settings' level rows, which look every 2 s while open, follow the same rule: dArkOS's level is read
+  as they open and after a volume key (`Hw::volume_is_costly`), and the output is known without `pactl` (`Real::sink_answer`).
   Outside the shelf, a mute in between is PipeWire's to honour.
 - **Playing**: `ui_sound::play` checks the gate, keeps Nav and Volume ticks 40 ms apart (a held direction repeats
   every 70 ms) and posts to the mixer thread over a bounded channel (`try_send`): the UI thread never waits. The
@@ -2511,9 +2523,16 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
   voices in 128-frame chunks (2.7 ms), writes silence between sounds and closes the stream 2 s after the last one,
   with a short warm lease while pocket-ui is in front, awake with its sounds on (`ui_sound::keep_warm`, asked after
   every sleep tick). The lease ends a minute after the last button press (`ui_sound::WARM_LEASE`; it was two seconds from 05.11. to 15.11.2026, and every click after a pause to read then came 105 ms to 1 s late on the RG35XX Plus), so a shelf left alone closes the stream too.
+  Without PipeWire, with the sound on the chip itself, the lease is the same 2 s as the quiet after a sound (`ui_sound::warm_until`): the open stream would keep the speaker amplifier powered, and its noise with it.
+  The mixer applies the same 2 s itself when a warm stream ends up on the chip (a busy USB card, headphones gone), and goes on following the route while it rests.
   Browsing keeps the output ready between presses; the first sound after a longer rest reopens it off the UI thread. Screen off, a game, sounds off or a muted sink close it as before, so a dark Pocket keeps no stream and its
   sink suspends. `ui_sound::stop` closes it at once when a game starts, unless it is kept warm and open: then it closes
   once the launch's own sounds have played (`close_when_done`), instead of opening again for them while the game starts.
+- **USB sound card on BaseOS**: its samples are zeros until the `volume` helper has set its mixer up and noted that for
+  this connection in `$BASEOS_RUN/usb-mixer`. A card can come or go while no stream is open and nobody follows the route,
+  so whoever opens one asks for the mixer (`baseos::settle_volume`, at most three helper runs for one connection): the menu
+  mixer, which holds the first sound back until then (at most 1.5 s, `ui_sound::SETTLE_WAIT`), pocket-core's writer, and the
+  watcher beside every game (`audio_route::DisconnectWatch`).
 - **Why warm** (2026-10-29, `examples/ui_open_bench`, the RG35XX Plus): opening the stream costs about 50 ms there alone
   (`snd_pcm_open` 10-17 ms, `snd_pcm_set_params` 39-44 ms) and 100-220 ms in pocket-ui while the shelf draws, and a
   speaker sink suspended after 5 s of quiet blocks the first writes another 0.84 s while the codec wakes. From the button

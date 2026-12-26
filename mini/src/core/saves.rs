@@ -24,6 +24,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::video::Frame;
+pub use pocket_ui::fsutil::FlockGuard;
 
 /// How many state slots the pause menu offers.
 pub const SLOTS: u8 = 4;
@@ -441,16 +442,10 @@ fn create_dir_chain_no_follow(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// `path` opened (created when missing) and locked exclusively with `flock`, without waiting: another holder means an
-/// error at once. The lock lasts as long as the returned file is open (and ends with the process).
-pub fn lock_exclusive(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::io::AsRawFd;
+/// error at once. The lock lasts until the returned guard is dropped (and ends with the process).
+pub fn lock_exclusive(path: &Path) -> std::io::Result<FlockGuard> {
     let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
-    // SAFETY: flock on a descriptor we own.
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) { std::io::Error::new(std::io::ErrorKind::WouldBlock, "held by another writer") } else { e });
-    }
-    Ok(f)
+    FlockGuard::try_lock(f)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, "held by another writer"))
 }
 
 /// `from` renamed to `to` only when `to` is not there (`renameat2` with `RENAME_NOREPLACE`; a kernel or file system
@@ -1003,6 +998,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A lock let go of is free at once, though a program started meanwhile (a Wi-Fi script) still holds the open file.
+    #[test]
+    fn a_lock_ends_with_its_guard() {
+        let d = tmp("lock");
+        let path = d.join("player.lock");
+        let held = lock_exclusive(&path).unwrap();
+        assert_eq!(lock_exclusive(&path).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let inherited = held.try_clone().unwrap();
+        drop(held);
+        assert!(lock_exclusive(&path).is_ok(), "free again");
+        drop(inherited);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

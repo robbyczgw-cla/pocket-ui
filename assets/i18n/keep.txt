@@ -672,6 +672,8 @@ C left
 C right
 HOME
 re:^HOME \+ 
+F + START
+R3 + START
 
 # The menu button printed on TrimUI Brick and the Anbernic H700s.
 MENU

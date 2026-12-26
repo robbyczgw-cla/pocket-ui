@@ -561,11 +561,13 @@ pub struct Flips<B> {
     /// A rejected flip gets one modeset until a confirmed flip or a fresh display session.
     recovery_used: bool,
     pub released: bool,
+    /// The framebuffer the last `present` put on the screen; None while it reached none.
+    pub on_screen: Option<u32>,
 }
 
 impl<B: Copy + PartialEq + std::fmt::Debug> Default for Flips<B> {
     fn default() -> Self {
-        Flips { shown: None, pending: None, needs_modeset: true, recovery_used: false, released: false }
+        Flips { shown: None, pending: None, needs_modeset: true, recovery_used: false, released: false, on_screen: None }
     }
 }
 
@@ -574,6 +576,7 @@ impl<B: Copy + PartialEq + std::fmt::Debug> Flips<B> {
     /// `reclaim`) sets the mode; later ones flip, and a flip the kernel refuses as busy or invalid (after a resume, or after another
     /// program had the display) sets the mode once instead. While another program has the display the buffer goes straight back.
     pub fn present<S: Scanout<Bo = B>>(&mut self, s: &mut S) -> Result<(), String> {
+        self.on_screen = None;
         if self.pending.is_some() {
             return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT).to_string());
         }
@@ -619,6 +622,7 @@ impl<B: Copy + PartialEq + std::fmt::Debug> Flips<B> {
             return Err(e);
         }
         self.needs_modeset = false;
+        self.on_screen = Some(fb);
         if let Some(before) = self.shown.replace(next) {
             if before != next {
                 s.release(before);
@@ -998,6 +1002,8 @@ pub struct Kms {
     /// Page-flip events counted by `flip_done`, at a fixed address for the kernel's user data.
     flips_done: Box<u64>,
     flips_sent: u64,
+    /// Modesets said in the log.
+    modesets: u8,
     pub(crate) flip_stop: Option<&'static AtomicBool>,
     gbm: Gbm,
     drm: Drm,
@@ -1036,7 +1042,7 @@ impl Kms {
         }
         set_on_show(want.map(|_| takeover.plan.name.clone()));
         let fd = probe.node.into_raw_fd();
-        Ok(Kms { fd, route, takeover, device, surface: std::ptr::null_mut(), format: 0, flips: Flips::default(), flips_done: Box::new(0), flips_sent: 0, flip_stop: None, gbm, drm })
+        Ok(Kms { fd, route, takeover, device, surface: std::ptr::null_mut(), format: 0, flips: Flips::default(), flips_done: Box::new(0), flips_sent: 0, modesets: 0, flip_stop: None, gbm, drm })
     }
 
     /// The GBM device, EGL's native display.
@@ -1078,6 +1084,11 @@ impl Kms {
         let r = flips.present(self);
         self.flips = flips;
         r
+    }
+
+    /// The CRTC and the framebuffer the last swap put on the screen (`Flips::on_screen`).
+    pub fn on_screen(&self) -> Option<(u32, u32)> {
+        self.flips.on_screen.map(|fb| (self.route.crtc, fb))
     }
 
     pub(crate) fn resume(&mut self) {
@@ -1164,7 +1175,15 @@ impl Scanout for Kms {
     }
 
     fn set_crtc(&mut self, fb: u32) -> Result<(), i32> {
-        self.takeover.show(&mut KernelCrtcs { drm: &self.drm, fd: self.fd }, fb)
+        let begun = Instant::now();
+        let set = self.takeover.show(&mut KernelCrtcs { drm: &self.drm, fd: self.fd }, fb);
+        // The start's own and the first few after it: a screen that refuses flips would fill the log.
+        if self.modesets < 4 {
+            self.modesets += 1;
+            let how = if set.is_ok() { "took" } else { "failed after" };
+            eprintln!("brick-gbm: drmModeSetCrtc {how} {:.1} ms (CRTC {}, buffer {fb}){}", begun.elapsed().as_secs_f64() * 1000.0, self.route.crtc, crate::startup::boot_stamp());
+        }
+        set
     }
 
     fn page_flip(&mut self, fb: u32) -> Result<(), i32> {
@@ -1744,7 +1763,11 @@ mod tests {
             s.flip_errno = Some(errno);
             f.present(&mut s).unwrap();
             assert_eq!(s.calls[s.calls.len() - 3..], ["flip 42", "setcrtc 42", "release 1"], "errno {errno}");
-            assert_eq!(s.on_screen, Some(42));
+            assert_eq!((s.on_screen, f.on_screen), (Some(42), Some(42)));
+            // Another program has the display: the frame reached no screen.
+            f.release_display();
+            f.present(&mut s).unwrap();
+            assert_eq!(f.on_screen, None);
         }
         let mut s = FakeScanout::new();
         let mut f = Flips::default();
@@ -1755,7 +1778,7 @@ mod tests {
         // The refused buffer goes back, the shown one stays shown and locked.
         assert_eq!(f.shown, Some(1));
         assert_eq!(s.locked, [1]);
-        assert_eq!(s.on_screen, Some(41));
+        assert_eq!((s.on_screen, f.on_screen), (Some(41), None), "this frame reached no screen");
     }
 
     #[test]

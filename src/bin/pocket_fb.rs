@@ -584,9 +584,10 @@ impl Fb {
     }
 
     /// A client's XRGB8888 picture, top left, to the visible page. What is larger than the screen is cut; `height` rows.
-    fn show(&mut self, pixels: &[u8], width: u32, height: u32, stride: usize) {
+    /// False: the picture did not reach the framebuffer.
+    fn show(&mut self, pixels: &[u8], width: u32, height: u32, stride: usize) -> bool {
         if self.blanked {
-            return;
+            return false;
         }
         self.wait_vsync();
         let rows = height.min(self.height) as usize;
@@ -594,7 +595,7 @@ impl Fb {
         let row_bytes = columns * self.format.bytes();
         // `scanout` keeps a row inside the stride; a geometry that slipped past it drops the frame, never the bridge.
         if self.turn == Turn::None && row_bytes > self.stride {
-            return;
+            return false;
         }
         let out = match self.write_buffer.as_mut() {
             Some(buffer) => &mut buffer[..],
@@ -602,11 +603,11 @@ impl Fb {
             None => unsafe { std::slice::from_raw_parts_mut(self.map.add(self.visible), self.stride * self.rows as usize) },
         };
         if self.turn != Turn::None {
-            if pixels.len() < stride * rows.saturating_sub(1) + columns * 4 { return; }
+            if pixels.len() < stride * rows.saturating_sub(1) + columns * 4 { return false; }
             turn_into(self.turn, self.format, pixels, stride, (columns, rows), (self.width as usize, self.height as usize), self.stride, &mut self.turn_row, out);
         } else {
             for y in 0..rows {
-                let Some(src) = pixels.get(y * stride..y * stride + columns * 4) else { return };
+                let Some(src) = pixels.get(y * stride..y * stride + columns * 4) else { return false };
                 convert_row(self.format, src, &mut out[y * self.stride..y * self.stride + row_bytes]);
             }
         }
@@ -627,11 +628,13 @@ impl Fb {
             if let Err(e) = result {
                 startup_step(&format!("framebuffer pwrite failed: {e}"));
                 STOP.store(true, Ordering::Relaxed);
+                return false;
             } else if !self.wrote_frame {
                 startup_step("first framebuffer pwrite returned");
                 self.wrote_frame = true;
             }
         }
+        true
     }
 
     /// Put fbdev back on the panel after EmulationStation releases KMS, on hosts using the mapped backend.
@@ -1111,6 +1114,53 @@ impl Client {
     }
 }
 
+/// The start's two log lines about pictures: the first of a client's that reached the screen, and the first that is not
+/// black. Pictures are looked at only until both are said.
+#[derive(Default)]
+struct FirstPicture {
+    any: bool,
+    bright: bool,
+}
+
+impl FirstPicture {
+    fn wanted(&self) -> bool {
+        !self.any || !self.bright
+    }
+
+    /// Whether the picture is not black, as far as anyone still asks. One in the GPU's own memory is not read back for it.
+    fn look(&self, source: &Source) -> bool {
+        match source {
+            Source::Memory(pixels, b) if !self.bright => not_black(pixels, b.width as usize, b.height as usize, b.stride),
+            _ => false,
+        }
+    }
+
+    /// The picture is on the screen (after the swap or the copy that worked): the lines it is the first for. `stamp` is
+    /// asked once for all of them, and not at all for a picture that is the first for nothing.
+    fn shown(&mut self, bright: bool, way: &str, at: &str, stamp: impl FnOnce() -> String) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !std::mem::replace(&mut self.any, true) {
+            lines.push(format!("pocket-fb: first client picture on the screen ({way}, {at})"));
+        }
+        if bright && !std::mem::replace(&mut self.bright, true) {
+            lines.push(format!("pocket-fb: first bright client picture ({way}, {at})"));
+        }
+        if !lines.is_empty() {
+            let stamp = stamp();
+            lines.iter_mut().for_each(|line| line.push_str(&stamp));
+        }
+        lines
+    }
+}
+
+/// Whether any of 16x12 points spread over an XRGB8888 picture is not black.
+fn not_black(pixels: &[u8], w: usize, h: usize, stride: usize) -> bool {
+    (0..12).any(|j| (0..16).any(|i| {
+        let at = (2 * j + 1) * h / 24 * stride + (2 * i + 1) * w / 32 * 4;
+        pixels.get(at..at + 3).is_some_and(|p| p.iter().any(|v| *v != 0))
+    }))
+}
+
 /// The picture a surface has on show.
 enum Source<'a> {
     /// Shared memory: XRGB8888, blue in the first byte, top row first.
@@ -1215,6 +1265,7 @@ struct Server {
     imports: Imports,
     /// Said in the log: a GPU picture nobody told us how to draw.
     said_unasked: bool,
+    first_picture: FirstPicture,
     /// `pocket_quiet on`: the system goes to sleep and switches the panel off under us. Nothing is drawn or flipped until
     /// `pocket_quiet off`, or until `quiet_over` says that nobody will send it any more.
     quiet: Option<Quiet>,
@@ -1623,6 +1674,8 @@ impl Server {
         std::thread::sleep(self.slow_paint);
         let mut lost = None;
         let gain = self.tint_of(c.pid);
+        let bright = self.first_picture.look(&source);
+        let mut seen = None;
         let by_picture = self.focus_uses_picture() && self.picture.as_ref().is_some_and(brick_picture::Layer::active);
         if let Source::Gpu(b) = &source {
             // Only the renderer reads these: the plain presenter takes blue for red and the first row for the top one.
@@ -1664,6 +1717,7 @@ impl Server {
                     lost = Some(e);
                 } else {
                     to_file = self.gl_to_file;
+                    seen = self.first_picture.wanted().then(|| gl.egl.on_screen()).flatten().map(|at| ("gl", at));
                 }
             }
             Some(gl) if !self.fb.blanked => {
@@ -1693,6 +1747,10 @@ impl Server {
                     lost = Some(e);
                 } else {
                     to_file = self.gl_to_file && self.anim.is_none();
+                    // While the GPU animates, `animate` swaps: a picture then counts from its next own swap.
+                    if self.anim.is_none() && self.first_picture.wanted() {
+                        seen = gl.egl.on_screen().map(|at| ("gl", at));
+                    }
                 }
             }
             Some(_) => {}
@@ -1704,7 +1762,9 @@ impl Server {
                         self.native_port_saved = self.fb.snapshot_visible();
                     }
                 }
-                self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain);
+                if self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain) && self.first_picture.wanted() {
+                    seen = Some(("copy", format!("offset {}", self.fb.visible)));
+                }
             }
         }
         if let Some(e) = lost {
@@ -1713,6 +1773,11 @@ impl Server {
         }
         if to_file {
             self.drawn_to_file();
+        }
+        if let Some((way, at)) = seen {
+            for line in self.first_picture.shown(bright, way, &at, pocket_ui::startup::boot_stamp) {
+                eprintln!("{line}");
+            }
         }
         let took = t.elapsed();
         self.frames += 1;
@@ -2337,16 +2402,15 @@ struct CpuCopy {
 impl CpuCopy {
     /// A picture smaller than the screen is a game's own (it handed it over at its size for the shaders, and the GPU is
     /// gone): placed as `soft_screen` places it, so it shows right either way.
-    fn show(&mut self, fb: &mut Fb, pixels: &[u8], width: u32, height: u32, stride: usize, gain: [u32; 3]) {
+    fn show(&mut self, fb: &mut Fb, pixels: &[u8], width: u32, height: u32, stride: usize, gain: [u32; 3]) -> bool {
         let pixels = tinted(pixels, gain, &mut self.tint);
         let (sw, sh) = (fb.width, fb.height);
         if (width >= sw && height >= sh) || width == 0 || height == 0 || stride < width as usize * 4 || pixels.len() < stride * (height as usize - 1) + width as usize * 4 {
-            fb.show(pixels, width, height, stride);
-            return;
+            return fb.show(pixels, width, height, stride);
         }
         self.px.resize(sw as usize * sh as usize, 0);
         pocket_ui::soft_screen::blit_borrowed(width, height, stride, pocket_ui::libretro::PIXEL_XRGB8888, pixels, &mut self.px, sw as usize, sh as usize);
-        fb.show(&xrgb_bytes(&self.px), sw, sh, sw as usize * 4);
+        fb.show(&xrgb_bytes(&self.px), sw, sh, sw as usize * 4)
     }
 }
 
@@ -2916,16 +2980,19 @@ const CHECK_COLOUR: (u8, u8, u8) = (8, 16, 24);
 /// The GPU's way, if it works here. None, said in the log, and the copy goes on: no black screen because of the GPU. A surface the
 /// blob accepts is not enough: what was drawn must be on the page the kernel shows, so that is read back after a few swaps.
 fn start_gl(fb: &mut Fb, window: &str, trust: bool) -> Option<Presenter> {
-    let mut gl = match Presenter::new(window, (fb.width as i32, fb.height as i32), &mut |line| eprintln!("pocket-fb: gl: {line}")) {
+    let mut gl = match Presenter::new(window, (fb.width as i32, fb.height as i32), &mut |line| eprintln!("pocket-fb: gl: {line}{}", pocket_ui::startup::boot_stamp())) {
         Ok(gl) => gl,
         Err(e) => {
             eprintln!("pocket-fb: GL failed at {e}; using the CPU copy");
             return None;
         }
     };
+    eprintln!("pocket-fb: gl: shaders compiled{}", pocket_ui::startup::boot_stamp());
     gl.egl.set_flip_stop(&STOP);
     if trust && !fb.plain_file {
-        if let Err(e) = gl.flood(CHECK_COLOUR) {
+        let flooded = gl.flood(CHECK_COLOUR);
+        eprintln!("pocket-fb: gl: first swap {}{}", if flooded.is_ok() { "done" } else { "failed" }, pocket_ui::startup::boot_stamp());
+        if let Err(e) = flooded {
             eprintln!("pocket-fb: GL failed: {e}; using the CPU copy");
             drop(gl);
             fb.restore_pan();
@@ -2999,8 +3066,7 @@ fn run() -> Result<(), String> {
             unsafe { libc::alarm(0) };
         }
         if gl.is_some() {
-            let up = pocket_ui::startup::uptime_secs().map_or_else(|| "?".to_string(), |u| format!("{u:.3}"));
-            eprintln!("pocket-fb: GL ready in {:.1} ms (uptime {up} s)", t0.elapsed().as_secs_f64() * 1000.0);
+            eprintln!("pocket-fb: GL ready in {:.1} ms{}", t0.elapsed().as_secs_f64() * 1000.0, pocket_ui::startup::boot_stamp());
         }
         gl
     } else {
@@ -3031,7 +3097,7 @@ fn run() -> Result<(), String> {
     let picture_pending = gl.is_some();
     let slow_paint = Duration::from_millis(std::env::var("POCKET_FB_SLOW_PAINT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
     let dmabuf = load_dmabuf(args.dmabuf, gl.as_ref());
-    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tints: HashMap::new(), cpu: CpuCopy::default(), dmabuf_wanted: args.dmabuf, dmabuf, imports: Imports::new(), said_unasked: false, quiet: None, restyle_at: None };
+    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tints: HashMap::new(), cpu: CpuCopy::default(), dmabuf_wanted: args.dmabuf, dmabuf, imports: Imports::new(), said_unasked: false, first_picture: FirstPicture::default(), quiet: None, restyle_at: None };
     let mut ipcs: Vec<IpcConn> = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let mut polls = vec![libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: ipc.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
@@ -3544,6 +3610,7 @@ mod compositor_tests {
             dmabuf: None,
             imports: Imports::new(),
             said_unasked: false,
+            first_picture: FirstPicture::default(),
             quiet: None,
             restyle_at: None,
         }
@@ -3563,6 +3630,51 @@ mod compositor_tests {
         assert_eq!(output[0]["current_mode"]["refresh"], 62950);
         let output = server.outputs_value(None, || None);
         assert_eq!(output[0]["current_mode"]["refresh"], 60000);
+    }
+
+    /// The two lines come once each, only for a picture that reached the screen, and a black one is no bright one.
+    #[test]
+    fn the_first_pictures_are_said_once_and_only_when_they_are_on_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        let said = |s: &Server| (s.first_picture.any, s.first_picture.bright);
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0, 0, 0, 255]);
+        server.fb.blanked = true;
+        server.paint();
+        assert_eq!(said(&server), (false, false), "a dark screen shows nothing");
+        server.fb.blanked = false;
+        server.paint();
+        assert_eq!(said(&server), (true, false), "a black picture");
+        attach_ui_buffer(dir.path(), &mut server, 2, 10, [0, 0, 9, 0]);
+        server.paint();
+        assert_eq!(said(&server), (true, true));
+
+        let mut first = FirstPicture::default();
+        let asked = std::cell::Cell::new(0);
+        let stamp = || { asked.set(asked.get() + 1); format!(" at {}", asked.get()) };
+        assert_eq!(first.shown(false, "gl", "CRTC 51, buffer 77", stamp), ["pocket-fb: first client picture on the screen (gl, CRTC 51, buffer 77) at 1"]);
+        assert_eq!(first.shown(false, "gl", "CRTC 51, buffer 78", stamp), Vec::<String>::new());
+        assert_eq!(asked.get(), 1, "nothing to say, nothing measured");
+        assert_eq!(first.shown(true, "copy", "offset 0", stamp), ["pocket-fb: first bright client picture (copy, offset 0) at 2"]);
+        assert!(!first.wanted() && first.shown(true, "gl", "CRTC 51, buffer 79", stamp).is_empty());
+        // A first picture that is bright at once: two lines about one swap, with one time.
+        assert_eq!(FirstPicture::default().shown(true, "gl", "CRTC 51, buffer 77", stamp), [
+            "pocket-fb: first client picture on the screen (gl, CRTC 51, buffer 77) at 3",
+            "pocket-fb: first bright client picture (gl, CRTC 51, buffer 77) at 3",
+        ]);
+    }
+
+    #[test]
+    fn a_picture_is_black_only_when_every_point_looked_at_is() {
+        let (w, h, stride) = (640, 480, 640 * 4 + 64);
+        let mut pixels = vec![0u8; stride * h];
+        // The unused byte and what lies beside the rows don't count.
+        for y in 0..h { pixels[y * stride + 3] = 255; pixels[y * stride + w * 4..(y + 1) * stride].fill(255); }
+        assert!(!not_black(&pixels, w, h, stride));
+        for y in 200..260 { pixels[y * stride + 1200..y * stride + 1360].fill(3); }
+        assert!(not_black(&pixels, w, h, stride));
+        assert!(not_black(&[1, 0, 0, 0], 1, 1, 4));
+        assert!(!not_black(&[], 0, 0, 0) && !not_black(&[0; 8], 640, 480, 2560), "too short is no picture");
     }
 
     #[test]

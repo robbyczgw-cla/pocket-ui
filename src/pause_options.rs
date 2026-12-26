@@ -834,6 +834,7 @@ mod tests {
         ("hk_shot", "Linux only: no HOME layer, Android owns Home"),
         ("hk_over", "Linux only: no HOME layer, Android owns Home"),
         ("hk_zoom", "Linux only: no HOME layer, Android owns Home"),
+        ("hk_quit", "Linux only: no HOME layer, Android owns Home"),
         // Speed, rumble, fan.
         ("run_ahead", "feature missing on Android: the player's loop has no run-ahead"),
         ("performance", "Linux only: Android owns the CPU's governor"),

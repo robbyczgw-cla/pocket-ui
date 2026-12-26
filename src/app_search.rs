@@ -193,7 +193,7 @@ impl App {
     /// Called as the loop turns: once the first frame is out, the index is made on a thread; what it and the cover
     /// reader bring is taken in.
     pub(crate) fn find_tick(&mut self) {
-        if self.drew_first && !self.find.asked {
+        if self.start_work.settled() && !self.find.asked {
             self.find_build_index();
         }
         let mut changed = false;
@@ -203,11 +203,14 @@ impl App {
                     let index = Arc::new(index);
                     self.find.index = Some(index.clone());
                     self.find.building = None;
-                    let (shown, from) = self.search_systems();
-                    if let Some(page) = self.find.page.as_mut() {
-                        page.set_index(index);
-                        page.set_systems(shown, from);
-                        changed = true;
+                    // Only for a search that is open: it asks RomM's state, which this must not wait for.
+                    if self.find.page.is_some() {
+                        let (shown, from) = self.search_systems();
+                        if let Some(page) = self.find.page.as_mut() {
+                            page.set_index(index);
+                            page.set_systems(shown, from);
+                            changed = true;
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}

@@ -48,8 +48,8 @@ pub(crate) struct Room {
     /// painted for them (`app_seasons`), per layout.
     pub(crate) seasons: Option<(Instant, Option<(pocket_ui::seasons::Season, pocket_ui::seasons::Mode)>)>,
     pub(crate) season_art: Option<(u64, Rc<super::app_seasons::SeasonArt>)>,
-    /// The player's shelf props as drawn, per (prop, largest width, largest height, read generation).
-    user_pics: HashMap<(usize, i32, i32, u64), Rc<Pic>>,
+    /// The player's shelf props as drawn.
+    user_pics: pocket_ui::shelf_props::Pics,
 }
 
 impl Room {
@@ -251,29 +251,13 @@ impl App {
 pub(crate) use pocket_ui::room_props::deco_for;
 
 impl App {
-    /// The player's shelf props for the shelf with the number `seed` (`shelf_props::for_shelf`), each as large as fits
-    /// `max_w` x `max_h` at a whole scale (`shelf_props::pic`); none with the extra off or no picture read. Made once.
+    /// The player's shelf props for the shelf with the number `seed` (`shelf_props::Pics::on_shelf`), each as large
+    /// as fits `max_w` x `max_h` at a whole scale; none with the extra off or no picture read. Made once.
     pub(crate) fn shelf_user_props(&mut self, seed: u32, max_w: i32, max_h: i32) -> Vec<Rc<Pic>> {
         if !cozy_extras::on(Extra::ShelfProps) {
             return Vec::new();
         }
-        let (props, gen) = (pocket_ui::shelf_props::loaded(), pocket_ui::shelf_props::generation());
-        let pics = &mut self.cabinet.room.user_pics;
-        pocket_ui::shelf_props::for_shelf(seed, props.len())
-            .into_iter()
-            .filter_map(|i| {
-                let key = (i, max_w, max_h, gen);
-                if let Some(p) = pics.get(&key) {
-                    return Some(p.clone());
-                }
-                let pic = Rc::new(pocket_ui::shelf_props::pic(&props[i], max_w, max_h)?);
-                if pics.len() > 32 {
-                    pics.clear();
-                }
-                pics.insert(key, pic.clone());
-                Some(pic)
-            })
-            .collect()
+        self.cabinet.room.user_pics.on_shelf(seed, max_w, max_h)
     }
 
     /// The largest a shelf prop stands at a shelf scale `f` in `room` lines: about a built-in figurine's height (a

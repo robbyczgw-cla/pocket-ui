@@ -19,7 +19,8 @@ impl App {
         let values = run.options.open(&self.data_dir, &run.system, &run.path).effective();
         let on = pocket_ui::ra_hotkeys::enabled(&values, self.kids_live(), self.big_on());
         let rewind = ra_rewind_on(&run.system, run.path.file_name().and_then(|f| f.to_str()));
-        let lines = shortcut_list::retroarch(Game { on, rewind, kids: self.kids_live(), easy: self.big_on() });
+        // Quit as this start left it, whatever the option says by now.
+        let lines = shortcut_list::retroarch(Game { on, rewind, kids: self.kids_live(), easy: self.big_on(), quit: run.quit_keys });
         self.show_shortcut_list(lines);
     }
 

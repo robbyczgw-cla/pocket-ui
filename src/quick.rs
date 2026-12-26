@@ -1607,26 +1607,29 @@ impl Sys {
         if p.brightness.is_some() {
             self.brightness_stale = false;
         }
-        // The rows follow what was read (a row may come or go): the selection stays on its row, not on its number, so A never
-        // lands on another row (Android's All apps under a Volume that went).
-        let held = match self.screen {
-            Screen::Quick { sel } => self.rows().get(sel).copied(),
-            _ => None,
-        };
         let worker_night = p.night_volume;
-        self.view = p;
+        self.keeping_row(|s| s.view = p);
         if let Some(night) = worker_night {
             self.night_volume = night.min(crate::volume_steps::NIGHT_STEPS);
         }
         self.reconcile_night(Instant::now());
-        if let Some(row) = held {
-            let rows = self.rows();
-            let now = rows.iter().position(|r| *r == row).unwrap_or(0).min(rows.len().saturating_sub(1));
-            if let Screen::Quick { sel } = &mut self.screen {
-                *sel = now;
-            }
-        }
         true
+    }
+
+    /// Changes what decides which rows there are (a row may come or go): the selection stays on its row, not on its number,
+    /// so A never lands on another row (Android's All apps under a Volume that went, Power… under RomM's rows).
+    fn keeping_row(&mut self, change: impl FnOnce(&mut Self)) {
+        let held = match self.screen {
+            Screen::Quick { sel } => self.rows().get(sel).copied(),
+            _ => None,
+        };
+        change(self);
+        let Some(row) = held else { return };
+        let rows = self.rows();
+        let now = rows.iter().position(|r| *r == row).unwrap_or(0).min(rows.len().saturating_sub(1));
+        if let Screen::Quick { sel } = &mut self.screen {
+            *sel = now;
+        }
     }
 
     /// Opens or closes Quick settings on the shelf (used by hardware shortcuts such as TrimUI Brick F1/F2).
@@ -1685,13 +1688,22 @@ impl Sys {
     }
 
     /// RomM's Show games as the App has it, while a server is paired (None: not paired, or Kids Mode): the RomM games row
-    /// shows it, or isn't there.
-    pub fn set_romm_games(&mut self, games: Option<crate::romm_shelf::Games>) {
-        self.romm_games = games;
+    /// shows it, or isn't there. True: it says something else than before.
+    pub fn set_romm_games(&mut self, games: Option<crate::romm_shelf::Games>) -> bool {
+        let other = self.romm_games != games;
+        if other {
+            self.keeping_row(|s| s.romm_games = games);
+        }
+        other
     }
 
-    pub fn set_romm_download(&mut self, offer: Option<(String, bool)>) {
-        self.romm_download = offer;
+    /// The row to download this shelf's games, and whether that runs. True: it says something else than before.
+    pub fn set_romm_download(&mut self, offer: Option<(String, bool)>) -> bool {
+        let other = self.romm_download != offer;
+        if other {
+            self.keeping_row(|s| s.romm_download = offer);
+        }
+        other
     }
 
     /// Show games after a press on the RomM games row, once: the App keeps it and reads the shelf again.
@@ -2055,6 +2067,17 @@ impl Sys {
         self.spawn("poll-all", move || poll_all(&*hw, &net, &polled, ntp));
     }
 
+    /// `poll` again and again while a page is open: the volume and mute only where a look at them costs nothing
+    /// (`Hw::volume_is_costly`), also when the last look found no answer. The page opened with a full look, and a key that
+    /// changes them reads them itself.
+    fn poll_again(&mut self, ntp: bool) {
+        let (hw, net, polled) = (self.hw.clone(), self.net.clone(), self.polled.clone());
+        self.spawn("poll-again", move || {
+            let levels = !hw.volume_is_costly();
+            poll_system(&*hw, &net, &polled, ntp, levels)
+        });
+    }
+
     /// Timers: key repeat, polling, storing the brightness, expiring the OSD. True if something changed on screen.
     pub fn tick(&mut self, ctx: &Ctx, now: Instant) -> bool {
         let visible_before = self.has_visible_content();
@@ -2206,7 +2229,8 @@ impl Sys {
             changed = true;
         }
         if self.is_open() && self.next_refresh.is_some_and(|t| now >= t) {
-            self.refresh(now);
+            self.next_refresh = Some(now + REFRESH_EVERY);
+            self.poll_again(matches!(self.screen, Screen::Time(_)));
         }
         if self.osd.is_some() {
             changed = true;
@@ -2255,11 +2279,18 @@ fn apply_net(net: &NetState, polled: &Mutex<Polled>) {
 /// network time, the time zone and its offset when `time` (the time page is open). The battery is the status corner's
 /// (its pill at the top right), not read here.
 fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<Polled>, time: bool) {
+    poll_system(hw, net, polled, time, true);
+}
+
+/// [`poll_all`]; without `levels` the volume and mute stay as last read.
+fn poll_system(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<Polled>, time: bool, levels: bool) {
     let (b_gen, v_gen) = {
         let p = polled.lock().unwrap();
         (p.brightness_gen, p.volume_gen)
     };
-    let (brightness, volume, volume_levels, muted, bluetooth) = (hw.brightness(), hw.volume(), hw.volume_levels(), hw.muted(), hw.bluetooth());
+    let brightness = hw.brightness();
+    let volume = levels.then(|| (hw.volume(), hw.volume_levels(), hw.muted()));
+    let bluetooth = hw.bluetooth();
     // The radio is the shared picture's: looked at there (a look that a switch or connect overtook is dropped).
     net.poll();
     let sound = hw.sound().unwrap_or(Sound::Unknown);
@@ -2282,10 +2313,8 @@ fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<
     if p.brightness_gen == b_gen {
         p.brightness = brightness;
     }
-    if p.volume_gen == v_gen {
-        p.volume = volume;
-        p.volume_levels = volume_levels;
-        p.muted = muted;
+    if let Some(volume) = volume.filter(|_| p.volume_gen == v_gen) {
+        (p.volume, p.volume_levels, p.muted) = volume;
     }
     p.sound = Some(sound);
     copy_net(&mut p, &net.snapshot());
@@ -2482,8 +2511,9 @@ impl Sys {
     /// panel's refresh, so a level changed elsewhere (the keys, Android) shows; its answer repaints (`tick`).
     pub fn watch_levels(&mut self, now: Instant) {
         if self.levels_watch.is_none_or(|at| now >= at + REFRESH_EVERY) {
-            self.levels_watch = Some(now);
-            self.poll(false);
+            // Asked every turn while the row shows: after a longer gap it has only just come back.
+            let showing = self.levels_watch.replace(now).is_some_and(|at| now < at + REFRESH_EVERY * 2);
+            if showing { self.poll_again(false) } else { self.poll(false) }
         }
     }
 
@@ -3601,6 +3631,132 @@ mod tests {
         assert!(!s.is_open());
     }
 
+    /// Quick settings left open started `pactl` every two seconds where there is no PipeWire: a shell script and its
+    /// helpers, for the volume, the mute and the output. What a file or the device itself says is read there; what only a
+    /// program can say (dArkOS, a Brick without its volume file) is asked when the page opens. PipeWire goes on being asked.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn quick_settings_left_open_start_no_sound_programs_without_pipewire() {
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("quick::tests::quick_settings_left_open_start_no_sound_programs_without_pipewire", &[]);
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let started = || ["pactl.log", "pw-metadata.log"].map(|log| std::fs::read_to_string(dir.join(log)).unwrap().lines().count()).iter().sum::<usize>();
+        if host == "brick" {
+            std::fs::write(dir.join("root/usr/bin/brick-volume-profile"), "").unwrap();
+        }
+        let hw = Arc::new(crate::system_ctl::RealHw::with_root(dir.join("root")));
+        let mut s = Sys::for_test(hw, dir.join("data"));
+        let mut now = Instant::now();
+        // The page opens, then stays open for five of its regular looks: programs started for each.
+        let mut visit = |s: &mut Sys| {
+            let before = started();
+            s.open_quick(now);
+            let opening = started() - before;
+            assert_eq!((s.volume_now(now), s.view.muted), (Some(40), Some(false)), "{host}: the level shows at once");
+            for _ in 0..5 {
+                now += REFRESH_EVERY;
+                let looks = s.view.seq;
+                s.tick(&SHELF, now);
+                // What the look found comes with the next turn.
+                s.tick(&SHELF, now + Duration::from_millis(1));
+                assert!(s.view.seq > looks, "{host}: the page looks again");
+            }
+            let sound = s.view.sound.clone().unwrap();
+            assert!(if host == "baseos-bluetooth" { matches!(sound, Sound::Bluetooth(_)) } else { sound == Sound::Speaker }, "{host}: {sound:?}");
+            assert_eq!((s.volume_now(now), s.view.muted), (Some(40), Some(false)), "{host}: and stays");
+            s.close();
+            (opening, started() - before - opening)
+        };
+        let seen = visit(&mut s);
+        match host.as_str() {
+            "pipewire" => assert_eq!(seen, (3, 15), "volume, mute and output at every look"),
+            "darkos" => {
+                assert_eq!(seen, (2, 0), "volume and mute once");
+                assert_eq!(visit(&mut s), (2, 0), "and again when the page opens again");
+            }
+            "brick" => {
+                assert_eq!(seen, (0, 0));
+                std::fs::remove_file(dir.join("state/brick-volume-curve3")).unwrap();
+                assert_eq!(visit(&mut s), (1, 0), "no volume file: asked once");
+            }
+            _ => assert_eq!(seen, (0, 0), "{host}"),
+        }
+        // Settings' Volume row looks as often while it shows.
+        let before = started();
+        now += Duration::from_secs(60);
+        for _ in 0..5 {
+            s.watch_levels(now);
+            now += REFRESH_EVERY;
+        }
+        let once = if host == "darkos" { 2 } else { usize::from(host == "brick") };
+        assert_eq!(started() - before, if host == "pipewire" { 15 } else { once }, "{host}: Settings");
+    }
+
+    /// The same where even the program has no answer (its sound server is down): an unknown volume was asked for every two
+    /// seconds for as long as the page stayed open. Opening the page and a volume key ask again; PipeWire is asked on.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn quick_settings_left_open_dont_keep_asking_for_a_volume_nobody_knows() {
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("quick::tests::quick_settings_left_open_dont_keep_asking_for_a_volume_nobody_knows", &["pipewire", "darkos", "brick"]);
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let asked = || std::fs::read_to_string(dir.join("pactl.log")).unwrap().lines().filter(|l| *l == "get-sink-volume").count();
+        let pactl = dir.join("bin/pactl");
+        let answers = std::fs::read_to_string(&pactl).unwrap();
+        let no_answer = format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >>'{}'\nexit 1\n", dir.join("pactl.log").display());
+        crate::testutil::write_executable(&pactl, &no_answer);
+        if host == "brick" {
+            std::fs::write(dir.join("root/usr/bin/brick-volume-profile"), "").unwrap();
+            std::fs::remove_file(dir.join("state/brick-volume-curve3")).unwrap();
+        }
+        let piped = host == "pipewire";
+        let hw = Arc::new(crate::system_ctl::RealHw::with_root(dir.join("root")));
+        let mut s = Sys::for_test(hw, dir.join("data"));
+        let mut now = Instant::now();
+        // Opened, then five of the page's regular looks: how often the volume was asked for, at first and after.
+        let mut visit = |s: &mut Sys| {
+            let before = asked();
+            s.open_quick(now);
+            let opening = asked() - before;
+            for _ in 0..5 {
+                now += REFRESH_EVERY;
+                let looks = s.view.seq;
+                s.tick(&SHELF, now);
+                s.tick(&SHELF, now + Duration::from_millis(1));
+                assert!(s.view.seq > looks, "{host}: the page looks again");
+            }
+            assert_eq!(s.volume_now(now), None, "{host}: nobody knows");
+            assert!(s.rows().contains(&Row::Volume), "{host}: the row stays");
+            (opening, asked() - before - opening, now)
+        };
+        let (opening, after, _) = visit(&mut s);
+        assert_eq!((opening, after), (1, if piped { 5 } else { 0 }), "{host}: asked on opening, then in five looks");
+        s.close();
+        let (opening, after, mut now) = visit(&mut s);
+        assert_eq!((opening, after), (1, if piped { 5 } else { 0 }), "{host}: opened again");
+        // The sound server is back: PipeWire's next look finds it, elsewhere a volume key does, with the page still open.
+        crate::testutil::write_executable(&pactl, answers);
+        if !piped {
+            s.step_level(Row::Volume, 1, Game::None, now);
+        }
+        now += REFRESH_EVERY;
+        s.tick(&SHELF, now);
+        s.tick(&SHELF, now + Duration::from_millis(1));
+        assert_eq!(s.volume_now(now), Some(40), "{host}: known again");
+        // Settings' Volume row, with no answer again.
+        crate::testutil::write_executable(&pactl, &no_answer);
+        s.close();
+        let before = asked();
+        now += Duration::from_secs(60);
+        for _ in 0..5 {
+            s.watch_levels(now);
+            now += REFRESH_EVERY;
+        }
+        assert_eq!(asked() - before, if piped { 5 } else { 1 }, "{host}: Settings");
+    }
+
     /// Quick settings and Settings → Wi-Fi on one stand-in system: a switch on either shows on both, at once.
     #[test]
     fn quick_settings_and_the_wifi_page_show_the_same_state() {
@@ -3818,6 +3974,27 @@ mod tests {
         let game = GameView { kind: crate::quick_profiles::Kind::PocketCore, own_performance: None, own_fan: None };
         s.open_quick_over_game(now, game);
         assert!(!s.rows().contains(&Row::RommGames), "{:?}", s.rows());
+    }
+
+    /// RomM is read after the panel opened, or unpaired under it: its rows come in over Power… and go again, and the selection
+    /// stays on the row it was on, so A never changes RomM's Show games instead.
+    #[test]
+    fn romms_rows_that_come_late_leave_the_selection_on_its_row() {
+        use crate::romm_shelf::Games;
+        let (mut s, _) = sys();
+        let now = Instant::now();
+        tap(&mut s, Button::Mode, &SHELF, now);
+        go_to(&mut s, Row::Power, now);
+        let selected = |s: &Sys| match s.screen {
+            Screen::Quick { sel } => s.rows()[sel],
+            _ => panic!("the panel is open"),
+        };
+        assert!(s.set_romm_games(Some(Games::All)));
+        assert_eq!(selected(&s), Row::Power, "RomM games came: {:?}", s.rows());
+        assert!(s.set_romm_download(Some(("3 games · 24 MB".into(), false))));
+        assert_eq!(selected(&s), Row::Power, "Download this shelf came: {:?}", s.rows());
+        assert!(s.set_romm_download(None) && s.set_romm_games(None));
+        assert_eq!(selected(&s), Row::Power, "both went: {:?}", s.rows());
     }
 
     #[test]

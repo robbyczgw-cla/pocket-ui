@@ -379,6 +379,7 @@ couldn't write {s}: {s}
 # src/frame.rs
 resize: {s}
 present: {s}
+present: refused by a test
 
 # src/fsutil.rs
 card writer: {s} on the SD card
@@ -437,6 +438,7 @@ Das
 systemList
 <systemList>
 missing system name or ROM folder
+the list ends before its end tag
 
 # src/rewind_recorder.rs: log lines
 rewind: {s}
@@ -463,6 +465,7 @@ load {s}: {s}
 
 # src/app_identify.rs
 games recognised
+RomM read
 after look up again
 
 # src/main.rs
@@ -3681,6 +3684,12 @@ the log's writer ended
 # src/update/system.rs
 WILL APPLY on the next boot
 
+# src/app_romm.rs
+no list for this pairing any more
+RomM's list was read with a damaged system list
+RomM has games for {s}, which is not in the system list
+system list: {s}, line {s}: {s}
+
 # src/bin/pocket_fb.rs, src/bin/brick_egl.rs, src/brick_gbm.rs, src/brick_gl.rs: log lines of the GPU picture buffers
 GBM buffer
 modifier 0x{s} (linear)
@@ -3726,3 +3735,14 @@ pocket-fb took no picture settings
 the GPU can't render into linear memory (framebuffer {s})
 pocket-fb has no GPU for the picture
 pocket-fb didn't take the colour look
+# Boot timing lines of pocket-fb, brick-gbm and pocket-ui: only in their logs.
+pocket-fb: first client picture on the screen ({s}, {s})
+pocket-fb: first bright client picture ({s}, {s})
+offset {s}
+failed after
+CRTC {s}, buffer {s}
+the window's own page
+at uptime {s} s,
+, card {s} reads {s} sectors {s} ms
+pocket-ui began{s}
+first picture handed over{s}

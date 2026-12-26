@@ -216,8 +216,8 @@ pub fn with_setting(cfg: &str, key: &str, value: &str) -> String {
 struct Held<'a> {
     path: &'a Path,
     id: String,
-    /// `LockStyle::Flock`: the open file the lock is on (closing it lets go).
-    flocked: Option<std::fs::File>,
+    /// `LockStyle::Flock`: the lock on the open file.
+    flocked: Option<crate::fsutil::FlockGuard>,
 }
 
 impl<'a> Held<'a> {
@@ -262,21 +262,10 @@ impl<'a> Held<'a> {
 impl<'a> Held<'a> {
     /// ROCKNIX main's `wait_lock`: `exec {fd}>>lock; flock -x $fd`, here without blocking, tried until `deadline`.
     fn flock(path: &'a Path, id: String, deadline: Instant) -> io::Result<Held<'a>> {
-        use std::os::unix::io::AsRawFd;
         let file = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-        loop {
-            // SAFETY: flock(2) on a descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Ok(Held { path, id, flocked: Some(file) });
-            }
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::EWOULDBLOCK) && e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{} is locked (flock) by another program", path.display())));
-            }
-            std::thread::sleep(POLL);
+        match crate::fsutil::FlockGuard::poll(file, POLL, || Instant::now() >= deadline)? {
+            Some(lock) => Ok(Held { path, id, flocked: Some(lock) }),
+            None => Err(io::Error::new(io::ErrorKind::TimedOut, format!("{} is locked (flock) by another program", path.display()))),
         }
     }
 }
@@ -501,12 +490,11 @@ function set_setting() {{
 
     #[test]
     fn flock_style_waits_for_another_holder_and_leaves_the_file() {
-        use std::os::unix::io::AsRawFd;
         let d = tmp("flock");
         let c = flock_cfg(&d);
         // Another program's flock (another open file description, so it counts even in this process).
         let other = std::fs::OpenOptions::new().append(true).create(true).open(&c.lock).unwrap();
-        assert_eq!(unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let other = crate::fsutil::FlockGuard::wait(other).unwrap();
         let e = c.set("a", "1").unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(!c.path.exists(), "nothing written without the lock");
@@ -514,6 +502,12 @@ function set_setting() {{
         c.set("a", "1").unwrap();
         assert_eq!(c.get("a").as_deref(), Some("1"));
         assert!(c.lock.exists(), "the lock file stays, as ROCKNIX's flock leaves it");
+        // A lock of ours is free for the next one though a program starting meanwhile still holds the file.
+        let held = Held::flock(&c.lock, "1".into(), Instant::now()).unwrap();
+        let inherited = held.flocked.as_ref().unwrap().try_clone().unwrap();
+        drop(held);
+        assert!(Held::flock(&c.lock, "1".into(), Instant::now()).is_ok());
+        drop(inherited);
         c.set("b", "2").unwrap();
         assert_eq!(c.read(), "a=1\nb=2\n", "an existing lock file is no obstacle");
     }

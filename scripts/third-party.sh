@@ -9,11 +9,12 @@
 #   scripts/third-party.sh --manifest-path PATH   resolve another package (Android APK)
 #   scripts/third-party.sh --all-platforms       every target, e.g. to see what a macOS dev build would add
 #   scripts/third-party.sh --out FILE            list somewhere else (use - for stdout)
+#   scripts/third-party.sh --online              let cargo fetch crates that are not in the local cache yet
 #
 # The libretro cores pocket-core loads are checked separately: scripts/check-core-licences.sh (table:
 # scripts/core-licences.txt, report mode). The Apache-2.0 crates flagged here only matter if a hosted core is GPL-2.0-only.
 #
-# It reads `cargo metadata --locked`, so it needs the crates in the local cargo cache (cargo fetch) but no extra
+# It reads `cargo metadata --locked --offline`, so it needs the crates in the local cargo cache (cargo fetch) but no extra
 # tools. cargo-deny and cargo-about do the same job if you prefer them; this script has no dependency beyond
 # cargo and python3. Dev-dependencies are not part of a release and are left out.
 set -eu
@@ -24,7 +25,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 target = "aarch64-unknown-linux-gnu"
-all_platforms = check_only = False
+all_platforms = check_only = online = False
 out_path = "docs/THIRD-PARTY-CRATES.md"
 texts_path = None
 manifest = None
@@ -33,6 +34,7 @@ while i < len(args):
     a = args[i]
     if a == "--check": check_only = True
     elif a == "--all-platforms": all_platforms = True
+    elif a == "--online": online = True
     elif a == "--target": i += 1; target = args[i]
     elif a == "--out": i += 1; out_path = args[i]
     elif a == "--manifest-path": i += 1; manifest = args[i]
@@ -45,11 +47,13 @@ if manifest:
     cmd += ["--manifest-path", manifest]
 if not all_platforms:
     cmd += ["--filter-platform", target]
-r = subprocess.run(cmd + ["--offline"], capture_output=True, text=True)
+# Offline unless asked: a silent second try over the network hid the first error and made the result depend on the network.
+if not online:
+    cmd.append("--offline")
+r = subprocess.run(cmd, capture_output=True, text=True)
 if r.returncode != 0:
-    r = subprocess.run(cmd, capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("cargo metadata failed:\n" + r.stderr)
+    hint = "" if online else "\n(offline; run cargo fetch, or pass --online, if a crate is missing from the local cache)"
+    sys.exit("cargo metadata failed:\n" + r.stderr.rstrip() + hint)
 meta = json.loads(r.stdout)
 pk = {p["id"]: p for p in meta["packages"]}
 nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}

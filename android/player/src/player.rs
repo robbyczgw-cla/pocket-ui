@@ -686,12 +686,12 @@ impl Player {
             pocket_ui::boot_screen::Boot::Missing(file) => Some(file),
             pocket_ui::boot_screen::Boot::NotHere => None,
         };
-        let option_layers = pocket_ui::core_options::OptionLayers {
-            underlay: Vec::new(),
+        let option_layers = pocket_ui::core_options::OptionLayers::for_android(
+            &core_name,
             recommended,
             game_profile,
-            saved: selected.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
-        };
+            selected.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+        );
         // GLES PPSSPP can start its EmuThread during bootstrap or a state restore.
         // It inherits this thread's affinity at creation, so apply it before either.
         let mut placement = pocket_ui::core_pacing::Placement::of_this_device();

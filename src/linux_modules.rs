@@ -61,8 +61,6 @@ pub mod this_game_page;
 pub mod splash;
 /// What a long start is doing, for the boot screen and pocket-ui's own wait for its games (docs/BOOT-SPLASH.md).
 pub mod start_stage;
-/// The first frame after the Pocket starts fades in from black (docs/BOOT-SPLASH.md).
-pub mod boot_fade;
 /// Settings → Playing → Console boot screen: a fresh start runs the console's own boot screen (the player's BIOS file).
 pub mod boot_screen;
 pub mod crt_on;

@@ -335,7 +335,7 @@ fn paperplane_gain_in(state: &std::path::Path, run: &std::path::Path) -> f32 {
 }
 
 #[cfg(feature = "brick")]
-fn read_baseos_volume(state: &std::path::Path) -> Option<u8> {
+pub(crate) fn read_baseos_volume(state: &std::path::Path) -> Option<u8> {
     std::fs::read_to_string(state.join("baseos-volume"))
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
@@ -358,20 +358,10 @@ pub(crate) fn usb_route_gain_in(run: &std::path::Path, state: &std::path::Path, 
     if muted || pct == Some(0) {
         return 0.0;
     }
-    let Ok(raw) = std::fs::read_to_string(run.join("usb-mixer")) else {
-        return 0.0;
-    };
-    let line = raw.trim();
-    let Some((mode, key)) = line.split_once(' ') else {
-        return 0.0;
-    };
-    if key != usb.conn_key {
-        return 0.0;
-    }
-    match mode {
-        "hw" if !run.join("usb-softvol").exists() => 1.0,
-        "hw" | "softvol" => hdmi_gain(pct, muted),
-        _ => 0.0,
+    match crate::baseos::usb_mixer_mode(run, &usb.conn_key).as_deref() {
+        Some("hw") if !run.join("usb-softvol").exists() => 1.0,
+        Some(_) => hdmi_gain(pct, muted),
+        None => 0.0,
     }
 }
 
@@ -499,7 +489,12 @@ impl Real {
         }
         #[cfg(feature = "brick")]
         if route_file_host() {
-            return Some(brick_route().map(|a| brick_sink(&a)));
+            return Some(Some(brick_route().map_or_else(|| "alsa_output.audiocodec".into(), |a| brick_sink(&a))));
+        }
+        // dArkOS plays through one ALSA device, whatever it leads to: nothing there to ask.
+        #[cfg(feature = "brick")]
+        if native_alsa_host() {
+            return Some(Some("alsa_output.darkos".into()));
         }
         let out = crate::proc::run_with_timeout(
             std::process::Command::new("pw-metadata").args(["-n", "default", "0", "default.audio.sink"]),
@@ -1108,6 +1103,10 @@ impl DisconnectWatch {
             let _test_gain = crate::audio::bind_test_gain_state(test_gain_poll);
             #[cfg(feature = "brick")]
             let mut last_target = crate::audio_target::active_target();
+            // A USB card that came or went before the game started, with no stream open to notice, is no change to the
+            // loop below: its mixer is seen to here, for every emulator.
+            #[cfg(feature = "brick")]
+            crate::baseos::settle_volume();
             while !stop_poll.load(Ordering::Acquire) {
                 match rx.recv_timeout(DISCONNECT_POLL) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
@@ -1124,6 +1123,8 @@ impl DisconnectWatch {
                             crate::audio_target::sync_volume_async();
                         }
                         *prev = now;
+                    } else {
+                        crate::baseos::settle_volume();
                     }
                     crate::audio_target::follow_headphone_buttons(prev);
                     target_route_kind(prev)
@@ -1429,26 +1430,6 @@ impl RecoveryState {
 }
 
 #[cfg(target_os = "linux")]
-fn try_flock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
-    use std::os::unix::io::AsRawFd;
-    loop {
-        // SAFETY: valid open file descriptor; LOCK_EX | LOCK_NB never blocks.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            return Ok(true);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        if err.kind() == std::io::ErrorKind::WouldBlock {
-            return Ok(false);
-        }
-        return Err(err);
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn read_locked_file(file: &mut std::fs::File) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let _ = file.seek(SeekFrom::Start(0));
@@ -1476,12 +1457,12 @@ fn reset_consecutive_restarts_at(path: &std::path::Path, scope: PipeWireHealth) 
     if preview.consecutive_restarts == 0 || (preview.pulse_only && scope == PipeWireHealth::Graph) {
         return;
     }
-    let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
         return;
     };
-    if !try_flock_exclusive(&file).unwrap_or(false) {
+    let Ok(Some(mut file)) = crate::fsutil::FlockGuard::try_lock(file) else {
         return;
-    }
+    };
     let mut state = RecoveryState::parse(&read_locked_file(&mut file), u64::MAX);
     if state.consecutive_restarts > 0 && (!state.pulse_only || scope == PipeWireHealth::Pulse) {
         state.consecutive_restarts = 0;
@@ -1525,12 +1506,12 @@ impl RecoveryGate {
         if budget.is_zero() || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
             return false;
         }
-        let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).create(true).open(&self.state_path) else {
+        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).create(true).open(&self.state_path) else {
             return false;
         };
-        if !try_flock_exclusive(&file).unwrap_or(false) {
+        let Ok(Some(mut file)) = crate::fsutil::FlockGuard::try_lock(file) else {
             return false;
-        }
+        };
         let mut state = RecoveryState::parse(&read_locked_file(&mut file), now_ms);
         if state.consecutive_restarts >= self.max_consecutive_restarts {
             return false;
@@ -3300,6 +3281,39 @@ mod tests {
         );
     }
 
+    /// A program another thread starts while the state file is locked holds the file open until its `exec`: neither the next
+    /// recovery nor the cap's reset may be skipped for that.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_starting_meanwhile_does_not_keep_the_recovery_lock() {
+        struct Forks<'a> {
+            state: &'a std::path::Path,
+            inherited: std::cell::RefCell<Vec<std::fs::File>>,
+        }
+        impl ServiceControl for Forks<'_> {
+            fn unit_state(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> UnitState {
+                if unit == "pipewire.service" { UnitState::LoadedDead } else { UnitState::LoadedActive }
+            }
+            fn restart(&self, _: &str, _: Duration, _: Option<&AtomicBool>) -> bool {
+                self.inherited.borrow_mut().push(crate::testutil::inherited_copy(self.state));
+                true
+            }
+        }
+        let dir = crate::testutil::TestDir::new("pw-recover-fork");
+        let state = dir.join("fork.state");
+        let gate = RecoveryGate::new(state.clone(), PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+        let ctl = Forks { state: &state, inherited: Default::default() };
+        let cd_ms = PW_RESTART_COOLDOWN.as_millis() as u64;
+        let budget = Duration::from_secs(5);
+        for i in 0..PW_MAX_CONSECUTIVE_RESTARTS as u64 {
+            assert!(gate.recover_at(&ctl, 10_000 + i * cd_ms, "down", budget, None), "restart {i}");
+        }
+        assert!(!gate.recover_at(&ctl, 10_000 + 4 * cd_ms, "capped", budget, None));
+        gate.note_healthy_for(PipeWireHealth::Graph);
+        assert!(gate.recover_at(&ctl, 10_000 + 5 * cd_ms, "after it was healthy", budget, None), "the reset was not skipped");
+        assert!(ctl.inherited.borrow().len() > PW_MAX_CONSECUTIVE_RESTARTS as usize, "the copies were there all along");
+    }
+
     /// After headphones connected from the pause menu the wait ends as soon as the default sink plays on them (a few
     /// polls), after they went as soon as it no longer does; another device's sink is not theirs; PipeWire answering
     /// with no sink counts as not on them; and the wait gives up at its bound.
@@ -3869,6 +3883,40 @@ mod tests {
         assert!(!t2.observe(RouteKind::BluetoothHeadphones), "switching USB -> Bluetooth must not pause");
         let mut t3 = DisconnectTracker::new(RouteKind::UsbHeadphones);
         assert!(!t3.observe(RouteKind::ExternalDisplay), "switching USB -> HDMI must not pause");
+    }
+
+    /// The same for every emulator, not only our own core: the watcher beside each game has the mixer of a USB card
+    /// connected before the game set up. A helper that fails is not started over and over.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn the_watcher_beside_a_game_sets_up_a_usb_card_connected_before_it() {
+        use crate::testutil::{on_sound_hosts, timeout, UsbCard};
+        if std::env::var_os("POCKETUI_TEST_SOUND_HOST").is_none() {
+            return on_sound_hosts("audio_route::tests::the_watcher_beside_a_game_sets_up_a_usb_card_connected_before_it", &["baseos"]);
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let runs = || std::fs::read_to_string(dir.join("volume.log")).unwrap().lines().count();
+        let card = UsbCard::connect(&dir, "0bda:4b11");
+        let target = crate::baseos::active_audio_target();
+        assert_eq!(digital_route_gain_for(Some(&target)), 0.0, "a card nobody set up is silent");
+        let watch = DisconnectWatch::spawn(|| {});
+        let end = Instant::now() + timeout(Duration::from_secs(4));
+        while digital_route_gain_for(Some(&target)) == 0.0 {
+            assert!(Instant::now() < end, "still silent; the volume helper ran {} times", runs());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(DISCONNECT_POLL * 3);
+        assert_eq!(runs(), 1, "once is enough");
+        // Another card in its place, and a helper that fails.
+        std::fs::write(dir.join("volume-broken"), "").unwrap();
+        drop(card);
+        let _card = UsbCard::connect(&dir, "1395:0025");
+        std::thread::sleep(DISCONNECT_POLL * 10);
+        assert!((2..=6).contains(&runs()), "a failing helper ran {} times", runs());
+        let after = runs();
+        std::thread::sleep(DISCONNECT_POLL * 4);
+        assert_eq!(runs(), after, "and is left alone then");
+        drop(watch);
     }
 
     #[cfg(feature = "brick")]

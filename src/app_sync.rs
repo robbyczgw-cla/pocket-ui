@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use pocket_ui::gfx::Canvas;
@@ -17,6 +18,59 @@ use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 
 /// How long the notice after a game stays on Home.
 const NOTE_FOR: Duration = Duration::from_secs(6);
+/// A thread that watches files while no game runs (`app_sync_conflicts`, `app_library_sync`): the way to it, and whether
+/// a game runs, which is also kept while there is no thread yet (On start begins a game before the start's work).
+pub(crate) struct Watch<M> {
+    state: Mutex<(Option<mpsc::Sender<M>>, bool)>,
+}
+
+impl<M> Watch<M> {
+    pub(crate) const fn new() -> Watch<M> {
+        Watch { state: Mutex::new((None, false)) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, (Option<mpsc::Sender<M>>, bool)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A game started or ended: remembered, and passed on as `message` when the watcher is there.
+    pub(crate) fn playing(&self, on: bool, message: M) {
+        let mut state = self.state();
+        state.1 = on;
+        if let Some(tx) = &state.0 {
+            let _ = tx.send(message);
+        }
+    }
+
+    pub(crate) fn send(&self, message: M) {
+        if let Some(tx) = &self.state().0 {
+            let _ = tx.send(message);
+        }
+    }
+
+    /// Takes the watcher's end once and says whether a game runs now: what came before is in the answer, what comes later
+    /// in the channel. None: there is a watcher already.
+    pub(crate) fn begin(&self, tx: mpsc::Sender<M>) -> Option<bool> {
+        let mut state = self.state();
+        if state.0.is_some() {
+            return None;
+        }
+        state.0 = Some(tx);
+        Some(state.1)
+    }
+
+    /// The watcher's thread could not start: nothing is sent, the game is still followed.
+    pub(crate) fn gone(&self) {
+        self.state().0 = None;
+    }
+}
+
+/// Whether a look for changes also says that no game runs: after a game, or when none does. A look asked for in the middle
+/// of a game (another Pocket's news) must not set the watchers going.
+pub(crate) fn game_over(after_game: bool, running: bool) -> bool {
+    after_game || !running
+}
+
 /// How often the open page asks Syncthing how it is.
 const POLL_EVERY: Duration = Duration::from_secs(3);
 
@@ -70,13 +124,13 @@ impl sync::Api for NoSyncthing {
 
 impl App {
     pub(crate) fn open_sync(&mut self) -> Option<SettingsPage> {
-        let mut page = SyncPage::new(self.sync.prefs.clone(), pocket_ui::wifi::ip());
+        let mut page = SyncPage::new(self.sync.get().prefs.clone(), pocket_ui::wifi::ip());
         // What the last search found; a new one now, as the page may be opened to look (`app_sync_conflicts`).
-        page.waiting = self.sync.conflicts.found.len();
-        self.sync_conflicts_look(&self.sync.prefs, false);
+        page.waiting = self.sync.get().conflicts.found.len();
+        self.sync_conflicts_look(&self.sync.get().prefs, false);
         // Library data merged now too, when it is on.
-        self.library_sync_look(&self.sync.prefs, false);
-        let (alive, proxy, prefs) = (page.alive.clone(), self.proxy.clone(), self.sync.prefs.clone());
+        self.library_sync_look(&self.sync.get().prefs, false);
+        let (alive, proxy, prefs) = (page.alive.clone(), self.proxy.clone(), self.sync.get().prefs.clone());
         // The page reads Syncthing's state now and then while it is open; the UI thread never waits for it.
         std::thread::spawn(move || {
             while alive.load(Ordering::Relaxed) {
@@ -94,7 +148,7 @@ impl App {
                 }
             }
         });
-        self.sync.page = Some(page);
+        self.sync.get_mut().page = Some(page);
         Some(SettingsPage::Sync)
     }
 
@@ -104,14 +158,14 @@ impl App {
             self.conflicts_input(b);
             return Some(SettingsPage::Sync);
         }
-        let Some(page) = self.sync.page.as_mut() else {
+        let Some(page) = self.sync.get_mut().page.as_mut() else {
             return Some(super::settings_back("Syncthing"));
         };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
-                self.sync.page = None;
+                self.sync.get_mut().page = None;
                 return Some(super::settings_back("Syncthing"));
             }
             Action::SetEnabled(on) => {
@@ -141,7 +195,7 @@ impl App {
             }
             Action::SetShare(share, on) => {
                 self.keep_sync_prefs();
-                if self.sync.page.as_ref().is_some_and(|p| p.on()) {
+                if self.sync.get().page.as_ref().is_some_and(|p| p.on()) {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let _ = proxy.send_event(UserEvent::Sync(Event::ShareApplied(share, sync::apply_share(share, on))));
@@ -155,13 +209,13 @@ impl App {
     /// The page's choices are the saved ones.
     fn keep_sync_prefs(&mut self) {
         // Only a change is written: the page's poller reports every few seconds.
-        if let Some(page) = self.sync.page.as_ref().filter(|p| p.prefs != self.sync.prefs) {
-            self.sync.prefs = page.prefs.clone();
-            self.sync.prefs.save(&self.data_dir);
+        if let Some(page) = self.sync.get().page.as_ref().filter(|p| p.prefs != self.sync.get().prefs) {
+            self.sync.get_mut().prefs = page.prefs.clone();
+            self.sync.get().prefs.save(&self.data_dir);
             // Syncthing or a share switched: what waits for a choice follows (none while it is off), and Library data
             // starts or stops merging.
-            self.sync_conflicts_look(&self.sync.prefs, false);
-            self.library_sync_look(&self.sync.prefs, false);
+            self.sync_conflicts_look(&self.sync.get().prefs, false);
+            self.library_sync_look(&self.sync.get().prefs, false);
         }
     }
 
@@ -169,13 +223,13 @@ impl App {
         match e {
             Event::AfterGame(outcome) => {
                 println!("sync after game: {outcome:?}");
-                self.sync.note = outcome.notice().map(|text| (text, Instant::now()));
+                self.sync.get_mut().note = outcome.notice().map(|text| (text, Instant::now()));
             }
             Event::Conflicts(groups) => self.conflicts_found(groups),
             Event::Kept { original, result } => self.conflict_kept(original, result),
             Event::Library(out) => self.library_merged(out),
             e => {
-                if let Some(page) = self.sync.page.as_mut() {
+                if let Some(page) = self.sync.get_mut().page.as_mut() {
                     page.event(e);
                 }
                 self.keep_sync_prefs();
@@ -186,7 +240,7 @@ impl App {
     /// A game has ended: ask Syncthing to look for the new saves. Spawns a thread and returns; the shelf is
     /// already on its way back and never waits for this.
     pub(crate) fn sync_after_game(&mut self, game: &Path) {
-        let prefs = self.sync.prefs.clone();
+        let prefs = self.sync.get().prefs.clone();
         // Saves with two versions: looked for again now and once Syncthing has pulled what came meanwhile.
         self.sync_conflicts_look(&prefs, true);
         // Library data: what came while the game ran is applied, and merged again (`app_library_sync`).
@@ -214,7 +268,7 @@ impl App {
     /// A game starts: the folders it writes (battery saves, states, a standalone emulator's own) are paused until
     /// it ends, so nothing Syncthing brings in meanwhile is overwritten by the game.
     pub(crate) fn sync_game_started(&mut self, system: &str) {
-        sync::hold_for_game(&self.sync.prefs, system);
+        sync::hold_for_game(&self.sync.get().prefs, system);
         self.sync_conflicts_playing();
         self.library_sync_playing();
     }
@@ -222,6 +276,7 @@ impl App {
     /// Where the page's selection and switches stand: a change is what the menu sounds answer.
     pub(crate) fn sync_row(&self) -> Option<(usize, bool, bool, [bool; 7])> {
         self.sync
+            .loaded()?
             .page
             .as_ref()
             .map(|p| (p.sel, p.on(), p.prefs.after_play, sync::Share::ALL.map(|s| p.prefs.shared(s))))
@@ -242,7 +297,7 @@ impl App {
     pub(crate) fn sync_note_wake(&mut self, now: Instant) -> Option<Instant> {
         let end = self.sync.loaded()?.note.as_ref()?.1 + NOTE_FOR;
         if now >= end {
-            self.sync.note = None;
+            self.sync.get_mut().note = None;
             self.request_redraw();
             None
         } else {
@@ -325,7 +380,7 @@ impl App {
             ("library", _) => rows().iter().position(|r| *r == pocket_ui::sync_page::Row::Share(sync::Share::Library)).unwrap_or(0),
             _ => 0,
         };
-        self.sync.page = Some(page);
+        self.sync.get_mut().page = Some(page);
         self.settings_page = Some(SettingsPage::Sync);
         if let Some(what) = mode.strip_prefix("conflicts") {
             self.sync_conflicts_snapshot(what.trim_start_matches('-'));
@@ -337,7 +392,7 @@ impl App {
         if self.conflicts_over_sync() {
             return self.paint_conflicts(c);
         }
-        let Some(page) = self.sync.page.take() else { return };
+        let Some(page) = self.sync.get_mut().page.take() else { return };
         c.clear(pal().void);
         // Rows a little tighter than other pages' 54 px: nine of them leave room for the device ID and the web interface
         // (taller with Settings → Text size, where the list scrolls instead).
@@ -405,7 +460,7 @@ impl App {
         let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, page.describe(page.row()), lines, pal().text);
         let foot = pocket_ui::kit::footer_reserved_top(c.h, lines);
         self.paint_sync_details(c, &page, y0, foot, pill_x);
-        self.sync.page = Some(page);
+        self.sync.get_mut().page = Some(page);
     }
 
     /// Below the list: the status, then (when it is on) the device ID with its QR code and the web interface.
@@ -572,4 +627,56 @@ const DETAILS_H: i32 = 314;
 /// A QR code of `data`, `size` pixels square including a white margin; dark modules in black (`kit::qr`).
 pub(crate) fn paint_qr(c: &mut Canvas, x: i32, y: i32, size: i32, data: &str) {
     pocket_ui::kit::qr(c, x, y, size, data, 2, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the watcher knows at the end: the answer of `begin`, then what the channel brings.
+    fn known(begin: Option<bool>, rx: &mpsc::Receiver<bool>) -> bool {
+        rx.try_iter().last().unwrap_or(begin.expect("the first to begin"))
+    }
+
+    /// A game may start before the watcher is there (On start), after it, or be over again: the watcher always knows.
+    #[test]
+    fn a_watcher_begins_with_the_game_of_now() {
+        // (before the watcher, after it began)
+        for (before, after) in [
+            (&[][..], &[][..]),
+            (&[true], &[]),
+            (&[true, false], &[]),
+            (&[], &[true]),
+            (&[true], &[false]),
+            (&[true, false, true], &[false, true]),
+        ] {
+            let watch: Watch<bool> = Watch::new();
+            before.iter().for_each(|on| watch.playing(*on, *on));
+            let (tx, rx) = mpsc::channel();
+            let begin = watch.begin(tx);
+            after.iter().for_each(|on| watch.playing(*on, *on));
+            let runs = after.last().or(before.last()).copied().unwrap_or(false);
+            assert_eq!(known(begin, &rx), runs, "{before:?} then {after:?}");
+
+            // A second one is turned away and the first still hears.
+            let (tx, second) = mpsc::channel();
+            assert_eq!(watch.begin(tx), None);
+            watch.playing(!runs, !runs);
+            assert_eq!((rx.try_recv().ok(), second.try_recv().ok()), (Some(!runs), None));
+
+            // Without its thread the next to begin still knows.
+            watch.gone();
+            watch.playing(runs, runs);
+            let (tx, rx) = mpsc::channel();
+            assert_eq!(known(watch.begin(tx), &rx), runs);
+        }
+    }
+
+    /// A look for changes in the middle of a game (another Pocket's news) sets no watcher going.
+    #[test]
+    fn a_look_in_the_middle_of_a_game_ends_no_game() {
+        for (after_game, running, over) in [(false, true, false), (false, false, true), (true, false, true), (true, true, true)] {
+            assert_eq!(game_over(after_game, running), over, "after a game {after_game}, one runs {running}");
+        }
+    }
 }

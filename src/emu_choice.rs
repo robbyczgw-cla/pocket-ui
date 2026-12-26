@@ -29,7 +29,11 @@ use std::sync::{Arc, Mutex, RwLock};
 pub const SYSTEM_CFG: &str = "/storage/.config/system/configs/system.cfg";
 /// [`SYSTEM_CFG`], or the file `POCKETUI_SYSTEM_CFG` names (the journey tests): where Runs on reads and keeps its choices.
 pub fn system_cfg_path() -> PathBuf {
-    std::env::var_os("POCKETUI_SYSTEM_CFG").filter(|p| !p.is_empty()).map_or_else(|| SYSTEM_CFG.into(), PathBuf::from)
+    named_system_cfg().unwrap_or_else(|| SYSTEM_CFG.into())
+}
+/// The file `POCKETUI_SYSTEM_CFG` names, if it names one.
+fn named_system_cfg() -> Option<PathBuf> {
+    std::env::var_os("POCKETUI_SYSTEM_CFG").filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 /// The copy ROCKNIX ships: what "Restore defaults" goes back to (`set_setting` starts from it, too).
 pub const SHIPPED_CFG: &str = "/usr/config/system/configs/system.cfg";
@@ -1180,13 +1184,18 @@ pub fn set_shader_presets(v: Vec<String>) {
 
 static CHOICES: RwLock<Option<Arc<Cfg>>> = RwLock::new(None);
 
+/// The emulator and core keys system.cfg has now.
+fn saved_choices() -> Cfg {
+    Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default())
+}
+
 /// Reads system.cfg's emulator and core keys on a thread at start, so neither a launch nor the shelf reads the file
 /// on the UI thread. Logs what it found: a choice made earlier in EmulationStation is honoured from now on.
 pub fn preload() {
     crate::h700_gba::preload();
     let _ = std::thread::Builder::new().name("emu-choices".into()).spawn(|| {
         let started = std::time::Instant::now();
-        let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default()));
+        let cfg = Arc::new(saved_choices());
         let lines = cfg.choice_lines();
         let mut slot = CHOICES.write().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
@@ -1209,15 +1218,16 @@ pub fn cached() -> Arc<Cfg> {
     if let Some(c) = CHOICES.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return c.clone();
     }
-    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+    let cfg = Arc::new(saved_choices());
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
     cfg
 }
 
-/// The page saved: the next launch sees the edits at once, before the file is written.
+/// The page saved: the next launch sees the edits at once, before the file is written. Where nothing was read yet, they go
+/// onto what the file says, as [`cached`] would have it: a save would else drop every other choice until the next start.
 pub fn apply_to_cache(edits: &[(String, Option<String>)]) {
     let mut slot = CHOICES.write().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = slot.as_deref().cloned().unwrap_or_default();
+    let mut cfg = slot.as_deref().cloned().unwrap_or_else(saved_choices);
     cfg.apply(edits);
     cfg.map.retain(|k, _| k.ends_with(".emulator") || k.ends_with(".core"));
     *slot = Some(Arc::new(cfg));
@@ -1330,7 +1340,7 @@ fn edited_cfg(text: &str, edits: &[(String, Option<String>)]) -> String {
 /// The choices cache read again from the file: a save that did not reach it must not seem to hold until the next start.
 #[cfg(feature = "brick")]
 pub fn reload_cache() {
-    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default()));
+    let cfg = Arc::new(saved_choices());
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
 }
 
@@ -1354,13 +1364,19 @@ pub fn write_here(edits: &[(String, Option<String>)], file: &Path) -> Result<(),
 
 /// `write_system_cfg` on a thread of its own, for the UI.
 pub fn write_in_background(edits: Vec<(String, Option<String>)>) {
-    let _ = std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
+    let _ = background_writer(edits, None);
+}
+
+/// [`write_in_background`]'s thread; `functions` as in [`write_system_cfg`].
+fn background_writer(edits: Vec<(String, Option<String>)>, functions: Option<PathBuf>) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
         let started = std::time::Instant::now();
-        match write_system_cfg(&edits, None, None, None) {
+        // A file only where `POCKETUI_SYSTEM_CFG` names one: else the functions' own J_CONF says where system.cfg is.
+        match write_system_cfg(&edits, functions.as_deref(), named_system_cfg().as_deref(), None) {
             Ok(()) => println!("emulator choice: wrote {} system.cfg key(s) in {:?}", edits.len(), started.elapsed()),
             Err(e) => eprintln!("emulator choice: {e}"),
         }
-    });
+    })
 }
 
 #[cfg(test)]
@@ -1977,6 +1993,58 @@ wait_lock() {
         writer.join().unwrap().unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().contains("x.y=1\n"));
         assert!(write_system_cfg(&[("a\nb".into(), Some("1".into()))], Some(&funcs), Some(&file), Some(&lock)).is_err());
+    }
+
+    /// `POCKETUI_SYSTEM_CFG` names the file on every path: the first game's start before the preload thread is done
+    /// (`cached`) and the shell writer, whose functions name the regular file. That one is neither read nor written.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_named_system_cfg_is_the_only_one_read_and_written() {
+        const AT: &str = "SYSTEM_CFG_TEST_DIR";
+        let dir = TestDir::new("named-syscfg");
+        crate::paperplane::check_hosts_with(|cmd, host| {
+            let at = dir.join(host);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("regular.cfg"), "wifi.enabled=1\ngba.emulator=retroarch\ngba.core=vbam\n").unwrap();
+            std::fs::write(at.join("named.cfg"), "audio.volume=60\ngba.emulator=pocket-core\ngba.core=gpsp\n").unwrap();
+            let stub = FUNCTIONS_STUB.replace("/nonexistent/system.cfg", at.join("regular.cfg").to_str().unwrap()).replace("/nonexistent/lock", at.join("lock").to_str().unwrap());
+            std::fs::write(at.join("001-functions"), stub).unwrap();
+            cmd.env(AT, &at).env("POCKETUI_SYSTEM_CFG", at.join("named.cfg"));
+        }, |host| {
+            let at = PathBuf::from(std::env::var_os(AT).unwrap());
+            let regular = std::fs::read(at.join("regular.cfg")).unwrap();
+            // Nothing was read before in this process.
+            assert_eq!(cached().get("gba.core"), Some("gpsp"), "{host}: a cold cache");
+            background_writer(vec![("gba.core".into(), Some("mgba".into()))], Some(at.join("001-functions"))).unwrap().join().unwrap();
+            assert_eq!(std::fs::read_to_string(at.join("named.cfg")).unwrap(), "audio.volume=60\ngba.emulator=pocket-core\ngba.core=mgba\n", "{host}");
+            assert_eq!(std::fs::read(at.join("regular.cfg")).unwrap(), regular, "{host}: the regular file stays");
+            reload_cache();
+            assert_eq!(cached().get("gba.core"), Some("mgba"), "{host}: read again");
+        });
+    }
+
+    /// Without `POCKETUI_SYSTEM_CFG` (or with an empty one) the shell writer edits the file ROCKNIX's functions name, wherever that is.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn without_a_named_system_cfg_the_functions_say_which_file() {
+        const AT: &str = "SYSTEM_CFG_TEST_DIR";
+        let dir = TestDir::new("functions-syscfg");
+        for named in [None, Some("")] {
+            crate::paperplane::check_hosts_with(|cmd, host| {
+                let at = dir.join(format!("{host}-{}", named.is_some()));
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join("moved.cfg"), "wifi.enabled=1\ngba.core=vbam\n").unwrap();
+                let stub = FUNCTIONS_STUB.replace("/nonexistent/system.cfg", at.join("moved.cfg").to_str().unwrap()).replace("/nonexistent/lock", at.join("lock").to_str().unwrap());
+                std::fs::write(at.join("001-functions"), stub).unwrap();
+                cmd.env(AT, &at).env_remove("POCKETUI_SYSTEM_CFG");
+                if let Some(v) = named { cmd.env("POCKETUI_SYSTEM_CFG", v); }
+            }, |host| {
+                let at = PathBuf::from(std::env::var_os(AT).unwrap());
+                assert_eq!(system_cfg_path(), Path::new(SYSTEM_CFG), "{host}");
+                background_writer(vec![("gba.core".into(), Some("mgba".into()))], Some(at.join("001-functions"))).unwrap().join().unwrap();
+                assert_eq!(std::fs::read_to_string(at.join("moved.cfg")).unwrap(), "wifi.enabled=1\ngba.core=mgba\n", "{host}");
+            });
+        }
     }
 
     #[cfg(feature = "brick")]

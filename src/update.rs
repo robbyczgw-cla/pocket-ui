@@ -5,7 +5,7 @@
 //!   <root>/releases/<version>/   unpacked release, checked with `--version` before use
 //!   <root>/current -> releases/<version>   switched with one rename, so it is never half-updated
 //!   <root>/previous -> the version before; <root>/pocket-ui and pocket-core link into current/
-//!   <root>/update-pending        written on install, removed once the new version has presented its first frame.
+//!   <root>/update-pending        written on install, removed once the new version has shown its first picture and settled.
 //!   <root>/known-good -> the last version that ran `POCKETUI_STABLE_SECS` with a picture (set by run-pocket-ui.sh);
 //!   the launcher goes back to it when another version keeps crashing, so `prune` keeps it.
 //! pocket-ui then exits with `RESTART_CODE`; run-pocket-ui.sh starts it again and switches back
@@ -1068,7 +1068,7 @@ fn pending_is_ours(root: &Path) -> bool {
 
 static FRAME_PRESENTED: AtomicBool = AtomicBool::new(false);
 
-/// The UI calls this once a frame is on screen and the event loop has turned afterwards.
+/// The UI calls this once the start has settled: a picture was shown and the work after it ran (`startup::StartWork`).
 pub fn mark_frame_presented() {
     FRAME_PRESENTED.store(true, Ordering::SeqCst);
 }
@@ -1100,7 +1100,7 @@ pub fn health_verdict(presented: bool, elapsed: Duration, watchdog: Duration) ->
 pub enum Health {
     /// update-pending doesn't name this version: nothing to confirm, nothing to watch.
     NotPending,
-    /// The first frame appeared; update-pending is gone and the launcher keeps this version.
+    /// A picture was shown and the start's work is done; update-pending is gone and the launcher keeps this version.
     Confirmed,
     /// No frame within the watchdog time; update-pending is still there for the launcher.
     TimedOut,

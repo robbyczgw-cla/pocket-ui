@@ -44,6 +44,10 @@ if bash "$ROOT/scripts/test-brick-hw.sh"; then ok "brick-hw's switch, motor and 
 ssh_suite() {
 if python3 "$ROOT/scripts/test-brick-ssh.py"; then ok "Brick stock SSH detection, shutdown, handover, and boot guard"; else bad "Brick stock SSH regression tests"; fi
 }
+power_off_suite() {
+if python3 "$ROOT/scripts/test-proc-group.py"; then ok "nothing a test started runs on after it"; else bad "the tests' process cleanup"; fi
+if python3 "$ROOT/scripts/test-brick-power-off.py"; then ok "Power off: any process name, zombies, and only the game's own mark earns more time"; else bad "power off regression tests"; fi
+}
 portmaster_suite() { # suite
   suite=$1
   if python3 "$ROOT/scripts/test-brick-portmaster-$suite.py"; then ok "PortMaster $suite"; else bad "PortMaster $suite regression tests"; fi
@@ -1534,12 +1538,15 @@ if command -v cc >/dev/null 2>&1; then
 echo "poweroff \$*" >>$PW/log
 X
   chmod +x "$PW/systemctl"
-  game() { # how: term-saves | term-saves-slowly (its exit save marked, longer than the wait) | term-ignored
+  proc_start() { _st=; IFS= read -r _st <"/proc/$1/stat" || return 1; set -- ${_st##*) }; printf '%s' "${20:-}"; }
+  game() { # how: term-saves | term-saves-slowly (no trailing newline) | term-saves-slowly-nl (with newline) | term-ignored
     : >"$PW/log"; rm -f "$PW/saving"
     if [ "$1" = term-saves ]; then
       ( trap 'sleep 0.4; echo "game: saved" >>'"$PW"'/log; exit 0' TERM; while :; do sleep 0.1; done ) &
     elif [ "$1" = term-saves-slowly ]; then
-      ( trap 'echo "$(cat '"$PW"'/pid) 4242" >'"$PW"'/saving; sleep 2.5; echo "game: saved" >>'"$PW"'/log; rm -f '"$PW"'/saving; exit 0' TERM; while :; do sleep 0.1; done ) &
+      ( trap 'p=$(cat '"$PW"'/pid); s=$(proc_start "$p"); printf "%s %s" "$p" "$s" >'"$PW"'/saving; sleep 2.5; echo "game: saved" >>'"$PW"'/log; rm -f '"$PW"'/saving; exit 0' TERM; while :; do sleep 0.1; done ) &
+    elif [ "$1" = term-saves-slowly-nl ]; then
+      ( trap 'p=$(cat '"$PW"'/pid); s=$(proc_start "$p"); printf "%s %s\n" "$p" "$s" >'"$PW"'/saving; sleep 2.5; echo "game: saved" >>'"$PW"'/log; rm -f '"$PW"'/saving; exit 0' TERM; while :; do sleep 0.1; done ) &
     else
       ( trap '' TERM; while :; do sleep 0.1; done ) &
     fi
@@ -1553,11 +1560,12 @@ X
   check "a game that ignores the request is killed after the wait, then power off" "grep -q SIGKILL $PW/log && grep -q '^poweroff' $PW/log && ! kill -0 \$(cat $PW/pid) 2>/dev/null"
   export BRICK_SAVING_FILE=$PW/saving
   game term-saves-slowly; BRICK_QUIT_WAIT=1 "$HW/brick-power-off"
-  check "a game still writing its marked exit save past the wait is not killed: saved, then power off" "! grep -q SIGKILL $PW/log && [ \"\$(grep -v 'power-off:' $PW/log | head -1)\" = 'game: saved' ] && grep -q '^poweroff' $PW/log"
-  game term-ignored; echo "$(cat "$PW/pid") 4242" >"$PW/saving"; BRICK_QUIT_WAIT=1 BRICK_SAVE_LIMIT=2 "$HW/brick-power-off"
+  check "a game still writing its marked exit save (without trailing newline) past the wait is not killed: saved, then power off" "! grep -q SIGKILL $PW/log && [ \"\$(grep -v 'power-off:' $PW/log | head -1)\" = 'game: saved' ] && grep -q '^poweroff' $PW/log"
+  game term-saves-slowly-nl; BRICK_QUIT_WAIT=1 "$HW/brick-power-off"
+  check "a game still writing its marked exit save (with trailing newline) past the wait is not killed: saved, then power off" "! grep -q SIGKILL $PW/log && [ \"\$(grep -v 'power-off:' $PW/log | head -1)\" = 'game: saved' ] && grep -q '^poweroff' $PW/log"
+  game term-ignored; p=$(cat "$PW/pid"); s=$(proc_start "$p"); printf '%s %s' "$p" "$s" >"$PW/saving"; BRICK_QUIT_WAIT=1 BRICK_SAVE_LIMIT=2 "$HW/brick-power-off"
   check "a game that only claims to save is still killed at the save limit" "grep -q SIGKILL $PW/log && grep -q '^poweroff' $PW/log && ! kill -0 \$(cat $PW/pid) 2>/dev/null"
-  game term-ignored; echo "999999 4242" >"$PW/saving"; BRICK_QUIT_WAIT=1 "$HW/brick-power-off"
-  check "a mark of another (gone) process gives no extra wait" "grep -q SIGKILL $PW/log && ! kill -0 \$(cat $PW/pid) 2>/dev/null"
+  # Which marks count, and how long each waits: scripts/test-brick-power-off.py.
   unset BRICK_SAVING_FILE
   : >"$PW/log"; echo 999999 >"$PW/pid"; "$HW/brick-power-off"
   check "no game running: power off at once" "grep -q 'no game running' $PW/log && grep -q '^poweroff' $PW/log"
@@ -1647,6 +1655,7 @@ plan() {
   echo '15||portmaster_suite|runtime'; echo '1||portmaster_suite|launch'; echo '4||portmaster_suite|exec'
   echo '2||portmaster_suite|lifecycle'; echo '1||portmaster_suite|archive'
   echo '1||publish_sources_suite'
+  echo '20||power_off_suite'
   if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then
     echo '2||delta_recovery_tests'; echo '2||asset_recovery_tests'
   fi

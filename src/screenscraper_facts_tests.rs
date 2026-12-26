@@ -141,3 +141,94 @@ fn our_english_genre_reads_in_the_players_language_and_the_players_own_stays() {
     fill_card(&mut d, &fixture(), "de", "Farm Days", &ours);
     assert!(d.facts.contains(&("Genre", "Landwirtschaft".into())));
 }
+
+/// A later answer that says less takes nothing away; what it says is taken.
+#[test]
+fn facts_a_later_answer_lacks_stay() {
+    let t = crate::testutil::TestDir::new("facts-add");
+    let rom = Path::new("/roms/psx/Game.bin");
+    let old = Facts { synopsis: vec![("en".into(), "Old text.".into())], players: "1-2".into(), rating: Some(12), ..Facts::default() };
+    save(&t, "psx", rom, &old);
+    add(&t, "psx", rom, Facts { players: "1-4".into(), developer: "Studio".into(), ..Facts::default() });
+    assert_eq!(load(&t, "psx", rom), Some(Facts { players: "1-4".into(), developer: "Studio".into(), ..old }));
+}
+
+/// A text and a genre are kept per language and a year per region: an answer in one language, for one region, renews that
+/// one and leaves the others.
+#[test]
+fn facts_in_other_languages_and_regions_stay() {
+    let t = crate::testutil::TestDir::new("facts-add-lang");
+    let rom = Path::new("/roms/psx/Game (Europe).bin");
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    save(&t, "psx", rom, &Facts {
+        synopsis: pairs(&[("en", "Old."), ("de", "Alt.")]),
+        genre: pairs(&[("en", "Racing"), ("de", "Rennspiel")]),
+        released: vec![("us".into(), 1990), ("eu".into(), 1999)],
+        ..Facts::default()
+    });
+    add(&t, "psx", rom, Facts {
+        synopsis: pairs(&[("en", "New.")]),
+        genre: pairs(&[("en", "Race"), ("fr", "Course")]),
+        released: vec![("us".into(), 1998), ("jp".into(), 1997)],
+        ..Facts::default()
+    });
+    let f = load(&t, "psx", rom).unwrap();
+    assert_eq!(["en", "de"].map(|l| f.text_in(l)), [Some("New."), Some("Alt.")]);
+    assert_eq!(["en", "de", "fr"].map(|l| f.genre_in(l)), [Some("Race"), Some("Rennspiel"), Some("Course")]);
+    assert_eq!(f.released_line().as_deref(), Some("JP 1997 · US 1998 · EU 1999"));
+    assert_eq!((f.synopsis.len(), f.genre.len(), f.released.len()), (2, 3, 3), "nothing twice: {f:?}");
+}
+
+/// Facts that are there but can't be read stay byte for byte: nothing is added to a file nobody could look into. Only
+/// where there is no file does an answer start one.
+#[test]
+fn facts_that_cant_be_read_are_never_written_over() {
+    let t = TestDir::new("facts-unread");
+    let rom = Path::new("/roms/psx/Game.bin");
+    let new = || Facts { synopsis: vec![("en".into(), "New.".into())], ..Facts::default() };
+    let path = file(&t, "psx", rom);
+
+    // The job lost the card to a game: a missing file is no reason to write either, the job may not even look.
+    crate::background_io::after_launch_request(|| add(&t, "psx", rom, new()));
+    assert!(!path.exists());
+    add(&t, "psx", rom, new());
+    assert_eq!(load(&t, "psx", rom), Some(new()), "no file yet: the answer starts it");
+
+    save(&t, "psx", rom, &fixture());
+    let known = std::fs::read(&path).unwrap();
+    crate::background_io::after_launch_request(|| add(&t, "psx", rom, new()));
+    assert_eq!(std::fs::read(&path).unwrap(), known, "a game took the card");
+
+    for broken in [&known[..known.len() / 2], b"\xff\xfe".as_slice(), b""] {
+        std::fs::write(&path, broken).unwrap();
+        add(&t, "psx", rom, new());
+        assert_eq!(std::fs::read(&path).unwrap(), broken, "a broken file");
+    }
+}
+
+/// A language or a region an answer names twice, in whatever letters, is kept once, with the first one that says something;
+/// a file that already has one twice is put right by the next answer.
+#[test]
+fn a_language_or_region_named_twice_is_kept_once() {
+    let twice = br#"{"response":{"jeu":{
+        "synopsis":[{"langue":"en","text":" "},{"langue":"EN","text":"First."},{"langue":"en","text":"Second."},{"langue":"fr","text":"Un."}],
+        "genres":[{"principale":"1","noms":[{"langue":"EN","text":"Race"},{"langue":"en","text":"Racing"}]}],
+        "dates":[{"region":"US","text":"1998-10-21"},{"region":"us","text":"1999"},{"region":"eu","text":"1999"}]}}}"#;
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let f = parse(twice);
+    assert_eq!(f.synopsis, pairs(&[("en", "First."), ("fr", "Un.")]));
+    assert_eq!(f.genre, pairs(&[("en", "Race")]));
+    assert_eq!(f.released, [("us".to_string(), 1998), ("eu".to_string(), 1999)]);
+
+    let t = TestDir::new("facts-twice");
+    let rom = Path::new("/roms/psx/Game.bin");
+    save(&t, "psx", rom, &Facts {
+        synopsis: pairs(&[("it", "Uno."), ("it", "Due."), ("en", "Old."), ("en", "Older.")]),
+        released: vec![("jp".into(), 1997), ("jp".into(), 1996)],
+        ..Facts::default()
+    });
+    add(&t, "psx", rom, f);
+    let f = load(&t, "psx", rom).unwrap();
+    assert_eq!(f.synopsis, pairs(&[("en", "First."), ("fr", "Un."), ("it", "Uno.")]));
+    assert_eq!(f.released, [("us".to_string(), 1998), ("eu".to_string(), 1999), ("jp".to_string(), 1997)]);
+}

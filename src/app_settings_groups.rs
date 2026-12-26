@@ -679,7 +679,8 @@ impl App {
             Opens::Background => values::on_off(battery_exempt()).to_string(),
             Opens::Sounds if i == sel && self.sound.on => format!("‹ {} ›", self.sound.label()),
             Opens::Sounds => self.sound.label(),
-            Opens::Sync => page(values::on_off(self.sync.prefs.enabled)),
+            // Only ">" until its state was read (`startup::Later`), as for the pages below that say it themselves.
+            Opens::Sync => self.sync.shown().map_or_else(|| ">".into(), |s| page(values::on_off(s.prefs.enabled))),
             Opens::Pockets => page(&self.pocket_sync_list_value()),
             // The free space of the last look (at start, after each game): memory only (`app_storage`).
             Opens::Storage | Opens::HiddenGames => self.storage_list_value(),
@@ -1260,8 +1261,11 @@ mod tests {
                 assert_eq!(card, shown_on(opens, sticks, nextui_owned), "{id} (sticks {sticks}, NextUI {nextui_owned})");
             }
         }
+        // A handheld with sticks keeps every card but TV mode's, which goes with its row where there is no TV output.
+        let missing: Vec<_> = FEATURES.iter().filter(|f| f.todo.is_none() && !available_on(true, false).any(|(_, a)| a.id == f.id)).map(|f| f.id).collect();
+        let no_tv = pocket_ui::device::hides_in("dock_mode", true, false, pocket_ui::device::android_profile());
+        assert_eq!(missing, if no_tv { vec!["dock_mode_100"] } else { vec![] }, "a handheld with sticks keeps every card it has a row for");
         let all = available_on(true, false).count();
-        assert_eq!(all, FEATURES.iter().filter(|f| f.todo.is_none()).count(), "a handheld with sticks keeps every card");
         assert_eq!(available_on(false, false).count(), all - 1, "an H700 without sticks loses Stick lights only");
         assert!(by_id("leds").is_some() || !pocket_ui::device::current().has_sticks());
     }

@@ -16,12 +16,34 @@ MARK=${BRICK_SAVING_FILE:-/tmp/pocket-core.saving}
 LOG=${BRICK_POWER_LOG:-/dev/null}
 say() { echo "$(date '+%H:%M:%S' 2>/dev/null) power-off: $*" >>"$LOG"; }
 pids() { if [ -n "${BRICK_GAME_PIDFILE:-}" ]; then cat "$BRICK_GAME_PIDFILE" 2>/dev/null; else pidof pocket-core 2>/dev/null; fi; }
-alive() { for p in $(pids); do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }
-# The mark names one of the running games: it is writing its exit save. A mark left by a killed game names no live game.
+# What /proc/<pid>/stat says behind the program's name, in $_stat: 1 the state, 20 the start time. The name may hold anything,
+# also ") Z " or a line break, so nothing before the last ")" counts.
+read_stat() { # pid
+  _stat=
+  { while IFS= read -r _l || [ -n "$_l" ]; do _stat=$_l; done <"/proc/$1/stat"; } 2>/dev/null
+  case "$_stat" in *") "*) _stat=${_stat##*) } ;; *) return 1 ;; esac
+}
+# A zombie has already finished writing and only waits for its parent (which may be hung). Leaves $_stat for the caller.
+is_live() {
+  kill -0 "$1" 2>/dev/null && read_stat "$1" || return 1
+  case "$_stat" in [ZXx]*) return 1 ;; esac
+}
+alive() { for p in $(pids); do is_live "$p" && return 0; done; return 1; }
+# The mark is "<pid> <start>" (with or without a trailing newline, so read may report EOF after filling the fields).
+# Only a regular file that is not a symlink counts, and the start time tells the writer from a later process with the same pid.
 saving() {
-  [ -r "$MARK" ] || return 1
-  read -r who _ <"$MARK" || return 1
-  for p in $(pids); do [ "$p" = "$who" ] && kill -0 "$p" 2>/dev/null && return 0; done
+  [ -f "$MARK" ] && [ ! -L "$MARK" ] && [ -r "$MARK" ] || return 1
+  who= start=
+  { IFS=' ' read -r who start _ <"$MARK"; } 2>/dev/null || :
+  case "$who" in ''|*[!0-9]*) return 1 ;; esac
+  case "$start" in ''|*[!0-9]*) return 1 ;; esac
+  for p in $(pids); do
+    [ "$p" = "$who" ] || continue
+    is_live "$p" || return 1
+    set -- $_stat
+    [ "${20:-}" = "$start" ]
+    return
+  done
   return 1
 }
 if alive; then

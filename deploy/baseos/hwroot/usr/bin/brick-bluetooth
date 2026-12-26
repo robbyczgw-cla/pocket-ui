@@ -119,7 +119,7 @@ kill_group() { # pid
 owned() { # name program
   _op=
   [ -s "$BT/$1.pid" ] || return 1
-  IFS= read -r _op <"$BT/$1.pid" 2>/dev/null || { _op=; return 1; }
+  { IFS= read -r _op <"$BT/$1.pid"; } 2>/dev/null || :
   case "$_op" in ''|*[!0-9]*) _op=; return 1 ;; esac
   kill -0 "$_op" 2>/dev/null || { _op=; return 1; }
   if tr '\000' '\n' <"$PROC/$_op/cmdline" 2>/dev/null | grep -Fxq "$2"; then
@@ -182,7 +182,7 @@ ensure_bus() {
 # The connected device that takes A2DP sound (its address); nothing when there is none.
 audio_sink() {
   ls -d "$HCI":* >/dev/null 2>&1 || return 0
-  ctl devices Connected 2>/dev/null | while read -r word mac _; do
+  ctl devices Connected 2>/dev/null | while read -r word mac _ || [ -n "$word" ]; do
     [ "$word" = Device ] || continue
     info=$(ctl info "$mac")
     case "$info" in *'Connected: yes'*) ;; *) continue ;; esac

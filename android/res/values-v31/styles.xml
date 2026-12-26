@@ -1,7 +1,7 @@
 <resources>
     <!-- The start (docs/BOOT-SPLASH.md "On Android"): Android's splash shows the boot screen's picture on true black,
          as pocket-splash does (drawable-nodpi/splash_mark, made from src/splash.rs; no app icon, no brown), then the
-         shelf fades in from black (`boot_fade`). The window itself stays black: a surface made again later (back from
+         shelf is there at once. The window itself stays black: a surface made again later (back from
          a game) never flashes the picture. -->
     <style name="PocketTheme" parent="android:style/Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowBackground">#000000</item>

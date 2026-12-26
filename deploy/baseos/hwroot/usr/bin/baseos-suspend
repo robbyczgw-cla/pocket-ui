@@ -87,8 +87,9 @@ publish_gen() {
 }
 current_gen() {
   [ -n "$gen" ] || return 0
+  [ -r "$GEN_FILE" ] || return 0
   _g=
-  IFS= read -r _g <"$GEN_FILE" 2>/dev/null || return 0
+  { IFS= read -r _g <"$GEN_FILE"; } 2>/dev/null || { [ -r "$GEN_FILE" ] || return 0; }
   [ "$_g" = "$gen" ]
 }
 is_us() { tr '\000' '\n' <"$PROC/$1/cmdline" 2>/dev/null | grep -q 'baseos-suspend$'; }
@@ -149,8 +150,9 @@ if [ "${1:-}" = restore-radios ]; then
 fi
 
 saved_bl=0 led_was= mcu_was= wifi_was_up=0 bt_was_up=0 hdmi_was_active=0 mixer= note_pid=
+# A last line cut off before its newline still counts, here and in read_radios.
 read_note() { # file: how things were before a suspend that has not brought everything back
-  while IFS='=' read -r _k _v; do
+  while IFS='=' read -r _k _v || [ -n "$_k" ]; do
     case "$_v" in ''|*[!0-9]*) continue ;; esac
     case "$_k" in
       pid)   note_pid=$_v ;;
@@ -165,7 +167,7 @@ read_note() { # file: how things were before a suspend that has not brought ever
   done <"$1"
 }
 read_radios() { # file
-  while IFS='=' read -r _k _v; do
+  while IFS='=' read -r _k _v || [ -n "$_k" ]; do
     case "$_k=$_v" in wifi=1) wifi_was_up=1 ;; bt=1) bt_was_up=1 ;; esac
   done <"$1"
 }

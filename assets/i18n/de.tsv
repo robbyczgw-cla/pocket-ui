@@ -1087,6 +1087,7 @@ Save changes	Änderungen speichern
 Which emulator plays this game. Save states don't carry over to another one.	Welcher Emulator dieses Spiel spielt. Spielstände gehen nicht zu einem anderen mit.
 Which emulator plays this console's games. Save states don't carry over to another one.	Welcher Emulator die Spiele dieser Konsole spielt. Spielstände gehen nicht zu einem anderen mit.
 Not installed on this Pocket, so it can't start. {t}	Auf diesem Pocket nicht installiert, daher kann er nicht starten. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Nicht gespeichert: {t} ist auf diesem Pocket nicht installiert, Spiele könnten damit nicht starten.
 No presets found yet.	Noch keine Presets gefunden.
 RetroArch reads it the next time the game starts.	RetroArch liest es beim nächsten Spielstart.
 Keeps these choices for this console or this game.	Behält diese Wahl für diese Konsole oder dieses Spiel.
@@ -1809,6 +1810,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X zeigt das Spielbild größer.
 B goes back to the game.	Mit B zurück ins Spiel.
+Quick quit	Schnell beenden
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START beendet das Spiel in einem Schritt.
+It saves just like Quit in the pause menu.	Gesichert wird wie bei Beenden im Pausenmenü.
+Press once to quit. RetroArch saves your spot for Continue.	Einmal drücken: Das Spiel endet, RetroArch merkt sich die Stelle für Fortsetzen.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Spiel beenden, sobald Schnell beenden unter Optionen › Tastenkürzel an ist.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y schaltet weiter zwischen Aus, FPS, FPS + Sensoren
 and Pixel Path, until you quit or change Over the game.	und Pixel Path, bis du beendest oder Anzeige im Spiel änderst.
 Settings you rarely need.	Einstellungen, die du selten brauchst.
@@ -4183,6 +4190,7 @@ Connected to {s}. Press B to go back.	Verbunden mit {s}. Mit B geht es zurück.
 Choose your ROM folder	ROM-Ordner auswählen
 Show games	Spiele anzeigen
 Clear filters	Filter zurücksetzen
+All filters cleared	Alle Filter geleert
 X Info	X Info
 A Play	A Spielen
 Save · Slot {n}	Speichern · Slot {n}

@@ -44,6 +44,7 @@ pub(crate) fn entries_for(android: bool, pause_key: &'static str, brightness: bo
     } else {
         out.push(Entry { key: save_chord(pause_key), what: "Quick-save (R1) and quick-load (L1) in a game." });
         out.push(Entry { key: speed_chord(pause_key), what: "Fast-forward (R2) and hold to rewind (L2) in a game." });
+        out.push(Entry { key: quit_chord(pause_key), what: "Quit the game, once Quick quit is on in Options › Shortcuts." });
     }
     out
 }
@@ -57,6 +58,18 @@ fn save_chord(pause_key: &str) -> &'static str {
         "R3" => "R3 + R1 / L1",
         "-" => "- + R1 / L1",
         _ => "HOME + R1 / L1",
+    }
+}
+
+/// Quick quit's chord with the pause key named as on the handheld.
+fn quit_chord(pause_key: &str) -> &'static str {
+    match pause_key {
+        "MENU" => "MENU + START",
+        "FN" => "FN + START",
+        "F" => "F + START",
+        "R3" => "R3 + START",
+        "-" => "- + START",
+        _ => "HOME + START",
     }
 }
 
@@ -226,20 +239,21 @@ mod tests {
     fn shortcuts_covers_all_six_core_keys_for_each_platform() {
         let linux = entries_for(false, "HOME", true);
         let keys: Vec<&str> = linux.iter().map(|e| e.key).collect();
-        assert_eq!(keys, ["HOME", "START", "SELECT", "Y", "X", "L2 / R2", "HOME + R1 / L1", "HOME + R2 / L2"]);
+        assert_eq!(keys, ["HOME", "START", "SELECT", "Y", "X", "L2 / R2", "HOME + R1 / L1", "HOME + R2 / L2", "HOME + START"]);
+        assert!(linux[8].what.contains("Quick quit"), "off by default, so the line says where it is switched on: {}", linux[8].what);
 
         // Each handheld's own key (HOME on an RG35XX, whose key says MENU).
         use pocket_ui::device::{from_override, pause_key_for};
-        for (device, key, save, speed) in [
-            ("rg35xx-plus", "MENU", "MENU + R1 / L1", "MENU + R2 / L2"),
-            ("r36s", "FN", "FN + R1 / L1", "FN + R2 / L2"),
-            ("rg353v", "F", "F + R1 / L1", "F + R2 / L2"),
-            ("rgb30", "R3", "R3 + R1 / L1", "R3 + R2 / L2"),
-            ("rgb10x", "-", "- + R1 / L1", "- + R2 / L2"),
-            ("miniv2", "HOME", "HOME + R1 / L1", "HOME + R2 / L2"),
+        for (device, key, save, speed, quit) in [
+            ("rg35xx-plus", "MENU", "MENU + R1 / L1", "MENU + R2 / L2", "MENU + START"),
+            ("r36s", "FN", "FN + R1 / L1", "FN + R2 / L2", "FN + START"),
+            ("rg353v", "F", "F + R1 / L1", "F + R2 / L2", "F + START"),
+            ("rgb30", "R3", "R3 + R1 / L1", "R3 + R2 / L2", "R3 + START"),
+            ("rgb10x", "-", "- + R1 / L1", "- + R2 / L2", "- + START"),
+            ("miniv2", "HOME", "HOME + R1 / L1", "HOME + R2 / L2", "HOME + START"),
         ] {
             let rows = entries_for(false, pause_key_for(from_override(device).model), true);
-            assert_eq!((rows[0].key, rows[6].key, rows[7].key), (key, save, speed), "{device}");
+            assert_eq!((rows[0].key, rows[6].key, rows[7].key, rows[8].key), (key, save, speed, quit), "{device}");
         }
 
         let android = entries_for(true, "BACK", true);

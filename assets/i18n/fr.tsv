@@ -1092,6 +1092,7 @@ Save changes	Enregistrer
 Which emulator plays this game. Save states don't carry over to another one.	Quel émulateur lance ce jeu. Les save states ne passent pas de l'un à l'autre.
 Which emulator plays this console's games. Save states don't carry over to another one.	Quel émulateur lance les jeux de cette console. Les save states ne passent pas de l'un à l'autre.
 Not installed on this Pocket, so it can't start. {t}	Pas installé sur ce Pocket, donc impossible à lancer. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Non enregistré : {t} n'est pas installé sur ce Pocket, les jeux ne pourraient pas se lancer avec.
 No presets found yet.	Aucun preset pour l'instant.
 RetroArch reads it the next time the game starts.	RetroArch le lit au prochain lancement du jeu.
 Keeps these choices for this console or this game.	Garde ces choix pour cette console ou ce jeu.
@@ -1811,6 +1812,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X affiche l'image du jeu en pause en plus grand.
 B goes back to the game.	B retourne au jeu.
+Quick quit	Quitter vite
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START quitte le jeu en une seule étape.
+It saves just like Quit in the pause menu.	La sauvegarde se fait comme avec Quitter dans le menu pause.
+Press once to quit. RetroArch saves your spot for Continue.	Appuie une fois : la partie se termine, RetroArch garde le moment pour Reprendre.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Quitte le jeu, si Quitter vite est activé dans Options › Raccourcis.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y alterne entre Désactivé, FPS, FPS + capteurs
 and Pixel Path, until you quit or change Over the game.	et Pixel Path, jusqu'à ce que tu quittes ou changes Incrustation.
 Settings you rarely need.	Des paramètres dont tu as rarement besoin.
@@ -4171,6 +4178,7 @@ Connected to {s}. Press B to go back.	Connecté à {s}. Appuie sur B pour reveni
 Choose your ROM folder	Choisis ton dossier de ROM
 Show games	Afficher les jeux
 Clear filters	Retirer les filtres
+All filters cleared	Tous les filtres retirés
 X Info	X Infos
 A Play	A Jouer
 Save · Slot {n}	Sauver · Slot {n}

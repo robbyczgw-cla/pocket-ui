@@ -234,7 +234,7 @@ clamp_pct() {
 saved_pct_valid() {
   [ -r "$STATE/baseos-volume" ] || return 1
   _raw=
-  IFS= read -r _raw <"$STATE/baseos-volume" 2>/dev/null || return 1
+  { IFS= read -r _raw <"$STATE/baseos-volume"; } 2>/dev/null || :
   _raw=${_raw%"$(printf '\r')"}
   case "$_raw" in
     ''|*[!0-9]*) return 1 ;;

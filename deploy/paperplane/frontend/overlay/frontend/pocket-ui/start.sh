@@ -9,6 +9,16 @@ fatal() {
 . "$PAPERPLANE_LIB/common.sh"
 device_facts || fatal "Cannot read device information"
 mark start_enter
+# What the card had read by a mark, from the kernel's counters: reads, sectors, milliseconds. They run from
+# power-on, so the difference of any two lines is what the time between them read, in other programs' lines too.
+card=/sys/block/mmcblk0/stat
+card_stamp() {
+    up= reads= merged= sectors= ms= rest=
+    { read -r up rest </proc/uptime; read -r reads merged sectors ms rest <"$card"; } 2>/dev/null
+    stamp="$1 at uptime $up s, pid $$"
+    [ -z "$ms" ] || stamp="$stamp, card $reads reads $sectors sectors $ms ms"
+}
+card_stamp start_enter
 /bin/busybox modprobe panfrost &
 gpu=$!
 mount_games || fatal "Cannot mount GAMES"
@@ -21,6 +31,7 @@ for program in brick-hw pocket-ui pocket-fb; do
 done
 mkdir -p "$data/logs" || fatal "Cannot create log folder"
 exec >>"$data/logs/boot.log" 2>&1
+echo "$stamp"
 "$app/bin/brick-hw" seed-rng "$data/random-seed" || echo "No random seed"
 run=/run/pocket-ui
 hw=$run/hwroot
@@ -33,6 +44,14 @@ HDMI_FAILED_PLUG=$run/hdmi-failed-plug
 mkdir -p "$data/storage/roms" "$games/Roms/savestates" "$games/Saves/savestates" "$run" ||
     fatal "Cannot create storage folders"
 
+# Once per boot: a new screen or a restart starts these programs again.
+boot_mark() {
+    [ ! -e "$run/$1" ] || return 0
+    true >"$run/$1"
+    mark "$1"
+    card_stamp "$1"
+    echo "$stamp"
+}
 mounted() { /bin/busybox awk -v path="$1" '$2 == path { seen=1 } END { exit !seen }' /proc/mounts; }
 bind() {
     mounted "$2" || mount -o bind "$1" "$2" || fatal "Cannot mount $2"
@@ -175,7 +194,8 @@ if [ -r "${PPWIFI_DEVICE_CONF:-/etc/ppwifi/device.conf}" ]; then
     wifictl watch &
     radio_watch=$!
 fi
-brightness restore
+# The system leaves the panel at half its light. A first start gets more.
+brightness restore 75
 "$BRICK_HW" jack-get >"$BRICK_HEADPHONES" || echo 0 >"$BRICK_HEADPHONES"
 volume restore || fatal "Cannot configure Codec"
 "$BRICK_HW" jack-watch &
@@ -185,6 +205,7 @@ power=$!
 
 start_display() {
     rm -f "$WAYLAND_DISPLAY" "$SWAYSOCK"
+    boot_mark pu_fb_launch
     "$BRICK_FB" --wayland "$WAYLAND_DISPLAY" --ipc "$SWAYSOCK" --fb /dev/fb0 --no-save-fb --sockets-first "$@" &
     fb=$!
     n=0
@@ -204,6 +225,7 @@ stop_display() {
     fb=
 }
 start_ui() {
+    boot_mark pu_ui_launch
     sh -c 'echo $$ >"$1" || exit 78; exec "$2"' ui "$run/pocket-ui.pid" "$app/bin/pocket-ui"
     ui_status=$?
     rm -f "$run/pocket-ui.pid"
@@ -322,7 +344,7 @@ leave_tv() {
     [ -n "$tv_light" ] || return 0
     /bin/busybox ln -sfn /sys/class/backlight "$hw/sys/class/backlight"
     POCKETUI_BACKLIGHT=$light
-    # The saved setting may not exist yet.
+    # The saved setting may not exist yet: then the panel keeps the light it had.
     [ "$tv_light" = 0 ] || echo "$tv_light" >"$light/brightness"
     brightness restore || echo "Cannot restore the brightness"
     tv_light=

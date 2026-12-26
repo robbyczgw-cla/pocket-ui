@@ -90,10 +90,11 @@ impl App {
         if !idle || self.infos_warm.0 >= self.systems.len() {
             return None;
         }
-        let due = self.last_input + INFOS_WARM_AFTER;
+        let due = self.start_work.rest_from(self.last_input)? + INFOS_WARM_AFTER;
         if now < due {
             return Some(due);
         }
+        pocket_ui::mark!("shelf-warm", "infos");
         self.infos_warm_some(INFOS_WARM_BUDGET);
         (self.infos_warm.0 < self.systems.len()).then(|| now + Duration::from_millis(16))
     }
@@ -314,7 +315,7 @@ impl App {
         }
         // RomM's description of a game of the paired server, when the gamelist has none (`romm`).
         if matches!(data.summary, Summary::None) {
-            if let Some(text) = self.romm.loaded().and_then(|r| r.catalog.as_ref()).and_then(|c| c.find(&system, &path)).and_then(|e| e.summary.clone()) {
+            if let Some(text) = self.romm_summary(&system, &path) {
                 data.summary = Summary::Romm(text);
             }
         }
@@ -363,14 +364,72 @@ impl App {
         let Some(open) = self.card.as_mut().filter(|o| o.article.as_deref() == Some(title.as_str())) else {
             return;
         };
-        // ScreenScraper's text in the player's language came first (`screenscraper_facts::fill_card`): it stays.
-        if matches!(open.card.data.summary, Summary::ScreenScraper(_)) {
+        // ScreenScraper's text in the player's language came first (`screenscraper_facts::fill_card`), or RomM's
+        // (`card_facts_came`): it stays.
+        if matches!(open.card.data.summary, Summary::ScreenScraper(_) | Summary::Romm(_)) {
             return;
         }
         open.card.data.summary = match text {
             Ok(text) => Summary::Wikipedia { text, title },
             Err(why) => Summary::Unavailable(why),
         };
+    }
+
+    /// The open card's rows made again. The selection stays on its row, wherever that is now; when it is gone, on the
+    /// last one there is.
+    pub(crate) fn card_rows_again(&mut self) {
+        let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
+        let rows = self.card_rows(&system, &path);
+        let Some(open) = self.card.as_mut() else { return };
+        let on = open.card.focus.map(|i| (i, open.card.data.rows.get(i).map(|r| r.kind)));
+        open.card.data.rows = rows;
+        open.card.refresh_sheet();
+        if let Some((i, kind)) = on {
+            let rows = &open.card.data.rows;
+            let same = kind.and_then(|k| if rows.get(i).is_some_and(|r| r.kind == k) { Some(i) } else { rows.iter().position(|r| r.kind == k) });
+            open.card.focus = same.or(rows.len().checked_sub(1).map(|last| i.min(last)));
+        }
+    }
+
+    /// What a card or a box shows of the achievements, RomM and the syncs is there now, or is another (`path`: of this
+    /// game; None: of any). A card or a box made before that left it out.
+    pub(crate) fn card_facts_came(&mut self, path: Option<&Path>) {
+        self.box_facts_came(path);
+        let Some((system, path)) = self.card.as_ref().filter(|o| path.is_none_or(|p| o.path == p)).map(|o| (o.system.clone(), o.path.clone())) else {
+            return;
+        };
+        let achievements = self.card_achievements(&system, &path);
+        let romm = self.romm_summary(&system, &path);
+        self.card_rows_again();
+        if let Some(open) = self.card.as_mut() {
+            open.card.data.achievements = achievements;
+            // As when RomM's list is there as the card opens: its description comes before Wikipedia's, after every other.
+            if let (Some(text), Summary::None | Summary::Loading | Summary::Unavailable(_)) = (romm, &open.card.data.summary) {
+                open.card.data.summary = Summary::Romm(text);
+            }
+        }
+        self.card_synced_again();
+        self.romm_card_art(&system, &path);
+        self.request_redraw();
+    }
+
+    /// The open card's line about its save's sync, made again.
+    pub(crate) fn card_synced_again(&mut self) {
+        let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
+        let line = self.card_synced_line(&system, &path);
+        if let Some(open) = self.card.as_mut().filter(|o| o.card.data.synced != line) {
+            open.card.data.synced = line;
+            self.request_redraw();
+        }
+    }
+
+    fn card_synced_line(&self, system: &str, path: &Path) -> Option<String> {
+        self.romm_card_line(system, path).or_else(|| self.pocket_sync_card_line(system, path))
+    }
+
+    /// RomM's description of a game of the paired server, once its list was read.
+    pub(crate) fn romm_summary(&self, system: &str, path: &Path) -> Option<String> {
+        self.romm.shown()?.catalog.as_ref()?.find(system, path)?.summary.clone()
     }
 
     /// Shortcuts under Your game, followed by the full-width rows in reading order.
@@ -545,7 +604,7 @@ impl App {
             achievements: None,
             // How long the charge lasts in this game, from memory (`battery_games`); "Measuring this game…" before,
             // "Loading…" in the moments before the sampler has read its files.
-            synced: self.romm_card_line(system, path).or_else(|| self.pocket_sync_card_line(system, path)),
+            synced: self.card_synced_line(system, path),
             battery: pocket_ui::battery_history::game_card(&pocket_ui::battery_games::Key::new(system, path, ""), &system_short(&self.systems, system)),
             // A port: its performance and fan, and the busy-core hint (`app_port_perf`).
             port: self.port_card_line(system, path),
@@ -989,7 +1048,8 @@ impl App {
             _ => 0,
         };
         let Some(&after) = AFTER_MS.get(tries as usize) else { return None };
-        let due = self.last_input + std::time::Duration::from_millis(after);
+        let rest = self.start_work.rest_from(self.last_input)?;
+        let due = rest + std::time::Duration::from_millis(after);
         if now < due {
             return Some(due);
         }
@@ -1000,7 +1060,7 @@ impl App {
         let case_h = game_card::detail_case_height(w, h, self.medium(item));
         self.box_front(item, case_h);
         self.box_warm = Some((item, tries + 1));
-        AFTER_MS.get(tries as usize + 1).map(|a| self.last_input + std::time::Duration::from_millis(*a))
+        AFTER_MS.get(tries as usize + 1).map(|a| rest + std::time::Duration::from_millis(*a))
     }
 
     pub(crate) fn paint_card(&mut self, c: &mut Canvas) {

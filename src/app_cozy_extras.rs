@@ -105,14 +105,14 @@ impl App {
     pub(crate) fn extra_row_line(&self, e: Extra, line: &'static str) -> &'static str {
         // Trophies on with no cup yet: where they come from, never an empty shelf without a word.
         if e == Extra::Trophies && cozy_extras::on(e) && self.cabinet.room.cups_known_empty() {
-            return if self.achievements.signed_in() {
+            return if self.achievements.shown().is_some_and(|a| a.signed_in()) {
                 "No cups yet: they come with your first achievement in a game."
             } else {
                 "Shows once you sign in: Settings › Playing › RetroAchievements."
             };
         }
         // Shelf props on with no picture read: where they go, never an empty shelf without a word.
-        if e == Extra::ShelfProps && cozy_extras::on(e) && pocket_ui::shelf_props::loaded().is_empty() {
+        if e == Extra::ShelfProps && cozy_extras::on(e) && pocket_ui::shelf_props::is_empty() {
             return SHELF_PROPS_EMPTY;
         }
         match e.needs().filter(|n| cozy_extras::on(e) && !self.cozy_need_met(*n)) {

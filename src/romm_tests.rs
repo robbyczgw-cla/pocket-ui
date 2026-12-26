@@ -772,6 +772,127 @@ fn find_by_index_matches_a_full_search() {
     assert_eq!(cat, cat.clone(), "the index is never compared");
 }
 
+/// A list read while a system of this Pocket was damaged is a part of the server's: what the one before it says of the
+/// other games stays, on the card too; without one before it, it says so itself.
+#[test]
+fn a_list_read_with_a_damaged_system_list_loses_no_game() {
+    let dir = TestDir::new("romm-keep");
+    let data = dir.join("data");
+    save_account(&data, &Account { server: S.into(), user: "sam".into(), device_id: None, saves: true }, "rmm_t").unwrap();
+    let all = systems(&dir.join("roms"));
+    let read = |sys: &[crate::library::SysInfo]| fetch_catalog(&server(), S, "rmm_t", sys, &AtomicBool::new(false)).unwrap();
+    let files = |cat: &Catalog| {
+        let mut f: Vec<_> = cat.games.iter().map(|e| (e.system.clone(), e.file.clone(), e.id)).collect();
+        f.sort();
+        f
+    };
+    let whole = read(&all);
+    let part: Vec<_> = all.iter().filter(|s| s.id != "gba" && s.id != "psx").cloned().collect();
+    let mut cat = read(&part);
+    assert!(cat.games.len() < whole.games.len());
+    cat.keep_from(Some(&whole));
+    assert_eq!((files(&cat), &cat.md5s, cat.incomplete), (files(&whole), &whole.md5s, false));
+    save_catalog(&data, &cat).unwrap();
+    let kept = load_catalog(&data).unwrap();
+    assert_eq!(files(&kept), files(&whole), "and after a restart");
+    assert_eq!(kept.find("gba", &dir.join("roms/gba/Attack on Voxelburg.gba")).map(|e| e.system.as_str()), Some("gba"));
+    // Again and again, also with no system left: still every game.
+    cat = read(&[]);
+    cat.keep_from(Some(&kept));
+    assert_eq!((files(&cat), cat.incomplete), (files(&whole), false));
+    // The damaged system's files went to another one that takes them: the game stays where it was.
+    let mut moved = whole.clone();
+    moved.games.iter_mut().for_each(|e| if e.system == "gba" { e.system = "gb".into() });
+    moved.keep_from(Some(&whole));
+    assert_eq!(files(&moved), files(&whole));
+    // A disc in a folder starts from another file under the built-in list's file types: the old start file stays.
+    let mut other_start = whole.clone();
+    other_start.games.iter_mut().for_each(|e| if e.launch.is_some() { e.launch = Some("Dummy Disc (World).bin".into()) });
+    other_start.keep_from(Some(&whole));
+    assert_eq!(other_start.games, whole.games);
+    // What the server has more is in it at once.
+    let mut before = whole.clone();
+    before.games.retain(|e| e.system != "gb");
+    cat = read(&part);
+    cat.keep_from(Some(&before));
+    assert_eq!(files(&cat), files(&whole));
+    // No list before it, or another server's, or one that is itself a part: nobody knows what is missing.
+    let other = Catalog { server: "http://192.0.2.99".into(), ..whole.clone() };
+    let mut first = read(&part);
+    first.keep_from(None);
+    for old in [None, Some(&other), Some(&first)] {
+        let mut cat = read(&part);
+        cat.keep_from(old);
+        assert!(cat.incomplete && files(&cat) == files(&read(&part)));
+        save_catalog(&data, &cat).unwrap();
+        assert!(load_catalog(&data).unwrap().incomplete, "and after a restart");
+    }
+    // A server without a single game has none for a damaged system either.
+    let mut none = Catalog { server: S.into(), ..Catalog::default() };
+    none.keep_from(None);
+    assert!(!none.incomplete);
+}
+
+/// A system that is gone as a whole from an undamaged system list keeps its games of the list before; every other system
+/// follows the server.
+#[test]
+fn a_list_read_without_a_system_it_had_keeps_that_systems_games_and_no_others() {
+    let dir = TestDir::new("romm-absent");
+    let all = systems(&dir.join("roms"));
+    let read = |sys: &[crate::library::SysInfo]| fetch_catalog(&server(), S, "rmm_t", sys, &AtomicBool::new(false)).unwrap();
+    let files = |cat: &Catalog| {
+        let mut f: Vec<_> = cat.games.iter().map(|e| (e.system.clone(), e.file.clone(), e.id)).collect();
+        f.sort();
+        f
+    };
+    let whole = read(&all);
+    let part: Vec<_> = all.iter().filter(|s| s.id != "gba").cloned().collect();
+    assert!(whole.games.iter().any(|e| e.system == "gba") && read(&part).games.iter().all(|e| e.system != "gba"));
+    // The list before also has a game of each kind that the server deleted since.
+    let mut before = whole.clone();
+    for (id, system) in [(9001, "gba"), (9002, "gb")] {
+        let e = before.games.iter().find(|e| e.system == system).unwrap().clone();
+        before.games.push(Entry { id, file: format!("Deleted.{system}"), ..e });
+        before.md5s.insert(id, vec![(format!("Deleted.{system}"), "0".repeat(32))]);
+    }
+    let mut cat = read(&part);
+    cat.keep_absent(Some(&before), &part);
+    let mut want = files(&whole);
+    want.push(("gba".into(), "Deleted.gba".into(), 9001));
+    want.sort();
+    assert_eq!((files(&cat), cat.incomplete), (want.clone(), false), "nobody asked for the Game Boy Advance games; the Game Boy one is deleted");
+    assert!(cat.md5s.contains_key(&9001) && !cat.md5s.contains_key(&9002));
+    // Again and again.
+    let mut again = read(&part);
+    again.keep_absent(Some(&cat), &part);
+    assert_eq!((files(&again), &again.md5s), (want, &cat.md5s));
+    // Another system that takes the files of the one that is gone gets none of its games.
+    let mut moved = whole.clone();
+    moved.games.iter_mut().for_each(|e| if e.system == "gba" { e.system = "gb".into() });
+    moved.keep_absent(Some(&whole), &part);
+    assert_eq!(files(&moved), files(&whole));
+    // With the system there again, the server's list is the list.
+    let mut back = read(&all);
+    back.keep_absent(Some(&again), &all);
+    assert_eq!((files(&back), &back.md5s, back.incomplete), (files(&whole), &whole.md5s, false));
+    // A system the list before had nothing of, no list before, or another server's: nothing to keep, nothing unknown.
+    let known = read(&part);
+    let other = Catalog { server: "http://192.0.2.99".into(), ..whole.clone() };
+    for old in [Some(&known), None, Some(&other)] {
+        let mut cat = read(&part);
+        assert!(cat.skipped > 0);
+        cat.keep_absent(old, &part);
+        assert_eq!((files(&cat), cat.incomplete), (files(&known), false));
+    }
+    // A list that was itself read with a damaged system list may lack some of that system's games; else a new one is whole.
+    let unsure = Catalog { incomplete: true, ..whole.clone() };
+    for (sys, incomplete) in [(&part, true), (&all, false)] {
+        let mut cat = read(sys);
+        cat.keep_absent(Some(&unsure), sys);
+        assert_eq!((files(&cat), cat.incomplete), (files(&whole), incomplete));
+    }
+}
+
 /// On FAT32/exFAT SD cards (such as TrimUI Brick), ROM filename or multi-file folder casing can differ from RomM's
 /// metadata. `Catalog::find` prefers an exact-case match and falls back cleanly to an ASCII case-insensitive match.
 #[test]

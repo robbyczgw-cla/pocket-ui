@@ -296,7 +296,10 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   DraStic `.dsv` beside it doesn't sync. Memory cards and save folders
   (PS2, GameCube/Wii, 3DS, PSP), save slots. The Continue state syncs on its own terms (below).
 - **One owner.** While save sync is on, Pocket Sync leaves every RomM game out (`Store::set_owned_elsewhere`): not in its
-  index, no place to write a peer's save. Syncthing shares folders and gets no new features; a save it carries is the
+  index, no place to write a peer's save. Until the games are known it moves nothing, and an answer to another Pocket
+  that was read before a newer list began is dropped (`Store::open_since`). A list or system folders that can't be read
+  are "not known", never "none": they are read again after 5 seconds, then after twice as long each time up to about 5
+  minutes, and a damaged list is asked for anew from the server. Syncthing shares folders and gets no new features; a save it carries is the
   same bytes RomM has, so nothing goes twice.
 
 ## Continue

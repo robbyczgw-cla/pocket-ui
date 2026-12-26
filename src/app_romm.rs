@@ -85,9 +85,49 @@ pub(crate) enum RommNews {
     /// A manual single-game save sync from a game card finished.
     ManualSyncDone { path: PathBuf, line: String, is_error: bool, came: bool },
     /// Background computation of RomM-owned save paths finished (`romm_saves_owned_update`).
-    SavesOwned { gen: u64, games: Vec<PathBuf> },
+    SavesOwned { gen: u64, found: Result<OwnedGames, OwnedUnknown> },
     /// Background scan of pending save/state retries finished (`romm_saves_retry`).
     RetryReady { candidates: Vec<(String, PathBuf)>, dirs: Arc<Vec<pocket_ui::library::SysInfo>> },
+}
+
+/// The games whose saves are RomM's, and RomM's list where it had to be read again for them ([`OwnedAsk`]).
+#[derive(Debug)]
+pub(crate) struct OwnedGames {
+    pub(crate) games: Vec<PathBuf>,
+    catalog: Option<Arc<Catalog>>,
+}
+
+/// Why it can't be told which games' saves are RomM's.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OwnedUnknown {
+    why: String,
+    /// A new list from the server may tell; no new list mends a damaged `es_systems.cfg`.
+    ask_server: bool,
+}
+
+/// What a worker needs to say which games' saves are RomM's.
+pub(crate) struct OwnedAsk {
+    pub(crate) gen: u64,
+    /// The pairing as RomM's page has it, never read again: a read that fails is no "not paired".
+    account: Account,
+    /// None: RomM's list on the card could not be read; the worker reads it again.
+    catalog: Option<Arc<Catalog>>,
+}
+
+impl OwnedAsk {
+    /// The games, or why they can't be told: an unreadable list is never an empty one.
+    pub(crate) fn run(self, data_dir: &Path, es: &Path, shown: &[PathBuf], hidden: &[PathBuf]) -> Result<OwnedGames, OwnedUnknown> {
+        let (cat, again) = match self.catalog {
+            Some(cat) => (cat, None),
+            None => {
+                // There was one: gone now, or of a pairing that can't be read, says nothing about its games.
+                let read = romm::read_catalog(data_dir, &self.account).and_then(|c| c.ok_or_else(|| "no list for this pairing any more".to_string()));
+                let cat = Arc::new(read.map_err(|why| OwnedUnknown { why, ask_server: true })?);
+                (cat.clone(), Some(cat))
+            }
+        };
+        Ok(OwnedGames { games: compute_romm_owned_games(&cat, es, shown, hidden)?, catalog: again })
+    }
 }
 
 /// State of a manual single-game save sync started from a game card.
@@ -560,6 +600,8 @@ pub(crate) struct RommUi {
     pub(crate) account: Option<Account>,
     pub(crate) token: Option<String>,
     pub(crate) catalog: Option<Arc<Catalog>>,
+    /// The list is on the card but could not be read: which games are RomM's is unknown, not "none".
+    catalog_unread: bool,
     /// The address typed before pairing.
     server: Option<String>,
     page: Option<RommPage>,
@@ -622,13 +664,19 @@ impl RommUi {
     }
 
     pub(crate) fn load(data_dir: &Path) -> RommUi {
-        let account = romm::account(data_dir);
+        Self::load_for(data_dir, romm::account(data_dir))
+    }
+
+    /// RomM's state for the pairing that was read.
+    fn load_for(data_dir: &Path, account: Option<Account>) -> RommUi {
         let server = std::fs::read_to_string(romm::dir(data_dir).join(SERVER_FILE)).ok().and_then(|s| romm::normalize_server(&s).ok());
         let book = romm_saves::Book::load(data_dir);
         let on = Arc::new(AtomicBool::new(book.on != Some(false)));
+        let catalog = account.as_ref().map_or(Ok(None), |a| romm::read_catalog(data_dir, a));
         RommUi {
             token: account.as_ref().and_then(|_| romm::token(data_dir)),
-            catalog: account.as_ref().and_then(|_| romm::load_catalog(data_dir)).map(Arc::new),
+            catalog_unread: catalog.is_err(),
+            catalog: catalog.ok().flatten().map(Arc::new),
             account,
             server,
             page: None,
@@ -657,6 +705,24 @@ impl RommUi {
             manual_sync: None,
             owned_gen: 0,
         }
+    }
+
+    /// Which games' saves are RomM's is asked anew; an answer to an older question no longer counts. None: no game's, and
+    /// that is certain (not paired, saves not synced, or no list was read since the pairing).
+    pub(crate) fn owned_ask(&mut self) -> Option<OwnedAsk> {
+        self.owned_gen = self.owned_gen.wrapping_add(1);
+        let account = self.account.clone().filter(|a| romm_saves::enabled(a, &self.book))?;
+        (self.catalog.is_some() || self.catalog_unread).then(|| OwnedAsk { gen: self.owned_gen, account, catalog: self.catalog.clone() })
+    }
+
+    /// RomM's list was read again after all ([`OwnedAsk::run`]); true: it is the one in use now.
+    fn catalog_came(&mut self, cat: Option<Arc<Catalog>>) -> bool {
+        let Some(cat) = cat.filter(|c| self.catalog.is_none() && self.account.as_ref().is_some_and(|a| a.server == c.server)) else {
+            return false;
+        };
+        self.catalog = Some(cat);
+        self.catalog_unread = false;
+        true
     }
 }
 
@@ -713,7 +779,7 @@ impl App {
 
     /// "12 games >", "Not paired >" for the Settings list, from memory.
     pub(crate) fn romm_list_value(&self) -> String {
-        let r = self.romm.get();
+        let Some(r) = self.romm.shown() else { return ">".into() };
         match (&r.account, &r.catalog) {
             (Some(_), Some(c)) => format!("{} >", romm_page::games_line(c.games.len())),
             (Some(_), None) => "Paired >".into(),
@@ -763,6 +829,10 @@ impl App {
             return;
         }
         let wanted_pictures = self.pictures.wanted();
+        // Not read yet: `card_facts_came` asks again once it is.
+        if self.romm.loaded().is_none() {
+            return;
+        }
         let r = self.romm.get_mut();
         if !r.shelf.art_downloaded_only() || !r.card_art.insert(path.to_path_buf()) {
             return;
@@ -911,6 +981,7 @@ impl App {
                 r.account = None;
                 r.token = None;
                 r.catalog = None;
+                r.catalog_unread = false;
                 r.on.store(false, Ordering::Release);
                 r.card_art.clear();
                 r.bios_refused.store(false, Ordering::Release);
@@ -988,8 +1059,9 @@ impl App {
     pub(crate) fn romm_quick_sync(&mut self) {
         let kids = self.kids_live();
         let Some(r) = self.romm.loaded() else {
-            self.sys.set_romm_games(None);
-            self.sys.set_romm_download(None);
+            let games = self.sys.set_romm_games(None);
+            let offer = self.sys.set_romm_download(None);
+            self.romm_quick_changed(games || offer);
             return;
         };
         let (paired, shelf) = (r.account.is_some(), r.shelf);
@@ -997,10 +1069,11 @@ impl App {
             self.romm_set_shelf(pocket_ui::romm_shelf::Prefs { games, ..shelf });
         }
         let games = self.romm.loaded().map(|r| r.shelf.games);
-        self.sys.set_romm_games(games.filter(|_| paired && !kids));
+        let mut changed = self.sys.set_romm_games(games.filter(|_| paired && !kids));
         if !paired || kids || pocket_ui::device::darkos_port() {
             self.romm.get_mut().offer = Default::default();
-            self.sys.set_romm_download(None);
+            changed |= self.sys.set_romm_download(None);
+            self.romm_quick_changed(changed);
             return;
         }
         let key = self.romm_offer_key();
@@ -1011,12 +1084,21 @@ impl App {
             romm_download::OfferWork::Keep => {}
             romm_download::OfferWork::Progress => {
                 let value = r.batch.as_ref().map(|b| (b.quick_value(), true));
-                self.sys.set_romm_download(value);
+                changed |= self.sys.set_romm_download(value);
             }
             romm_download::OfferWork::Count => {
                 let offer = self.romm_shelf_offer();
-                self.sys.set_romm_download(offer);
+                changed |= self.sys.set_romm_download(offer);
             }
+        }
+        self.romm_quick_changed(changed);
+    }
+
+    /// The open panel's RomM rows say something else now: painted, without waiting for a button. This is asked every
+    /// loop turn, so the same value again must not paint.
+    fn romm_quick_changed(&self, changed: bool) {
+        if changed && self.sys.is_open() {
+            self.request_redraw();
         }
     }
 
@@ -1051,11 +1133,20 @@ impl App {
                 p.busy = Some("Reading the list of games");
             }
         }
+        let old = r.catalog.clone();
         let (proxy, data, es) = (self.proxy.clone(), self.data_dir.clone(), self.es_systems.clone());
         spawn("romm-list", move || {
             let net = pocket_ui::romm_net::system();
-            let systems = pocket_ui::library::all_systems(&es).unwrap_or_default();
-            let result = romm::fetch_catalog(&*net, &account.server, &token, &systems, &AtomicBool::new(false)).and_then(|cat| {
+            let (systems, whole) = pocket_ui::library::all_systems_status(&es).map_or((Vec::new(), false), |(s, status)| (s, status.is_clean()));
+            let result = romm::fetch_catalog(&*net, &account.server, &token, &systems, &AtomicBool::new(false)).and_then(|mut cat| {
+                // With a damaged system list, or one that lost a system, the server's games of the systems left out are not
+                // in it: what the list before it says of them stays, here and on the card.
+                let old = old.or_else(|| romm::read_catalog(&data, &account).ok().flatten().map(Arc::new));
+                if whole {
+                    cat.keep_absent(old.as_deref(), &systems);
+                } else {
+                    cat.keep_from(old.as_deref());
+                }
                 romm::save_catalog(&data, &cat).map_err(|_| Failure::CantWrite)?;
                 Ok(Arc::new(cat))
             });
@@ -1104,6 +1195,8 @@ impl App {
     }
 
     pub(crate) fn romm_news(&mut self, n: RommNews) {
+        // Before RomM's state was read and its notice handled, news waits, in the order it came (`App::later_ready`).
+        let Some(n) = self.romm_early.admit(n) else { return };
         // Anything RomM says may change what Quick settings offers to download (`romm_quick_sync`).
         let r = self.romm.get_mut();
         r.news_count = r.news_count.wrapping_add(1);
@@ -1121,6 +1214,7 @@ impl App {
                         r.account = Some(account.clone());
                         r.token = Some(token);
                         r.catalog = None;
+                        r.catalog_unread = false;
                         // A new pairing's Show games and Box art for, as the pairing's thread kept them (`finish_pairing`).
                         r.shelf = pocket_ui::romm_shelf::Prefs::load(&self.data_dir);
                         r.card_art.clear();
@@ -1134,7 +1228,9 @@ impl App {
                 }
                 r.sheet = None;
                 r.manual_sync = None;
-                        // The old server's games are Pocket Sync's again until the new list is read.
+                        // The old server's games are Pocket Sync's again until the new list is read; a list of them still
+                        // being made comes too late.
+                        r.owned_gen = r.owned_gen.wrapping_add(1);
                         self.pocket_sync_set_owned(Vec::new());
                         let r = self.romm.get_mut();
                         if let Some(p) = r.page.as_mut() {
@@ -1158,6 +1254,7 @@ impl App {
                 let summary = result.as_ref().map(|c| Summary::of(c)).map_err(Clone::clone);
                 if let Ok(cat) = &result {
                     r.catalog = Some(cat.clone());
+                    r.catalog_unread = false;
                 }
                 if let Some(p) = r.page.as_mut() {
                     p.event(Event::Listed(summary));
@@ -1338,14 +1435,28 @@ impl App {
                 if self.romm.loaded().is_none_or(|r| r.account.is_none()) {
                     return;
                 }
-                let online = pocket_ui::status_corner::status().wifi || pocket_ui::device::android_profile();
-                if self.running.is_none() && self.pending_launch.is_none() && online {
-                    self.romm_refresh(false);
-                }
+                self.romm_refresh_if_free();
             }
-            RommNews::SavesOwned { gen, games } => {
-                if self.romm.get().owned_gen == gen {
-                    self.pocket_sync_set_owned(games);
+            RommNews::SavesOwned { gen, found } => {
+                if self.romm.get().owned_gen != gen {
+                    return;
+                }
+                match found {
+                    Ok(OwnedGames { games, catalog }) => {
+                        self.pocket_sync_set_owned(games);
+                        if self.romm.get_mut().catalog_came(catalog) {
+                            self.library_rescan("RomM list read");
+                            self.romm_saves_retry();
+                        }
+                    }
+                    Err(OwnedUnknown { why, ask_server }) => {
+                        eprintln!("romm: which saves are RomM's is not known ({why}): Pocket Sync waits");
+                        let tries = self.pocket_sync_owned_unread();
+                        // A damaged list stays damaged: a new one from the server takes its place.
+                        if tries > 1 && ask_server {
+                            self.romm_refresh_if_free();
+                        }
+                    }
                 }
                 return;
             }
@@ -1372,10 +1483,17 @@ impl App {
         self.request_redraw();
     }
 
-    /// After the first frame: the list is read once again a while later, when paired.
+    /// The list from the server, when online and no game runs or starts.
+    fn romm_refresh_if_free(&mut self) {
+        let online = pocket_ui::status_corner::status().wifi || pocket_ui::device::android_profile();
+        if self.running.is_none() && self.pending_launch.is_none() && online {
+            self.romm_refresh(false);
+        }
+    }
+
+    /// After the first frame: the list is read once again a while later, when paired. Which games' saves are RomM's is
+    /// worked out once its state was read (`App::later_ready`); Pocket Sync stays closed until then.
     pub(crate) fn romm_after_start(&mut self) {
-        // Pocket Sync's service comes up a few seconds later: RomM's games are left to RomM from its first sync on.
-        self.romm_saves_owned_update();
         // Whether it is paired is asked when the time comes (`StartRefresh`): nothing of `<data>/romm/` is read here.
         self.romm_installs_start();
         let proxy = self.proxy.clone();
@@ -1529,7 +1647,7 @@ impl App {
 
     /// The game card's quiet RomM line: a RomM game whose saves would sync but can't, for its name.
     pub(crate) fn romm_card_line(&self, system: &str, path: &Path) -> Option<String> {
-        let r = self.romm.loaded()?;
+        let r = self.romm.shown()?;
         let (Some(account), Some(cat)) = (&r.account, &r.catalog) else { return None };
         if !romm_saves::enabled(account, &r.book) || cat.find(system, path).is_none() {
             return None;
@@ -1696,24 +1814,25 @@ impl App {
 
     /// Tells Pocket Sync which games RomM save sync owns now: every RomM game while it is on, none while it is off.
     /// Runs `es_systems.cfg` resolution and catalog traversal on a worker thread so the UI thread never blocks.
+    /// Until the list is there Pocket Sync moves nothing, and one that can't be read is asked for again.
     pub(crate) fn romm_saves_owned_update(&mut self) {
-        let r = self.romm.get_mut();
-        r.owned_gen = r.owned_gen.wrapping_add(1);
-        let gen = r.owned_gen;
-        let on = r.account.as_ref().is_some_and(|a| romm_saves::enabled(a, &r.book));
-        let cat = if on { r.catalog.clone() } else { None };
-        let Some(cat) = cat else {
+        self.pocket_sync_owned_unknown();
+        let Some(ask) = self.romm.get_mut().owned_ask() else {
             self.pocket_sync_set_owned(Vec::new());
             return;
         };
-        let es = self.es_systems.clone();
+        let (data, es) = (self.data_dir.clone(), self.es_systems.clone());
         let shown: Vec<PathBuf> = self.systems.iter().flat_map(|s| s.games.iter().map(|g| g.path.clone())).collect();
         let hidden: Vec<PathBuf> = self.library.hidden_games().map(Path::to_path_buf).collect();
         let proxy = self.proxy.clone();
-        spawn("romm-owned", move || {
-            let games = compute_romm_owned_games(&cat, &es, &shown, &hidden);
-            Self::send_romm(&proxy, RommNews::SavesOwned { gen, games });
+        let began = spawn("romm-owned", move || {
+            let gen = ask.gen;
+            let found = ask.run(&data, &es, &shown, &hidden);
+            Self::send_romm(&proxy, RommNews::SavesOwned { gen, found });
         });
+        if !began {
+            self.pocket_sync_owned_failed();
+        }
     }
 
     /// The Sync saves switch for syncs under way (set at once on a press; the book on the card follows on a thread).
@@ -1758,20 +1877,8 @@ impl App {
     /// Rebuilds the open card's rows if the open card is `path` (e.g. Download disappears once the file lands, or Sync
     /// saves updates with its result).
     fn romm_refresh_open_card(&mut self, path: &Path) {
-        let Some((system, card_path)) = self.card.as_ref().filter(|o| o.path == path).map(|o| (o.system.clone(), o.path.clone())) else {
-            return;
-        };
-        let rows = self.card_rows(&system, &card_path);
-        if let Some(open) = self.card.as_mut() {
-            open.card.data.rows = rows;
-            open.card.refresh_sheet();
-            if let Some(i) = open.card.focus {
-                if open.card.data.rows.is_empty() {
-                    open.card.focus = None;
-                } else if i >= open.card.data.rows.len() {
-                    open.card.focus = Some(open.card.data.rows.len() - 1);
-                }
-            }
+        if self.card.as_ref().is_some_and(|o| o.path == path) {
+            self.card_rows_again();
         }
     }
 
@@ -1780,7 +1887,7 @@ impl App {
         if self.kids_live() || pocket_ui::device::darkos_port() || path.exists() {
             return None;
         }
-        let r = self.romm.loaded()?;
+        let r = self.romm.shown()?;
         let (Some(_), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
         let own = pocket_ui::region_pairs::own_system(system, path);
         let entry = cat.find(own, path).or_else(|| cat.find(system, path))?;
@@ -1808,7 +1915,7 @@ impl App {
         if self.kids_live() || !path.exists() {
             return None;
         }
-        let r = self.romm.loaded()?;
+        let r = self.romm.shown()?;
         let (Some(account), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
         if !romm_saves::enabled(account, &r.book) {
             return None;
@@ -2821,9 +2928,29 @@ fn romm_game_names_from(infos: &[pocket_ui::library::SysInfo], shown: &[PathBuf]
         .collect()
 }
 
-/// Computes the list of ROM paths owned by RomM save sync (run on a worker thread, single `all_systems` lookup).
-fn compute_romm_owned_games(cat: &Catalog, es: &Path, shown: &[PathBuf], hidden: &[PathBuf]) -> Vec<PathBuf> {
-    let dirs = pocket_ui::library::all_systems(es).unwrap_or_default();
+/// Computes the list of ROM paths owned by RomM save sync (run on a worker thread, single `all_systems` lookup). A list
+/// without games needs no folders. Else `Err` where a game's folder may be another than the ones found: the player's
+/// system list can't be read (the built-in folders may be others) or has a damaged entry (whose it is, its own name may
+/// not say), RomM's list was read under such a one, or it has games of a system that is not there.
+fn compute_romm_owned_games(cat: &Catalog, es: &Path, shown: &[PathBuf], hidden: &[PathBuf]) -> Result<Vec<PathBuf>, OwnedUnknown> {
+    if cat.games.is_empty() && !cat.incomplete {
+        return Ok(Vec::new());
+    }
+    let damaged = |why: String| OwnedUnknown { why, ask_server: false };
+    let (dirs, status) = pocket_ui::library::all_systems_status(es).map_err(damaged)?;
+    if let Some(why) = status.fallback {
+        return Err(damaged(format!("system list: {why:?}")));
+    }
+    if let Some(i) = status.skipped.first() {
+        return Err(damaged(format!("system list: {}, line {}: {}", i.name, i.line, i.reason)));
+    }
+    // A new list from the server keeps these games (`Catalog::keep_absent`): asking for one again and again tells nothing.
+    if let Some(e) = cat.games.iter().find(|e| !dirs.iter().any(|s| s.id == e.system)) {
+        return Err(damaged(format!("RomM has games for {}, which is not in the system list", e.system)));
+    }
+    if cat.incomplete {
+        return Err(OwnedUnknown { why: "RomM's list was read with a damaged system list".into(), ask_server: true });
+    }
     let mut count: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
     for (sys, stem, _) in romm_game_names_from(&dirs, shown, hidden) {
         *count.entry((sys, stem)).or_insert(0) += 1;
@@ -2843,7 +2970,7 @@ fn compute_romm_owned_games(cat: &Catalog, es: &Path, shown: &[PathBuf], hidden:
             }
         }
     }
-    games
+    Ok(games)
 }
 
 /// Collects pending RomM save/state retries and resolves their existing ROM paths off the UI thread.
@@ -3222,14 +3349,15 @@ mod bios_start_tests {
             ],
             skipped: 0,
             cut: false,
+            incomplete: false,
             md5s: Default::default(),
             index: Default::default(),
         };
         let shown = vec![alpha.clone(), twin_a, twin_b];
         let before = pocket_ui::library::all_systems_parses();
-        let owned = compute_romm_owned_games(&cat, &es, &shown, &[]);
+        let owned = compute_romm_owned_games(&cat, &es, &shown, &[]).unwrap();
         let after_first = pocket_ui::library::all_systems_parses();
-        let owned_again = compute_romm_owned_games(&cat, &es, &shown, &[]);
+        let owned_again = compute_romm_owned_games(&cat, &es, &shown, &[]).unwrap();
         let (candidates, dirs) = romm_retry_candidates(&data, &es, &cat, vec![1, 2]);
         let after_second = pocket_ui::library::all_systems_parses();
         assert_eq!(owned, vec![alpha.clone()], "unique RomM game is owned while ambiguous twin stays Pocket Sync's");
@@ -3238,5 +3366,108 @@ mod bios_start_tests {
         assert_eq!(dirs.len(), 1);
         assert_eq!(after_first - before, 1, "first compute parses es_systems.cfg once");
         assert_eq!(after_second, after_first, "repeated owned and retry scans reuse cached es_systems.cfg");
+    }
+
+    /// Which games are RomM's: a list or system folders that can't be read are "not known", never "none"; and "none" is
+    /// certain without a pairing, with Sync saves off, and before the first list of a new pairing.
+    #[test]
+    fn unreadable_is_not_the_same_as_no_games() {
+        let d = tempfile::tempdir().unwrap();
+        let (data, es) = (d.path().join("data"), d.path().join("es_systems.cfg"));
+        let gba = d.path().join("roms/gba");
+        let systems = |more: &str| {
+            format!("<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system>{more}</systemList>", gba.display())
+        };
+        let gb = "<system><name>gb</name><fullname>Game Boy</fullname><path>/x/gb</path><extension>.gb</extension></system>";
+        std::fs::write(&es, systems("")).unwrap();
+        let ask = |ui: &mut RommUi| ui.owned_ask().map(|a| a.run(&data, &es, &[], &[]).map(|o| (o.games, o.catalog.is_some())));
+        assert!(ask(&mut RommUi::load(&data)).is_none(), "not paired: none");
+        let account = Account { server: "http://romm.test".into(), user: "sam".into(), device_id: None, saves: true };
+        romm::save_account(&data, &account, "example_token_0123456789abcdef").unwrap();
+        assert!(ask(&mut RommUi::load(&data)).is_none(), "paired, no list yet: none");
+        let entry = Entry { id: 1, system: "gba".into(), file: "Alpha.gba".into(), name: "Alpha".into(), size: 3, parts: Vec::new(), launch: None, cover: None, cover_url: None, summary: None };
+        romm::save_catalog(&data, &Catalog { server: account.server.clone(), games: vec![entry], ..Catalog::default() }).unwrap();
+        let file = romm::dir(&data).join("catalog.json");
+        let good = std::fs::read(&file).unwrap();
+        let alpha = vec![gba.join("Alpha.gba")];
+        assert_eq!(ask(&mut RommUi::load(&data)), Some(Ok((alpha.clone(), false))));
+        // The list: cut short, empty, or not to be read at all. The same `RommUi` reads it again once it is good.
+        for how in ["cut", "empty", "folder"] {
+            std::fs::remove_file(&file).unwrap();
+            match how {
+                "cut" => std::fs::write(&file, &good[..good.len() / 2]).unwrap(),
+                "empty" => std::fs::write(&file, b"").unwrap(),
+                _ => std::fs::create_dir(&file).unwrap(),
+            }
+            let mut ui = RommUi::load(&data);
+            for _ in 0..2 {
+                assert!(matches!(ask(&mut ui), Some(Err(_))), "{how}");
+            }
+            let away = d.path().join("away");
+            std::fs::rename(&file, &away).unwrap();
+            assert!(matches!(ask(&mut ui), Some(Err(_))), "{how}: gone after that is no proof of an empty one");
+            std::fs::rename(&away, &file).unwrap();
+            // Sync saves off, and a new pairing: certain again.
+            ui.book.on = Some(false);
+            assert!(ask(&mut ui).is_none(), "{how}: off");
+            ui.book.on = Some(true);
+            if how == "folder" {
+                std::fs::remove_dir(&file).unwrap();
+            }
+            std::fs::write(&file, &good).unwrap();
+            let found = ui.owned_ask().unwrap().run(&data, &es, &[], &[]).unwrap();
+            assert_eq!(found.games, alpha, "{how}: read again");
+            assert!(ui.catalog_came(found.catalog) && ui.catalog.is_some() && !ui.catalog_unread, "{how}: and in use");
+            assert_eq!(ask(&mut ui), Some(Ok((alpha.clone(), false))), "{how}");
+        }
+        // The pairing is read once: the list goes by what that said, also where the next read of it would fail.
+        let paired = romm::account(&data);
+        let (account_file, aside) = (romm::dir(&data).join("account.json"), d.path().join("account-aside"));
+        std::fs::rename(&account_file, &aside).unwrap();
+        let mut ui = RommUi::load_for(&data, paired.clone());
+        assert_eq!(ask(&mut ui), Some(Ok((alpha.clone(), false))), "the pairing can't be read a second time");
+        std::fs::write(&file, &good[..good.len() / 2]).unwrap();
+        let mut ui = RommUi::load_for(&data, paired);
+        assert!(matches!(ask(&mut ui), Some(Err(_))));
+        std::fs::write(&file, &good).unwrap();
+        assert_eq!(ask(&mut ui), Some(Ok((alpha.clone(), true))), "nor a third time, by the worker");
+        std::fs::rename(&aside, &account_file).unwrap();
+        // The system folders: the list can't be read, has nothing in it, or an entry of it is damaged (RomM's own one, with
+        // or without its name; another one, as whose it was nobody can say for sure), or it ends early.
+        let mut ui = RommUi::load(&data);
+        let none = Catalog { server: account.server.clone(), ..Catalog::default() };
+        for how in ["folder", "nothing", "missing", "entry", "nameless", "other", "ends early", "not there"] {
+            let _ = std::fs::remove_file(&es);
+            match how {
+                "folder" => std::fs::create_dir(&es).unwrap(),
+                "nothing" => std::fs::write(&es, "oops").unwrap(),
+                "missing" => {}
+                "entry" => std::fs::write(&es, systems(gb).replace("Game Boy Advance</fullname>", "Game Boy Advance</wrong>")).unwrap(),
+                "nameless" => std::fs::write(&es, systems(gb).replace("<name>gba</name>", "")).unwrap(),
+                "other" => std::fs::write(&es, systems("<system><name>broken</name><fullname>Broken</wrong></system>")).unwrap(),
+                "ends early" => std::fs::write(&es, format!("<systemList>{gb}")).unwrap(),
+                _ => std::fs::write(&es, format!("<systemList>{gb}</systemList>")).unwrap(),
+            }
+            let Some(Err(unknown)) = ui.owned_ask().map(|a| a.run(&data, &es, &[], &[])) else { panic!("{how}") };
+            assert!(!unknown.ask_server, "{how}: no new list from the server mends it: {unknown:?}");
+            // A list without a game needs no folders: Pocket Sync has every save, whatever the system list is like.
+            assert!(compute_romm_owned_games(&none, &es, &[], &[]).is_ok_and(|g| g.is_empty()), "{how}: RomM has no games");
+            if how == "folder" {
+                std::fs::remove_dir(&es).unwrap();
+            }
+            std::fs::write(&es, systems(gb)).unwrap();
+            assert_eq!(ask(&mut ui), Some(Ok((alpha.clone(), false))), "{how}: repaired");
+        }
+        // RomM's list was read under a damaged system list, with none before it: only a new one tells.
+        for games in [Vec::new(), ui.catalog.as_ref().unwrap().games.clone()] {
+            let cat = Catalog { incomplete: true, games, ..none.clone() };
+            assert!(compute_romm_owned_games(&cat, &es, &[], &[]).is_err_and(|e| e.ask_server));
+            // With one of its systems gone too, a new one would keep that system's games: it is not asked for in a circle.
+            if !cat.games.is_empty() {
+                let gone = d.path().join("gone.cfg");
+                std::fs::write(&gone, format!("<systemList>{gb}</systemList>")).unwrap();
+                assert!(compute_romm_owned_games(&cat, &gone, &[], &[]).is_err_and(|e| !e.ask_server));
+            }
+        }
     }
 }

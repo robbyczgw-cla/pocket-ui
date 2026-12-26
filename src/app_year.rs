@@ -112,7 +112,7 @@ impl App {
     /// The one gentle toast, the first time Home is shown in the window (never in a game, never twice a year).
     pub(crate) fn year_tick(&mut self) {
         // Home at rest, as the other one-time notes (`tell_new_names`): not under Settings, a game or the first start.
-        if self.screen != Screen::Home || self.running.is_some() || self.setup.is_some() || self.settings_page.is_some() || !self.drew_first {
+        if self.screen != Screen::Home || self.running.is_some() || self.setup.is_some() || self.settings_page.is_some() || !self.start_work.settled() {
             return;
         }
         // The window opened or closed while Home was up (midnight of 15 December or 16 January): its rows follow, the

@@ -6,8 +6,8 @@
 //! When the list is not there [`SHOW_AFTER`] after pocket-ui's start, its window opens early (winit's `pump_app_events`,
 //! the loop the app runs later anyway) and shows the boot picture with "Reading your games…" (`splash::Scene`,
 //! `start_stage::Stage::Library`), the bar under the wordmark changing colour as on the boot screen. When the list is read,
-//! the picture fades to black and the same window goes to the app (`App::adopt_window`), whose first frame fades in as
-//! after the boot screen. Presses that came meanwhile are handed on in order.
+//! the picture fades to black and the same window goes to the app (`App::adopt_window`), whose first picture is
+//! the bright shelf. Presses that came meanwhile are handed on in order.
 //!
 //! Nothing changes for a quick start: no window before the list, no extra frame. The launchers' black screen guards
 //! still count the shelf's first frame as the picture (`rescue::FRAME_FILE_ENV`, and only that makes a version the known

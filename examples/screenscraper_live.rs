@@ -48,7 +48,7 @@ fn public_params(url: &str) -> String {
         .split('&')
         .filter(|kv| {
             let k = kv.split('=').next().unwrap_or_default();
-            matches!(k, "systemeid" | "crc" | "romtaille" | "jeuid" | "media" | "romnom" | "serialnum" | "romtype")
+            matches!(k, "systemeid" | "gameid" | "crc" | "romtaille" | "jeuid" | "media" | "romnom" | "serialnum" | "romtype")
         })
         .collect::<Vec<_>>()
         .join("&")
@@ -120,6 +120,10 @@ impl Recorder {
 }
 
 impl Net for Recorder {
+    fn resolves(&self, url: &str) -> bool {
+        self.inner.resolves(url)
+    }
+
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
         if !self.may_send() {
             return Answer::none();

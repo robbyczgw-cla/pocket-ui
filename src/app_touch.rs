@@ -49,6 +49,7 @@ impl App {
 
     pub(crate) fn touch_event(&mut self, el: &ActiveEventLoop, ev: TouchEvent) {
         self.box_key.disarm();
+        self.curator.clear_key.disarm();
         // The picture is on a TV and the panel is dark: a touch there would tap blindly (`app_display_out`).
         if self.on_tv() {
             return self.touch_ignored(touch::Ignored::TvOutput);
@@ -220,7 +221,7 @@ impl App {
     fn front_keyboard(&mut self, place: &Place) -> Option<&mut Keyboard> {
         match place {
             Place::Setup { .. } => self.setup.as_mut()?.keyboard(),
-            Place::Settings { page: SettingsPage::Achievements, .. } => self.achievements.keyboard(),
+            Place::Settings { page: SettingsPage::Achievements, .. } => self.achievements.get_mut().keyboard(),
             Place::Settings { page: SettingsPage::Romm, .. } => self.romm.get_mut().keyboard(),
             Place::Settings { page: SettingsPage::AndroidApps, .. } => self.android_apps_keyboard(),
             _ => self.curator_keyboard(),
@@ -259,6 +260,7 @@ impl App {
     /// finger (`touch_event`), so a trackpad can do nothing a touch couldn't.
     pub(crate) fn mouse_button(&mut self, el: &ActiveEventLoop, pressed: bool, size: (u32, u32)) {
         self.box_key.disarm();
+        self.curator.clear_key.disarm();
         self.mouse_down = pressed;
         let phase = if pressed { touch::Phase::Down } else { touch::Phase::Up };
         if let Some(ev) = self.mouse_touch(phase, size) {
@@ -286,6 +288,7 @@ impl App {
     /// this page's rows reach; a game, the pause menu and the other blocked screens keep theirs (`touch_blocked`).
     pub(crate) fn mouse_wheel(&mut self, el: &ActiveEventLoop, lines: f32) {
         self.box_key.disarm();
+        self.curator.clear_key.disarm();
         let n = touch::wheel_steps(lines, &mut self.wheel_carry);
         if n == 0 || self.touch_blocked().is_some() || self.sys.quick_open() || self.sys.power_menu_open() {
             return;

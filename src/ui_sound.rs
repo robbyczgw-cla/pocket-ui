@@ -297,6 +297,8 @@ pub fn sound_for(input: Input, before: View, after: View, refused: bool) -> Opti
         Input::Release(Button::Select) => Some(Sound::Confirm),
         // X let go on a game opened its details (`box_key`): as the press did before.
         Input::Release(Button::North) => Some(Sound::Confirm),
+        // Y let go or held on the Lens cleared filters (`curator_page::ClearKey`): as the press did before.
+        Input::Release(Button::West) => Some(Sound::Confirm),
         Input::Release(_) | Input::VolumeStep => None,
     }
 }
@@ -703,11 +705,55 @@ const KEEP_OPEN: Duration = Duration::from_secs(2);
 /// with a lease of 2 s every press after a short pause clicked late, and the menus felt slow there (a hand test, 15.11.2026;
 /// the Brick plays to the chip's dmix and opens at once). A minute covers reading a page between presses; a menu left alone
 /// still closes the stream, so an idle shelf keeps no silent PipeWire graph running. Warm costs about 0.7 % of a core.
+/// Not for a stream that goes straight to the sound chip ([`warm_until`]).
 pub const WARM_LEASE: Duration = Duration::from_secs(60);
 
 /// Whether a press `since` ago still keeps the output warm ([`WARM_LEASE`]).
 pub fn warm_lease_holds(since: Duration) -> bool {
     since < WARM_LEASE
+}
+
+/// Until when the output stays warm after the input at `last_input`; None once it may close. [`WARM_LEASE`], but only
+/// [`KEEP_OPEN`] where the stream goes straight to the sound chip (`audio_route::native_alsa_host` on its own speaker or
+/// headphone jack). There is no PipeWire stream to set up and no sink to wake there, and an open stream has a price: the
+/// chip's speaker amplifier stays powered for as long as it is open, also through silence, and on an H700 its noise
+/// (charger, radio) can be heard at every volume. Bluetooth, HDMI and USB sound on those hosts keep the full lease: they are
+/// slow to open, and nothing plays on the chip then.
+pub fn warm_until(last_input: Instant, now: Instant) -> Option<Instant> {
+    warm_until_for(last_input, now, straight_to_chip)
+}
+
+/// [`warm_until`] with the answer to "does the stream go straight to the chip" given; asked only when it matters.
+fn warm_until_for(last_input: Instant, now: Instant, to_chip: impl FnOnce() -> bool) -> Option<Instant> {
+    let since = now.saturating_duration_since(last_input);
+    if !warm_lease_holds(since) {
+        return None;
+    }
+    let lease = if to_chip() { KEEP_OPEN } else { WARM_LEASE };
+    (since < lease).then(|| last_input + lease)
+}
+
+/// Whether pocket-ui's stream plays on the sound chip itself: no PipeWire on this host, and the sound on neither
+/// Bluetooth, HDMI nor USB. Asked every turn of the event loop, so the route files are read at most every `ROUTE_CHECK`.
+fn straight_to_chip() -> bool {
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    if crate::audio_route::native_alsa_host() {
+        static LAST: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, chip)) = *last {
+            if at.elapsed() < ROUTE_CHECK {
+                return chip;
+            }
+        }
+        // BaseOS and PaperPlane name the output they want; the Brick has its route file, dArkOS nothing but the chip.
+        let chip = match crate::audio_target::active_target() {
+            Some(target) => target == crate::audio_target::AudioTarget::Codec,
+            None => !crate::audio_route::route_file_host() || crate::audio_route::brick_route().is_none(),
+        };
+        *last = Some((Instant::now(), chip));
+        return chip;
+    }
+    false
 }
 
 /// Frames per write: 2.7 ms at 48 kHz, how soon a new sound can start while the output is open.
@@ -721,6 +767,33 @@ const MAX_VOICES: usize = 4;
 const TICK_GAP_MS: u64 = 40;
 /// The mute state read before opening the output is trusted this long.
 const MUTE_FRESH: Duration = Duration::from_millis(1500);
+
+/// How the mixer keeps its mute answer up to date.
+#[derive(Clone, Copy)]
+struct MuteCheck {
+    /// An answer is trusted this long.
+    fresh: Duration,
+    /// Whether a warm output asks again each time the answer gets old, without a sound to play. If not, only an opening
+    /// (or [`recheck_mute`]) asks.
+    while_warm: fn() -> bool,
+}
+
+impl From<Duration> for MuteCheck {
+    fn from(fresh: Duration) -> Self {
+        MuteCheck { fresh, while_warm: || true }
+    }
+}
+
+/// The repeated look is there to let PipeWire suspend a muted sink. Without PipeWire it stays only where the answer is a
+/// file (`system_ctl::state_file_sink`); on dArkOS and PaperPlane each look runs a shell script, on dArkOS with `amixer`, twice, and on
+/// the chip the short lease ([`warm_until`]) closes the stream anyway.
+fn mute_check_while_warm() -> bool {
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    return !crate::audio_route::native_alsa_host() || crate::system_ctl::state_file_sink().is_some();
+    #[cfg(not(all(target_os = "linux", feature = "brick")))]
+    true
+}
+
 /// After the output couldn't be opened, the next try.
 const RETRY_OPEN: Duration = Duration::from_secs(5);
 /// A closed warm stream polls a pending mute answer without waiting for another UI event.
@@ -972,6 +1045,9 @@ const QUIET_WAIT: Duration = Duration::from_millis(500);
 const SEEN_WAIT: Duration = Duration::from_millis(250);
 /// How long a sound waits for a quantum change at most: the sounds before it, then the change.
 const CHANGE_WAIT: Duration = Duration::from_millis(900);
+/// The longest a sound waits for a USB card's mixer (`mixer_settled`): the `volume` helper runs some twenty small programs
+/// for it. Later than this a click no longer belongs to its press, and it is dropped.
+const SETTLE_WAIT: Duration = Duration::from_millis(1500);
 /// The mixer has sounds playing: a quantum change waits for them (`QUIET_WAIT`), so it never lands under one.
 static VOICES: AtomicBool = AtomicBool::new(false);
 
@@ -1148,7 +1224,7 @@ pub fn close_when_done(restore_quantum: bool) {
 }
 
 /// Whether pocket-ui is actively being browsed, awake with sounds on: the output stays open between presses.
-/// The app revokes this lease [`WARM_LEASE`] after the last press, so an idle shelf keeps no silent audio stream. Opening it costs 20 to 60 ms on a
+/// The app revokes this lease some time after the last press ([`warm_until`]), so an idle shelf keeps no silent audio stream. Opening it costs 20 to 60 ms on a
 /// Mini V2 and 100 to 220 ms on an H700 (PipeWire's stream setup), and a speaker sink suspended after 5 s of quiet takes
 /// up to 0.8 s more to wake there (scripts/ui-sounds `ui_open_bench`). Called every turn of the event loop; only a
 /// change is sent. A press after a longer rest reopens the output on the sound thread.
@@ -1498,7 +1574,7 @@ fn mixer(rx: Receiver<Msg>) {
         watch_quantum(quantum.clone());
     }
     CLOSE_SLOT.with(|s| s.set(Some(&CLOSE_FIRST)));
-    mixer_with(rx, crate::audio::open_sink, check_audible, quantum, configured_quantum, MUTE_FRESH, || SHELF_REQUESTED.load(Ordering::SeqCst));
+    mixer_with(rx, crate::audio::open_sink, check_audible, quantum, configured_quantum, MuteCheck { fresh: MUTE_FRESH, while_warm: mute_check_while_warm }, || SHELF_REQUESTED.load(Ordering::SeqCst));
 }
 
 /// One line in logcat on Android (nothing elsewhere): why the mixer opened or closed the output.
@@ -1556,10 +1632,10 @@ fn mixer_with<O: MixerOutput>(
     check_audible: impl Fn() -> Receiver<bool>,
     quantum: SyncSender<Q>,
     configured_quantum: Option<u32>,
-    mute_fresh: Duration,
+    mute_check: impl Into<MuteCheck>,
     start_on_shelf: impl Fn() -> bool,
 ) {
-    mixer_with_route(rx, open, check_audible, quantum, configured_quantum, mute_fresh, start_on_shelf, live_route);
+    mixer_with_route(rx, open, check_audible, quantum, configured_quantum, mute_check, start_on_shelf, live_route);
 }
 
 fn mixer_with_route<O: MixerOutput>(
@@ -1568,7 +1644,7 @@ fn mixer_with_route<O: MixerOutput>(
     check_audible: impl Fn() -> Receiver<bool>,
     quantum: SyncSender<Q>,
     configured_quantum: Option<u32>,
-    mute_fresh: Duration,
+    mute_check: impl Into<MuteCheck>,
     start_on_shelf: impl Fn() -> bool,
     current_route: impl Fn() -> Option<Option<String>>,
 ) {
@@ -1578,7 +1654,7 @@ fn mixer_with_route<O: MixerOutput>(
         check_audible,
         quantum,
         configured_quantum,
-        mute_fresh,
+        mute_check,
         start_on_shelf,
         current_route,
         ROUTE_FALLBACK_RETRY_WAIT,
@@ -1591,7 +1667,7 @@ fn mixer_with_route_policy<O: MixerOutput>(
     check_audible: impl Fn() -> Receiver<bool>,
     quantum: SyncSender<Q>,
     configured_quantum: Option<u32>,
-    mute_fresh: Duration,
+    mute_check: impl Into<MuteCheck>,
     start_on_shelf: impl Fn() -> bool,
     current_route: impl Fn() -> Option<Option<String>>,
     fallback_retry_wait: Duration,
@@ -1602,7 +1678,7 @@ fn mixer_with_route_policy<O: MixerOutput>(
         check_audible,
         quantum,
         configured_quantum,
-        mute_fresh,
+        mute_check,
         start_on_shelf,
         current_route,
         fallback_retry_wait,
@@ -1610,7 +1686,33 @@ fn mixer_with_route_policy<O: MixerOutput>(
             #[cfg(all(target_os = "linux", feature = "brick"))]
             notify_route_change(_prev, _next);
         },
+        mixer_settled,
     );
+}
+
+/// Whether a sound may start: on BaseOS not before the mixers fit where it goes (`baseos::settle_volume`, which starts
+/// their helper if they don't). A USB card's samples are zeros until then, so a click played earlier would be lost.
+fn mixer_settled() -> bool {
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    if crate::baseos::host() {
+        let settled = crate::baseos::settle_volume();
+        if settled {
+            // The zeros from before are cached for a few ms: they would cut the start off the sound let go now.
+            crate::audio_route::invalidate_digital_route_gain_cache();
+        }
+        return settled;
+    }
+    true
+}
+
+/// Whether `route` (`live_route`, `MixerOutput::opened_route`) is the sound chip itself: the codec of BaseOS and PaperPlane, or the Brick
+/// without a Bluetooth headset. Never where PipeWire plays, which has no such route.
+fn on_the_chip(route: &Option<Option<String>>) -> bool {
+    match route {
+        Some(None) => true,
+        Some(Some(key)) => key == "codec",
+        None => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1624,7 +1726,7 @@ fn close_and_drain<O: MixerOutput>(
     mute: &mut Option<(Instant, bool)>,
     checking: &mut Option<Receiver<bool>>,
     voices: &mut Vec<Voice>,
-    waiting: &mut Vec<Voice>,
+    waiting: &mut Vec<(Instant, Voice)>,
     held: &mut Vec<Msg>,
     out: &mut Option<O>,
     opened_route: &mut Option<Option<String>>,
@@ -1677,12 +1779,15 @@ fn mixer_with_route_hooks<O: MixerOutput>(
     check_audible: impl Fn() -> Receiver<bool>,
     quantum: SyncSender<Q>,
     configured_quantum: Option<u32>,
-    mute_fresh: Duration,
+    mute_check: impl Into<MuteCheck>,
     start_on_shelf: impl Fn() -> bool,
     current_route: impl Fn() -> Option<Option<String>>,
     fallback_retry_wait: Duration,
     on_route_change: impl Fn(&Option<Option<String>>, &Option<Option<String>>),
+    mixer_settled: impl Fn() -> bool,
 ) {
+    let mute_check = mute_check.into();
+    let mute_fresh = mute_check.fresh;
     // The sample files, then the Retro style's blips (synthesised here, once, on this thread).
     let bank: Vec<Vec<i16>> = ALL.iter().map(|s| synth(*s)).chain(RETRO_SOUNDS.iter().map(|s| blip(*s).unwrap_or_default())).collect();
     let debug = std::env::var_os("POCKETUI_SOUND_DEBUG").is_some();
@@ -1704,9 +1809,9 @@ fn mixer_with_route_hooks<O: MixerOutput>(
     let mut fallback_retries: u32 = 0;
     let mut fallback_retry_at: Option<Instant> = None;
     let mut route_checked = Instant::now();
-    // Sounds held back while the quantum changes (`CHANGING`), and since when.
-    let mut waiting: Vec<Voice> = Vec::new();
-    let mut waiting_since: Option<Instant> = None;
+    // Sounds held back while the quantum changes (`CHANGING`) or a new USB card's mixer is set up (`mixer_settled`), each
+    // with the moment its wait began, the oldest first.
+    let mut waiting: Vec<(Instant, Voice)> = Vec::new();
     // The quantum thread knows pocket-ui is on the shelf (`Q::Shelf`) since the last game or app. Check live after
     // decoding the sound bank so a game launch calling `stop_for()` before or during decoding never gets overwritten.
     let mut on_shelf = start_on_shelf() && shelf_quantum(false, configured_quantum).is_some_and(|f| ask(Q::Shelf(f)));
@@ -1732,6 +1837,9 @@ fn mixer_with_route_hooks<O: MixerOutput>(
     };
     // The output is kept open (`keep_warm`): no closing after `KEEP_OPEN`.
     let mut warm = false;
+    // A warm stream that ended up on the chip closed all the same (`on_the_chip`): only a sound or another route opens
+    // the output again.
+    let mut resting = false;
     let slot = CLOSE_SLOT.with(|s| s.get());
     'mixer: loop {
         // A close that couldn't be queued or must cut ahead of queued sounds (`CloseFirst`).
@@ -1759,7 +1867,8 @@ fn mixer_with_route_hooks<O: MixerOutput>(
         }
         // A warm stream outlives any individual sound. Recheck mute while it is open too, so muting an idle shelf
         // releases the stream and lets the sink suspend. A closed warm stream keeps checking for an unmute.
-        if warm && checking.is_none() && !matches!(mute, Some((at, _)) if at.elapsed() < mute_fresh) {
+        // Where asking starts programs (`MuteCheck::while_warm`), only the first answer is asked for ahead of a sound.
+        if warm && checking.is_none() && !matches!(mute, Some((at, _)) if at.elapsed() < mute_fresh) && (mute.is_none() || (mute_check.while_warm)()) {
             checking = Some(check_audible());
         }
         // The answer the held sounds wait for: audible, they play now (as if asked just now, their wait counted from the
@@ -1779,14 +1888,14 @@ fn mixer_with_route_hooks<O: MixerOutput>(
         }
         // Closed: sleep until there is something to play. Open: take what came in since the last chunk.
         let first = if out.is_none() && replay.is_empty() {
-            if warm && closing.is_none() && heard_audible(mute) && !open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
+            if warm && !resting && closing.is_none() && heard_audible(mute) && !open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
                 match rx.try_recv() {
                     Ok(m) => Some(m),
                     Err(std::sync::mpsc::TryRecvError::Empty) => Some(Msg::Warm(true)),
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 }
             } else {
-                match closed_message(&rx, warm, checking.is_some(), !held.is_empty(), mute_fresh) {
+                match closed_message(&rx, warm, checking.is_some(), !held.is_empty(), if resting { ROUTE_CHECK } else { mute_fresh }) {
                     Ok(m) => Some(m),
                     Err(_) => return,
                 }
@@ -1896,6 +2005,20 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                 Msg::Warm(w) => {
                     warm = w;
                     take_answer(&mut checking, &mut mute);
+                    // Resting: the route is still followed, so the speaker is back before the next sound when a USB
+                    // card that was busy is unplugged.
+                    if w && resting {
+                        let route_now = current_route();
+                        if route_now == last_seen_route {
+                            continue;
+                        }
+                        if on_the_chip(&route_now) {
+                            on_route_change(&last_seen_route, &route_now);
+                            last_seen_route = route_now;
+                            continue;
+                        }
+                    }
+                    resting = false;
                     // Opened ahead of a sound only for a sink last heard audible. Never for one not heard yet (the
                     // first warm-up after the start) or last heard muted or at 0: an opened stream wakes the sink, and
                     // a speaker amplifier with it, whose hiss and open/close pops are heard even at zero volume. The
@@ -1981,6 +2104,7 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                 }
             }
             let was_open = out.is_some();
+            resting = false;
             let mut open_ms = 0;
             take_answer(&mut checking, &mut mute);
             if out.is_none() {
@@ -2063,10 +2187,15 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                 #[cfg(target_os = "android")]
                 due: asked + after,
             };
-            // The quantum is changing (right after a game): the sound waits for it rather than play through it.
-            if CHANGING.load(Ordering::Relaxed) {
-                waiting.push(voice);
-                waiting_since.get_or_insert_with(Instant::now);
+            // The quantum is changing (right after a game), or the USB card's mixer isn't set up yet: the sound waits for
+            // it rather than play through it.
+            let changing = CHANGING.load(Ordering::Relaxed);
+            if changing || !mixer_settled() {
+                // Presses while a mixer is set up don't pile up into one loud click: the last one counts, for its own time.
+                if !changing {
+                    waiting.retain(|(_, v)| v.sound != voice.sound || v.wait != voice.wait);
+                }
+                waiting.push((Instant::now(), voice));
             } else {
                 if voices.len() >= MAX_VOICES {
                     voices.remove(0);
@@ -2103,20 +2232,26 @@ fn mixer_with_route_hooks<O: MixerOutput>(
             }
         }
         VOICES.store(!voices.is_empty(), Ordering::Relaxed);
-        // Sounds that waited for a quantum change: on when it is done, or after `CHANGE_WAIT` whatever happens.
-        if !waiting.is_empty() && (!CHANGING.load(Ordering::Relaxed) || waiting_since.is_some_and(|t| t.elapsed() > CHANGE_WAIT)) {
-            for v in waiting.drain(..) {
+        // Sounds that waited for a quantum change go on when it is done, or after `CHANGE_WAIT` whatever happens. For a
+        // mixer there is no such way out: until it is set up the card gets zeros, and a sound let go into them would come
+        // out without its start. What has waited longer than `SETTLE_WAIT` is dropped; the next press is asked for anew.
+        waiting.retain(|(since, _)| since.elapsed() <= SETTLE_WAIT);
+        if waiting.first().is_some_and(|(since, _)| !CHANGING.load(Ordering::Relaxed) || since.elapsed() > CHANGE_WAIT)
+            && mixer_settled()
+        {
+            for (_, v) in waiting.drain(..) {
                 if voices.len() >= MAX_VOICES {
                     voices.remove(0);
                 }
                 voices.push(v);
             }
-            waiting_since = None;
         }
         // An idle warm stream on a route-file host follows headset/USB-DAC connects/disconnects promptly
         // and performs bounded retries when a previously busy USB DAC fell back to `codec`.
         if out.is_some() && (recheck || route_checked.elapsed() >= ROUTE_CHECK) {
             route_checked = Instant::now();
+            // A stream opened ahead of a sound gets its USB card's mixer set up now, not with the first click.
+            mixer_settled();
             let route_now = current_route();
             if route_now.is_some() {
                 // Process desired-route changes BEFORE checking `route_now != opened_route`: if a busy USB
@@ -2139,7 +2274,9 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                         voices.clear();
                         close(&mut out, &mut opened_route);
                         open_failed = None;
-                        if warm && closing.is_none() && heard_audible(mute) {
+                        // Back on the chip (headphones gone) after a while without a sound: it rests already.
+                        resting = warm && on_the_chip(&route_now) && last_sound.elapsed() > KEEP_OPEN;
+                        if warm && !resting && closing.is_none() && heard_audible(mute) {
                             let t = Instant::now();
                             note("open: route changed");
                             out = open(ring_now());
@@ -2203,6 +2340,8 @@ fn mixer_with_route_hooks<O: MixerOutput>(
             }
         }
         let Some(o) = out.as_mut() else {
+            // What waited for its moment on the stream that is gone would come out of place on the next one.
+            waiting.clear();
             // Nothing open (muted, no output): nothing to close later, but the game's quantum all the same.
             if let Some(restore) = closing.take() {
                 ask(Q::Leave(restore));
@@ -2224,6 +2363,9 @@ fn mixer_with_route_hooks<O: MixerOutput>(
         if !o.write(&chunk) {
             note("close: write failed");
             voices.clear();
+            if !warm {
+                waiting.clear();
+            }
             close(&mut out, &mut opened_route);
             continue;
         }
@@ -2237,8 +2379,11 @@ fn mixer_with_route_hooks<O: MixerOutput>(
             on_shelf = false;
             continue;
         }
-        if voices.is_empty() && last_sound.elapsed() > KEEP_OPEN && !warm {
+        // On the chip a warm stream closes too: a USB card was busy and the backend fell back to the codec, or headphones
+        // went. The event loop's lease (`warm_until`) goes by the wanted route, and sleeps until it is over.
+        if voices.is_empty() && waiting.is_empty() && last_sound.elapsed() > KEEP_OPEN && (!warm || on_the_chip(&opened_route)) {
             note("close: quiet");
+            resting = warm;
             close(&mut out, &mut opened_route);
             // The answer stays, stale: the next sound opens beside a fresh check, as for a sink last heard audible.
         }
@@ -2724,6 +2869,159 @@ mod tests {
         }
     }
 
+    /// Reported on an RG35XX SP with BaseOS: the speaker crackled on the shelf at every volume, and stopped once the
+    /// charging screen was up. The silent stream stayed open for a minute after every press, and with it the chip's
+    /// speaker amplifier stayed powered. Where the stream goes straight to the chip it closes soon after the last sound;
+    /// moving on after a short look at a game still finds it open. PipeWire and Bluetooth, slow to open, keep the minute.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_quiet_shelf_lets_the_sound_chip_rest_and_keeps_pipewire_and_bluetooth_warm() {
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("ui_sound::tests::a_quiet_shelf_lets_the_sound_chip_rest_and_keeps_pipewire_and_bluetooth_warm", &[]);
+        };
+        let rig = Rig::start(true);
+        let (mut last_input, mut warm) = (Instant::now(), false);
+        // What the event loop does every turn: the lease from the last input, only a change is sent.
+        let mut turns = |last_input: Instant, time: Duration, until: &dyn Fn() -> bool| {
+            let end = Instant::now() + time;
+            while Instant::now() < end && !until() {
+                let now = warm_until(last_input, Instant::now()).is_some();
+                if std::mem::replace(&mut warm, now) != now {
+                    rig.tx.send(Msg::Warm(now)).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for _ in 0..4 {
+            last_input = Instant::now();
+            rig.press();
+            turns(last_input, Duration::from_millis(700), &|| false);
+        }
+        assert_eq!((rig.opens(), rig.open_now()), (1, 1), "{host}: browsing plays through one stream");
+        if ["pipewire", "baseos-bluetooth"].contains(&host.as_str()) {
+            turns(last_input, KEEP_OPEN * 2, &|| rig.open_now() == 0);
+            assert_eq!((rig.opens(), rig.open_now()), (1, 1), "{host}: a pause to read keeps the stream");
+            assert_eq!(warm_until(last_input, Instant::now()), Some(last_input + WARM_LEASE), "{host}");
+        } else {
+            turns(last_input, crate::testutil::timeout(KEEP_OPEN * 4), &|| rig.open_now() == 0);
+            let took = last_input.elapsed();
+            assert_eq!(rig.open_now(), 0, "{host}: the stream still holds the chip {took:?} after the last press");
+            turns(last_input, Duration::from_millis(500), &|| false);
+            assert_eq!(rig.opens(), 1, "{host}: nothing opens the chip again without a sound");
+            // The next press is heard, on a new stream.
+            let heard = rig.loud_writes.load(Ordering::SeqCst);
+            last_input = Instant::now();
+            rig.press();
+            turns(last_input, crate::testutil::timeout(Duration::from_secs(2)), &|| rig.loud_writes.load(Ordering::SeqCst) > heard);
+            assert!(rig.loud_writes.load(Ordering::SeqCst) > heard, "{host}: the press after a rest is silent");
+            assert_eq!(rig.opens(), 2, "{host}");
+        }
+        // An open warm stream outlives its sender: closed first, or the mixer thread never ends.
+        rig.tx.send(Msg::Stop(false)).unwrap();
+        rig.finish();
+    }
+
+    /// PaperPlaneOS names the output it wants: the short lease only on its own speaker and jack. HDMI and the headphones' loopback are
+    /// slow to open and keep the minute. Its volume lives in an ALSA control behind a shell script, so nothing asks for it again and
+    /// again, warm or not.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn paperplane_rests_the_chip_but_keeps_the_tv_and_headphones_warm() {
+        crate::audio_target::testing::on_paperplane(|pp| {
+            let lease = |what: &str| {
+                std::thread::sleep(ROUTE_CHECK + Duration::from_millis(20));
+                let t = Instant::now();
+                warm_until(t, t).unwrap_or_else(|| panic!("{what}: not warm right after a press")) - t
+            };
+            assert_eq!(lease("speaker"), KEEP_OPEN);
+            pp.tv(true);
+            assert_eq!(lease("TV"), WARM_LEASE);
+            pp.headphones(true);
+            assert_eq!(lease("headphones"), WARM_LEASE);
+            pp.headphones(false);
+            pp.tv(false);
+            assert_eq!(lease("speaker again"), KEEP_OPEN);
+            assert!(!mute_check_while_warm(), "a warm shelf asks the volume script again and again");
+            assert!(crate::system_ctl::Hw::volume_is_costly(&crate::system_ctl::RealHw::system()), "Quick settings ask it every 2 s");
+        });
+    }
+
+    #[test]
+    fn the_lease_ends_at_the_moment_it_names() {
+        let t = Instant::now();
+        for (chip, lease) in [(true, KEEP_OPEN), (false, WARM_LEASE)] {
+            for since in [Duration::ZERO, lease / 2, lease - Duration::from_millis(1)] {
+                assert_eq!(warm_until_for(t, t + since, || chip), Some(t + lease), "chip {chip}, {since:?} after the press");
+            }
+            assert_eq!(warm_until_for(t, t + lease, || chip), None, "chip {chip}: the event loop wakes then and lets go");
+        }
+        assert_eq!(warm_until_for(t, t + WARM_LEASE * 2, || panic!("a long idle shelf asks for no route")), None);
+    }
+
+    /// The warm shelf's repeated mute check started `pactl` twice every 1.5 s. Without PipeWire that is a shell script:
+    /// BaseOS and the Brick answer from their state files (and a mute still closes the stream), dArkOS is asked once.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_warm_shelf_asks_pactl_again_and_again_only_where_pipewire_runs() {
+        use crate::system_ctl::Hw;
+        use std::sync::atomic::AtomicUsize;
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("ui_sound::tests::a_warm_shelf_asks_pactl_again_and_again_only_where_pipewire_runs", &[]);
+        };
+        struct Counted(Arc<AtomicUsize>);
+        impl MixerOutput for Counted {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn name(&self) -> &'static str { "counted test stream" }
+            fn latency_us(&mut self) -> u64 { 0 }
+            fn write(&mut self, _: &[i16]) -> bool { std::thread::sleep(Duration::from_millis(1)); true }
+        }
+        impl Drop for Counted {
+            fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let asked = || std::fs::read_to_string(dir.join("pactl.log")).unwrap().lines().count();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
+            while !done() {
+                assert!(Instant::now() < end, "{host}: {what}; pactl was asked {} times", asked());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let open = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = sync_channel(16);
+        let (quantum, _quantum_rx) = sync_channel(32);
+        let o = open.clone();
+        let check = MuteCheck { fresh: Duration::from_millis(20), while_warm: mute_check_while_warm };
+        let mixer = std::thread::spawn(move || {
+            mixer_with(rx, move |_| { o.fetch_add(1, Ordering::SeqCst); Some(Counted(o.clone())) }, check_audible, quantum, Some(0), check, || true);
+        });
+        tx.send(Msg::Warm(true)).unwrap();
+        wait("the warm stream opens", &|| open.load(Ordering::SeqCst) == 1);
+        let files = host.starts_with("baseos") || host == "brick";
+        if host == "pipewire" {
+            wait("PipeWire's sink is looked at again", &|| asked() >= 8);
+        } else {
+            std::thread::sleep(Duration::from_millis(600));
+            assert_eq!(asked(), if files { 0 } else { 2 }, "{host}: programs started by a warm shelf");
+        }
+        if files {
+            let marker = dir.join("state").join(if host == "brick" { "brick-muted" } else { "baseos-muted" });
+            std::fs::write(&marker, "").unwrap();
+            wait("a mute closes the warm stream", &|| open.load(Ordering::SeqCst) == 0);
+            std::fs::remove_file(&marker).unwrap();
+            wait("the unmute opens it", &|| open.load(Ordering::SeqCst) == 1);
+        }
+        if host.starts_with("baseos") {
+            // Quick settings look at the level every 2 s while they are open.
+            let hw = crate::system_ctl::RealHw::with_root(dir.join("root"));
+            assert_eq!((hw.volume(), hw.muted()), (Some(40), Some(false)));
+            assert_eq!(asked(), 0, "{host}: quick settings read the files too");
+        }
+        tx.send(Msg::Stop(false)).unwrap();
+        drop(tx);
+        mixer.join().unwrap();
+    }
+
     /// The Odin's log showed "AAudio opened" every 3 s. Nothing was playing: a script pressed keys on a muted handheld,
     /// and every press found the mute answer older than `MUTE_FRESH`, opened the output beside a new check and closed it
     /// again at once when the check said muted. An idle shelf (no sound asked) never opened anything.
@@ -2956,6 +3254,9 @@ mod tests {
         // SELECT let go on the shelf: the search, which is a page, not an overlay; as A on the Search row.
         assert_eq!(sound_for(Input::Release(Button::Select), at(1), at(2), false), Some(Sound::Confirm));
         assert_eq!(sound_for(Input::Release(Button::Select), at(1), at(1), false), None, "nothing opened, nothing heard");
+        // Y let go on the Lens cleared a facet; with nothing to clear it is silent.
+        assert_eq!(sound_for(Input::Release(Button::West), at(1), at(2), false), Some(Sound::Confirm));
+        assert_eq!(sound_for(Input::Release(Button::West), at(1), at(1), false), None);
         // SELECT in the pause menu opens the switcher over it.
         assert_eq!(sound_for(Input::Press(Button::Select), over(Overlay::PauseMenu, 1), over(Overlay::Switcher, 7), false), Some(Sound::Switcher));
     }
@@ -3551,6 +3852,7 @@ mod tests {
                 move |prev, next| {
                     tr.lock().unwrap().push((prev.clone().flatten(), next.clone().flatten()));
                 },
+                || true,
             );
         });
         // Warm up on codec.
@@ -3615,6 +3917,303 @@ mod tests {
         let _ = ack_rx.recv_timeout(Duration::from_secs(2));
         drop(tx3);
         h3.join().unwrap();
+    }
+
+    /// A USB sound card connected while the menu's stream was closed: nobody had set its mixer up, so the first click was
+    /// lost in the zeros it gets until then. The click now waits for the mixer and plays whole, once, on a card that only
+    /// took the last one's place too; and back on the speaker, which the helper had switched off for the card.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn the_first_click_after_a_usb_card_came_or_went_unseen_is_heard_whole() {
+        use crate::testutil::UsbCard;
+        if std::env::var_os("POCKETUI_TEST_SOUND_HOST").is_none() {
+            return crate::testutil::on_sound_hosts("ui_sound::tests::the_first_click_after_a_usb_card_came_or_went_unseen_is_heard_whole", &["baseos"]);
+        }
+        #[derive(Default)]
+        struct Heard {
+            /// Where the stream now open plays; None while closed.
+            open: Option<String>,
+            samples: Vec<i16>,
+            too_early: bool,
+        }
+        struct Card(Arc<std::sync::Mutex<Heard>>, std::path::PathBuf);
+        impl MixerOutput for Card {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn name(&self) -> &'static str { "recording test stream" }
+            fn latency_us(&mut self) -> u64 { 0 }
+            fn write(&mut self, samples: &[i16]) -> bool {
+                std::thread::sleep(Duration::from_millis(2));
+                let mut heard = self.0.lock().unwrap();
+                if samples.iter().any(|s| *s != 0) {
+                    let note = std::fs::read_to_string(self.1.join("run/usb-mixer")).ok();
+                    let want = crate::baseos::usb_audio_card().map(|usb| format!("hw {}\n", usb.conn_key));
+                    heard.too_early |= note != want;
+                }
+                if !heard.samples.is_empty() || samples.iter().any(|s| *s != 0) {
+                    heard.samples.extend_from_slice(samples);
+                }
+                true
+            }
+        }
+        impl Drop for Card {
+            fn drop(&mut self) { self.0.lock().unwrap().open = None; }
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("POCKETUI_TEST_SOUND_DIR").unwrap());
+        let heard = Arc::new(std::sync::Mutex::new(Heard::default()));
+        let (tx, rx) = sync_channel(16);
+        let (quantum, _quantum_rx) = sync_channel(32);
+        let (h, d) = (heard.clone(), dir.clone());
+        let check = MuteCheck { fresh: MUTE_FRESH, while_warm: mute_check_while_warm };
+        let mixer = std::thread::spawn(move || {
+            mixer_with(rx, move |_| {
+                h.lock().unwrap().open = Some(crate::baseos::active_audio_target().route_key());
+                Some(Card(h.clone(), d.clone()))
+            }, check_audible, quantum, Some(0), check, || false);
+        });
+        // Three quick presses (one: a click), then nothing until the stream has closed: what was heard, and where.
+        let press = |presses: usize| {
+            *heard.lock().unwrap() = Heard::default();
+            for _ in 0..presses {
+                tx.send(Msg::Play(Sound::Nav, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        };
+        let listen = || {
+            let place = heard.lock().unwrap().open.clone();
+            let end = Instant::now() + crate::testutil::timeout(KEEP_OPEN * 4);
+            while heard.lock().unwrap().open.is_some() {
+                assert!(Instant::now() < end, "the stream closes after the click");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut heard = heard.lock().unwrap();
+            assert!(!heard.too_early, "{place:?}: sound before the mixer was set up");
+            let end = heard.samples.iter().rposition(|s| *s != 0).map_or(0, |i| i + 1);
+            heard.samples.truncate(end);
+            let start = heard.samples.iter().position(|s| *s != 0).unwrap_or(0) / 2 * 2;
+            (place.unwrap_or_default(), heard.samples[start..].to_vec())
+        };
+        let click = |presses: usize| {
+            press(presses);
+            listen()
+        };
+        let (place, whole) = click(1);
+        assert_eq!(place, "codec");
+        assert!(whole.len() > CHUNK_FRAMES, "a click on the speaker: {} samples", whole.len());
+        // The helper takes a while on the card's mixer, as on the handheld.
+        std::fs::write(dir.join("amixer-slow"), "0.4").unwrap();
+        for usbid in ["0bda:4b11", "1395:0025"] {
+            let _card = UsbCard::connect(&dir, usbid);
+            let (place, samples) = click(3);
+            assert_eq!(place, "usb:3:0", "{usbid}");
+            assert!(samples == whole, "{usbid}: {} of {} samples of the first click", samples.len(), whole.len());
+            let (_, again) = click(1);
+            assert!(again == whole, "{usbid}: and the next one");
+            // Taken out (or changed for the next card) while the stream is closed.
+        }
+        // A helper that fails on a card is left alone after three runs, but no click goes into the zeros for it. The next
+        // one waits as well, and is heard whole when the card is set up after all (a volume key runs the helper too).
+        {
+            let runs = || std::fs::read_to_string(dir.join("volume.log")).unwrap().lines().count();
+            let before = runs();
+            std::fs::remove_file(dir.join("amixer-slow")).unwrap();
+            std::fs::write(dir.join("volume-broken"), "").unwrap();
+            let _card = UsbCard::connect(&dir, "0d8c:0014");
+            assert_eq!(click(1), ("usb:3:0".into(), Vec::new()), "nothing to hear on a card nobody could set up");
+            assert_eq!(runs() - before, 3, "runs of the failing helper");
+            press(1);
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(dir.join("volume-broken")).unwrap();
+            assert!(std::process::Command::new(dir.join("bin/volume")).arg("restore").status().unwrap().success());
+            let (_, samples) = listen();
+            assert!(samples == whole, "set up while the click waited: {} of {} samples", samples.len(), whole.len());
+            assert_eq!(runs() - before, 4, "the mixer didn't start the helper again");
+        }
+        let (place, samples) = click(1);
+        assert_eq!(place, "codec");
+        assert!(samples == whole, "back on the speaker: {} of {} samples", samples.len(), whole.len());
+        // Muted: a new card stays silent.
+        let _card = UsbCard::connect(&dir, "0bda:4b11");
+        std::fs::write(dir.join("state/baseos-muted"), "1\n").unwrap();
+        std::thread::sleep(MUTE_FRESH);
+        assert_eq!(click(1).1, Vec::<i16>::new(), "muted");
+        assert_eq!(std::fs::read_to_string(dir.join("pactl.log")).unwrap(), "", "no program is asked for any of it");
+        drop(tx);
+        mixer.join().unwrap();
+    }
+
+    /// A click whose card took too long to be set up was let go into it all the same: out of place, and without its start
+    /// when the card came right then. It is dropped now, each press has its own time, and the next one is heard whole.
+    #[test]
+    fn a_click_that_waited_too_long_for_its_card_is_dropped_and_the_next_one_plays() {
+        #[derive(Default)]
+        struct Heard {
+            samples: Vec<i16>,
+            silent_writes: usize,
+        }
+        struct Card(Arc<std::sync::Mutex<Heard>>);
+        impl MixerOutput for Card {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn name(&self) -> &'static str { "recording test stream" }
+            fn latency_us(&mut self) -> u64 { 0 }
+            fn write(&mut self, samples: &[i16]) -> bool {
+                std::thread::sleep(Duration::from_millis(1));
+                let mut heard = self.0.lock().unwrap();
+                let silent = samples.iter().all(|s| *s == 0);
+                heard.silent_writes = if silent { heard.silent_writes + 1 } else { 0 };
+                if !silent || !heard.samples.is_empty() {
+                    heard.samples.extend_from_slice(samples);
+                }
+                true
+            }
+        }
+        let heard = Arc::new(std::sync::Mutex::new(Heard::default()));
+        let set_up = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = sync_channel(16);
+        let (quantum, _quantum_rx) = sync_channel(32);
+        let (h, s) = (heard.clone(), set_up.clone());
+        let mixer = std::thread::spawn(move || {
+            mixer_with_route_hooks(
+                rx,
+                move |_| Some(Card(h.clone())),
+                || { let (a, b) = sync_channel(1); a.send(true).unwrap(); b },
+                quantum,
+                Some(0),
+                Duration::from_secs(60),
+                || false,
+                || None,
+                ROUTE_FALLBACK_RETRY_WAIT,
+                |_, _| {},
+                move || s.load(Ordering::SeqCst),
+            );
+        });
+        let press = |sound| tx.send(Msg::Play(sound, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+        // What comes out until it is quiet again, from the first sample to the last.
+        let listen = |what: &str| {
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(3));
+            loop {
+                let mut heard = heard.lock().unwrap();
+                if !heard.samples.is_empty() && heard.silent_writes > 50 {
+                    let mut samples = std::mem::take(&mut heard.samples);
+                    samples.truncate(samples.iter().rposition(|s| *s != 0).map_or(0, |i| i + 1));
+                    return samples;
+                }
+                drop(heard);
+                assert!(Instant::now() < end, "{what}: nothing to hear");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        press(Sound::Nav);
+        let nav = listen("a click");
+        press(Sound::Confirm);
+        let confirm = listen("another");
+        assert!(nav != confirm && nav.len() > CHUNK_FRAMES, "{} and {} samples", nav.len(), confirm.len());
+        // Two presses at a card not set up yet; it comes when the first one's time is over and the second one's isn't.
+        set_up.store(false, Ordering::SeqCst);
+        press(Sound::Nav);
+        std::thread::sleep(SETTLE_WAIT - Duration::from_millis(300));
+        press(Sound::Confirm);
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(heard.lock().unwrap().samples.len(), 0, "sound on a card that isn't set up");
+        set_up.store(true, Ordering::SeqCst);
+        assert!(listen("the second press") == confirm, "only the second press, and whole");
+        // Too late for the only press there was: nothing comes out later. The next one is heard as ever.
+        set_up.store(false, Ordering::SeqCst);
+        press(Sound::Nav);
+        std::thread::sleep(SETTLE_WAIT + Duration::from_millis(300));
+        set_up.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(heard.lock().unwrap().samples.len(), 0, "a click long after its press");
+        press(Sound::Nav);
+        assert!(listen("the next press") == nav, "the next press, whole");
+        drop(tx);
+        mixer.join().unwrap();
+    }
+
+    /// A USB sound card another program holds: the backend plays on the chip instead, but the lease went by the card, and
+    /// the chip's amplifier stayed powered for the rest of the minute. It rests as soon as without a card. The route is
+    /// still followed without a press, and a card that does play keeps its stream warm.
+    #[test]
+    fn the_chip_rests_too_when_a_warm_stream_ends_up_on_it() {
+        use std::sync::Mutex;
+        struct Card(Arc<Mutex<Option<String>>>, String);
+        impl MixerOutput for Card {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn name(&self) -> &'static str { "test stream" }
+            fn latency_us(&mut self) -> u64 { 0 }
+            fn write(&mut self, _: &[i16]) -> bool { std::thread::sleep(Duration::from_millis(2)); true }
+            fn opened_route(&self) -> Option<Option<String>> { Some(Some(self.1.clone())) }
+        }
+        impl Drop for Card {
+            fn drop(&mut self) { *self.0.lock().unwrap() = None; }
+        }
+        let open = Arc::new(Mutex::new(None::<String>));
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wanted = Arc::new(Mutex::new("usb:3:0".to_string()));
+        let busy = Arc::new(AtomicBool::new(true));
+        let changes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, rx) = sync_channel(16);
+        let (quantum, _quantum_rx) = sync_channel(32);
+        let (o, n, w, b, w2, c) = (open.clone(), opens.clone(), wanted.clone(), busy.clone(), wanted.clone(), changes.clone());
+        let mixer = std::thread::spawn(move || {
+            mixer_with_route_hooks(
+                rx,
+                move |_| {
+                    let wanted = w.lock().unwrap().clone();
+                    let actual = if b.load(Ordering::SeqCst) { "codec".into() } else { wanted };
+                    n.fetch_add(1, Ordering::SeqCst);
+                    *o.lock().unwrap() = Some(actual.clone());
+                    Some(Card(o.clone(), actual))
+                },
+                || { let (a, b) = sync_channel(1); a.send(true).unwrap(); b },
+                quantum,
+                Some(0),
+                MUTE_FRESH,
+                || false,
+                move || Some(Some(w2.lock().unwrap().clone())),
+                ROUTE_FALLBACK_RETRY_WAIT,
+                move |_, to| c.lock().unwrap().push(to.clone().flatten().unwrap()),
+                || true,
+            );
+        });
+        let now_open = || open.lock().unwrap().clone();
+        let wait = |what: &str, time: Duration, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + crate::testutil::timeout(time);
+            while !done() {
+                assert!(Instant::now() < end, "{what}: open on {:?}", now_open());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // What the event loop sends for a press; its lease goes by the USB card and holds all through this test.
+        let pressed = Instant::now();
+        tx.send(Msg::Warm(true)).unwrap();
+        tx.send(Msg::Play(Sound::Nav, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+        wait("the busy card's sound goes to the chip", Duration::from_secs(1), &|| now_open().as_deref() == Some("codec"));
+        wait("the chip rests soon after the last sound", KEEP_OPEN * 2, &|| now_open().is_none() && pressed.elapsed() > KEEP_OPEN);
+        let count = opens.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1800));
+        assert_eq!((now_open(), opens.load(Ordering::SeqCst)), (None, count), "nothing but a sound opens it again");
+        // Unplugged and, free now, plugged in again: both seen without a press.
+        *wanted.lock().unwrap() = "codec".into();
+        wait("the speaker's mixer is asked for", Duration::from_secs(1), &|| changes.lock().unwrap().last().is_some_and(|c| c == "codec"));
+        assert_eq!(now_open(), None, "the chip goes on resting");
+        busy.store(false, Ordering::SeqCst);
+        *wanted.lock().unwrap() = "usb:3:0".into();
+        wait("the free card's stream opens warm", Duration::from_secs(1), &|| now_open().as_deref() == Some("usb:3:0"));
+        let count = opens.load(Ordering::SeqCst);
+        std::thread::sleep(KEEP_OPEN + Duration::from_millis(700));
+        assert_eq!((now_open().as_deref(), opens.load(Ordering::SeqCst)), (Some("usb:3:0"), count), "a card that plays stays warm");
+        // Headphones out after a while without a sound: the chip isn't opened for nothing.
+        *wanted.lock().unwrap() = "codec".into();
+        wait("the card's stream closes", Duration::from_secs(1), &|| now_open().is_none());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((now_open(), opens.load(Ordering::SeqCst)), (None, count));
+        assert!(warm_until_for(pressed, Instant::now(), || false).is_some(), "the event loop's lease held all along");
+        // The next sound is heard as ever.
+        tx.send(Msg::Play(Sound::Nav, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+        wait("a press opens the chip", Duration::from_secs(1), &|| now_open().as_deref() == Some("codec"));
+        tx.send(Msg::Stop(false)).unwrap();
+        drop(tx);
+        mixer.join().unwrap();
     }
 
     #[test]

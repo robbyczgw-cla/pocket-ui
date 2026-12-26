@@ -264,7 +264,7 @@ pub struct Session {
     pub identity: AutoIdentity,
     /// The player's lock (`<data>/player.lock`), held for the whole session: no second writer of saves, copies or
     /// resume points.
-    _lock: std::fs::File,
+    _lock: super::saves::FlockGuard,
 }
 
 /// How far a start got: written before each step, so the next start knows where the last one fell over.
@@ -524,7 +524,7 @@ pub fn open_with_choice(req: &Request, sd: &Path, data: &Path, choose: impl FnOn
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_core(req: &Request, sd: &Path, data: &Path, bios_dir: PathBuf, bios_warning: Option<String>, crashed: Option<Phase>, lock: std::fs::File, choose: impl FnOnce(SavePrompt) -> SaveChoice) -> Result<Session, Refusal> {
+fn open_core(req: &Request, sd: &Path, data: &Path, bios_dir: PathBuf, bios_warning: Option<String>, crashed: Option<Phase>, lock: super::saves::FlockGuard, choose: impl FnOnce(SavePrompt) -> SaveChoice) -> Result<Session, Refusal> {
     let mut core = Core::open(&req.core)?;
     let core_name = core_registry::normalize_core_name(&req.core.to_string_lossy());
     super::resolver::remember(data, &req.core, &core.info.name).map_err(Refusal::UnsafeSave)?;

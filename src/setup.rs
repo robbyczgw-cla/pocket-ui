@@ -11172,6 +11172,7 @@ mod tests {
     #[test]
     fn settings_look_still_ends_on_a_without_the_profiles() {
         let mut s = shelf_setup("look-only").only(Only::Look);
+        assert_eq!(s.at(), "look", "the same step as the first start's, by the name its held keys go by (`setup_repeat_allowed`)");
         assert!(s.press(Button::East), "Keep this look closes the page");
     }
 

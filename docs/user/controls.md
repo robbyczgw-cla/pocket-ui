@@ -84,7 +84,7 @@ Inside search results:
 | D-pad Up / Down | Move within the active column (L1 / R1 jump six rows). |
 | D-pad Right, or A on a filter | Enter its values (D-pad Left returns to filters). |
 | A on a value | Toggle that filter value on or off. |
-| Y | Clear all picks in the highlighted filter. |
+| Y | Tap: clear all picks in the highlighted filter. Hold for half a second: clear every filter. |
 | START | Show matching games (B returns to Lens). |
 | X | Save current filters and sort order as a smart shelf. |
 | SELECT | Cycle sort order: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
@@ -190,6 +190,7 @@ Shortcuts in pocket-ui's own player (toggle each off under Options → Shortcuts
 | Hold HOME + L2 | Rewind while held (requires Rewind On under Speed, rumble, fan). |
 | HOME + Y | Cycle [Over the game](pause-menu.md#over-the-game) (Off → FPS → FPS + sensors → Pixel Path) for this session. |
 | HOME + X | Open [Zoom](big-text.md#zoom) on the paused frame (B returns to play; Off until enabled under Options → Shortcuts → Zoom). |
+| HOME + START | Quit the game in one step, saving just like Quit in the pause menu (Off until enabled under Options → Shortcuts → Quick quit). |
 | HOME + A | Save a [screenshot](playing.md#screenshots) ("Screenshot saved"; always physical A regardless of [Button layout](settings-sound.md#button-layout)). |
 
 HOME + A also captures screenshots in standalone emulators (PS2, GameCube, Wii, 3DS) and PortMaster ports (always on,
@@ -199,7 +200,7 @@ be toggled off via Options → Shortcuts → Screenshot in any pocket-core game 
 In RetroArch games, HOME + R1 saves, HOME + L1 loads, HOME + R2 toggles fast-forward, holding HOME + L2 rewinds (when
 Rewind is On under Runs on), HOME + Y toggles RetroArch's FPS counter, HOME + X opens RetroArch's menu and pressing
 HOME + START twice quits. HOME + Left/Right, Zoom and SELECT + START quit aren't available in RetroArch; use the pause
-menu's Quit or double-tap HOME + START. Check Pause menu → Options → **Shortcuts** inside any RetroArch game for the
+menu's Quit or double-tap HOME + START (one press with Quick quit On). Check Pause menu → Options → **Shortcuts** inside any RetroArch game for the
 full list.
 
 While HOME is held, inputs never leak into the game. See [Options](options.md#shortcuts).

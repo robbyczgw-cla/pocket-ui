@@ -1,6 +1,6 @@
 [package]
 name = "pocket-ui"
-version = "1.0.1"
+version = "0.12.1"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"

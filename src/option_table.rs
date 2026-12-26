@@ -358,6 +358,15 @@ pub const GROUPS: &[Group] = &[
                 default: 1,
                 shown_when: None,
             },
+            // pocket-ui's own too (`app_quick_quit`): off unless chosen, since one slip would end the game.
+            Setting {
+                key: "hk_quit",
+                name: "Quick quit",
+                desc: "HOME + START quits the game in one step.\nIt saves just like Quit in the pause menu.",
+                choices: &[c("on", "HOME + START"), c("off", "Off")],
+                default: 1,
+                shown_when: None,
+            },
         ],
     },
     Group {

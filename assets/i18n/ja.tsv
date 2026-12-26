@@ -1093,6 +1093,7 @@ Save changes	変更を保存
 Which emulator plays this game. Save states don't carry over to another one.	このゲームを実行するエミュレーターを選びます。ステートセーブは別のエミュレーターに引き継げません。
 Which emulator plays this console's games. Save states don't carry over to another one.	この機種のゲームを実行するエミュレーターを選びます。ステートセーブは別のエミュレーターに引き継げません。
 Not installed on this Pocket, so it can't start. {t}	この Pocket にインストールされていないため起動できません。{t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	保存されませんでした。{t} はこの Pocket にインストールされていないため、ゲームを起動できません。
 No presets found yet.	プリセットはまだ見つかっていません。
 RetroArch reads it the next time the game starts.	次回のゲーム起動時に RetroArch が読み込みます。
 Keeps these choices for this console or this game.	この機種またはこのゲーム向けに現在の設定を保存します。
@@ -1814,6 +1815,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X で一時停止中のゲーム画面を大きく表示します。
 B goes back to the game.	B でゲームに戻ります。
+Quick quit	クイック終了
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START ですぐにゲームを終了します。
+It saves just like Quit in the pause menu.	セーブは一時停止メニューの「終了」と同じです。
+Press once to quit. RetroArch saves your spot for Continue.	1 回押すと終了します。RetroArch が「続きから」用の状態を保存します。
+Quit the game, once Quick quit is on in Options › Shortcuts.	ゲームを終了（オプション › ショートカットでクイック終了がオンのとき）。
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y でオフ、FPS、FPS + センサー、Pixel Path を順に切替。
 and Pixel Path, until you quit or change Over the game.	終了するか「ゲーム中表示」を変更するまで維持されます。
 Settings you rarely need.	普段はあまり使わない設定です。
@@ -4187,6 +4194,7 @@ Connected to {s}. Press B to go back.	{s} に接続しました。B で戻りま
 Choose your ROM folder	ROM フォルダを選択
 Show games	ゲームを表示
 Clear filters	絞り込み解除
+All filters cleared	絞り込みをすべて解除しました
 X Info	X 情報
 A Play	A プレイ
 Save · Slot {n}	セーブ・スロット {n}

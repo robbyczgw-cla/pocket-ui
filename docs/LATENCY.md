@@ -44,6 +44,14 @@ the power key (2026-10-26). The measured pocket-ui never switches the Pocket off
 | `paint <ms> <w>x<h>` | pocket-ui | right after each `frame`: how long painting and handing it over took, and the window's size then |
 | `stages paint <ms> wait <ms> page=… notice=… transition=… corner=… leave=… damage=<ms> rows=<n>` | pocket-ui | right after each whole frame's `paint`: the painting by part (`frame::SECTIONS`; `corner` includes the CPU's colour look), the rest (mostly the wait for a free buffer), and on the Brick's GPU the search for the rows the frame changed and their number (`damage`, 0 when not searched) |
 | `step <what>` | both | one step inside a Quit, the pause menu opening or a game's teardown (`trace::step`; the `switch-time` steps of `fast_switch::mark` come here too), for `latency.py phases` |
+| `turned` | pocket-ui | the first turn of the event loop after the first picture |
+| `start-work begin\|end` | pocket-ui | the work the start puts off until the first picture (`App::after_first_frame`) |
+| `start-picture` | pocket-ui | what follows the first picture is done: the start has settled (`startup::StartWork`) |
+| `frame-noted` | pocket-ui | the start is confirmed (the update kept, the launcher told) |
+| `later <name>` | pocket-ui | a value read on a thread is there (`App::later_ready`) |
+| `shelf-warm <what>` | pocket-ui | a look made something ahead in an idle moment (`box`, `insert`, `infos`, `lived`, `cabinet`) |
+| `watch <name> playing=<0\|1>` | pocket-ui | the thread over the saves or the library data begins, or hears that a game starts or ends |
+| `picture <i> mean=… lit=… colours=… hash=…` | pocket-ui | the first pictures shown, in numbers (`POCKETUI_TRACE_PICTURES`, tests) |
 | `launch <system> <rom>` | pocket-ui | just before pocket-core is started |
 | `game-exited <system> <rom>` | pocket-ui | the game has ended and pocket-ui knows (after a hand-over: its exit save is on the card, the process may still be tearing down) |
 | `core-start` | pocket-core | its `main`, after the arguments are read |
@@ -175,8 +183,8 @@ For an A/B on one build, `/storage/pocket-ui/dev.env` (both ways of measuring re
 
 What to look for in the log: `library: … read in … (from the cache)` at the start, `library: read again (after the
 start) in …, nothing changed` (or what changed) after it, `library: cache written in …` after a start without a
-usable cache, and no `startup: … needed before the first frame` (a page's state read before the first frame after
-all: the move gained nothing there).
+usable cache, and no `startup: … needed before the first frame` or `startup: waited …` (a page's state read or waited
+for on the event loop after all; the line of code that asked is in the message).
 
 **The event loop step** (`EventLoop::build`, 45-220 ms cold, about 1 ms warm). Nothing of pocket-ui's own runs in
 it: winit loads libwayland-client (with `wayland-dlopen`, not linked), connects to sway, reads the globals (one

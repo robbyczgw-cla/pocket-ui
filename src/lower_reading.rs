@@ -522,7 +522,7 @@ mod tests {
     fn the_map_to_fetch_follows_the_language_then_the_rom() {
         use crate::screenscraper::manual::pick_map;
         use crate::screenscraper::Media;
-        let m = |kind: &str, region: &str| Media { kind: kind.into(), region: region.into(), format: "jpg".into() };
+        let m = |kind: &str, region: &str| Media { kind: kind.into(), region: region.into(), support: None, format: "jpg".into() };
         let medias = vec![m("box-2D", "us"), m("maps", "jp"), m("maps", "us"), m("maps", "de")];
         assert_eq!(pick_map(&medias, "de", &[], "Quest").unwrap().region, "de");
         assert_eq!(pick_map(&medias, "en", &[], "Quest (USA)").unwrap().region, "us");

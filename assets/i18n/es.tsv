@@ -1094,6 +1094,7 @@ Save changes	Guardar cambios
 Which emulator plays this game. Save states don't carry over to another one.	Qué emulador ejecuta este juego. Los estados guardados no pasan a otro.
 Which emulator plays this console's games. Save states don't carry over to another one.	Qué emulador ejecuta los juegos de esta consola. Los estados guardados no pasan a otro.
 Not installed on this Pocket, so it can't start. {t}	No está instalado en este Pocket, así que no puede iniciarse. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	No se ha guardado: {t} no está instalado en este Pocket y los juegos no podrían iniciarse con él.
 No presets found yet.	Aún no hay presets.
 RetroArch reads it the next time the game starts.	RetroArch lo lee la próxima vez que se inicie el juego.
 Keeps these choices for this console or this game.	Conserva estas opciones para esta consola o este juego.
@@ -1815,6 +1816,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X muestra la imagen en pausa más grande.
 B goes back to the game.	B vuelve al juego.
+Quick quit	Salida rápida
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START cierra el juego en un solo paso.
+It saves just like Quit in the pause menu.	Guarda igual que Salir en el menú de pausa.
+Press once to quit. RetroArch saves your spot for Continue.	Púlsalo una vez: la partida termina y RetroArch guarda el momento para Continuar.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Sale del juego si Salida rápida está activada en Opciones › Atajos.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y alterna entre Desactivado, FPS, FPS + sensores
 and Pixel Path, until you quit or change Over the game.	y Pixel Path, hasta que salgas o cambies Sobre el juego.
 Settings you rarely need.	Ajustes que rara vez necesitas.
@@ -4188,6 +4195,7 @@ Connected to {s}. Press B to go back.	Conectado a {s}. Pulsa B para volver.
 Choose your ROM folder	Elige tu carpeta de ROM
 Show games	Mostrar juegos
 Clear filters	Quitar filtros
+All filters cleared	Todos los filtros quitados
 X Info	X Info
 A Play	A Jugar
 Save · Slot {n}	Guardar · Ranura {n}

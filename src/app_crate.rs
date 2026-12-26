@@ -5,6 +5,7 @@
 //! straight up onto it; with the shelf full the room shows the shelf over the boxes, the player picks the game that goes
 //! into the crate for it, and the two swap places (`Swap`), each case carried from where it stood to where it goes.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -444,36 +445,48 @@ impl App {
         p
     }
 
-    /// The cases of `items` standing, at scale `f`: their pictures and sizes, and how many of each system follow
-    /// each other (the boxes' groups) with the system of each group.
-    fn crate_cases(&mut self, items: &[Item], f: f32) -> (Vec<Rc<Pic>>, Vec<Case>, Vec<usize>, Vec<usize>) {
-        let (mut pics, mut cases) = (Vec::new(), Vec::new());
-        for &item in items {
-            let m = self.shelf_medium(item);
-            let pic = self.stand_pic(item, m, f);
-            cases.push(Case { w: pic.w, h: pic.h });
-            pics.push(pic);
-        }
-        let (groups, systems) = crate_groups(items);
-        (pics, cases, groups, systems)
+    /// The medium of each of `items` and whether its game is frozen: all a case's size depends on (`case_at`). The
+    /// medium is worked out once per system along the row, the frozen games are looked up in a set.
+    fn case_kinds(&self, items: &[Item]) -> Vec<(pocket_ui::media::Medium, bool)> {
+        let frozen: HashSet<&std::path::Path> = self.frozen.iter().map(|p| p.as_path()).collect();
+        let mut last = None;
+        items
+            .iter()
+            .map(|&item| {
+                let Item::Game(s, _) = item else { return (self.shelf_medium(item), self.is_frozen_item(item)) };
+                let m = match last {
+                    Some((at, m)) if at == s => m,
+                    _ => self.shelf_medium(item),
+                };
+                last = Some((s, m));
+                (m, !frozen.is_empty() && self.item_path(item).is_some_and(|p| frozen.contains(p)))
+            })
+            .collect()
     }
 
-    /// The scale the crate's row of `items` is painted at on a view `view` wide with the shelf's scale `f`
-    /// (`crate_scene::row_scale`, the cases' sizes from `case_at`): every box on the screen when they fit at five
-    /// sixths of the shelf's size or more. Kept while everything it was worked out from stays the same (`RowKey`).
-    fn crate_row_scale(&mut self, items: &[Item], f: f32, view: i32) -> f32 {
-        let (groups, _) = crate_groups(items);
-        let kinds: Vec<(pocket_ui::media::Medium, bool)> = items.iter().map(|&i| (self.shelf_medium(i), self.is_frozen_item(i))).collect();
-        let key: RowKey = (groups, kinds, f.to_bits(), pocket_ui::media::shelf_scale().to_bits(), view);
-        if let Some((k, g)) = &self.crate_ui.scale {
-            if *k == key {
-                return *g;
-            }
-        }
+    /// The crate's row of `items` on a view `view` wide with the shelf's scale `f`: the scale it is painted at
+    /// (`crate_scene::row_scale`: every box on the screen when they fit at five sixths of the shelf's size or more; kept
+    /// while everything it was worked out from stays the same, `RowKey`), the size of each case at that scale, and how
+    /// many of each system follow each other (the boxes' groups) with the system of each group. No case's picture is made
+    /// here: a crate of thousands of games would hold hundreds of megabytes of them. The painters ask `stand_pic` for the
+    /// cases on the screen.
+    fn crate_row(&mut self, items: &[Item], f: f32, view: i32) -> (f32, Vec<Case>, Vec<usize>, Vec<usize>) {
+        let (groups, systems) = crate_groups(items);
+        let key: RowKey = (groups.clone(), self.case_kinds(items), f.to_bits(), pocket_ui::media::shelf_scale().to_bits(), view);
         let sizes = |g: f32| key.1.iter().map(|&(m, frozen)| case_at(m, frozen, g)).collect::<Vec<_>>();
-        let g = crate_scene::row_scale(&key.0, &sizes, f, view);
+        let g = match &self.crate_ui.scale {
+            Some((k, g)) if *k == key => *g,
+            _ => crate_scene::row_scale(&key.0, &sizes, f, view),
+        };
+        let cases = sizes(g);
         self.crate_ui.scale = Some((key, g));
-        g
+        (g, cases, groups, systems)
+    }
+
+    /// The case of `item` as it stands at scale `f`.
+    fn case_pic(&mut self, item: Item, f: f32) -> Rc<Pic> {
+        let m = self.shelf_medium(item);
+        self.stand_pic(item, m, f)
     }
 
     /// The boxes along the floor (`floor`: the floor's top) of a row starting at `ox`, the ones `shown` between `left`
@@ -495,14 +508,14 @@ impl App {
             scene_check::surface("a box's floor", floor - inner, 1, x + (crate_scene::ART_FRONT.0 as f32 * cr.k) as i32, x + cr.w - ((crate_scene::ART_W - crate_scene::ART_FRONT.1) as f32 * cr.k) as i32);
             if !shown[b] {
                 // Out of view, or cut by its edge; still a thing on the floor for the check.
-                scene_check::put(format!("box {b}"), x, floor - (crate_scene::ART_H as f32 * cr.k).round() as i32, cr.w, (crate_scene::ART_H as f32 * cr.k).round() as i32, Rests::Settled, false);
+                scene_check::put_with(|| format!("box {b}"), x, floor - (crate_scene::ART_H as f32 * cr.k).round() as i32, cr.w, (crate_scene::ART_H as f32 * cr.k).round() as i32, Rests::Settled, false);
                 continue;
             }
             let (back, front) = self.crate_pics(cr.w, cr.k);
             let top = floor - back.h - front.h;
             self.blit_between(c, &back, x, top, 256, (0, c.h), left, right);
             scene_check::set_origin(0, 0);
-            scene_check::put(format!("box {b}"), x, top, cr.w, back.h + front.h, Rests::Settled, false);
+            scene_check::put_with(|| format!("box {b}"), x, top, cr.w, back.h + front.h, Rests::Settled, false);
             self.crate_ui.painted.push((x, cr.w));
             fronts.push((x, top + back.h, front, systems.get(cr.group).copied(), cr.k));
         }
@@ -550,8 +563,7 @@ impl App {
         }
         let sel = self.sel.min(items.len() - 1);
         // Every box whole on the screen: smaller cases where that fits them all, else the row turns box by box.
-        let g = self.crate_row_scale(&items, lay.f, view);
-        let (pics, cases, groups, systems) = self.crate_cases(&items, g);
+        let (g, cases, groups, systems) = self.crate_row(&items, lay.f, view);
         let laid = crate_scene::lay(&groups, &cases, g, crate_scene::room(g));
         let want = crate_scene::rest_scroll(&laid, sel, cases[sel].w, self.crate_ui.scroll, view, view / 5);
         self.crate_ui.scroll = want;
@@ -565,19 +577,19 @@ impl App {
         let prev = self.prev_sel.min(items.len() - 1);
         let (left, right) = (lay.left, lay.right);
         self.paint_crates(c, &laid, &systems, lay.floor, ox, (left, right), (&shown, whole), &mut |app, c| {
-            for (i, pic) in pics.iter().enumerate() {
+            for (i, (&item, case)) in items.iter().zip(&cases).enumerate() {
                 let x = ox + laid.x[i];
                 let foot = lay.floor - laid.floor_lift(i);
-                let rise = if i == sel { rise_of(i, open) } else if i == prev { rise_of(i, app.openness(i)) } else { 0 };
-                let what = format!("case {i}");
                 scene_check::set_origin(0, 0);
-                if !shown[laid.in_crate[i]] || x + pic.w <= left || x >= right {
-                    scene_check::put(what, x, foot - pic.h, pic.w, pic.h, Rests::Settled, true);
+                if !shown[laid.in_crate[i]] || x + case.w <= left || x >= right {
+                    scene_check::put_with(|| format!("case {i}"), x, foot - case.h, case.w, case.h, Rests::Settled, true);
                     continue;
                 }
-                app.blit_between(c, pic, x, foot - pic.h - rise, 256, (0, c.h), left, right);
+                let pic = app.case_pic(item, g);
+                let rise = if i == sel { rise_of(i, open) } else if i == prev { rise_of(i, app.openness(i)) } else { 0 };
+                app.blit_between(c, &pic, x, foot - pic.h - rise, 256, (0, c.h), left, right);
                 let rests = if rise > 0 { Rests::Raised("the selected case, up out of its box") } else { Rests::Settled };
-                scene_check::put(what, x, foot - pic.h - rise, pic.w, pic.h, rests, true);
+                scene_check::put_with(|| format!("case {i}"), x, foot - pic.h - rise, pic.w, pic.h, rests, true);
                 // A tap counts only on what is painted: a spine cut by the view's edge, its part inside it.
                 let (x0, x1) = (x.max(left), (x + pic.w).min(right));
                 app.hits.row(Area::new(x0, foot - pic.h - rise, x1 - x0, pic.h - wall / 2), i);
@@ -605,7 +617,6 @@ impl App {
             self.paint_shelf_words(c, item, tx, fy.max(sy), sx + sw - tx, sy + sh);
         }
         self.hits.list(sel, items.len(), 30.0, 0.0);
-        let _ = (pics.len(), Duration::ZERO);
     }
 
     /// An empty crate: the box on the floor, empty, and a line saying every game stands on the shelf.
@@ -644,30 +655,20 @@ impl App {
         let (m_out, m_in) = (st.out, st.inn);
         let swapping = self.crate_ui.swap.is_some();
 
-        // The crate after: the one going in at its place by system and name, the one coming out gone.
-        let mut crate_after: Vec<Item> = crate_items.iter().copied().filter(|i| Some(*i) != inn_item).collect();
-        if let Some(o) = out_item {
-            crate_after.push(o);
-            crate_after.sort_by_key(|i| match i {
-                Item::Game(s, g) => (*s, *g),
-                _ => (usize::MAX, 0),
-            });
-        }
-        // Both, for boxes that stay where they are all through.
-        let mut both = crate_items.clone();
-        if let Some(o) = out_item {
-            if !both.contains(&o) {
-                both.push(o);
-            }
+        // Every case the crate holds before or after, for boxes that stay where they are all through: before, all but the
+        // one going in (at its place by system and name); after, all but the one coming out.
+        let mut both = crate_items;
+        let out_is_new = out_item.is_some_and(|o| !both.contains(&o));
+        if let (true, Some(o)) = (out_is_new, out_item) {
+            both.push(o);
         }
         both.sort_by_key(|i| match i {
             Item::Game(s, g) => (*s, *g),
             _ => (usize::MAX, 0),
         });
-        // The cases at the crate row's scale for every case the boxes hold during the scene (`crate_row_scale`), the
+        // The cases at the crate row's scale for every case the boxes hold during the scene (`crate_row`), the
         // shelf's over it too: a case keeps its size on its way between a box and the shelf.
-        let f = self.crate_row_scale(&both, lay.f, view);
-        let (pics, cases, groups, systems) = self.crate_cases(&both, f);
+        let (f, cases, groups, systems) = self.crate_row(&both, lay.f, view);
         let laid = crate_scene::lay(&groups, &cases, f, crate_scene::room(f));
         // Each case's place before and after, packed from its box's left side.
         let place = |present: &dyn Fn(Item) -> bool| -> Vec<(u64, i32)> {
@@ -683,9 +684,9 @@ impl App {
             }
             out
         };
-        let before = place(&|i| crate_items.contains(&i));
-        let after = place(&|i| crate_after.contains(&i));
-        let mid = place(&|i| both.contains(&i));
+        let before = place(&|i| !out_is_new || Some(i) != out_item);
+        let after = place(&|i| Some(i) != inn_item || Some(i) == out_item);
+        let mid = place(&|_| true);
         let crate_x = if st.crate_close > 0.0 { crate_scene::slide(&mid, &after, st.crate_close) } else { crate_scene::slide(&before, &mid, st.crate_open) };
         let idx_of = |it: Option<Item>| it.and_then(|it| both.iter().position(|x| *x == it));
         let (inn_i, out_i) = (idx_of(inn_item), idx_of(out_item));
@@ -711,9 +712,14 @@ impl App {
         let shown = crate_scene::shown(&laid, ox, left, right, whole);
 
         // The shelf: its board high enough that its tallest case and the lift fit under the title; the boxes on the floor.
-        let shelf_pics: Vec<Rc<Pic>> = shelf_items.iter().map(|&i| { let m = self.shelf_medium(i); self.stand_pic(i, m, f) }).collect();
-        let inn_pic = inn_item.map(|i| { let m = self.shelf_medium(i); self.stand_pic(i, m, f) });
-        let tallest = shelf_pics.iter().chain(inn_pic.iter()).map(|p| p.h).max().unwrap_or(0);
+        let shelf_cases: Vec<Case> = self.case_kinds(&shelf_items).into_iter().map(|(m, frozen)| case_at(m, frozen, f)).collect();
+        // Each game's place on the shelf by its id.
+        let mut shelf_at: HashMap<u64, usize> = HashMap::with_capacity(shelf_items.len());
+        for (k, &it) in shelf_items.iter().enumerate() {
+            shelf_at.entry(item_id(it)).or_insert(k);
+        }
+        let inn_pic = inn_item.map(|i| self.case_pic(i, f));
+        let tallest = shelf_cases.iter().map(|s| s.h).chain(inn_pic.iter().map(|p| p.h)).max().unwrap_or(0);
         let top = lay.show.1;
         let board_y = top + tallest + lay.lift + 8;
         let board = self.shelf_board(view + 32, lay.board_h);
@@ -743,7 +749,7 @@ impl App {
             let mut x = lead;
             list.iter()
                 .map(|it| {
-                    let w = if Some(*it) == inn_item { inn_pic.as_ref().map_or(0, |p| p.w) } else { shelf_items.iter().position(|s| s == it).map_or(0, |k| shelf_pics[k].w) };
+                    let w = if Some(*it) == inn_item { inn_pic.as_ref().map_or(0, |p| p.w) } else { shelf_at.get(&item_id(*it)).map_or(0, |&k| shelf_cases[k].w) };
                     let at = (item_id(*it), x);
                     x += w;
                     at
@@ -775,7 +781,7 @@ impl App {
         });
         let out_way = out_i.zip(out_item).map(|(i, o)| {
             let k = shelf_items.iter().position(|x| *x == o).unwrap_or(0);
-            let pic = shelf_pics[k].clone();
+            let pic = self.case_pic(shelf_items[k], f);
             let from = ((sox + sb[k].1) as f32, board_y as f32);
             // Where it goes in its box, and where it slides with the others once the gap of the one that came out closes.
             let to = crate_foot(x_in(&crate_x, Some(i)).or(x_in(&mid, Some(i))).unwrap_or(0), i);
@@ -796,9 +802,11 @@ impl App {
                     continue;
                 }
                 let (x, foot) = (ox + x, lay.floor - laid.floor_lift(i));
-                scene_check::put(format!("case {i}"), x, foot - pics[i].h, pics[i].w, pics[i].h, Rests::Settled, true);
-                if shown[laid.in_crate[i]] {
-                    app.blit_between(c, &pics[i], x, foot - pics[i].h, 256, (0, c.h), lo, ro);
+                let case = &cases[i];
+                scene_check::put_with(|| format!("case {i}"), x, foot - case.h, case.w, case.h, Rests::Settled, true);
+                if shown[laid.in_crate[i]] && x + case.w > lo && x < ro {
+                    let pic = app.case_pic(both[i], f);
+                    app.blit_between(c, &pic, x, foot - pic.h, 256, (0, c.h), lo, ro);
                 }
             }
             // A case in its box shows with its box: none stands in the air where a box left out would be.
@@ -821,27 +829,28 @@ impl App {
 
         // The shelf's row.
         for (k, &(id, x)) in shelf_x.iter().enumerate() {
-            let Some(j) = shelf_items.iter().position(|it| item_id(*it) == id) else { continue };
+            let Some(&j) = shelf_at.get(&id) else { continue };
             if Some(shelf_items[j]) == out_item {
                 continue;
             }
-            let pic = &shelf_pics[j];
+            let case = &shelf_cases[j];
             let x = sox + x;
             let rise = match (pick_sel, pick_at) {
                 (Some(p), Some(at)) if p == j => (2.0 * lay.lift as f32 * pocket_ui::motion::progress(pocket_ui::motion::Kind::Move, at, now, Duration::from_millis(240))).round() as i32,
                 _ => 0,
             };
             let rests = if rise > 0 { Rests::Raised("the game picked to make room, up out of the row") } else { Rests::Settled };
-            scene_check::put(format!("shelf case {k}"), x, board_y - pic.h - rise, pic.w, pic.h, rests, true);
-            if x + pic.w >= left && x <= right {
-                self.blit_between(c, pic, x, board_y - pic.h - rise, 256, (0, c.h), left, right);
+            scene_check::put_with(|| format!("shelf case {k}"), x, board_y - case.h - rise, case.w, case.h, rests, true);
+            if x + case.w >= left && x <= right {
+                let pic = self.case_pic(shelf_items[j], f);
+                self.blit_between(c, &pic, x, board_y - pic.h - rise, 256, (0, c.h), left, right);
                 self.hits.row(Area::new(x, board_y - pic.h - rise, pic.w, pic.h), j);
             }
         }
         // Picking the game that makes room, the shelf's row is the list on screen: a tap on a case picks it (on the
         // picked one, swaps), a swipe along the row moves the pick (`touch::HitMap::tap`, `clamp_steps`).
         if let (false, Some(sel)) = (swapping, pick_sel) {
-            let pitch = shelf_pics.iter().map(|p| p.w).sum::<i32>() as f32 / shelf_pics.len().max(1) as f32;
+            let pitch = shelf_cases.iter().map(|s| s.w).sum::<i32>() as f32 / shelf_cases.len().max(1) as f32;
             self.hits.list(sel.min(shelf_items.len().saturating_sub(1)), shelf_items.len(), pitch.max(1.0), 0.0);
         }
         if let (false, Some(((x, y), pic))) = (out_in_box, out_way.as_ref()) {
@@ -975,12 +984,13 @@ impl App {
         out
     }
 
-    /// `--snapshot crate:<row>[:pick:<k>|:swap:<k>:<ms>|:home|:ask|:clip:<k>|:rests]`: the crate in the Shelf look on the snapshot's
+    /// `--snapshot crate:<row>[:pick:<k>|:swap:<k>:<ms>|:home|:ask|:clip:<k>|:rests|:boxes|:cost]`: the crate in the Shelf look on the snapshot's
     /// library, with Shelf space on (`POCKETUI_SNAPSHOT_SHELF_SPACE`, 10 places when not given), game `<row>` of the crate
     /// selected; `pick:<k>`: making room, the shelf's game `<k>` picked; `swap:<k>:<ms>`: `<ms>` into the swap with it
     /// (`<k>` = `free`: onto a free place); `home`: Home with the Crate row selected; `ask`: the question of switching it on; `clip:<k>`: the whole way as 60 frames a second into `<out>.rgb` (raw `bgr0`);
     /// `rests`: the physics check of every selection, every pick and swaps at twenty moments each (`scene_check`);
-    /// `boxes`: every selection at rest, the boxes painted and the ones the view's edge cuts (`crate_boxes`).
+    /// `boxes`: every selection at rest, the boxes painted and the ones the view's edge cuts (`crate_boxes`);
+    /// `cost`: the spines a frame asks for and its CPU time, at rest, picking and swapping (`crate_cost`).
     pub(crate) fn crate_snapshot(&mut self, rest: &str, w: u32, h: u32, out: &str) {
         self.shelf_snapshot(":shelf");
         // `POCKETUI_SNAPSHOT_SHELF_SPACE`: the places (10 when not given), filled with the games played last.
@@ -1036,6 +1046,7 @@ impl App {
             Some("clip") => return self.crate_clip(parts.get(2).copied().unwrap_or("0"), w, h, out),
             Some("rests") => return self.crate_rests(w, h),
             Some("boxes") => return self.crate_boxes(w, h),
+            Some("cost") => return self.crate_cost(w, h),
             _ => {}
         }
         let mut c = super::snap_canvas(&mut buf, w, h);
@@ -1161,6 +1172,53 @@ impl App {
                 u8::from(self.crate_ui.rest)
             );
         }
+    }
+
+    /// `crate:<row>:cost`: what a frame of the crate takes, one line each: `crate cost what=<scene> crate=<games>
+    /// shelf=<games> spines=<n> bytes=<n> cpu_us=<n>`, the spines the frame asked for (`stand_pic`) with their pixels'
+    /// bytes, and the thread's CPU time of the same frame painted again (the least of three, every picture made). The
+    /// scenes: the first, the middle and the last game selected; from the middle one the shelf's first, middle and last
+    /// game picked to make room; and the swap with the shelf's middle game at five moments.
+    fn crate_cost(&mut self, w: u32, h: u32) {
+        let mut buf = vec![0u32; (w * h) as usize];
+        let (n, shelf) = (self.items.len(), self.shelf_space.shelf.len());
+        let mut cost = |app: &mut App, what: String| {
+            app.paint(&mut super::snap_canvas(&mut buf, w, h));
+            let (spines, bytes) = app.cabinet.spines_of_frame();
+            let cpu = (0..3)
+                .map(|_| {
+                    let t = super::app_cabinet::thread_cpu();
+                    app.paint(&mut super::snap_canvas(&mut buf, w, h));
+                    super::app_cabinet::thread_cpu() - t
+                })
+                .min()
+                .unwrap_or_default();
+            println!("crate cost what={what} crate={n} shelf={shelf} spines={spines} bytes={bytes} cpu_us={}", cpu.as_micros());
+        };
+        for i in [0, n / 2, n.saturating_sub(1)] {
+            (self.sel, self.prev_sel) = (i, i);
+            cost(self, format!("select:{i}"));
+        }
+        (self.sel, self.prev_sel) = (n / 2, n / 2);
+        let Some(inn) = self.items.get(self.sel).and_then(|i| self.path_of(*i)) else { return };
+        let base = Instant::now();
+        pocket_ui::frame_clock::freeze(base);
+        for k in [0, shelf / 2, shelf.saturating_sub(1)] {
+            self.crate_ui.pick = Some(Pick { inn: inn.clone(), sel: k, moved_at: base - Duration::from_secs(2) });
+            cost(self, format!("pick:{k}"));
+        }
+        let out = self.shelf_space.shelf.get(shelf / 2).cloned();
+        self.crate_start(inn, out);
+        for percent in [0u32, 25, 50, 75, 95] {
+            let Some(len) = self.crate_ui.swap.as_ref().map(|s| s.len()) else { break };
+            if let Some(s) = self.crate_ui.swap.as_mut() {
+                s.at = base;
+            }
+            pocket_ui::frame_clock::freeze(base + len * percent / 100);
+            cost(self, format!("swap:{percent}"));
+        }
+        self.crate_ui.swap = None;
+        pocket_ui::frame_clock::thaw();
     }
 
     fn crate_rests(&mut self, w: u32, h: u32) {
@@ -1304,6 +1362,36 @@ mod big_card_tests {
 mod row_fit_tests {
     use super::*;
     use pocket_ui::media::Medium;
+
+    /// The crate is laid out from `case_at` and paints `stand_pic`'s pictures: both have the same size for every medium,
+    /// closed and as a frozen game's open case, at the scales the crate's row uses.
+    #[test]
+    fn a_case_is_laid_out_in_the_size_its_picture_is_made() {
+        use pocket_ui::media;
+        use pocket_ui::cabinet_art::Look;
+        let mut text = pocket_ui::text::Text::new();
+        let look = Look { color: 0x3a2a6a, band: 0x7a6cb0, plastic: 0x9c99a2, tape: false };
+        let systems = [
+            "gb", "gbc", "gba", "snes", "nes", "n64", "megadrive", "mastersystem", "gamegear", "pcengine", "neogeo", "ngp", "wonderswan", "lynx", "atari2600", "nds", "3ds", "psx", "ps2", "gamecube", "wii", "psp",
+            "dreamcast", "saturn", "xbox", "arcade", "ports", "pico-8", "c64", "amiga", "zxspectrum", "fds", "dos", "psvita",
+        ];
+        for g in [1.0, 1.5, 2.0, 2.5, 3.0, 3.0 * 20.0 / 24.0, 3.0 * 17.0 / 24.0, 4.0] {
+            let k = g / media::shelf_scale();
+            for m in Medium::ALL {
+                for tape in [false, true] {
+                    let look = Look { tape, ..look };
+                    let pic = media::spine_with(&mut text, m, k, look, "Made-up Quest", 24.0);
+                    assert_eq!((pic.w, pic.h), { let c = case_at(m, false, g); (c.w, c.h) }, "{m:?} at {g}, tape {tape}");
+                }
+            }
+            for system in systems {
+                let m = Medium::of(system);
+                let spine = media::spine_with(&mut text, m, k, look, "Made-up Quest", 24.0);
+                let ajar = media::ajar_spine(&mut text, spine, system, std::path::Path::new("/roms/Game (USA).rom"), g, look);
+                assert_eq!((ajar.w, ajar.h), { let c = case_at(m, true, g); (c.w, c.h) }, "{system} ({m:?}) open at {g}");
+            }
+        }
+    }
 
     /// The screens the Shelf look is laid out on (`scaled_layout`): 640x480 and 720x480 at twice their size, the CubeXX's
     /// 720x720 at 1440x1440 (and 720x720 as it is), the Brick's 1024x768, the Smart Pro's 1280x720, 1280x800, the Mini

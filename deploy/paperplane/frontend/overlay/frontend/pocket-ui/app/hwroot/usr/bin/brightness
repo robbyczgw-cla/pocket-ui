@@ -4,7 +4,8 @@ pct= max=
 # read fails on a last line without a newline, but it still sets the value.
 case "$1" in
     set) pct=$2 ;;
-    restore) { read -r pct <"$file"; } 2>/dev/null; [ -n "$pct" ] || exit 0 ;;
+    # restore [default]: the default counts only while no level was ever saved.
+    restore) { read -r pct <"$file"; } 2>/dev/null; pct=${pct:-$2}; [ -n "$pct" ] || exit 0 ;;
     *) exit 2 ;;
 esac
 case $pct in ''|*[!0-9]*) exit 2;; esac

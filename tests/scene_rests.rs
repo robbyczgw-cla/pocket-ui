@@ -382,3 +382,87 @@ fn the_crate_on_home_is_a_box_on_the_board() {
     drop(stub);
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
 }
+
+/// Shelf space's crate on a library of `games` games (four consoles, a quarter each) with `places` places on the shelf:
+/// the lines of `crate:<row>:cost`, (scene, spines asked for in the frame, their bytes, the frame's CPU time in µs).
+fn crate_cost(tmp: &Path, stub: &Option<Stub>, games: usize, places: usize, size: &str) -> Vec<(String, usize, usize, u64)> {
+    let dir = tmp.join(format!("crate-{games}"));
+    let (cfg_file, data) = (dir.join("es_systems.cfg"), dir.join("data"));
+    if !cfg_file.exists() {
+        std::fs::create_dir_all(&data).unwrap();
+        let mut cfg = vec!["<systemList>".to_string()];
+        for (id, full, ext) in [("gba", "Game Boy Advance", ".gba"), ("snes", "Super Nintendo", ".sfc"), ("psx", "PlayStation", ".chd"), ("megadrive", "Mega Drive", ".md")] {
+            let d = dir.join("roms").join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            cfg.push(format!("  <system><name>{id}</name><fullname>{full}</fullname><path>{}</path><extension>{ext}</extension></system>", d.display()));
+            for i in 0..games / 4 {
+                std::fs::write(d.join(format!("{full} Story {i:05} (USA){ext}")), b"\0").unwrap();
+            }
+        }
+        cfg.push("</systemList>".into());
+        std::fs::write(&cfg_file, cfg.join("\n") + "\n").unwrap();
+        std::fs::write(data.join("settings.json"), serde_json::json!({"onboarded": true, "theme": "shelf"}).to_string()).unwrap();
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    if let Some(s) = stub {
+        cmd.env("WAYLAND_DISPLAY", &s.1);
+    }
+    let out = cmd
+        .args(["--snapshot", "crate:0:cost", tmp.join("cost.png").to_str().unwrap()])
+        .env("POCKETUI_MOCK", "1")
+        .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_LANG", "en")
+        .env("POCKETUI_TEXT_SIZE", "normal")
+        .env("POCKETUI_SNAPSHOT_SIZE", size)
+        .env("POCKETUI_SNAPSHOT_SHELF_SPACE", places.to_string())
+        .env("POCKETUI_ES_SYSTEMS", &cfg_file)
+        .env("POCKETUI_DATA", &data)
+        .output()
+        .expect("run pocket-ui");
+    assert!(out.status.success(), "{games} games at {size}: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("crate cost "))
+        .map(|l| {
+            println!("{games} games, {places} places at {size}: {l}");
+            let v = |k: &str| l.split_whitespace().find_map(|w| w.strip_prefix(k)?.strip_prefix('=')).unwrap_or_else(|| panic!("no {k} in \"{l}\""));
+            assert_eq!((v("crate"), v("shelf")), ((games - places).to_string().as_str(), places.to_string().as_str()), "{l}");
+            (v("what").to_string(), v("spines").parse().unwrap(), v("bytes").parse().unwrap(), v("cpu_us").parse().unwrap())
+        })
+        .collect();
+    assert_eq!(lines.len(), 11, "{games} games at {size}: three games selected, three picked, five moments of a swap:\n{stdout}");
+    lines
+}
+
+/// Escaped bug (1.0.1, an Android player with a big library in the crate: pocket-ui was closed by the system): every
+/// frame of the crate made and held the spine of every game in it, 80 KB each on a 1920x1080 screen. 5,000 games in the
+/// crate and a full shelf of 500: a frame asks for the spines that stand on the screen only, at rest, while a game is
+/// picked to make room and while the two swap.
+#[test]
+fn a_crate_of_thousands_of_games_makes_only_the_spines_on_the_screen() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    for size in ["1920x1080", "640x480"] {
+        for (what, spines, bytes, _) in crate_cost(&tmp, &stub, 5_500, 500, size) {
+            assert!(spines > 0 && spines <= 80, "{what} at {size}: a frame asked for {spines} spines");
+            assert!(bytes <= 8 << 20, "{what} at {size}: a frame's spines take {bytes} bytes");
+        }
+    }
+    drop(stub);
+}
+
+/// A frame of the crate costs in proportion to its games: eight times the games take nowhere near 64 times the CPU
+/// time (looking each game up in the list of the others froze the swap of a big library).
+#[test]
+fn a_frame_of_the_crate_costs_no_more_than_its_games_do() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let (few, many) = (crate_cost(&tmp, &stub, 5_000, 20, "1280x720"), crate_cost(&tmp, &stub, 40_000, 20, "1280x720"));
+    drop(stub);
+    for ((what, _, _, a), (_, _, _, b)) in few.iter().zip(&many) {
+        assert!(*b < 16 * a, "{what}: a frame took {a} µs with 5,000 games and {b} µs with 40,000");
+    }
+}

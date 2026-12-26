@@ -200,3 +200,23 @@ fn a_list_in_another_text_encoding_keeps_its_systems() {
     assert_eq!(shelf.len(), 1, "one system, the player's");
     assert!(library::system_list_status(&cfg).fallback.is_none());
 }
+
+/// Cut off right behind an entry, every entry left is whole and the missing ones are not to be seen: the list says so.
+#[test]
+fn a_list_that_ends_early_is_damaged_even_when_every_entry_left_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("es_systems.cfg");
+    let (nes, snes) = (entry(dir.path(), "nes", "Nintendo"), entry(dir.path(), "snes", "Super Nintendo"));
+    for (xml, issues) in [
+        (format!("<systemList>{nes}\n{snes}</systemList>"), 0),
+        (format!("<systemList>\n{nes}\n"), 1),
+        (format!("<systemList>\n{nes}\n</systemL"), 1),
+        (format!("<systemList>\n{nes}\n<system><name>snes</name>"), 1),
+    ] {
+        std::fs::write(&cfg, &xml).unwrap();
+        let status = library::system_list_status(&cfg);
+        assert!(status.fallback.is_none(), "{xml}");
+        assert_eq!(status.skipped.len(), issues, "{xml}: {:?}", status.skipped);
+        assert!(library::all_systems(&cfg).unwrap().iter().any(|s| s.id == "nes"), "{xml}");
+    }
+}

@@ -196,44 +196,13 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
             // Systems pocket-core hosts may list more: DOS zips, game folders (`hostsys`).
             exts.extend(crate::hostsys::shelf_extensions(&name).iter().map(|e| e.to_string()));
             let data_dir = gamelists.map(|g| g.data_dir);
-            let mut games = scan_for_cached(&name, &path, &exts, data_dir);
-            if let Some(dirs) = foreign.get(&name) {
-                let mut have: std::collections::HashSet<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
-                for dir in dirs {
-                    let next = scan_for_cached(&name, dir, &exts, data_dir);
-                    if path.parent() == dir.parent() {
-                        games.extend(next.into_iter().filter(|g| have.insert(g.path.clone())));
-                        continue;
-                    }
-                    // A copy on the other card has the same relative filename and extension.
-                    // Keep the established path so its history and saves still identify it.
-                    let existing: std::collections::HashSet<_> = games.iter()
-                        .filter_map(|g| g.path.strip_prefix(&path).ok())
-                        .map(|p| p.to_string_lossy().to_lowercase()).collect();
-                    games.extend(next.into_iter().filter(|g| {
-                        let relative = g.path.strip_prefix(dir).expect("scanned inside this folder");
-                        !existing.contains(&relative.to_string_lossy().to_lowercase()) && have.insert(g.path.clone())
-                    }));
-                }
-            }
-            games.retain(|g| !crate::hostsys::not_a_game(&name, &g.path));
-            let listed: Vec<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
+            let others = foreign.get(&name).map_or(&[][..], Vec::as_slice);
+            let mut games = games_in_folders(&name, &path, others, |dir| scan_for_cached(&name, dir, &exts, data_dir));
             let roms = path.parent().unwrap_or(Path::new("/storage/roms"));
             let mut system_dirs = vec![path.clone()];
-            if let Some(dirs) = foreign.get(&name) {
-                for d in dirs {
-                    if !system_dirs.contains(d) {
-                        system_dirs.push(d.clone());
-                    }
-                }
-            }
-            let mut folder_seen: std::collections::HashSet<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
-            for scan_dir in &system_dirs {
-                for dir in crate::hostsys::folder_games(&name, scan_dir, roms, &listed) {
-                    if folder_seen.insert(dir.clone()) {
-                        let title = display_name(dir.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
-                        games.push(Game { name: title, path: dir });
-                    }
+            for d in others {
+                if !system_dirs.contains(d) {
+                    system_dirs.push(d.clone());
                 }
             }
             // The names the gamelist gives are kept as they are; the others are file names, cased for the shelf below.
@@ -557,6 +526,72 @@ pub fn without_hidden(systems: &mut Vec<System>, hidden: &std::collections::Hash
     systems.retain(|s| !s.games.is_empty());
 }
 
+/// The games in a system's ROM folder `path` and in the folders of another card read as it (`others`, `foreign_folders`):
+/// what the shelf shows of the card, before names, RomM and hiding. `scan` reads one of them.
+fn games_in_folders(system: &str, path: &Path, others: &[PathBuf], scan: impl Fn(&Path) -> Vec<Game>) -> Vec<Game> {
+    let mut games = scan(path);
+    let mut have: std::collections::HashSet<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
+    for dir in others {
+        let next = scan(dir);
+        if path.parent() == dir.parent() {
+            games.extend(next.into_iter().filter(|g| have.insert(g.path.clone())));
+            continue;
+        }
+        // A copy on the other card has the same relative filename and extension.
+        // Keep the established path so its history and saves still identify it.
+        let existing: std::collections::HashSet<_> = games.iter()
+            .filter_map(|g| g.path.strip_prefix(path).ok())
+            .map(|p| p.to_string_lossy().to_lowercase()).collect();
+        games.extend(next.into_iter().filter(|g| {
+            let relative = g.path.strip_prefix(dir).expect("scanned inside this folder");
+            !existing.contains(&relative.to_string_lossy().to_lowercase()) && have.insert(g.path.clone())
+        }));
+    }
+    games.retain(|g| !crate::hostsys::not_a_game(system, &g.path));
+    let listed: Vec<PathBuf> = games.iter().map(|g| g.path.clone()).collect();
+    let roms = path.parent().unwrap_or(Path::new("/storage/roms"));
+    let mut seen: std::collections::HashSet<PathBuf> = listed.iter().cloned().collect();
+    for scan_dir in std::iter::once(path).chain(others.iter().map(PathBuf::as_path)) {
+        for dir in crate::hostsys::folder_games(system, scan_dir, roms, &listed) {
+            if seen.insert(dir.clone()) {
+                let title = display_name(dir.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
+                games.push(Game { name: title, path: dir });
+            }
+        }
+    }
+    games
+}
+
+/// Every game that starts as the folder system `system` (`System::own_id`), read from its folders on the card. The
+/// list on the shelf can be behind the card: a hidden game is not on it, one shown again or copied over is not on it yet,
+/// and a new list waits while a card or a page is open (`library_swap_allowed`). What is changed for a whole console has
+/// to count them all, and a game gone from the card no more. `shown`, the shelf's list, adds what the folders don't
+/// name: RomM's games not downloaded yet, and with a card that can't be read the games known from before.
+/// With `remembered` (the data folder) a folder that looks unchanged is not read again, as for the shelf's list; None
+/// reads them all, for a folder's time can stay as it was when a game came (`library_cache::forget_dir_scans`).
+pub fn installed_games(es_systems: &Path, remembered: Option<&Path>, system: &str, shown: &System) -> Vec<PathBuf> {
+    let catalog = all_systems(es_systems).unwrap_or_default();
+    let others: Vec<PathBuf> = other_folders(roms_root(&catalog).as_deref(), &catalog).into_iter().filter(|(id, _)| id == system).map(|(_, dir)| dir).collect();
+    let mut found: Vec<PathBuf> = Vec::new();
+    // Android lists a system once for each storage (`join_same_systems`).
+    for s in catalog.iter().filter(|s| s.id == system) {
+        let mut exts = s.extensions.clone();
+        exts.extend(crate::hostsys::shelf_extensions(system).iter().map(|e| e.to_string()));
+        let scan = |dir: &Path| match remembered {
+            Some(_) => scan_for_cached(system, dir, &exts, remembered),
+            None => scan_for(system, dir, &exts),
+        };
+        found.extend(games_in_folders(system, &s.path, &others, scan).into_iter().map(|g| g.path));
+    }
+    let on_card: std::collections::HashSet<&Path> = found.iter().map(PathBuf::as_path).collect();
+    let more: Vec<PathBuf> = shown.games.iter().map(|g| &g.path)
+        .filter(|p| shown.own_id(p) == system && !on_card.contains(p.as_path()))
+        .filter(|p| crate::romm_shelf::is_remote(p) || !matches!(p.try_exists(), Ok(false)))
+        .cloned().collect();
+    found.extend(more);
+    found
+}
+
 /// `load` with the names of EmulationStation's gamelists (`load_with`), without the games `data_dir`'s library.json
 /// says are hidden.
 pub fn load_shown(es_systems: &Path, data_dir: &Path) -> Result<Vec<System>, String> {
@@ -573,11 +608,13 @@ pub fn load_shown_with_known(es_systems: &Path, data_dir: &Path, use_cartridge_n
 }
 
 
-static ALL_SYSTEMS_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static ALL_SYSTEMS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// Number of times `all_systems` actually parsed `es_systems.cfg` from disk (tests).
+/// Number of times `all_systems` actually parsed `es_systems.cfg` from disk on this thread (tests: others run beside them).
 pub fn all_systems_parses() -> usize {
-    ALL_SYSTEMS_PARSES.load(std::sync::atomic::Ordering::Relaxed)
+    ALL_SYSTEMS_PARSES.get()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -609,19 +646,26 @@ fn systems_stamp(es_systems: &Path) -> SystemsStamp {
 /// Every game system in `es_systems` (not Tools or Music), sorted by full name.
 /// Results are cached in memory per `(path, file stamp)` so launches and background workers do not re-parse XML.
 pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (SystemsStamp, Vec<SysInfo>)>>> =
+    all_systems_status(es_systems).map(|(systems, _)| systems)
+}
+
+/// [`all_systems`], and what reading the list found: with a [`SystemListFallback`] the systems are the built-in ones, not
+/// the player's.
+pub fn all_systems_status(es_systems: &Path) -> Result<(Vec<SysInfo>, SystemListStatus), String> {
+    type Read = (SystemsStamp, Vec<SysInfo>, SystemListStatus);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Read>>> =
         std::sync::OnceLock::new();
     let stamp = systems_stamp(es_systems);
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(guard) = cache.lock() {
-        if let Some((cached_stamp, systems)) = guard.get(es_systems) {
+        if let Some((cached_stamp, systems, status)) = guard.get(es_systems) {
             if *cached_stamp == stamp {
-                return Ok(systems.clone());
+                return Ok((systems.clone(), status.clone()));
             }
         }
     }
-    ALL_SYSTEMS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (xml, _) = system_list::read(es_systems);
+    ALL_SYSTEMS_PARSES.set(ALL_SYSTEMS_PARSES.get() + 1);
+    let (xml, status) = system_list::read(es_systems);
     let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{}: {e}", es_systems.display()))?;
     let child_text = |node: roxmltree::Node, tag: &str| {
         node.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).map(|t| t.trim().to_string())
@@ -652,13 +696,17 @@ pub fn all_systems(es_systems: &Path) -> Result<Vec<SysInfo>, String> {
         })
         .collect();
     all.sort_by_key(|s| s.name.to_lowercase());
+    // A read that failed is no answer to keep: the same file may be readable the next time.
+    if matches!(status.fallback, Some(SystemListFallback::Unreadable(_))) {
+        return Ok((all, status));
+    }
     if let Ok(mut guard) = cache.lock() {
         if guard.len() >= 16 {
             guard.clear();
         }
-        guard.insert(es_systems.to_path_buf(), (stamp, all.clone()));
+        guard.insert(es_systems.to_path_buf(), (stamp, all.clone(), status.clone()));
     }
-    Ok(all)
+    Ok((all, status))
 }
 
 /// How many games `dir` holds for the system `system` taking `exts`, counted the way the shelf finds them.
@@ -1947,6 +1995,69 @@ mod tests {
         let names: Vec<String> = super::load(&cfg).unwrap().into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["gba".to_string()]);
         assert_eq!(all_systems(&cfg).unwrap().len(), 1, "nor a tile in Add games");
+    }
+
+    /// What a whole console's choice reaches is what its folders on the card hold, whatever the shelf's list says: hidden
+    /// games, and ones that came after the list was read. Those of another console, of another folder of a merged shelf, or
+    /// gone from the card don't count.
+    #[test]
+    fn installed_games_are_the_cards_whatever_the_shelf_lists() {
+        let dir = TestDir::new("installed-lib");
+        let add = |f: &str| {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), b"x").unwrap();
+        };
+        ["megadrive/Shown.md", "megadrive/Hidden.md", "megadrive/Gone.md", "megadrive/Deleted.md", "genesis/Other.md", "genesis/Off.md",
+            "Mega Drive/Second card.md", "gba/Else.gba"].map(add);
+        let cfg = dir.join("es_systems.cfg");
+        let entry = |name: &str, full: &str, ext: &str| format!("<system><name>{name}</name><fullname>{full}</fullname><path>{}</path><extension>{ext}</extension></system>", dir.join(name).display());
+        std::fs::write(&cfg, format!("<systemList>{}{}{}</systemList>", entry("megadrive", "Sega Mega Drive", ".md"), entry("genesis", "Sega Genesis", ".md"), entry("gba", "Game Boy Advance", ".gba"))).unwrap();
+        let data = dir.join("data");
+        let mut meta = crate::library_meta::LibraryMeta::load(&data);
+        let hide = ["megadrive/Hidden.md", "megadrive/Gone.md", "genesis/Off.md", "Mega Drive/Second card.md", "gba/Else.gba"];
+        meta.set_hidden_many(&hide.map(|f| dir.join(f))).unwrap();
+
+        // The shelf's list stays as it is from here on.
+        let systems = super::load_shown(&cfg, &data).unwrap();
+        let [shelf] = &systems[..] else { panic!("one merged shelf: {systems:?}") };
+        std::fs::remove_file(dir.join("megadrive/Gone.md")).unwrap();
+        std::fs::remove_file(dir.join("megadrive/Deleted.md")).unwrap();
+        ["megadrive/Late.md", "megadrive/Folder/Late too.md", "genesis/Late other.md", "gba/Late else.gba"].map(add);
+
+        for remembered in [None, Some(data.as_path())] {
+            let found = |system: &str| {
+                let mut found = super::installed_games(&cfg, remembered, system, shelf);
+                found.sort();
+                found
+            };
+            let paths = |files: &[&str]| files.iter().map(|f| dir.join(f)).collect::<Vec<_>>();
+            assert_eq!(found("megadrive"), paths(&["Mega Drive/Second card.md", "megadrive/Folder/Late too.md", "megadrive/Hidden.md", "megadrive/Late.md", "megadrive/Shown.md"]));
+            assert_eq!(found("genesis"), paths(&["genesis/Late other.md", "genesis/Off.md", "genesis/Other.md"]));
+        }
+
+        // The console's folders are not named any more: what the shelf lists and the card still has stays counted.
+        std::fs::write(&cfg, format!("<systemList>{}</systemList>", entry("gba", "Game Boy Advance", ".gba"))).unwrap();
+        assert_eq!(super::installed_games(&cfg, None, "megadrive", shelf), [dir.join("megadrive/Shown.md")]);
+    }
+
+    /// A game can come while its folder's time stays as it was (FAT's coarse steps, a copy with its dates kept). The list
+    /// remembered from the last scan misses it; read for a save (no `remembered`), the folder itself is asked.
+    #[test]
+    fn installed_games_read_for_a_save_trust_no_remembered_folder() {
+        let dir = TestDir::new("installed-remembered");
+        let gba = dir.join("gba");
+        std::fs::create_dir_all(&gba).unwrap();
+        std::fs::write(gba.join("Game.gba"), b"x").unwrap();
+        let cfg = dir.join("es_systems.cfg");
+        std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        let data = dir.join("data");
+        let systems = super::load_shown(&cfg, &data).unwrap();
+        std::fs::write(gba.join("Played.gba"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2150)); // The folder settles (`library_cache`).
+        crate::library_cache::remember_as_unchanged(&gba);
+        let count = |remembered| super::installed_games(&cfg, remembered, "gba", &systems[0]).len();
+        assert_eq!(count(Some(data.as_path())), 1, "the folder looks unchanged");
+        assert_eq!(count(None), 2);
     }
 
     #[test]

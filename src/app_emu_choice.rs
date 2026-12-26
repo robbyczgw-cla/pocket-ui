@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use pocket_ui::emu_choice::{self, Cfg, Resolved, Runner};
-use pocket_ui::emu_choice_page::{Action, EmuChoicePage, Mode, Row, Subject};
+use pocket_ui::emu_choice_page::{Action, EmuChoicePage, Mode, OtherStart, Row, Subject};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::hostsys;
 use pocket_ui::library::System;
@@ -114,16 +114,58 @@ fn darkos_inputs<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_
     }
 }
 
+/// pocket-core's core for the game at `path` where nobody chose, by who made its moments; `usual`: the console's.
+fn game_core<'a>(system: &str, path: Option<&Path>, usual: &'a str) -> &'a str {
+    #[cfg(not(any(feature = "brick", target_os = "android")))]
+    if let (Some(rom), "nds") = (path, system) {
+        return pocket_ui::ds::default_for_game(pocket_ui::device::current().model, rom);
+    }
+    if !pocket_ui::device::darkos_port() && pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() {
+        return pocket_ui::h700_gba::default_core(system, path);
+    }
+    usual
+}
+
+/// What the console as a whole and each of `games` (`library::installed_games`: every one on the card) start with where nobody
+/// chose, for Runs on: a save there must not leave one of them without its emulator (`Subject::others`). Nothing, and the
+/// games not asked for, where everything the console can start with is installed. Mode 7's core is left out: it only stands in where it
+/// is there (`mode7_hd::available`).
+pub(crate) fn other_starts(sys: &System, games: impl FnOnce() -> Vec<PathBuf>, host_bin: bool, fell_back: impl Fn(&Path) -> bool) -> Vec<OtherStart> {
+    let i = inputs_for(sys, None, host_bin, false);
+    let ctx = emu_choice::Ctx {
+        system: &sys.name,
+        emulators: &sys.emulators,
+        pocket_core: i.pocket_core,
+        pocket_cores: i.pocket_cores,
+        file_ok: true,
+        fell_back: false,
+        default_override: i.default_override,
+        rocknix_first: i.rocknix_first,
+    };
+    if emu_choice::choices(&ctx).iter().all(|r| installed_here(r, &sys.name)) {
+        return Vec::new();
+    }
+    let console = OtherStart { file: None, pocket_core: i.pocket_core.map(str::to_string), file_ok: true, fell_back: false };
+    std::iter::once(console)
+        .chain(games().iter().filter_map(|p| {
+            Some(OtherStart {
+                file: Some(p.file_name()?.to_str()?.to_string()),
+                pocket_core: i.pocket_core.map(|usual| game_core(&sys.name, Some(p), usual).to_string()),
+                // As `inputs_for`: DS games are taken as they are, except in the Brick's build.
+                file_ok: (cfg!(not(feature = "brick")) && sys.name == "nds") || hostsys::hosts_file(&sys.name, p),
+                fell_back: fell_back(p),
+            })
+        }))
+        .collect()
+}
+
 #[cfg(not(feature = "brick"))]
 pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_back: bool) -> Inputs<'a> {
     if sys.name=="nds" {
         return Inputs {
             // The game's own default: melonDS for a game whose newest moment is melonDS's, where DSperate became the default
             // (`ds::default_for_game`); the console's otherwise.
-            pocket_core:host_bin.then(|| match path {
-                Some(rom) if !cfg!(target_os = "android") => pocket_ui::ds::default_for_game(pocket_ui::device::current().model, rom),
-                _ => pocket_ui::ds::default_core(),
-            }),
+            pocket_core:host_bin.then(|| game_core("nds", path, pocket_ui::ds::default_core())),
             pocket_cores:pocket_ui::ds::CORES,
             file_ok:true,
             // A two-screen handheld (the RG DS Plus): ROCKNIX's DraStic first, over both screens; pocket-core's DS cores
@@ -149,7 +191,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     // H700 class: gpSP by default, mGBA kept for a game whose moment it made; armGBA by default on a Brick run of this
     // build (`h700_gba`: `armgba_default`).
     let gba = pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() && pocket_core.is_some();
-    let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
+    let pocket_core = pocket_core.map(|usual| game_core(system, path, usual));
     // Options → Picture → Mode 7: HD and HD widescreen start a Super Nintendo game with bsnes-hd (`mode7_hd`).
     let pocket_core = pocket_core.map(|c| mode7_core(system, path, c));
     Inputs {
@@ -203,7 +245,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     // (`h700_gba::armgba_default`). dArkOS's boards are H700 rows: gpSP by default, mGBA kept the same
     // way, with the gpSP of dArkOS's RetroArch (start.sh points POCKETUI_GBA_CORE at it).
     let gba = pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() && pocket_core.is_some();
-    let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
+    let pocket_core = pocket_core.map(|usual| game_core(system, path, usual));
     let extra_cores: &'static [&'static str] = if gba {
         pocket_ui::h700_gba::CORES
     } else if system == "dreamcast" && pocket_ui::card_host::here_or_own_brick() {
@@ -427,18 +469,35 @@ impl App {
         self.runner_inputs(sys, Some(path), true).pocket_core.is_some()
     }
 
-    fn emu_subject(&self, system: &str, game: Option<(&str, &Path)>, host_bin: bool) -> Option<Subject> {
+    /// The shelf `system` stands on, and the system Runs on is about. A game's is its folder's (`genesis` on the merged Mega
+    /// Drive shelf); so is a part's own, asked by its id (Settings › Games › Emulators' `genesis` row).
+    fn emu_system(&self, system: &str, game: Option<&Path>) -> Option<(&System, std::borrow::Cow<'_, System>)> {
         let shelf = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))?;
-        // A game's Runs on is its folder's system's (`genesis` on the merged Mega Drive shelf); so is a part's own, asked
-        // by its id (Settings › Games › Emulators' `genesis` row).
         let own = match game {
-            Some((_, p)) => Some(shelf.for_game(p)),
+            Some(p) => Some(shelf.for_game(p)),
             None if shelf.name != system => shelf.part_system(system).map(std::borrow::Cow::Owned),
             None => None,
         };
-        let sys = own.as_deref().unwrap_or(shelf);
+        Some((shelf, own.unwrap_or(std::borrow::Cow::Borrowed(shelf))))
+    }
+
+    /// `Subject::others` for `sys` on `shelf`: from the card as it was last read, or, `now`, read again.
+    fn emu_others(&self, shelf: &System, sys: &System, host_bin: bool, now: bool) -> Vec<OtherStart> {
+        let remembered = (!now).then_some(self.data_dir.as_path());
+        let games = || pocket_ui::library::installed_games(&self.es_systems, remembered, &sys.name, shelf);
+        other_starts(sys, games, host_bin, |p| self.fallback.contains(p))
+    }
+
+    fn emu_subject(&self, system: &str, game: Option<(&str, &Path)>, host_bin: bool) -> Option<Subject> {
+        let (shelf, own) = self.emu_system(system, game.map(|(_, p)| p))?;
+        let sys = own.as_ref();
         let i = self.runner_inputs(sys, game.map(|(_, p)| p), host_bin);
         let phone = pocket_ui::play_route::phone();
+        let others = if phone.is_some() {
+            Vec::new()
+        } else {
+            self.emu_others(shelf, sys, host_bin, false)
+        };
         // A console of a merged shelf is named with its folder, as its row in Settings › Games › Emulators ("Mega Drive
         // (megadrive)"): which folder the choice is for.
         let system_name = if game.is_none() && !shelf.parts.is_empty() {
@@ -455,6 +514,7 @@ impl App {
             pocket_core: i.pocket_core.map(str::to_string),
             pocket_cores: i.pocket_cores,
             default_override: i.default_override.map(|(e, c)| (e.to_string(), c.to_string())),
+            others,
             file_ok: i.file_ok,
             fell_back: i.fell_back,
         })
@@ -541,7 +601,27 @@ impl App {
         }
     }
 
+    /// Save changes is about to be confirmed: the console's other games are looked for on the card now. The page may have
+    /// been open for long, and a game can come onto the card or leave it meanwhile (the web companion, RomM, a computer).
+    fn emu_choice_look_again(&mut self) {
+        let Some((page, _)) = self.emu.page.as_ref() else { return };
+        if !matches!(page.mode, Mode::Save { .. }) || page.subject.phone.is_some() {
+            return;
+        }
+        let started = Instant::now();
+        let (system, path) = (page.subject.system.clone(), self.emu_page_path());
+        let Some((shelf, sys)) = self.emu_system(&system, path.as_deref()).filter(|(_, sys)| sys.name == system) else { return };
+        let others = self.emu_others(shelf, &sys, super::app_console::pocket_core_installed(), true);
+        if let Some((page, _)) = self.emu.page.as_mut() {
+            page.set_others(others, |r| installed_here(r, &system));
+        }
+        println!("emulator choice: the games of {system} looked at again in {:?}", started.elapsed());
+    }
+
     pub(crate) fn emu_choice_input(&mut self, b: Button) {
+        if b == CONFIRM {
+            self.emu_choice_look_again();
+        }
         let Some((page, from)) = self.emu.page.as_mut() else {
             // The pause menu's page without its state: back to the menu rather than stuck on an empty page.
             if self.menu.as_ref().is_some_and(|m| m.page == Page::EmuChoice) {
@@ -560,6 +640,11 @@ impl App {
             }
             Action::Download { core } => self.phone_download(&core),
             Action::Shortcuts => self.open_shortcut_list(),
+            // Neither the cache nor the file is touched, and the page says why.
+            Action::Refused => {
+                println!("emulator choice: {}", page.note.as_deref().unwrap_or("not saved"));
+                pocket_ui::ui_sound::refuse();
+            }
             Action::Save { edits, clear_fallback } => {
                 let play_on_save = self.emu.page.as_mut().and_then(|(p, _)| p.take_play_on_save());
                 let play_on_system = self.emu.page.as_ref().map(|(p, _)| p.subject.system.clone());
@@ -1051,6 +1136,7 @@ mod tests {
             pocket_core: Some(core.into()),
             pocket_cores: &[],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject { labels: Vec::new(), own: Some(OwnCore { core: core.into(), name: system.into(), size: 1, present: false, channel_open: true }), app_first: false, play_on: None }),

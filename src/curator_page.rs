@@ -2,10 +2,12 @@
 //! what they ask for and paints them (`app_curator.rs`); nothing here touches files or the screen, so every path is
 //! a plain test.
 
+use std::time::{Duration, Instant};
+
 use crate::curator::echoes::Echo;
 use crate::curator::sort::Order;
 use crate::curator::{Facet, Index, Lens};
-use crate::pad::Button;
+use crate::pad::{Button, PadEvent, PadState};
 
 const CONFIRM: Button = Button::East;
 const CANCEL: Button = Button::South;
@@ -120,6 +122,14 @@ impl LensPage {
         LensOut::None
     }
 
+    /// What a Y going down here is about (`ClearKey`); None with nothing picked, where Y has nothing to do.
+    pub fn clear_spot(&self, index: &Index) -> Option<ClearSpot> {
+        if self.lens.is_empty() {
+            return None;
+        }
+        Some(ClearSpot { shelf: self.shelf, at: self.facet, facet: self.selected_facet(index)? })
+    }
+
     /// Where the page stands, for the UI sounds and haptics.
     pub fn mark(&self) -> (usize, usize, Col, usize) {
         (self.facet, self.value, self.column(), self.lens.picks.values().map(Vec::len).sum())
@@ -155,6 +165,113 @@ impl LensPage {
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         let a = if self.column() == Col::Values { "Pick" } else { "Open" };
         vec![("A", a), ("START", "Show"), ("SELECT", "Order"), ("X", SAVE), ("B", "Back")]
+    }
+}
+
+/// How long Y stays down on the Lens before it clears every filter: as long as SELECT's hold (`select_key::HOLD`), longer
+/// than X's on a game, because a whole filter is more work to pick again than a box is to close.
+pub const CLEAR_HOLD: Duration = Duration::from_millis(500);
+
+/// What a Y on the Lens clears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clear {
+    /// The picks of the highlighted facet (Y let go before [`CLEAR_HOLD`]).
+    Facet,
+    /// Every pick (Y held).
+    All,
+}
+
+/// Where on the Lens Y went down. Its release and its hold count only while the page still stands there: the same shelf
+/// being edited, the same facet in the same place (an index made anew may move or drop it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearSpot {
+    shelf: Option<usize>,
+    at: usize,
+    facet: Facet,
+}
+
+/// Y on the Lens: a tap clears the highlighted facet on its release, a hold clears every filter while Y is still down.
+/// Nothing is cleared as Y goes down, so a hold is one step and not two.
+#[derive(Default, Debug)]
+pub struct ClearKey {
+    /// When Y went down, on which controller and where, while it has not become a hold.
+    armed: Option<(Instant, usize, ClearSpot)>,
+}
+
+impl ClearKey {
+    /// `b` went down on the Lens; `spot`: `LensPage::clear_spot`. True when it was Y with something to clear: its release or
+    /// its hold decides.
+    pub fn pressed(&mut self, b: Button, source: usize, spot: Option<ClearSpot>, now: Instant) -> bool {
+        self.armed = spot.filter(|_| b == Button::West).map(|spot| (now, source, spot));
+        self.armed.is_some()
+    }
+
+    /// `PadState::merge`, with the release of the Y that waits here kept. All controllers together have one Y, and that one is
+    /// up only once the last of them let go: the release of the controller whose Y this is would be lost while another holds
+    /// its own, and come later under this one's number. So it is passed on as it happens; the other's release then finds
+    /// nothing waiting. Everything else is the merged pad's.
+    pub fn merge(&self, pad: &mut PadState, ev: PadEvent) -> Vec<PadEvent> {
+        let own = match (&ev, self.armed) {
+            (PadEvent::Button { source, button: Button::West, pressed: false }, Some((_, from, _))) if *source == from => Some(ev.clone()),
+            _ => None,
+        };
+        let mut merged = pad.merge(ev);
+        if merged.is_empty() {
+            merged.extend(own);
+        }
+        merged
+    }
+
+    /// Any other input while Y is held ends it: another button, a stick or trigger moved past the activity threshold, its
+    /// own controller going away (another one that goes away is no input).
+    pub fn cancel_on_pad(&mut self, ev: &PadEvent) {
+        let cancels = match ev {
+            PadEvent::Button { button, pressed: true, .. } => *button != Button::West,
+            PadEvent::Axis { .. } => crate::pad::counts_as_input(ev),
+            PadEvent::Disconnected { source } => self.armed.is_some_and(|(_, from, _)| from == *source),
+            _ => false,
+        };
+        if cancels {
+            self.armed = None;
+        }
+    }
+
+    /// `b` went up: the facet when Y was let go before [`CLEAR_HOLD`], everything when after it (a busy frame came late to
+    /// `due`: the hold is not lost to a tap). Another controller's release is not this Y's.
+    pub fn released(&mut self, b: Button, source: usize, spot: Option<ClearSpot>, now: Instant) -> Option<Clear> {
+        let (at, from, armed) = self.armed?;
+        if b != Button::West || source != from {
+            return None;
+        }
+        self.armed = None;
+        if spot != Some(armed) {
+            return None;
+        }
+        Some(if now.saturating_duration_since(at) < CLEAR_HOLD { Clear::Facet } else { Clear::All })
+    }
+
+    /// Everything, once Y has been down for [`CLEAR_HOLD`] on the same spot, while it is still held (once per press).
+    pub fn due(&mut self, spot: Option<ClearSpot>, now: Instant) -> Option<Clear> {
+        let (at, _, armed) = self.armed?;
+        if spot != Some(armed) {
+            self.armed = None;
+            return None;
+        }
+        if now.saturating_duration_since(at) < CLEAR_HOLD {
+            return None;
+        }
+        self.armed = None;
+        Some(Clear::All)
+    }
+
+    /// When `due` will have something, for the loop's wake-up.
+    pub fn wake(&self) -> Option<Instant> {
+        self.armed.map(|(at, ..)| at + CLEAR_HOLD)
+    }
+
+    /// The page, the focus or the finger on the screen took over: this Y clears nothing.
+    pub fn disarm(&mut self) {
+        self.armed = None;
     }
 }
 
@@ -486,6 +603,351 @@ mod tests {
         assert_eq!(o.hints()[0], ("A", "Choose"));
         o.press(Button::Down);
         assert_eq!(o.press(CONFIRM), SheetOut::Pick(2));
+    }
+
+    /// A Lens with a pick in System and one in Family, the cursor on Family.
+    fn two_picks(ix: &Index) -> LensPage {
+        let mut p = LensPage::new(Lens::default(), None);
+        for b in [Button::Right, CONFIRM, Button::Left, Button::Down, Button::Right, CONFIRM, Button::Left] {
+            p.press(b, ix);
+        }
+        assert!(!p.lens.keys(Facet::System).is_empty() && !p.lens.keys(Facet::Family).is_empty());
+        assert_eq!(p.selected_facet(ix), Some(Facet::Family));
+        p
+    }
+
+    /// What the App does with an answer of `ClearKey` (`app_curator::lens_clear`).
+    fn clear(p: &mut LensPage, ix: &Index, what: Option<Clear>) {
+        match what {
+            Some(Clear::Facet) => {
+                p.press(Button::West, ix);
+            }
+            Some(Clear::All) => p.lens.clear_all(),
+            None => {}
+        }
+    }
+
+    const PAD: usize = 3;
+    const TAP: Duration = Duration::from_millis(120);
+
+    #[test]
+    fn a_tapped_y_clears_the_facet_and_a_held_y_every_filter_once() {
+        let (ix, t0) = (index(), Instant::now());
+        let mut k = ClearKey::default();
+        let mut p = two_picks(&ix);
+        let before = p.lens.clone();
+        assert!(k.pressed(Button::West, PAD, p.clear_spot(&ix), t0));
+        assert_eq!(k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD - Duration::from_millis(1)), None);
+        assert_eq!(p.lens, before, "nothing goes as Y goes down");
+        let what = k.released(Button::West, PAD, p.clear_spot(&ix), t0 + TAP);
+        assert_eq!(what, Some(Clear::Facet));
+        clear(&mut p, &ix, what);
+        assert!(p.lens.keys(Facet::Family).is_empty() && !p.lens.keys(Facet::System).is_empty(), "only the highlighted facet");
+        assert_eq!(k.released(Button::West, PAD, p.clear_spot(&ix), t0 + TAP), None, "one release, one clear");
+
+        let mut p = two_picks(&ix);
+        k.pressed(Button::West, PAD, p.clear_spot(&ix), t0);
+        assert_eq!(k.wake(), Some(t0 + CLEAR_HOLD));
+        let what = k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD);
+        assert_eq!(what, Some(Clear::All), "while Y is still down");
+        clear(&mut p, &ix, what);
+        assert!(p.lens.is_empty(), "every facet: {:?}", p.lens);
+        assert_eq!(k.wake(), None);
+        assert_eq!(k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD * 2), None, "once per press");
+        assert_eq!(k.released(Button::West, PAD, p.clear_spot(&ix), t0 + CLEAR_HOLD * 2), None, "letting go after the hold does nothing more");
+    }
+
+    #[test]
+    fn a_y_let_go_late_after_a_busy_frame_is_still_the_hold() {
+        let (ix, t0) = (index(), Instant::now());
+        let mut k = ClearKey::default();
+        let p = two_picks(&ix);
+        k.pressed(Button::West, PAD, p.clear_spot(&ix), t0);
+        assert_eq!(k.released(Button::West, PAD, p.clear_spot(&ix), t0 + CLEAR_HOLD), Some(Clear::All));
+        assert_eq!(k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD * 2), None);
+    }
+
+    #[test]
+    fn on_a_facet_without_picks_a_tap_changes_nothing_and_a_hold_clears_the_others() {
+        let (ix, t0) = (index(), Instant::now());
+        let mut k = ClearKey::default();
+        let mut p = two_picks(&ix);
+        p.press(Button::Down, &ix);
+        let before = p.lens.clone();
+        assert!(p.lens.keys(p.selected_facet(&ix).unwrap()).is_empty());
+        assert!(k.pressed(Button::West, PAD, p.clear_spot(&ix), t0));
+        let what = k.released(Button::West, PAD, p.clear_spot(&ix), t0 + TAP);
+        let mark = p.mark();
+        clear(&mut p, &ix, what);
+        assert_eq!((&p.lens, p.mark()), (&before, mark), "nothing to clear here, so nothing moves and nothing sounds");
+        k.pressed(Button::West, PAD, p.clear_spot(&ix), t0);
+        let what = k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD);
+        clear(&mut p, &ix, what);
+        assert!(p.lens.is_empty(), "{:?}", p.lens);
+    }
+
+    #[test]
+    fn with_nothing_picked_y_waits_for_nothing() {
+        let (ix, t0) = (index(), Instant::now());
+        let mut k = ClearKey::default();
+        let p = LensPage::new(Lens::default(), None);
+        assert_eq!(p.clear_spot(&ix), None);
+        assert!(!k.pressed(Button::West, PAD, p.clear_spot(&ix), t0));
+        assert_eq!((k.wake(), k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD), k.released(Button::West, PAD, p.clear_spot(&ix), t0 + CLEAR_HOLD)), (None, None, None));
+        // The picks went while Y was down (a sticker deleted from the web companion): no hold either.
+        let mut p = two_picks(&ix);
+        k.pressed(Button::West, PAD, p.clear_spot(&ix), t0);
+        p.lens.clear_all();
+        assert_eq!((k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD), k.wake()), (None, None));
+    }
+
+    #[test]
+    fn a_release_of_another_controller_is_not_this_y() {
+        let (ix, t0) = (index(), Instant::now());
+        let mut k = ClearKey::default();
+        let p = two_picks(&ix);
+        k.pressed(Button::West, PAD, p.clear_spot(&ix), t0);
+        assert_eq!(k.released(Button::West, PAD + 1, p.clear_spot(&ix), t0 + CLEAR_HOLD), None);
+        assert_eq!(k.released(Button::North, PAD, p.clear_spot(&ix), t0 + TAP), None);
+        assert_eq!(k.released(Button::West, PAD, p.clear_spot(&ix), t0 + TAP), Some(Clear::Facet), "its own release still counts");
+    }
+
+    #[test]
+    fn a_held_y_ends_with_any_other_input_and_with_the_spot_it_went_down_on() {
+        use crate::pad::Axis;
+        let (ix, t0) = (index(), Instant::now());
+        let p = two_picks(&ix);
+        let held = || {
+            let mut k = ClearKey::default();
+            assert!(k.pressed(Button::West, PAD, p.clear_spot(&ix), t0));
+            k
+        };
+        let ended = |mut k: ClearKey, why: &str| {
+            assert_eq!(k.wake(), None, "{why}");
+            assert_eq!(k.due(p.clear_spot(&ix), t0 + CLEAR_HOLD), None, "{why}");
+            assert_eq!(k.released(Button::West, PAD, p.clear_spot(&ix), t0 + TAP), None, "{why}");
+        };
+        for other in Button::ALL.into_iter().filter(|b| *b != Button::West) {
+            let mut k = held();
+            k.cancel_on_pad(&PadEvent::Button { source: PAD + 1, button: other, pressed: false });
+            assert!(k.wake().is_some(), "{other:?} let go is no new input");
+            k.cancel_on_pad(&PadEvent::Button { source: PAD + 1, button: other, pressed: true });
+            ended(k, other.label());
+            let mut k = held();
+            assert!(!k.pressed(other, PAD, p.clear_spot(&ix), t0 + TAP));
+            ended(k, other.label());
+        }
+        for axis in Axis::ALL {
+            let mut k = held();
+            k.cancel_on_pad(&PadEvent::Axis { source: PAD, axis, value: 0.12 });
+            assert!(k.wake().is_some(), "{axis:?}: a resting stick is no input");
+            k.cancel_on_pad(&PadEvent::Axis { source: PAD, axis, value: 0.9 });
+            ended(k, "stick or trigger");
+        }
+        let mut k = held();
+        k.cancel_on_pad(&PadEvent::Disconnected { source: PAD + 1 });
+        assert_eq!(k.wake(), Some(t0 + CLEAR_HOLD), "another controller gone is no input");
+        k.cancel_on_pad(&PadEvent::Disconnected { source: PAD });
+        ended(k, "its controller gone");
+        let mut k = held();
+        k.disarm();
+        ended(k, "touch, focus lost, suspended");
+
+        // Another facet, another shelf, a place the index moved, no Lens at all: neither its hold nor its release.
+        let (mut facet, mut shelf, mut moved) = (p.clone(), p.clone(), p.clone());
+        facet.press(Button::Up, &ix);
+        shelf.shelf = Some(1);
+        moved.facet = 40;
+        moved.clamp(&ix);
+        for (why, spot) in [("facet", facet.clear_spot(&ix)), ("shelf", shelf.clear_spot(&ix)), ("clamped", moved.clear_spot(&ix)), ("page left", None)] {
+            assert_ne!(spot, p.clear_spot(&ix), "{why}");
+            let mut k = held();
+            assert_eq!((k.due(spot, t0 + CLEAR_HOLD), k.wake()), (None, None), "{why}");
+            for after in [TAP, CLEAR_HOLD] {
+                let mut k = held();
+                assert_eq!((k.released(Button::West, PAD, spot, t0 + after), k.wake()), (None, None), "{why}");
+            }
+        }
+    }
+
+    /// The Lens with two picks behind the merged pad, as the App feeds it (`app_players::merge_pad`, `curator_button`,
+    /// `lens_clear_tick`).
+    struct Rig {
+        ix: Index,
+        page: LensPage,
+        key: ClearKey,
+        pad: PadState,
+        t0: Instant,
+        /// What was cleared, in order: a sound each.
+        cleared: Vec<Clear>,
+    }
+
+    const A: usize = 3;
+    const B: usize = 4;
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    impl Rig {
+        fn new() -> Rig {
+            let ix = index();
+            let mut pad = PadState::new(vec![]);
+            for (source, key) in [(A, "builtin"), (B, "bt:b")] {
+                let controller = crate::pad::Controller { key: key.into(), name: key.into(), gamepad: true, node: String::new() };
+                pad.merge(PadEvent::Connected { source, controller });
+            }
+            Rig { page: two_picks(&ix), key: ClearKey::default(), pad, t0: Instant::now(), cleared: vec![], ix }
+        }
+
+        fn feed(&mut self, at: u64, ev: PadEvent) {
+            if matches!(ev, PadEvent::Disconnected { .. }) {
+                self.key.cancel_on_pad(&ev);
+            }
+            for e in self.key.merge(&mut self.pad, ev) {
+                self.key.cancel_on_pad(&e);
+                let PadEvent::Button { source, button, pressed } = e else { continue };
+                let (spot, now) = (self.page.clear_spot(&self.ix), self.t0 + MS(at));
+                if pressed {
+                    self.key.pressed(button, source, spot, now);
+                } else {
+                    let what = self.key.released(button, source, spot, now);
+                    self.clear(what);
+                }
+            }
+        }
+
+        fn y(&mut self, at: u64, source: usize, pressed: bool) {
+            self.feed(at, PadEvent::Button { source, button: Button::West, pressed });
+        }
+
+        fn tick(&mut self, at: u64) {
+            let what = self.key.due(self.page.clear_spot(&self.ix), self.t0 + MS(at));
+            self.clear(what);
+        }
+
+        fn clear(&mut self, what: Option<Clear>) {
+            clear(&mut self.page, &self.ix, what);
+            self.cleared.extend(what);
+        }
+
+        /// The picks left in System and in Family, the facet under the cursor.
+        fn left(&self) -> (usize, usize) {
+            (self.page.lens.keys(Facet::System).len(), self.page.lens.keys(Facet::Family).len())
+        }
+    }
+
+    #[test]
+    fn two_short_presses_of_two_controllers_are_no_hold() {
+        for tick in [true, false] {
+            let mut r = Rig::new();
+            r.y(0, A, true);
+            r.y(250, B, true);
+            r.y(300, A, false);
+            assert_eq!((r.cleared.as_slice(), r.left()), (&[Clear::Facet][..], (1, 0)), "A's tap, as A lets go; ticked: {tick}");
+            assert_eq!(r.key.wake(), None, "B's Y waits for nothing");
+            assert!(r.pad.is_pressed(Button::West), "for everything else Y is down while B holds it");
+            if tick {
+                r.tick(500);
+            }
+            r.y(550, B, false);
+            assert_eq!((r.cleared.as_slice(), r.left()), (&[Clear::Facet][..], (1, 0)), "once, ticked: {tick}");
+            assert!(!r.pad.is_pressed(Button::West));
+            // The next press is one of its own.
+            r.y(600, B, true);
+            r.tick(1100);
+            assert_eq!((r.cleared.as_slice(), r.left()), (&[Clear::Facet, Clear::All][..], (0, 0)));
+        }
+    }
+
+    #[test]
+    fn another_controllers_y_let_go_first_changes_nothing_for_the_one_that_began() {
+        for (up, tick, want, left) in [(400, false, Clear::Facet, (1, 0)), (550, false, Clear::All, (0, 0)), (550, true, Clear::All, (0, 0))] {
+            let mut r = Rig::new();
+            r.y(0, A, true);
+            r.y(250, B, true);
+            r.y(300, B, false);
+            assert_eq!((r.cleared.len(), r.left()), (0, (1, 1)), "A still holds");
+            assert_eq!(r.key.wake(), Some(r.t0 + CLEAR_HOLD), "from A's press");
+            if tick {
+                r.tick(500);
+            }
+            r.y(up, A, false);
+            assert_eq!((r.cleared.as_slice(), r.left()), (&[want][..], left), "A up at {up}, ticked: {tick}");
+        }
+    }
+
+    /// The reader's own order for a controller that is pulled with Y down (`pad::Held::disconnect`), through the Button layout
+    /// and the merged pad: the picks stay, whether that is handled before the hold is due or after.
+    #[test]
+    fn a_controller_pulled_with_y_down_clears_nothing_in_either_layout() {
+        use crate::button_layout::{ButtonLayout, Remap};
+        use crate::pad::Held;
+        for (layout, physical) in [(ButtonLayout::Nintendo, Button::West), (ButtonLayout::Xbox, Button::North)] {
+            for at in [100, 700] {
+                let (mut r, mut held, mut remap) = (Rig::new(), Held::default(), Remap::default());
+                let down = PadEvent::Button { source: A, button: physical, pressed: true };
+                held.observe(&down);
+                r.feed(0, remap.event_with(layout, down));
+                assert!(r.key.wake().is_some(), "{layout:?}: Y waits");
+                for ev in held.disconnect(A) {
+                    r.feed(at, remap.event_with(layout, ev));
+                }
+                r.tick(at + 1);
+                r.tick(at + 1000);
+                assert_eq!((r.cleared.len(), r.left(), r.key.wake()), (0, (1, 1), None), "{layout:?}, pulled at {at} ms");
+                assert!(!r.pad.is_pressed(Button::West), "{layout:?}: nothing stays down");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_y_goes_on_when_another_controller_is_pulled_and_ends_with_its_own() {
+        let gone = |source| PadEvent::Disconnected { source };
+        // B idle, or with a Y of its own down.
+        for b_holds in [false, true] {
+            for (up, want) in [(Some(300), Clear::Facet), (None, Clear::All)] {
+                let mut r = Rig::new();
+                r.y(0, A, true);
+                if b_holds {
+                    r.y(100, B, true);
+                }
+                r.feed(200, gone(B));
+                match up {
+                    Some(at) => r.y(at, A, false),
+                    None => r.tick(500),
+                }
+                assert_eq!(r.cleared, [want], "B holds: {b_holds}");
+            }
+            let mut r = Rig::new();
+            r.y(0, A, true);
+            if b_holds {
+                r.y(100, B, true);
+            }
+            r.feed(200, gone(A));
+            r.tick(500);
+            r.y(550, B, false);
+            assert_eq!((r.cleared.len(), r.left()), (0, (1, 1)), "its own controller; B holds: {b_holds}");
+        }
+        // A press of another button on B still ends it.
+        let mut r = Rig::new();
+        r.y(0, A, true);
+        r.feed(100, PadEvent::Button { source: B, button: Button::L2, pressed: true });
+        r.tick(500);
+        r.y(550, A, false);
+        assert_eq!((r.cleared.len(), r.left()), (0, (1, 1)));
+    }
+
+    /// Android's key events name their device: with a number each (`android_pads::Sources`) two controllers are two there too.
+    #[test]
+    fn android_devices_with_numbers_of_their_own_tell_whose_y_was_let_go() {
+        let mut numbers = crate::android_pads::Sources::default();
+        let (a, b) = ("device 7", "device 12");
+        let mut r = Rig::new();
+        for (at, device, pressed) in [(0, a, true), (250, b, true), (300, b, false)] {
+            let source = numbers.of(device);
+            r.y(at, source, pressed);
+        }
+        assert_eq!((r.cleared.len(), r.left()), (0, (1, 1)), "B let go, A still holds");
+        r.tick(500);
+        assert_eq!(r.cleared, [Clear::All]);
     }
 
     #[test]

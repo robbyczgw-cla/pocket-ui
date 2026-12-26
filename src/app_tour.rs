@@ -257,7 +257,7 @@ impl App {
     /// Called as the loop goes idle: once per run, on the shelf with nothing over it (not over a game that On start
     /// continued, not over Settings), notes this version and shows its new cards if it has any.
     pub(crate) fn tour_tick(&mut self) {
-        if self.tour.checked || !self.drew_first || !self.onboarded || self.kids_live() {
+        if self.tour.checked || !self.start_work.settled() || !self.onboarded || self.kids_live() {
             return;
         }
         // The shelf with nothing over it (`app_where`), and no game starting from it.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end verification of deploy/baseos scripts and hwroot shims under a mock rootfs."""
+import contextlib
 import hashlib
 import json
 import os
@@ -16,6 +17,9 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proc_group import end_all, is_running, spawn_group
 
 ROOT = Path(__file__).resolve().parent.parent
 # BaseOS runs every script with BusyBox ash (v1.36.1). ASH=True runs the start tests through the computer's BusyBox sh
@@ -841,21 +845,21 @@ exit 0
                 (run_dir / "pocket-ui.pid").write_text(f"{ui.pid}\n", encoding="utf-8")
                 if not switch_dir_ok:
                     (run_dir / "hdmi-switch.tmp").mkdir()  # the request cannot be written, as on a full /tmp
-                t = subprocess.Popen([systemctl, "suspend"], env=env_wake)
-                if later is not None:
-                    time.sleep(0.1)
-                    (extcon / "state").write_text(later + "\n", encoding="utf-8")
-                t.wait(timeout=10)
-                try:
-                    ui.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    pass
-                stopped = ui.poll() is not None
-                asked = ""
-                f = run_dir / "hdmi-switch"
-                if f.is_file():
-                    asked = f.read_text(encoding="utf-8").strip()
-                return stopped, asked
+                with spawn_group([systemctl, "suspend"], env=env_wake) as t:
+                    if later is not None:
+                        time.sleep(0.1)
+                        (extcon / "state").write_text(later + "\n", encoding="utf-8")
+                    t.wait(timeout=10)
+                    try:
+                        ui.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    stopped = ui.poll() is not None
+                    asked = ""
+                    f = run_dir / "hdmi-switch"
+                    if f.is_file():
+                        asked = f.read_text(encoding="utf-8").strip()
+                    return stopped, asked
             finally:
                 if ui.poll() is None:
                     ui.kill()
@@ -1681,9 +1685,115 @@ def wait_until(check, secs: float) -> bool:
     return check()
 
 
+@contextlib.contextmanager
+def _usr1_client(mark: Path):
+    """Stands in for a running udhcpc: SIGUSR1 leaves `mark` and ends it. Its `sleep` goes with it."""
+    ready = mark.with_name(mark.name + "-ready")
+    ready.unlink(missing_ok=True)
+    with spawn_group(["/bin/sh", "-c", f'trap "touch {mark}; exit 0" USR1; sleep 10 & touch {ready}; wait $!']) as proc:
+        assert wait_until(ready.exists, 10), "the stand-in never came up"
+        yield proc
+
+
+def _end_own(tag: str) -> None:
+    end_all(lambda: [int(line.split(":")[0]) for line in own_processes(tag)])
+
+
+def _stop_and_end(stop, tag: str) -> None:
+    """Asks a service to stop and ends what is left of it, also when the stop fails or hangs."""
+    try:
+        stop()
+    finally:
+        _end_own(tag)
+
+
+@contextlib.contextmanager
+def _file_says(path: Path, data: bytes):
+    """`path` holds `data` for the block, then again what it held before, also after a failed check."""
+    before = path.read_bytes()
+    path.write_bytes(data)
+    try:
+        yield
+    finally:
+        path.write_bytes(before)
+
+
+def _kill_once(cmd: list, env: dict, reached) -> None:
+    """Starts a program and ends its whole group with SIGKILL once `reached` says so; it is gone also when that never comes."""
+    with spawn_group(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+        assert wait_until(reached, 10), "it never got there"
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait(timeout=5)
+
+
+def test_a_failing_step_leaves_nothing_behind() -> None:
+    """The stand-ins above when a check fails or a service hangs: no process runs on into the next test, and a service's pid file
+    names the service again, so it can still be stopped."""
+    with tempfile.TemporaryDirectory(prefix="baseos-cleanup-") as td:
+        tmp = Path(td)
+
+        def children(pid: int) -> list:
+            return [int(p) for p in Path("/proc", str(pid), "task", str(pid), "children").read_text().split()]
+
+        # The udhcpc stand-in ends by its signal, or a check fails while it still waits: its `sleep` never stays.
+        for signalled in (True, False):
+            left = []
+            try:
+                with _usr1_client(tmp / "usr1") as p:
+                    left = children(p.pid)
+                    assert left, "no child to leave behind"
+                    if signalled:
+                        p.send_signal(signal.SIGUSR1)
+                        assert p.wait(timeout=5) == 0 and (tmp / "usr1").exists()
+                    raise InterruptedError
+            except InterruptedError:
+                pass
+            still = [x for x in left if is_running(x)]
+            end_all(lambda: [x for x in still if is_running(x)])
+            assert not still, (signalled, "the stand-in's sleep runs on")
+
+        # A program that never gets where it should be killed.
+        make_exec(tmp / "stuck", f'#!/bin/sh\nsleep 60 &\necho $! >"{tmp}/stuck.child"\nwait\n')
+        real, polls = wait_until, []
+        try:
+            globals()["wait_until"] = lambda check, secs: real(lambda: polls.append(1) or check(), 0.5)
+            _kill_once([str(tmp / "stuck")], dict(os.environ), lambda: False)
+        except AssertionError as e:
+            assert "never got there" in str(e), e
+        else:
+            raise AssertionError("a step that never came must fail the test")
+        finally:
+            globals()["wait_until"] = real
+        child = int((tmp / "stuck.child").read_text())
+        ran_on = is_running(child)
+        end_all(lambda: [child] if is_running(child) else [])
+        assert not ran_on, "its child runs on"
+
+        # A stop that hangs until its time is up.
+        make_exec(tmp / "service", "#!/bin/sh\nwhile :; do sleep 0.05; done\n")
+        with spawn_group([str(tmp / "service")]) as service:
+            try:
+                _stop_and_end(lambda: subprocess.run(["sleep", "5"], timeout=0.2), str(tmp))
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                raise AssertionError("the stop that hangs is reported")
+            assert wait_until(lambda: not is_running(service.pid), 1), "the service runs on after a stop that hangs"
+
+        # A check that fails while the pid file names another process.
+        pid_file = tmp / "service.pid"
+        pid_file.write_bytes(b"4242")
+        try:
+            with _file_says(pid_file, b"999999"):
+                assert pid_file.read_bytes() == b"999999"
+                raise InterruptedError
+        except InterruptedError:
+            pass
+        assert pid_file.read_bytes() == b"4242", "the service's own pid is back"
+
+
 def test_bluetooth_service_headset_sleep_and_stop() -> None:
-    shells = [["/bin/sh"]] + ([[shutil.which("busybox"), "sh"]] if shutil.which("busybox") else [])
-    for shell in shells:
+    for shell in _shells():
         with tempfile.TemporaryDirectory(prefix="baseos-bt-") as td:
             tmp = Path(td)
             log = tmp / "calls.log"
@@ -1723,8 +1833,8 @@ case "$1" in
   --agent) while IFS= read -r l; do [ "$l" = default-agent ] && echo "Default agent request successful"; done; exit 0 ;;
   power) if [ -e "{tmp}/blocked" ]; then echo "Failed to set power on: org.bluez.Error.Blocked"; else echo "Changing power $2 succeeded"; fi ;;
   show) if [ -e "{tmp}/blocked" ]; then echo "Powered: no"; else echo "Powered: yes"; fi ;;
-  devices) [ -e "{tmp}/connected" ] && echo "Device AA:BB:CC:DD:EE:FF Phones" ;;
-  info) printf 'Device %s\\n\\tConnected: yes\\n\\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)\\n' "$2" ;;
+  devices) [ -e "{tmp}/connected" ] && printf "Device 00:00:5E:00:53:01 Pad\\nDevice AA:BB:CC:DD:EE:FF Phones$(cat "{tmp}/connected")" ;;
+  info) [ "$2" = AA:BB:CC:DD:EE:FF ] && printf 'Device %s\\n\\tConnected: yes\\n\\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)\\n' "$2" ;;
   connect) echo "Connection successful" ;;
 esac
 exit 0
@@ -1800,17 +1910,17 @@ exit 0
                 assert bt("start").returncode == 0 and calls().count("BLUETOOTHD -n") == 1
                 # Headphones connect: the sound goes to them (route file) and their volume follows the player's.
                 (tmp / "hci0:256").mkdir()
-                (tmp / "connected").write_text("", encoding="utf-8")
+                (tmp / "connected").write_text("\\n", encoding="utf-8")
                 route = run / "bt-audio"
                 assert wait_until(lambda: route.exists() and route.read_text().strip() == "AA:BB:CC:DD:EE:FF", 10), calls()
                 assert wait_until(lambda: "VOLUME bt" in calls(), 5), calls()
                 assert bt("audio").stdout.strip() == "AA:BB:CC:DD:EE:FF"
                 assert "sound to the headphones AA:BB:CC:DD:EE:FF" in card_log()
-                # They disconnect: back to the speaker.
+                # They disconnect: back to the speaker. And again, with bluetoothctl's answer cut off before its last newline.
                 (tmp / "connected").unlink()
                 assert wait_until(lambda: not route.exists(), 10)
                 (tmp / "connected").write_text("", encoding="utf-8")
-                assert wait_until(route.exists, 10)
+                assert wait_until(route.exists, 10), "the headset on an unfinished last line"
 
                 # Sleep: everything down, the chip powered off, "on" kept and the headset asked back afterwards.
                 res = bt("sleep")
@@ -1923,12 +2033,7 @@ exit 0
                     bystander.kill()
                     bystander.wait()
             finally:
-                bt("stop")
-                for line in own_processes(str(tmp)):
-                    try:
-                        os.kill(int(line.split(":")[0]), signal.SIGKILL)
-                    except OSError:
-                        pass
+                _stop_and_end(lambda: bt("stop"), str(tmp))
 
 
 def test_required_mounts_stop_before_the_ui_and_a_clean_restart_keeps_saves() -> None:
@@ -2804,20 +2909,13 @@ exit 0
             # connection up with an already-running udhcpc sends SIGUSR1 immediately!
             usr1_mark = wdir / "got-usr1"
             usr1_mark.unlink(missing_ok=True)
-            sleeper = subprocess.Popen(
-                ["/bin/sh", "-c", f'trap "touch {usr1_mark}; exit 0" USR1; sleep 10 & wait $!']
-            )
-            try:
-                time.sleep(0.1)
+            with _usr1_client(usr1_mark) as sleeper:
                 uenv = dict(wenv, MOCK_UDHCPC_PID=str(sleeper.pid))
                 wpa_state_file.write_text("DISCONNECTED\n", encoding="utf-8")
                 lease.write_text("", encoding="utf-8")  # the running client renews the address it has
                 res = subprocess.run([*shell, nmcli, "-w", "5", "connection", "up", "uuid", "baseos-net-0"], env=uenv, capture_output=True, text=True, timeout=15)
                 assert res.returncode == 0, (shell, res)
                 assert wait_until(usr1_mark.exists, 20), "nmcli connection up must send SIGUSR1 to running udhcpc"
-            finally:
-                sleeper.terminate()
-                sleeper.wait(timeout=5)
 
             # wifictl disable stops Avahi mDNS cleanly
             wlog.write_text("", encoding="utf-8")
@@ -3504,10 +3602,9 @@ exit 0
             def busy() -> bool:
                 return subprocess.run([*shell, suspend, "busy"], env=env, timeout=10).returncode == 0
 
+            # Whatever a check here leaves running, the helper in its own session too, ends with its block.
             hang.write_text("", encoding="utf-8")
-            p = subprocess.Popen([*shell, suspend], env=env, start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
+            with spawn_group([*shell, suspend], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
                 assert wait_until(lambda: hw_log.exists() and "ALSA store" in hw_log.read_text(), 10), "suspend never reached alsactl"
                 # A second suspend meanwhile is refused (one at a time).
                 r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=10)
@@ -3517,68 +3614,59 @@ exit 0
                 assert wait_until(escaped.exists, 5)
                 # The kernel let the lock go with the killed shell; the helper left running never had it.
                 assert not busy(), (shell, "a killed suspend must not keep the lock (HDMI watcher would wait forever)")
-                os.kill(int(escaped.read_text().strip()), signal.SIGKILL)
-                escaped.unlink()
-                hang.unlink()
-                power_state.write_text("freeze mem\n", encoding="utf-8")
-                r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
-                assert r.returncode == 0, (shell, r.returncode, r.stderr)
-                assert power_state.read_text(encoding="utf-8").strip() == "mem", "the next suspend sleeps again"
-                assert not busy()
-                # The HDMI watcher's question: busy while a suspend holds the lock, free once it is killed.
-                hang.write_text("", encoding="utf-8")
-                hw_log.write_text("", encoding="utf-8")
-                power_state.write_text("freeze mem\n", encoding="utf-8")
-                p = subprocess.Popen([*shell, suspend], env=env, start_new_session=True,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            escaped.unlink()
+            hang.unlink()
+            power_state.write_text("freeze mem\n", encoding="utf-8")
+            r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
+            assert r.returncode == 0, (shell, r.returncode, r.stderr)
+            assert power_state.read_text(encoding="utf-8").strip() == "mem", "the next suspend sleeps again"
+            assert not busy()
+            # The HDMI watcher's question: busy while a suspend holds the lock, free once it is killed.
+            hang.write_text("", encoding="utf-8")
+            hw_log.write_text("", encoding="utf-8")
+            power_state.write_text("freeze mem\n", encoding="utf-8")
+            with spawn_group([*shell, suspend], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
                 assert wait_until(lambda: "ALSA store" in hw_log.read_text() and escaped.exists(), 10)
                 assert busy(), (shell, "a suspend under way holds the lock")
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait(timeout=5)
                 assert not busy(), shell
-            finally:
-                if p.poll() is None:
-                    os.killpg(p.pid, signal.SIGKILL)
-                    p.wait()
-                if escaped.exists():
-                    try:
-                        os.kill(int(escaped.read_text().strip()), signal.SIGKILL)
-                    except (ProcessLookupError, ValueError):
-                        pass
 
-        # The radios of a wake come back in the background; a newer suspend (its number published, its own note of the
-        # radios) makes that job stand down before its next step: it neither starts Bluetooth nor drops the new note.
-        with tempfile.TemporaryDirectory(prefix="baseos-sgen-") as td:
-            tmp = Path(td)
-            env, power_state, hw_log = _suspend_env(tmp, shell)
-            make_exec(tmp / "alsactl", f'#!/bin/sh\necho "ALSA $*" >>"{hw_log}"\n[ "$1" = store ] && : >"$3"\nexit 0\n')
-            make_exec(tmp / "pidof", "#!/bin/sh\n[ \"$1\" = wpa_supplicant ]\n")
-            make_exec(tmp / "ifconfig", f'#!/bin/sh\necho "IFCONFIG $*" >>"{hw_log}"\n[ "$2" = up ] && sleep 1\nexit 0\n')
-            make_exec(tmp / "bt", f'#!/bin/sh\necho "BT $*" >>"{hw_log}"\n[ "$1" = status ] && exit 0\nexit 0\n')
-            for name in ("systemctl", "killall"):
-                make_exec(tmp / name, "#!/bin/sh\nexit 0\n")
-            env.update(BASEOS_ALSACTL=str(tmp / "alsactl"), BASEOS_PIDOF=str(tmp / "pidof"),
-                       BASEOS_IFCONFIG=str(tmp / "ifconfig"), BASEOS_BT_SERVICE=str(tmp / "bt"),
-                       BASEOS_SYSTEMCTL=str(tmp / "systemctl"), BASEOS_KILLALL=str(tmp / "killall"))
-            run_dir = Path(env["BASEOS_RUN"])
-            r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
-            assert r.returncode == 0, (shell, r.stderr)
-            want = run_dir / "restore-radios.want"
-            assert {"wifi=1", "bt=1"} <= set(want.read_text(encoding="utf-8").split()), "the wake's radios are noted before the lock goes"
-            assert wait_until(lambda: "IFCONFIG wlan0 up" in hw_log.read_text(), 5)
-            gen = run_dir / "restore-radios.gen"
-            n = int(gen.read_text().strip()) if gen.exists() else 0
-            # What a newer suspend publishes while this job still waits on the interface.
-            gen.write_text(f"{n + 1}\n", encoding="utf-8")
-            want.write_text("wifi=1\nbt=1\n", encoding="utf-8")
-            time.sleep(2.0)
-            assert "BT start" not in hw_log.read_text(), (shell, hw_log.read_text())
-            assert want.exists(), "an older wake's job never drops a newer suspend's note"
-            # The job of the newest wake does its work and drops its own note.
-            r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
-            assert r.returncode == 0, (shell, r.stderr)
-            assert wait_until(lambda: "BT start" in hw_log.read_text(), 8), hw_log.read_text()
-            assert wait_until(lambda: not want.exists(), 5)
+        # The radios of a wake come back in the background; a newer suspend (its number published, with or without a
+        # trailing newline, plus its own note of the radios) makes that job stand down before its next step: it neither
+        # starts Bluetooth nor drops the new note.
+        for gen_end in ("\n", ""):
+            with tempfile.TemporaryDirectory(prefix="baseos-sgen-") as td:
+                tmp = Path(td)
+                env, power_state, hw_log = _suspend_env(tmp, shell)
+                make_exec(tmp / "alsactl", f'#!/bin/sh\necho "ALSA $*" >>"{hw_log}"\n[ "$1" = store ] && : >"$3"\nexit 0\n')
+                make_exec(tmp / "pidof", "#!/bin/sh\n[ \"$1\" = wpa_supplicant ]\n")
+                make_exec(tmp / "ifconfig", f'#!/bin/sh\necho "IFCONFIG $*" >>"{hw_log}"\n[ "$2" = up ] && sleep 1\nexit 0\n')
+                make_exec(tmp / "bt", f'#!/bin/sh\necho "BT $*" >>"{hw_log}"\n[ "$1" = status ] && exit 0\nexit 0\n')
+                for name in ("systemctl", "killall"):
+                    make_exec(tmp / name, "#!/bin/sh\nexit 0\n")
+                env.update(BASEOS_ALSACTL=str(tmp / "alsactl"), BASEOS_PIDOF=str(tmp / "pidof"),
+                           BASEOS_IFCONFIG=str(tmp / "ifconfig"), BASEOS_BT_SERVICE=str(tmp / "bt"),
+                           BASEOS_SYSTEMCTL=str(tmp / "systemctl"), BASEOS_KILLALL=str(tmp / "killall"))
+                run_dir = Path(env["BASEOS_RUN"])
+                r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
+                assert r.returncode == 0, (shell, r.stderr)
+                want = run_dir / "restore-radios.want"
+                assert {"wifi=1", "bt=1"} <= set(want.read_text(encoding="utf-8").split()), "the wake's radios are noted before the lock goes"
+                assert wait_until(lambda: "IFCONFIG wlan0 up" in hw_log.read_text(), 5)
+                gen = run_dir / "restore-radios.gen"
+                n = int(gen.read_text().strip()) if gen.exists() else 0
+                # What a newer suspend publishes while this job still waits on the interface.
+                gen.write_text(f"{n + 1}{gen_end}", encoding="utf-8")
+                want.write_text("wifi=1\nbt=1\n", encoding="utf-8")
+                time.sleep(2.0)
+                assert "BT start" not in hw_log.read_text(), (shell, repr(gen_end), hw_log.read_text())
+                assert want.exists(), (shell, repr(gen_end), "an older wake's job never drops a newer suspend's note")
+                # The job of the newest wake does its work and drops its own note.
+                r = subprocess.run([*shell, suspend], env=env, capture_output=True, text=True, timeout=20)
+                assert r.returncode == 0, (shell, r.stderr)
+                assert wait_until(lambda: "BT start" in hw_log.read_text(), 8), hw_log.read_text()
+                assert wait_until(lambda: not want.exists(), 5)
 
 
 def _radio_mocks(tmp: Path, env: dict, hw_log: Path) -> None:
@@ -3641,13 +3729,7 @@ def test_suspend_killed_on_its_way_down_is_recovered() -> None:
                     # The mixer of an earlier sleep must not come back as this one's.
                     (run_dir / "mixer.1.state").write_text("old\n", encoding="utf-8")
                     (tmp / f"{hang}-hangs").write_text("", encoding="utf-8")
-                    p = subprocess.Popen([*shell, suspend], env=env, start_new_session=True,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    try:
-                        assert wait_until(lambda: any(c.startswith(reached) for c in calls()), 10), (case, calls())
-                    finally:
-                        os.killpg(p.pid, signal.SIGKILL)
-                        p.wait(timeout=5)
+                    _kill_once([*shell, suspend], env, lambda: any(c.startswith(reached) for c in calls()))
                     (tmp / f"{hang}-hangs").unlink()
                     assert (value("blank"), value("led"), value("mcu")) == ("1", "0", "0"), (case, "dark, as the kill left it")
                     assert note.exists() and value("state") == "freeze mem", case
@@ -3688,24 +3770,6 @@ def _card_is_back(path: Path) -> None:
     os.close(fd)
 
 
-def _end_own(tag: str) -> None:
-    for line in own_processes(tag):
-        try:
-            os.kill(int(line.split(":")[0]), signal.SIGKILL)
-        except OSError:
-            pass
-
-
-def _kill_going_down(shell: list, suspend: str, env: dict, reached) -> None:
-    """Starts a suspend and ends its whole group with SIGKILL once `reached` says so."""
-    p = subprocess.Popen([*shell, suspend], env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        assert wait_until(reached, 10), "the suspend never got there"
-    finally:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.wait(timeout=5)
-
-
 def test_recovery_brings_the_screen_back_while_the_card_hangs() -> None:
     """The log is on the card, and a card that hangs is one reason a sleep is stopped: the recovery lights the screen first, and
     lights, sound and radios come back too, without waiting for a line in the log or for the lock."""
@@ -3721,7 +3785,7 @@ def test_recovery_brings_the_screen_back_while_the_card_hangs() -> None:
                 return hw_log.read_text(encoding="utf-8").splitlines() if hw_log.exists() else []
 
             (tmp / "bt-hangs").write_text("", encoding="utf-8")
-            _kill_going_down(shell, suspend, env, lambda: "BT sleep" in calls())
+            _kill_once([*shell, suspend], env, lambda: "BT sleep" in calls())
             (tmp / "bt-hangs").unlink()
             assert (tmp / "blank").read_text().strip() == "1", shell
             _card_that_hangs(Path(env["BASEOS_LOG"]))
@@ -3730,13 +3794,13 @@ def test_recovery_brings_the_screen_back_while_the_card_hangs() -> None:
             holder = subprocess.Popen(["flock", str(run_dir / "suspend.flock"), "sleep", "30"], start_new_session=True)
             try:
                 assert wait_until(lambda: subprocess.run([*shell, suspend, "busy"], env=env).returncode == 0, 5)
-                p = subprocess.Popen([*shell, suspend, "--recover"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                assert wait_until(lambda: calls()[:1] == ["HW bl-set 88"], 2), (shell, "the screen comes first", calls())
-                assert (tmp / "blank").read_text().strip() == "0", shell
-                assert p.wait(timeout=10) == 0, shell
-                assert ((tmp / "led").read_text().strip(), (tmp / "mcu").read_text().strip()) == ("1", "1"), shell
-                assert wait_until(lambda: "BT start" in calls() and "IFCONFIG wlan0 up" in calls(), 5), (shell, calls())
-                assert power_state.read_text(encoding="utf-8").strip() == "freeze mem", shell
+                with spawn_group([*shell, suspend, "--recover"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                    assert wait_until(lambda: calls()[:1] == ["HW bl-set 88"], 2), (shell, "the screen comes first", calls())
+                    assert (tmp / "blank").read_text().strip() == "0", shell
+                    assert p.wait(timeout=10) == 0, shell
+                    assert ((tmp / "led").read_text().strip(), (tmp / "mcu").read_text().strip()) == ("1", "1"), shell
+                    assert wait_until(lambda: "BT start" in calls() and "IFCONFIG wlan0 up" in calls(), 5), (shell, calls())
+                    assert power_state.read_text(encoding="utf-8").strip() == "freeze mem", shell
             finally:
                 os.killpg(holder.pid, signal.SIGKILL)
                 holder.wait()
@@ -3824,19 +3888,27 @@ def test_radios_are_never_lost_between_two_sleeps() -> None:
             power_state.write_text("freeze mem\n", encoding="utf-8")
             (tmp / "alsa-hangs").write_text("", encoding="utf-8")
             hw_log.write_text("", encoding="utf-8")
-            _kill_going_down(shell, suspend, env, lambda: any(c.startswith("ALSA store") for c in calls()))
+            _kill_once([*shell, suspend], env, lambda: any(c.startswith("ALSA store") for c in calls()))
             (tmp / "alsa-hangs").unlink()
             assert {"wifi=1", "bt=1"} <= set(note.read_text(encoding="utf-8").split()), (shell, note.read_text())
             hw_log.write_text("", encoding="utf-8")
             assert subprocess.run([*shell, suspend, "--recover"], env=env, timeout=20).returncode == 0
             assert wait_until(lambda: "BT start" in calls() and "IFCONFIG wlan0 up" in calls(), 8), (shell, calls())
             assert wait_until(lambda: not want.exists(), 5), shell
-            # Killed with the screen on again and before the radios' job started: only they are missing.
-            want.write_text("wifi=1\nbt=1\n", encoding="utf-8")
+            # Killed with the screen on again and before the radios' job started: only they are missing. The last line of a note
+            # counts without its newline too.
+            for end in ("\n", ""):
+                want.write_text(f"wifi=1\nbt=1{end}", encoding="utf-8")
+                hw_log.write_text("", encoding="utf-8")
+                assert subprocess.run([*shell, suspend, "--recover"], env=env, timeout=20).returncode == 0
+                assert wait_until(lambda: "BT start" in calls(), 8), (shell, repr(end), calls())
+                assert not any(c.startswith("HW ") for c in calls()), (shell, "the screen is left alone", calls())
+                _end_own(str(tmp))
+            want.unlink(missing_ok=True)
+            note.write_text("bl=88\nled=1\nmcu=1\nhdmi=0\nwifi=0\nbt=1", encoding="utf-8")
             hw_log.write_text("", encoding="utf-8")
             assert subprocess.run([*shell, suspend, "--recover"], env=env, timeout=20).returncode == 0
-            assert wait_until(lambda: "BT start" in calls(), 8), (shell, calls())
-            assert not any(c.startswith("HW ") for c in calls()), (shell, "the screen is left alone", calls())
+            assert wait_until(lambda: "BT start" in calls(), 8), (shell, "the note's unfinished last line", calls())
             _end_own(str(tmp))
 
             # If publishing the generation file fails, normal suspend must abort before teardown,
@@ -3970,21 +4042,13 @@ def test_bluetooth_goes_down_fast_and_a_start_right_after_waits_for_it() -> None
                 # The sleep is killed while bluetoothd takes its time, and the recovery starts Bluetooth at once.
                 assert bt("start") == 0, shell
                 (tmp / "slow-end").write_text("", encoding="utf-8")
-                p = subprocess.Popen([str(svc), "sleep"], env=env, start_new_session=True)
-                assert wait_until((tmp / "run" / "bluetooth" / "stopping").exists, 5), shell
-                os.killpg(p.pid, signal.SIGKILL)
-                p.wait(timeout=5)
+                _kill_once([str(svc), "sleep"], env, (tmp / "run" / "bluetooth" / "stopping").exists)
                 assert bt("start") == 0, shell
                 (tmp / "slow-end").unlink()
                 time.sleep(1.5)
                 assert bt("status") == 0, (shell, "the start took the service that was ending for its own")
             finally:
-                bt("stop")
-                for line in own_processes(str(tmp)):
-                    try:
-                        os.kill(int(line.split(":")[0]), signal.SIGKILL)
-                    except OSError:
-                        pass
+                _stop_and_end(lambda: bt("stop"), str(tmp))
 
 
 def test_power_off_and_a_bluetooth_start_never_overlap() -> None:
@@ -4440,30 +4504,30 @@ def test_p0_wifi_off_holds_after_a_late_radio(cases: "set | None" = None) -> Non
             if case(1):
                 # 1. Booted with Wi-Fi off, the radio appears late and unblocked: it is blocked and kept down.
                 reset(off=True)
-                p = subprocess.Popen([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(0.6)
-                (net / "wlan0").mkdir()
-                p.wait(timeout=20)
+                with spawn_group([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                    time.sleep(0.6)
+                    (net / "wlan0").mkdir()
+                    p.wait(timeout=20)
                 assert (rfk / "soft").read_text().strip() == "1", (shell, "late radio with Wi-Fi off must be blocked", text())
                 assert "IFCONFIG wlan0 down" in text() and "WPA_START" not in text(), text()
             if case(2):
                 # 2. Off while boot waits for the radio: boot reads the choice again and keeps it off.
                 reset(off=False)
-                p = subprocess.Popen([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(0.4)
-                assert subprocess.run([*shell, wifictl, "disable"], env=env, timeout=10).returncode == 0
-                (rfk / "soft").write_text("0\n", encoding="utf-8")  # BaseOS's own start unblocks it again
-                (net / "wlan0").mkdir()
-                p.wait(timeout=20)
+                with spawn_group([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                    time.sleep(0.4)
+                    assert subprocess.run([*shell, wifictl, "disable"], env=env, timeout=10).returncode == 0
+                    (rfk / "soft").write_text("0\n", encoding="utf-8")  # BaseOS's own start unblocks it again
+                    (net / "wlan0").mkdir()
+                    p.wait(timeout=20)
                 assert (rfk / "soft").read_text().strip() == "1", (shell, text())
                 assert "WPA_START" not in text(), text()
             if case(3):
                 # 3. On as before: a late radio with Wi-Fi on comes up.
                 reset(off=False)
-                p = subprocess.Popen([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(0.4)
-                (net / "wlan0").mkdir()
-                p.wait(timeout=30)
+                with spawn_group([*shell, wifictl, "boot"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                    time.sleep(0.4)
+                    (net / "wlan0").mkdir()
+                    p.wait(timeout=30)
                 assert (rfk / "soft").read_text().strip() == "0" and "WPA_START" in text(), text()
 
 
@@ -4596,13 +4660,13 @@ esac
             disp_sys.write_text("screen 0:\n\tlcd output\tbacklight( 50)\tfps:60.0\t 640x 480\n", encoding="utf-8")
             (dispdbg / "start").write_text("", encoding="utf-8")
             henv_wait = dict(henv, BASEOS_HDMI_WAIT_STEPS="40", BASEOS_HDMI_WAIT_STEP_SECS="0.02")
-            proc_h = subprocess.Popen([*shell, hdmi_bin, "switch", "hdmi"], env=henv_wait, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            for _ in range(100):
-                if (dispdbg / "start").read_text(encoding="utf-8").strip() == "1":
-                    disp_sys.write_text("screen 0:\n\thdmi output mode(10)\tfps:60.0\t1920x1080\n", encoding="utf-8")
-                    break
-                time.sleep(0.01)
-            out_h, err_h = proc_h.communicate(timeout=15)
+            with spawn_group([*shell, hdmi_bin, "switch", "hdmi"], env=henv_wait, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc_h:
+                for _ in range(100):
+                    if (dispdbg / "start").read_text(encoding="utf-8").strip() == "1":
+                        disp_sys.write_text("screen 0:\n\thdmi output mode(10)\tfps:60.0\t1920x1080\n", encoding="utf-8")
+                        break
+                    time.sleep(0.01)
+                out_h, err_h = proc_h.communicate(timeout=15)
             assert proc_h.returncode == 0, (shell, out_h, err_h)
             assert panel_reset.read_text(encoding="utf-8").strip() == "1", (shell, "switch hdmi from LCD must reset panel refresh before dispdbg")
 
@@ -4846,7 +4910,7 @@ else
   rm -f "{captured_asound}"
 fi
 if [ "${{MOCK_SLEEP:-0}}" = 1 ]; then
-  sleep 10
+  sleep 3
 fi
 exec /bin/sh "$1"
 """,
@@ -4927,14 +4991,15 @@ exec /bin/sh "$1"
             (run / "audio-route").unlink()
 
             # 4. SIGTERM cleanly runs trap (pocket_port end + cleanup)
+            #    once the program in front (3 s here) has ended: well inside the 10 s this waits.
             ipc_log.write_text("", encoding="utf-8")
-            p = subprocess.Popen([*shell, pico8_run, "--sha256", pico_sha, str(pico_bin), "splore"], env=dict(base_env, MOCK_SLEEP="1"))
-            for _ in range(50):
-                if ipc_log.exists() and "pocket_port begin " in ipc_log.read_text(encoding="utf-8"):
-                    break
-                time.sleep(0.05)
-            p.terminate()
-            p.wait(timeout=10)
+            with spawn_group([*shell, pico8_run, "--sha256", pico_sha, str(pico_bin), "splore"], env=dict(base_env, MOCK_SLEEP="1")) as p:
+                for _ in range(50):
+                    if ipc_log.exists() and "pocket_port begin " in ipc_log.read_text(encoding="utf-8"):
+                        break
+                    time.sleep(0.05)
+                p.terminate()
+                p.wait(timeout=10)
             ipc_term = ipc_log.read_text(encoding="utf-8").splitlines()
             assert any("pocket_port begin " in l for l in ipc_term) and any("pocket_port end " in l for l in ipc_term), (shell, ipc_term)
             assert not list(p8tmp.iterdir()), "SIGTERM must clean up tmpfs binary copy"
@@ -5210,11 +5275,11 @@ exit 0
             (state / "baseos-volume").write_text("60\n", encoding="utf-8")
             amixer_delay.write_text("1\n", encoding="utf-8")
             amixer_log.write_text("", encoding="utf-8")
-            p_restore = subprocess.Popen([*shell, vol, "restore"], env=env)
-            time.sleep(0.05)
-            p_user = subprocess.Popen([*shell, vol, "5"], env=env)
-            assert p_restore.wait(timeout=15) == 0
-            assert p_user.wait(timeout=15) == 0
+            with spawn_group([*shell, vol, "restore"], env=env) as p_restore:
+                time.sleep(0.05)
+                with spawn_group([*shell, vol, "5"], env=env) as p_user:
+                    assert p_restore.wait(timeout=15) == 0
+                    assert p_user.wait(timeout=15) == 0
             assert (state / "baseos-volume").read_text(encoding="utf-8").strip() == "5", (
                 shell,
                 "restore must never clobber concurrent user volume 5",
@@ -5228,11 +5293,11 @@ exit 0
             no_flock_env = dict(env, BASEOS_FLOCK=str(tmp / "no-such-flock"))
             (state / "baseos-volume").write_text("60\n", encoding="utf-8")
             amixer_log.write_text("", encoding="utf-8")
-            p_rf = subprocess.Popen([*shell, vol, "restore"], env=no_flock_env)
-            time.sleep(0.05)
-            p_uf = subprocess.Popen([*shell, vol, "5"], env=no_flock_env)
-            assert p_rf.wait(timeout=15) == 0
-            assert p_uf.wait(timeout=15) == 0
+            with spawn_group([*shell, vol, "restore"], env=no_flock_env) as p_rf:
+                time.sleep(0.05)
+                with spawn_group([*shell, vol, "5"], env=no_flock_env) as p_uf:
+                    assert p_rf.wait(timeout=15) == 0
+                    assert p_uf.wait(timeout=15) == 0
             assert (state / "baseos-volume").read_text(encoding="utf-8").strip() == "5", (
                 shell,
                 "mkdir lock fallback must serialize restore vs user volume 5",
@@ -5261,20 +5326,20 @@ exit 0
             )
             term_env = dict(no_flock_env, BASEOS_AMIXER=str(slow_amixer))
             lock_hold_marker.unlink(missing_ok=True)
-            p_term = subprocess.Popen(
+            with spawn_group(
                 [*shell, "-x", vol, "restore"],
                 env=term_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-            )
-            for _ in range(100):
-                if lock_hold_marker.exists() and (state / "baseos-volume.lock.d" / "owner").is_file():
-                    break
-                time.sleep(0.02)
-            assert (state / "baseos-volume.lock.d" / "owner").is_file(), (shell, "lock owner token must exist")
-            p_term.terminate()
-            _, term_err = p_term.communicate(timeout=10)
+            ) as p_term:
+                for _ in range(100):
+                    if lock_hold_marker.exists() and (state / "baseos-volume.lock.d" / "owner").is_file():
+                        break
+                    time.sleep(0.02)
+                assert (state / "baseos-volume.lock.d" / "owner").is_file(), (shell, "lock owner token must exist")
+                p_term.terminate()
+                _, term_err = p_term.communicate(timeout=10)
             assert p_term.returncode != 0, (shell, p_term.returncode)
             assert not (state / "baseos-volume.lock.d").exists(), (shell, "lock dir must be gone after TERM")
             lock_rm_traces = [
@@ -5295,14 +5360,14 @@ exit 0
             # Owner-token mismatch guard: if another owner replaced `owner` inside the lock dir while
             # a slow process was running, the old process's exit/TERM release MUST NOT remove it!
             lock_hold_marker.unlink(missing_ok=True)
-            p_steal = subprocess.Popen([*shell, vol, "restore"], env=term_env)
-            for _ in range(100):
-                if lock_hold_marker.exists() and (state / "baseos-volume.lock.d" / "owner").is_file():
-                    break
-                time.sleep(0.02)
-            (state / "baseos-volume.lock.d" / "owner").write_text("999998-1-otherowner\n", encoding="utf-8")
-            p_steal.terminate()
-            p_steal.wait(timeout=10)
+            with spawn_group([*shell, vol, "restore"], env=term_env) as p_steal:
+                for _ in range(100):
+                    if lock_hold_marker.exists() and (state / "baseos-volume.lock.d" / "owner").is_file():
+                        break
+                    time.sleep(0.02)
+                (state / "baseos-volume.lock.d" / "owner").write_text("999998-1-otherowner\n", encoding="utf-8")
+                p_steal.terminate()
+                p_steal.wait(timeout=10)
             assert (state / "baseos-volume.lock.d").is_dir() and (
                 state / "baseos-volume.lock.d" / "owner"
             ).read_text(encoding="utf-8").strip() == "999998-1-otherowner", (
@@ -5316,10 +5381,12 @@ exit 0
             stale_dir.mkdir()
             (stale_dir / "pid").write_text("999999\n", encoding="utf-8")
             (stale_dir / "owner").write_text("999999-1-deadstale\n", encoding="utf-8")
-            p_s1 = subprocess.Popen([*shell, vol, "restore"], env=no_flock_env)
-            p_s2 = subprocess.Popen([*shell, vol, "15"], env=no_flock_env)
-            p_s3 = subprocess.Popen([*shell, vol, "25"], env=no_flock_env)
-            assert p_s1.wait(timeout=15) == 0 and p_s2.wait(timeout=15) == 0 and p_s3.wait(timeout=15) == 0
+            with (
+                spawn_group([*shell, vol, "restore"], env=no_flock_env) as p_s1,
+                spawn_group([*shell, vol, "15"], env=no_flock_env) as p_s2,
+                spawn_group([*shell, vol, "25"], env=no_flock_env) as p_s3,
+            ):
+                assert p_s1.wait(timeout=15) == 0 and p_s2.wait(timeout=15) == 0 and p_s3.wait(timeout=15) == 0
             assert not list(state.glob("baseos-volume.lock.d*")), (shell, list(state.glob("baseos-volume.lock.d*")))
 
             # 2b-iii. Parallel `volume mute` vs `session-asound.sh` init (BOTH flock AND mkdir fallback):
@@ -5368,13 +5435,13 @@ exit 0
                 (state / "baseos-muted").unlink(missing_ok=True)
                 (state / "baseos-volume").write_text("50\n", encoding="utf-8")
                 softvol_ctl.write_text("200\n", encoding="utf-8")
-                pm1 = subprocess.Popen([*shell, vol, "mute"], env=mode_env)
-                time.sleep(0.05)
-                ps1 = subprocess.Popen(
-                    [*shell, "-c", f'. "{session_sh}" && baseos_prepare_session_asound "{sess_race_conf}" "{run}" "{sess_race_master}"'],
-                    env=mode_env,
-                )
-                assert pm1.wait(timeout=15) == 0 and ps1.wait(timeout=15) == 0, (shell, mode_label)
+                with spawn_group([*shell, vol, "mute"], env=mode_env) as pm1:
+                    time.sleep(0.05)
+                    with spawn_group(
+                        [*shell, "-c", f'. "{session_sh}" && baseos_prepare_session_asound "{sess_race_conf}" "{run}" "{sess_race_master}"'],
+                        env=mode_env,
+                    ) as ps1:
+                        assert pm1.wait(timeout=15) == 0 and ps1.wait(timeout=15) == 0, (shell, mode_label)
                 assert softvol_ctl.read_text(encoding="utf-8").strip() == "0", (
                     shell,
                     mode_label,
@@ -5410,13 +5477,13 @@ esac
 exit 0
 """,
                 )
-                ps2 = subprocess.Popen(
+                with spawn_group(
                     [*shell, "-c", f'. "{session_sh}" && baseos_prepare_session_asound "{sess_race_conf}" "{run}" "{sess_race_master}"'],
                     env=mode_env,
-                )
-                time.sleep(0.05)
-                pm2 = subprocess.Popen([*shell, vol, "mute"], env=dict(mode_env, BASEOS_AMIXER=str(fast_vol_amixer)))
-                assert ps2.wait(timeout=15) == 0 and pm2.wait(timeout=15) == 0, (shell, mode_label)
+                ) as ps2:
+                    time.sleep(0.05)
+                    with spawn_group([*shell, vol, "mute"], env=dict(mode_env, BASEOS_AMIXER=str(fast_vol_amixer))) as pm2:
+                        assert ps2.wait(timeout=15) == 0 and pm2.wait(timeout=15) == 0, (shell, mode_label)
                 assert softvol_ctl.read_text(encoding="utf-8").strip() == "0", (
                     shell,
                     mode_label,
@@ -5494,11 +5561,11 @@ exit 0
             amixer_delay.write_text("1\n", encoding="utf-8")
             shutil.rmtree(dac)
             amixer_log.write_text("", encoding="utf-8")
-            p_r2 = subprocess.Popen([*shell, vol, "restore"], env=env)
-            time.sleep(0.05)
-            p_m2 = subprocess.Popen([*shell, vol, "mute"], env=env)
-            assert p_r2.wait(timeout=15) == 0
-            assert p_m2.wait(timeout=15) == 0
+            with spawn_group([*shell, vol, "restore"], env=env) as p_r2:
+                time.sleep(0.05)
+                with spawn_group([*shell, vol, "mute"], env=env) as p_m2:
+                    assert p_r2.wait(timeout=15) == 0
+                    assert p_m2.wait(timeout=15) == 0
             assert (state / "baseos-muted").is_file()
             spk_writes = [l for l in amixer_log.read_text(encoding="utf-8").splitlines() if "-c 0 sset SPK " in l]
             assert spk_writes and spk_writes[-1].endswith("off"), (shell, spk_writes)
@@ -6471,14 +6538,13 @@ exit 0
 
                 # 2. Launch second caller while parent is DEAD and first subshell STILL holds the lock.
                 #    Second caller MUST block (never falsely reclaim the live subshell's lock!).
-                second = subprocess.Popen(
+                with spawn_group(
                     [*shell, "-c", f'. "{session_sh}" && baseos_sync_session_softvol hdmi "{master}" "{run}"'],
                     env=dict(base_env, TEST_CALLER_TAG="second"),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
-                )
-                try:
+                ) as second:
                     time.sleep(0.4)
                     assert second.poll() is None, (shell, "second caller falsely reclaimed live subshell lock!")
                     assert "ENTER:second" not in order_log.read_text(encoding="utf-8"), (shell, order_log.read_text(encoding="utf-8"))
@@ -6486,11 +6552,7 @@ exit 0
                     hold_gate.unlink()
                     out2, err2 = second.communicate(timeout=10)
                     assert second.returncode == 0, (shell, out2, err2)
-                finally:
-                    hold_gate.unlink(missing_ok=True)
-                    if second.poll() is None:
-                        second.kill()
-                        second.wait()
+                hold_gate.unlink(missing_ok=True)
             finally:
                 hold_gate.unlink(missing_ok=True)
                 # Ensure background holder has exited before TemporaryDirectory cleanup.
@@ -6685,6 +6747,434 @@ sys.exit(int(os.environ.get("MOCK_PM_RC", "0")))
             assert list(alias_root.iterdir()) == [], (shell, list(alias_root.iterdir()))
 
 
+def test_marker_files_without_trailing_newline() -> None:
+    """volume (saved_pct_valid) and brick-bluetooth (owned) accept marker/pid files with or without a trailing newline."""
+    vol = str(DEPLOY / "hwroot" / "usr" / "bin" / "volume")
+    for shell in _shells():
+        # 1. volume restore keeps a valid baseos-volume file written without a trailing newline intact.
+        with tempfile.TemporaryDirectory(prefix="baseos-vol-nonl-") as td:
+            tmp = Path(td)
+            state, run, sound = tmp / "state", tmp / "run", tmp / "sound"
+            state.mkdir(); run.mkdir(); (sound / "card0").mkdir(parents=True)
+            (sound / "card0" / "id").write_text("audiocodec\n", encoding="utf-8")
+            cards = tmp / "cards"
+            cards.write_text(" 0 [audiocodec ]: audiocodec\n", encoding="utf-8")
+            amixer = tmp / "amixer"
+            make_exec(amixer, "#!/bin/sh\nexit 0\n")
+            env = dict(
+                os.environ,
+                BASEOS_STATE=str(state),
+                BASEOS_RUN=str(run),
+                BASEOS_SYS_SOUND=str(sound),
+                BASEOS_ASOUND_CARDS=str(cards),
+                BASEOS_PROC_ASOUND=str(tmp / "proc-asound"),
+                BASEOS_AMIXER=str(amixer),
+            )
+            vf = state / "baseos-volume"
+            vf.write_bytes(b"42")
+            before_ino = vf.stat().st_ino
+            r = subprocess.run([*shell, vol, "restore"], env=env, capture_output=True, text=True, timeout=15)
+            assert r.returncode == 0, (shell, r.stderr)
+            assert vf.read_bytes() == b"42" and vf.stat().st_ino == before_ino, (
+                shell,
+                "saved_pct_valid rejected valid baseos-volume without trailing newline",
+                vf.read_bytes(),
+            )
+            vf.write_bytes(b"101")
+            r_bad = subprocess.run([*shell, vol, "restore"], env=env, capture_output=True, text=True, timeout=15)
+            assert r_bad.returncode == 0, (shell, r_bad.stderr)
+            assert vf.read_bytes() == b"100\n", (shell, "out-of-range volume without newline must still be clamped", vf.read_bytes())
+
+        # 2. brick-bluetooth owned() accepts pid files written without a trailing newline (and still rejects dead pids).
+        with tempfile.TemporaryDirectory(prefix="baseos-bt-nonl-") as td:
+            tmp = Path(td)
+            svc, env = _bluetooth_service(tmp, shell)
+            bt_dir = tmp / "run" / "bluetooth"
+            try:
+                assert subprocess.run([*shell, str(svc), "start"], env=env, timeout=20).returncode == 0, shell
+                assert subprocess.run([*shell, str(svc), "status"], env=env, timeout=10).returncode == 0, shell
+                for name in ("service.pid", "agent.pid", "daemon.pid"):
+                    pf = bt_dir / name
+                    if pf.exists():
+                        pf.write_bytes(pf.read_text(encoding="utf-8").strip().encode("ascii"))
+                assert subprocess.run([*shell, str(svc), "status"], env=env, timeout=10).returncode == 0, (
+                    shell,
+                    "owned() rejected valid pid files without trailing newline",
+                )
+                with _file_says(bt_dir / "service.pid", b"999999"):
+                    assert subprocess.run([*shell, str(svc), "status"], env=env, timeout=10).returncode != 0, (
+                        shell,
+                        "owned() must still reject a dead pid without trailing newline",
+                    )
+            finally:
+                _stop_and_end(lambda: subprocess.run([*shell, str(svc), "stop"], env=env, timeout=20), str(tmp))
+
+
+def test_ensure_rom_dirs_from_es_systems() -> None:
+    """BaseOS creates missing per-system folders from es_systems.cfg on the active games card (TF1 or TF2) after
+    required mounts, skips invalid paths, leaves existing ROMs untouched, makes zero Roms mkdir calls once populated
+    (verified under both /bin/sh and BusyBox ash), and never lets a nearly full or read-only Roms tree block startup."""
+    tree = ET.parse(DEPLOY / "es_systems.cfg")
+    expected = []
+    for node in tree.findall("./system/path"):
+        raw = (node.text or "").strip()
+        if raw.startswith("/storage/roms/"):
+            name = raw[len("/storage/roms/"):]
+            if name and name not in expected:
+                expected.append(name)
+    for sample in ("gb", "gba", "snes", "psx", "n64", "psp", "dreamcast", "nds", "megadrive", "ports"):
+        assert sample in expected, f"missing {sample} in deploy/baseos/es_systems.cfg"
+
+    def write_bind_mount(script_path: Path, real_mount: Path, binds_file: Path) -> None:
+        make_exec(
+            script_path,
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"binds_file = {str(binds_file)!r}\n"
+            f"real_mount = {str(real_mount)!r}\n"
+            "args = sys.argv[1:]\n"
+            "if len(args) == 3 and args[0] == '--bind':\n"
+            "    with open(binds_file, 'a', encoding='utf-8') as f:\n"
+            "        f.write(json.dumps([args[1], args[2]]) + '\\n')\n"
+            "os.execv(real_mount, [real_mount, *args])\n",
+        )
+
+    def write_mkdir_ctrl(
+        script_path: Path,
+        log_path: Path,
+        *,
+        binds_file: "Path | None" = None,
+        rom_root: "Path | None" = None,
+        budget_file: "Path | None" = None,
+        deny_new_under_rom_root: bool = False,
+    ) -> None:
+        make_exec(
+            script_path,
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"log_path = {str(log_path)!r}\n"
+            f"binds_file = {str(binds_file) if binds_file else ''!r}\n"
+            f"rom_root = {os.path.normpath(str(rom_root)) if rom_root else ''!r}\n"
+            f"budget_file = {str(budget_file) if budget_file else ''!r}\n"
+            f"deny_new = {deny_new_under_rom_root!r}\n"
+            "args = sys.argv[1:]\n"
+            "parents = False\n"
+            "dirs = []\n"
+            "i = 0\n"
+            "while i < len(args):\n"
+            "    a = args[i]\n"
+            "    if a == '--':\n"
+            "        dirs.extend(args[i + 1:])\n"
+            "        break\n"
+            "    if a.startswith('-') and a != '-':\n"
+            "        if a == '-m':\n"
+            "            i += 2\n"
+            "            continue\n"
+            "        if 'p' in a[1:] and not a.startswith('-m'):\n"
+            "            parents = True\n"
+            "        i += 1\n"
+            "        continue\n"
+            "    dirs.extend(args[i:])\n"
+            "    break\n"
+            "with open(log_path, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'argv': args, 'dirs': dirs}) + '\\n')\n"
+            "binds = []\n"
+            "if binds_file and os.path.exists(binds_file):\n"
+            "    with open(binds_file, 'r', encoding='utf-8') as f:\n"
+            "        for line in f:\n"
+            "            line = line.strip()\n"
+            "            if line:\n"
+            "                s, d = json.loads(line)\n"
+            "                binds.append((os.path.normpath(s), os.path.normpath(d)))\n"
+            "    binds.sort(key=lambda pair: len(pair[1]), reverse=True)\n"
+            "budget = None\n"
+            "if budget_file:\n"
+            "    with open(budget_file, 'r', encoding='utf-8') as f:\n"
+            "        budget = int(f.read().strip())\n"
+            "def resolve_rom_backing(path):\n"
+            "    if not rom_root:\n"
+            "        return None\n"
+            "    norm = os.path.normpath(path)\n"
+            "    for src, dst in binds:\n"
+            "        if src == rom_root and (norm == dst or norm.startswith(dst + os.sep)):\n"
+            "            rel = os.path.relpath(norm, dst)\n"
+            "            return src if rel == '.' else os.path.join(src, rel)\n"
+            "    if norm == rom_root or norm.startswith(rom_root + os.sep):\n"
+            "        return norm\n"
+            "    return None\n"
+            "rc = 0\n"
+            "for d in dirs:\n"
+            "    norm = os.path.normpath(d)\n"
+            "    backing = resolve_rom_backing(norm)\n"
+            "    if backing is None:\n"
+            "        try:\n"
+            "            os.makedirs(d, exist_ok=True) if parents else os.mkdir(d)\n"
+            "        except OSError as exc:\n"
+            "            sys.stderr.write(f'mkdir: cannot create directory {d!r}: {exc.strerror}\\n')\n"
+            "            rc = 1\n"
+            "        continue\n"
+            "    if backing == rom_root:\n"
+            "        if not os.path.isdir(backing):\n"
+            "            os.makedirs(backing, exist_ok=True)\n"
+            "        if norm != backing:\n"
+            "            os.makedirs(d, exist_ok=True)\n"
+            "        continue\n"
+            "    rel = os.path.relpath(backing, rom_root)\n"
+            "    cur = rom_root\n"
+            "    ok = True\n"
+            "    for part in rel.split(os.sep):\n"
+            "        cur = os.path.join(cur, part)\n"
+            "        if os.path.isdir(cur):\n"
+            "            continue\n"
+            "        if deny_new:\n"
+            "            sys.stderr.write(f'mkdir: cannot create directory {d!r}: Read-only file system\\n')\n"
+            "            rc = 1\n"
+            "            ok = False\n"
+            "            break\n"
+            "        if budget is not None:\n"
+            "            if budget <= 0:\n"
+            "                sys.stderr.write(f'mkdir: cannot create directory {d!r}: No space left on device\\n')\n"
+            "                rc = 1\n"
+            "                ok = False\n"
+            "                break\n"
+            "            budget -= 1\n"
+            "        os.makedirs(cur, exist_ok=True)\n"
+            "    if ok and norm != backing:\n"
+            "        os.makedirs(d, exist_ok=True)\n"
+            "if budget is not None:\n"
+            "    with open(budget_file, 'w', encoding='utf-8') as f:\n"
+            "        f.write(f'{budget}\\n')\n"
+            "sys.exit(rc)\n",
+        )
+
+    def logged_dirs(log_path: Path) -> list[str]:
+        out: list[str] = []
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            out.extend(json.loads(line)["dirs"])
+        return out
+
+    # 1. Fresh 1-card TF1 setup creates every system folder under $CARD/Roms (spy positive control);
+    #    second boot is idempotent with zero console mkdir calls under both /bin/sh and BusyBox ash.
+    with tempfile.TemporaryDirectory(prefix="baseos-romdirs-tf1-") as td:
+        tmp = Path(td)
+        card, mock_bin, rootfs, app = setup_mock_card(tmp)
+        try:
+            shutil.copy2(DEPLOY / "es_systems.cfg", app / "es_systems.cfg")
+            assert not (card / "Roms").exists()
+            spy_log1 = tmp / "mkdir-fresh.log"
+            spy_mkdir1 = tmp / "spy-mkdir-fresh"
+            write_mkdir_ctrl(spy_mkdir1, spy_log1)
+            env = card_env(tmp, mock_bin, rootfs, "rg35xxplus", "tf1-fresh", BASEOS_MKDIR=str(spy_mkdir1))
+            assert boot(card, env).returncode == 0
+            for name in expected:
+                assert (card / "Roms" / name).is_dir(), f"missing TF1 Roms/{name}"
+            assert (card / "Roms" / "bios").is_dir()
+            assert spy_log1.exists(), "mkdir spy log missing on fresh boot (positive control failed)"
+            fresh_dirs = set(logged_dirs(spy_log1))
+            expected_paths = {f"{card}/Roms/{name}" for name in expected}
+            assert expected_paths <= fresh_dirs, (
+                f"mkdir spy missed console folder calls: {sorted(expected_paths - fresh_dirs)[:5]}"
+            )
+
+            rom = card / "Roms" / "gba" / "Test.gba"
+            rom.write_bytes(b"existing-rom")
+            os.utime(rom, (1_500_000_000, 1_500_000_000))
+            spy_log2 = tmp / "mkdir-warm.log"
+            spy_mkdir2 = tmp / "spy-mkdir-warm"
+            write_mkdir_ctrl(spy_mkdir2, spy_log2)
+            env2 = card_env(tmp, mock_bin, rootfs, "rg35xxplus", "tf1-second", BASEOS_MKDIR=str(spy_mkdir2))
+            assert boot(card, env2).returncode == 0
+            assert rom.read_bytes() == b"existing-rom"
+            assert rom.stat().st_mtime == 1_500_000_000
+            assert spy_log2.exists(), "mkdir spy log missing on warm boot (positive control failed)"
+            warm_dirs = logged_dirs(spy_log2)
+            assert warm_dirs, "mkdir spy log recorded zero calls on warm boot (expected view mkdirs)"
+            rom_calls = [d for d in warm_dirs if os.path.normpath(d) in expected_paths]
+            assert not rom_calls, f"unexpected mkdir calls for populated Roms/: {rom_calls}"
+        finally:
+            rootfs.chmod(0o755)
+
+    # 2. Fresh 2-card TF2 setup creates console folders under $TF2/Roms only, never duplicating them on TF1.
+    with tempfile.TemporaryDirectory(prefix="baseos-romdirs-tf2-") as td:
+        tmp = Path(td)
+        card, mock_bin, rootfs, app = setup_mock_card(tmp)
+        try:
+            shutil.copy2(DEPLOY / "es_systems.cfg", app / "es_systems.cfg")
+            games = tmp / "games-card"
+            games.mkdir()
+            mark_file = tmp / "tf2-mark"
+            mark_file.write_text(f"{games}\n", encoding="utf-8")
+            env = card_env(tmp, mock_bin, rootfs, "rg40xxv", "tf2-fresh", BASEOS_TF2_FILE=str(mark_file))
+            assert boot(card, env).returncode == 0
+            for name in expected:
+                assert (games / "Roms" / name).is_dir(), f"missing TF2 Roms/{name}"
+                assert not (card / "Roms" / name).exists(), f"TF1 must not receive Roms/{name} when TF2 is active"
+            assert (card / "Roms" / "bios").is_dir()
+        finally:
+            rootfs.chmod(0o755)
+
+    # 3. Malformed/unsafe paths are ignored (including duplicates and no trailing newline);
+    #    refused optional folder creation on a realistic bound Roms tree still boots (even as root).
+    with tempfile.TemporaryDirectory(prefix="baseos-romdirs-guard-") as td:
+        tmp = Path(td)
+        card, mock_bin, rootfs, app = setup_mock_card(tmp)
+        try:
+            (app / "es_systems.cfg").write_text(
+                "<systemList>\n"
+                "  <system><path>/storage/roms/../escape</path></system>\n"
+                "  <system><path>/storage/roms/nested/sub</path></system>\n"
+                "  <system><path>/storage/roms/has space</path></system>\n"
+                "  <system><path>/storage/roms/tab\tname</path></system>\n"
+                "  <system><path>/storage/roms/-flag</path></system>\n"
+                "  <system><path>/storage/roms/..</path></system>\n"
+                "  <system><path>/storage/roms/.</path></system>\n"
+                "  <system><path>/storage/roms/a..b</path></system>\n"
+                "  <system><path>/storage/roms/gb</path></system>\n"
+                "  <system><path>/storage/roms/gb</path></system>\n"
+                "  <system><path>/storage/roms/custom-sys</path></system>",
+                encoding="utf-8",
+            )
+            env = card_env(tmp, mock_bin, rootfs, "rg35xxplus", "guard")
+            assert boot(card, env).returncode == 0
+            assert (card / "Roms" / "gb").is_dir()
+            assert (card / "Roms" / "custom-sys").is_dir()
+            assert not (card / "escape").exists()
+            for bad in ("nested", "has space", "tab\tname", "-flag", "a..b"):
+                assert not (card / "Roms" / bad).exists(), f"unsafe folder created: {bad!r}"
+
+            # A real read-only ROM tree already has required targets (bios, savestates).
+            (card / "Roms" / "bios").mkdir(parents=True, exist_ok=True)
+            (card / "Roms" / "savestates").mkdir(parents=True, exist_ok=True)
+            (app / "es_systems.cfg").write_text(
+                "<systemList><system><path>/storage/roms/custom-ro</path></system></systemList>\n",
+                encoding="utf-8",
+            )
+            binds_file = tmp / "ro-binds.jsonl"
+            ro_mount = tmp / "ro-mount"
+            write_bind_mount(ro_mount, mock_bin / "mount", binds_file)
+            ro_spy_log = tmp / "ro-mkdir.log"
+            ro_mkdir = tmp / "ro-mkdir"
+            write_mkdir_ctrl(
+                ro_mkdir,
+                ro_spy_log,
+                binds_file=binds_file,
+                rom_root=card / "Roms",
+                deny_new_under_rom_root=True,
+            )
+            env_ro = card_env(
+                tmp,
+                mock_bin,
+                rootfs,
+                "rg35xxplus",
+                "ro",
+                BASEOS_MOUNT=str(ro_mount),
+                BASEOS_MKDIR=str(ro_mkdir),
+            )
+            assert boot(card, env_ro).returncode == 0
+            ro_binds = [json.loads(l) for l in binds_file.read_text(encoding="utf-8").splitlines()]
+            assert [f"{card}/Roms", f"{env_ro['BASEOS_RUN']}/view/storage/roms"] in ro_binds, ro_binds
+            assert ro_spy_log.exists() and f"{card}/Roms/custom-ro" in logged_dirs(ro_spy_log)
+            assert not (card / "Roms" / "custom-ro").exists()
+            assert "could not create all ROM system folders" in boot_log(card)
+            lines_ro = mock_lines(env_ro)
+            assert f"MOUNT --bind {card}/Saves/savestates {env_ro['BASEOS_RUN']}/view/storage/roms/savestates" in lines_ro
+            assert any(l.startswith("UI_RAN") for l in lines_ro)
+        finally:
+            rootfs.chmod(0o755)
+
+    # 4. Nearly full TF2 card sharing one tight directory budget between $GAMES/Roms and its bound view target:
+    #    budget=2 lets the required savestates mountpoint succeed before optional console folders hit ENOSPC;
+    #    budget=0 still stops startup via fail_hold because savestates cannot be created.
+    with tempfile.TemporaryDirectory(prefix="baseos-romdirs-budget-") as td:
+        tmp = Path(td)
+        card, mock_bin, rootfs, app = setup_mock_card(tmp)
+        try:
+            shutil.copy2(DEPLOY / "es_systems.cfg", app / "es_systems.cfg")
+            games = tmp / "games-tight"
+            (games / "Roms").mkdir(parents=True)
+            (games / "Saves" / "savestates").mkdir(parents=True)
+            assert not (games / "Roms" / "savestates").exists()
+            mark_file = tmp / "tf2-tight"
+            mark_file.write_text(f"{games}\n", encoding="utf-8")
+
+            binds_tight = tmp / "tight-binds.jsonl"
+            mount_tight = tmp / "tight-mount"
+            write_bind_mount(mount_tight, mock_bin / "mount", binds_tight)
+            budget_tight = tmp / "budget-2.txt"
+            budget_tight.write_text("2\n", encoding="utf-8")
+            log_tight = tmp / "tight-mkdir.log"
+            mkdir_tight = tmp / "tight-mkdir"
+            write_mkdir_ctrl(
+                mkdir_tight,
+                log_tight,
+                binds_file=binds_tight,
+                rom_root=games / "Roms",
+                budget_file=budget_tight,
+            )
+            env_tight = card_env(
+                tmp,
+                mock_bin,
+                rootfs,
+                "rg40xxv",
+                "tf2-tight",
+                BASEOS_TF2_FILE=str(mark_file),
+                BASEOS_MOUNT=str(mount_tight),
+                BASEOS_MKDIR=str(mkdir_tight),
+            )
+            res_tight = boot(card, env_tight)
+            assert res_tight.returncode == 0, (res_tight.returncode, boot_log(card)[-1200:])
+            assert (games / "Roms" / "savestates").is_dir(), "required savestates mountpoint was starved"
+            tight_lines = mock_lines(env_tight)
+            assert (
+                f"MOUNT --bind {games}/Saves/savestates {env_tight['BASEOS_RUN']}/view/storage/roms/savestates"
+                in tight_lines
+            ), tight_lines
+            assert "could not create all ROM system folders" in boot_log(card)
+            assert any(l.startswith("UI_RAN") for l in tight_lines), tight_lines
+            assert int(budget_tight.read_text(encoding="utf-8").strip()) == 0
+            created_sys = [p.name for p in (games / "Roms").iterdir() if p.is_dir() and p.name != "savestates"]
+            assert len(created_sys) == 1, f"expected 1 optional folder after savestates used 1 of 2 slots: {created_sys}"
+
+            # Safety guard preserved: when zero slots remain for savestates, startup stops with fail_hold.
+            games0 = tmp / "games-zero"
+            (games0 / "Roms").mkdir(parents=True)
+            (games0 / "Saves" / "savestates").mkdir(parents=True)
+            mark_file0 = tmp / "tf2-zero"
+            mark_file0.write_text(f"{games0}\n", encoding="utf-8")
+            binds_zero = tmp / "zero-binds.jsonl"
+            mount_zero = tmp / "zero-mount"
+            write_bind_mount(mount_zero, mock_bin / "mount", binds_zero)
+            budget_zero = tmp / "budget-0.txt"
+            budget_zero.write_text("0\n", encoding="utf-8")
+            log_zero = tmp / "zero-mkdir.log"
+            mkdir_zero = tmp / "zero-mkdir"
+            write_mkdir_ctrl(
+                mkdir_zero,
+                log_zero,
+                binds_file=binds_zero,
+                rom_root=games0 / "Roms",
+                budget_file=budget_zero,
+            )
+            env_zero = card_env(
+                tmp,
+                mock_bin,
+                rootfs,
+                "rg40xxv",
+                "tf2-zero",
+                BASEOS_TF2_FILE=str(mark_file0),
+                BASEOS_MOUNT=str(mount_zero),
+                BASEOS_MKDIR=str(mkdir_zero),
+            )
+            res_zero = boot(card, env_zero)
+            assert res_zero.returncode == 3, (res_zero.returncode, boot_log(card)[-800:])
+            zero_lines = mock_lines(env_zero)
+            assert not any("Saves/savestates" in l for l in zero_lines if l.startswith("MOUNT ")), zero_lines
+            assert not any(l.startswith("UI_RAN") for l in zero_lines), zero_lines
+            assert "STOP: could not create" in boot_log(card)
+        finally:
+            rootfs.chmod(0o755)
+
+
 def main() -> int:
     for suite in ("test-boot.py", "test-bosupd.py"):
         subprocess.run([sys.executable, "-B", DEPLOY / "image" / suite], check=True)
@@ -6700,12 +7190,14 @@ def main() -> int:
     test_zip_install_and_start_bios_seeding()
     test_gl_default_probe_escape_hatch_and_cpu_fallback()
     test_second_boot_skips_probe_and_copies_and_bluetooth_only_on_radio_boards()
+    test_a_failing_step_leaves_nothing_behind()
     test_bluetooth_service_headset_sleep_and_stop()
     test_required_mounts_stop_before_the_ui_and_a_clean_restart_keeps_saves()
     test_screen_bridge_failures_are_told_apart_and_never_start_the_ui()
     test_radios_on_models_without_wifi()
     test_remote_access_and_tailscale_on_wifi_boards()
     test_tf2_games_card_keeps_pocket_ui_on_tf1()
+    test_ensure_rom_dirs_from_es_systems()
     test_tf2_only_kernel_and_system_files_make_a_rocknix_card()
     test_ota_boot_chain_rollback_known_good_and_restart()
     test_syncthing_grim_mdns_and_sp_wifi_recovery()
@@ -6735,6 +7227,7 @@ def main() -> int:
     test_pico8_splore_wget_shim_translates_https_flags_safely()
     test_session_asound_lock_uses_subshell_pid_and_atomic_stale_reclaim()
     test_portmaster_run_unversioned_so_aliases_on_run_tmpfs()
+    test_marker_files_without_trailing_newline()
     # The same start and HDMI tests once more under BusyBox ash, the shell BaseOS runs them with.
     global ASH
     if shutil.which("busybox"):
@@ -6748,6 +7241,7 @@ def main() -> int:
         test_radios_on_models_without_wifi()
         test_remote_access_and_tailscale_on_wifi_boards()
         test_tf2_games_card_keeps_pocket_ui_on_tf1()
+        test_ensure_rom_dirs_from_es_systems()
         test_ota_boot_chain_rollback_known_good_and_restart()
         test_beta6_lid_rocknix_tf2_portmaster_and_extra_cores()
         test_p0_update_restart_before_screen_change_and_syncthing_stops()

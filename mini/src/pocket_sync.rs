@@ -1235,7 +1235,7 @@ pub fn parse_index(body: &[u8], system: &str) -> Result<(bool, Vec<Entry>), Fail
 /// The card's player lock (`savecare`) around the one write of a live save: RomM's sync, the built-in player and a
 /// restore never write the same save meanwhile, and an interrupted restore or import is finished first (a journal
 /// that does not recover: nothing is written).
-fn card_lock(game: &Game, data: &Path) -> Result<std::fs::File, Fail> {
+fn card_lock(game: &Game, data: &Path) -> Result<crate::core::saves::FlockGuard, Fail> {
     if !crate::savecare::on_card(&game.sd, data) {
         return Err(Fail::Disk("The app's data is not on the card".into()));
     }

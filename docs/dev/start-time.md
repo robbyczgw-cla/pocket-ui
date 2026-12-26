@@ -23,10 +23,11 @@ its emulator can draw. Nothing that the first frame doesn't need runs before it 
     after it. Add games and web uploads write it too. A game whose file is gone (deleted while the cache still lists
     it) doesn't start: `launch` says so ("… can't start: its file … is no longer there") and reads the folders
     again.
-  - Moved behind the first frame (`App::after_first_frame`, which also runs if no frame came within 2 s):
+  - Moved behind the first frame (`App::after_first_frame`, at least 34 ms after the first picture was shown, in a loop
+    turn of its own; it also runs if none came within 2 s, but such a start confirms nothing:
+    [ARCHITECTURE.md](../ARCHITECTURE.md#start), `startup::StartWork`):
     the state of Settings → Store, Sync, Tailscale, Web companion, Bluetooth and RetroAchievements
-    (`startup::Later`: read on a thread then; a use before that reads it at once, logged as `startup: … needed
-    before the first frame`), the GameCube/Dolphin defaults in system.cfg (`emu_settings::apply_start_defaults_once`,
+    (`startup::Later`, below), the GameCube/Dolphin defaults in system.cfg (`emu_settings::apply_start_defaults_once`,
     which `launch` also calls, so a game started at once still has them), and the threads that start programs or
     read files the first frame doesn't need (`startup::after_first_frame`: `pactl` for the volume, the stick
     lights, the function keys, the Wi-Fi watchdog's `nmcli`, Samba's configuration, remote access, Store tools,
@@ -35,6 +36,17 @@ its emulator can draw. Nothing that the first frame doesn't need runs before it 
     the display look (`Sys::new`, gamma), recent games, favourites, `library.json` (pinned stickers), Curator's
     switches (Lens and Home rows), the retired fallback list and the fan profile (a game On start continues needs it),
     sleep's settings.
+- **Values read on threads** (`startup::Later`: Sync, Tailscale, RomM, the web companion, Bluetooth, the achievements).
+  No painting, no loop turn and no first frame waits for one: they take it when it is there (`loaded`, `shown`) and
+  leave it out until then: a Settings row shows only its arrow, a case no badge, a card or a box no RomM line. Its thread's
+  notice (`UserEvent::LaterReady`, `App::later_ready`) then paints what left it out, without a button: the rows of the
+  open card, its description, its lines about saves, the back of the box below or of Spin the box, the quick settings.
+  Only a page opened or a game started before the value is there waits for it (`get`), logged as `startup: waited …`
+  or `startup: … needed before the first frame` with the line of code. RomM's news from before its state was read is kept
+  and handled in the order it came (`startup::Held`). Which games' saves RomM keeps is worked out on a thread once its
+  state was read; Pocket Sync moves nothing before that. The achievements' account and tallies are read beside the
+  window and the game list, so the badge is usually in the first frame. `POCKETUI_TEST_LATER` holds the readers back in tests
+  (`late_reads_that_never_end_hold_no_frame`, `late_reads_show_up_without_a_button`).
 - The library worker also indexes save/state file names before its result is used, so the first painted cases already know which games have saves. `play_evidence::Files` lists each shared folder once and uses name sets for game lookups; it reads no save contents. Refreshes after a library change or game run happen on workers. Device cold-start cost of this added directory pass still needs measurement.
 - **pocket-core** opens the pads, the touch screen and the sound device while its window and GL come up, and makes
   its command FIFO with `mkfifo(3)` instead of the program.

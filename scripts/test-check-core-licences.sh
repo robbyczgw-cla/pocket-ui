@@ -76,5 +76,24 @@ t "real tree: report mode exits 0" 0 "WARN" "" --root "$here/.."
 t "real tree: every hosted core is in the table" 0 "" "not in core-licences" --root "$here/.."
 t "real tree: gambatte (HANDHELD_CORES) is read" 0 "gambatte +v2-only" "" --list --root "$here/.."
 
+# scripts/third-party.sh asks cargo offline, once: a cargo that fails is reported as it is, never asked again over the network.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\necho "$*" >> "%s/cargo.log"\necho "no matching package in the cache" >&2\nexit 101\n' "$tmp" > "$tmp/bin/cargo"
+chmod +x "$tmp/bin/cargo"
+# third_party NAME WANTED_CALLS ARGS...: the calls cargo got, each "offline" or "online".
+third_party() {
+  local name="$1" want="$2" out rc calls; shift 2
+  : > "$tmp/cargo.log"
+  out="$(PATH="$tmp/bin:$PATH" bash "$here/third-party.sh" --check "$@" 2>&1)"; rc=$?
+  calls="$(sed 's/.*--offline.*/offline/; t; s/.*/online/' "$tmp/cargo.log" | tr '\n' ' ')"
+  if [ "$rc" = 1 ] && [ "$calls" = "$want " ] && echo "$out" | grep -q "no matching package in the cache"; then
+    pass=$((pass + 1)); echo "ok   $name"
+  else
+    fail=$((fail + 1)); echo "FAIL $name (exit $rc, calls: $calls)"; echo "$out" | sed 's/^/     /'
+  fi
+}
+third_party "third-party.sh: a failure offline is final and says why" offline
+third_party "third-party.sh: --online is the only way to the network" online --online
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

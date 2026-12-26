@@ -1333,7 +1333,7 @@ impl App {
     /// A pad key, a keyboard key or a finger; true when it was ours to take (the Linux arms after it don't see it).
     pub(crate) fn android_window_event(&mut self, el: &ActiveEventLoop, event: &WindowEvent) -> bool {
         match event {
-            WindowEvent::KeyboardInput { event: KeyEvent { physical_key, state, repeat, .. }, .. } => {
+            WindowEvent::KeyboardInput { device_id, event: KeyEvent { physical_key, state, repeat, .. }, .. } => {
                 // TV mode (`pocket_ui::tv_mode`): which kind of controller is in use, and a remote's OK, short (A) or held
                 // (the sheet of the buttons a remote lacks). Its repeats tell the hold, so they come before the rule below.
                 let code = android_code(physical_key);
@@ -1380,7 +1380,10 @@ impl App {
                     *PROXY.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.proxy.clone());
                     // As on Linux, each button enters as the role Settings → Buttons → Button layout gives it.
                     static REMAP: Mutex<Option<pocket_ui::button_layout::Remap>> = Mutex::new(None);
-                    let e = PadEvent::Button { source: 0, button, pressed: *state == ElementState::Pressed };
+                    // Each device under a number of its own, as on Linux: what one pad lets go another may still hold.
+                    static SOURCES: Mutex<Option<pocket_ui::android_pads::Sources<winit::event::DeviceId>>> = Mutex::new(None);
+                    let source = SOURCES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).of(*device_id);
+                    let e = PadEvent::Button { source, button, pressed: *state == ElementState::Pressed };
                     let e = REMAP.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).event(e);
                     self.user_event(el, UserEvent::Pad(e));
                 }
@@ -1396,6 +1399,7 @@ impl App {
                 APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.held = None;
                 self.box_key.disarm();
+                self.curator.clear_key.disarm();
                 self.select_key.disarm();
                 self.start_tap.disarm();
                 self.touch_pointer.reset();
@@ -1451,6 +1455,8 @@ impl App {
     /// The Activity went to the background (Home, the player, the screen off): its window is gone, and with it the
     /// surface. Made anew in `resumed`.
     pub(crate) fn android_suspended(&mut self) {
+        // The picture goes with the window: one the start has not followed up yet doesn't count (`startup::StartWork`).
+        self.start_work.view_left();
         forget_keys();
         use std::sync::atomic::Ordering;
         log::info!("suspended");
@@ -1466,10 +1472,13 @@ impl App {
         self.held = None;
         self.back_as_mode = false;
         self.box_key.disarm();
+        self.curator.clear_key.disarm();
         self.select_key.disarm();
         self.start_tap.disarm();
         self.touch_pointer.reset();
         self.touch_rec.reset();
+        // The keys went to a window that is gone: a release may never come, and a pad that reconnects has another number.
+        self.pad.let_go();
         // Home or the screen off during the start's scene: no game comes up behind the player's back, and no play time
         // counts while away. The shelf is there again on the way back.
         // Also a start the scene let go that the Activity hasn't handed to Android yet (its runnable still queued): it would

@@ -1083,6 +1083,7 @@ Save changes	Salva modifiche
 Which emulator plays this game. Save states don't carry over to another one.	Quale emulatore fa girare questo gioco. I save state non passano a un altro.
 Which emulator plays this console's games. Save states don't carry over to another one.	Quale emulatore fa girare i giochi di questa console. I save state non passano a un altro.
 Not installed on this Pocket, so it can't start. {t}	Non installato su questo Pocket, quindi non può partire. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Non salvato: {t} non è installato su questo Pocket, quindi i giochi non potrebbero partire.
 No presets found yet.	Ancora nessun preset trovato.
 RetroArch reads it the next time the game starts.	RetroArch lo legge al prossimo avvio del gioco.
 Keeps these choices for this console or this game.	Tiene queste scelte per questa console o questo gioco.
@@ -1802,6 +1803,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X mostra più grande l'immagine del gioco in pausa.
 B goes back to the game.	B torna al gioco.
+Quick quit	Uscita rapida
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START chiude il gioco in un solo passaggio.
+It saves just like Quit in the pause menu.	Salva come Esci nel menu di pausa.
+Press once to quit. RetroArch saves your spot for Continue.	Premilo una volta: la partita termina e RetroArch tiene il momento per Continua.
+Quit the game, once Quick quit is on in Options › Shortcuts.	Esce dal gioco, se Uscita rapida è attiva in Opzioni › Scorciatoie.
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y passa tra Spento, FPS, FPS + sensori
 and Pixel Path, until you quit or change Over the game.	e Pixel Path, finché non esci o cambi Sul gioco.
 Settings you rarely need.	Impostazioni che ti servono di rado.
@@ -4161,6 +4168,7 @@ Connected to {s}. Press B to go back.	Connesso a {s}. Premi B per tornare indiet
 Choose your ROM folder	Scegli la cartella delle ROM
 Show games	Mostra giochi
 Clear filters	Azzera filtri
+All filters cleared	Tutti i filtri azzerati
 X Info	X Info
 A Play	A Gioca
 Save · Slot {n}	Salva · Slot {n}

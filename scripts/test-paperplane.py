@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import ssl
@@ -178,7 +179,7 @@ class Frontend(unittest.TestCase):
             # device appends to the event stream so ordering stays observable.
             text = text.replace(">/sys/power/state", '>>"$ROOT/events"')
             for path in ["/proc/mounts", "/proc/asound", "/proc/bus/input/devices", "/run/pocket-ui", "/run/ppbt",
-                         "/run/ppwifi", "/etc/ppwifi/device.conf", "/sys/class/backlight/backlight", "/sys/class/power_supply/battery", "storage=/storage", "/bin/busybox",
+                         "/run/ppwifi", "/etc/ppwifi/device.conf", "/sys/class/backlight/backlight", "/sys/class/power_supply/battery", "/sys/block/mmcblk0/stat", "storage=/storage", "/bin/busybox",
                          "proc=/proc", "system_certs=/etc/ssl/certs/ca-certificates.crt", "mark=/tmp/pocket-core.saving", "/tmp/pocket-core.effective-players.json"]:
                 value = path.split("=")[-1]
                 text = text.replace(path, path.replace(value, str(r) + value))
@@ -716,6 +717,7 @@ exit 17
 
     AHUB = ["modprobe snd_soc_sunxi_ahub_dam", "modprobe snd_soc_sunxi_ahub", "modprobe snd_soc_sunxi_machine"]
     PANEL, TV = "display panel", "display tv"
+    # No level is saved in these sessions: the panel has the first start's 180 of 240.
 
     @contextlib.contextmanager
     def session(self, plugged=False, awake=True, **extra):
@@ -765,25 +767,25 @@ while :; do /bin/sleep 0.01; done
             (self.root / "playing").unlink()
 
         with self.session(GAME="save"):
-            self.assertEqual(self.uis(1), ["ui panel=10 sound="])
+            self.assertEqual(self.uis(1), ["ui panel=180 sound="])
             playing()
             self.players.write_text("{}")
             self.port.write_text("connected\n")
             self.assertEqual(self.uis(2)[1], "ui panel=0 sound=HDMI")
             lines = self.log()
-            order = ["saved before any request", "sync", "fb stopped 10",
+            order = ["saved before any request", "sync", "fb stopped 180",
                      next(line for line in lines if "--output tv" in line), *self.AHUB, "ui panel=0 sound=HDMI"]
             self.assertEqual([line for line in lines if line in order], order)
             self.assertNotIn("old seats", lines)
             stand_in = self.root / "run/pocket-ui/tv-light"
             self.assertIn(f"backlight {stand_in}/backlight {stand_in}", lines)
             # The stand-in takes what pocket-ui sets, the panel stays dark.
-            self.assertEqual((stand_in / "backlight/brightness").read_text(), "10\n")
+            self.assertEqual((stand_in / "backlight/brightness").read_text(), "180\n")
             self.assertEqual((stand_in / "backlight/max_brightness").read_text(), "240\n")
             playing()
             self.players.write_text("{}")
             self.port.write_text("disconnected\n")
-            self.assertEqual(self.uis(3)[2], "ui panel=10 sound=")
+            self.assertEqual(self.uis(3)[2], "ui panel=180 sound=")
             self.assertEqual(self.log().count(f"backlight {self.light.parent} /sys/class/backlight"), 2)
             self.assertNotIn("old seats", self.log())
             self.assertEqual(self.displays(), [self.PANEL, self.TV, self.PANEL])
@@ -808,7 +810,7 @@ while :; do /bin/sleep 0.01; done
         with self.session():
             self.uis(1)
             self.port.write_text("connected\n")
-            self.assertEqual(self.uis(2)[1], "ui panel=10 sound=")
+            self.assertEqual(self.uis(2)[1], "ui panel=180 sound=")
             self.assertEqual(self.displays(), [self.PANEL, self.TV, self.PANEL])
             # The same plug is not tried again, whatever the TV could do now.
             bad.unlink()
@@ -824,7 +826,7 @@ while :; do /bin/sleep 0.01; done
     def test_hdmi_from_the_start_without_a_picture(self):
         self.put("bad-tv")
         with self.session(plugged=True):
-            self.assertEqual(self.uis(1), ["ui panel=10 sound="])
+            self.assertEqual(self.uis(1), ["ui panel=180 sound="])
             time.sleep(self.watched)
             self.assertEqual(self.displays(), [self.TV, self.PANEL])
 
@@ -1237,6 +1239,89 @@ exit 17
         self.call("timedatectl", "set-ntp", "false")
         self.call("systemctl", "restart", "systemd-timesyncd")
         self.assertEqual(self.events.read_text().splitlines(), ["status", "auto off", "sync now"])
+
+    STAMP = r"at uptime [0-9]+\.[0-9]+ s, pid [0-9]+"
+
+    def boot_log(self):
+        return (self.root / "games/pocket-ui/logs/boot.log").read_text()
+
+    def test_boot_marks_come_once_with_what_the_card_read(self):
+        self.put("sys/block/mmcblk0/stat", "    1204      310    48210      912       17        9      208       31        0      640      943\n")
+        names = ["start_enter", "pu_fb_launch", "pu_ui_launch"]
+        with self.session():
+            self.uis(1)
+            lines = self.log()
+            order = [line for line in lines if line in names or line.startswith(("display ", "ui panel"))]
+            self.assertEqual([line.split()[0] for line in order], ["start_enter", "pu_fb_launch", "display", "pu_ui_launch", "ui"])
+            # Another screen starts both programs again, but the boot is over.
+            self.port.write_text("connected\n")
+            self.uis(2)
+            self.assertEqual([line for line in self.log() if line in names], names)
+        for name in names:
+            self.assertEqual(len(re.findall(rf"^{name} {self.STAMP}, card 1204 reads 48210 sectors 912 ms$", self.boot_log(), re.M)), 1, self.boot_log())
+
+    def test_boot_marks_without_the_card_counters(self):
+        for body in (None, "", "12 3\n"):
+            with self.subTest(stat=body):
+                shutil.rmtree(self.root / "run/pocket-ui", ignore_errors=True)
+                stat = self.put("sys/block/mmcblk0/stat", body or "")
+                if body is None:
+                    stat.unlink()
+                (self.root / "games/pocket-ui/logs/boot.log").unlink(missing_ok=True)
+                with self.session():
+                    self.events.write_text("")
+                    self.uis(1)
+                self.assertEqual(len(re.findall(rf"^\w+ {self.STAMP}$", self.boot_log(), re.M)), 3, self.boot_log())
+                self.assertNotIn("cannot open", self.boot_log())
+
+    def test_first_start_brightness(self):
+        """A default is only for a card without a saved level: that one always wins."""
+        light = Path(self.env["POCKETUI_BACKLIGHT"])
+        saved = Path(self.env["BRICK_STATE"]) / "brightness"
+        (light / "max_brightness").write_text("2499\n")
+        now = light / "brightness"
+
+        def restore(*args, rc=0):
+            now.write_text("1250\n")
+            self.call("brightness", "restore", *args, rc=rc)
+            return now.read_text()
+
+        for body in (None, "", "\n"):
+            with self.subTest(saved=body):
+                saved.unlink(missing_ok=True)
+                if body is not None:
+                    saved.write_text(body)
+                self.assertEqual(restore("75"), "1874\n")
+                self.assertEqual(restore(), "1250\n")
+                for level, light_now in (("5", "124\n"), ("100", "2499\n")):
+                    self.assertEqual(restore(level), light_now)
+                for bad in ("0", "4", "101", "abc", "-5", "7.5"):
+                    self.assertEqual(restore(bad, rc=2), "1250\n", bad)
+                # Nobody chose the default, so it is not saved as a choice.
+                self.assertEqual(saved.read_text() if saved.exists() else None, body)
+        saved.write_text("50\n")
+        for args in ((), ("75",), ("abc",)):
+            self.assertEqual(restore(*args), "1249\n", args)
+
+    def test_start_uses_the_first_start_brightness(self):
+        saved = Path(self.env["BRICK_STATE"]) / "brightness"
+        with self.session():
+            self.assertEqual(self.uis(1), ["ui panel=180 sound="])
+            self.assertFalse(saved.exists())
+        saved.write_text("50\n")
+        self.events.write_text("")
+        with self.session():
+            self.assertEqual(self.uis(1), ["ui panel=120 sound="])
+
+    def test_the_panel_gets_its_own_light_back_after_the_tv(self):
+        """Without a saved level the panel returns to what it showed before the TV, not to the first start's default."""
+        with self.session():
+            self.uis(1)
+            self.light.write_text("77\n")
+            self.port.write_text("connected\n")
+            self.assertEqual(self.uis(2)[1], "ui panel=0 sound=HDMI")
+            self.port.write_text("disconnected\n")
+            self.assertEqual(self.uis(3)[2], "ui panel=77 sound=")
 
     def test_power(self):
         for word in ("poweroff", "reboot"):

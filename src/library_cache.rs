@@ -592,6 +592,16 @@ pub fn forget_dir_scans(data_dir: &Path) {
     }
 }
 
+/// The scans of `dir` in memory as if made just now, with what they found then: a folder whose time didn't move.
+#[cfg(test)]
+pub(crate) fn remember_as_unchanged(dir: &Path) {
+    let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    for (_, entry) in store.entries.iter_mut().filter(|(k, _)| k.dir == dir) {
+        entry.stamp.root = EntryStamp::of(dir).unwrap();
+        (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn clear_dir_scan_memory() {
     let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());

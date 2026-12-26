@@ -1443,8 +1443,19 @@ fn watcher_external_wake(base: &mut f64, now: f64, own: bool, own_asleep: f64) -
     }
 }
 
-/// Runs one cycle of the background sleep watcher: notices external suspends and caches PipeWire
-/// volume when awake on non-Brick-card devices.
+/// Whether the sleep watcher keeps the volume for a suspend pocket-ui didn't start. Only PipeWire's sink can be set back
+/// from it (`set_volume`): without PipeWire (`audio_route::native_alsa_host`) the stand-in `pactl` sets nothing and the
+/// host's own helper restores the level, so asking every 15 s would only start shell scripts on the shelf.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn watcher_keeps_volume() -> bool {
+    #[cfg(feature = "brick")]
+    return !crate::audio_route::native_alsa_host();
+    #[cfg(not(feature = "brick"))]
+    true
+}
+
+/// Runs one cycle of the background sleep watcher: notices external suspends and, where `keeps_volume`
+/// (`watcher_keeps_volume`), caches PipeWire's volume while awake.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn watcher_tick(
@@ -1452,7 +1463,7 @@ fn watcher_tick(
     now: f64,
     own: bool,
     own_asleep: f64,
-    brick_card: bool,
+    keeps_volume: bool,
     checked: &mut Instant,
     tick_now: Instant,
     last_volume: &AtomicU32,
@@ -1460,14 +1471,14 @@ fn watcher_tick(
     mut read_volume: impl FnMut() -> Option<(u32, bool)>,
 ) {
     if let Some(delta) = watcher_external_wake(base, now, own, own_asleep) {
-        let saved = (!brick_card)
+        let saved = keeps_volume
             .then(|| last_volume.load(Ordering::SeqCst))
             .filter(|&v| v != u32::MAX)
             .map(|v| (v & 0xffff, v >> 16 != 0));
         on_external_wake(delta, saved);
         return;
     }
-    if !brick_card && !own && tick_now.saturating_duration_since(*checked) >= Duration::from_secs(15) {
+    if keeps_volume && !own && tick_now.saturating_duration_since(*checked) >= Duration::from_secs(15) {
         *checked = tick_now;
         if let Some((v, muted)) = read_volume() {
             last_volume.store(v.min(0xffff) | (muted as u32) << 16, Ordering::SeqCst);
@@ -1643,12 +1654,10 @@ fn wake_timeline(resumed: u64, key: u64, screen: u64, game: Option<u64>, hooks: 
 
 /// The default sink's volume in percent and whether it is muted, from `pactl`.
 pub fn sink_volume() -> Option<(u32, bool)> {
-    // The Brick: its own state files, not its `pactl` stand-in (a shell script and three programs, twice per menu sound).
+    // BaseOS and the Brick: their own state files, not their `pactl` stand-ins (shell scripts, twice per menu sound).
     #[cfg(feature = "brick")]
-    if crate::device::brick() {
-        if let Some(sink) = std::env::var_os("BRICK_STATE").filter(|p| !p.is_empty()).and_then(|p| crate::system_ctl::brick_sink(Path::new(&p))) {
-            return Some(sink);
-        }
+    if let Some(sink) = crate::system_ctl::state_file_sink() {
+        return Some(sink);
     }
     let vol = crate::proc::run_with_timeout(Command::new("pactl").args(["get-sink-volume", "@DEFAULT_SINK@"]), crate::proc::HELPER).ok()?;
     let mute = crate::proc::run_with_timeout(Command::new("pactl").args(["get-sink-mute", "@DEFAULT_SINK@"]), crate::proc::HELPER).ok()?;
@@ -4835,6 +4844,7 @@ impl Sleep {
         let brick_card = self.brick_card;
         #[cfg(not(feature = "brick"))]
         let brick_card = false;
+        let keeps_volume = !brick_card && watcher_keeps_volume();
         std::thread::spawn(move || {
             let mut base = suspended_secs();
             let mut checked = Instant::now() - Duration::from_secs(60);
@@ -4847,7 +4857,7 @@ impl Sleep {
                     suspended_secs(),
                     own.load(Ordering::SeqCst),
                     f64::from_bits(own_asleep.load(Ordering::SeqCst)),
-                    brick_card,
+                    keeps_volume,
                     &mut checked,
                     Instant::now(),
                     &last_volume,
@@ -8802,13 +8812,13 @@ mod tests {
         let mut polls = 0usize;
         let mut wakes = Vec::new();
         watcher_tick(
-            &mut base, 10.0, false, 0.0, true, &mut checked, later, &last,
+            &mut base, 10.0, false, 0.0, false, &mut checked, later, &last,
             |d, v| wakes.push((d, v)),
             || { polls += 1; Some((50, false)) },
         );
         assert_eq!(polls, 0, "standalone Brick card must not fork pactl every 15 s");
         watcher_tick(
-            &mut base, 25.0, false, 0.0, true, &mut checked, later, &last,
+            &mut base, 25.0, false, 0.0, false, &mut checked, later, &last,
             |d, v| wakes.push((d, v)),
             || { polls += 1; Some((50, false)) },
         );
@@ -8820,7 +8830,7 @@ mod tests {
         let last2 = AtomicU32::new(u32::MAX);
         let mut polls2 = 0usize;
         watcher_tick(
-            &mut base2, 10.0, true, 0.0, false, &mut checked2, later, &last2,
+            &mut base2, 10.0, true, 0.0, true, &mut checked2, later, &last2,
             |_, _| panic!("own suspend must not fire external wake"),
             || { polls2 += 1; Some((70, false)) },
         );
@@ -8829,17 +8839,67 @@ mod tests {
         // Awake on a PipeWire device: polls once per 15 s and passes saved volume to external wake.
         let mut wakes2 = Vec::new();
         watcher_tick(
-            &mut base2, 10.0, false, 0.0, false, &mut checked2, later, &last2,
+            &mut base2, 10.0, false, 0.0, true, &mut checked2, later, &last2,
             |d, v| wakes2.push((d, v)),
             || { polls2 += 1; Some((70, false)) },
         );
         assert_eq!(polls2, 1);
         watcher_tick(
-            &mut base2, 20.0, false, 0.0, false, &mut checked2, later + Duration::from_secs(2), &last2,
+            &mut base2, 20.0, false, 0.0, true, &mut checked2, later + Duration::from_secs(2), &last2,
             |d, v| wakes2.push((d, v)),
             || { polls2 += 1; Some((70, false)) },
         );
         assert_eq!(wakes2, vec![(10.0, Some((70, false)))]);
+    }
+
+    /// The watcher asked `pactl` twice every 15 s on every host but the standalone Brick. Without PipeWire those are shell
+    /// scripts whose answer nothing could use: the stand-ins set no volume after a wake.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn the_watcher_starts_pactl_only_where_pipewire_runs() {
+        const CHILD: &str = "POCKETUI_TEST_WATCHER_HOST";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let start = Instant::now();
+            let (mut base, mut checked, last) = (10.0, start, AtomicU32::new(u32::MAX));
+            let mut wakes = Vec::new();
+            for turn in 1..=4 {
+                watcher_tick(
+                    &mut base, 10.0, false, 0.0, watcher_keeps_volume(), &mut checked, start + Duration::from_secs(16 * turn), &last,
+                    |d, v| wakes.push((d, v)), sink_volume,
+                );
+            }
+            watcher_tick(
+                &mut base, 30.0, false, 0.0, watcher_keeps_volume(), &mut checked, start + Duration::from_secs(80), &last,
+                |d, v| wakes.push((d, v)), sink_volume,
+            );
+            let asked = std::fs::read_to_string(Path::new(&dir).join("pactl.log")).unwrap().lines().count();
+            let pipewire = std::env::var_os("POCKETUI_HOST").is_none();
+            assert_eq!(asked, if pipewire { 8 } else { 0 }, "programs started in a minute");
+            assert_eq!(wakes, vec![(20.0, pipewire.then_some((40, false)))], "PipeWire's volume comes back after a foreign suspend");
+            return;
+        }
+        for host in [None, Some("baseos"), Some("darkos")] {
+            let dir = crate::testutil::TestDir::new("watcher-host");
+            let log = dir.join("pactl.log");
+            std::fs::write(&log, "").unwrap();
+            crate::testutil::write_executable(
+                &dir.join("pactl"),
+                format!("#!/bin/sh\necho \"$1\" >>'{}'\ncase \"$1\" in get-sink-volume) echo 'Volume: front-left: 26214 / 40% / 0 dB' ;; *) echo 'Mute: no' ;; esac\n", log.display()),
+            );
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["sleep::tests::the_watcher_starts_pactl_only_where_pipewire_runs", "--exact", "--nocapture"])
+                .env(CHILD, &*dir)
+                .env("POCKETUI_DEVICE", "rg35xx-plus")
+                .env("BASEOS_STATE", &*dir)
+                .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default()))
+                .env_remove("POCKETUI_HOST");
+            if let Some(host) = host {
+                cmd.env("POCKETUI_HOST", host);
+            }
+            let out = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{host:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 
     /// Pocket TV's `screensaver_hold` holds ONLY the idle screen-off transition while within its capped budget,

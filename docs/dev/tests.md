@@ -130,8 +130,9 @@ and failed in gates). Where the point is that something did or did not *happen* 
 off, the menu's list written, a heartbeat that moves), wait for that event (a loop that ends as soon as it holds, with a
 generous bound only as a guard against a hang) instead of sleeping first, and assert on the event (a marker file the
 program would have written, the error kind, a counter the writer reports). Two things that bit us and are neither:
-`flock` is released only when the last copy of the descriptor is gone, so a child another test thread just forked can
-hold a lease for a moment (`Lease::take` waits for it, as the games do), and a helper's output is read until end-of-file
+closing a file lets go of its `flock` only when the last copy of the descriptor is gone, and a child another test thread
+just forked holds one until its `exec` (take locks with `fsutil::FlockGuard`, which unlocks when it is dropped;
+`testutil::inherited_copy` stands in for such a child), and a helper's output is read until end-of-file
 once its process group is gone (`proc::Pipe::take`), not for a fixed 100 ms.
 
 A test that needs a folder takes it from `testutil::TestDir::new("label")` (unit tests; `tempfile::tempdir()` in `tests/`,
@@ -151,6 +152,24 @@ tests left in it is named in the output ("run-tmp: the run left N entries"): fix
 files (pictures, logs) in `/tmp/gate-artifacts-<label>/` for a day. Every start first removes the folders of runs that are gone;
 with less than 2 GB free (`PUI_TMP_MIN_FREE_MB`) it also removes old run folders and old test leftovers and says so, so a run is
 never red because of the disk. `scripts/test-run-tmp.sh` tests all of it.
+
+### Late reads
+
+What `startup::Later` reads on threads must never hold a picture, and must show up without a button. `POCKETUI_TEST_LATER`
+([environment.md](environment.md)) holds the readers back: `tests/user_journeys.rs` (`late_reads_that_never_end_hold_no_frame`)
+walks every look with readers that never end; `tests/brick_fb.rs` (`late_reads_show_up_without_a_button`,
+`a_start_whose_late_reads_never_end_still_tells_the_launcher`) runs a real window and a real start;
+`tests/second_screen_box.rs` (`late_facts_reach_the_back_below`) compares a box's back painted late with one that had
+everything from the start, pixel for pixel.
+
+### The first picture
+
+`tests/brick_fb.rs` starts pocket-ui for real on the bridge and reads its trace: `the_start_work_waits_for_the_first_picture`
+(the order of the first picture, the put-off work and the launcher's note, in the Cabinet and Shelf looks),
+`a_refused_picture_confirms_nothing` and `a_start_that_dies_in_its_work_is_not_kept` (a real `update-pending` beside a copy of
+the two programs), `a_game_started_at_once_keeps_the_watchers_still` (On start),
+`the_first_picture_is_as_bright_as_the_shelf` (against the shelf as it stays, every text size and style). The times themselves are
+`startup::tests::start_work_*` and `a_view_that_left_starts_over_and_never_twice`, without a clock.
 
 ### Launch, Continue and update regressions
 
@@ -196,6 +215,10 @@ seven games: all four whole at 1280x720; on the other sizes none cut but the one
 and with more boxes to the right at least three fifths of the view's floor covered; over
 every screen size and library shape the layout's own test is `app_crate`'s
 `every_box_of_the_crate_is_whole_on_the_screen_or_not_in_the_picture`.
+`crate:<row>:cost` prints what a frame of the crate takes: the spines it asked for, their bytes and its CPU time, at
+rest, with a game picked and during a swap. `a_crate_of_thousands_of_games_makes_only_the_spines_on_the_screen` holds it
+against 5,000 games in the crate and a full shelf of 500, `a_frame_of_the_crate_costs_no_more_than_its_games_do` compares
+5,000 games with 40,000.
 
 ### The navigation explorer
 
@@ -386,6 +409,7 @@ the `app_*.rs` files, whose comments give the details:
 | `search:…`, `letters:…` | The game search and the letter jump (below) |
 | `bench-settings` | No picture: prints `bench-settings first_us=… first_glyphs=… first_patterns=… steady_us=… pill_us=… transition_us=…` (microseconds on this computer; letters drawn and strings run through the German patterns in the first frame), the numbers `tests/settings_open.rs` checks (`App::bench_settings`, `app_settings_groups.rs`) |
 | `bench-settings-pages` | No picture: prints `bench-settings-pages pages=… patterns=… strings=…` (every category's first page, list and tab-bar focus; the strings that ran the language table's patterns), what `tests/settings_pages.rs` checks (`App::settings_pages_patterns`) |
+| `bench-room-props:<system>:<look>:games:<row>` | Paints that shelf, then reads the `shelf-props` folder and paints it again for every line on stdin; writes `<out>-<step>.png` and prints `bench-room-props step=… rebuilds=…`, how often the room's wood and tiles were made again since the first picture (`tests/room_extras.rs`) |
 | `bench-shelf[:<look>]` | No picture: prints `bench-shelf items=… moves=… p50_us=… p95_us=… max_us=… glyphs=… patterns=… worst=<entry>` for the first frame after each move down and up Home's list in that look (Split by default; thread CPU time on this computer), the numbers `tests/shelf_moves.rs` checks (`App::bench_shelf`, `app_console.rs`). Runs on a device with a copy of its data folder (`POCKETUI_DATA`) |
 | `bench-playful:<system>:browse[:<look>[:<moves>[:<end>]]]` | No picture: browsing past what the caches keep in the Shelf or Cabinet look, in real time with cold covers read on their thread (`App::bench_browse`): Right held for `moves` steps, turned round for a sixth of them, stopped; then the shelf stays (`rest`), the game's box is opened at once (`open`) or after 1.5 s (`paused`). Prints one `browse …` line: when the case, the box and the spines around had their covers and colours, counted from the stop (`box_cover_ms`, `box_final_ms`, `spines_ms`, `idle_ms`), whether the box has its cover (`box_art`: `read`; `none` for a game without one, `missing` for a file with no picture in it), what the reader read (`covers`, `colours`, `stale`: of games passed, `again`: a second time), and whether the shelf left behind is the shelf painted new (`same_picture`); then the frames' thread CPU time. `POCKETUI_BENCH_READ_SLOW` makes the reader a handheld's ([LATENCY.md](../LATENCY.md) "Browsing past the caches") |
 | `bench-playful:<system>:<launch\|pull\|lean>` | No picture: prints `bench-playful <system>:<what> playful=<on> frames=… p50_us=… p95_us=… max_us=… over_16ms=… shelf_p50_us=… pages=…` for every frame (16 ms apart) of the Shelf look's launch animation (five times), ten moves with their spring, turn and wiggle, or a held Right with the spines leaning, on that system's games (`App::bench_playful`). Each frame is painted as `draw` paints it on the device (natively on a small panel, `POCKETUI_PAINT=scaled` for the old way, with the reduction); `shelf_p50_us` is a frame of the shelf standing still in the same run, `pages` how often Home's page was painted anew during the launches (`tests/launch_frames.rs`). Run on a device with a fixture copy, the extra on and off in its settings.json (docs/LATENCY.md "Playful animations", "Launch frames on the H700") |
@@ -426,6 +450,8 @@ Zoom (`src/zoom.rs`, `src/app_zoom.rs`): `zoom[:<2|3>][:low][:<left|right|top|bo
 picture given as the third argument (`--snapshot zoom:3:left out.png game.png`), moved as the words say from the middle;
 `zoom-menu` the pause menu with the row selected (`<state>:zoomrow` lists the row on any menu snapshot). The page has no file or game behind it: it enlarges `QuickMenu::frame`.
 Where it is reached (`app_zoom.rs`): Options → Zoom always; the main page's row only while `features::reading_on` (Big text) or settings.json `zoom_in_pause` (Settings → Playing → Zoom in the pause menu) is on (`QuickMenu::zoom_row`, read when the menu opens); HOME + X (`hk_zoom`, Options → Shortcuts, off by default, never in Kids Mode or Easy) is seen by pocket-ui's `in_game_input`, which opens the menu straight on the page (`zoom_key`; black until the picture arrives, `zoom_picture_came`). `QuickMenu::zoom_back` says where B goes: the main page, the Options row, or on into the game.
+
+Quick quit (`app_quick_quit.rs`, `hk_quit`, Options → Shortcuts, off by default, never in Kids Mode): HOME + START in a game opens the pause menu and chooses its Quit. The `quick_quit` journeys in `tests/user_journeys.rs` press the keys and read what the game was sent: nothing while it is off, one quit with or without the moment, the question while saves fail, RetroArch ended once, power off after a cartridge's game; nothing for START alone after HOME was let go in the dark, for HOME and START on two controllers, or while RetroArch still writes a save. RetroArch's own quit on these keys is off meanwhile (`ra_hotkeys::start`); where it can't be, the keys stay RetroArch's, and `retroarch_has_its_quit_back_once_quick_quit_is_off` starts one after Quick quit was switched off without the pad's autoconfig. Every HOME shortcut wants both buttons on one controller, whose devices count together (`PadState::same_controller_holds`; pocket-core: `Hotkeys::feed`): `recent_games_and_zoom_take_both_buttons_on_one_controller` and `the_screenshot_takes_both_buttons_on_one_controller` press them on two controllers and on two devices of one.
 
 Phone games' Java (`src/j2me_java.rs`, tests/j2me_java.rs): `bench-launch-j2me[:stop]` presses A on the first J2ME game with no Java (`POCKETUI_J2ME_ROOT`, `POCKETUI_J2ME_ARCHIVE`, `POCKETUI_J2ME_TOP`, `POCKETUI_J2ME_STEP_MS`, `POCKETUI_J2ME_OFFLINE` stand in for the handheld under `POCKETUI_MOCK`), saves the picture half-way through the load and prints `bench-j2me shown= saved= started= notice=`
 

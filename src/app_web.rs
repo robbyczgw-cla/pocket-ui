@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
+use pocket_ui::startup::Later;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 use pocket_ui::web::{self, Edit, NowPlaying, Prefs, Shared};
@@ -151,6 +152,40 @@ pub(crate) struct WebUi {
 /// over (`web_sync`), also when the companion's choices were still being read as the view went.
 static VIEW_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Android: the view is in the background. Nothing may start listening then (this companion, Pocket Sync).
+pub(crate) fn view_behind() -> bool {
+    VIEW_BEHIND.load(Ordering::SeqCst)
+}
+
+// A server runs only in a companion that was read: `turn` and `set_prefs` start it, and what was read stays. So none of
+// these three has to wait for the read (`startup::Later`): not there yet means no server and no upload.
+
+/// A browser is sending files now. The device stays awake for it.
+fn upload_running(web: &Later<WebUi>) -> bool {
+    web.loaded().is_some_and(|w| w.server.is_some() && w.shared.as_ref().is_some_and(|s| s.transfer(Instant::now()).0.is_some_and(|t| !t.finished)))
+}
+
+/// Stops the server when there is one; never reads the companion's choices just for that.
+fn stop_if_there(web: &mut Later<WebUi>) {
+    if web.loaded().is_some() {
+        web.get_mut().stop();
+    }
+}
+
+/// Android moved the view in front or behind.
+fn view_moved(web: &mut Later<WebUi>, front: bool) {
+    // First, whether the companion was read or not: `WebUi::load` and every loop turn go by it.
+    VIEW_BEHIND.store(!front, Ordering::SeqCst);
+    if web.loaded().is_none() {
+        return;
+    }
+    let w = web.get_mut();
+    if w.background == front {
+        println!("web: view {}", if front { "in front, listening again when on" } else { "behind, not listening" });
+    }
+    w.set_in_front(front);
+}
+
 /// A start that failed is tried again this much later.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -180,7 +215,7 @@ impl WebUi {
             library_pending: None,
             roots: web::files::Roots::default(),
             listen: None,
-            background: VIEW_BEHIND.load(Ordering::SeqCst),
+            background: view_behind(),
         }
     }
 
@@ -363,7 +398,7 @@ impl App {
 
     /// Text for the Settings list: "On >" / "Off >".
     pub(crate) fn web_list_value(&self) -> String {
-        format!("{} >", web_page::on_off(self.web.prefs.enabled))
+        self.web.shown().map_or_else(|| ">".into(), |w| format!("{} >", web_page::on_off(w.prefs.enabled)))
     }
 
     /// Builds a read-only update snapshot from `App.updates` for `GET /api/update`.
@@ -417,9 +452,9 @@ impl App {
     fn web_publish(&mut self) {
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
-        self.web.publish(game, self.curator.index.as_ref(), private);
+        self.web.get_mut().publish(game, self.curator.index.as_ref(), private);
         let update = self.web_update_snapshot();
-        self.web.publish_update(update);
+        self.web.get_mut().publish_update(update);
     }
 
     /// Called every loop turn (`about_to_wait`): starts the server once the Pocket is up, and stores what changed
@@ -429,24 +464,24 @@ impl App {
         if !self.web.loaded().is_some_and(|w| w.prefs.enabled) {
             return;
         }
-        let behind = VIEW_BEHIND.load(Ordering::SeqCst);
-        if self.web.background != behind {
+        let behind = view_behind();
+        if self.web.get().background != behind {
             self.web.get_mut().set_in_front(!behind);
         }
         let since = self.started.elapsed();
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
         let proxy = &self.proxy;
-        self.web.turn(since, |s| install(proxy, s, self.screenscraper.row.on), game, self.curator.index.as_ref(), private);
-        if self.web.server.is_none() {
+        self.web.get_mut().turn(since, |s| install(proxy, s, self.screenscraper.row.on), game, self.curator.index.as_ref(), private);
+        if self.web.get().server.is_none() {
             return;
         }
         let update = self.web_update_snapshot();
-        self.web.publish_update(update);
+        self.web.get_mut().publish_update(update);
         // New games from an upload: the list the server read (on its thread) goes in on Home or the Settings list,
         // never in a game; nothing is read from the card here.
-        if self.web.library_pending.is_some() && self.library_swap_allowed() && (self.screen == super::Screen::Home && self.settings_page.is_none() || matches!(self.settings_page, Some(SettingsPage::List(_) | SettingsPage::Web))) {
-            if let Some(web::Systems(systems)) = self.web.library_pending.take() {
+        if self.web.get().library_pending.is_some() && self.library_swap_allowed() && (self.screen == super::Screen::Home && self.settings_page.is_none() || matches!(self.settings_page, Some(SettingsPage::List(_) | SettingsPage::Web))) {
+            if let Some(web::Systems(systems)) = self.web.get_mut().library_pending.take() {
                 println!("web: new games from an upload");
                 // The same game stays selected: the new list's numbers may mean another one (as `library_apply_pending`).
                 let was = super::app_library::KeepSelection::note(&self.items, self.sel, &self.systems);
@@ -467,14 +502,14 @@ impl App {
         match e {
             Event::Edit(edit, reply) => {
                 // Switched off meanwhile: what was still on its way is not applied.
-                let on = self.web.server.is_some();
+                let on = self.web.get().server.is_some();
                 if take_edit(edit, &reply, |edit| if on { self.web_apply(edit) } else { Err("The web companion is off.".into()) }).is_some() {
                     self.request_redraw();
                 }
             }
             Event::InFront(front) => self.web_in_front(front),
             Event::Changed => {
-                if self.web.page.is_some() {
+                if self.web.get().page.is_some() {
                     self.web_page_refresh();
                     self.request_redraw();
                 }
@@ -557,7 +592,7 @@ impl App {
                 Ok(())
             }
             Edit::LibraryChanged(systems) => {
-                self.web.library_pending = Some(systems);
+                self.web.get_mut().library_pending = Some(systems);
                 Ok(())
             }
             // --- Photo album, screenshots, and updates (web07-album-update) ---
@@ -580,7 +615,7 @@ impl App {
                 if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() {
                     return Err("A game is running. Quit the game before deleting screenshots.".into());
                 }
-                web::media::apply_delete_shot(&self.web.roots.screenshots, &system, &game, &at)
+                web::media::apply_delete_shot(&self.web.get().roots.screenshots, &system, &game, &at)
             }
             Edit::DeleteGame { system, path, with_saves } => self.delete_game(system, path, with_saves),
             Edit::CheckUpdate => {
@@ -628,8 +663,8 @@ impl App {
                 if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() {
                     return Err(web::accounts::GAME_RUNNING.into());
                 }
-                let permission = self.web.shared.as_ref().and_then(|s| s.screenscraper_permission());
-                match apply_account(*change, &self.data_dir, &mut self.achievements, &mut self.screenscraper, permission)? {
+                let permission = self.web.get().shared.as_ref().and_then(|s| s.screenscraper_permission());
+                match apply_account(*change, &self.data_dir, self.achievements.get_mut(), &mut self.screenscraper, permission)? {
                     AccountEffect::Achievements => {
                         self.frozen_refresh();
                         self.second_redraw();
@@ -650,19 +685,19 @@ impl App {
     // --- Settings > Connections > Web companion ------------------------------------------------------------------------------
 
     pub(crate) fn open_web(&mut self) -> Option<SettingsPage> {
-        self.web.page = Some(WebPage::new(self.web.prefs));
+        self.web.get_mut().page = Some(WebPage::new(self.web.get().prefs));
         self.web_page_refresh();
         Some(SettingsPage::Web)
     }
 
     /// A browser is sending files to the web companion now (bytes moved in the last seconds, `Shared::transfer`).
     pub(crate) fn web_upload_running(&self) -> bool {
-        self.web.server.is_some() && self.web.shared.as_ref().is_some_and(|s| s.transfer(Instant::now()).0.is_some_and(|t| !t.finished))
+        upload_running(&self.web)
     }
 
     /// The page's lists from the shared state: paired browsers, addresses, the code's time left.
     fn web_page_refresh(&mut self) {
-        let shared = self.web.shared();
+        let shared = self.web.get_mut().shared();
         let browsers: Vec<Paired> = shared
             .sessions
             .lock()
@@ -677,9 +712,9 @@ impl App {
         let lan_name = shared.lan_name.lock().unwrap().clone();
         let name = shared.tailnet_name.lock().unwrap().clone();
         let pairing = shared.pairing.lock().unwrap().clone();
-        let running = self.web.server.is_some();
+        let running = self.web.get().server.is_some();
         let problem = shared.problem.lock().unwrap().clone();
-        let Some(page) = self.web.page.as_mut() else { return };
+        let Some(page) = self.web.get_mut().page.as_mut() else { return };
         (page.transfer, page.transfer_wake) = if running { shared.transfer(Instant::now()) } else { (None, None) };
         page.problem = problem.filter(|_| page.prefs.enabled);
         page.browsers = browsers;
@@ -711,35 +746,35 @@ impl App {
 
     pub(crate) fn web_input(&mut self, b: Button) -> Option<SettingsPage> {
         let back = Some(super::settings_back(SETTINGS_NAME));
-        let Some(page) = self.web.page.as_mut() else { return back };
+        let Some(page) = self.web.get_mut().page.as_mut() else { return back };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
-                self.web.page = None;
-                if let Some(s) = &self.web.shared {
+                self.web.get_mut().page = None;
+                if let Some(s) = &self.web.get().shared {
                     *s.pairing.lock().unwrap() = None;
                 }
                 return back;
             }
             Action::Save(prefs) => {
                 let proxy = &self.proxy;
-                if !self.web.set_prefs(prefs, |s| install(proxy, s, self.screenscraper.row.on)) {
+                if !self.web.get_mut().set_prefs(prefs, |s| install(proxy, s, self.screenscraper.row.on)) {
                     pocket_ui::ui_sound::refuse();
                 }
                 self.web_publish();
                 self.web_page_refresh();
             }
             Action::StartPairing => {
-                self.web.start_pairing();
+                self.web.get_mut().start_pairing();
                 self.web_page_refresh();
             }
             Action::StopPairing => {
-                *self.web.shared().pairing.lock().unwrap() = None;
+                *self.web.get_mut().shared().pairing.lock().unwrap() = None;
                 self.web_page_refresh();
             }
             Action::Revoke(id) => {
-                let ok = self.web.shared().sessions.lock().unwrap().revoke(&id);
+                let ok = self.web.get_mut().shared().sessions.lock().unwrap().revoke(&id);
                 if !ok {
                     pocket_ui::ui_sound::refuse();
                 }
@@ -751,14 +786,14 @@ impl App {
 
     /// The pairing code counts down on screen: a frame a second while it shows (and the page notices when it ran out).
     pub(crate) fn web_wake(&mut self, now: Instant) -> Option<Instant> {
-        if self.settings_page != Some(SettingsPage::Web) || self.web.server.is_none() { return None; }
-        let page = self.web.page.as_ref()?;
+        if self.settings_page != Some(SettingsPage::Web) || self.web.get().server.is_none() { return None; }
+        let page = self.web.get().page.as_ref()?;
         if page.view == View::List {
             let at = page.transfer_wake?;
             if now < at { return Some(at); }
             self.web_page_refresh();
             self.request_redraw();
-            return self.web.page.as_ref()?.transfer_wake;
+            return self.web.get().page.as_ref()?.transfer_wake;
         }
         if page.view != View::Pairing {
             return None;
@@ -769,7 +804,7 @@ impl App {
 
     /// Where the page stands: a change is what the menu sounds answer.
     pub(crate) fn web_row(&self) -> Option<(usize, u8, Prefs)> {
-        self.web.page.as_ref().map(|p| {
+        self.web.loaded()?.page.as_ref().map(|p| {
             let kind = match p.view {
                 View::List => 0,
                 View::Pairing => 1,
@@ -830,18 +865,18 @@ impl App {
             "none" => page.browsers.clear(),
             _ => {}
         }
-        self.web.page = Some(page);
+        self.web.get_mut().page = Some(page);
         self.settings_page = Some(SettingsPage::Web);
         true
     }
 
     pub(crate) fn paint_web(&mut self, c: &mut Canvas) {
-        let Some(page) = self.web.page.take() else { return };
+        let Some(page) = self.web.get_mut().page.take() else { return };
         // The code's time left, for the countdown.
-        let page = if page.view == View::Pairing && self.web.server.is_some() {
-            self.web.page = Some(page);
+        let page = if page.view == View::Pairing && self.web.get().server.is_some() {
+            self.web.get_mut().page = Some(page);
             self.web_page_refresh();
-            self.web.page.take().unwrap()
+            self.web.get_mut().page.take().unwrap()
         } else {
             page
         };
@@ -851,7 +886,7 @@ impl App {
             View::Pairing => self.paint_web_pairing(c, &page),
             View::Browsers { sel, confirm } => self.paint_web_browsers(c, &page, *sel, *confirm),
         }
-        self.web.page = Some(page);
+        self.web.get_mut().page = Some(page);
     }
 
     fn paint_web_list(&mut self, c: &mut Canvas, page: &WebPage) {
@@ -1045,15 +1080,8 @@ impl App {
     /// Android moved the view in front or behind (`Event::InFront`, and `android_suspended`): the companion listens only
     /// while the view is in front. Before the companion was read, nothing listens anyway.
     pub(crate) fn web_in_front(&mut self, front: bool) {
-        VIEW_BEHIND.store(!front, Ordering::SeqCst);
-        if self.web.loaded().is_some() {
-            let w = self.web.get_mut();
-            if w.background == front {
-                println!("web: view {}", if front { "in front, listening again when on" } else { "behind, not listening" });
-            }
-            w.set_in_front(front);
-        }
-        if self.web.page.is_some() {
+        view_moved(&mut self.web, front);
+        if self.web.loaded().is_some_and(|w| w.page.is_some()) {
             self.web_page_refresh();
             self.request_redraw();
         }
@@ -1061,7 +1089,7 @@ impl App {
 
     /// pocket-ui ends: the server stops first (its sockets close at once).
     pub(crate) fn web_exit(&mut self) {
-        self.web.stop();
+        stop_if_there(&mut self.web);
     }
 
     /// Live companion URL for the in-game table (`/table`) when the web companion is listening, else None.
@@ -1071,10 +1099,11 @@ impl App {
                 return Some(url);
             }
         }
-        if !self.web.prefs.enabled || self.web.server.is_none() {
+        let web = self.web.shown()?;
+        if !web.prefs.enabled || web.server.is_none() {
             return None;
         }
-        let shared = self.web.shared.as_ref()?;
+        let shared = web.shared.as_ref()?;
         let listening = shared.listening.lock().unwrap().clone();
         if listening.is_empty() {
             return None;
@@ -1199,33 +1228,152 @@ mod tests {
         assert!(page_addresses(&[], &[], None, None, false).is_empty());
     }
 
+    /// The view's place (`VIEW_BEHIND`) is one for the whole process: a companion is read, and the view moved, by one
+    /// test at a time.
+    static ONE_VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A test's companion folder, and its turn with the view: in front again when the test ends, however it ends.
+    struct Home {
+        dir: tempfile::TempDir,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Home {
+        fn path(&self) -> &std::path::Path {
+            self.dir.path()
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            VIEW_BEHIND.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// A WebUi as `main` makes it, over a temporary data folder, listening on 127.0.0.1 instead of the tailnet.
-    fn web_ui(name: &str, enabled: bool) -> (WebUi, tempfile::TempDir) {
-        let guard = tempfile::Builder::new().prefix(&format!("pocketui-app-web-{name}-")).tempdir().unwrap();
-        let root = guard.path().to_path_buf();
+    fn web_ui(name: &str, enabled: bool) -> (WebUi, Home) {
+        let home = home(name, enabled);
+        (web_ui_in(home.path()), home)
+    }
+
+    fn home(name: &str, enabled: bool) -> Home {
+        let turn = ONE_VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::Builder::new().prefix(&format!("pocketui-app-web-{name}-")).tempdir().unwrap();
+        let root = dir.path();
         std::fs::create_dir_all(root.join("data")).unwrap();
         std::fs::create_dir_all(root.join("roms")).unwrap();
         std::fs::write(root.join("es_systems.cfg"), "<systemList></systemList>").unwrap();
         if enabled {
             assert!(Prefs { enabled: true, ..Prefs::default() }.save(&root.join("data")));
         }
+        Home { dir, _turn: turn }
+    }
+
+    fn web_ui_in(root: &std::path::Path) -> WebUi {
         let mut ui = WebUi::load(&root.join("data"), &root.join("es_systems.cfg"));
         ui.roots = web::files::Roots::under(&root.join("roms"));
         ui.listen = Some(vec![web::net::Listen { addr: "127.0.0.1:0".parse().unwrap(), iface: "lo".into(), index: 0, lan: false }]);
-        (ui, guard)
+        ui
+    }
+
+    /// Where the running server listens.
+    fn address(ui: &WebUi) -> std::net::SocketAddr {
+        let shared = ui.shared.clone().unwrap();
+        let deadline = Instant::now() + crate::test_clock::timeout(Duration::from_secs(5));
+        loop {
+            if let Some(a) = shared.listening.lock().unwrap().first().copied() {
+                return a;
+            }
+            assert!(Instant::now() < deadline, "the server never listened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// One request and its whole answer.
+    fn ask(addr: std::net::SocketAddr, what: &str, headers: &str, body: &str) -> String {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(crate::test_clock::timeout(Duration::from_secs(5)))).unwrap();
+        write!(s, "{what} HTTP/1.1\r\nHost: {addr}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    /// What the companion promises holds before it was read, without waiting for that: a browser that sends files
+    /// keeps the device awake, the end stops the server and frees its port, and a view that went behind while the
+    /// reader still ran starts nothing until it is in front again.
+    #[test]
+    fn an_unread_companion_keeps_its_guarantees() {
+        let installs = std::cell::Cell::new(0);
+        let home = home("unread", true);
+        std::fs::create_dir_all(home.path().join("roms/gba")).unwrap();
+        std::fs::write(
+            home.path().join("es_systems.cfg"),
+            format!("<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system></systemList>", home.path().join("roms/gba").display()),
+        )
+        .unwrap();
+
+        // Read: a real browser pairs, then sends a file in pieces.
+        let mut web = Later::ready("web", web_ui_in(home.path()));
+        loop_turn(web.get_mut(), START_AFTER, &installs);
+        assert!(!upload_running(&web), "nothing is being sent yet");
+        let addr = address(web.get());
+        web.get_mut().start_pairing();
+        let code = web.get().shared.as_ref().unwrap().pairing.lock().unwrap().as_ref().unwrap().code.clone();
+        let paired = ask(addr, "POST /api/pair", "Content-Type: application/json\r\nSec-Fetch-Site: same-origin\r\n", &format!("{{\"code\":\"{code}\"}}"));
+        assert!(paired.starts_with("HTTP/1.1 200"), "{paired}");
+        let cookie = paired.lines().find_map(|l| l.split_once(": ").filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))).unwrap().1.split(';').next().unwrap().to_string();
+        let session = ask(addr, "GET /api/session", &format!("Cookie: {cookie}\r\n"), "");
+        let csrf = session.split("\"csrf\":\"").nth(1).unwrap().split('"').next().unwrap();
+        let started = ask(addr, "POST /api/upload/start?kind=rom&system=gba&name=Big.gba&size=12", &format!("Cookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\n"), "");
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        assert!(upload_running(&web), "a browser is sending a file");
+        // pocket-ui ends: the port is free.
+        stop_if_there(&mut web);
+        assert!(web.get().server.is_none());
+        // Another test may just be starting a program: until that runs it holds our sockets too.
+        let until = Instant::now() + crate::test_clock::timeout(Duration::from_secs(5));
+        while let Err(e) = std::net::TcpListener::bind(addr) {
+            assert!(Instant::now() < until, "the end frees the port: {e}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Not read yet: all three answer at once and read nothing.
+        let (read, reads) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), home.path().to_path_buf());
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let counted = read.clone();
+        let mut web = Later::new("web", move || {
+            gate.recv().unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            web_ui_in(&reads)
+        });
+        assert!(!upload_running(&web));
+        stop_if_there(&mut web);
+        assert_eq!(read.load(Ordering::SeqCst), 0, "nothing was read for an end or an upload check");
+        // Its reader runs, and the view goes behind before it is done.
+        let (tx, came) = std::sync::mpsc::channel();
+        web.start(move || tx.send(()).unwrap());
+        view_moved(&mut web, false);
+        go.send(()).unwrap();
+        came.recv_timeout(crate::test_clock::timeout(Duration::from_secs(5))).expect("the reader's notice");
+        assert!(web.loaded().is_some(), "there with its notice");
+        installs.set(0);
+        for i in 0..20 {
+            loop_turn(web.get_mut(), START_AFTER + Duration::from_secs(i), &installs);
+        }
+        assert!(web.get().server.is_none(), "behind: nothing listens");
+        view_moved(&mut web, true);
+        for i in 0..20 {
+            loop_turn(web.get_mut(), START_AFTER + Duration::from_secs(60 + i), &installs);
+        }
+        assert_eq!(installs.get(), 1, "in front again: one server");
+        assert!(page_answers(web.get()));
+        stop_if_there(&mut web);
     }
 
     /// The page from the running server, as a browser gets it.
     fn page_answers(ui: &WebUi) -> bool {
-        let shared = ui.shared.clone().unwrap();
-        let deadline = Instant::now() + crate::test_clock::timeout(Duration::from_secs(5));
-        let addr = loop {
-            if let Some(a) = shared.listening.lock().unwrap().first().copied() {
-                break a;
-            }
-            assert!(Instant::now() < deadline, "the server never listened");
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let addr = address(ui);
         let Ok(mut s) = std::net::TcpStream::connect(addr) else { return false };
         s.set_read_timeout(Some(crate::test_clock::timeout(Duration::from_secs(5)))).unwrap();
         write!(s, "GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();

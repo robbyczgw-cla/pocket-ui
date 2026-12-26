@@ -937,7 +937,7 @@ mod tests {
             assert!(f.contains(&format!("KeyCode::F{n} ")) || f.contains(&format!("KeyCode::F{n}\n")), "F{n} is filtered");
         }
         assert!(f.contains("NativeKeyCode::Android(131..=142)") && !f.contains("F13"), "Android's F-key codes, no more");
-        let arm = handheld.find("WindowEvent::KeyboardInput { event: KeyEvent { physical_key, state, repeat, .. }, .. } =>").expect("handheld key arm");
+        let arm = handheld.find("WindowEvent::KeyboardInput { device_id, event: KeyEvent { physical_key, state, repeat, .. }, .. } =>").expect("handheld key arm");
         let guard = handheld[arm..].find("emulator_f_key(physical_key)").expect("handheld drops F-keys");
         assert!(guard < handheld[arm..].find("let button = match").unwrap(), "handheld: the guard comes first");
         for text in &said {

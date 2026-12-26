@@ -1087,6 +1087,7 @@ Save changes	변경 사항 저장
 Which emulator plays this game. Save states don't carry over to another one.	이 게임을 실행할 에뮬레이터예요. 스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Which emulator plays this console's games. Save states don't carry over to another one.	이 콘솔의 게임을 실행할 에뮬레이터예요. 스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Not installed on this Pocket, so it can't start. {t}	이 Pocket에 설치되지 않아 실행할 수 없어요. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	저장되지 않았어요. {t}: 이 Pocket에 설치되지 않아 게임을 실행할 수 없어요.
 No presets found yet.	아직 프리셋이 없어요.
 RetroArch reads it the next time the game starts.	다음에 게임을 시작할 때 RetroArch가 불러와요.
 Keeps these choices for this console or this game.	이 선택을 이 콘솔 또는 이 게임에 저장해요.
@@ -1798,6 +1799,12 @@ HOME + A	HOME + A
 HOME + X	HOME + X
 HOME + X shows the paused game's picture larger.	HOME + X로 일시정지된 게임 화면을 크게 봐요.
 B goes back to the game.	B로 게임으로 돌아가요.
+Quick quit	빠른 종료
+HOME + START	HOME + START
+HOME + START quits the game in one step.	HOME + START로 게임을 바로 종료해요.
+It saves just like Quit in the pause menu.	저장은 일시정지 메뉴의 종료와 똑같이 해요.
+Press once to quit. RetroArch saves your spot for Continue.	한 번 누르면 게임이 끝나고 RetroArch가 계속하기 순간을 저장해요.
+Quit the game, once Quick quit is on in Options › Shortcuts.	게임 종료(옵션 › 단축키에서 빠른 종료를 켰을 때).
 HOME + Y cycles through Off, FPS, FPS + sensors	HOME + Y로 꺼짐, FPS, FPS + 센서,
 and Pixel Path, until you quit or change Over the game.	Pixel Path 순으로 전환해요 (종료 또는 오버레이 변경 전까지).
 Settings you rarely need.	거의 바꿀 일 없는 설정이에요.
@@ -4166,6 +4173,7 @@ Connected to {s}. Press B to go back.	{s}에 연결됐어요. 돌아가려면 B�
 Choose your ROM folder	ROM 폴더 선택
 Show games	게임 보기
 Clear filters	필터 초기화
+All filters cleared	모든 필터를 초기화했어요
 X Info	X 정보
 A Play	A 플레이
 Save · Slot {n}	저장 · 슬롯 {n}
