@@ -35,11 +35,11 @@ Want real spines and box backs? Turn on ScreenScraper in **Settings → Games �
 
 ## Install notes
 
-- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 1.0.1.**
+- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 1.0.2.**
   Choose your exact model. For [Anbernic H700](https://pocketui.xyz/install.html#anbernic), flash the matching image to a spare microSD card.
   For [TrimUI Brick](https://pocketui.xyz/install.html#brick), unzip the whole package onto an empty FAT32 card, including the hidden `.tmp_update` folder.
   Insert the card and power on. Some models need [extra boot steps](docs/INSTALL-DUAL-BOOT.md).
-- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [1.0.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.1-android.1).**
+- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [1.0.2](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.2-android.1).**
   On Android 8 or later with a 64-bit ARM chip and built-in controls, install `pocket-ui-android.apk` or **[install with Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522xyz.pocketui.app%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Frobbyczgw-cla%252Fpocket-ui%2522%252C%2522author%2522%253A%2522robbyczgw-cla%2522%252C%2522name%2522%253A%2522pocket-ui%2522%252C%2522preferredApkIndex%2522%253A0%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255Epocket-ui%2520for%2520Android%2520%255C%2522%252C%255C%2522filterReleaseNotesByRegEx%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522verifyLatestTag%255C%2522%253Afalse%252C%255C%2522dontSortReleasesList%255C%2522%253Afalse%252C%255C%2522useLatestAssetDateAsReleaseDate%255C%2522%253Afalse%252C%255C%2522trackOnly%255C%2522%253Afalse%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522matchGroupToUse%255C%2522%253A%255C%2522%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522releaseDateAsVersion%255C%2522%253Afalse%252C%255C%2522useVersionCodeAsOSVersion%255C%2522%253Afalse%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522%255Epocket-ui-android%255C%255C%255C%255C.apk%2524%255C%2522%252C%255C%2522invertAPKFilter%255C%2522%253Afalse%252C%255C%2522autoApkFilterByArch%255C%2522%253Afalse%252C%255C%2522appName%255C%2522%253A%255C%2522pocket-ui%255C%2522%252C%255C%2522shizukuPretendToBeGooglePlay%255C%2522%253Afalse%252C%255C%2522allowInsecure%255C%2522%253Afalse%252C%255C%2522exemptFromBackgroundUpdates%255C%2522%253Afalse%252C%255C%2522skipUpdateNotifications%255C%2522%253Afalse%252C%255C%2522about%255C%2522%253A%255C%2522Cozy%2520retro%2520handheld%2520frontend%2520and%2520built-in%2520player%2520for%2520Android%255C%2522%257D%2522%257D)** for automatic updates.
   Grant All files access (or pick a games folder) and press A to play. The app includes a built-in player for classic consoles. Arcade, Neo Geo, PS2, GameCube, Wii, 3DS and Xbox games open in emulator apps you install yourself.
 - **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 1.0](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v1.0.0).**
@@ -77,7 +77,7 @@ PlayStation games now sit in clear jewel cases. Arcade games get their own **Arc
 - **Auto-Dock TV mode.** Plug into a TV or monitor to switch automatically to larger text, TV layout, external wireless or USB controller as Player 1, and HDMI audio on supported Linux outputs (**Settings → Screen & sound → TV dock mode**). BaseOS H700 and Android manage HDMI audio automatically; ROCKNIX H700 keeps audio on the handheld. Unplugging restores your handheld settings untouched.
 - **Fan translations and ROM hacks.** Keep [separate saves for each patch](docs/user/patches-msu1.md) so your original game keeps its own progress.
 
-[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.1) · [Changelog](CHANGELOG.md)
+[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.2) · [Changelog](CHANGELOG.md)
 
 ## Quick answers
 
