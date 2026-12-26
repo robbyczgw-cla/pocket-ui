@@ -712,3 +712,14 @@ mod tests {
         assert!(!e.save && !e.load && !e.slot && !e.screenshot && !e.over_game && !e.zoom);
     }
 }
+
+/// The Android side's rules that need no Android: this file is the one the host's tests include, so they come along here.
+#[cfg(test)]
+#[path = "menu_pad.rs"]
+mod menu_pad;
+#[cfg(test)]
+#[path = "../../handheld/pad_once.rs"]
+mod pad_once;
+#[cfg(test)]
+#[path = "../../handheld/direct_document.rs"]
+mod direct_document;

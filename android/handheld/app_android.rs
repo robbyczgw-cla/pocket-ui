@@ -20,6 +20,14 @@ use winit::platform::android::EventLoopBuilderExtAndroid;
 #[path = "../player/src/ra_replay.rs"]
 mod ra_replay;
 
+/// A large game picked through Android's folder picker, checked before the player opens it.
+#[path = "direct_document.rs"]
+mod direct_document;
+/// A pad that reports its D-pad as keys and as hat axes makes one step a press.
+#[path = "pad_once.rs"]
+mod pad_once;
+static PAD_ONCE: Mutex<pad_once::PadOnce> = Mutex::new(pad_once::PadOnce::new());
+
 static ANDROID_MAIN_GUARD: pocket_ui::android_handheld::MainEntryGuard = pocket_ui::android_handheld::MainEntryGuard::new();
 static ANDROID: Mutex<Option<AndroidApp>> = Mutex::new(None);
 static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
@@ -1277,18 +1285,31 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeLaunchRoute<
     }
 }
 
-/// Only the Mobile view's direct start uses it (`launchInternal`); this view starts by path.
+/// A controller went away (`PocketBase`'s listener): a direction it held is let go, or the shelf would scroll on. winit's
+/// device ids can't be read, so what another pad holds lets go too; its next press counts as ever.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePadGone(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) {
+    let held = PAD_ONCE.lock().unwrap_or_else(|p| p.into_inner()).let_go();
+    if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        for (source, button) in held {
+            let _ = proxy.send_event(UserEvent::Pad(PadEvent::Button { source, button, pressed: false }));
+        }
+    }
+}
+
+/// A game over 64 MiB that plays from its document (`PocketBase.prepareDirectDocument`, on the content worker): "" when it
+/// may start, else why not (`direct_document::prepare`).
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePrepareDocument<'local>(
     mut env: jni::EnvUnowned<'local>, _: jni::objects::JObject<'local>, fd: jni::sys::jint,
-    _: jni::objects::JString<'local>, _: jni::objects::JString<'local>,
+    key: jni::objects::JString<'local>, name: jni::objects::JString<'local>,
 ) -> jni::objects::JString<'local> {
-    if fd >= 0 {
-        // SAFETY: Java handed this descriptor over to us.
-        unsafe { libc::close(fd) };
-    }
-    env.with_env(|env| env.new_string("Not in the handheld view"))
-        .resolve::<jni::errors::LogErrorAndDefault>()
+    env.with_env(|env| {
+        let words = || Ok((key.try_to_string(env).map_err(|e| e.to_string())?, name.try_to_string(env).map_err(|e| e.to_string())?));
+        let said = direct_document::prepare(fd, words, pocket_ui::platform::android::data_dir);
+        env.new_string(said)
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 /// The Android key code of a key TV mode reads (`tv_mode`): winit names a few of them (Enter, the media keys) and hands
@@ -1383,6 +1404,9 @@ impl App {
                     // Each device under a number of its own, as on Linux: what one pad lets go another may still hold.
                     static SOURCES: Mutex<Option<pocket_ui::android_pads::Sources<winit::event::DeviceId>>> = Mutex::new(None);
                     let source = SOURCES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).of(*device_id);
+                    if !PAD_ONCE.lock().unwrap_or_else(|p| p.into_inner()).hears(source, button, *state == ElementState::Pressed, Instant::now()) {
+                        return true;
+                    }
                     let e = PadEvent::Button { source, button, pressed: *state == ElementState::Pressed };
                     let e = REMAP.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).event(e);
                     self.user_event(el, UserEvent::Pad(e));
@@ -1398,6 +1422,7 @@ impl App {
             WindowEvent::Focused(false) => {
                 APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.held = None;
+                pad_once::clear_held(&mut PAD_ONCE.lock().unwrap_or_else(|p| p.into_inner()), &mut self.pad);
                 self.box_key.disarm();
                 self.curator.clear_key.disarm();
                 self.select_key.disarm();
@@ -1468,8 +1493,10 @@ impl App {
         self.web_in_front(false);
         self.surface = pocket_ui::frame::Presenter::empty();
         self.window = None;
-        // A button held as the view went (a start, Home): its repeat ends, the next press is a press.
+        // A button held as the view went (a start, Home): its repeat ends, the next press is a press, and the shared
+        // pad state forgets what was held (a release may never come, and a pad that reconnects has another number).
         self.held = None;
+        pad_once::clear_held(&mut PAD_ONCE.lock().unwrap_or_else(|p| p.into_inner()), &mut self.pad);
         self.back_as_mode = false;
         self.box_key.disarm();
         self.curator.clear_key.disarm();
@@ -1477,8 +1504,6 @@ impl App {
         self.start_tap.disarm();
         self.touch_pointer.reset();
         self.touch_rec.reset();
-        // The keys went to a window that is gone: a release may never come, and a pad that reconnects has another number.
-        self.pad.let_go();
         // Home or the screen off during the start's scene: no game comes up behind the player's back, and no play time
         // counts while away. The shelf is there again on the way back.
         // Also a start the scene let go that the Activity hasn't handed to Android yet (its runnable still queued): it would
