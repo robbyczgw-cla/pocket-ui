@@ -15,15 +15,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
-use pocket_ui::romm::{self, Account, Catalog, Entry, Failure, Poll, Progress};
+use pocket_ui::romm::{self, Account, Catalog, Entry, Failure, Progress};
 use pocket_ui::romm_download::{self, BatchProgress, BatchSheet, RunReport, SheetMode, SheetOut};
+use pocket_ui::romm_pairing::{Slot, Verified};
 use pocket_ui::romm_saves;
 use pocket_ui::romm_states;
+use pocket_ui::romm_moment::{Launch, Step, SAVES_BEFORE_START, WAKE_GRACE};
 use pocket_ui::romm_page::{self, Action, Event, Row, RommPage, Summary, View};
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
@@ -36,22 +38,18 @@ pub(crate) const SETTINGS_NAME: &str = "RomM";
 const SERVER_FILE: &str = "server";
 /// After a start, the list is read again this long after the first frame (when paired and online, no game running).
 const REFRESH_AFTER_START: Duration = Duration::from_secs(40);
-/// The longest a game's start waits for its save from RomM; later, the game plays with its save here.
-const SAVES_BEFORE_START: Duration = Duration::from_secs(5);
 /// The longest a first download's start waits for its system's BIOS files from RomM; the rest land while it plays.
 const BIOS_BEFORE_START: Duration = Duration::from_secs(15);
-/// The longest a start waits after that for its Continue from RomM (`romm_states`): a 2D console's comes in a moment,
-/// a big 3D one over slow Wi-Fi may not; it then goes on downloading from there at the next start.
-const CONTINUE_BEFORE_START: Duration = Duration::from_secs(8);
+const ROUTE_POLL: Duration = Duration::from_millis(50);
 
 /// News from the threads.
 #[derive(Debug)]
 pub(crate) enum RommNews {
     Page(Event),
     /// Paired: the account and its token (already kept on the card by the thread).
-    Paired(Box<Result<(Account, String), Failure>>),
+    Paired(Box<Result<Verified, Failure>>, Slot),
     /// The list was read (and kept), or why not.
-    Listed(Result<Arc<Catalog>, Failure>),
+    Listed(u64, Result<Arc<Catalog>, Failure>),
     /// Covers came from RomM: the shelf looks again.
     Covers,
     /// Time for the list's read after a start.
@@ -87,7 +85,7 @@ pub(crate) enum RommNews {
     /// Background computation of RomM-owned save paths finished (`romm_saves_owned_update`).
     SavesOwned { gen: u64, found: Result<OwnedGames, OwnedUnknown> },
     /// Background scan of pending save/state retries finished (`romm_saves_retry`).
-    RetryReady { candidates: Vec<(String, PathBuf)>, dirs: Arc<Vec<pocket_ui::library::SysInfo>> },
+    RetryReady { wake: Option<Arc<romm_saves::Wake>>, candidates: Vec<(String, PathBuf)>, dirs: Arc<Vec<pocket_ui::library::SysInfo>> },
 }
 
 /// The games whose saves are RomM's, and RomM's list where it had to be read again for them ([`OwnedAsk`]).
@@ -178,8 +176,14 @@ pub(crate) struct SaveSync {
     session: Option<(String, u64)>,
     /// What the Continue sync before the start did, for the start's note.
     before_continue: std::sync::Mutex<Option<romm_states::Down>>,
-    /// The start stopped waiting: a Continue download under way stops (its part stays for next time).
-    stop: AtomicBool,
+    /// One stop flag for the route, save and Continue. An install publishes its result before releasing the gate.
+    launch: romm_saves::LaunchSave,
+    wake: Option<Arc<romm_saves::Wake>>,
+    awake: Instant,
+    network: Arc<pocket_ui::net_state::NetState>,
+    wait_thread: std::sync::OnceLock<std::thread::Thread>,
+    waiting: AtomicBool,
+    syncing: AtomicBool,
 }
 
 impl SaveSync {
@@ -205,7 +209,11 @@ impl SaveSync {
             println!("romm: no save sync for {}: its emulator keeps its saves its own way", self.path.display());
             return romm_saves::SyncReport { outcome: romm_saves::Outcome::Same, unsynced: romm_saves::UnsyncedSaves::None };
         };
-        let r = self.with_ctx(|ctx| romm_saves::sync_game_report(ctx, self.rom_id, Some(&self.rom_file), &*place));
+        let r = self.with_ctx(|ctx| match &self.wake {
+            Some(pass) => romm_saves::sync_wake(ctx, self.rom_id, Some(&self.rom_file), &*place, pass),
+            None if self.runner.is_none() => romm_saves::sync_game_report(ctx, self.rom_id, Some(&self.rom_file), &*place),
+            None => romm_saves::sync_launch(ctx, self.rom_id, Some(&self.rom_file), &*place, &self.launch),
+        });
         if r.unsynced != romm_saves::UnsyncedSaves::None {
             println!("romm: save of {} (game {}): {:?} (unsynced on RomM: {:?})", place.name(), self.rom_id, r.outcome, r.unsynced);
         } else {
@@ -260,7 +268,7 @@ impl SaveSync {
         }
         let moments = moments_place(&self.system, &self.path, core)?;
         let (save, _) = self.save_here()?;
-        let d = self.with_ctx(|ctx| romm_states::before_start_report(ctx, self.rom_id, Some(&self.rom_file), core, &moments, mark.as_ref(), &save, &self.stop));
+        let d = self.with_ctx(|ctx| romm_states::before_start_report(ctx, self.rom_id, Some(&self.rom_file), core, &moments, mark.as_ref(), &save, &self.launch.stop));
         if d.foreign_states > 0 {
             println!("romm: Continue of game {} for {core}: {:?} ({} unmanaged state(s) on RomM)", self.rom_id, d.down, d.foreign_states);
         } else {
@@ -288,59 +296,75 @@ impl SaveSync {
         u
     }
 
-    /// Right before the game starts (the launch's preparation): at most [`SAVES_BEFORE_START`], then the game starts
-    /// with its save here and a save that comes later waits for the next sync ([`romm_saves::Gate`]).
+    /// One clock for the route, the save and the optional Continue. B stops
+    /// waiting for any of the three without cancelling the game itself.
     fn before_start(self: &Arc<Self>) {
-        // A game restarting to apply its options (the gate stays closed between): nothing to ask, nothing to say.
         if self.gate.ticket().is_none() {
             return;
         }
-        // Wi-Fi off: nothing to ask (the save goes up after the game, or waits). A handheld without a Wi-Fi chip of its
-        // own (a USB adapter, cable) may still reach RomM: it asks.
-        // A mock's network is its test's stand-in.
-        let online = pocket_ui::device::android_profile() || pocket_ui::proc::mock() || has_route();
-        if !online {
-            // Said all the same: RomM may have a newer save this start can't see.
-            println!("romm: no network: the save of {} isn't asked for before the start", self.path.display());
+        let began = Instant::now();
+        let online = route_now();
+        let awake = began.saturating_duration_since(self.awake);
+        let (wifi, configured) = if !online && awake < WAKE_GRACE {
+            wifi_at_launch(&self.network)
+        } else {
+            (false, false)
+        };
+        let resume = (online || (wifi && configured)) && self.runner.as_ref().is_some_and(|(emulator, core, _)| {
+            emulator == romm_states::EMULATOR && romm_states::valid_core(core)
+                && pocket_ui::settings::romm_states(&self.data)
+                && !pocket_ui::achievements::hardcore::skips_moments(&self.system, &self.path)
+        });
+        let launch = Launch::new(awake, wifi, configured, resume);
+        let _ = self.wait_thread.set(std::thread::current());
+        let left = launch_route(launch, || began.elapsed(), || online || route_now(), &self.launch.stop, &self.waiting, std::thread::park_timeout);
+        self.syncing.store(left.is_some(), Ordering::Release);
+        self.waiting.store(false, Ordering::Release);
+        let Some(left) = left else {
             *self.before.lock().unwrap_or_else(|e| e.into_inner()) = Some(romm_saves::Outcome::Waiting(Failure::Unreachable));
             return;
-        }
+        };
+        self.sync_before_launch(Instant::now() + left);
+        self.syncing.store(false, Ordering::Release);
+    }
+
+    fn sync_before_launch(self: &Arc<Self>, deadline: Instant) {
+        let save_deadline = deadline.min(Instant::now() + SAVES_BEFORE_START);
         let (tx, rx) = std::sync::mpsc::channel();
         let (ctx_tx, ctx_rx) = std::sync::mpsc::channel();
         let me = self.clone();
         spawn("romm-save-start", move || {
             let o = me.run();
             let late = matches!(o, romm_saves::Outcome::Late);
-            let _ = tx.send(o);
-            // The Continue after the save: it only comes with the very save it was played with.
-            if !late {
+            if tx.send(o).is_ok() && !late && !me.launch.stop.load(Ordering::Acquire) {
                 if let Some(d) = me.continue_down() {
                     let _ = ctx_tx.send(d);
                 }
             }
         });
-        let o = rx.recv_timeout(SAVES_BEFORE_START).unwrap_or_else(|_| {
-            // The game starts now: nothing of this sync (or any other) is written until it ends. A write that was under
-            // way finished before `close` returned: its outcome follows within moments, and is the one to tell.
-            self.gate.close();
-            rx.recv_timeout(Duration::from_secs(3)).unwrap_or(romm_saves::Outcome::Late)
-        });
+        let o = self.launch.outcome(self.receive(&rx, save_deadline));
         let late = matches!(o, romm_saves::Outcome::Late);
         *self.before.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
-        if late || self.runner.is_none() {
-            return;
+        if !late && self.runner.is_some() {
+            let d = self.receive(&ctx_rx, deadline).or_else(|| self.launch.stop.load(Ordering::Acquire).then_some(romm_states::Down::Late));
+            *self.before_continue.lock().unwrap_or_else(|e| e.into_inner()) = d;
         }
-        let d = ctx_rx.recv_timeout(CONTINUE_BEFORE_START).or_else(|e| match e {
-            // No Continue sync for this start (another emulator, Hardcore): nothing to wait for.
-            std::sync::mpsc::RecvTimeoutError::Disconnected => Err(()),
-            std::sync::mpsc::RecvTimeoutError::Timeout => {
-                // Too slow: the download stops (it goes on from there next time) and nothing is written now.
-                self.stop.store(true, Ordering::Release);
+    }
+
+    fn receive<T>(&self, rx: &std::sync::mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.launch.stop.load(Ordering::Acquire) {
+                self.launch.stop.store(true, Ordering::Release);
                 self.gate.close();
-                Ok(ctx_rx.recv_timeout(Duration::from_secs(3)).unwrap_or(romm_states::Down::Late))
+                return rx.try_recv().ok();
             }
-        });
-        *self.before_continue.lock().unwrap_or_else(|e| e.into_inner()) = d.ok();
+            match rx.recv_timeout(left.min(Duration::from_millis(10))) {
+                Ok(value) => return Some(value),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     /// The start's note: what the sync before it did, when that is worth a word.
@@ -355,6 +379,9 @@ impl SaveSync {
     /// After the game (or a waiting save's turn): the sync, then the book and the line for the shelf.
     fn after(&self) -> RommNews {
         let o = self.run();
+        if self.wake.as_ref().is_some_and(|pass| pass.cancelled()) {
+            return RommNews::Saves { line: None, came: false };
+        }
         // The sync after the game ran: the game's "played" mark goes (a game that started meanwhile keeps it).
         if !matches!(o, romm_saves::Outcome::Late) {
             romm_saves::clear_played(&self.data, self.rom_id);
@@ -372,7 +399,7 @@ impl SaveSync {
         };
         let waits = book.games.get(&self.rom_id).is_some_and(|b| b.waiting);
         // The Continue goes after its save (not after a sync that a starting game cut short).
-        let up = if matches!(o, romm_saves::Outcome::Late) { romm_states::Up::Nothing } else { self.continue_up() };
+        let up = if self.wake.is_some() || matches!(o, romm_saves::Outcome::Late) { romm_states::Up::Nothing } else { self.continue_up() };
         let line = romm_page::after_game_line(&o, &up, first, waits, HISTORY, &self.game);
         let came = matches!(o, romm_saves::Outcome::Fetched { .. } | romm_saves::Outcome::KeptTheirs { .. });
         RommNews::Saves { line, came }
@@ -597,6 +624,7 @@ impl RommFetch {
 
 /// What the App keeps of RomM: the pairing, the list for starts, the open page.
 pub(crate) struct RommUi {
+    awake: Instant,
     pub(crate) account: Option<Account>,
     pub(crate) token: Option<String>,
     pub(crate) catalog: Option<Arc<Catalog>>,
@@ -606,6 +634,7 @@ pub(crate) struct RommUi {
     server: Option<String>,
     page: Option<RommPage>,
     refreshing: bool,
+    pairing_gen: u64,
     /// The save sync's book (`romm_saves`): the switch, what waits, when it last synced.
     pub(crate) book: romm_saves::Book,
     /// Closed while a game runs or starts: no RomM save is written then (`romm_saves::Gate`).
@@ -655,12 +684,71 @@ pub(crate) struct RommUi {
 }
 
 impl RommUi {
+    /// Discard work tied to the previous login, including a list still being fetched.
+    pub(crate) fn account_changed(&mut self, data: &Path, verified: Option<Verified>) {
+        let r = self;
+        let keep = verified.as_ref().is_some_and(Verified::same_account);
+        r.pairing_gen += 1;
+        r.refreshing = false;
+        r.account = None;
+        r.token = None;
+        if !keep {
+            r.catalog = None;
+            r.catalog_unread = false;
+        }
+        r.on.store(false, Ordering::Release);
+        r.book = romm_saves::Book::default();
+        r.card_art.clear();
+        r.bios_refused.store(false, Ordering::Release);
+        if let Some(b) = r.batch.take() {
+            b.request_stop();
+        }
+        r.sheet = None;
+        r.manual_sync = None;
+        r.resume = None;
+
+        let Some(verified) = verified else { return };
+        let (account, token) = verified.into_parts();
+        r.server = None;
+        r.account = Some(account.clone());
+        r.token = Some(token);
+        r.shelf = pocket_ui::romm_shelf::Prefs::load(data);
+        if keep {
+            if r.catalog.is_none() {
+                let read = romm::read_catalog(data, &account);
+                r.catalog_unread = read.is_err();
+                r.catalog = read.ok().flatten().map(Arc::new);
+            }
+            // The same server may have been typed another way before: its list goes by the address used now.
+            if let Some(c) = r.catalog.as_mut().filter(|c| c.server != account.server) {
+                Arc::make_mut(c).server.clone_from(&account.server);
+            }
+            r.book = romm_saves::Book::load(data);
+        }
+        r.on.store(r.book.on != Some(false), Ordering::Release);
+        if let Some(p) = r.page.as_mut() {
+            p.event(Event::Paired(Ok(account)));
+            p.saves = saves_of(&r.book);
+            p.just_paired &= p.saves.on;
+            p.shelf = r.shelf;
+            p.error = None;
+        }
+    }
+
     /// The on-screen keyboard while the page shows it.
     pub(crate) fn keyboard(&mut self) -> Option<&mut pocket_ui::keyboard::Keyboard> {
         match &mut self.page.as_mut()?.view {
             View::Keyboard(_, kb, _) => Some(kb),
             _ => None,
         }
+    }
+
+    fn on_wake(&mut self, now: Instant, idle: bool) -> Option<(Arc<romm_saves::Wake>, Arc<Catalog>)> {
+        self.awake = now;
+        if !idle || self.token.is_none() || !romm_saves::enabled(self.account.as_ref()?, &self.book) {
+            return None;
+        }
+        Some((self.gate.romm_woke()?, self.catalog.clone()?))
     }
 
     pub(crate) fn load(data_dir: &Path) -> RommUi {
@@ -674,6 +762,7 @@ impl RommUi {
         let on = Arc::new(AtomicBool::new(book.on != Some(false)));
         let catalog = account.as_ref().map_or(Ok(None), |a| romm::read_catalog(data_dir, a));
         RommUi {
+            awake: Instant::now(),
             token: account.as_ref().and_then(|_| romm::token(data_dir)),
             catalog_unread: catalog.is_err(),
             catalog: catalog.ok().flatten().map(Arc::new),
@@ -681,6 +770,7 @@ impl RommUi {
             server,
             page: None,
             refreshing: false,
+            pairing_gen: 0,
             book,
             gate: Arc::new(romm_saves::Gate::default()),
             line_later: None,
@@ -750,14 +840,6 @@ fn bios_for_system(net: &dyn romm::Net, server: &str, token: &str, data: &Path, 
     }
     if matches!(result, Some(Err(Failure::NoAccess))) {
         refused.store(true, Ordering::Release);
-    }
-}
-
-/// The name RomM shows for this Pocket in its devices.
-fn device_name() -> String {
-    match pocket_ui::device::current().model {
-        Some(m) => format!("pocket-ui ({})", m.name()),
-        None => "pocket-ui".into(),
     }
 }
 
@@ -874,6 +956,10 @@ impl App {
             return Some(super::settings_back(SETTINGS_NAME));
         };
         let action = page.press(b, CONFIRM, CANCEL);
+        if matches!(action, Action::ExchangeCode { .. }) {
+            // A previous QR attempt may have been cancelled on this page.
+            page.cancel = Arc::new(AtomicBool::new(false));
+        }
         let cancel = page.cancel.clone();
         let (proxy, data) = (self.proxy.clone(), self.data_dir.clone());
         match action {
@@ -889,23 +975,8 @@ impl App {
                     let _ = pocket_ui::fsutil::write_atomic(&romm::dir(&data).join(SERVER_FILE), server.as_bytes());
                 });
             }
-            Action::StartPairing { server } => {
-                self.romm.get_mut().server = Some(server.clone());
-                spawn("romm-pair", move || {
-                    let net = pocket_ui::romm_net::system();
-                    let _ = std::fs::create_dir_all(romm::dir(&data));
-                    let _ = pocket_ui::fsutil::write_atomic(&romm::dir(&data).join(SERVER_FILE), server.as_bytes());
-                    let result = pair_by_qr(&*net, &data, &server, &cancel, &|e| Self::send_romm(&proxy, RommNews::Page(e)));
-                    Self::send_romm(&proxy, RommNews::Paired(Box::new(result)));
-                });
-            }
-            Action::ExchangeCode { server, code } => {
-                spawn("romm-code", move || {
-                    let net = pocket_ui::romm_net::system();
-                    let result = romm::exchange_code(&*net, &server, &code).and_then(|(token, device_id)| finish_pairing(&*net, &data, &server, token, device_id, false));
-                    Self::send_romm(&proxy, RommNews::Paired(Box::new(result)));
-                });
-            }
+            Action::StartPairing { server } => self.romm_pair(server, None, cancel),
+            Action::ExchangeCode { server, code } => self.romm_pair(server, Some(code), cancel),
             Action::Refresh => self.romm_refresh(true),
             Action::SetShelf(prefs) => self.romm_set_shelf(prefs),
             Action::FreeArt => {
@@ -976,36 +1047,71 @@ impl App {
                 }
             }
             Action::Unpair => {
-                let r = self.romm.get_mut();
-                println!("romm: unpaired from {}", r.account.as_ref().map_or("", |a| a.server.as_str()));
-                r.account = None;
-                r.token = None;
-                r.catalog = None;
-                r.catalog_unread = false;
-                r.on.store(false, Ordering::Release);
-                r.card_art.clear();
-                r.bios_refused.store(false, Ordering::Release);
-                if let Some(b) = r.batch.take() {
-                    b.request_stop();
+                if let Some(slot) = Slot::take(&data) {
+                    self.romm_unpair(Some(slot));
+                } else {
+                    self.romm_busy();
                 }
-                r.sheet = None;
-                r.manual_sync = None;
-                let shelf = r.shelf;
-                let es = self.es_systems.clone();
-                let proxy = self.proxy.clone();
-                // The shelf is read again only once the files are gone (a scan before would still find the list).
-                spawn("romm-unpair", move || {
-                    // Show games and Box art for stay for a pairing after this one (a file now, also where there was none:
-                    // pairing again is no first pairing).
-                    let _ = pocket_ui::romm_shelf::Prefs::update(&data, |p| *p = shelf);
-                    romm::forget(&data);
-                    let dirs: Vec<PathBuf> = pocket_ui::library::all_systems(&es).unwrap_or_default().into_iter().map(|s| s.path).collect();
-                    romm::forget_parts(&dirs);
-                    Self::send_romm(&proxy, RommNews::Forgotten);
-                });
             }
         }
         Some(SettingsPage::Romm)
+    }
+
+    fn romm_busy(&mut self) {
+        self.open_romm();
+        if let Some(page) = self.romm.get_mut().page.as_mut() {
+            page.error = Some("Another sign-in is in progress.".into());
+        }
+    }
+
+    fn romm_pair(&mut self, server: String, code: Option<String>, cancel: Arc<AtomicBool>) {
+        let data = self.data_dir.clone();
+        let Some(slot) = Slot::take(&data) else { return self.romm_busy() };
+        self.romm.get_mut().server = Some(server.clone());
+        let proxy = self.proxy.clone();
+        if !spawn("romm-pair", move || {
+            let _ = std::fs::create_dir_all(romm::dir(&data));
+            let _ = pocket_ui::fsutil::write_atomic(&romm::dir(&data).join(SERVER_FILE), server.as_bytes());
+            let stopped = || cancel.load(Ordering::Acquire);
+            let show = |p| Self::send_romm(&proxy, RommNews::Page(Event::Code(Ok(p))));
+            let result = slot.pair(&*pocket_ui::romm_net::system(), &server, code.as_deref(), &stopped, &show)
+                .and_then(|verified| verified.save(&data));
+            Self::send_romm(&proxy, RommNews::Paired(Box::new(result), slot));
+        }) {
+            if let Some(p) = self.romm.get_mut().page.as_mut() {
+                p.event(Event::Paired(Err(Failure::Unreachable)));
+            }
+        }
+    }
+
+    /// The browser has already removed the login when its edit reaches this point.
+    fn romm_unpair(&mut self, local: Option<Slot>) {
+        let r = self.romm.get_mut();
+        r.account_changed(&self.data_dir, None);
+        let shelf = r.shelf;
+        if r.page.is_some() {
+            self.open_romm();
+        }
+        let (proxy, data, es) = (self.proxy.clone(), self.data_dir.clone(), self.es_systems.clone());
+        spawn("romm-unpair", move || {
+            let _ = pocket_ui::romm_shelf::Prefs::update(&data, |p| *p = shelf);
+            if local.is_some() {
+                romm::forget(&data);
+                romm_states::forget(&data);
+            }
+            let dirs: Vec<PathBuf> = pocket_ui::library::all_systems(&es).unwrap_or_default().into_iter().map(|s| s.path).collect();
+            romm::forget_parts(&dirs);
+            Self::send_romm(&proxy, RommNews::Forgotten);
+            drop(local);
+        });
+    }
+
+    pub(crate) fn romm_account_changed(&mut self, verified: Option<Verified>) {
+        let Some(verified) = verified else { return self.romm_unpair(None) };
+        self.romm.get_mut().account_changed(&self.data_dir, Some(verified));
+        self.romm_saves_owned_update();
+        self.romm_refresh(false);
+        self.romm_installs_paired();
     }
 
     /// Show games and Box art for as chosen on the RomM page or Quick settings' RomM games row: kept, and the shelf read
@@ -1128,6 +1234,7 @@ impl App {
             return;
         }
         r.refreshing = true;
+        let generation = r.pairing_gen;
         if asked {
             if let Some(p) = r.page.as_mut() {
                 p.busy = Some("Reading the list of games");
@@ -1146,6 +1253,9 @@ impl App {
                     cat.keep_absent(old.as_deref(), &systems);
                 } else {
                     cat.keep_from(old.as_deref());
+                }
+                if romm::token(&data).as_deref() != Some(token.as_str()) {
+                    return Err(Failure::Stopped);
                 }
                 romm::save_catalog(&data, &cat).map_err(|_| Failure::CantWrite)?;
                 Ok(Arc::new(cat))
@@ -1169,7 +1279,7 @@ impl App {
                     }
                 }
             }
-            Self::send_romm(&proxy, RommNews::Listed(result));
+            Self::send_romm(&proxy, RommNews::Listed(generation, result));
             // Then RomM's covers for the games that have none yet, quietly, never while a game runs (only the games on the
             // card while Box art is for downloaded games: the others get theirs when their card opens).
             let Some(cat) = cat else { return };
@@ -1206,48 +1316,18 @@ impl App {
                     p.event(e);
                 }
             }
-            RommNews::Paired(result) => {
-                let r = self.romm.get_mut();
-                match *result {
-                    Ok((account, token)) => {
-                        println!("romm: paired with {} (saves: {})", account.server, account.saves);
-                        r.account = Some(account.clone());
-                        r.token = Some(token);
-                        r.catalog = None;
-                        r.catalog_unread = false;
-                        // A new pairing's Show games and Box art for, as the pairing's thread kept them (`finish_pairing`).
-                        r.shelf = pocket_ui::romm_shelf::Prefs::load(&self.data_dir);
-                        r.card_art.clear();
-                        // The pairing started a new book (`finish_pairing`).
-                        r.book = romm_saves::Book::default();
-                        r.on.store(true, Ordering::Release);
-                        // A new pairing is asked for the BIOS files anew (`save_account` cleared what the old one was told).
-                        r.bios_refused.store(false, Ordering::Release);
-                if let Some(b) = r.batch.take() {
-                    b.request_stop();
-                }
-                r.sheet = None;
-                r.manual_sync = None;
-                        // The old server's games are Pocket Sync's again until the new list is read; a list of them still
-                        // being made comes too late.
-                        r.owned_gen = r.owned_gen.wrapping_add(1);
-                        self.pocket_sync_set_owned(Vec::new());
-                        let r = self.romm.get_mut();
-                        if let Some(p) = r.page.as_mut() {
-                            p.event(Event::Paired(Ok(account)));
-                        }
-                        self.romm_refresh(false);
-                        self.romm_installs_paired();
-                    }
-                    Err(f) => {
-                        if let Some(p) = r.page.as_mut() {
-                            p.event(Event::Paired(Err(f)));
-                        }
+            RommNews::Paired(result, _slot) => match *result {
+                Ok(verified) => self.romm_account_changed(Some(verified)),
+                Err(f) => {
+                    if let Some(p) = r.page.as_mut() {
+                        p.event(if f == Failure::OldServer { Event::Code(Err(f)) } else { Event::Paired(Err(f)) });
                     }
                 }
-            }
-            RommNews::Listed(result) => {
-                let r = self.romm.get_mut();
+            },
+            RommNews::Listed(generation, result) => {
+                if generation != r.pairing_gen {
+                    return;
+                }
                 r.refreshing = false;
                 // A list of a server this Pocket is no longer paired with (a read that began before a new pairing) is none.
                 let result = result.and_then(|c| if r.account.as_ref().is_some_and(|a| a.server == c.server) { Ok(c) } else { Err(Failure::Stopped) });
@@ -1318,7 +1398,7 @@ impl App {
                 self.look_previews = None;
             }
             RommNews::Forgotten => {
-                self.romm.get_mut().book = romm_saves::Book::default();
+                if r.account.is_some() { return; }
                 self.romm_saves_owned_update();
                 self.library_rescan("RomM unpaired");
             }
@@ -1460,13 +1540,19 @@ impl App {
                 }
                 return;
             }
-            RommNews::RetryReady { candidates, dirs } => {
-                if self.running.is_some() || candidates.is_empty() {
+            RommNews::RetryReady { candidates, dirs, wake } => {
+                if self.running.is_some() || self.pending_launch.is_some() || candidates.is_empty()
+                    || wake.as_ref().is_some_and(|pass| pass.cancelled())
+                {
                     return;
                 }
                 let jobs: Vec<Arc<SaveSync>> = candidates
                     .into_iter()
-                    .filter_map(|(system, path)| self.romm_save_job_with_dirs(&system, &path, Some(&dirs)).map(Arc::new))
+                    .filter_map(|(system, path)| {
+                        let mut job = self.romm_save_job_with_dirs(&system, &path, Some(&dirs))?;
+                        job.wake = wake.clone();
+                        Some(Arc::new(job))
+                    })
                     .collect();
                 if jobs.is_empty() {
                     return;
@@ -1474,6 +1560,9 @@ impl App {
                 let proxy = self.proxy.clone();
                 spawn("romm-save-retry", move || {
                     for job in jobs {
+                        if job.wake.as_ref().is_some_and(|pass| pass.cancelled()) {
+                            break;
+                        }
                         Self::send_romm(&proxy, job.after());
                     }
                 });
@@ -1489,6 +1578,67 @@ impl App {
         if self.running.is_none() && self.pending_launch.is_none() && online {
             self.romm_refresh(false);
         }
+    }
+
+    pub(crate) fn romm_woke(&mut self) {
+        // Not read yet: its notice begins this (`App::later_ready`); the event loop never waits for the card here.
+        if self.romm.loaded().is_none() {
+            return;
+        }
+        let idle = self.running.is_none() && self.pending_launch.is_none();
+        let Some((pass, cat)) = self.romm.get_mut().on_wake(Instant::now(), idle) else { return };
+        let last = self.recents.list.first().map(|g| (g.system.clone(), g.path.clone()));
+        let (data, es, proxy) = (self.data_dir.clone(), self.es_systems.clone(), self.proxy.clone());
+        spawn("romm-wake", move || {
+            if let Some(news) = wake_saves(pass.clone(), &data, &es, &cat, last, route_now, |delay| pass.pause(delay)) {
+                Self::send_romm(&proxy, news);
+            }
+        });
+    }
+
+    fn launch_save(&self) -> Option<&SaveSync> {
+        self.pending_launch.as_ref()?;
+        self.romm.loaded()?.fetch.as_ref()?.saves.as_deref()
+    }
+
+    pub(crate) fn skip_romm_wait(&self, button: Button) -> bool {
+        if button != CANCEL {
+            return false;
+        }
+        let Some(save) = self.launch_save() else { return false };
+        if !save.waiting.load(Ordering::Acquire) && !save.syncing.load(Ordering::Acquire) {
+            return false;
+        }
+        save.launch.stop.store(true, Ordering::Release);
+        if let Some(worker) = save.wait_thread.get() { worker.unpark(); }
+        true
+    }
+
+    pub(crate) fn paint_romm_wait(&mut self, c: &mut Canvas) -> bool {
+        let Some(save) = self.launch_save() else { return false };
+        let title = if save.waiting.load(Ordering::Acquire) {
+            "Waiting for Wi-Fi"
+        } else if save.syncing.load(Ordering::Acquire) {
+            "Syncing with RomM…"
+        } else {
+            return false;
+        };
+        let top = pocket_ui::kit::hint_bar_top(c.h);
+        pocket_ui::palette::scoped(0, || {
+            let (size, title) = self.text.fit_sizes(Face::Body, &[28, 26, 24, 22], title, c.w - 88);
+            let w = self.text.width(Face::Body, size, &title);
+            let h = pocket_ui::type_scale::px(size) as i32;
+            let (x, y) = ((c.w - w + 40) / 2, top - 24);
+            c.round_rect(x - 52, y - h * 4 / 5 - 6, w + 68, h + 12, 10, 0x161616);
+            let turn = if pocket_ui::motion::level() == pocket_ui::motion::Motion::Off { 0 } else {
+                (self.launch_at.map_or(0, |t| t.elapsed().as_millis()) / 125) as i32
+            };
+            super::app_frozen::spinner(c, x - 26, y - 10, turn);
+            self.text.draw(c, Face::Body, size, x, y, pal().chalk, &title);
+            c.rect(0, top, c.w, c.h - top, pal().void);
+            pocket_ui::kit::page_hints(c, &mut self.text, &[("B", "Skip")]);
+        });
+        true
     }
 
     /// After the first frame: the list is read once again a while later, when paired. Which games' saves are RomM's is
@@ -1526,6 +1676,7 @@ impl App {
         }
         // `get`: a start right after the first frame waits the few milliseconds the read of `<data>/romm/` may still take.
         let r = self.romm.get();
+        r.gate.cancel_wake();
         let (Some(account), Some(token), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
         let entry = cat.find(system, path)?.clone();
         let (server, token) = (account.server.clone(), token.clone());
@@ -1619,7 +1770,13 @@ impl App {
             runner: None,
             session: None,
             before_continue: Default::default(),
-            stop: AtomicBool::new(false),
+            launch: romm_saves::LaunchSave::default(),
+            wake: None,
+            awake: self.romm.get().awake,
+            network: self.sys.net(),
+            wait_thread: Default::default(),
+            waiting: AtomicBool::new(false),
+            syncing: AtomicBool::new(false),
         })
     }
 
@@ -1807,7 +1964,7 @@ impl App {
         spawn("romm-retry-scan", move || {
             let (candidates, dirs) = romm_retry_candidates(&data, &es, &cat, book_retry);
             if !candidates.is_empty() {
-                Self::send_romm(&proxy, RommNews::RetryReady { candidates, dirs: Arc::new(dirs) });
+                Self::send_romm(&proxy, RommNews::RetryReady { candidates, dirs: Arc::new(dirs), wake: None });
             }
         });
     }
@@ -1837,7 +1994,9 @@ impl App {
 
     /// The Sync saves switch for syncs under way (set at once on a press; the book on the card follows on a thread).
     fn romm_saves_switch(&mut self, on: bool) {
-        self.romm.get_mut().on.store(on, Ordering::Release);
+        let r = self.romm.get_mut();
+        r.on.store(on, Ordering::Release);
+        if !on { r.gate.cancel_wake(); }
     }
 
     /// The start's download is under way (its bar shows instead of "Loading the game…").
@@ -2993,6 +3152,10 @@ fn romm_retry_candidates(
     if waiting.is_empty() {
         return (Vec::new(), Vec::new());
     }
+    romm_candidates(es, cat, waiting)
+}
+
+fn romm_candidates(es: &Path, cat: &Catalog, waiting: Vec<u64>) -> (Vec<(String, PathBuf)>, Vec<pocket_ui::library::SysInfo>) {
     let dirs = pocket_ui::library::all_systems(es).unwrap_or_default();
     let candidates = waiting
         .into_iter()
@@ -3113,6 +3276,124 @@ pub(crate) fn game_files(cat: &Catalog, entry: &Entry, path: &Path) -> Vec<romm_
     files
 }
 
+/// Wait for the first route only. Keep the retry order and check the last
+/// game once even when it also has an upload waiting.
+fn wake_saves(
+    pass: Arc<romm_saves::Wake>, data: &Path, es: &Path, cat: &Catalog, last: Option<(String, PathBuf)>,
+    route: impl Fn() -> bool, sleep: impl Fn(Duration),
+) -> Option<RommNews> {
+    let mut ids = romm_saves::Book::load(data).to_retry();
+    for id in romm_saves::played_marks(data) {
+        if !ids.contains(&id) { ids.push(id); }
+    }
+    let recent = last.and_then(|(system, path)| {
+        let own = pocket_ui::region_pairs::own_system(&system, &path);
+        let entry = cat.find(own, &path).or_else(|| cat.find(&system, &path))?;
+        path.exists().then(|| (entry.id, entry.system.clone(), path))
+    });
+    if ids.is_empty() && recent.is_none() {
+        return None;
+    }
+    let mut elapsed = Duration::ZERO;
+    while !pass.cancelled() && !route() {
+        let delay = if elapsed < WAKE_GRACE { Duration::from_millis(100) } else { Duration::from_secs(5) };
+        sleep(delay);
+        elapsed += delay;
+    }
+    if pass.cancelled() {
+        return None;
+    }
+    if let Some((id, _, _)) = &recent {
+        ids.retain(|i| i != id);
+    }
+    let (mut candidates, dirs) = romm_candidates(es, cat, ids);
+    if let Some((_, system, path)) = recent {
+        candidates.push((system, path));
+    }
+    Some(RommNews::RetryReady { candidates, dirs: Arc::new(dirs), wake: Some(pass) })
+}
+
+fn route_now() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        // Android restricts /proc/net. Ask the kernel to select a route
+        // without sending a packet. Local networks also work without WAN.
+        std::net::UdpSocket::bind("0.0.0.0:0").is_ok_and(|s| s.connect("192.0.2.1:9").is_ok())
+            || pocket_ui::wifi::lan_ip(&pocket_ui::wifi::interface_ipv4s()).is_some()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        pocket_ui::proc::mock() || has_route()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn wifi_at_launch(_: &pocket_ui::net_state::NetState) -> (bool, bool) {
+    android_launch_wifi(pocket_ui::platform::android::strings("wifiRadioState", &[]).as_deref().ok())
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn android_launch_wifi(state: Option<&str>) -> (bool, bool) {
+    // Android owns the profiles. No interface or address is required yet.
+    let enabled = matches!(state, Some("enabled" | "enabling"));
+    (enabled, enabled)
+}
+
+#[cfg(not(target_os = "android"))]
+fn wifi_at_launch(network: &pocket_ui::net_state::NetState) -> (bool, bool) {
+    let state = std::env::var_os("BASEOS_STATE").or_else(|| std::env::var_os("BRICK_STATE")).map(PathBuf::from);
+    linux_launch_wifi(&network.snapshot(), &pocket_ui::system_ctl::RealHw::system(), Path::new("/"),
+        state.as_deref(), &pocket_ui::wifi::interface_name())
+}
+
+#[cfg(not(target_os = "android"))]
+fn linux_launch_wifi(
+    snap: &pocket_ui::net_state::Snapshot, hw: &dyn pocket_ui::system_ctl::Hw, root: &Path,
+    state: Option<&Path>, iface: &str,
+) -> (bool, bool) {
+    use pocket_ui::net_state::Radio;
+    // Read local switch files only. A scan or a synchronous nmcli call
+    // would consume the launch budget before B could skip the wait.
+    let off = (false, false);
+    let wanted = hw.wifi_wanted();
+    if snap.switching == Some(false) || snap.radio.is_off() || snap.wanted == Some(false)
+        || state.is_some_and(|p| p.join("wifi-off").exists()) || wanted == Some(false)
+    {
+        return off;
+    }
+    let radio = hw.wifi();
+    if radio == Some(false) { return off; }
+    let manager = std::fs::read_to_string(root.join("var/lib/NetworkManager/NetworkManager.state")).unwrap_or_default();
+    if manager.lines().any(|line| matches!(line.trim(), "WirelessEnabled=false" | "NetworkingEnabled=false")) {
+        return off;
+    }
+    let flags = std::fs::read_to_string(root.join("sys/class/net").join(iface).join("flags")).unwrap_or_default();
+    let up = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).is_ok_and(|f| f & libc::IFF_UP as u32 != 0);
+    let managed = up || root.join("run/wpa_supplicant").join(iface).exists();
+    // A missing rfkill entry alone can look like Absent on a managed interface.
+    if snap.radio == Radio::Absent && !managed && radio.is_none() { return off; }
+    let enabled = managed || radio == Some(true) || snap.radio.is_on() || snap.switching == Some(true)
+        || snap.wanted == Some(true) || wanted == Some(true);
+    (enabled, enabled)
+}
+
+fn launch_route(
+    launch: Launch, elapsed: impl Fn() -> Duration, route: impl Fn() -> bool,
+    stop: &AtomicBool, waiting: &AtomicBool, sleep: impl Fn(Duration),
+) -> Option<Duration> {
+    loop {
+        let online = route();
+        match launch.step(elapsed(), online, stop.load(Ordering::Acquire)) {
+            Step::Sync(left) => return Some(left),
+            Step::Local => return None,
+            Step::Wait(left) => {
+                waiting.store(true, Ordering::Release);
+                sleep(ROUTE_POLL.min(left));
+            }
+        }
+    }
+}
+
 /// A network way out now (a default route in `/proc/net/route`), read fresh: the status corner's Wi-Fi mark can be a few
 /// seconds old (just reconnected, or right after the start).
 fn has_route() -> bool {
@@ -3149,63 +3430,6 @@ fn saves_of(book: &romm_saves::Book) -> romm_page::Saves {
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// RomM's device flow to its end: the code for the screen, then a question every few seconds until the player approved it
-/// on the phone, declined it, the code ran out or B ended it. Blocks: the pairing thread's.
-fn pair_by_qr(net: &dyn romm::Net, data: &Path, server: &str, cancel: &AtomicBool, say: &dyn Fn(Event)) -> Result<(Account, String), Failure> {
-    let ident = romm::device_identifier(data);
-    let p = match romm::device_init(net, server, &ident, &device_name()) {
-        Ok(p) => p,
-        Err(f) => {
-            say(Event::Code(Err(f.clone())));
-            return Err(Failure::Stopped);
-        }
-    };
-    say(Event::Code(Ok(p.clone())));
-    let until = std::time::Instant::now() + Duration::from_secs(p.expires_in);
-    let mut interval = Duration::from_secs(p.interval);
-    loop {
-        let next = std::time::Instant::now() + interval;
-        while std::time::Instant::now() < next {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Failure::Stopped);
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if std::time::Instant::now() > until {
-            return Err(Failure::Expired);
-        }
-        match romm::device_poll(net, server, &p.device_code) {
-            Poll::Waiting => {}
-            Poll::SlowDown => interval += Duration::from_secs(5),
-            Poll::Approved { token, device_id, saves } => return finish_pairing(net, data, server, token, device_id, saves),
-            Poll::Failed(f) => return Err(f),
-        }
-    }
-}
-
-/// A token came: who it is for, then kept on the card (the token readable by its owner only).
-/// `saves`: RomM allowed this Pocket to keep its saves there (a QR pairing that got [`romm::SAVE_SCOPES`]).
-fn finish_pairing(net: &dyn romm::Net, data: &Path, server: &str, token: String, device_id: Option<String>, saves: bool) -> Result<(Account, String), Failure> {
-    // `me.read` may be left out of what was approved: the name is a nicety, not a condition.
-    let user = match romm::whoami(net, server, &token) {
-        Ok(u) => u,
-        Err(Failure::SignedOut) => return Err(Failure::SignedOut),
-        Err(_) => String::new(),
-    };
-    let account = Account { server: server.to_string(), user, device_id, saves };
-    // A first pairing (none before, no choice kept from an earlier one) leaves Box art for to the size of its first list
-    // (`romm_shelf`); pairing again keeps what was chosen.
-    if romm::account(data).is_none() {
-        pocket_ui::romm_shelf::Prefs::first_pairing(data);
-    }
-    // A new pairing starts a new book of saves (the old one's versions may be another server's); saves sync by default.
-    pocket_ui::romm_saves::forget(data);
-    pocket_ui::romm_states::forget(data);
-    romm::save_account(data, &account, &token).map_err(|_| Failure::CantWrite)?;
-    let _ = std::fs::remove_file(romm::dir(data).join(SERVER_FILE));
-    Ok((account, token))
 }
 
 #[cfg(test)]
@@ -3368,6 +3592,58 @@ mod bios_start_tests {
         assert_eq!(after_second, after_first, "repeated owned and retry scans reuse cached es_systems.cfg");
     }
 
+    /// Pairing again with the same account keeps RomM's list, also where the address was typed another way before; one
+    /// that can't be read stays "not known" for Pocket Sync, and signing out makes "none" certain again.
+    #[test]
+    fn pairing_again_keeps_the_list_and_an_unreadable_one_stays_unknown() {
+        struct Server;
+        impl romm::Net for Server {
+            fn call(&self, _: &str, url: &str, _: Option<&str>, _: Option<&str>) -> romm::Answer {
+                let body: &[u8] = if url.ends_with("/exchange") { br#"{"raw_token":"example_token_abcdef0123456789"}"# } else { br#"{"username":"Sam"}"# };
+                romm::Answer { status: 200, body: body.to_vec() }
+            }
+            fn fetch(&self, _: &str, _: &str, _: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> romm::Fetched {
+                unreachable!("pairing downloads nothing")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (data, es, gba) = (d.path().join("data"), d.path().join("es_systems.cfg"), d.path().join("roms/gba"));
+        std::fs::write(&es, format!("<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        let (before, now) = ("https://games.test:443", "https://games.test");
+        let account = Account { server: before.into(), user: "Sam".into(), device_id: None, saves: true };
+        let entry = Entry { id: 1, system: "gba".into(), file: "Alpha.gba".into(), name: "Alpha".into(), size: 3, parts: Vec::new(), launch: None, cover: None, cover_url: None, summary: None };
+        let file = romm::dir(&data).join("catalog.json");
+        for damaged in [false, true] {
+            romm::save_account(&data, &account, "example_token_0123456789abcdef").unwrap();
+            romm::save_catalog(&data, &Catalog { server: before.into(), games: vec![entry.clone()], ..Catalog::default() }).unwrap();
+            let good = std::fs::read(&file).unwrap();
+            if damaged {
+                std::fs::write(&file, &good[..good.len() / 2]).unwrap();
+            }
+            let mut ui = RommUi::load(&data);
+            let slot = Slot::take(&data).unwrap();
+            let verified = slot.pair(&Server, now, Some("abcd1234"), &|| false, &|_| {}).and_then(|v| v.save(&data)).unwrap();
+            assert!(verified.same_account());
+            ui.account_changed(&data, Some(verified));
+            // A code pairing only reads; the rest is about one that syncs saves.
+            ui.account.as_mut().unwrap().saves = true;
+            if damaged {
+                assert!(matches!(ui.owned_ask().map(|a| a.run(&data, &es, &[], &[])), Some(Err(_))), "unreadable is not none");
+                std::fs::write(&file, &good).unwrap();
+                let found = ui.owned_ask().unwrap().run(&data, &es, &[], &[]).unwrap();
+                assert!(ui.catalog_came(found.catalog), "read again after all, under the address used now");
+            }
+            assert_eq!(ui.owned_ask().unwrap().run(&data, &es, &[], &[]).unwrap().games, [gba.join("Alpha.gba")]);
+            // The next list still finds this one: a system that is gone meanwhile keeps its games.
+            let mut next = Catalog { server: now.into(), ..Catalog::default() };
+            next.keep_absent(ui.catalog.as_deref(), &[]);
+            assert_eq!(next.games, std::slice::from_ref(&entry));
+            assert_eq!(romm::load_catalog(&data).unwrap().server, now);
+            ui.account_changed(&data, None);
+            assert!(ui.owned_ask().is_none() && ui.catalog.is_none(), "signed out: none, and that is certain");
+        }
+    }
+
     /// Which games are RomM's: a list or system folders that can't be read are "not known", never "none"; and "none" is
     /// certain without a pairing, with Sync saves off, and before the first list of a new pairing.
     #[test]
@@ -3469,5 +3745,284 @@ mod bios_start_tests {
                 assert!(compute_romm_owned_games(&cat, &gone, &[], &[]).is_err_and(|e| !e.ask_server));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod romm_moment_tests {
+    use super::*;
+    use pocket_ui::romm_saves::{BackupPlace, Book, Ctx, Gate, Outcome};
+    use std::cell::Cell;
+    use std::io::{BufRead, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::fs;
+
+    const NEW: &[u8] = b"next level";
+    const LOCAL: &[u8] = b"earned offline";
+
+    fn row(id: u64, bytes: &[u8]) -> Vec<u8> {
+        serde_json::json!([{"id":id, "file_size_bytes":bytes.len(), "slot":"autosave",
+            "content_hash":pocket_ui::md5::hex(bytes), "updated_at":"2025-01-01T10:00:00Z"}]).to_string().into_bytes()
+    }
+
+    /// The second game becomes available only once the first upload arrived.
+    fn server(listener: TcpListener, needs_upload: bool) {
+        let mut uploaded = false;
+        for stream in listener.incoming() {
+            let mut socket = std::io::BufReader::new(stream.unwrap());
+            let mut request = String::new();
+            if socket.read_line(&mut request).unwrap() == 0 { break; }
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                if socket.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = size.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            socket.read_exact(&mut body).unwrap();
+            let url = request.split_whitespace().nth(1).unwrap();
+            let reply = match url {
+                "/api/saves?rom_id=1" if uploaded => row(11, LOCAL),
+                "/api/saves?rom_id=1" => b"[]".to_vec(),
+                "/api/roms/1" => br#"{"id":1}"#.to_vec(),
+                "/api/roms/2" => br#"{"id":2}"#.to_vec(),
+                "/api/saves?rom_id=2" => {
+                    assert!(uploaded || !needs_upload);
+                    row(22, NEW)
+                }
+                "/api/saves/22/content" => NEW.to_vec(),
+                _ if request.starts_with("POST /api/saves?rom_id=1&") => {
+                    assert!(url.contains("&overwrite=false"));
+                    assert!(body.windows(LOCAL.len()).any(|w| w == LOCAL));
+                    uploaded = true;
+                    br#"{"id":11}"#.to_vec()
+                }
+                _ => panic!("unexpected save request"),
+            };
+            let stream = socket.get_mut();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len()).unwrap();
+            stream.write_all(&reply).unwrap();
+        }
+    }
+
+    fn waits_for_wifi((wifi, configured): (bool, bool)) -> bool {
+        let step = |age| Launch::new(age, wifi, configured, false).step(Duration::ZERO, false, false);
+        assert_eq!(step(WAKE_GRACE), Step::Local);
+        matches!(step(Duration::ZERO), Step::Wait(_))
+    }
+
+    #[test]
+    fn romm_radio_android_waits_before_wlan_has_an_address() {
+        for state in ["enabled", "enabling"] {
+            assert!(waits_for_wifi(android_launch_wifi(Some(state))));
+        }
+        for state in [Some("off"), Some("disabling"), Some("unknown"), None] {
+            assert!(!waits_for_wifi(android_launch_wifi(state)));
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn romm_radio_linux_uses_live_switches_without_ssid_or_scan() {
+        use pocket_ui::net_state::{Cause, Radio, Snapshot};
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let hw = pocket_ui::system_ctl::RealHw::with_root(root);
+        let put = |path: &str, value: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, value).unwrap();
+        };
+        let waits = |snap: &Snapshot| waits_for_wifi(linux_launch_wifi(snap, &hw, root, Some(root), "wlan0"));
+        let unknown = Snapshot::default();
+        assert!(!waits(&unknown));
+        assert!(waits(&Snapshot { radio: Radio::On, ..Snapshot::default() }));
+        put("sys/class/net/wlan0/flags", "0x1003");
+        assert!(waits(&unknown), "association before carrier");
+        put("sys/class/net/wlan0/flags", "0x1002");
+        assert!(!waits(&unknown));
+        put("run/wpa_supplicant/wlan0", "");
+        assert!(waits(&unknown), "supplicant without rfkill");
+        fs::remove_file(root.join("run/wpa_supplicant/wlan0")).unwrap();
+        put("sys/class/rfkill/rfkill0/type", "wlan");
+        put("sys/class/rfkill/rfkill0/soft", "0");
+        put("sys/class/rfkill/rfkill0/hard", "0");
+        assert!(waits(&unknown));
+        put("run/wpa_supplicant/wlan0", "");
+        for cause in [Cause::Soft, Cause::Hard, Cause::Manager] {
+            assert!(!waits(&Snapshot { radio: Radio::Off(cause), ..Snapshot::default() }));
+        }
+        assert!(!waits(&Snapshot { wanted: Some(false), ..Snapshot::default() }));
+        assert!(!waits(&Snapshot { switching: Some(false), ..Snapshot::default() }));
+        for block in ["soft", "hard"] {
+            let path = format!("sys/class/rfkill/rfkill0/{block}");
+            put(&path, "1");
+            assert!(!waits(&unknown));
+            put(&path, "0");
+        }
+        let nm = "var/lib/NetworkManager/NetworkManager.state";
+        put(nm, "[main]\nWirelessEnabled=false");
+        assert!(!waits(&unknown));
+        put(nm, "[main]\nWirelessEnabled=true");
+        assert!(waits(&unknown));
+        let cfg = "storage/.config/system/configs/system.cfg";
+        put(cfg, "wifi.enabled=0");
+        assert!(!waits(&unknown));
+        put(cfg, "wifi.enabled=1");
+        assert!(waits(&unknown));
+        put("wifi-off", "");
+        assert!(!waits(&unknown));
+    }
+
+    fn after_three_seconds(wake: bool) {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = format!("http://{addr}");
+        let thread = std::thread::spawn(move || server(listener, wake));
+        let es = data.join("es_systems.cfg");
+        fs::write(&es, format!("<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba</extension></system></systemList>", data.display())).unwrap();
+        let mut cat = Catalog::default();
+        for id in 1..=2 {
+            let file = format!("Game{id}.gba");
+            fs::write(data.join(&file), b"rom").unwrap();
+            cat.games.push(Entry { id, system: "gba".into(), file, name: format!("Game{id}"), size: 3,
+                parts: vec![], launch: None, cover: None, cover_url: None, summary: None });
+        }
+        let mut ui = RommUi::load(data);
+        assert!(ui.on_wake(Instant::now(), true).is_none());
+        ui.account = Some(Account { server: host.clone(), saves: true, ..Account::default() });
+        ui.token = Some("fixture".into());
+        ui.catalog = Some(Arc::new(cat));
+        let net = pocket_ui::romm_net::Plain::new();
+        let gate = ui.gate.clone();
+        let ctx = Ctx { net: &net, server: &host, token: "fixture", device_id: None, data_dir: data,
+            emulator: "pocket-ui", wanted: &|| true, gate: &gate };
+        let place = |id| BackupPlace { sram_path: data.join(format!("Game{id}.srm")), backups: data.join("copies"), states: None };
+        fs::write(place(1).sram_path, LOCAL).unwrap();
+        fs::write(place(2).sram_path, b"old level").unwrap();
+        romm_saves::update_book(data, |book| book.games.entry(1).or_default().waiting = true);
+        let clock = Cell::new(Duration::ZERO);
+        let sleep = |d| clock.set(clock.get() + d);
+        let route = || clock.get() >= Duration::from_secs(3);
+        if wake {
+            let last = Some(("gba".into(), data.join("Game2.gba")));
+            let start = Instant::now();
+            assert!(ui.on_wake(start, false).is_none());
+            let plan = ui.on_wake(start, true);
+            assert!(ui.on_wake(start, true).is_none());
+            if let Some((pass, cat)) = plan {
+                let Some(RommNews::RetryReady { candidates, wake: Some(pass), .. }) =
+                    wake_saves(pass, data, &es, &cat, last, route, sleep) else { panic!("no wake sync") };
+                for (system, path) in candidates {
+                    let id = cat.find(&system, &path).unwrap().id;
+                    romm_saves::sync_wake(&ctx, id, None, &place(id), &pass);
+                }
+            }
+        } else {
+            let waiting = AtomicBool::new(false);
+            let stop = AtomicBool::new(false);
+            let launch = Launch::new(Duration::ZERO, true, true, false);
+            if let Some(left) = launch_route(launch, || clock.get(), route, &stop, &waiting, sleep) {
+                assert!(waiting.load(Ordering::Acquire));
+                assert_eq!(left, Duration::from_secs(2));
+                assert!(matches!(romm_saves::sync_game(&ctx, 2, &place(2)), Outcome::KeptTheirs { .. }));
+            }
+        }
+        gate.close();
+        assert_eq!(fs::read(place(2).sram_path).unwrap(), NEW, "the game must open with the latest save");
+        assert_eq!(clock.get(), Duration::from_secs(3));
+        if wake { assert!(Book::load(data).waiting().is_empty()); }
+        assert_eq!(romm_saves::sync_game(&ctx, 2, &place(2)), Outcome::Late);
+        drop(TcpStream::connect(addr).unwrap());
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn wake_route_after_three_seconds_sends_waiting_then_fetches_recent() {
+        after_three_seconds(true);
+    }
+
+    #[test]
+    fn launch_route_after_three_seconds_fetches_before_play() {
+        after_three_seconds(false);
+    }
+
+    #[test]
+    fn skipping_the_visible_wait_starts_locally_at_half_a_second() {
+        let clock = Cell::new(Duration::ZERO);
+        let stop = AtomicBool::new(false);
+        let waiting = AtomicBool::new(false);
+        let left = launch_route(Launch::new(Duration::ZERO, true, true, true), || clock.get(), || false,
+            &stop, &waiting, |delay| {
+                assert!(waiting.load(Ordering::Acquire));
+                clock.set(clock.get() + delay);
+                if clock.get() >= Duration::from_millis(500) {
+                    stop.store(true, Ordering::Release);
+                }
+            });
+        assert_eq!(left, None);
+        assert_eq!(clock.get(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn launch_sync_overtakes_a_stalled_wake_and_its_late_reply_cannot_write() {
+        use std::sync::{mpsc, Mutex};
+        use pocket_ui::romm::{Answer, Fetched, Net};
+        struct Slow {
+            started: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl Net for Slow {
+            fn call(&self, _: &str, url: &str, _: Option<&str>, _: Option<&str>) -> Answer {
+                let body = if url.ends_with("/api/roms/2") { br#"{"id":2}"#.to_vec() } else { row(22, NEW) };
+                Answer { status: 200, body }
+            }
+
+            fn fetch(&self, _: &str, _: &str, part: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Fetched {
+                self.started.send(()).unwrap();
+                self.release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+                fs::write(part, NEW).unwrap();
+                Fetched::Done
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let gate = Gate::default();
+        let pass = gate.romm_woke().unwrap();
+        let place = BackupPlace { sram_path: data.join("game.srm"), backups: data.join("copies"), states: None };
+        fs::write(&place.sram_path, b"old save").unwrap();
+        let (started, ready) = mpsc::channel();
+        let (release, rx) = mpsc::channel();
+        let net = Slow { started, release: Mutex::new(rx) };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = format!("http://{addr}");
+        let thread = std::thread::spawn(move || server(listener, false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let ctx = Ctx { net: &net, server: &host, token: "fixture", device_id: None, data_dir: data,
+                    emulator: "pocket-ui", wanted: &|| true, gate: &gate };
+                romm_saves::sync_wake(&ctx, 2, None, &place, &pass);
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(gate.romm_woke().is_none());
+            let ctx = Ctx { net: &pocket_ui::romm_net::Plain::new(), server: &host, token: "fixture",
+                device_id: None, data_dir: data, emulator: "pocket-ui", wanted: &|| true, gate: &gate };
+            assert!(matches!(romm_saves::sync_game(&ctx, 2, &place), Outcome::KeptTheirs { .. }));
+            assert!(pass.cancelled());
+            let next = gate.romm_woke().expect("a stalled HTTP request cannot block the next wake");
+            assert!(!next.cancelled());
+            assert_eq!(fs::read(&place.sram_path).unwrap(), NEW);
+            gate.close();
+            fs::write(&place.sram_path, b"played on").unwrap();
+            release.send(()).unwrap();
+        });
+        assert_eq!(fs::read(&place.sram_path).unwrap(), b"played on");
+        drop(TcpStream::connect(addr).unwrap());
+        thread.join().unwrap();
     }
 }

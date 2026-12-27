@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use pocket_ui::case_knows::{Progress, TeamArt};
+use pocket_ui::case_knows::{Counted, Goal, Part, Progress, Stage, TeamArt};
 use pocket_ui::case_knows_art::Art;
 use pocket_ui::case_knows_card::{CardSection, CheckItem, CheckStyle, PartyMember, ProgressCard};
 use pocket_ui::case_knows_read::{self, Reader};
@@ -208,7 +208,7 @@ fn snapshot_game(p: &Progress, path: &Path) -> bool {
         Progress::Balloons { .. } => name.contains("diddy kong racing"),
         Progress::Medals { .. } => name.contains("star fox 64") || name.contains("lylat wars"),
         Progress::Quest { .. } => name.contains("link to the past"),
-        Progress::Hero { .. } => name.contains("final fantasy") || name.contains("chrono trigger") || name.contains("golden sun") || name.contains("lufia") || name.contains("mystery dungeon") || name.contains("tactics ogre") || name.contains("superstar saga") || name.contains("mother 3"),
+        Progress::Hero { .. } => name.contains("final fantasy") || name.contains("chrono trigger") || name.contains("golden sun") || name.contains("lufia") || name.contains("mystery dungeon") || name.contains("tactics ogre") || name.contains("superstar saga") || name.contains("mother 3") || name.contains("chain of memories"),
         Progress::Party { .. } => name.contains("earthbound") || name.contains("mario rpg") || name.contains("breath of fire"),
         Progress::Instruments { .. } => name.contains("awakening"),
         Progress::Elements { .. } => name.contains("minish cap"),
@@ -232,6 +232,7 @@ fn snapshot_game(p: &Progress, path: &Path) -> bool {
         Progress::Triforce { .. } => name.contains("legend of zelda") && !name.contains("link") && !name.contains("ocarina") && !name.contains("majora") && !name.contains("oracle") && !name.contains("minish"),
         Progress::GoldenCoins { .. } => name.contains("mario land 2"),
         Progress::WarRoom { .. } => name.contains("advance wars"),
+        Progress::Tally { .. } => name.contains("sonic rush") || name.contains("sonic advance") || name.contains("wario land 4") || name.contains("circle of the moon") || name.contains("pinball") || name.contains("explorers of sky"),
     }
 }
 
@@ -287,6 +288,14 @@ pub(crate) fn snapshot_progress(case: &str) -> Option<Progress> {
         "superstar-saga" => Progress::Hero { lead: Some(("Mario".into(), 14)), hours: 8, minutes: 52 },
         "mother-3" => Progress::Hero { lead: Some(("Lucas".into(), 27)), hours: 16, minutes: 2 },
         "zelda-dark" => Progress::Quest { pendants: 3, crystals: 5, hearts: 15, dark_world: true },
+        "explorers-of-sky" => Progress::Tally { parts: [Some(Part::Lead("Evan".into(), 60)), Some(Part::Team("Poképals".into())), None], meter: None, clock: None },
+        "sonic-rush" => Progress::Tally { parts: [Some(Part::Of(Goal::Emeralds, 7, 7)), Some(Part::Stage(Stage::Cleared)), None], meter: Some((7, 7)), clock: None },
+        "sonic-advance" => Progress::Tally { parts: [Some(Part::Hero("Knuckles")), Some(Part::Stage(Stage::FinalZone)), Some(Part::Of(Goal::Emeralds, 4, 7))], meter: Some((4, 7)), clock: None },
+        "sonic-advance-3" => Progress::Tally { parts: [Some(Part::Stage(Stage::Zone(5))), Some(Part::Of(Goal::Emeralds, 3, 7)), None], meter: Some((3, 7)), clock: None },
+        "wario-land-4" => Progress::Tally { parts: [Some(Part::Of(Goal::Bosses, 4, 6)), Some(Part::Of(Goal::Cds, 12, 16)), None], meter: Some((4, 6)), clock: None },
+        "chain-of-memories" => Progress::Hero { lead: Some(("Sora".into(), 72)), hours: 31, minutes: 12 },
+        "circle-of-the-moon" => Progress::Tally { parts: [Some(Part::Lead("Nathan".into(), 57)), Some(Part::MapTenths(1007)), None], meter: None, clock: Some((23, 45)) },
+        "pinball" => Progress::Tally { parts: [Some(Part::Count(Counted::Caught, 187)), Some(Part::Count(Counted::Seen, 201)), None], meter: None, clock: None },
         _ => return None,
     })
 }

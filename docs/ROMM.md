@@ -8,6 +8,7 @@ each system's games folder is read only (start.sh's view), so a download has now
 
 | Module | What it does |
 |---|---|
+| `src/romm_pairing.rs` | Shared pairing slot, approval link, profile checks and ownership of the save and Continue books |
 | `src/romm.rs` | The account and token, pairing, the list (`fetch_catalog`, `catalog.json`), the shelf (`shelf_games`, `names_in`), the download (`download`), covers (`fetch_cover`), the player's words for each failure (`Failure::words`) |
 | `src/romm_net.rs` | The requests: `Net::call` (one question, one answer) and `Net::fetch` (one file appended to its part, from its length on). `Curl` on Linux, `AndroidNet` on Android (`RommHttp.java` for `https://`, `Plain` for `http://`) |
 | `src/romm_page.rs` | Settings → Games → RomM's state: rows, keyboard, the pairing view, what a press asks for; the save sync's lines (`saves_line`, `saves_lines`) |
@@ -24,8 +25,8 @@ each system's games folder is read only (start.sh's view), so a download has now
 ## Pairing
 
 RomM 5.0 and newer: RomM's device flow. `POST /api/auth/device/init` (open) gives a `device_code`, an 8-letter
-`user_code` and `verification_path_complete` (`/pair/device?user_code=…`): the Pocket shows the code and a QR code of
-that page on the typed server. The player approves it there, signed in to RomM; meanwhile the Pocket asks
+`user_code` and `verification_path_complete` (`/pair/device?user_code=…`): the Pocket shows the code and builds the QR code
+from the typed server and the short code. It ignores the supplied path. The player approves it there, signed in to RomM; meanwhile the Pocket asks
 `POST /api/auth/device/token` every `interval` seconds (`authorization_pending`, `slow_down`, `access_denied`,
 `expired_token`) until a token comes. RomM registers the Pocket as a device (`client_device_identifier`: a random id made
 once, `<data>/romm/device-id`; name `pocket-ui (<model>)`).
@@ -39,6 +40,16 @@ for BIOS files `firmware.read` (`romm::SCOPES`): the Pocket writes nothing but i
 and the page offers to pair again (by QR code) for saves. The token goes in
 `<data>/romm/token` (0600, `secret::write_private`), the server and user in `account.json`. The token is never logged,
 never in another file, never on a command line: curl reads its whole request from stdin (`-K -`).
+
+The handheld and the web companion share a pairing slot. A pairing worker waits for save and Continue syncs
+before submitting the account change. The app can reject the edit if a game started or the browser cancelled.
+On browser sign-out the app clears the login immediately. A worker holds the slot until both books are gone.
+
+Each book stores its server and username in `owner`. The server comparison ignores default ports, hostname case
+and a trailing DNS dot. A different owner makes the book unreadable to the new account. Legacy books belong to the
+current login. Without a login they are discarded before pairing. Pairing again as the same user keeps the books,
+sync settings and cached catalogue. On the same server, an unknown username blocks pairing only if a save or
+Continue upload is waiting. A download alone never blocks pairing.
 
 ## The list and the shelf
 
@@ -282,8 +293,14 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   went off or the Pocket was unpaired does nothing (`Ctx::wanted`, asked under the one-sync lock). What came is the
   start's note. After the game (`main.rs`, beside Sync and Pocket Sync) on a
   thread; the shelf's line when it is done. Saves that couldn't go up (`Base::waiting`, the page says how many) go
-  after each read of the list (40 s after a start, Refresh). One sync at a time in the whole program. Without Wi-Fi
-  nothing is asked before the start.
+  after each read of the list (40 s after a start, Refresh).
+- **Wake and launch.** Once a route returns, a wake pass retries pending saves and checks the last game if it came
+  from RomM. During the first 15 s after wake a launch can wait for Wi-Fi within the same 5 s budget (8 s total
+  with Continue). Turning Wi-Fi off skips the route wait. B skips the wait and the game starts with the save in place.
+  Wake requests release the sync lock during HTTP. The next wake can replace a cancelled pass immediately.
+  A completed install or upload still counts after cancellation. A late wake reply can update only its unchanged
+  book entry. Before POST the book records the MD5 even without a valid clock, so a lost reply can be reconciled
+  against the same save channel before comparing newer local progress.
 - **Left out.** Games whose saves pocket-core doesn't write (standalone emulators, `no_states` cores). A game that isn't
   clearly identifiable doesn't sync at all: another game of its system (its own folders, or a folder the library takes
   for it by name; shown or hidden while its file is there) has the same name in any case of letters

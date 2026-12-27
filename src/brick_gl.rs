@@ -647,7 +647,9 @@ impl Drop for Egl {
             if self.on_window(false).is_ok() {
                 self.gl.finish();
             }
-            (self.make_current)(self.display, null, null, null);
+            if (self.make_current)(self.display, null, null, null) == 0 {
+                eprintln!("eglMakeCurrent: failed to release context (EGL error 0x{:x})", (self.get_error)());
+            }
             if let Native::Scanout(k) = &self.native {
                 k.borrow_mut().restore();
             }

@@ -130,6 +130,8 @@ EOF
 fi
 
 export HOME=$storage/home BRICK_STATE=$storage/.config/pocket-ui BRICK_RUN=$run
+# Where Runs on keeps its choices.
+export POCKETUI_SYSTEM_CFG=$storage/.config/system/configs/system.cfg
 mkdir -p "$HOME" "$BRICK_STATE" "$storage/.config/emulationstation" "$storage/pocket-ui" ||
     fatal "Cannot prepare settings"
 install_config() {
@@ -197,7 +199,9 @@ fi
 # The system leaves the panel at half its light. A first start gets more.
 brightness restore 75
 "$BRICK_HW" jack-get >"$BRICK_HEADPHONES" || echo 0 >"$BRICK_HEADPHONES"
-volume restore || fatal "Cannot configure Codec"
+# Without sound the menu and the games still work. Muted, because nobody knows
+# how loud the chip is now. The volume keys try it again.
+volume restore || { echo "Cannot configure Codec, starting muted"; volume mute; }
 "$BRICK_HW" jack-watch &
 jack=$!
 "$BRICK_HW" power-watch 6 &

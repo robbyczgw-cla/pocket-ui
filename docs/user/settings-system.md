@@ -204,7 +204,8 @@ Settings → System → **Backup & reset**:
   reversible).
 - **Reset settings** (press A twice): resets layout, appearance, motion, sounds, haptics, LEDs, sleep, Performance &
   fan, Curator and all console/game Options back to defaults after taking a safety backup. Keeps library notes, Sync,
-  Tailscale, accounts, downloaded extras and skips first-start setup.
+  Tailscale, accounts, downloaded extras and skips first-start setup. If the card has no room, it tells you and changes
+  nothing.
 - Settings restores and resets restart pocket-ui automatically within a few seconds.
 
 ROCKNIX's own settings and standalone PS2/GameCube/Wii/3DS configs in `system.cfg` aren't included.
@@ -246,11 +247,10 @@ downloads that report file, this one only opens Discord. Press **B** to go back.
 Sets all optional extras in one go (first start leaves stock defaults untouched so you can get playing fast). Pick with
 Up/Down, press A to apply, and check the live summary below. See [Features and the Tour](tour.md) for every card.
 
-- **The shelf:** *"Your games on a shelf, as it comes."* Clean defaults: Motion On; Lens & smart shelves, Similar games,
-  Versions, Pixel Path, Similar games beyond this device, Screen frames and On start → Last game all Off (with Just Play ready
-  on Home). Picking this later restores all defaults.
+- **The shelf:** *"Your games on a shelf, as it comes."* Clean defaults: Motion On, with Lens and Just Play ready on Home;
+  Similar games, Versions, Pixel Path, Similar games beyond this device, Screen frames and On start → Last game all Off. Picking this later restores all defaults.
 - **Easy:** same defaults paired with the [Easy](easy.md) layout.
-- **Enthusiast:** *"Suggestions, play statistics, picture details and frames, all on."* Enables all of Curator, Pixel
+- **Enthusiast:** *"Suggestions, play statistics, picture details and frames, all on."* Enables all of Curator with its own row on Home, Pixel
   Path in the pause menu (overlay stays Off), Auto screen frames on every console and On start → Last game.
 - **Choose for yourself:** walks through one preview card per feature with **On**, **Off** and **Later** (Up/Down + A,
   B goes back, START skips the rest).

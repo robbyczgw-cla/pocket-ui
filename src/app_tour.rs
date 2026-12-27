@@ -5,6 +5,7 @@
 //! back through the same function. Nothing runs at a normal start: one comparison of two version strings, after
 //! the first frame.
 
+use pocket_ui::curator::prefs::Prefs;
 use pocket_ui::features::{self, Cards, Mode, Out, Switches};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::leds::{self, Job};
@@ -119,8 +120,12 @@ impl App {
             self.over_game = over_game;
             settings = true;
         }
-        if s.curator != self.curator.prefs {
-            self.curator.prefs = s.curator.clone();
+        // The cards know the switches from when they opened, and none of them has a shelf: the shelves are the Pocket's as
+        // they are now, also after a browser or another Pocket changed them meanwhile.
+        let mut curator = Prefs { shelves: self.curator.prefs.shelves.clone(), ..s.curator.clone() };
+        curator.curator_stays();
+        if curator != self.curator.prefs {
+            self.curator.prefs = curator;
             if !self.curator.prefs.save(&self.data_dir) {
                 pocket_ui::ui_sound::refuse();
             }

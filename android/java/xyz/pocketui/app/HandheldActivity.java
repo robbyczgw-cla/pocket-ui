@@ -18,6 +18,7 @@ public class HandheldActivity extends PocketBase {
     @Override protected native boolean nativeBack();
     @Override protected native void nativeConfigurationChanged();
     @Override protected native String nativePrepareDocument(int fd,String key,String name);
+    @Override protected native void nativePadGone();
 
     private native void nativeEnding();
     /** "Choose cover…" on a game's card (src/app_cover_pick.rs): picked, cancelled, too-big, no-picker or failed. */

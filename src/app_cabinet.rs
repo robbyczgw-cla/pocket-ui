@@ -36,17 +36,25 @@ pub(crate) const CAB_X: i32 = 16;
 /// the screen's bottom edge, over the bar (`kit::content_bottom`): 952 on the Mini V2's 1080 lines, 832 on the Mini
 /// V1's 960 (docs/DEVICES.md).
 const SCENE_TOP: i32 = 214;
-/// On a screen under this many lines (1024x768, 1280x800) the title block moves up this much, and the scene with it: the
-/// shelf then sinks less behind the top board (`showcase`).
+/// Screens painted natively under this many lines (1024x768, 1280x800, 1280x720).
 const SHORT_H: i32 = media::SHORT_SCREEN_H;
-const SHORT_LIFT: i32 = 18;
+/// Screens under this many lines (the short ones, and the 960 every 640x480 panel is laid out at) give the case the
+/// lines they can spare: the title block moves up (`lift`), and the shelf's empty headroom goes behind the top board
+/// (`showcase`). At 1080 lines' distances a tall shelf left a case a quarter of a 4:3 panel's height.
+const LOW_H: i32 = 1000;
 
-/// How far up the title block and the scene start on a screen `h` lines high. Under 768 lines (the Smart Pro's 720, painted
-/// natively) 15 more (the title still clears the system's name over it), with `show_min_share` 0.17 there: the
-/// showcase keeps 122 lines and its TV, and the SNES and Mega Drive shelves stand whole under the top board (the SNES
-/// one sank 29 lines behind it).
+/// How far up the title block and the scene start on a screen `h` lines high. Under `SHORT_H` lines the top line stands
+/// higher too (`kit::chrome`), so the title can go further up and still clear the shelf's name over it: with
+/// `show_min_share` 0.17 the Smart Pro's 720 lines keep a showcase of 122 and its TV, and the SNES and Mega Drive shelves
+/// stand whole under the top board.
 fn lift(h: i32) -> i32 {
-    if h < 768 { SHORT_LIFT + 15 } else if h < SHORT_H { SHORT_LIFT } else { 0 }
+    if h < SHORT_H { 33 } else if h < LOW_H { 18 } else { 0 }
+}
+
+/// How far up the title block goes itself: on the 4:3 panels a little less than the scene, so the name keeps its air under
+/// the shelf's name and the case the lines between it and the meta row. Under 768 lines the whole way.
+fn title_lift(h: i32) -> i32 {
+    if (768..LOW_H).contains(&h) { lift(h) - 7 } else { lift(h) }
 }
 
 /// The scene's top on a screen `h` lines high, under the title block and the shelf's position (where the tallest case's
@@ -105,11 +113,17 @@ pub(crate) fn show_grow(room: i32) -> f32 {
 /// its cover is hard to see.
 const SHOW_LEAST: f32 = 0.6;
 
+/// The least a case is shown at against its size on the shelf, on a screen `h` lines high, where the room holds it. Under
+/// `LOW_H` lines a little more: 1.2 kept a PlayStation or GBA case small under free lines on the 4:3 panels.
+fn show_floor(h: i32) -> f32 {
+    if h < LOW_H { 1.35 } else { 1.2 }
+}
+
 /// How much bigger a case of this kind is shown when it is out, with `room` lines for it: never taller than that, so
 /// its cover is never cut (the Mini V1's 960 lines, a 720-line TV). One scale for every case (the one the largest
 /// needs), so they keep their real sizes to each other (a PS2 case taller than a GBA box), but never under `SHOW_LEAST`
-/// of the case's own.
-fn show_scale(m: Medium, room: i32) -> f32 {
+/// of the case's own. `h`: the screen's lines (`show_floor`).
+fn show_scale(m: Medium, room: i32, h: i32) -> f32 {
     // A shelf with more room over it (a short shelf, or a taller screen) shows its cases bigger.
     let g = show_grow(room);
     let show_w = if pocket_ui::dock_mode::dock_active() { SHOW_W_DOCK } else { SHOW_W };
@@ -121,7 +135,7 @@ fn show_scale(m: Medium, room: i32) -> f32 {
     let s = m.size();
     // The bounds are in the normal shelf's scale: a smaller shelf (short screens) shows its case as big in pixels.
     let r = media::SHELF_SCALE / media::shelf_scale();
-    common.max(own(m) * SHOW_LEAST).clamp(1.2 * r, 2.1 * g * r).min(room.max(40) as f32 / s.front_h as f32)
+    common.max(own(m) * SHOW_LEAST).clamp(show_floor(h) * r, 2.1 * g * r).min(room.max(40) as f32 / s.front_h as f32)
 }
 
 /// The showcase is never smaller than this share of the screen's height (a case needs it to be seen, and the TV beside
@@ -141,13 +155,14 @@ const SINK_MAX_SHARE: f32 = 0.45;
 /// needs, so the selected shelf stands whole right under it. `pitch`: the selected shelf with its board.
 /// (room for the case, bottom of the top board over the selected shelf, how far the shelf's top sinks behind that
 /// board). Where the room under the title is short of `SHOW_MIN_SHARE` of the height, the shelf sinks behind the board by
-/// the rest (at most `SINK_MAX_SHARE` of it): its spines are cut at the top, the case keeps its room.
+/// the rest (at most `SINK_MAX_SHARE` of it): its spines are cut at the top, the case keeps its room. Under `LOW_H` lines
+/// the room is 20 lines more than stand free: `cabinet_scroll_for` tucks the tallest shelf's empty headroom behind the board.
 fn showcase(h: i32, m: Medium, pitch: i32, extra: i32) -> (i32, i32, i32) {
-    let base = scene_bottom(h) - pitch - TOP_H - (SCENE_TOP - lift(h)) - if h < SHORT_H { 4 } else { 24 } + extra;
+    let base = scene_bottom(h) - pitch - TOP_H - (SCENE_TOP - lift(h)) - if h < LOW_H { 4 } else { 24 } + extra;
     let want = (h as f32 * show_min_share(h)).round() as i32;
     let sink = (want - base).clamp(0, (pitch as f32 * SINK_MAX_SHARE) as i32);
     let room = base + sink;
-    let k = show_scale(m, room);
+    let k = show_scale(m, room, h);
     let need = (m.size().front_h as f32 * k).round() as i32;
     (room, SCENE_TOP - lift(h) + 12 + need + 12 + TOP_H, sink)
 }
@@ -986,6 +1001,8 @@ pub(crate) struct CabinetUi {
     /// The room for the case out of its shelf (`showcase`), and where the selected shelf's top is, gliding with the
     /// cabinet when the room changes.
     show_room: i32,
+    /// The lines of the screen it was worked out for (`show_floor`).
+    show_h: i32,
     show_top: Tween,
     reader: Option<Reader>,
     pub(crate) pending: usize,
@@ -1108,6 +1125,7 @@ impl Default for CabinetUi {
             shelf_waiting: false,
             shelf_props: HashMap::new(),
             show_room: 360,
+            show_h: 1080,
             show_top: Tween::new(0.0, cabinet::SCROLL),
             colors_gen: 0,
             art_rev: 0,
@@ -1841,7 +1859,7 @@ impl App {
         let recent: Vec<Case> = self
             .home_items()
             .into_iter()
-            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::JustPlay | Item::Crate))
+            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::Lens | Item::JustPlay | Item::Crate))
             .map(|i| case(self, i))
             .collect();
         let favorites: Vec<Case> = self.favorite_items().into_iter().map(|i| case(self, i)).collect();
@@ -2209,7 +2227,7 @@ impl App {
         let cab = &self.cabinet.cab;
         let media: &[Medium] = if cab.media.is_empty() { &[Medium::Gb] } else { &cab.media };
         let widest = media.iter().map(|&m| {
-            let k = show_scale(m, room);
+            let k = show_scale(m, room, self.cabinet.show_h);
             let (fw, fh) = (m.size().front as f32 * k, m.size().front_h as f32 * k);
             fw + ajar_reach_of(self.big_on(), m, (fw.round() as i32, fh.round() as i32), None).ceil() + 1.0
         }).fold(0.0, f32::max);
@@ -2669,7 +2687,7 @@ impl App {
         let t0 = Instant::now();
         // As large as the label takes (37 px at most): readable at arm's length on the Mini V2
         // (2026-10-28: "Legend of…" at 21 px was not).
-        let mut pic = self.spine_or_photo(photo.as_deref(), m, 1.0, look, &media::printed_title(&info.title, item.title_is_name()), 37.0);
+        let mut pic = self.spine_or_photo(photo.as_deref(), m, 1.0, look, &media::printed_title(spine_title(item, &info.title), item.title_is_name()), 37.0);
         pocket_ui::case_patina::apply_spine(&mut pic, key.patina, Self::patina_seed(&info.rom));
         let pic = self.stuck_spine(pic, m, 1.0, &info.rom, key.case);
         let pic = self.sealed_spine(pic, 1.0, &info.rom, key.sealed);
@@ -2791,7 +2809,7 @@ impl App {
         let info = self.case_info(item);
         let look = self.case_look(&info, m);
         let file = self.cover_file(&info.system, &info.rom);
-        let k = show_scale(m, self.cabinet.show_room);
+        let k = show_scale(m, self.cabinet.show_room, self.cabinet.show_h);
         let lh = (m.size().h as f32 * k).round() as i32;
         self.note_label_h(item, m, lh);
         let photo = self.spine_photo(&info.system, &info.rom);
@@ -2833,7 +2851,7 @@ impl App {
         let kept = self.cabinet.shown.get(&key).filter(|(_, front, ..)| front.h == fh).map(|(spine, ..)| spine.clone());
         let spine = kept.unwrap_or_else(|| {
             let t0 = Instant::now();
-            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(&info.title, item.title_is_name()), media::spine_size(m, k));
+            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(spine_title(item, &info.title), item.title_is_name()), media::spine_size(m, k));
             pocket_ui::case_patina::apply_spine(&mut spine, key.patina, Self::patina_seed(&info.rom));
             let spine = self.stuck_spine(spine, m, k, &info.rom, key.case);
             let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.sealed));
@@ -2842,7 +2860,7 @@ impl App {
         });
         let t0 = Instant::now();
         let name = super::system_short(&self.systems, &info.system);
-        let printed = media::printed_title(&info.title, item.title_is_name());
+        let printed = media::printed_title(front_title(item, &info.title), item.title_is_name());
         let mut front = media::front(&mut self.text, m, k, look, &printed, label.as_deref(), sprite, &name);
         if key.fan_edition {
             pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
@@ -2993,7 +3011,7 @@ impl App {
             return None;
         }
         let media: &[Medium] = if cab.media.is_empty() { &[Medium::Gb] } else { &cab.media };
-        let fh = media.iter().map(|&m| (m.size().front_h as f32 * show_scale(m, self.cabinet.show_room)).round() as i32).max().unwrap_or(0);
+        let fh = media.iter().map(|&m| (m.size().front_h as f32 * show_scale(m, self.cabinet.show_room, self.cabinet.show_h)).round() as i32).max().unwrap_or(0);
         // As `paint_out` places it: `margin` clear of the screen's left edge and of the TV (12 px into its place), or of the
         // era room's lamp; the lamp's own place is kept clear anyway (`era_cabinet_taken`), so the TV's edge is the end.
         let margin = 40;
@@ -3261,6 +3279,7 @@ impl App {
         // The frame (top board, showcase, TV) is the cabinet's, the same on every shelf; the shelves scroll under it.
         let (room, top, sink) = self.cabinet_plan(c.w, c.h);
         self.cabinet.show_room = room;
+        self.cabinet.show_h = c.h;
         if !self.cabinet.placed || !pocket_ui::motion::allowed(pocket_ui::motion::Kind::Move) {
             self.cabinet.show_top.jump(top as f32);
         } else {
@@ -3798,7 +3817,7 @@ impl App {
         let scroll = self.cabinet.scroll_x.get(&skey).map_or(0.0, |t| t.value(now));
         let floor = (self.cabinet.cab.y(s) - sy + self.cabinet.cab.shelves[s].height + 3) as f32;
         let slot_cx = inner_x as f32 + self.cabinet.cab.shelves[s].x(i) as f32 - scroll + size.spine as f32 / 2.0;
-        let k = show_scale(case.medium, self.cabinet.show_room);
+        let k = show_scale(case.medium, self.cabinet.show_room, self.cabinet.show_h);
         // Out, it shows its front (a SNES box lies down from its short side to it as it turns: `draw_turning`).
         let (fw, fh) = (size.front as f32 * k, size.front_h as f32 * k);
         let margin = 40.0;
@@ -3962,9 +3981,9 @@ impl App {
         // With larger text (1280x720, Large) the title a lift higher would stand in the top line's letters: it keeps its
         // cap height clear of them, the meta row following at the same distance.
         let lift_t = if pocket_ui::type_scale::grow(50) > 0 {
-            lift(c.h).min(150 - (super::app_status_corner::top_line(c.h) + 12 + (pocket_ui::type_scale::px(50) as f32 * 0.8) as i32))
+            title_lift(c.h).min(150 - (super::app_status_corner::top_line(c.h) + 12 + (pocket_ui::type_scale::px(50) as f32 * 0.8) as i32))
         } else {
-            lift(c.h)
+            title_lift(c.h)
         };
         // The meta row stands lower by as much as its letters would meet the title's (Large at the Brick's millimetres on
         // the 720x720 square: "Racing" over "Smart shelf, on Home ..."); 0 wherever they clear, as before.
@@ -5691,13 +5710,27 @@ fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
     })
 }
 
+/// The words on the front of `item`'s box. The Lens by itself on Home has its name alone there: "Find a game · Lens" stands
+/// beside the box, and broke at the dot on the front's narrow label.
+fn front_title(item: Item, title: &str) -> &str {
+    if item == Item::Lens { "Lens" } else { title }
+}
+
+/// The words on `item`'s spine. The Lens by itself on Home says what it is for: with its name behind that, the letters
+/// were smaller than on the spines beside it and the Retro type lost pixels.
+fn spine_title(item: Item, title: &str) -> &str {
+    if item == Item::Lens && title == pocket_ui::shelf::LENS_ON_HOME { "Find a game" } else { title }
+}
+
 /// How much larger than up to 0.5 the Shelf look shows the selected case, where the room over the shelf lets it (a
 /// player on a TrimUI Brick asked for larger covers, r/SBCGaming 17.11.2026; the owner chose 1.4 of the old size).
 const SHOW_BIGGER: f32 = 1.4;
 /// The most of the room's width the grown front may take: the words beside it keep the other half.
 const SHOW_WIDE: f32 = 0.5;
-/// The least a front grows by at all (`show_k`); under that it keeps its old size.
-const SHOW_GROW_LEAST: f32 = 1.08;
+/// The least a front grows by at all (`show_k`); under that it keeps its old size. At 1.08 the few lines Large text's
+/// taller hint bar takes put every case of Home on 640x480 back to its old size, a sixth of its area smaller than at
+/// Normal; 1.06 leaves it a tenth smaller at most.
+const SHOW_GROW_LEAST: f32 = 1.06;
 /// The least of the room's width the words beside a grown front keep when its case stands open, its game out at its
 /// side (`AJAR_FRONT`, Continue).
 const WORDS_LEAST: f32 = 0.25;
@@ -6311,7 +6344,7 @@ impl App {
         }
         let title = match item {
             Item::System(s) => super::system_short(&self.systems, &self.systems[s].name),
-            _ => info.title.clone(),
+            _ => spine_title(item, &info.title).to_string(),
         };
         let t0 = Instant::now();
         let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
@@ -6377,7 +6410,7 @@ impl App {
             return (spine, None);
         }
         let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
-        let title = media::printed_title(if reading { "" } else { info.title.as_str() }, item.title_is_name());
+        let title = media::printed_title(if reading { "" } else { front_title(item, &info.title) }, item.title_is_name());
         let t0 = Instant::now();
         // Only its cover came in: the spine beside the plain front is the one this front gets.
         let kept = self.cabinet.shelf_shown.get(&key).and_then(|s| s.spine.clone());
@@ -6450,7 +6483,7 @@ impl App {
             return None;
         }
         let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
-        let title = media::printed_title(if reading { "" } else { info.title.as_str() }, item.title_is_name());
+        let title = media::printed_title(if reading { "" } else { front_title(item, &info.title) }, item.title_is_name());
         let t0 = Instant::now();
         if let Some(SeriesFront::Cases(front)) = series {
             self.cabinet.made("shown front", t0);
@@ -8721,7 +8754,7 @@ mod shelf_tests {
                     let at = format!("{w}x{h} {m:?} in {row:?}: front {fw}x{fh} (was {bw}x{bh}) in {:?}", lay.show);
                     assert!(fw >= bw && fh >= bh, "{at}: smaller than before");
                     assert!(fw as f32 <= bw as f32 * SHOW_BIGGER + 1.0, "{at}: more than 1.4 times");
-                    assert!(fw == bw || fw as f32 >= bw as f32 * 1.07, "{at}: a step too small to be worth the words' room");
+                    assert!(fw == bw || fw as f32 >= bw as f32 * 1.05, "{at}: a step too small to be worth the words' room");
                     let fy = sy + (sh - fh) * 2 / 3;
                     assert!(fy >= sy && sy >= 62, "{at}: into the top line");
                     let spine_top = lay.floor - (tallest * lay.f).round() as i32 - lay.lift;

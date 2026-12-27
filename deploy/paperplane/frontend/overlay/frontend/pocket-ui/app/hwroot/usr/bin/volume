@@ -11,7 +11,9 @@ speaker_file=$BRICK_STATE/volume-speaker
 relay=/run/ppbt-audio/volume
 sent=$XDG_RUNTIME_DIR/bt-volume-level
 
-save() { printf '%s\n' "$2" >"$1.$$" && mv "$1.$$" "$1"; }
+save() { { printf '%s\n' "$2" >"$1.$$" && mv "$1.$$" "$1"; } || { rm -f "$1.$$"; return 1; }; }
+# The log is on the same card. When that is full, a message must not end the call.
+say() { echo "$*" >&2 || :; }
 percent() {
     value=$(cat "$1" 2>/dev/null || echo "$2")
     case "$value" in ''|*[!0-9]*) value=$2;; esac
@@ -95,20 +97,41 @@ elif [ -f "$speaker_file" ]; then
     speaker_pct=$pct
     mv "$speaker_file" "$file" || :
 fi
+hold=
 case "$1" in
-    restore) rm -f "$mute" ;;
+    # A mark with text in it stands for a 0 % that could not be saved. Only a
+    # new level ends it.
+    restore|unmute) [ -s "$mute" ] || rm -f "$mute" ;;
     jack) ;;
     mute) touch "$mute" ;;
-    unmute) rm -f "$mute" ;;
     ''|*[!0-9]*) exit 2 ;;
     *)
         [ "$1" -le 100 ] || exit 2
-        pct=$1
-        if [ -z "$bt" ]; then
-            speaker_pct=$pct
-            save "$file" "$pct"
+        # After a wake pocket-ui goes one point off the level and back, for
+        # sound servers that write only changes. From 0 % that must stay silent
+        # and leave the saved level untouched for a concurrent jack or restore.
+        if [ "${2-}" = keep-mute ] && [ "$1" = 1 ] && { [ "$pct" = 0 ] || [ -s "$mute" ]; }; then
+            hold=1
+        else
+            pct=$1
+            unsaved=
+            if [ -z "$bt" ]; then
+                # A full or read-only card must not keep the speaker on. A level
+                # that can't be saved turns the sound down, never up.
+                save "$file" "$pct" || { unsaved=1; say "Cannot save the volume"; }
+                if [ -z "$unsaved" ] || [ "$pct" -lt "$speaker_pct" ]; then speaker_pct=$pct; fi
+            fi
+            if [ -n "$unsaved" ] && [ "$pct" -eq 0 ]; then
+                # The file still has the old level. The mark keeps the next call
+                # and the TV silent as well.
+                echo unsaved >"$mute" || :
+            elif [ "${2-}" = keep-mute ]; then
+                # Still muted. Once the card has the level, the mark is a plain one.
+                if [ -z "$bt$unsaved" ] && [ -s "$mute" ]; then true >"$mute" || :; fi
+            else
+                rm -f "$mute"
+            fi
         fi
-        rm -f "$mute"
         ;;
 esac
 if [ -n "$bt" ]; then
@@ -117,25 +140,44 @@ if [ -n "$bt" ]; then
     done
     # Rounded up, so 1 % can still be heard.
     level=$(((pct+4)/5))
-    [ ! -f "$mute" ] || level=0
+    if [ -f "$mute" ] || [ -n "$hold" ]; then level=0; fi
     step "$relay"
     if [ "$value" = "$level" ] || save "$relay" "$level"; then
         save "$sent" "$level" || :
     else
-        echo "Cannot set the headphone volume" >&2
+        say "Cannot set the headphone volume"
     fi
 fi
 # The codec keeps the speaker's level, also while headphones play: it is right
 # from the first sample after they disconnect.
 pct=$speaker_pct
-[ ! -f "$mute" ] || pct=0
+if [ -f "$mute" ] || [ -n "$hold" ]; then pct=0; fi
 level=0
 if [ "$pct" -gt 0 ]; then level=$((2 + ((pct-1)*29 + 49)/99)); fi
-speaker=on
-if [ "$(cat "$BRICK_HEADPHONES" 2>/dev/null)" = 1 ]; then speaker=off; fi
 mix() { "${BRICK_AMIXER:-amixer}" -q -c Codec cset "name=$1" "$2"; }
-mix 'DAC Playback Volume' 63
-mix 'DAC Playback Switch' on
-mix 'Line Out Playback Switch' on
-mix 'Speaker Switch' "$speaker"
-mix 'Line Out Playback Volume' "$level"
+if [ "$level" = 0 ]; then
+    # Silent: the level first, so nothing clicks, then the amplifier. Line Out
+    # stays on, or the chip's clock stops and a running game hangs. It goes off
+    # only when the other two don't bring silence.
+    lineout=on dac=on failed=0
+    mix 'Line Out Playback Volume' 0 || lineout=off
+    mix 'Speaker Switch' off || lineout=off
+    [ "$lineout" = on ] || say "Cannot silence the speaker, Line Out goes off"
+    # If even that fails, the DAC goes off.
+    [ "$lineout" = on ] || mix 'Line Out Playback Switch' off || dac=off
+    # One that doesn't answer keeps none of the others from being set.
+    mix 'DAC Playback Volume' 63 || failed=1
+    mix 'DAC Playback Switch' "$dac" || failed=1
+    [ "$lineout" = off ] || mix 'Line Out Playback Switch' on || failed=1
+    [ "$dac" = on ] || failed=1
+    exit "$failed"
+else
+    speaker=on
+    if [ "$(cat "$BRICK_HEADPHONES" 2>/dev/null)" = 1 ]; then speaker=off; fi
+    mix 'DAC Playback Volume' 63
+    mix 'DAC Playback Switch' on
+    mix 'Line Out Playback Switch' on
+    # The amplifier starts before the level comes up from 0.
+    mix 'Speaker Switch' "$speaker"
+    mix 'Line Out Playback Volume' "$level"
+fi

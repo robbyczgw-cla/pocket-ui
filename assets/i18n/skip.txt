@@ -1916,6 +1916,12 @@ re:^Mother 3 .*\]$
 re:^Banjo-Kazooie \(.*\)$
 re:^Metroid Fusion \(.*\)$
 re:^GoldenEye 007 \(.*\)$
+re:^Sonic Rush \(.*\)$
+re:^Sonic Advance .*\)$
+re:^Wario Land 4 \(.*\)$
+re:^Kingdom Hearts - Chain of Memories \(.*\)$
+re:^Castlevania .*\)$
+re:^Pokemon Pinball .*\)$
 
 # src/case_knows_more_tests.rs: a line the tests expect
 Mission 2.i: Surface · Secret Agent
@@ -1939,6 +1945,8 @@ Flint
 Wedge
 Biggs
 Tina
+Evan
+Poképals
 
 # src/case_knows_read.rs: the picture cache's key, never painted
 zelda {s} {s}
@@ -3240,6 +3248,7 @@ no free backup name
 no free conflict copy name
 pocket-sync could not find restored save {s}
 lanLinks
+wifiRadioState
 audio route
 Failed to connect: org.bluez.Error.Failed br-connection-page-timeout
 outside the target

@@ -228,7 +228,7 @@ Preferred	Ưu tiên
 Off >	Tắt >
 On >	Bật >
 Lens & smart shelves	Lens & kệ thông minh
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	Hàng Curator trên Home: kết hợp bộ lọc và lưu thành kệ thông minh tự động cập nhật.
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	Trên Home: tìm game theo tâm trạng, thời gian hoặc cách bạn thích chơi, rồi lưu lựa chọn thành kệ thông minh tự cập nhật.
 Just Play on Home	Chơi ngay trên Home
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	Một hàng trên Home: A mở game hợp với bạn lúc này, X xem trước kèm lý do gợi ý, và nhấn Phải trên thẻ đó để đổi game khác.
 Similar games on the game card	Game tương tự trên thẻ game
@@ -268,7 +268,7 @@ Nothing in your library matches these filters right now.	Hiện không có game 
 1 label	1 nhãn
 {n} labels	{n} nhãn
 Lens, smart shelves and labels	Lens, kệ thông minh và nhãn
-Combine filters; the count follows as you pick	Kết hợp bộ lọc; số lượng tự cập nhật khi bạn chọn
+Pick by mood, time or how you like to play	Chọn theo tâm trạng, thời gian hoặc cách chơi
 Smart shelf, on Home. It updates itself	Kệ thông minh, trên Home. Tự động cập nhật
 Smart shelf. It updates itself	Kệ thông minh. Tự động cập nhật
 Label, on Home	Nhãn, trên Home
@@ -1010,6 +1010,7 @@ not known for grinding	không thiên về cày cuốc
 little reading	ít chữ
 some story	có chút cốt truyện
 Fan translation	Bản dịch cộng đồng
+Two or more	Hai người trở lên
 System	Hệ thống
 Sub-genre	Thể loại phụ
 Mechanics	Cơ chế
@@ -1093,6 +1094,7 @@ Which emulator plays this game. Save states don't carry over to another one.	Tr�
 Which emulator plays this console's games. Save states don't carry over to another one.	Trình giả lập chạy game của hệ máy này. Dữ liệu lưu trạng thái không dùng chung sang trình giả lập khác.
 Not installed on this Pocket, so it can't start. {t}	Chưa cài trên Pocket này nên không thể khởi chạy. {t}
 Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Chưa lưu: {t} chưa được cài trên Pocket này nên trò chơi không thể khởi chạy.
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	Đã lưu, nhưng {t} chưa được cài trên Pocket này nên trò chơi không thể khởi chạy.
 No presets found yet.	Chưa tìm thấy mẫu cài đặt nào.
 RetroArch reads it the next time the game starts.	RetroArch sẽ áp dụng ở lần mở game tiếp theo.
 Keeps these choices for this console or this game.	Lưu lại các lựa chọn này cho hệ máy hoặc game này.
@@ -1103,6 +1105,7 @@ Using the defaults.	Đang dùng cài đặt mặc định.
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	Phím tắt của RetroArch: HOME + R1 lưu, HOME + L1 tải, HOME + R2 tua nhanh, giữ HOME + L2 để tua lại (khi đã bật Tua lại).
 Saved for this console.	Đã lưu cho hệ máy này.
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	Đã lưu trình giả lập cho game này. ROCKNIX không đọc được cài đặt RetroArch cho tên tệp này; hãy lưu cho cả hệ máy thay thế.
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	Đã lưu trình giả lập cho game này. Không thể lưu cài đặt RetroArch cho tên tệp này; hãy lưu cho cả hệ máy thay thế.
 Saved for this game.	Đã lưu cho game này.
 Nothing differs from the console's settings: the game uses those.	Không có gì khác với cài đặt của hệ máy: game đang dùng các cài đặt đó.
 For this console	Cho hệ máy này
@@ -5412,7 +5415,9 @@ The download server isn't answering right now. Try again later.	Máy chủ tải
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} chưa thể chạy: {s2} cần tệp BIOS ({s3} hoặc {s4}). Chép một tệp vào roms/bios rồi thử lại.
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} chưa thể chạy: {s2} cần tệp BIOS ({s3}). Chép vào roms/bios rồi thử lại.
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} không thể chạy: thiếu trình giả lập ({s2}). Game của bạn vẫn ổn. Kiểm tra Cài đặt › Hệ thống › Cập nhật.
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} không thể chạy: thiếu trình giả lập ({s2}). Game của bạn vẫn ổn. Hãy chép trình giả lập vào {s3} trên thẻ của bạn.
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} không thể chạy: thiếu trình giả lập cho hệ máy này. ROM của bạn vẫn ổn. Kiểm tra Cài đặt › Hệ thống › Cập nhật.
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} không thể chạy: thiếu trình giả lập cho hệ máy này. ROM của bạn vẫn ổn. Hãy chép trình giả lập vào {s2} trên thẻ của bạn.
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} không thể chạy. Tệp ROM có thể bị hỏng. Hãy chép lại vào thẻ SD.
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} không thể chạy: trình giả lập gặp sự cố khi tải. Hãy thử lại hoặc chép lại ROM vào thẻ SD.
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} không thể chạy. ROM có thể bị hỏng hoặc thiếu BIOS. Chép lại game hoặc xem Cài đặt › Trò chơi › Thêm game.
@@ -8001,6 +8006,12 @@ Card Lv. {n}	Thẻ Lv. {n}
 Cleared	Đã hoàn thành
 {n} of {m} super emeralds	{n}/{m} Siêu Ngọc Lục Bảo
 {n} of {m} emeralds	{n}/{m} Ngọc Lục Bảo
+{n} of {m} CDs	{n}/{m} CD
+{n} caught	Đã bắt {n}
+{n} seen	Đã thấy {n}
+Team: {s}	Đội: {s}
+Final Zone	Final Zone
+Moon Zone	Moon Zone
 Zone {n}	Khu {n}
 {n} of {m} stages	{n}/{m} màn
 1 perfect stage	1 màn hoàn hảo
@@ -8121,6 +8132,19 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Thông tin đăng 
 ScreenScraper is off.	ScreenScraper đang tắt.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper đang tắt. Trên máy chơi game cầm tay của bạn, vào {s} để bật ScreenScraper.
 Another sign-in is in progress.	Một lượt đăng nhập khác đang diễn ra.
+Open RomM to approve	Mở RomM để phê duyệt
+Enter your server address, then approve this Pocket in RomM.	Nhập địa chỉ máy chủ của bạn rồi phê duyệt Pocket này trong RomM.
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	Mã này chỉ cấp quyền đọc. Để đồng bộ bản lưu, hãy ghép đôi với RomM 5.0 trở lên.
+Confirm sign out	Xác nhận đăng xuất
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	Khi bạn đăng xuất, danh sách trò chơi và các bản tải dở sẽ bị xóa. Trò chơi và bản lưu của bạn vẫn còn ở đây.
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	Đang chờ tải lên: {s}. Nếu bạn đăng xuất hoặc đổi tài khoản, các bản lưu này sẽ chỉ còn trên Pocket này.
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	Không thể xác minh tài khoản. Hãy đồng bộ các bản lưu đang chờ hoặc đăng xuất để chỉ giữ chúng ở đây.
+“{s}” was deleted. X saves these filters as a new shelf	“{s}” đã bị xóa. Bấm X để lưu bộ lọc này thành kệ mới
+That shelf changed meanwhile. Nothing was changed.	Kệ đó vừa bị sửa ở nơi khác. Không có gì được thay đổi.
+Your setup could not be saved. Check for free space, then try again.	Không lưu được thiết lập. Kiểm tra dung lượng trống rồi thử lại.
+Your setup is not saved. The next start asks for it again.	Thiết lập chưa được lưu. Lần khởi động sau sẽ hỏi lại.
+The settings could not be reset. Check for free space. Nothing was changed.	Không đặt lại được cài đặt. Hãy kiểm tra dung lượng trống. Không có gì thay đổi.
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	Một số cài đặt không đặt lại được. Bản sao lưu “Trước khi đặt lại” trong danh sách này giữ nguyên các cài đặt cũ.
 Games can't start in this preview.	Bản xem trước chưa chạy được trò chơi.
 Updates are disabled on this system.	Bản cập nhật đã bị tắt trên hệ thống này.
 Ports can't start on this system. The game itself is fine.	Không thể khởi chạy port trên hệ thống này. Bản thân tệp game vẫn ổn.

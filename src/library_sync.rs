@@ -549,6 +549,22 @@ pub struct Change {
     pub sticker: String,
 }
 
+impl Change {
+    /// A smart shelf `name` of every game, new from another device (the test driver's `sync-shelf`).
+    pub fn new_shelf(name: &str) -> Self {
+        Change {
+            space: Space::Shelf,
+            key: name_key(name),
+            field: "lens".into(),
+            from: Value::Null,
+            to: serde_json::to_value(crate::curator::lens::Lens::default()).unwrap_or(Value::Null),
+            path: PathBuf::new(),
+            info: Info { name: name.into(), ..Info::default() },
+            sticker: String::new(),
+        }
+    }
+}
+
 /// Finds a game's file on this device by its key: the path this device already uses for it, else a game of the
 /// library with that key (`find`, from the game list), else `/storage/roms/<key>` when that file exists, else the path
 /// on the device that wrote it (the same on every Pocket unless the folders differ).

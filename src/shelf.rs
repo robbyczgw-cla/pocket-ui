@@ -37,6 +37,11 @@ pub const JUST_PLAY_LINE: &str = "Less browsing. More playing.";
 /// Its short text where a look has room for one word or two (Split's panel, a card, a spine).
 pub const JUST_PLAY_SIDE: &str = "One press";
 
+/// The Lens as a row of its own on Home (`Item::with_lens`): what it is for, then its name in Curator and the manual.
+pub const LENS_ON_HOME: &str = "Find a game · Lens";
+/// Its line under the name, on Home and on Curator's list.
+pub const LENS_LINE: &str = "Pick by mood, time or how you like to play";
+
 /// One entry of the shelf, the lists of a system or Favorites.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
@@ -134,11 +139,21 @@ impl Item {
         items
     }
 
-    /// Puts "Just Play" right above Continue (after Curator and Search on top of the list looks; first on the cabinet's
+    /// Puts the Lens above Just Play and Continue (after Search), when `on`: the way in while Home has no Curator row.
+    /// Home still opens on the row after them (`first_row`).
+    pub fn with_lens(mut items: Vec<Item>, on: bool) -> Vec<Item> {
+        if on && !items.iter().any(|i| matches!(i, Item::Curator | Item::Lens)) {
+            let at = items.iter().take_while(|i| **i == Item::Search).count();
+            items.insert(at, Item::Lens);
+        }
+        items
+    }
+
+    /// Puts "Just Play" right above Continue (after Curator, Search and the Lens on top of the list looks; first on the cabinet's
     /// Continue shelf, one case left of the last game), when `on`. Home still opens on the row after it (`first_row`).
     pub fn with_just_play(mut items: Vec<Item>, on: bool) -> Vec<Item> {
         if on && !items.contains(&Item::JustPlay) {
-            let at = items.iter().take_while(|i| matches!(i, Item::Curator | Item::Search)).count();
+            let at = items.iter().take_while(|i| matches!(i, Item::Curator | Item::Search | Item::Lens)).count();
             items.insert(at, Item::JustPlay);
         }
         items
@@ -153,9 +168,9 @@ impl Item {
         items
     }
 
-    /// The row a list opens on: the one after the rows on top of Home (Curator, Search), else the first.
+    /// The row Home opens on: the one after the rows on top of it (Curator, Search, the Lens, Just Play), else the first.
     pub fn first_row(items: &[Item]) -> usize {
-        let top = items.iter().take_while(|i| matches!(i, Item::Curator | Item::Search | Item::JustPlay)).count();
+        let top = items.iter().take_while(|i| matches!(i, Item::Curator | Item::Search | Item::Lens | Item::JustPlay)).count();
         if top < items.len() {
             top
         } else {
@@ -425,6 +440,15 @@ mod tests {
         assert_eq!(Item::with_just_play(home.clone(), false), home);
         // A card with nothing else on Home: it opens on the row after Just Play, or on it when it is alone.
         assert_eq!(Item::first_row(&[Item::JustPlay]), 0);
+        // The Lens by itself: between Search and Just Play, so Just Play stays one press above Continue, where Home opens.
+        let list = Item::with_just_play(Item::with_lens(Item::with_search(home.clone(), true), true), true);
+        assert_eq!(&list[..4], &[Item::Search, Item::Lens, Item::JustPlay, Item::Recent(0)]);
+        assert_eq!(list[Item::first_row(&list)], Item::Recent(0));
+        assert_eq!(Item::with_lens(list.clone(), true), list, "not twice");
+        // Never beside a Curator row, whose list starts with the Lens.
+        let curator = Item::with_curator(home.clone(), vec![Item::Curator], true);
+        assert_eq!(Item::with_lens(curator.clone(), true), curator);
+        assert_eq!(Item::with_lens(home.clone(), false), home);
     }
 
     #[test]

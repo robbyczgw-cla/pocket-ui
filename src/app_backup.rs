@@ -65,7 +65,17 @@ impl App {
                 return back;
             }
             Action::BackUp => Some(Box::new(move || backup::create(&data_dir, &root, Reason::Manual, now(), &app).map(Done::BackedUp))),
-            Action::Reset => Some(Box::new(move || backup::reset(&data_dir, &root, now(), &app).map(Done::Reset))),
+            Action::Reset => {
+                let proxy = proxy.clone();
+                Some(Box::new(move || {
+                    let done = backup::reset(&data_dir, &root, now(), &app).map(Done::Reset);
+                    // The reset didn't work: the backup it made first is the way back, so the list has it.
+                    if done.is_err() {
+                        let _ = proxy.send_event(UserEvent::Backup(Event::Listed(backup::list(&root), saves::list(&saves_root))));
+                    }
+                    done
+                }))
+            }
             Action::Restore(dir) => Some(Box::new(move || backup::restore(&data_dir, &dir, &root, now(), &app).map(Done::Restored))),
             Action::MeasureSaves => {
                 let proxy = proxy.clone();

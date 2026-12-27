@@ -81,9 +81,24 @@ fn narrow(w: i32) -> bool {
     w < 900
 }
 
-/// The width of the left column (the cover and the player's lines) on a wide screen.
+/// Between the left column and the facts on a wide screen.
+const GAP: i32 = 48;
+
+/// The width of the left column (the player's lines, and the cover but for [`cover_more`]) on a wide screen.
 fn left_w(w: i32, side: i32) -> i32 {
     (w - 2 * side) * 40 / 100
+}
+
+/// How far a cover may reach into the gap before the facts. On a 4:3 screen the width limits a landscape cover, not the
+/// height, so it takes up to half of the gap there; the facts keep their place, as their keys and values need the room.
+fn cover_more(w: i32, h: i32, side: i32) -> i32 {
+    if w * 3 == h * 4 { ((w - 2 * side) / 50).min(GAP / 2) } else { 0 }
+}
+
+/// Where the facts start: beside the cover as it came out (a tall box is narrower than its room), or the player's lines
+/// if they are wider, and never further right than beside a full left column.
+fn facts_x(w: i32, side: i32, cover_w: i32, your_w: i32) -> i32 {
+    side + cover_w.max(your_w).min(left_w(w, side)) + GAP
 }
 
 /// The player's own lines: what the box's back says under "Your game", and a note when there is one.
@@ -155,7 +170,7 @@ pub fn cover_room(w: i32, h: i32, d: &CardData) -> (i32, i32) {
     }
     let rows: i32 = your_rows(d).iter().map(|(_, v)| v.lines()).sum();
     let under = rows * type_scale::row(44, 28) + 24;
-    let cw = left_w(w, side);
+    let cw = left_w(w, side) + cover_more(w, h, side);
     (cw, (bottom - top - under).clamp(120, cw * 3 / 2))
 }
 
@@ -215,12 +230,10 @@ impl InfoView {
         let (tx, mut ty, tw) = if narrow(c.w) {
             (side, top + fh + 24, c.w - 2 * side)
         } else {
-            // Beside the cover as it came out (a tall box is narrower than its room), or the player's lines if they
-            // are wider.
-            let rx = side + fw.max(your_w(text, &your)).min(cw) + 48;
+            let rx = facts_x(c.w, side, fw, your_w(text, &your));
             (rx, top, c.w - side - rx)
         };
-        let (yx, yw) = if narrow(c.w) { (side, tw) } else { (side, tx - 48 - side) };
+        let (yx, yw) = if narrow(c.w) { (side, tw) } else { (side, tx - GAP - side) };
         // Reuse the shelf's main/subtitle rule inside the existing title band. The cover, metadata
         // and facts keep their old positions, including headings whose old wrap used two lines.
         let title_step = type_scale::line(50, 6);
@@ -614,5 +627,27 @@ mod title_card_tests {
         assert_eq!(new.join(" "), "Advance Wars");
         // A "…" of the name's own is no cut.
         assert_eq!(title_card_whole("Wait …", &["Wait …".to_string()]), (true, false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a 4:3 screen the column's width limits a landscape cover: at 40 % of it a 4:3 cover was a third of the height,
+    /// half of it on 16:9. The facts keep more than half of the page.
+    #[test]
+    fn a_landscape_cover_is_larger_on_4_3_and_leaves_the_facts_their_place() {
+        let d = CardData::default();
+        for (w, h, least) in [(1280, 960, 0.37), (1024, 768, 0.355)] {
+            let (_, _, side) = room(w, h);
+            let (cw, ch) = cover_room(w, h, &d);
+            let cover = (cw * 3 / 4).min(ch) as f32 / h as f32;
+            assert!(cover >= least, "{w}x{h}: a 4:3 cover is {cover:.3} of the height");
+            // A wider column cut "Community rating" short beside it, so only the gap gives way.
+            let facts = facts_x(w, side, cw, 0);
+            assert!(facts <= side + (w - 2 * side) * 2 / 5 + 48, "{w}x{h}: the facts start at {facts}");
+            assert!(facts - side - cw >= 24, "{w}x{h}: the cover ends {} before the facts", facts - side - cw);
+        }
     }
 }

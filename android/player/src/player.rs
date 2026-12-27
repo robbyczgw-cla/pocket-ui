@@ -31,6 +31,8 @@ mod player_speed;
 /// The low-battery guard (`low_battery` as on Linux): 5 % warns, 2 % saves and goes back to the shelf.
 #[path = "player_battery.rs"]
 mod player_battery;
+#[path = "menu_pad.rs"]
+mod menu_pad;
 #[path = "play_cards.rs"]
 mod play_cards;
 thread_local! {static PLAYER:RefCell<Option<Player>>=const{RefCell::new(None)};}
@@ -338,7 +340,8 @@ struct Player {
     arrangement: pocket_ui::pad::android::Arrangement,
     /// The buttons the core was given last (a change is logged: what the pads did, as the game saw it).
     last_given: [u16; 4],
-    stick_direction: i32,
+    /// Each pad's D-pad, as keys and as a hat or stick: one step a press in the pause menu.
+    menu_pad: menu_pad::MenuPad,
     /// A direction held on a hat or stick in the pause menu repeats like a held key (`pad::android::DirectionRepeat`);
     /// `clock` is its time.
     hat_repeat: pocket_ui::pad::android::DirectionRepeat,
@@ -505,6 +508,11 @@ enum OptTarget {
     Cheat(usize),
     /// Row `n` of the Controls page (`controls::ControlsPage::rows`).
     Control(usize),
+}
+/// Where a pad's hat stands, else its left stick.
+fn hat_or_stick(axes: [f32; 4], hat: [f32; 2]) -> (f32, f32) {
+    let one = |i: usize| if hat[i].abs() > 0.5 { hat[i] } else { axes[i] };
+    (one(0), one(1))
 }
 impl Player {
     fn new(core_path: &str, rom: &str, system: String, key: String, title: String, light: bool, frozen: bool) -> Result<Self, String> {
@@ -927,7 +935,7 @@ impl Player {
             pads,
             arrangement: Default::default(),
             last_given: [0; 4],
-            stick_direction: 0,
+            menu_pad: Default::default(),
             hat_repeat: Default::default(),
             clock: Instant::now(),
             menu_drag: None,
@@ -1389,7 +1397,7 @@ impl Player {
         self.stick_buttons = 0;
         self.pads.release_all();
         self.speed.release_all();
-        self.stick_direction = 0;
+        self.menu_pad.turned();
         self.hat_repeat = Default::default();
         self.core.set_analog([0; 4]);
         self.stylus.clear();
@@ -1444,6 +1452,8 @@ impl Player {
     /// A key of one device. In the game a pad that plays player 2 to 4 only holds its own buttons; the keys that
     /// open the pause menu, and every key while a menu is open, are anybody's.
     fn key_of(&mut self, device: i32, key: i32, down: bool, now_ms: u64) -> bool {
+        // Followed in the game too, so the menu knows what is held as it opens.
+        let takes = self.menu_pad.key(device, key, down);
         // A release whose press went to player 1 lets player 1's bit go, also when the roster seated the pad elsewhere
         // since.
         if !down {
@@ -1454,6 +1464,10 @@ impl Player {
                 }
                 return !self.paused;
             }
+        }
+        // The pad's hat made this step already.
+        if self.paused && !takes {
+            return self.hat_repeat.held();
         }
         let is_pause_key = matches!(key, 4 | 82 | 110)
             || (self.speed.centre_pause_enabled() && player_speed::is_centre_pause_key(key));
@@ -1476,6 +1490,8 @@ impl Player {
     }
     /// The sticks, hat and triggers of one device, as `key_of`.
     fn analog_of(&mut self, device: i32, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2]) -> bool {
+        let (x, y) = hat_or_stick(axes, hat);
+        let steer = self.menu_pad.axis(device, pocket_ui::pad::android::direction_of(x, y));
         if !self.paused {
             match self.pads.player_of(device) {
                 Some(0) => (),
@@ -1486,9 +1502,9 @@ impl Player {
                 None => return true,
             }
         }
-        self.analog(axes, hat, triggers)
+        self.analog(axes, hat, triggers, steer)
     }
-    fn analog(&mut self, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2]) -> bool {
+    fn analog(&mut self, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2], steer: menu_pad::Steer) -> bool {
         for (i, (latch, value)) in self.triggers.iter_mut().zip(triggers).enumerate() {
             if let Some(down) = latch.update(value) {
                 if !self.paused {
@@ -1503,8 +1519,7 @@ impl Player {
         }
         self.axes = axes.map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
         self.core.set_analog(self.axes);
-        let x = if hat[0].abs() > 0.5 { hat[0] } else { axes[0] };
-        let y = if hat[1].abs() > 0.5 { hat[1] } else { axes[1] };
+        let (x, y) = hat_or_stick(axes, hat);
         // On an analog console the stick stays analog; only its actual hat presses the D-pad.
         // Options › Controls › Left stick as D-pad (Linux's row; the console's default until the player changes it).
         let (game_x,game_y) = if self.pad_page.mapping.stick_dpad {(x,y)} else {(hat[0],hat[1])};
@@ -1522,17 +1537,13 @@ impl Player {
             0
         }) | (if self.triggers[0].down() && !self.speed.trigger_consumed(false) { 1 << 12 } else { 0 })
             | (if self.triggers[1].down() && !self.speed.trigger_consumed(true) { 1 << 13 } else { 0 });
-        let direction = pocket_ui::pad::android::direction_of(x, y);
-        let now = self.clock.elapsed().as_millis() as u64;
-        if direction != self.stick_direction {
-            self.stick_direction = direction;
-            if self.paused {
-                if let Some(step) = self.hat_repeat.set(direction, now) {
-                    self.key(step, true);
-                }
-            }
-        } else if self.paused {
-            if let Some(step) = self.hat_repeat.due(now) {
+        if self.paused {
+            let now = self.clock.elapsed().as_millis() as u64;
+            let step = match steer {
+                menu_pad::Steer::To(direction) => self.hat_repeat.set(direction, now),
+                menu_pad::Steer::Same => self.hat_repeat.due(now),
+            };
+            if let Some(step) = step {
                 self.key(step, true);
             }
         }
@@ -5730,6 +5741,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFocusLost(_: E
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.speed.release_all();
             p.stick_buttons &= !p.speed.suppressed_trigger_bits();
+            // A D-pad or hat let go behind the other window: the menu neither repeats on nor misses the next press.
+            p.menu_pad.clear();
+            p.hat_repeat = Default::default();
         }
     });
 }
@@ -5751,7 +5765,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: Env
                 p.stick_buttons = 0;
                 p.pads.release_all();
                 p.speed.release_all();
-                p.stick_direction = 0;
+                p.menu_pad.clear();
                 p.hat_repeat = Default::default();
                 p.held = Default::default();
                 p.fingers.clear();
@@ -5852,7 +5866,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_: EnvUnowned,_:JObject,connected:jboolean,interrupted:jboolean) {
     PLAYER.with(|slot|{if let Some(p)=slot.borrow_mut().as_mut(){
         if interrupted {
-            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.speed.reset_trigger_suppression();p.stick_direction=0;p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
+            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.speed.reset_trigger_suppression();p.menu_pad.clear();p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
             p.core.set_analog([0;4]);p.stylus.clear();p.stylus_finger=None;p.core.set_pointer(None);
             if !p.paused {p.pause(true);}
         }

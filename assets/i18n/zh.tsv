@@ -228,7 +228,7 @@ Preferred	首选
 Off >	关 >
 On >	开 >
 Lens & smart shelves	Lens 与智能书架
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	主页上的 Curator 栏：自由组合筛选条件，并将其保存为自动更新的智能书架。
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	显示在主页上：按心情、时间或玩法找游戏，并将所选条件保存为自动更新的智能书架。
 Just Play on Home	主页上的“随便玩玩”
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	主页上的一栏：按 A 直接开始适合此刻的游戏，按 X 查看简介和推荐理由，在卡片上按右方向键换一个。
 Similar games on the game card	游戏卡片上的相似游戏
@@ -268,7 +268,7 @@ Nothing in your library matches these filters right now.	游戏库中暂无符�
 1 label	1 个标签
 {n} labels	{n} 个标签
 Lens, smart shelves and labels	Lens、智能书架与标签
-Combine filters; the count follows as you pick	自由组合筛选条件，数量实时变化
+Pick by mood, time or how you like to play	按心情、时间或玩法挑选
 Smart shelf, on Home. It updates itself	智能书架，已固定至主页，自动更新
 Smart shelf. It updates itself	智能书架，自动更新
 Label, on Home	标签，已固定至主页
@@ -1010,6 +1010,7 @@ not known for grinding	不太需要刷级
 little reading	文字较少
 some story	有一定剧情
 Fan translation	民间翻译
+Two or more	2 人及以上
 System	系统
 Sub-genre	细分类型
 Mechanics	玩法机制
@@ -1093,6 +1094,7 @@ Which emulator plays this game. Save states don't carry over to another one.	选
 Which emulator plays this console's games. Save states don't carry over to another one.	选择运行此主机游戏的模拟器。不同模拟器之间的即时存档不互通。
 Not installed on this Pocket, so it can't start. {t}	未安装在这台 Pocket 上，无法启动。{t}
 Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	未保存：{t} 未安装在这台 Pocket 上，游戏无法用它启动。
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	已保存，但 {t} 未安装在这台 Pocket 上，游戏无法用它启动。
 No presets found yet.	尚未找到预设。
 RetroArch reads it the next time the game starts.	RetroArch 将在下次启动游戏时读取此设置。
 Keeps these choices for this console or this game.	为此主机或此游戏保留这些选项。
@@ -1103,6 +1105,7 @@ Using the defaults.	当前使用默认设置。
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	RetroArch 快捷键：HOME + R1 存档，HOME + L1 读档，HOME + R2 快进，按住 HOME + L2 倒带（需开启倒带）。
 Saved for this console.	已为此主机保存。
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	已为此游戏保存模拟器。ROCKNIX 无法为此文件名读取 RetroArch 设置，请改为按主机保存。
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	已为此游戏保存模拟器。此文件名无法保存 RetroArch 设置，请改为按主机保存。
 Saved for this game.	已为此游戏保存。
 Nothing differs from the console's settings: the game uses those.	与主机设置无差异，此游戏将直接使用主机设置。
 For this console	为此主机保存
@@ -5412,7 +5415,9 @@ The download server isn't answering right now. Try again later.	下载服务器�
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 暂时无法启动：{s2} 需要 BIOS 文件（{s3} 或 {s4}）。请将其中一个放入 roms/bios 后重试。
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} 暂时无法启动：{s2} 需要 BIOS 文件（{s3}）。请将其放入 roms/bios 后重试。
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} 无法启动：缺少模拟器（{s2}），游戏文件本身完好。请检查“设置 › 系统 › 更新”。
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} 无法启动：缺少模拟器（{s2}），游戏文件本身完好。请把模拟器复制到存储卡的 {s3}。
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} 无法启动：此系统缺少模拟器，ROM 文件本身完好。请检查“设置 › 系统 › 更新”。
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} 无法启动：此系统缺少模拟器，ROM 文件本身完好。请把模拟器复制到存储卡的 {s2}。
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} 无法启动，ROM 文件可能已损坏，请重新复制到 SD 卡。
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} 无法启动：模拟器在加载时崩溃。请重试，或将 ROM 重新复制到 SD 卡。
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} 无法启动，ROM 可能已损坏或缺少 BIOS。请重新复制游戏，或查看“设置 › 游戏 › 添加游戏”。
@@ -8000,6 +8005,12 @@ Card Lv. {n}	门卡 Lv.{n}
 Cleared	已通关
 {n} of {m} super emeralds	{n}/{m} 超级翡翠
 {n} of {m} emeralds	{n}/{m} 混沌翡翠
+{n} of {m} CDs	{n}/{m} CD
+{n} caught	已捕捉 {n}
+{n} seen	已发现 {n}
+Team: {s}	队伍：{s}
+Final Zone	最终区域
+Moon Zone	月球区域
 Zone {n}	区域 {n}
 {n} of {m} stages	{n}/{m} 关卡
 1 perfect stage	1 个满分关卡
@@ -8120,6 +8131,19 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	通过 Wi-Fi 登�
 ScreenScraper is off.	ScreenScraper 已关闭。
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper 已关闭。请在掌机上前往「{s}」，开启 ScreenScraper。
 Another sign-in is in progress.	另一个账号正在登录。
+Open RomM to approve	打开 RomM 进行授权
+Enter your server address, then approve this Pocket in RomM.	输入你的服务器地址，然后在 RomM 中授权这台 Pocket。
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	此代码仅提供读取权限。要同步存档，请与 RomM 5.0 或更高版本配对。
+Confirm sign out	确认退出登录
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	退出登录会清除游戏列表和未完成的下载。你的游戏和存档会保留在本机上。
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	待上传：{s}。如果你退出登录或切换账号，这些存档将只保留在这台 Pocket 上。
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	无法验证账号。请先同步待上传的存档，或退出登录，仅在本机保留这些存档。
+“{s}” was deleted. X saves these filters as a new shelf	“{s}”已被删除。按 X 可将这些筛选条件保存为新书架
+That shelf changed meanwhile. Nothing was changed.	该书架已在别处更改。未做任何更改。
+Your setup could not be saved. Check for free space, then try again.	无法保存你的设置。请检查可用空间，然后重试。
+Your setup is not saved. The next start asks for it again.	你的设置未保存。下次启动时会再次询问。
+The settings could not be reset. Check for free space. Nothing was changed.	无法重置设置。请检查可用空间。未做任何更改。
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	部分设置无法重置。此列表中的备份“重置前”保留了原来的设置。
 Games can't start in this preview.	此预览版暂不支持启动游戏。
 Updates are disabled on this system.	此系统已禁用更新。
 Ports can't start on this system. The game itself is fine.	此系统无法启动移植游戏，游戏本身没问题。

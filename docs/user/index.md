@@ -40,8 +40,9 @@ pages cover what works today and clearly flag anything that is still experimenta
   run-ahead, cheats and shortcuts.
 - Finds any game as you type: press SELECT on the shelf.
 - Switches between recent games when you hold SELECT, almost as fast as launching a single game.
-- Organises big libraries with Curator: filters, smart shelves, "more like this" and multi-system versions
-  ([Your library](curator.md#curator)).
+- Finds something to play by mood, play style or the time you have with [Lens](curator.md#lens). It searches the games you
+  already own and works offline.
+- Organises big libraries with [Curator](curator.md#curator): smart shelves, "more like this" and multi-system versions.
 - Sets up Wi-Fi (including saved/hidden networks and Wi-Fi country), box art and PortMaster right on the handheld with a
   gamepad keyboard.
 - Launches ROCKNIX tools directly without leaving pocket-ui: emulator settings, RetroArch, gamepad test/calibration, a

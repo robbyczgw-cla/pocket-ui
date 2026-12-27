@@ -108,11 +108,15 @@ pub fn sentence(name: &str, notice: &str) -> String {
         Why::Core { core: Some(core) } => {
             // The emulator by the name players know (mGBA), not the core's file name.
             let emulator = crate::consoles::core_name(&core);
-            format!("{name} can't start: emulator ({emulator}) is missing. Your game is fine. Check Settings › System › Updates.")
+            match crate::card_host::cores_by_hand() {
+                Some(folder) => format!("{name} can't start: emulator ({emulator}) is missing. Your game is fine. Copy the emulator to {folder} on your card."),
+                None => format!("{name} can't start: emulator ({emulator}) is missing. Your game is fine. Check Settings › System › Updates."),
+            }
         }
-        Why::Core { core: None } => {
-            format!("{name} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.")
-        }
+        Why::Core { core: None } => match crate::card_host::cores_by_hand() {
+            Some(folder) => format!("{name} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {folder} on your card."),
+            None => format!("{name} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates."),
+        },
         Why::Crashed => format!("{name} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card."),
         Why::Damaged => format!("{name} can't start. The ROM file may be corrupt. Recopy it to your SD card."),
         Why::DamagedOrBios => {
@@ -147,6 +151,11 @@ pub fn lead_on(n: crate::notice::Notice, name: &str, system: &str, rom: &std::pa
         }
         // Android's handheld view has no Updates page of its own.
         Why::Core { .. } if crate::device::android_profile() => n.more(more::UPDATES),
+        // No Updates page, and the manual's is no help either: the sentence says where the emulator goes.
+        Why::Core { .. } if crate::card_host::cores_by_hand().is_some() => {
+            let said = sentence(name, n.text());
+            n.reworded(said).more(more::START_FAILED)
+        }
         Why::Core { .. } => n.go(Go::Updates).more(more::UPDATES),
         Why::NoGpu | Why::Port => n.more(more::START_FAILED),
         Why::Other if zip(n.text()) => n.without_report().go(check).more(more::ZIP),
@@ -264,6 +273,34 @@ mod tests {
         let unnamed = sentence("Metroid", &core_missing_notice("Metroid"));
         assert!(unnamed.contains("emulator missing") && unnamed.contains("ROM is fine") && !unnamed.contains("core"), "{unnamed}");
         plain(&unnamed);
+    }
+
+    /// Where no update brings a missing emulator, nothing sends the player to Updates: not the sentence, not A, not the
+    /// manual's page. Everywhere else all three do, as before.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn a_missing_core_leads_to_updates_only_where_there_are_updates() {
+        use crate::notice::{more, Go, Notice};
+        crate::paperplane::check_hosts(|h| {
+            let by_hand = h == "paperplane";
+            for notice in [core_missing_here("Metroid", "mgba"), core_missing_notice("Metroid")] {
+                let said = sentence("Metroid", &notice);
+                assert_eq!(said.contains("Updates"), !by_hand, "{said}");
+                assert_eq!(said.contains("Copy the emulator to pocket-ui/app/cores on your card."), by_hand, "{said}");
+                plain(&said);
+                let n = lead_on(Notice::new(notice), "Metroid", "gba", std::path::Path::new("/storage/roms/gba/Metroid.gba"));
+                let expected = if by_hand { (None, Some(more::START_FAILED)) } else { (Some(&Go::Updates), Some(more::UPDATES)) };
+                assert_eq!((n.leads_to(), n.more_at()), expected, "{}", n.text());
+                assert_eq!(n.text() == said, by_hand, "{}", n.text());
+                // The big shelf's page of its own doesn't blame the game's file.
+                let page = crate::big_shelf::failure("Metroid", "gba", n.text());
+                assert_eq!((page.says == said, page.fix == crate::big_shelf::Fix::Dismiss), (by_hand, by_hand), "{page:?}");
+                for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
+                    let told = lang.table().and_then(|t| t.translate(&said)).unwrap_or_else(|| panic!("{lang:?}: no line for {said:?}"));
+                    assert!(told.contains("Metroid") && told.contains("pocket-ui/app/cores") == by_hand && !told.contains("can't start"), "{lang:?}: {told}");
+                }
+            }
+        });
     }
 
     #[test]

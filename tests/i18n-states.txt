@@ -655,6 +655,7 @@ notice:twin
 notice:card-full
 notice:card-unwritable
 notice:bios:toast
+notice:core-missing
 notice:update
 notice:card-update
 game-twin-note
@@ -799,6 +800,11 @@ curator:home:split:favorites
 curator:home:shelf:justplay
 curator:home:split:justplay
 curator:home:cabinet:justplay
+# A new Pocket's Home: the Lens by itself, and the game it opens on.
+curator:home:shelf:lens
+curator:home:split:lens
+curator:home:cabinet:lens
+curator:home:shelf:newcontinue
 curator:cabinet:ddr
 curator:hub
 curator:options

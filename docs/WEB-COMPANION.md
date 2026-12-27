@@ -147,7 +147,9 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `GET /api/session` | no | yes | `signedIn`, `via` (`paired`/`tailscale`), the name, the CSRF token; without auth only the version and whether a game runs |
 | `POST /api/pair` `{"code"}` | no (origin check) | yes | A right code: the cookie. Wrong, or no code showing: the same `403` (`api::NOT_PAIRED`); one try a second, others at once `429` |
 | `POST /api/logout` | yes | no | Forgets this paired browser and clears the cookie |
-| `GET /api/accounts` | yes | no | Sign-in status and usernames, RetroAchievements display name and Hardcore, and whether ScreenScraper is available and enabled. No passwords or tokens |
+| `GET /api/accounts` | yes | no | Sign-in status and usernames, RetroAchievements display name and Hardcore, and whether ScreenScraper is available and enabled. RomM shows the server, user, save permission and any pending approval link and short code. No passwords or tokens |
+| `POST /api/accounts/romm` | yes | no | Start pairing with `{server}` (HTTP or HTTPS). For RomM 4.8 and 4.9 use `{server, code}` with the eight-character code from your profile. The request fits in 4 KiB. Poll `GET /api/accounts` for progress |
+| `POST /api/accounts/romm/cancel`, `POST /api/accounts/romm/logout` | yes | no | Cancel a pending browser request or confirm sign-out with `{confirm: true, pending: N}`. If the upload count has changed, the response shows the current status and the login stays in place |
 | `POST /api/accounts/retroachievements`, `POST /api/accounts/screenscraper` | yes | no | A worker verifies `{username, password}` (4 KiB maximum). ScreenScraper must be on both when the request goes out and when the App saves the login. Turning it off cancels pending sign-ins. The App saves the RetroAchievements token or ScreenScraper login only after claiming the edit. Returns the same status as GET |
 | `POST /api/accounts/retroachievements/logout`, `POST /api/accounts/screenscraper/logout` | yes | no | Remove the selected login and refresh the open pages, even with ScreenScraper off |
 | `GET /api/status` | yes | yes | Now playing (name, system, since), whether a game is running and whether ScreenScraper is enabled |
@@ -254,7 +256,37 @@ the target are removed. Limits: 9 GB per game or port file, 128 MB per BIOS file
 each upload reserves its size under a lock before a byte is read (`files::reserve`), so uploads at the same time
 can't all count the same free space; a card whose free space can't be read takes nothing.
 
+## Setting up RomM
+
+Open **More → Accounts** and enter your server address. Choose **Pair with RomM**,
+then **Open RomM to approve**. Check the address and the short code before you approve
+the Pocket in RomM. The Pocket polls your server and finishes pairing even if you
+close the tab. Return to Accounts to check the result or cancel a pending request.
+You never enter your RomM password in the companion.
+
+On RomM 4.8 and 4.9, open your profile in RomM, choose **Client API Tokens → Pair**
+and enter the one-time code in the companion. This gives read access only.
+To sync saves, choose **Pair again** after upgrading to RomM 5.0 or later.
+Pairing again with the same server and username keeps pending saves and the sync
+setting. Signing out or changing accounts clears that sync history. The card shows the
+number of pending save and Continue uploads before you switch or confirm sign-out.
+Downloaded games and local saves stay on the Pocket.
+
 ## Threat model
+
+The Pocket builds the approval link from the chosen server and the short code.
+It ignores the server's proposed link. Any authorised browser can choose a server
+reachable from the Pocket and see a pending browser code. Use a server you trust.
+Prefer HTTPS. With HTTP, traffic between the Pocket and RomM can expose credentials
+to anyone monitoring that connection. The private device code and access token
+never go to the companion browser. The Pocket sends them to RomM through the same
+transport used by the handheld pairing screen. Linux passes the request to curl
+through standard input. Protect the SD card, which holds the saved token.
+
+Only one RomM pairing can run at a time across the browser and the handheld.
+Starting a game or stopping the companion cancels a pending browser pairing.
+The app checks for game launches again before committing the change. On systems
+where RomM is disabled, the card is hidden and the endpoints reject changes.
 
 The companion clears its request buffer, the sign-in body and the password strings it owns when it drops them.
 That does not cover copies held by a browser, a network library or the operating system. RetroAchievements
@@ -272,9 +304,9 @@ Out of scope: someone with SSH or the card in hand.
 | Another user's device on the tailnet (shared node) or a tagged node | Yes, if the tailnet's ACLs allow | `whois` names another user or a tag: a code is needed, which only the Pocket's screen shows. Guessing: one try a second, five per code, 1 in 200 000 per code |
 | The owner's own device, with a malicious website open | Yes (the browser can send requests to 100.x) | No CORS; the origin check refuses requests marked cross-site; writes need the CSRF token, which the other site can't read; `SameSite=Strict` cookies; the Host check stops DNS rebinding; `X-Frame-Options`/`frame-ancestors` stop framing |
 | A paired browser that is lost | Yes | Revoke it in Settings → Connections → Web companion → Paired browsers; the token is useless from then on (only its hash was kept) |
-| A malicious authorised user (the owner or a paired friend) | Yes | An authorised browser can see account names, replace logins and sign out of either service, even in Kids mode. The account API never returns saved passwords or tokens. The browser can read library data and covers and can see the screen outside Settings and first start. Uploads are limited to the destinations above. Overwrites need confirmation. In `ports/`, only installed ports waiting for data can receive files. A port may interpret its own data as code, including Lua or game bytecode. Trust anyone who can upload files as you would someone with access to the file share. |
+| A malicious authorised user (the owner or a paired friend) | Yes | An authorised browser can see account names, replace logins and sign out of any service, even in Kids mode. The account API never returns saved passwords or tokens. The browser can read library data and covers and can see the screen outside Settings and first start. Uploads are limited to the destinations above. Overwrites need confirmation. In `ports/`, only installed ports waiting for data can receive files. A port may interpret its own data as code, including Lua or game bytecode. Trust anyone who can upload files as you would someone with access to the file share. |
 | Someone using the owner's Tailscale account on another device (family, a server added with the owner's key) | Yes | With "Your Tailscale devices" Open, nothing: the trust unit is the account (the manual says so). Code makes every browser pair, and revoking then locks a device out |
-| A slow or flooding client | Yes, on either network | Three workers share a queue of 24. The server allows 15 seconds for request headers and returns `503` when the queue is full. Only one worker at a time may check a sign-in. Other sign-ins get `429` immediately. Sign-out needs no service request. Workers run at low priority to keep games and menus responsive. |
+| A slow or flooding client | Yes, on either network | Three workers share a queue of 24. The server allows 15 seconds for request headers and returns `503` when the queue is full. RetroAchievements and ScreenScraper share one sign-in worker. RomM has its own pairing worker. Other sign-ins get `429` immediately. Sign-out needs no service request. Workers run at low priority to keep games and menus responsive. |
 
 ### Security self-review (2026-10-23)
 

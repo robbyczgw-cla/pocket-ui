@@ -229,7 +229,7 @@ Preferred	優先
 Off >	オフ >
 On >	オン >
 Lens & smart shelves	Lens とスマートシェルフ
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	ホームの Curator 行：条件を組み合わせて絞り込み、自動更新されるスマートシェルフとして保存できます。
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	ホームに表示：気分や時間、遊び方でゲームを探し、選んだ条件を自動更新のスマートシェルフとして保存できます。
 Just Play on Home	ホームにおまかせプレイ
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	ホームの 1 行：A で今に合うゲームを起動、X で理由付きプレビューを表示、そのカードで右を押すと別の候補を出します。
 Similar games on the game card	ゲームカードに似ているゲームを表示
@@ -269,7 +269,7 @@ Nothing in your library matches these filters right now.	現在、これらの�
 1 label	1 個のラベル
 {n} labels	{n} 個のラベル
 Lens, smart shelves and labels	Lens・スマートシェルフ・ラベル
-Combine filters; the count follows as you pick	条件を組み合わせて絞り込み（件数が即時更新）
+Pick by mood, time or how you like to play	気分や時間、遊び方で選ぶ
 Smart shelf, on Home. It updates itself	スマートシェルフ（ホーム表示・自動更新）
 Smart shelf. It updates itself	スマートシェルフ（自動更新）
 Label, on Home	ラベル（ホーム表示）
@@ -1011,6 +1011,7 @@ not known for grinding	レベル上げや稼ぎの反復は目立たない
 little reading	テキスト少なめ
 some story	ストーリーややあり
 Fan translation	ファン翻訳
+Two or more	2人以上
 System	システム
 Sub-genre	サブジャンル
 Mechanics	ゲーム性
@@ -1094,6 +1095,7 @@ Which emulator plays this game. Save states don't carry over to another one.	こ
 Which emulator plays this console's games. Save states don't carry over to another one.	この機種のゲームを実行するエミュレーターを選びます。ステートセーブは別のエミュレーターに引き継げません。
 Not installed on this Pocket, so it can't start. {t}	この Pocket にインストールされていないため起動できません。{t}
 Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	保存されませんでした。{t} はこの Pocket にインストールされていないため、ゲームを起動できません。
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	保存しましたが、{t} はこの Pocket にインストールされていないため、ゲームを起動できません。
 No presets found yet.	プリセットはまだ見つかっていません。
 RetroArch reads it the next time the game starts.	次回のゲーム起動時に RetroArch が読み込みます。
 Keeps these choices for this console or this game.	この機種またはこのゲーム向けに現在の設定を保存します。
@@ -1104,6 +1106,7 @@ Using the defaults.	初期設定を使用しています。
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	RetroArch のショートカット：HOME + R1 でセーブ、HOME + L1 でロード、HOME + R2 で早送り、HOME + L2 長押しで巻き戻し（巻き戻しオン時）。
 Saved for this console.	この機種用に保存しました。
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	このゲームのエミュレーターを保存しました。ROCKNIX はこのファイル名の RetroArch 設定を読み込めないため、機種ごとの設定として保存してください。
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	このゲームのエミュレーターを保存しました。このファイル名では RetroArch 設定を保存できないため、機種ごとの設定として保存してください。
 Saved for this game.	このゲーム用に保存しました。
 Nothing differs from the console's settings: the game uses those.	機種の設定と違いがないため、機種の設定を使用します。
 For this console	この機種用
@@ -3564,7 +3567,7 @@ What you played this week, month and year	今週・今月・今年のプレイ�
 !{t} {n} h {m} min	{t} {n} 時間 {m} 分
 All of your time, on this one.	プレイ時間のすべてがこの機種です。
 From the tags of the games you played, by time	プレイしたゲームのタグを時間順に集計
-{n} filters	フィルター {n} 件
+{n} filters	条件 {n}
 auto	自動
 {n}%, muted	{n}%・消音
 About {s} left ({s2} games)	残り約 {s}（{s2} ゲーム）
@@ -5413,7 +5416,9 @@ The download server isn't answering right now. Try again later.	ダウンロー�
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} はまだ起動できません：{s2} には BIOS ファイル（{s3} または {s4}）が必要です。いずれかを roms/bios に入れてもう一度お試しください。
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} はまだ起動できません：{s2} には BIOS ファイル（{s3}）が必要です。roms/bios に入れてもう一度お試しください。
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} を起動できません：エミュレーター（{s2}）が見つかりません。ゲーム自体に問題はありません。設定 › システム › アップデートを確認してください。
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} を起動できません：エミュレーター（{s2}）が見つかりません。ゲーム自体に問題はありません。カードの {s3} にエミュレーターをコピーしてください。
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} を起動できません：この機種のエミュレーターが見つかりません。ROM に問題はありません。設定 › システム › アップデートを確認してください。
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} を起動できません：この機種のエミュレーターが見つかりません。ROM に問題はありません。カードの {s2} にエミュレーターをコピーしてください。
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} を起動できません。ROM ファイルが破損している可能性があります。SD カードにコピーし直してください。
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} を起動できません：読み込み中にエミュレーターが強制終了しました。もう一度試すか、ROM を SD カードにコピーし直してください。
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} を起動できません。ROM が破損しているか、BIOS が不足しています。ゲームをコピーし直すか、設定 › ゲーム › ゲームを追加を確認してください。
@@ -8002,6 +8007,12 @@ Card Lv. {n}	カード Lv.{n}
 Cleared	クリア
 {n} of {m} super emeralds	スーパーエメラルド {n}/{m}
 {n} of {m} emeralds	エメラルド {n}/{m}
+{n} of {m} CDs	CD {n}/{m}
+{n} caught	つかまえた数 {n}
+{n} seen	見つけた数 {n}
+Team: {s}	チーム：{s}
+Final Zone	ファイナルゾーン
+Moon Zone	ムーンゾーン
 Zone {n}	ゾーン {n}
 {n} of {m} stages	ステージ {n}/{m}
 1 perfect stage	パーフェクト 1
@@ -8122,6 +8133,19 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 経由のロ
 ScreenScraper is off.	ScreenScraper はオフです。
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper はオフです。携帯ゲーム機の「{s}」でオンにしてください。
 Another sign-in is in progress.	別のログイン処理が進行中です。
+Open RomM to approve	RomM を開いて承認
+Enter your server address, then approve this Pocket in RomM.	サーバーのアドレスを入力し、RomM でこの Pocket を承認してね。
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	このコードでは読み取りのみ可能です。セーブデータを同期するには、RomM 5.0 以降とペアリングしてね。
+Confirm sign out	ログアウトを確定
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	ログアウトするとゲーム一覧とダウンロード途中のデータが消えます。ゲームとセーブデータは残ります。
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	アップロード待ち：{s} 件。ログアウトするかアカウントを切り替えると、これらのセーブデータはこのPocketにのみ残ります。
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	アカウントを確認できません。先に未送信のセーブデータを同期するか、ここにだけ残す場合はログアウトしてください。
+“{s}” was deleted. X saves these filters as a new shelf	「{s}」は削除されました。X でこのフィルターを新しい棚として保存
+That shelf changed meanwhile. Nothing was changed.	その棚は別の操作で変更されていました。何も変更されていません。
+Your setup could not be saved. Check for free space, then try again.	初期設定を保存できませんでした。空き容量を確認して、もう一度お試しください。
+Your setup is not saved. The next start asks for it again.	初期設定は保存されていません。次回の起動時にもう一度設定します。
+The settings could not be reset. Check for free space. Nothing was changed.	設定をリセットできませんでした。空き容量を確認してください。何も変更されていません。
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	一部の設定をリセットできませんでした。元の設定は、この一覧のバックアップ「リセット前」にあります。
 Games can't start in this preview.	このプレビューではゲームを起動できません。
 Updates are disabled on this system.	このシステムでは更新が無効です。
 Ports can't start on this system. The game itself is fine.	このシステムではポートを起動できません。ゲームファイル自体は問題ありません。

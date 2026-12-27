@@ -12,6 +12,7 @@ use crate::case_knows::tests::*;
 use crate::case_knows::{self, Kind::*, Lang, Memory, Progress, TeamArt, RELEASES};
 use crate::case_knows_art;
 use crate::case_knows_more_tests::*;
+use crate::case_knows_portable_tests::*;
 use crate::case_knows_rpg_tests::*;
 
 /// xorshift64*: the same numbers on every machine.
@@ -173,10 +174,49 @@ fn valid_saves() -> Vec<(case_knows::Kind, Vec<u8>)> {
         seed(Zelda1, || zelda1_save(&[(0, true, 11, 0b0001_1111, 2, 180, 4, 0)])),
         seed(MarioLand2, || sml2_save(&[Some((4, 21, 15, 345)), None, None])),
         seed(AdvanceWars, || aw_save(&[(7, 162, 2, 111, 41, 14, 11, 0, 4)])),
+        seed(ExplorersOfSky, || sky_save(&[(true, false, 58, "Pikachu"), (true, true, 60, "Evan")], b"Blue", None)),
+        seed(MysteryDungeonBlue, || mystery_dungeon_save(295, 25, "Evan", (5, 45, 9), false)),
+        seed(SonicRush, || rush_save(&[(0, 5, 0b1, false), (1, 6, 0x7F, true)])),
+        seed(SonicAdvance, || sonic_advance_save(&[([2, 0, 0, 0], 0), ([14, 3, 0, 0], 0x7F)])),
+        seed(SonicAdvance2, || sonic_advance_2_save(&[([2, 0, 0, 0, 0], [0; 5]), ([9, 3, 0, 0, 0], [0b111, 0, 0, 0, 0])])),
+        seed(SonicAdvance3, || sonic_advance_3_save(&[(2, 0), (4, 0b11)])),
+        seed(WarioLand4, || wario_land_4_save(&[(1, 0b01_1110, 0b0111_1111)])),
+        seed(ChainOfMemories, || chain_of_memories_save(false, &[(1, 72, 112_325)])),
+        seed(ChainOfMemories, || chain_of_memories_save(true, &[(1, 72, 112_325)])),
+        seed(CircleOfTheMoon, || circle_of_the_moon_save(&[(7, 57, 640, 5_130_720, 499)])),
+        seed(PinballRubySapphire, || pinball_save(&[(0, 4), (3, 1), (204, 4)])),
     ];
     let made: Vec<(case_knows::Kind, Vec<u8>)> = seeds.into_iter().flatten().collect();
     assert!(made.len() >= 45, "only {} of the seed saves could be made", made.len());
     made
+}
+
+/// A builder that fails is left out of the run in silence: so the seeds of these layouts are counted here, and each has
+/// to be a save its reader answers, or the fuzzer would only try early refusals.
+#[test]
+fn the_portable_classics_seeds_are_made_and_read() {
+    let seeds = valid_saves();
+    let expected = [
+        (ExplorersOfSky, "Evan Lv. 60 · Team: Blue"),
+        (MysteryDungeonBlue, "Evan Lv. 25 · game clock 5:45"),
+        (SonicRush, "7 of 7 emeralds · Cleared"),
+        (SonicAdvance, "Sonic · Moon Zone · 7 of 7 emeralds"),
+        (SonicAdvance2, "Sonic · Zone 3 · 3 of 7 emeralds"),
+        (SonicAdvance3, "Zone 4 · 2 of 7 emeralds"),
+        (WarioLand4, "4 of 6 bosses · 7 of 16 CDs"),
+        (ChainOfMemories, "Sora Lv. 72 · game clock 31:12"),
+        (CircleOfTheMoon, "Nathan Lv. 57 · 50.9% map · game clock 23:45"),
+        (PinballRubySapphire, "2 caught · 3 seen"),
+    ];
+    for (kind, line) in expected {
+        for release in RELEASES.iter().filter(|r| r.kind == kind) {
+            let read = seeds.iter().filter(|(k, _)| *k == kind).filter(|(_, save)| {
+                let (progress, card, _) = case_knows::read_with_card(release, save, None);
+                card.is_some() && progress.is_some_and(|p| p.parts().join(" · ") == line)
+            });
+            assert_eq!(read.count(), 1, "{}", release.name);
+        }
+    }
 }
 
 /// The lengths a save is cut to: every one up to 64, then 64 steps over the rest, and the ones beside the end.
@@ -214,10 +254,11 @@ fn save_readers_never_panic_on_damaged_cut_or_foreign_saves() {
     let mut found = Vec::new();
     let saves = valid_saves();
     let mut rng = Rng(0x5EED_CA5E_0005);
-    // One release of each kind and language is enough for the layouts; the rest differ only in the CRC.
+    // One release of each kind and language is enough for the layouts; the rest differ only in the CRC. Not Chain of
+    // Memories: each region has an opening of its own.
     let mut releases: Vec<&case_knows::Release> = Vec::new();
     for r in RELEASES {
-        if !releases.iter().any(|o| o.kind == r.kind && o.lang == r.lang) {
+        if !releases.iter().any(|o| o.kind == r.kind && o.lang == r.lang && r.kind != ChainOfMemories) {
             releases.push(r);
         }
     }

@@ -75,7 +75,8 @@ fn every_cabinet_shelf_has_a_visible_case_title_showcase_and_hints_at_native_102
             let case = nums("case");
             let shelf = nums("shelf");
             let hints = nums("hints")[0];
-            assert!(case[0] >= 0 && case[0] + case[2] <= 1024 && case[1] >= 196 && case[1] + case[3] <= shelf[0], "case clear of title and shelf: {line}");
+            // At 1024x768 the title block lifts 26 px (meta baseline y = 166) and the scene starts at 181.
+            assert!(case[0] >= 0 && case[0] + case[2] <= 1024 && case[1] >= 181 && case[1] + case[3] <= shelf[0], "case clear of title and shelf: {line}");
             assert!(case[3] >= 120 && nums("showcase")[0] >= 150 && field("tv") == "true", "a usable showcase, not a tiny chip: {line}");
             assert!(shelf[0] > case[1] && shelf[1] <= hints, "selected case compartment above hints: {line}");
             let faults = fs::read_to_string(root.join("boxes.tsv")).unwrap();

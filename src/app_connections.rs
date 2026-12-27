@@ -307,6 +307,19 @@ impl App {
         }
     }
 
+    /// The smart shelves changed place: a way back to one follows it, or leads to Curator's list when it is gone.
+    pub(crate) fn connections_shelves_moved(&mut self, moved: &[Option<usize>]) {
+        let at = |i: usize| moved.get(i).copied().flatten();
+        for b in &mut self.curator.connections.back {
+            if let Screen::Shelf(i) = b.screen {
+                b.screen = at(i).map_or(Screen::Curator, Screen::Shelf);
+            }
+            if let Some(Picked::Other(Item::SmartShelf(i))) = b.home_item {
+                b.home_item = Some(Picked::Other(at(i).map_or(Item::Curator, Item::SmartShelf)));
+            }
+        }
+    }
+
     /// A rescan may reorder every system and game. Remap the lists that outlive the swap once, by ROM path.
     pub(crate) fn connections_follow_library(&mut self, fresh: &[pocket_ui::library::System]) {
         let c = &mut self.curator.connections;

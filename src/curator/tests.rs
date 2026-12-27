@@ -396,6 +396,110 @@ fn lens_examples() {
     assert!(show(&[(Facet::Mood, "cosy")]) >= 1, "Animal Crossing");
 }
 
+/// The games of a small library that stay after `picks`, as "Name (system)", with a game's versions merged as the Lens shows them.
+fn lens_over(files: &[(&str, &[&str])], picks: &[(Facet, &str)]) -> Vec<String> {
+    let games: Vec<LibraryGame> = files.iter().enumerate().flat_map(|(s, (system, files))| files.iter().enumerate().map(move |(g, file)| LibraryGame {
+        at: (s, g),
+        system: system.to_string(),
+        path: path(system, file),
+        name: crate::library::display_name(Path::new(file).file_stem().unwrap().to_str().unwrap()),
+        choice: None,
+        identified: None,
+    })).collect();
+    let cat = Arc::new(build_catalog(&games, systems(), &mut GameDb::embedded(), &CuratorDbFeel));
+    assert!(cat.games.iter().all(|g| g.qid.is_some()), "every file is known: {:?}", cat.games.iter().map(|g| (&g.name, &g.qid)).collect::<Vec<_>>());
+    let user = user_state(&cat, &Player::default());
+    let ix = Index::build(cat, user);
+    let mut lens = Lens::default();
+    for (facet, key) in picks {
+        lens.toggle(*facet, key);
+    }
+    let mut names: Vec<String> = ix.list(&ix.matches(&lens), true).iter().map(|&g| format!("{} ({})", ix.game(g).name, ix.game(g).system)).collect();
+    names.sort();
+    names
+}
+
+/// Final Fight on the Super Nintendo is for one player, on the Mega-CD for two; both sequels are for two on the Super Nintendo.
+#[test]
+fn a_port_for_one_player_is_no_answer_to_who_is_playing() {
+    let fights: &[(&str, &[&str])] = &[
+        ("snes", &["Final Fight (USA).sfc", "Final Fight 2 (USA).sfc", "Final Fight 3 (USA).sfc"]),
+        ("segacd", &["Final Fight CD (USA).chd"]),
+    ];
+    for two in ["couch-coop", "multi"] {
+        let all = lens_over(fights, &[(Facet::Players, two)]);
+        assert_eq!(all, ["Final Fight 2 (snes)", "Final Fight 3 (snes)", "Final Fight CD (segacd)"], "{two}: the version that has it");
+        let snes = lens_over(fights, &[(Facet::Players, two), (Facet::System, "snes")]);
+        assert_eq!(snes, ["Final Fight 2 (snes)", "Final Fight 3 (snes)"], "{two}: not the port, although its other version has it");
+    }
+    assert_eq!(lens_over(&fights[..1], &[(Facet::Players, "solo")]).len(), 3);
+}
+
+/// Two PlayStations and a cable are two or more, but not two on one screen.
+#[test]
+fn a_link_cable_is_not_one_screen() {
+    let psx: &[(&str, &[&str])] = &[("psx", &["Final Doom (USA).chd", "Ridge Racer Revolution (USA).chd", "R4 - Ridge Racer Type 4 (USA).chd"])];
+    assert_eq!(lens_over(psx, &[(Facet::Players, "multi")]), ["Final Doom (psx)", "R4 - Ridge Racer Type 4 (psx)", "Ridge Racer Revolution (psx)"]);
+    assert_eq!(lens_over(psx, &[(Facet::Players, "link-play")]), ["Final Doom (psx)", "Ridge Racer Revolution (psx)"]);
+    assert_eq!(lens_over(psx, &[(Facet::Players, "couch-versus")]), ["R4 - Ridge Racer Type 4 (psx)"]);
+    assert!(lens_over(psx, &[(Facet::Players, "couch-coop")]).is_empty());
+}
+
+/// The Xbox: games for one screen have their tags, those for one player or for one console each don't.
+#[test]
+fn the_xbox_knows_who_plays_on_one_screen() {
+    let xbox: &[(&str, &[&str])] = &[("xbox", &["Halo - Combat Evolved (USA).iso", "Counter-Strike (USA).iso", "Metal Wolf Chaos (Japan).iso", "ToeJam & Earl III - Mission to Earth (USA).iso"])];
+    let (halo, toejam) = ("Halo - Combat Evolved (xbox)", "ToeJam & Earl III - Mission to Earth (xbox)");
+    assert_eq!(lens_over(xbox, &[(Facet::Players, "couch-coop")]), [halo, toejam]);
+    assert_eq!(lens_over(xbox, &[(Facet::Players, "couch-versus")]), [halo]);
+    assert_eq!(lens_over(xbox, &[(Facet::Players, "party-4p")]), [halo]);
+    assert_eq!(lens_over(xbox, &[(Facet::Players, "multi")]), ["Counter-Strike (xbox)", halo, toejam]);
+}
+
+/// Wikidata has one list of genres for all versions. The handheld's version of these is another game than the console's.
+#[test]
+fn a_version_s_correction_beats_the_genre_of_all_versions() {
+    let files: &[(&str, &[&str])] = &[
+        ("gba", &["SpongeBob SquarePants - Battle for Bikini Bottom (USA).gba", "Winx Club - Quest for the Codex (USA).gba", "Winx Club (USA).gba"]),
+        ("gbc", &["Gex - Enter the Gecko (USA).gbc"]),
+        ("nds", &["Winx Club - Quest for the Codex (USA).nds"]),
+        ("ps2", &["SpongeBob SquarePants - Battle for Bikini Bottom (USA).iso"]),
+        ("psx", &["Gex - Enter the Gecko (USA).chd"]),
+    ];
+    let (bob, gex) = ("SpongeBob SquarePants - Battle for Bikini Bottom", "Gex - Enter the Gecko");
+    let on = |system: &str, facet: Facet, key: &str| lens_over(files, &[(facet, key), (Facet::System, system)]);
+    for (handheld, console, name) in [("gba", "ps2", bob), ("gbc", "psx", gex)] {
+        assert!(on(handheld, Facet::SubGenre, "3d-platformer").is_empty(), "{name} on the {handheld} is 2D");
+        assert!(on(handheld, Facet::SubGenre, "2d-platformer").contains(&format!("{name} ({handheld})")));
+        assert_eq!(on(console, Facet::SubGenre, "3d-platformer"), [format!("{name} ({console})")], "the same game, not corrected here");
+    }
+    assert_eq!(on("gba", Facet::Family, "platformer"), [format!("{bob} (gba)"), "Winx Club (gba)".into()], "Quest for the Codex is a shooter");
+    assert!(on("nds", Facet::Family, "platformer").is_empty());
+    assert_eq!(on("nds", Facet::Family, "shmup"), ["Winx Club - Quest for the Codex (nds)"]);
+}
+
+/// The three ways through the Lens the homepage shows, over real file names.
+#[test]
+fn the_ways_through_the_lens_the_homepage_shows() {
+    let psx: &[(&str, &[&str])] = &[("psx", &[
+        "Metal Gear Solid (USA) (Disc 1).chd", "Syphon Filter (USA).chd", "In Cold Blood (Europe).chd", "Hydro Thunder (USA).chd", "R4 - Ridge Racer Type 4 (USA).chd",
+        "Ridge Racer Revolution (USA).chd", "San Francisco Rush - Extreme Racing (USA).chd", "V-Rally 2 (USA).chd", "Final Fantasy VII (USA).chd",
+    ])];
+    let sneaking = [(Facet::Story, "story-driven"), (Facet::Length, "length-medium"), (Facet::SubGenre, "stealth")];
+    assert_eq!(lens_over(psx, &sneaking), ["In Cold Blood (psx)", "Metal Gear Solid (psx)", "Syphon Filter (psx)"]);
+    let drifting = [(Facet::SubGenre, "arcade-racing"), (Facet::Mechanics, "drifting"), (Facet::Players, "couch-versus")];
+    let racers = lens_over(psx, &drifting);
+    assert_eq!(racers, ["Hydro Thunder (psx)", "R4 - Ridge Racer Type 4 (psx)", "San Francisco Rush - Extreme Racing (psx)", "V-Rally 2 (psx)"],
+        "Ridge Racer Revolution needs two consoles and a cable");
+    let gba: &[(&str, &[&str])] = &[("gba", &[
+        "Kirby - Nightmare in Dream Land (USA).gba", "Popeye - Rush for Spinach (USA).gba", "Winx Club (USA).gba", "Winx Club - Quest for the Codex (USA).gba",
+        "Metroid Fusion (USA).gba",
+    ])];
+    let cute = [(Facet::Session, "session-pickup"), (Facet::Difficulty, "difficulty-easy"), (Facet::Mood, "cute"), (Facet::SubGenre, "2d-platformer")];
+    assert_eq!(lens_over(gba, &cute), ["Kirby - Nightmare in Dream Land (gba)", "Popeye - Rush for Spinach (gba)", "Winx Club (gba)"],
+        "Quest for the Codex is a shooter");
+}
+
 #[test]
 fn played_and_merged_lists() {
     let ix = index(&NoFeel);
@@ -517,7 +621,15 @@ fn speed_index_build_lens_keypress_and_echoes_for_5000_games() {
         let n = ix.matches(&lens).count();
         let counts = ix.counts(&lens, facet, true);
         let lines: Vec<String> = ix.shown_facets().into_iter().map(|f| ix.picks_line(&lens, f)).collect();
-        std::hint::black_box((n, counts, lines));
+        // The order of both columns, as the press and the frame after it each ask for it.
+        let rows: Vec<_> = (0..4)
+            .map(|_| {
+                let games = ix.matches(&lens);
+                let others = ix.matches_without(&lens, facet, &games);
+                (ix.lens_facets(&lens, &games), ix.lens_values(facet, lens.keys(facet), &others))
+            })
+            .collect();
+        std::hint::black_box((n, counts, lines, rows));
         took.push(thread_cpu() - t);
     }
     budget("Lens keypress (90th percentile of 50)", percentile(&mut took, 90), Duration::from_millis(1));

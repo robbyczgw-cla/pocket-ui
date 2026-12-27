@@ -1073,8 +1073,8 @@ fn save_desc(s: pocket_ui::emu_choice_page::SaveChoice) -> &'static str {
     match s {
         Console => "Every game on this console starts with these. A game's own choices are removed.",
         Game => "Only this game starts with these: what differs from the console's is kept for it.",
-        // Android has no ROCKNIX: its defaults are pocket-ui's own (Android walk 03.12.2026).
-        Defaults if pocket_ui::device::android_profile() => "Back to pocket-ui's default emulator and settings for this console and this game.",
+        // Where there is no ROCKNIX, the defaults are pocket-ui's own.
+        Defaults if pocket_ui::card_host::without_rocknix() => "Back to pocket-ui's default emulator and settings for this console and this game.",
         Defaults => "Back to ROCKNIX's settings and pocket-ui's default emulator for this console and this game.",
         Discard => "Your change goes: games start with what was saved before.",
     }
@@ -1088,6 +1088,17 @@ const SNAPSHOT_SHIPPED: &str = "global.ratio=core\nglobal.autosave=1\nglobal.rew
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restore defaults names ROCKNIX only where it is underneath.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn restore_defaults_names_rocknix_only_where_it_is() {
+        crate::hosts::check_hosts(|h| {
+            let said = save_desc(pocket_ui::emu_choice_page::SaveChoice::Defaults);
+            assert_eq!(said.contains("ROCKNIX"), h == "linux", "{h}: {said}");
+            assert!(said.contains("pocket-ui's default emulator"), "{said}");
+        });
+    }
 
     /// Runs on offers Nodosumi beside Flycast on every card of our own that has it, and never where ROCKNIX plays the
     /// Dreamcast.

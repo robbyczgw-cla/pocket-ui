@@ -170,7 +170,7 @@ fn lufia_2_believes_only_what_the_game_would_load() {
 }
 
 /// Sets `n` bits at bit `at` of a Pokémon Mystery Dungeon stream, the value's lowest bit first.
-fn put_bits(stream: &mut [u8], at: usize, n: usize, v: u32) {
+pub(crate) fn put_bits(stream: &mut [u8], at: usize, n: usize, v: u32) {
     for j in 0..n {
         let (byte, bit) = ((at + j) >> 3, (at + j) & 7);
         stream[byte] = stream[byte] & !(1 << bit) | (((v >> j) & 1) as u8) << bit;

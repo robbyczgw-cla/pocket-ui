@@ -421,6 +421,7 @@ pub mod rom_id;
 pub mod case_knows;
 pub mod case_knows_card;
 pub mod case_knows_card_paint;
+mod case_knows_portable;
 pub mod case_knows_ps1;
 pub mod case_knows_read;
 /// Photos of big moments in the game's case, taken when its save shows a step (`album`).

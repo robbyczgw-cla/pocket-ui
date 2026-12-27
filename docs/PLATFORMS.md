@@ -1,6 +1,6 @@
 # What each platform has
 
-One table of what a player can use on ROCKNIX / Linux handhelds versus Android (1.0), taken directly from the code (`device::ANDROID_HIDES`, `option_table::ANDROID_PLAYER_SETTINGS`, `option_table::ANDROID_VALUES`, and `pause_options`). Every remaining difference is guarded by `android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value` so no new Linux feature can be silently dropped on Android.
+One table of what a player can use on ROCKNIX / Linux handhelds versus Android (1.0.2), taken directly from the code (`device::ANDROID_HIDES`, `option_table::ANDROID_PLAYER_SETTINGS`, `option_table::ANDROID_VALUES`, and `pause_options`). Every remaining difference is guarded by `android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value` so no new Linux feature can be silently dropped on Android.
 
 ## Main shelves, system and hardware
 

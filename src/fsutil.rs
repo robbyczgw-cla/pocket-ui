@@ -307,6 +307,57 @@ fn note_refused(path: &Path, e: &io::Error) {
     refused.drain(..extra);
 }
 
+/// What is in the file at `path`, for a caller that writes over it and puts it back if a later step fails. `None` only when
+/// nothing has the name. What couldn't be put back as it was is an error, never a missing file: a read the card refuses, a
+/// folder, a link (one that leads nowhere would read as missing, and the write would replace it).
+pub fn read_to_put_back(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file")),
+        Ok(_) => {}
+    }
+    #[cfg(test)]
+    if CANT_READ.with_borrow(|p| p.as_deref() == Some(path)) || refused_this_time(path) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    fs::read(path).map(Some)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CANT_READ: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: [`read_to_put_back`] of `path` on this thread fails as on a bad spot of the card (EIO), until called with None.
+#[cfg(test)]
+pub fn card_cant_read(path: Option<&Path>) {
+    CANT_READ.set(path.map(Path::to_path_buf));
+}
+
+#[cfg(test)]
+thread_local! {
+    static CANT_READ_ONCE: std::cell::RefCell<Option<(PathBuf, u32)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: only the `nth` read of `path` from now on (1 is the next one) fails on this thread, whether [`read_to_put_back`] or
+/// a [`read_json_or_backup`] asks: a card that refuses once and then answers. None: no read fails.
+#[cfg(test)]
+pub fn card_cant_read_once(at: Option<(&Path, u32)>) {
+    CANT_READ_ONCE.set(at.map(|(path, nth)| (path.to_path_buf(), nth)));
+}
+
+#[cfg(test)]
+fn refused_this_time(path: &Path) -> bool {
+    CANT_READ_ONCE.with_borrow_mut(|at| match at {
+        Some((p, nth)) if p == path && *nth > 0 => {
+            *nth -= 1;
+            *nth == 0
+        }
+        _ => false,
+    })
+}
+
 /// Whether a write under `dir` was refused by the card since the last call, and how: the card is full
 /// (`Trouble::Full`, it wins: freeing space helps) or can't be written to (`Trouble::Unwritable`). Takes those
 /// writes, so each is told once; writes elsewhere stay for their own caller.
@@ -896,6 +947,10 @@ pub fn remove_json(path: &Path) -> bool {
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    #[cfg(test)]
+    if refused_this_time(path) {
+        return Err(io::Error::from_raw_os_error(libc::EIO).to_string());
+    }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     if bytes.is_empty() {
         return Err("0 bytes".into());
@@ -923,6 +978,13 @@ pub fn read_json_or_backup<T: serde::de::DeserializeOwned>(path: &Path) -> Optio
             None
         }
     }
+}
+
+/// Whether something that is no file has the name of a [`write_json`] file and none was ever saved there: that writes a
+/// plain file, and a copy beside it. For settings.json: a folder without a copy is what kept a first start from ending, not
+/// the damaged settings of a Pocket in use.
+pub fn never_saved(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| !m.is_file()) && fs::symlink_metadata(backup_path(path)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// How old a temporary file of a writer that still runs (or of a process that now has its pid) must be before
@@ -2698,7 +2760,7 @@ mod tests {
         let data = d.join("data");
         std::fs::create_dir_all(&data).unwrap();
         let savers: Vec<(&str, Box<dyn Fn()>)> = vec![
-            ("settings", Box::new(|| crate::settings::Settings::default().save(&data))),
+            ("settings", Box::new(|| { crate::settings::Settings::default().save(&data); })),
             ("favourites", Box::new(|| {
                 let mut f = crate::favorites::Favorites::load(&data);
                 f.toggle("gba", "Game", &data.join("Game.gba"));

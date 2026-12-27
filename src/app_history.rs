@@ -184,7 +184,7 @@ impl App {
                 self.cases_look_changed();
                 self.curator.touch();
             }
-            let rows_here = (self.screen == super::Screen::Home && !self.curator.prefs.lens) || self.screen == super::Screen::Curator;
+            let rows_here = (self.screen == super::Screen::Home && !self.curator_row_on()) || self.screen == super::Screen::Curator;
             if rows_here && self.running.is_none() && self.history_shown() {
                 let item = self.items.get(self.sel).copied();
                 self.rebuild();
@@ -288,9 +288,9 @@ impl App {
         self.curator.prefs.history && play_log::view().is_some_and(|l| !l.sessions.is_empty())
     }
 
-    /// History on Home when the Lens (and with it the Curator row) is off.
+    /// History on Home while it has no Curator row (the Lens off, or there by itself).
     pub(crate) fn history_on_home(&self) -> bool {
-        !self.curator.prefs.lens && self.history_shown()
+        !self.curator_row_on() && self.history_shown()
     }
 
     /// (title, stripe id, text at the spine's end, meta line) of the History rows.

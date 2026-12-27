@@ -224,7 +224,7 @@ changes apply live):
 
 | Row | Default | What it does |
 |---|---|---|
-| **Lens & smart shelves** | Off | Adds Curator (with Lens and pinned smart shelves) to Home. Starts On in Enthusiast or on upgraded pre-switch setups |
+| **Lens & smart shelves** | On | Puts [Lens](curator.md#lens) on Home, as **Find a game · Lens** on a new Pocket or inside the Curator row with your smart shelves. Stays Off after an update if you had it off |
 | **Just Play on Home** | On | Puts Just Play on Home: A launches a smart pick immediately, X previews it with a reason ([Just Play](curator.md#just-play)). Stays Off after upgrading only if Lens was previously Off |
 | **Similar games on the game card** | Off | Shows "More like this" recommendations on every game card |
 | **Merge versions in mixed lists** | Off | Combines multi-console copies of the same game into one entry in Favourites, smart shelves and Similar games, launching your preferred version |

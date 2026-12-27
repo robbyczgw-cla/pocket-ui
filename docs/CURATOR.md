@@ -439,13 +439,49 @@ item, the page), `UserEvent::PixelSetup` in `src/main.rs`.
 
 | Setting | Default | Why |
 |---|---|---|
-| Lens & smart shelves | Off (0.4) | Curator's depth is Enthusiast's; a Pocket set up before keeps it on (`Prefs::load`). Was On: costs nothing until used |
+| Lens & smart shelves | On | On a new Pocket the Lens is one row beside Just Play (`lens_row`, "The Lens by itself" below); the Curator row is Enthusiast's, and a Pocket set up before keeps it (`Prefs::load`). An explicit Off stays off |
 | Just Play on Home | On | A separate choice for one-press suggestions; an older file with the Lens off keeps it off until chosen |
-| Echoes on the game card | Off (0.4) | One row on the card; same as the Lens |
+| Echoes on the game card | Off (0.4) | One row on the card; Enthusiast's, and a Pocket set up before keeps it on |
 | Merge versions in mixed lists | Off (0.4) | Only acts when two or more versions are owned |
 | Games not on this device in Echoes | Off | Library first |
 | Pixel Path in the pause menu | Off | For enthusiasts: the pause menu's page. The line over the game is Settings → Playing → Over the game → Pixel Path (2026-10-25), which the first start's Enthusiast and the Tour's "Pixel Path over every game" card set ([features.rs](../src/features.rs)) |
 | Play history | On | Curator → History and the Year in review; no row until something was played, the review never opens by itself ([HISTORY.md](HISTORY.md)) |
+
+### The Lens by itself
+
+A new Pocket has the Lens on Home without the rest of Curator: `Item::Lens` ("Find a game · Lens") between Search and Just
+Play in the list looks, the first box on the Cabinet's Continue shelf. Home still opens on Continue (`Item::first_row`), and
+A on the row opens the Lens. The index is the one Just Play uses, so the row costs nothing more.
+
+| `curator.json` | Home |
+|---|---|
+| `"lens": true, "lens_row": true`, no shelves (what a first start writes) | The Lens by itself; History on Home once something was played |
+| `"lens": true` without `lens_row`, or with a smart shelf | The Curator row, the Lens first in its list |
+| `"lens": false` | Neither |
+| no file, first start still to finish | As a new Pocket |
+| no file, `settings.json` with the first start done (a version that wrote none) | The Curator row, Echoes and merged versions, as that version had them |
+
+- `finish_setup` writes the file before `settings.json` says the first start is done (`Prefs::keep_first`). Without it
+  the next start would read a new Pocket as one set up by an older version. A file that is there stays only when it can be
+  read; a folder or a dead link of its name counts as refused. When the card refuses either file, the first start is not
+  done: its last page stays, says so, and tries again on the next press. A second refusal opens Home for this session, and the
+  next start asks again.
+- Reset settings (`backup::reset`) writes `curator.json` and `settings.json` over the old ones before it removes anything.
+  Refused, it puts the first one back, says so and doesn't restart.
+- The first smart shelf ends `lens_row` for good (`Prefs::curator_stays`): its list is Curator's, and deleting the last
+  shelf there must not take the list away.
+- The Shelf and Easy profiles set `lens_row` on a Pocket without smart shelves and leave the Curator row to one that has
+  some; Enthusiast clears it (`features::apply`). Easy and Kids Mode have a Home of
+  their own without either row, and so does a card with no games.
+
+### Smart shelves that change from elsewhere
+
+The browser and library sync change the shelves while a list, a page or a name is open on the Pocket, and the app holds a
+shelf by its place in the list. `App::curator_follow_shelves` maps every held place from the old list to the new one
+(`prefs::shelves_moved`: by name, then by filters when exactly one shelf was renamed): the selection, the way back, the
+open list and the page over it. Saving or renaming checks the shelf's name at that place once more
+(`App::shelf_still_at`) and otherwise writes nothing. With the shelf itself deleted, the Lens stays open with its filters
+for a new one. When the card refuses the change, the browser hears it and the list is as before.
 
 ## Build order
 
@@ -489,7 +525,7 @@ user guide is `docs/user/curator.md#curator`, `settings.md#curator`, `controls.m
 | `src/app_curator.rs` | The App's side: the index thread, Home rows, the Curator list, the pages and their painting, the card rows, Settings → Games → Curator, `--snapshot curator:…` |
 | `src/library_meta.rs` | `library.json` version 2: `stickers` (list) and per game `stickers` (ids), `preferred` (work → path) |
 | `src/game_card.rs` | `CardData::rows`, focus on Curator rows, `Out::Row` |
-| `src/shelf.rs` | `Item::{Curator, Lens, SmartShelf, Sticker}`, `Item::with_curator` |
+| `src/shelf.rs` | `Item::{Curator, Lens, SmartShelf, Sticker}`, `Item::with_curator`, `Item::with_lens` |
 | `scripts/curator-fake-library.py`, `scripts/curator-shots.sh` | The same 76-game library as the tests (versions, an edition, a remake, a port without data), and every screen dark and light |
 | `examples/curator_check.rs` | Timings on about 5,000 real gamedb entries; with an es_systems.cfg, the report's Echoes and Lens examples |
 
@@ -510,7 +546,7 @@ since Curator 2.
   their sub-genre where the genre says it, series, developer and era.
 - **Facets.** A tag on the family, sub-genre, mechanics, pace, session, length, difficulty, controls, mood, setting
   or multiplayer axis is a value of that Lens facet (multiplayer is the Players facet, next to Wikidata's Solo and
-  Two or more). Keys are vocabulary ids ("arcade-racing", "couch-coop"), labels the vocabulary's ("Arcade racing",
+  Two or more; a multiplayer tag makes a game Two or more too). Keys are vocabulary ids ("arcade-racing", "couch-coop"), labels the vocabulary's ("Arcade racing",
   "Co-op on one screen"). Story, text and grinding tags are the Story, Reading and Grinding facets (Curator 2,
   below). D-pad-only systems give
   their games "Plays well on a d-pad", the DS and 3DS "Two screens", as facts of the hardware.
@@ -557,6 +593,16 @@ Max with the host under load, so take the larger numbers; on the Mini V2 the mai
   game without data (a PortMaster port) has none.
 - **Counts.** With merged versions on, the Lens's header and every value's count are games as the list will show
   them, not files.
+- **What has no games comes last.** `Index::lens_facets` and `Index::lens_values` order the two columns: with games or
+  picked first, the rest below, each part in its fixed order. `LensPage::view` is the only list of rows; the presses,
+  the painting and the touch rows all read it. The page keeps the facet and the value's key, not row numbers, so a pick,
+  a clear or a new index moves rows and never the selection to another entry. The values are ordered by the picks the
+  facet had when its values were opened (`LensPage::opened`), so ticking moves nothing under the cursor; Left orders
+  them anew. Nothing of this is saved: a smart shelf keeps its picks as before.
+  A new index also moves the page a sheet or the keyboard will go back to, and on the open Lens it ends a touch that began
+  on the old rows and empties the touch map until the next frame (`App::lens_index_changed`): a finger never lets go on
+  another value than the one it touched. The same happens when the orders or the keyboard come over the Lens and when it is
+  back from them (`App::curator_input`).
 - **Values that read the same** are one Lens value; every key finds it, so saved shelves keep working.
 - **Preferred version without a choice:** most play time, then last played, then a version readable in English (a
   fan translation counts), then library order.
@@ -601,7 +647,7 @@ scripts/curator-shots.sh            # every screen, dark and light, into screens
 ```
 
 States: `home[:<look>[:<row>]]` (Home on the Curator row, or `favorites`, the first pinned `shelf` or `sticker`, `nofavs`: a
-Favorites row with no games; covers are decoded on the spot), `hub[:<look>:<row>]` (in that look on that row, 0 the Lens), `options[:<keys>]` (`options:da`: the
+Favorites row with no games, `lens`: a new Pocket's Home on the Lens by itself, `newcontinue`: the same Home as it opens; covers are decoded on the spot), `hub[:<look>:<row>]` (in that look on that row, 0 the Lens), `options[:<keys>]` (`options:da`: the
 shelf's order), `shelf:<i>`, `lens[:<keys>]` (`S` SELECT, the order sheet; `s` START; `Y` a held Y), `save[:<keys>]`, `ready[:lens]` (before the
 index), `card:<system>:<name>[:<downs>|:<keys>]` (keys `y d r l`: `card:ps2:revenge:yddddrr` is the picker on My rating; `f` and `c` make the open card's rows again as a new index and the sync conflicts' scan do),
 `justplay-card[:<seed>[:<n>]]` and `justplay-card:empty` (Just Play's card with a fixed seed, `n` more picks; before the index), `echoes:…`, `versions:…`, `stickers:…`, `settings[:<row>]`, and since

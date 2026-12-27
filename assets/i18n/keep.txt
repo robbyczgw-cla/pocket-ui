@@ -940,6 +940,11 @@ Sonic & Tails
 Sonic
 Tails
 Knuckles
+Cream
+Amy
+Sora
+Riku
+Nathan
 Girl
 Sprite
 HUNK

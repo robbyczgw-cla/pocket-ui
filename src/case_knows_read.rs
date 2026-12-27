@@ -744,6 +744,84 @@ mod tests {
         assert_eq!(r.progress("nes", &other), None);
     }
 
+    /// `bytes` with its last four set so that its CRC-32 is `crc` (a made-up ROM that is a listed release).
+    fn with_crc(mut bytes: Vec<u8>, crc: u32) -> Vec<u8> {
+        let table: Vec<u32> = (0..256u32).map(|i| (0..8).fold(i, |c, _| if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 })).collect();
+        let at = bytes.len() - 4;
+        let before = !crc32fast::hash(&bytes[..at]);
+        let wanted = (0..4).fold(!crc, |c, _| {
+            let i = table.iter().position(|t| t >> 24 == c >> 24).unwrap();
+            ((c ^ table[i]) << 8) | i as u32
+        });
+        bytes[at..].copy_from_slice(&(before ^ wanted).to_le_bytes());
+        assert_eq!(crc32fast::hash(&bytes), crc);
+        bytes
+    }
+
+    /// Every form a cartridge file comes in is the same release, found with nothing in the caches: an iNES header, a
+    /// SNES copier header, an N64 ROM in either swapped order. The new NES sizes too (256 and 768 KiB).
+    #[test]
+    fn a_rom_with_a_header_or_in_another_byte_order_is_the_same_release() {
+        let d = dir("case-knows-forms");
+        let mut reader = Reading::new(&d.join("data"));
+        let mut check = |system: &str, file: &str, bytes: &[u8], crc: u32| {
+            let rom = d.join(system).join(file);
+            std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+            std::fs::write(&rom, bytes).unwrap();
+            assert_eq!(reader.verified_release(system, &rom).map(|r| r.crc), Some(crc), "{system}/{file}");
+            std::fs::remove_file(&rom).unwrap();
+        };
+        let headed = |header: Vec<u8>, rom: &[u8]| [header.as_slice(), rom].concat();
+        const ZELDA: u32 = 0x3FE2_72FB;
+        for kib in [256usize, 768] {
+            let rom = with_crc(vec![0u8; kib << 10], ZELDA);
+            check("nes", &format!("bare {kib}.nes"), &rom, ZELDA);
+            for mapper in [0x10u8, 0x42] {
+                let mut header = b"NES\x1a".to_vec();
+                header.extend([8, 0, mapper, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                check("nes", &format!("headed {kib} {mapper}.nes"), &headed(header, &rom), ZELDA);
+            }
+        }
+        const SECRET_OF_MANA: u32 = 0xD017_6B24;
+        let rom = with_crc(vec![0u8; 2 << 20], SECRET_OF_MANA);
+        check("snes", "bare.sfc", &rom, SECRET_OF_MANA);
+        check("snes", "copier.smc", &headed(vec![0x55; 512], &rom), SECRET_OF_MANA);
+        let mario = case_knows::RELEASES.iter().find(|r| r.kind == Kind::Mario64 && r.name == "Super Mario 64 (USA)").unwrap().crc;
+        let mut rom = vec![0u8; 8 << 20];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let rom = with_crc(rom, mario);
+        let swapped = |n: usize| rom.chunks(n).flat_map(|c| c.iter().rev().copied()).collect::<Vec<u8>>();
+        check("n64", "native.z64", &rom, mario);
+        check("n64", "swapped.v64", &swapped(2), mario);
+        check("n64", "reversed.n64", &swapped(4), mario);
+    }
+
+    /// An update that unlocks or adds releases: a release kept by its key stays known whatever the signature, and a "no
+    /// release" kept under another table is dropped and asked again.
+    #[test]
+    fn a_release_unlocked_by_an_update_is_found_after_the_cache_is_read_again() {
+        let d = dir("case-knows-unlock");
+        let (known, unknown) = (d.join("gba/Known.gba"), d.join("gba/Unknown.gba"));
+        let emerald = 0x1F1C_08FBu32;
+        for rom in [&known, &unknown] {
+            rom_known_as(&d, rom, "gba", emerald);
+        }
+        let cache = |signature: u64| {
+            let at = |p: &Path| stamp(p).unwrap();
+            let (a, b) = (at(&known), at(&unknown));
+            let text = format!(
+                "{RELEASES_HEADER}{signature:016X}\n{}\t{}\t{emerald:08X}\t-\t\t{}\n{}\t{}\t-\t-\t\t{}\n",
+                a.0, a.1, known.display(), b.0, b.1, unknown.display()
+            );
+            std::fs::write(cache_path(&d), text).unwrap();
+            let mut r = Reading::new(&d);
+            [&known, &unknown].map(|rom| r.verified_release("gba", rom).map(|r| r.crc))
+        };
+        let now = case_knows::releases_signature();
+        assert_eq!(cache(now), [Some(emerald), None], "the same table: the answers kept are used");
+        assert_eq!(cache(now ^ 1), [Some(emerald), Some(emerald)], "another table: only the refusal is asked again");
+    }
+
     #[test]
     fn what_a_several_file_save_remembers_survives_a_restart() {
         let d = dir("case-knows-memory");

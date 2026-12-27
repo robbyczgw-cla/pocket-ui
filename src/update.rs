@@ -105,12 +105,10 @@ pub fn brick_short(v: &str) -> String {
 /// The installed version on About, with the device name. Earlier numbered builds keep their exact identifier.
 #[cfg(feature = "brick")]
 pub fn brick_long(v: &str) -> String {
-    // The same card on a Smart Pro says so (`brick_profile::Board`); everything else, also a computer, the Brick as before.
-    let name = crate::brick_profile::board().unwrap_or(crate::brick_profile::Board::Brick).name();
-    match brick_numbered_build(v) {
-        Some(_) => format!("{v} for {name}"),
-        None if !v.contains('-') => format!("{v} for {name}"),
-        None => v.to_string(),
+    // The same build also runs on a Smart Pro and on Anbernic's handhelds, and says so.
+    match crate::device::current().name_or_brick() {
+        Some(name) if brick_numbered_build(v).is_some() || !v.contains('-') => format!("{v} for {name}"),
+        _ => v.to_string(),
     }
 }
 
@@ -1509,6 +1507,25 @@ mod tests {
         assert_eq!(brick_short("0.1.14"), "0.1.14");
         assert_eq!(brick_long("0.2.1"), "0.2.1 for TrimUI Brick", "a public release");
         assert!(newer("0.2.1", "0.2.0-brick.7") && newer("0.2.1-brick.8", "0.2.1"), "public over the numbered build before it, the next build over both");
+    }
+
+    /// About said "for TrimUI Brick" on an RG35XX Plus: only a TrimUI Brick, or a computer that names nothing, is one.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn about_names_the_handheld_it_runs_on() {
+        const NAMES: [(&str, Option<&str>); 3] =
+            [("rg35xx-plus", Some("Anbernic RG35XX Plus")), ("rg-sp", Some("Anbernic RG-SP")), ("nobody-knows-it", None)];
+        for (device, _) in NAMES {
+            crate::paperplane::check_hosts_with(|cmd, h| { if h != "brick-card" { cmd.env("POCKETUI_DEVICE", device); } }, |h| {
+                // The host's own process: which of the names it stands for says its environment.
+                let device = std::env::var("POCKETUI_DEVICE").unwrap();
+                let named = NAMES.iter().find(|(d, _)| *d == device).and_then(|(_, name)| *name);
+                let name = if matches!(h, "brick-card" | "linux") { named.or(Some("TrimUI Brick")) } else { named };
+                assert_eq!(crate::device::current().name_or_brick(), name, "{device} on {h}");
+                assert_eq!(brick_long("1.1.0"), name.map_or("1.1.0".into(), |n| format!("1.1.0 for {n}")), "{device} on {h}");
+                assert_eq!(brick_long("1.1.0-dev"), "1.1.0-dev");
+            });
+        }
     }
 
     #[cfg(feature = "brick")]

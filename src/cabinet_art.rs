@@ -2008,8 +2008,9 @@ pub fn plain_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i
     }
     let px = plan.px;
     let mut base = y + plan.words_top + px as i32;
-    for line in plan.lines.iter().take(3) {
-        let line = text.fit(Face::Title, px, line, plan.max_w);
+    let lines: Vec<String> = plan.lines.iter().take(3).map(|line| text.fit(Face::Title, px, line, plan.max_w)).collect();
+    crate::media::note_front(title, &lines, px);
+    for line in lines {
         let lw = text.width(Face::Title, px, &line);
         let mut buf = vec![0u32; (w * (px as i32 * 3 / 2)) as usize];
         {

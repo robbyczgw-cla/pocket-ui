@@ -327,7 +327,10 @@ pub fn step(cab: &Cabinet, at: (usize, usize), b: Button, scroll: &dyn Fn(usize)
             // The first recent game on the shelf is the newest one shown (a hidden system's game leaves Recent(0) out).
             let last_played = (target.key == ShelfKey::Continue).then(|| target.cases.iter().position(|c| matches!(c.item, Item::Recent(_)))).flatten();
             let on_screen = shelf.x(i) + shelf.spine(i) / 2 - scroll(s).round() as i32;
-            (t, last_played.unwrap_or_else(|| target.nearest(on_screen + scroll(t).round() as i32)))
+            let to = last_played.unwrap_or_else(|| target.nearest(on_screen + scroll(t).round() as i32));
+            // Nothing played yet: the Lens at the shelf's end leaves the way up to Just Play as it is without it.
+            let lens = target.key == ShelfKey::Continue && target.cases[to].item == Item::Lens;
+            (t, if lens { target.cases.iter().position(|c| c.item == Item::JustPlay).unwrap_or(to) } else { to })
         }
         Button::R1 if i < last => {
             let here = letter(i);
@@ -973,6 +976,16 @@ mod tests {
         // The newest game's system hidden: the newest one shown.
         let hidden = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&hidden, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 1)));
+        // The Lens by itself stands before Just Play: still the game played last.
+        let boxes = vec![Case { item: Item::Lens, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(0), ff: JewelCase, medium: JewelCase.typical() }];
+        let lens = Cabinet::build(boxes, Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+        assert_eq!(step(&lens, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 2)));
+        // No game played yet either: Just Play, and the Lens one step left of it; the Lens only without Just Play.
+        let boxes = vec![Case { item: Item::Lens, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }];
+        for (n, want) in [(2, 1), (1, 0)] {
+            let lens = Cabinet::build(boxes[..n].to_vec(), Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+            assert_eq!(step(&lens, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, want)), "{n} boxes");
+        }
         // No game played yet: the nearest case, as on every other shelf.
         let fresh = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&fresh, (1, 2), Button::Up, &|_| 0.0, &a), Some((0, 0)));

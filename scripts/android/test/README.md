@@ -96,7 +96,7 @@ analog triggers of a Bluetooth/USB pad, any name/vendor/product, driven line by 
 `zig cc -target aarch64-linux-musl -O2 -static vpad.c -o vpad`, push to `/data/local/tmp`, remove afterwards.
 `NetworkRuleTest.java` (with `NetworkRule.java` and the SDK's `android.jar` on both class paths) runs on the JVM: the download rule
 for updates and cores (unmetered Wi-Fi or Ethernet, a VPN on it included, never mobile data).
-`StickKeysTest.java` (with `StickKeys.java`) runs on the JVM: `javac -d out android/java/xyz/pocketui/app/StickKeys.java
+`StickKeysTest.java` (with `StickKeys.java`) runs on the JVM, by `java-reader-rule.sh` or alone: `javac -d out android/java/xyz/pocketui/app/StickKeys.java
 scripts/android/test/StickKeysTest.java && java -cp out xyz.pocketui.app.StickKeysTest`.
 
 ## Cold Continue pictures

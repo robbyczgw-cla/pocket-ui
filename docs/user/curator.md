@@ -23,11 +23,27 @@ length, or what's new to you" / "Just Play: one press, the game you'd like now";
 *(Labels created in older versions still work in your library and existing smart shelves, though new labels can't be
 added or edited.)*
 
-**Curator** is geared toward big libraries and starts enabled in the Enthusiast profile (fresh defaults keep Lens,
-Similar games and Versions off while leaving **Just Play** ready for one-tap picks; upgraded Pockets keep their previous
-choices). Turn on **Lens & smart shelves** under Settings → Games → Curator and Curator sits at the top of Home above
-recent games (or as its own shelf in Cabinet; see [Playing](playing.md#looks)). Press A to open **Lens**, your smart
-shelves, **History** and **Year in review** (once you've logged play time).
+Lens helps when you know what you're in the mood for, but not which game. Try a story-driven PlayStation game for the
+weekend:
+
+1. On Home, go to **Find a game · Lens** and press A. In Shelf and Split, press Up until you reach it. In Cabinet, it's
+   on the Continue shelf: press Left past **Just Play**.
+2. Choose **System**, press Right and pick PlayStation with A. Press Left to go back to the filters.
+3. Pick **Story-driven** under Story and **5-15 hours** under Length the same way. The number at the top shows how many
+   of your games still match.
+4. Press **START** to see them. Press **X** instead to keep the search as a [smart shelf](#smart-shelves).
+
+**Where to find it:**
+
+- **On a new Pocket**, **Find a game · Lens** sits right above **Just Play** on Home (in Cabinet, it's the first box on
+  the Continue shelf). Once you save your first smart shelf, the **Curator** row takes its place.
+- **With the Curator row**, open Curator at the top of Home (or on its own shelf in Cabinet; see
+  [Playing](playing.md#looks)). Lens comes first, followed by your smart shelves, **History** and **Year in review** once
+  you've logged play time. The Enthusiast profile starts this way, and a Pocket that already had the row keeps it.
+- **To hide it**, turn off **Lens & smart shelves** under Settings → Games → Curator. If you had it off before an update,
+  it stays off. [Easy](easy.md) and [Kids Mode](kids-mode.md) never show it.
+
+Lens only finds what it knows. A game without a known length, for example, won't show up once you pick one.
 
 Lens lets you stack filters effortlessly, like "Game Boy Advance · Racing · Never played", or "PlayStation · Story-driven
 · Not known for grinding · German":
@@ -51,12 +67,15 @@ Lens lets you stack filters effortlessly, like "Game Boy Advance · Racing · Ne
 - Story, Grinding and Reading draw from Curator's curated tags covering ~9,300 well-known games. Untagged games don't get
   lumped into "little".
 - **Right column (values):** every value shows a live game count so you never filter yourself into a dead end.
+- Filters and values with no matching games turn grey and move to the bottom of their column, so what you can still pick
+  stays on top. Anything you have picked keeps its place. While you tick values the list holds still and tidies up when
+  you go back to the filters.
 - Picks inside one facet act as **OR** ("SNES or GBA"); picks across facets act as **AND** ("SNES or GBA, and Racing"),
   with a live total in the header ("18 games").
 - On the Curator menu, the Lens row previews either your full scope ("332 games · 18 filters") or active matches ("18
   games").
 
-Press **SELECT** inside Lens to sort results when you hit START:
+Press **SELECT** inside Lens to choose the order of the results you see with START:
 
 | Order | First | Last, in name order |
 |---|---|---|
@@ -165,8 +184,9 @@ emulators (excluding PC streaming and tools). Everything stays locally in `/stor
 never leaves your device unless you enable [Library data](sync.md#library-data) under Settings → Connections → Syncthing
 (excluded from backups too).
 
-Once you've played a game, **History** appears inside Curator (or directly on Home when Lens is off) showing this week's
-total ("40 min this week" or "Nothing this week"). Browse by week, month or year:
+Once you've played a game, **History** appears inside Curator, or directly on Home while there is no Curator row (Lens
+stands there by itself, or is off). It shows this week's total ("40 min this week" or "Nothing this week"). Browse by
+week, month or year:
 
 - Total time, session count and active days
 - Daily (or weekly) bar chart with today highlighted

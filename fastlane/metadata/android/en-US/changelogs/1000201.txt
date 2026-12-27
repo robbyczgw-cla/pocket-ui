@@ -1,0 +1,4 @@
+• Opening the Crate with thousands of games now draws only visible spines, fixing an Android out-of-memory crash and smoothing swaps
+• Cold starts go straight to a fully lit shelf with no black fade and no upload check delay
+• ScreenScraper now matches multi-disc labels by disc number and uses Disc 1 for playlists
+• Hold Y in Lens for half a second to clear all filters; Dreamcast Flycast profiles and N64/PSP defaults are fixed too

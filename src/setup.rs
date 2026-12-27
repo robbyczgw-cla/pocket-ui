@@ -780,6 +780,8 @@ pub struct Setup {
     cozy_chosen: Option<crate::cozy_level::CozyLevel>,
     /// The rerun's Wi-Fi page keeps its selection on Continue while Wi-Fi is off (`pin_continue`).
     wifi_pin: bool,
+    /// The first start's end was refused by the card once (`not_saved`).
+    save_refused: bool,
     /// The pin is B's from "Your games" (`back_from_games`): it holds Continue with the radio on too.
     wifi_back: bool,
     /// The Wi-Fi page was left from its Continue row (`leave_wifi`): B from "Your games" comes back onto it.
@@ -2416,6 +2418,7 @@ impl Setup {
             android_page: None,
             cozy_chosen: None,
             wifi_pin: false,
+            save_refused: false,
             wifi_back: false,
             wifi_left_continue: false,
             cozy_as_now: false,
@@ -5381,6 +5384,13 @@ impl Setup {
                 let _ = crate::fsutil::write_atomic(&file, line.as_bytes());
             }
         }
+    }
+
+    /// The first start's last press could not be saved: the page stays for another try, and a restart goes on at its last kept step.
+    /// False when that was said already: the same card refused again.
+    pub fn not_saved(&mut self) -> bool {
+        self.remember_step(false);
+        !std::mem::replace(&mut self.save_refused, true)
     }
 
     /// The first start after a restart: opens at the step the last run reached (`remember_step`). A missing, unreadable
@@ -11045,7 +11055,7 @@ mod tests {
     #[test]
     fn a_profile_sets_the_switches_once_and_ends_the_page() {
         use crate::features::Switches;
-        for (downs, lens, pixel_path) in [(0, false, false), (1, false, false), (2, true, true)] {
+        for (downs, lens_alone, pixel_path) in [(0, true, false), (1, true, false), (2, false, true)] {
             let (s, _hw) = setup(&format!("profile{downs}"), "UTC", Some(IW_AT));
             let mut s = s.with_switches(Switches::default(), Vec::new()).only(Only::Play);
             for _ in 0..downs {
@@ -11053,7 +11063,8 @@ mod tests {
             }
             assert!(s.press(Button::East), "A on a profile ends the page");
             let (sw, later) = s.take_tour().expect("the profile's switches");
-            assert_eq!((sw.curator.lens, sw.curator.pixel_path, later.len()), (lens, pixel_path, 0));
+            assert!(sw.curator.lens, "the Lens is on Home either way");
+            assert_eq!((sw.curator.lens_alone(), sw.curator.pixel_path, later.len()), (lens_alone, pixel_path, 0));
             assert_eq!(s.motion(), sw.motion, "the motion follows");
             assert!(s.take_tour().is_none(), "once");
         }
@@ -11100,7 +11111,7 @@ mod tests {
         let (sw, later) = s.take_tour().expect("a profile was taken");
         assert_eq!(sw, Switches::default(), "Simple sets nothing that differs from the start settings");
         assert!(later.is_empty());
-        assert!(!sw.curator.lens && !sw.curator.echoes && !sw.curator.merge_versions, "Lens, Echoes and Versions are Enthusiast's");
+        assert!(sw.curator.lens_alone() && !sw.curator.echoes && !sw.curator.merge_versions, "the Lens by itself; Echoes and Versions are Enthusiast's");
     }
 
     /// Settings › Help & tools › How you like to play: the first start's question, answered later in one page.
@@ -11128,7 +11139,7 @@ mod tests {
         assert!(s.take_tour().is_none());
         // One switch of its own: "Choose for yourself" is where it stands, and A there opens the cards, B comes back.
         let mut own = Switches::default();
-        own.curator.lens = true;
+        own.curator.echoes = true;
         assert_eq!(Profile::of(&own), Profile::Choose);
         let mut s = open("play-later-3", own);
         assert!(matches!(s.step, Step::Play { sel: 3 }));

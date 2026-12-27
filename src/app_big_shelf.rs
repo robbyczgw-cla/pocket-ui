@@ -66,6 +66,20 @@ pub(crate) struct Big {
 /// Where the case row starts and how much of the screen it may take: smaller than Kids Mode's (0.095, (0.64, 0.61)).
 const SHELF_TOP: f32 = 0.09;
 const SHELF_ROOM: (f32, f32) = (0.55, 0.41);
+
+/// Where the case row starts and its room on a screen `w` x `h`. Under 1000 lines the row starts a little higher, and
+/// on the wide ones among them (1280x720) the case is smaller too: the hint bar is as large as on 1080 while the type
+/// shrinks with the screen, and the lines under the name need the room. The 4:3 ones have it to spare.
+fn case_room(w: i32, h: i32) -> (f32, (f32, f32)) {
+    if h >= 1000 {
+        (SHELF_TOP, SHELF_ROOM)
+    } else if w * 2 > h * 3 {
+        (SHELF_TOP - 0.02, (SHELF_ROOM.0, SHELF_ROOM.1 - 0.05))
+    } else {
+        (SHELF_TOP - 0.02, SHELF_ROOM)
+    }
+}
+
 /// The pause screen's three rows, in a 1080-high screen's pixels: where the first starts, how tall each is, the gap.
 pub(crate) const PAUSE_TOP: f32 = 232.0;
 pub(crate) const PAUSE_ROW: f32 = 150.0;
@@ -638,8 +652,7 @@ impl App {
         self.cabinet.shelf_lit = None;
         let item = self.items[self.sel.min(self.items.len() - 1)];
         // Calmer than a child's shelf: the case, the name and the lines a little smaller, with more air between them.
-        // On a screen under 1000 lines (1024x768, the small panels at 1280x960) the hint bar is as large as on 1080 while the type shrinks with the screen: the case row gives the lines under it more room.
-        let (top, room) = if c.h < 1000 { (SHELF_TOP - 0.02, (SHELF_ROOM.0, SHELF_ROOM.1 - 0.05)) } else { (SHELF_TOP, SHELF_ROOM) };
+        let (top, room) = case_room(c.w, c.h);
         let (top, room) = below_top_line(c.h, top, room);
         let below = self.kids_case_row(c, colours, top, room);
         if self.launch_at.is_some() {
@@ -946,9 +959,9 @@ mod tests {
 
     #[test]
     fn the_case_row_starts_under_the_top_line_and_keeps_its_size() {
-        for h in [480, 544, 720, 768, 960, 1080, 1440] {
+        for (w, h) in [(640, 480), (960, 544), (1280, 720), (1024, 768), (1280, 960), (1440, 960), (1920, 1080), (1440, 1440)] {
             let least = super::super::app_status_corner::top_line_bottom(h) + TOP_LINE_GAP;
-            let (top, room) = if h < 1000 { (SHELF_TOP - 0.02, (SHELF_ROOM.0, SHELF_ROOM.1 - 0.05)) } else { (SHELF_TOP, SHELF_ROOM) };
+            let (top, room) = case_room(w, h);
             let (t, r) = below_top_line(h, top, room);
             // As `kids_case_row` places it.
             assert!((h as f32 * t) as i32 >= least, "{h}: {t}");

@@ -38,6 +38,7 @@ pub mod mode7_hd;
 pub mod dc_widescreen;
 /// Earlier's on/off and its starting value per console, the same on Linux and in Android's player (`timeline` uses it).
 pub mod timeline_policy;
+pub mod romm_moment;
 pub mod frame_clock;
 pub mod frame_dump;
 pub mod frame_pace;
@@ -85,6 +86,8 @@ pub mod audio_target;
 // and the browser demo over its stand-ins (docs/WEB-DEMO.md), and Android's handheld view (android/handheld/Cargo.toml)
 #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
 include!("linux_modules.rs");
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub mod romm_pairing;
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
 include!("android_modules.rs");
 
@@ -110,6 +113,9 @@ mod case_knows_more_tests;
 
 #[cfg(test)]
 mod case_knows_card_tests;
+
+#[cfg(test)]
+mod case_knows_portable_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod pad_axes_tests;

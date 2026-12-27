@@ -1984,7 +1984,7 @@ mod tests {
                 .filter_map(|name| t.translate(name).filter(|g| g != name).map(|g| format!("{name:?} -> {g:?}")))
                 .collect();
             assert!(changed.is_empty(), "{file}: {} names the table changes:\n{}", changed.len(), changed.join("\n"));
-            for name in ["Castlevania - Symphony of the Night", "Secret of Mana", "Street Fighter II' is the first update of Street Fighter"] {
+            for name in ["Castlevania - Symphony of the Night", "Secret of Mana", "Team Ninja", "Team Sonic Racing", "Street Fighter II' is the first update of Street Fighter"] {
                 assert_eq!(t.translate(name), None, "{file}: {name}");
             }
         }

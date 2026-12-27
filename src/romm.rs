@@ -88,6 +88,8 @@ pub enum Failure {
     SignedOut,
     /// 403: the account may not do this.
     NoAccess,
+    /// A pending upload has no verified account to return to.
+    UnknownOwner,
     /// 404 for a game: RomM doesn't have it any more.
     Gone,
     /// The server has no device flow (older than 5.0): pair with a code.
@@ -123,6 +125,7 @@ impl Failure {
             Failure::Untrusted => "Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.".into(),
             Failure::NotRomm => "That address answers, but not as a RomM server. Check the address.".into(),
             Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.".into(),
+            Failure::UnknownOwner => "Can't verify the account. Sync pending saves first, or sign out to keep them only here.".into(),
             Failure::NoAccess => "Your RomM account may not do this. Ask the server's owner for access.".into(),
             Failure::Gone => "RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.".into(),
             Failure::OldServer => "This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.".into(),
@@ -183,6 +186,15 @@ pub fn normalize_server(typed: &str) -> Result<String, &'static str> {
     if !name_ok {
         return Err("Type the server's name or address, e.g. 192.0.2.10:8080.");
     }
+    let port = &host[name.len()..];
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name.is_empty() || name.ends_with('.') || port == ":" {
+        return Err("Type the server's name or address, e.g. 192.0.2.10:8080.");
+    }
+    let host = match (scheme.as_str(), port) {
+        ("http", ":80") | ("https", ":443") => name.to_owned(),
+        _ => format!("{name}{port}"),
+    };
     // A path RomM's own pages or the API live under is not part of the origin.
     let mut path = path.trim_end_matches('/').to_string();
     for tail in ["api", "pair/device", "login", "setup"] {
@@ -262,11 +274,16 @@ pub fn save_account(data_dir: &Path, account: &Account, token: &str) -> std::io:
 /// Unpairs: the token, the account and the list go; games already downloaded stay on the card, and so do half-finished
 /// downloads' parts (removed with the rest of a system's hidden folder by [`forget_parts`]).
 pub fn forget(data_dir: &Path) {
+    forget_login(data_dir);
+    crate::romm_saves::forget(data_dir);
+}
+
+/// Revoke the local login immediately. Only workers may wait for sync locks.
+pub(crate) fn forget_login(data_dir: &Path) {
     let d = dir(data_dir);
     for f in [TOKEN_FILE, ACCOUNT_FILE, CATALOG_FILE] {
         let _ = std::fs::remove_file(d.join(f));
     }
-    crate::romm_saves::forget(data_dir);
     crate::romm_bios::forget(data_dir);
     clear_cache();
 }
@@ -920,8 +937,13 @@ pub fn read_catalog(data_dir: &Path, account: &Account) -> Result<Option<Catalog
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{CATALOG_FILE}: {e}")),
     };
-    let cat: Catalog = serde_json::from_slice(&text).map_err(|e| format!("{CATALOG_FILE}: {e}"))?;
-    Ok((cat.server == account.server).then_some(cat))
+    let mut cat: Catalog = serde_json::from_slice(&text).map_err(|e| format!("{CATALOG_FILE}: {e}"))?;
+    // The same server typed another way (`https://h:443`) is the same one: its list goes by the pairing's address.
+    let same = cat.server == account.server || normalize_server(&cat.server).is_ok_and(|a| normalize_server(&account.server).is_ok_and(|b| a == b));
+    if same {
+        cat.server.clone_from(&account.server);
+    }
+    Ok(same.then_some(cat))
 }
 
 // ---- the shelf ----------------------------------------------------------------------------------------------------

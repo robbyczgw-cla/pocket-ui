@@ -8,11 +8,12 @@ Home lays everything out along one shelf from left to right (or top to bottom as
 
 1. **Curator**, your library by mood: the Lens and your smart shelves ([Curator](curator.md#curator)). Its row highlights
    today's pick ("Today: Super Metroid"). It sits at the top on Home (in Cabinet, it sits as its own shelf below
-   Favourites).
-2. **Search**, to find any game as you type ([Finding a game](#finding-a-game)). Home opens right below it so Continue is
-   one tap away, Search is one press up, and Curator two. In Cabinet, press Up from the top shelf to open Search.
-   **Just Play** sits right above Continue (or one box left of your last game in Cabinet, where Up or Down onto the
-   Continue shelf always lands on your last game): hit A to jump straight into a
+   Favourites). A new Pocket has **Find a game · Lens** below Search instead, until you save your first smart shelf.
+2. **Search**, to find any game as you type ([Finding a game](#finding-a-game)). SELECT opens it from anywhere on the
+   shelf. In Cabinet, you can also press Up from the top shelf.
+   **Find a game · Lens** narrows your games down by mood, time or how you like to play ([Lens](curator.md#lens)).
+   **Just Play** sits right above Continue, where Home opens (or one box left of your last game in Cabinet, where Up or
+   Down onto the Continue shelf always lands on your last game): hit A to jump straight into a
    picked game, **X** to see what it chose and why, or **Y** to start a 5-minute **Mystery Box** surprise from your
    unplayed shelf ([Just Play](curator.md#just-play)). Toggle it in Settings → Games → Curator (hidden in Kids Mode).
 3. **Your recent games**, up to six. The first is your last-played game, labelled **Continue** on the Shelf so you can
@@ -137,7 +138,8 @@ watch the cartridge or disc load into its console.
 
 ![A game with no box art: masking tape with its name in marker on a plain box, and a blank cartridge beside it](pictures/tape-label.webp)
 
-**Curator in Cabinet** ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens plus one for each
+**Curator in Cabinet** ([Curator](curator.md#curator)): on a new Pocket, **Find a game · Lens** is the first box on the
+Continue shelf, left of Just Play. With the Curator row on, the **Curator** shelf holds a box for the Lens plus one for each
 smart shelf and label (press Y to pin one to Home, or X for its options). Pressing A on any box opens its games on a temporary
 shelf right below Curator; B closes it. Smart shelves and labels pinned to Home stay visible permanently below Curator.
 Pressing START inside the Lens displays matching games the same way. Empty lists stay closed with a short note. Your

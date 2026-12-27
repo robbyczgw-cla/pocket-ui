@@ -83,6 +83,12 @@ impl Index {
         Some(bits)
     }
 
+    /// The games the picks of every facet but `facet` let through: what its counts and the order of its values start from.
+    /// `games`: the Lens's `matches`, which they are when the facet has no picks.
+    pub fn matches_without(&self, lens: &Lens, facet: Facet, games: &Bitset) -> Bitset {
+        if lens.keys(facet).is_empty() { games.clone() } else { self.matches_skipping(lens, Some(facet)) }
+    }
+
     /// The games the Lens lets through, leaving out the picks of `skip` (for that facet's counts).
     fn matches_skipping(&self, lens: &Lens, skip: Option<Facet>) -> Bitset {
         let mut out = Bitset::full(self.len());
@@ -105,20 +111,47 @@ impl Index {
     /// For each value of `facet`: how many games there would be with that value picked too (OR within the facet, so
     /// the other facets' picks only). `merge`: a game owned on several systems counts once, as lists show it.
     pub fn counts(&self, lens: &Lens, facet: Facet, merge: bool) -> Vec<u32> {
-        let base = self.matches_skipping(lens, Some(facet));
+        self.counts_among(facet, &self.matches_skipping(lens, Some(facet)), merge)
+    }
+
+    /// `counts` among games already worked out (`matches_without`).
+    pub fn counts_among(&self, facet: Facet, others: &Bitset, merge: bool) -> Vec<u32> {
         self.facet(facet)
             .values
             .iter()
             .map(|v| {
                 if merge {
                     let mut both = v.bits.clone();
-                    both.and_with(&base);
+                    both.and_with(others);
                     self.count(&both, true)
                 } else {
-                    v.bits.and_count(&base)
+                    v.bits.and_count(others)
                 }
             })
             .collect()
+    }
+
+    /// The facets as the Lens lists them: those with a pick, or with a value some game of the current filter has, in their
+    /// fixed order; the others, where every value reads 0, after them in the same order. True: one of the first. `games`: the
+    /// Lens's `matches`; for a facet without picks they are the games the others let through.
+    pub fn lens_facets(&self, lens: &Lens, games: &Bitset) -> Vec<(Facet, bool)> {
+        let live = |f: Facet| !lens.keys(f).is_empty() || self.facet(f).values.iter().any(|v| v.bits.intersects(games));
+        let mut facets: Vec<(Facet, bool)> = self.shown_facets().into_iter().map(|f| (f, live(f))).collect();
+        facets.sort_by_key(|&(_, live)| !live);
+        facets
+    }
+
+    /// A facet's values as the Lens lists them, as positions in `FacetValues::values`, and how many of them come first:
+    /// those with a game among `others` (`matches_without`: a count above 0) or picked in `picks`, in the facet's order; the
+    /// rest after them, in the same order. `picks` are the page's to choose: it keeps a list still while the player ticks
+    /// values in it.
+    pub fn lens_values(&self, facet: Facet, picks: &[String], others: &Bitset) -> (Vec<usize>, usize) {
+        let fv = self.facet(facet);
+        let picked: Vec<usize> = picks.iter().filter_map(|k| fv.position(k)).collect();
+        let (mut first, rest): (Vec<usize>, Vec<usize>) = (0..fv.values.len()).partition(|i| picked.contains(i) || fv.values[*i].bits.intersects(others));
+        let live = first.len();
+        first.extend(rest);
+        (first, live)
     }
 
     /// How many games a bitset holds: files, or with `merge` each game owned on several systems once.

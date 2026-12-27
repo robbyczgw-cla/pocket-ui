@@ -200,8 +200,23 @@ abstract class PocketBase extends NativeActivity {
             }
             return true;
         }
+        // A pad that sends its D-pad as keys and as a hat: the hat made this press already.
+        int action=event.getAction();
+        if((action==KeyEvent.ACTION_DOWN||action==KeyEvent.ACTION_UP)&&!stickKeys.key(event.getDeviceId(),event.getKeyCode(),action==KeyEvent.ACTION_DOWN))return true;
         return super.dispatchKeyEvent(event);
     }
+    /** The keys made of a hat or stick, under the number of the pad they come from; past the check above, which is for a pad's own. */
+    private void sendStickKeys(StickKeys.Key[] made){
+        long now=android.os.SystemClock.uptimeMillis();
+        for(StickKeys.Key k:made)super.dispatchKeyEvent(new KeyEvent(now,now,k.down?KeyEvent.ACTION_DOWN:KeyEvent.ACTION_UP,k.code,0,0,k.device,0,0,InputDevice.SOURCE_JOYSTICK));
+    }
+    /** A pad went away: the native view lets go of the directions it held. */
+    protected abstract void nativePadGone();
+    private final android.hardware.input.InputManager.InputDeviceListener padListener=new android.hardware.input.InputManager.InputDeviceListener(){
+        @Override public void onInputDeviceAdded(int id){}
+        @Override public void onInputDeviceChanged(int id){}
+        @Override public void onInputDeviceRemoved(int id){sendStickKeys(stickKeys.forget(id));nativePadGone();}
+    };
     @Override public void onBackPressed(){backRequested();}
     public String updateRead(String url, String limit) { return UpdateInstaller.get(this).read(url, limit); }
     public String updateStart(String request) { return UpdateInstaller.get(this).start(this, request); }
@@ -305,6 +320,22 @@ abstract class PocketBase extends NativeActivity {
         orientation = wanted;
         runOnUiThread(() -> setRequestedOrientation(wanted));
     }
+    /** The radio can be scanning or associating before the app can see any interface. */
+    public String wifiRadioState() {
+        try {
+            android.net.wifi.WifiManager wifi = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+            if (wifi != null) {
+                switch (wifi.getWifiState()) {
+                    case android.net.wifi.WifiManager.WIFI_STATE_ENABLED: return "enabled";
+                    case android.net.wifi.WifiManager.WIFI_STATE_ENABLING: return "enabling";
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            // No Wi-Fi service or access to it on this device.
+        }
+        return "off";
+    }
+
     public String unmeteredWifi() {
         // The download rule shared with app updates and cores (NetworkRule).
         return Boolean.toString(NetworkRule.network(this) != null);
@@ -1124,9 +1155,7 @@ abstract class PocketBase extends NativeActivity {
     @Override public boolean onGenericMotionEvent(MotionEvent event) {
         if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) != 0 && event.getAction() == MotionEvent.ACTION_MOVE) {
             int next = StickKeys.direction(event.getAxisValue(MotionEvent.AXIS_HAT_X), event.getAxisValue(MotionEvent.AXIS_HAT_Y), event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y));
-            int[] change = stickKeys.update(event.getDeviceId(), next);
-            if (change[0] != 0) dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, change[0]));
-            if (change[1] != 0) dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, change[1]));
+            sendStickKeys(stickKeys.update(event.getDeviceId(), next));
             return true;
         }
         return super.onGenericMotionEvent(event);
@@ -1136,6 +1165,7 @@ abstract class PocketBase extends NativeActivity {
         if (ownsBrightness()) adoptGameBrightness();
         super.onResume();
         immersive();
+        ((android.hardware.input.InputManager)getSystemService(Context.INPUT_SERVICE)).registerInputDeviceListener(padListener, null);
         if (ownsBrightness() && storedBrightness() >= 0) applyBrightness(storedBrightness());
         AudioManager audio = (AudioManager)getSystemService(Context.AUDIO_SERVICE);
         focusRequest = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -1147,7 +1177,8 @@ abstract class PocketBase extends NativeActivity {
     @Override protected void onPause() {
         audioFocus = false;
         if (focusRequest != null) ((AudioManager)getSystemService(Context.AUDIO_SERVICE)).abandonAudioFocusRequest(focusRequest);
-        for (int key : stickKeys.releaseAll()) dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+        ((android.hardware.input.InputManager)getSystemService(Context.INPUT_SERVICE)).unregisterInputDeviceListener(padListener);
+        sendStickKeys(stickKeys.releaseAll());
         super.onPause();
     }
     // Android extras (Settings → System → Android extras, docs/ANDROID-EXTRAS.md; Extras.java): what the page shows, and its presses.

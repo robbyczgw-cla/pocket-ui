@@ -646,6 +646,7 @@ pub fn on_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32)
             (lines, px) = (l2, p2);
         }
     }
+    crate::media::note_front(title, &lines, px);
     let (lh, _) = line_box(pen, px);
     let thick = (lines.len() as i32 * lh + lh * 2 / 3).max((h as f32 * 0.34) as i32).min((h as f32 * 0.86) as i32);
     let mut piece = strip(len, thick, &mut r);

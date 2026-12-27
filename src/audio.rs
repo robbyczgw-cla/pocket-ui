@@ -1163,6 +1163,14 @@ impl Drop for Audio {
 }
 
 impl Audio {
+    /// Stop playback and report whether the writer actually dropped the sink. A timeout or a
+    /// disconnected writer without that acknowledgement leaves the next player waiting for exit.
+    pub fn close(self) -> bool {
+        let finished = self.writer_finished.clone();
+        drop(self);
+        finished.load(Ordering::Acquire)
+    }
+
     /// Leaves PipeWire's quantum as the game set it when the stream closes: the next pocket-core game, starting
     /// while this one ends (`fast_switch`), sets the same and must not have it put back under it.
     pub fn keep_quantum(&mut self) {
@@ -3571,12 +3579,18 @@ mod tests {
         let closing = audio.diagnostics();
         assert_eq!(closing["queue"]["state"], "stopped");
         assert_eq!(closing["writer_finished"], false, "queue stop is not a closed stream");
+        // Lose the notification channel before the sink drops. Drop returns immediately, but the
+        // short wait is no evidence that the writer finished.
+        let mut audio = audio;
+        audio.ended = std::sync::mpsc::channel().1;
+        let finished = audio.writer_finished.clone();
+        assert!(!audio.close(), "the device is still held by the writer");
         release.store(true, Ordering::Release);
-        while !audio.writer_finished.load(Ordering::Acquire) {
+        while !finished.load(Ordering::Acquire) {
             assert!(std::time::Instant::now() < deadline, "stream did not finish close");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert_eq!(audio.diagnostics()["writer_finished"], true);
+        assert!(Audio::start(paced_sink(), 48000.0, false, None, |_| None).close());
     }
 
     /// The writer thread kept its stream and ran on after `Audio` was dropped, waiting forever for the prefill

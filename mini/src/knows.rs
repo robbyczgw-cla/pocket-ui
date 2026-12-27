@@ -51,7 +51,7 @@ pub struct Mark {
 /// At most three marks per game, made from the reader's structured answer (`case_knows::Progress`), never from the
 /// translated line. A game whose answer has none of these numbers has no marks; the line stays as it is.
 pub fn marks(progress: &pocket_ui::case_knows::Progress) -> Vec<Mark> {
-    use pocket_ui::case_knows::Progress as P;
+    use pocket_ui::case_knows::{Counted, Goal, Part, Progress as P};
     let m = |icon, text: String| Mark { icon, text };
     let of = |a: u8, b: u8| format!("{a}/{b}");
     let mut v = match progress {
@@ -102,6 +102,17 @@ pub fn marks(progress: &pocket_ui::case_knows::Progress) -> Vec<Mark> {
                 Vec::new()
             }
         }
+        P::Tally { parts, .. } => parts
+            .iter()
+            .flatten()
+            .filter_map(|p| match p {
+                Part::Of(Goal::Emeralds | Goal::Cds, n, total) => Some(m(Icon::Gem, format!("{n}/{total}"))),
+                Part::Of(Goal::Bosses, n, total) => Some(m(Icon::Badge, format!("{n}/{total}"))),
+                Part::Count(Counted::Caught, n) => Some(m(Icon::Team, n.to_string())),
+                Part::MapTenths(t) => Some(m(Icon::Percent, format!("{}.{}%", t / 10, t % 10))),
+                Part::Count(Counted::Seen, _) | Part::Lead(..) | Part::Hero(_) | Part::Stage(_) | Part::Team(_) => None,
+            })
+            .collect(),
         P::Hero { .. } | P::Chapter { .. } | P::Mission { .. } | P::DiscRpg { .. } | P::Stealth { .. } | P::Survival { .. } => Vec::new(),
     };
     v.truncate(3);
@@ -354,7 +365,7 @@ mod tests {
 
     #[test]
     fn marks_come_from_the_structured_answer_and_only_what_it_says() {
-        use pocket_ui::case_knows::{Progress as P, TeamArt};
+        use pocket_ui::case_knows::{Counted, Goal, Part, Progress as P, TeamArt};
         let icons = |p: &P| marks(p).iter().map(|m| (m.icon, m.text.clone())).collect::<Vec<_>>();
         let gold = P::Pokemon { badges: 8, lead: None, hours: 31, minutes: 2, art: TeamArt { team: vec![1, 4, 7], badges: 0xff } };
         assert_eq!(icons(&gold), [(Icon::Badge, "8".into()), (Icon::Team, "3".into())]);
@@ -371,6 +382,12 @@ mod tests {
         );
         assert_eq!(icons(&P::Triforce { pieces: 5, hearts: 10, second_quest: false }), [(Icon::Gem, "5/8".into()), (Icon::Heart, "10".into())]);
         assert_eq!(icons(&P::GoldenCoins { coins: 4, stages: 18 }), [(Icon::Star, "4/6".into()), (Icon::Flag, "18/32".into())]);
+        let tally = |parts| P::Tally { parts, meter: None, clock: None };
+        assert_eq!(
+            icons(&tally([Some(Part::Of(Goal::Bosses, 4, 6)), Some(Part::Of(Goal::Cds, 7, 16)), None])),
+            [(Icon::Badge, "4/6".into()), (Icon::Gem, "7/16".into())]
+        );
+        assert_eq!(icons(&tally([Some(Part::Count(Counted::Caught, 87)), Some(Part::Count(Counted::Seen, 117)), None])), [(Icon::Team, "87".into())]);
         assert!(marks(&P::Hero { lead: None, hours: 1, minutes: 1 }).is_empty(), "no number to show: no mark");
         assert!(marks(&P::DiscRpg { disc: 2, lead: None, lead_level: Some(30), hours: 14, minutes: 5 }).is_empty());
     }

@@ -248,13 +248,14 @@ impl App {
             self.sync.get_mut().library_waiting = Some(out);
             return;
         }
+        let shelves = self.curator.prefs.shelves.clone();
         let (applied, saved) = ls::apply(&out.changes, &mut self.library, &mut self.favorites, &mut self.curator.prefs);
         println!("library sync: {} applied, {} changed here meanwhile", applied.applied, applied.skipped);
         let mut ok = saved.map_err(|e| eprintln!("library sync: not saved: {e}")).is_ok();
         if applied.applied > 0 {
             self.curator.touch();
             if applied.shelves {
-                ok &= self.curator_prefs_changed().is_ok();
+                ok &= self.curator_prefs_changed(shelves).is_ok();
             }
             if applied.hidden {
                 // Hidden or shown on another device: the lists are read again on a thread.

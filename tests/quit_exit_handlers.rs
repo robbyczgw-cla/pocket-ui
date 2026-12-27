@@ -3,11 +3,14 @@
 //! the handler wrote into the freed display: pocket-core crashed on quitting Mario Kart DS with a save (02.12.2026, core
 //! dump: exit → libmali → eglTerminate → wl_proxy_destroy). The stub core here registers a handler the same way (pinned in
 //! memory, as libmali is) and notes when it runs. The window goes through EGL to the software compositor of the real-player
-//! journeys (`scripts/wayland-player.py`, Mesa in software). `cargo test --test quit_exit_handlers`.
+//! journeys (`scripts/wayland-player.py`, Mesa in software). The same quit shows when `closed` goes into pocket-ui's pipe
+//! (`fast_switch::CLOSED`). `cargo test --test quit_exit_handlers`.
 #![cfg(all(target_os = "linux", not(feature = "brick")))]
 
-use std::io::Write;
+use std::io::{BufRead, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,7 @@ const STUB: &str = concat!(r#"#define _GNU_SOURCE
 #undef retro_unserialize
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 static void touch(const char *env) {
@@ -41,7 +45,27 @@ static void touch(const char *env) {
 size_t retro_serialize_size(void) { return 16; }
 bool retro_serialize(void *d, size_t s) { memset(d, 7, s); return true; }
 bool retro_unserialize(const void *d, size_t s) { (void)d; (void)s; return true; }
-void retro_deinit(void) { touch("STUB_DEINIT_MARK"); }
+/* Observe the actual EGL binding on the thread flushing the core's final buffered write.
+ * Use the same pipe to make the order observable even if the reader runs only after exit. */
+static void *(*current)(void);
+static int report;
+static ssize_t flushed(void *cookie, const char *data, size_t n) {
+    (void)cookie; (void)data;
+    const char *line = current() ? "still-bound\n" : "flushed-unbound\n";
+    write(report, line, strlen(line));
+    return n;
+}
+void retro_deinit(void) {
+    /* Simulate a slow memory card write so an early closed line arrives before the mark. */
+    usleep(200000);
+    touch("STUB_DEINIT_MARK");
+    void *egl = dlopen("libEGL.so.1", RTLD_NOW);
+    current = egl ? dlsym(egl, "eglGetCurrentContext") : NULL;
+    if (!current || !current()) return;
+    report = dup(atoi(getenv("POCKET_HANDOFF_FD")));
+    FILE *stream = fopencookie(NULL, "w", (cookie_io_functions_t){ .write = flushed });
+    if (stream) fputc('x', stream);
+}
 /* As a GPU driver: stays loaded until the process ends, and cleans up from an exit handler then. */
 static void late(void) { touch("STUB_EXIT_MARK"); }
 __attribute__((constructor)) static void pin(void) {
@@ -68,8 +92,18 @@ fn wait_for(what: &str, limit: Duration, mut ok: impl FnMut() -> bool) {
     }
 }
 
-#[test]
-fn quit_with_save_ends_without_library_exit_handlers() {
+/// What a Quit left: the lines of the hand-over pipe, the player's status and log, and what stood when `closed` was read.
+struct Quit {
+    dir: tempfile::TempDir,
+    lines: Vec<String>,
+    status: std::process::ExitStatus,
+    log: String,
+    deinit_first: bool,
+    receipt_first: String,
+}
+
+/// Plays the stub core and quits it with `command`, after `prepare` had the card's folder.
+fn quit_after(command: &str, prepare: impl FnOnce(&std::path::Path)) -> Quit {
     let dir = tempfile::Builder::new().prefix("pocketui-quit-exit-").tempdir().unwrap();
     let p = dir.path();
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -86,6 +120,7 @@ fn quit_with_save_ends_without_library_exit_handlers() {
     let rom = p.join("roms/gb/Quit Test.gb");
     std::fs::write(&rom, [0u8; 32]).unwrap();
     std::fs::create_dir_all(p.join("data")).unwrap();
+    prepare(p);
 
     let socket = p.join("wayland-test");
     let display_log = p.join("compositor.log");
@@ -99,15 +134,40 @@ fn quit_with_save_ends_without_library_exit_handlers() {
     let (exit_mark, deinit_mark) = (p.join("exit-handler-ran"), p.join("deinit-ran"));
     let log_path = p.join("pocket-core.log");
     let log = std::fs::File::create(&log_path).unwrap();
-    let mut player = Kill(Command::new(env!("CARGO_BIN_EXE_pocket-core"))
-        .arg(&core).arg(&rom).args(["--system", "gb"])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-core"));
+    cmd.arg(&core).arg(&rom).args(["--system", "gb"])
         .env("POCKET_CORE_TEST", "1").env("POCKETUI_MOCK", "1")
         .env("POCKETUI_DATA", p.join("data")).env("POCKETUI_STATES", p.join("states")).env("TMPDIR", p)
         .env("WAYLAND_DISPLAY", &socket).env("XDG_RUNTIME_DIR", p).env_remove("DISPLAY")
         .env("LIBGL_ALWAYS_SOFTWARE", "1").env("vblank_mode", "0")
         .env("LD_LIBRARY_PATH", p).env("POCKET_CORE_AUDIO", "pulse").env("POCKET_TEST_AUDIO_OUT", p.join("audio.out"))
         .env("STUB_EXIT_MARK", &exit_mark).env("STUB_DEINIT_MARK", &deinit_mark)
-        .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
+        .stdout(log.try_clone().unwrap()).stderr(log);
+    // The hand-over pipe, as pocket-ui gives it: only this child has the write end.
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 writes two descriptors, owned by the files made of them here and nowhere else.
+    let (from_player, write) = unsafe {
+        assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+        (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+    };
+    let fd = write.as_raw_fd();
+    cmd.env("POCKET_HANDOFF_FD", fd.to_string());
+    // SAFETY: fcntl is async-signal-safe.
+    unsafe { cmd.pre_exec(move || if libc::fcntl(fd, libc::F_SETFD, 0) == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+    let mut player = Kill(cmd.spawn().unwrap());
+    drop(write);
+    let (deinit, receipt) = (deinit_mark.clone(), p.join("pocket-core.exit"));
+    let lines = std::thread::spawn(move || {
+        let (mut lines, mut deinit_first, mut receipt_first) = (Vec::new(), false, String::new());
+        for line in std::io::BufReader::new(from_player).lines().map_while(Result::ok) {
+            if line == "closed" {
+                deinit_first = deinit.exists();
+                receipt_first = std::fs::read_to_string(&receipt).unwrap_or_default();
+            }
+            lines.push(line);
+        }
+        (lines, deinit_first, receipt_first)
+    });
     let read = || std::fs::read_to_string(&log_path).unwrap_or_default();
     wait_for("first frame", Duration::from_secs(60), || {
         assert!(player.0.try_wait().unwrap().is_none(), "pocket-core ended before its first frame:\n{}", read());
@@ -118,7 +178,7 @@ fn quit_with_save_ends_without_library_exit_handlers() {
     wait_for("command pipe", Duration::from_secs(10), || {
         assert!(player.0.try_wait().unwrap().is_none(), "pocket-core ended before the quit:\n{}", read());
         std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo)
-            .and_then(|mut f| f.write_all(b"quit\n")).is_ok()
+            .and_then(|mut f| f.write_all(format!("{command}\n").as_bytes())).is_ok()
     });
     let mut status = None;
     wait_for("end of pocket-core", Duration::from_secs(60), || {
@@ -126,8 +186,50 @@ fn quit_with_save_ends_without_library_exit_handlers() {
         status.is_some()
     });
     let (status, log) = (status.unwrap(), read());
+    let (lines, deinit_first, receipt_first) = lines.join().unwrap();
+    Quit { dir, lines, status, log, deinit_first, receipt_first }
+}
+
+#[test]
+fn quit_with_save_ends_without_library_exit_handlers() {
+    let q = quit_after("quit", |_| {});
+    let (p, log) = (q.dir.path(), &q.log);
     assert!(p.join("states/gb/Quit Test.pstate.auto.z").exists(), "the quit saved the moment:\n{log}");
-    assert!(deinit_mark.exists(), "the core was unloaded (retro_deinit) before the end:\n{log}");
-    assert_eq!(status.code(), Some(0), "pocket-core ends cleanly after the quit:\n{log}");
-    assert!(!exit_mark.exists(), "a library's exit handler ran after the window had closed (libmali crashed there):\n{log}");
+    assert!(p.join("deinit-ran").exists(), "the core was unloaded (retro_deinit) before the end:\n{log}");
+    assert_eq!(q.status.code(), Some(0), "pocket-core ends cleanly after the quit:\n{log}");
+    assert!(!p.join("exit-handler-ran").exists(), "a library's exit handler ran after the window had closed (libmali crashed there):\n{log}");
+    // pocket-ui shows the shelf on this line: nothing of the game may still be to come.
+    assert_eq!(q.lines.iter().filter(|l| *l == "closed").count(), 1, "{:?}\n{log}", q.lines);
+    assert_eq!(q.lines.last().map(String::as_str), Some("closed"), "{:?}", q.lines);
+    assert!(!q.lines.iter().any(|l| l == "saved"), "a plain quit hands nothing over: {:?}", q.lines);
+    assert!(q.lines.iter().map(String::as_str).collect::<Vec<_>>().ends_with(&["flushed-unbound", "closed"]),
+        "the buffered write must finish with EGL released before the shelf returns: {:?}", q.lines);
+    assert!(q.deinit_first, "the core writes its own files at unload: `closed` comes after that\n{log}");
+    assert!(q.receipt_first.contains(" saved ") && q.receipt_first.contains(" ended"), "the receipt stands before `closed`: {:?}", q.receipt_first);
+}
+
+/// An exit save the card refused: no `closed`, the shelf waits for the end of the process and says what happened.
+#[test]
+fn a_quit_whose_save_failed_never_says_closed() {
+    // A folder where the moment goes: putting the file in place fails, also for root.
+    let q = quit_after("quit", |p| {
+        for name in ["Quit Test.pstate.auto", "Quit Test.pstate.auto.z"] {
+            std::fs::create_dir_all(p.join("states/gb").join(name).join("in-the-way")).unwrap();
+        }
+    });
+    assert!(q.dir.path().join("deinit-ran").exists(), "{}", q.log);
+    let receipt = std::fs::read_to_string(q.dir.path().join("pocket-core.exit")).unwrap_or_default();
+    assert!(receipt.contains(" failed "), "the save failed: {receipt:?}\n{}", q.log);
+    assert!(q.lines.iter().any(|l| l == "frame") && !q.lines.iter().any(|l| l == "closed" || l == "saved"), "{:?}\n{}", q.lines, q.log);
+}
+
+/// Quit without saving the moment, and a hand-over asked of a core whose unload may write files: both are done with `closed`.
+#[test]
+fn every_other_quit_of_ours_says_closed_too() {
+    for command in ["quit nosave", "quit handoff"] {
+        let q = quit_after(command, |_| {});
+        assert_eq!(q.lines.last().map(String::as_str), Some("closed"), "{command}: {:?}\n{}", q.lines, q.log);
+        assert!(q.deinit_first && !q.lines.iter().any(|l| l == "saved"), "{command}: {:?}\n{}", q.lines, q.log);
+        assert_eq!(q.dir.path().join("states/gb/Quit Test.pstate.auto.z").exists(), command == "quit handoff", "{command}\n{}", q.log);
+    }
 }

@@ -18,5 +18,6 @@ if [ "$result" = 0 ]; then
     fi
 fi
 resume
-if [ "$result" = 0 ]; then volume restore || :; fi
+# Writes the chip again. Unlike "restore", "jack" keeps a mute from before the sleep.
+if [ "$result" = 0 ]; then volume jack || :; fi
 exit "$result"

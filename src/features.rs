@@ -717,9 +717,9 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.curator.lens,
             set: |s, on| curator(s).lens = on,
         }),
-        // Curator's depth is Enthusiast's (Streichliste 0.4); the shelf has Just Play for "pick me something".
+        // On everywhere; how much of Curator Home shows is the profile's (`apply`).
         values: None,
-        simple: Pick::Off,
+        simple: Pick::On,
         enthusiast: Pick::On,
         preview: pv::lens,
         todo: None,
@@ -1918,6 +1918,13 @@ pub fn basic_by_id(id: &str) -> Option<usize> {
 
 /// Sets every switch the profile has an answer for (Choose: none).
 pub fn apply(profile: Profile, s: &mut Switches) {
+    // The Lens is on in both: by itself on Home as a new Pocket has it, or with the whole Curator row, which a Pocket with
+    // smart shelves keeps (`Prefs::curator_stays`): deleting the last one later must not take it away.
+    match profile {
+        Profile::Simple | Profile::JustPlay => s.curator.lens_row = s.curator.shelves.is_empty(),
+        Profile::Enthusiast => s.curator.lens_row = false,
+        Profile::Choose | Profile::Child => {}
+    }
     for (_, f) in available() {
         if let Some(w) = f.switch {
             match f.pick(profile) {
@@ -3129,7 +3136,7 @@ mod tests {
         assert_eq!(chosen, start, "Choose yourself starts from what is there");
         let c = &enthusiast.curator;
         assert!(
-            c.lens && c.echoes && c.merge_versions && c.not_on_device && c.pixel_path,
+            c.lens && !c.lens_row && c.echoes && c.merge_versions && c.not_on_device && c.pixel_path,
             "Curator in full"
         );
         assert_eq!(
@@ -3137,7 +3144,7 @@ mod tests {
             (Frames::Every, OnStart::Continue, Motion::Full)
         );
         let c = &simple.curator;
-        assert!(!c.lens && !c.echoes && !c.merge_versions && !c.not_on_device && !c.pixel_path, "Curator's depth is Enthusiast's");
+        assert!(c.lens_alone() && !c.echoes && !c.merge_versions && !c.not_on_device && !c.pixel_path, "the Lens by itself; Curator's depth is Enthusiast's");
         assert_eq!((simple.over_game, enthusiast.over_game), (crate::over_game::Level::Off, crate::over_game::Level::Off), "no line over the game from a profile");
         assert_eq!(
             (simple.frames, simple.on_start, simple.motion),
@@ -3155,6 +3162,23 @@ mod tests {
         assert_eq!(again, simple);
         let (on, off) = profile_summary(Profile::Enthusiast);
         assert!(!on.contains(&"a line of picture details over every game") && off.is_empty(), "{on:?} {off:?}");
+    }
+
+    /// "The shelf" over a Pocket with smart shelves keeps its Curator row, for good: the last shelf deleted later never
+    /// swaps the row for the Lens by itself.
+    #[test]
+    fn the_shelf_profile_keeps_the_curator_row_of_a_pocket_with_smart_shelves() {
+        for p in [Profile::Simple, Profile::JustPlay] {
+            let mut s = Switches::default();
+            s.curator.add_shelf("RPGs", Default::default());
+            apply(p, &mut s);
+            assert!(s.curator.lens && !s.curator.lens_row, "{p:?}");
+            s.curator.shelves.clear();
+            assert!(!s.curator.lens_alone(), "{p:?}: the last one deleted");
+            // Taken again with no shelf left: the Lens by itself, as on a new Pocket.
+            apply(p, &mut s);
+            assert!(s.curator.lens_alone(), "{p:?}");
+        }
     }
 
     #[test]

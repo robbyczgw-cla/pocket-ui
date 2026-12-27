@@ -7,6 +7,12 @@ completely offline.
 
 ## Pair the Pocket
 
+**From your phone or computer**, open the [web companion](web-companion.md) and go to **More → Accounts → RomM**.
+Enter your server address, choose **Pair with RomM**, then **Open RomM to approve**. Check the address and code
+before you approve. You can close the tab and come back to Accounts to see when the Pocket is paired.
+
+**On the Pocket**, follow these steps.
+
 1. Open Settings → Games → **RomM**.
 2. **Server:** enter your RomM address with the on-screen keyboard, just as you type it in a browser, like
    `192.0.2.10:8080`, `romm.example.com` or `https://games.home/romm` (if you omit `http://` or `https://`, pocket-ui
@@ -125,6 +131,8 @@ saves of RomM games go to RomM after you quit and come back on every Pocket pair
 pairing says it once: **Saves sync with RomM.** Switch it under Settings → Games → RomM → **Sync saves**.
 
 - **After you quit** a RomM game, its save goes up while you are back on the shelf ("Save sent to RomM · Golden Sun").
+- **When your Pocket wakes up**, it retries waiting saves and checks your last game if it came from RomM.
+  If you start a game while Wi-Fi reconnects, press **B** to skip the wait and play right away.
 - **Before a RomM game starts**, pocket-ui looks for a newer save on RomM, for a few seconds at most, and the game starts
   with it ("Save from RomM · Golden Sun (RG35XX Plus)"). No answer? The game starts with the save on this Pocket.
 - **Sync one game anytime:** open a downloaded RomM game's card and choose **Saves** → **Sync saves** in Details to sync that game's in-game save and Continue state right away. The row shows the result ("Up to date", "Synced: save sent to RomM", "Synced: save from RomM", or a clear message when offline).
@@ -191,6 +199,14 @@ Errors show up in plain English right on the RomM page or when a download can't 
 
 ## Unpair
 
-Go to Settings → Games → RomM → **Unpair** and press A again to confirm. Your Pocket forgets the server and token, and
+In the web companion, choose **Sign out** on the RomM card, then **Confirm sign out**. Check the number of
+pending uploads first. Signing out clears the upload queue and unfinished downloads. Changing servers or users also clears the queue.
+Your downloaded games and local saves stay on the Pocket.
+
+To renew your login, choose **Pair again** with the same server and username. This keeps your pending saves.
+If the Pocket cannot verify the account, try again when the server is reachable. If uploads are waiting, let them
+finish or sign out first to keep those saves only on the Pocket.
+
+On the Pocket, go to Settings → Games → RomM → **Unpair** and press A again to confirm. Your Pocket forgets the server and token, and
 undownloaded server-only games leave the shelf while anything already downloaded stays on your card. You can also revoke
 the token inside RomM (*Client API Tokens*), which prompts your Pocket to pair again.

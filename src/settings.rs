@@ -418,7 +418,8 @@ impl Settings {
 
     /// The saved settings. A file that is there but unreadable (0 bytes, cut off) is replaced by its last good
     /// copy (`settings.json.bak`); with none, the setup is still counted as done, because the file is only
-    /// ever written after it ran. Either way it's said on stderr.
+    /// ever written after it ran. Either way it's said on stderr. Something else with the name (`fsutil::never_saved`) is no such
+    /// file: the first start didn't get to its end, and asks again.
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
         fsutil::read_json_or_backup(&path).map(|mut s: Settings| {
@@ -433,7 +434,9 @@ impl Settings {
             s
         }).unwrap_or_else(|| {
             let mut s = Settings::default();
-            if path.exists() {
+            if fsutil::never_saved(&path) {
+                eprintln!("settings: {} is no file, and none was saved before; the first start isn't done", path.display());
+            } else if path.exists() {
                 eprintln!(
                     "settings: {} is damaged and has no backup; starting from the defaults, without the first-start setup",
                     path.display()
@@ -477,9 +480,14 @@ impl Settings {
         Ok(Some(s))
     }
 
-    pub fn save(&self, data_dir: &Path) {
-        if let Err(e) = fsutil::write_json(&data_dir.join(FILE), self) {
-            eprintln!("settings: can't save {FILE}: {e}");
+    /// Whether they are on the card now.
+    pub fn save(&self, data_dir: &Path) -> bool {
+        match fsutil::write_json(&data_dir.join(FILE), self) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("settings: can't save {FILE}: {e}");
+                false
+            }
         }
     }
 }
@@ -1650,6 +1658,26 @@ mod tests {
         let s = Settings::load(&d);
         assert!(s.onboarded, "a settings file only exists once the setup ran");
         assert!(s.damaged, "and the start says that the settings were lost, not nothing");
+    }
+
+    /// A folder with the settings file's name kept the first start from saving: the next start asks again. With a copy beside
+    /// it, good or not, pocket-ui had saved settings before: a Pocket in use.
+    #[test]
+    fn a_folder_in_the_settings_files_place_is_an_unfinished_first_start_unless_a_copy_was_saved() {
+        let d = dir("folder");
+        std::fs::create_dir(d.join(FILE)).unwrap();
+        std::fs::write(d.join(FILE).join("note"), "mine").unwrap();
+        let mut first = Settings { onboarded: true, ..Settings::default() };
+        assert!(!first.save(&d), "the first start can't end");
+        let s = Settings::load(&d);
+        assert!(!s.onboarded && !s.damaged, "nothing was ever saved, so nothing was lost");
+        let copy = d.join(format!("{FILE}.bak"));
+        std::fs::write(&copy, "{").unwrap();
+        let s = Settings::load(&d);
+        assert!(s.onboarded && s.damaged, "a damaged copy: settings were there");
+        first.theme = Theme::Split;
+        std::fs::write(&copy, serde_json::to_vec(&first).unwrap()).unwrap();
+        assert_eq!(Settings::load(&d), first, "a good copy is used");
     }
 
     #[test]

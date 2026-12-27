@@ -224,7 +224,7 @@ Preferred	기본
 Off >	꺼짐 >
 On >	켜짐 >
 Lens & smart shelves	Lens 및 스마트 선반
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	홈의 Curator 행이에요. 필터를 조합하고, 자동 업데이트되는 스마트 선반으로 저장할 수 있어요.
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	홈에 표시돼요. 기분, 시간, 플레이 방식으로 게임을 찾고, 고른 조건을 자동 업데이트되는 스마트 선반으로 저장할 수 있어요.
 Just Play on Home	홈의 바로 플레이
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	홈의 행이에요. A로 지금 어울리는 게임을 바로 시작하고, X로 추천 이유와 함께 먼저 볼 수 있어요. 카드에서 오른쪽을 누르면 다른 게임을 제안해요.
 Similar games on the game card	게임 카드의 비슷한 게임
@@ -264,7 +264,7 @@ Nothing in your library matches these filters right now.	현재 라이브러리�
 1 label	라벨 1개
 {n} labels	라벨 {n}개
 Lens, smart shelves and labels	Lens, 스마트 선반 및 라벨
-Combine filters; the count follows as you pick	필터를 조합하면 개수가 바로 바뀌어요
+Pick by mood, time or how you like to play	기분, 시간, 플레이 방식으로 골라요
 Smart shelf, on Home. It updates itself	홈의 스마트 선반. 자동으로 업데이트돼요
 Smart shelf. It updates itself	스마트 선반. 자동으로 업데이트돼요
 Label, on Home	라벨, 홈에 표시
@@ -1005,6 +1005,7 @@ not known for grinding	그라인딩 적은 편
 little reading	텍스트 적음
 some story	약간의 스토리
 Fan translation	팬 번역
+Two or more	2인 이상
 System	시스템
 Sub-genre	세부 장르
 Mechanics	메커니즘
@@ -1088,6 +1089,7 @@ Which emulator plays this game. Save states don't carry over to another one.	이
 Which emulator plays this console's games. Save states don't carry over to another one.	이 콘솔의 게임을 실행할 에뮬레이터예요. 스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Not installed on this Pocket, so it can't start. {t}	이 Pocket에 설치되지 않아 실행할 수 없어요. {t}
 Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	저장되지 않았어요. {t}: 이 Pocket에 설치되지 않아 게임을 실행할 수 없어요.
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	저장했어요. 하지만 {t}: 이 Pocket에 설치되지 않아 게임을 실행할 수 없어요.
 No presets found yet.	아직 프리셋이 없어요.
 RetroArch reads it the next time the game starts.	다음에 게임을 시작할 때 RetroArch가 불러와요.
 Keeps these choices for this console or this game.	이 선택을 이 콘솔 또는 이 게임에 저장해요.
@@ -1098,6 +1100,7 @@ Using the defaults.	기본 설정을 사용 중이에요.
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	RetroArch 단축키: HOME + R1 저장, HOME + L1 불러오기, HOME + R2 빨리감기, HOME + L2 길게 누르기 되감기(되감기 켜짐 시).
 Saved for this console.	이 콘솔에 저장했어요.
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	이 게임의 에뮬레이터를 저장했어요. ROCKNIX는 이 파일 이름의 RetroArch 설정을 읽지 못하니 콘솔 설정으로 저장하세요.
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	이 게임의 에뮬레이터를 저장했어요. 이 파일 이름으로는 RetroArch 설정을 저장할 수 없으니 콘솔 설정으로 저장하세요.
 Saved for this game.	이 게임에 저장했어요.
 Nothing differs from the console's settings: the game uses those.	콘솔 설정과 다른 점이 없어요. 이 게임은 콘솔 설정을 따라요.
 For this console	이 콘솔용
@@ -5389,7 +5392,9 @@ The download server isn't answering right now. Try again later.	지금은 다운
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 게임을 아직 시작할 수 없어요. {s2}에는 본인 콘솔의 파일({s3} 또는 {s4})이 필요한데 SD 카드에 없어요. 하나를 roms/bios에 복사한 뒤 다시 시도하세요.
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} 게임을 아직 시작할 수 없어요. {s2}에는 본인 콘솔의 파일({s3})이 필요한데 SD 카드에 없어요. roms/bios에 복사한 뒤 다시 시도하세요.
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} 게임을 시작할 수 없어요. 에뮬레이터({s2})가 없어요. 게임 자체는 문제없어요. 설정 › 시스템 › 업데이트에서 업데이트를 확인하세요.
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} 게임을 시작할 수 없어요. 에뮬레이터({s2})가 없어요. 게임 자체는 문제없어요. 카드의 {s3} 폴더에 에뮬레이터를 복사하세요.
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} 게임을 시작할 수 없어요. 이 시스템의 에뮬레이터가 없어요. 게임 자체는 문제없어요. 설정 › 시스템 › 업데이트에서 업데이트를 확인하세요.
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} 게임을 시작할 수 없어요. 이 시스템의 에뮬레이터가 없어요. 게임 자체는 문제없어요. 카드의 {s2} 폴더에 에뮬레이터를 복사하세요.
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} 게임을 시작할 수 없어요. 게임 파일이 손상됐을 수 있어요. SD 카드에 다시 복사하세요.
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} 게임을 시작할 수 없어요. 게임을 불러오다 에뮬레이터가 종료됐어요. 다시 시도하고, 같은 문제가 반복되면 게임을 SD 카드에 다시 복사하세요.
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} 게임을 시작할 수 없어요. 게임 파일이 손상됐거나 본인 콘솔의 파일이 필요할 수 있어요. 게임을 SD 카드에 다시 복사하거나 설정 › 게임 › 게임 추가에서 파일을 넣으세요.
@@ -7985,6 +7990,12 @@ Card Lv. {n}	카드 Lv.{n}
 Cleared	클리어
 {n} of {m} super emeralds	슈퍼 에메랄드 {n}/{m}
 {n} of {m} emeralds	에메랄드 {n}/{m}
+{n} of {m} CDs	CD {n}/{m}
+{n} caught	잡은 수 {n}
+{n} seen	발견한 수 {n}
+Team: {s}	팀: {s}
+Final Zone	파이널 존
+Moon Zone	문 존
 Zone {n}	존 {n}
 {n} of {m} stages	스테이지 {n}/{m}
 1 perfect stage	퍼펙트 1스테이지
@@ -8105,6 +8116,19 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 로그인은
 ScreenScraper is off.	ScreenScraper가 꺼져 있어요.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper가 꺼져 있어요. 휴대용 게임기의 {s}에서 ScreenScraper를 켜세요.
 Another sign-in is in progress.	다른 로그인이 진행 중이에요.
+Open RomM to approve	RomM에서 승인하기
+Enter your server address, then approve this Pocket in RomM.	서버 주소를 입력한 다음 RomM에서 이 Pocket을 승인하세요.
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	이 코드는 읽기만 허용해요. 저장 데이터를 동기화하려면 RomM 5.0 이상과 페어링하세요.
+Confirm sign out	로그아웃 확인
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	로그아웃하면 게임 목록과 완료되지 않은 다운로드가 삭제돼요. 게임과 저장 데이터는 그대로 남아요.
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	업로드 대기 중: {s}개. 로그아웃하거나 계정을 바꾸면 이 저장 데이터는 이 Pocket에만 남아요.
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	계정을 확인할 수 없어요. 대기 중인 저장 데이터를 먼저 동기화하거나 여기만 보관하려면 로그아웃하세요.
+“{s}” was deleted. X saves these filters as a new shelf	“{s}” 선반이 삭제됐어요. X를 누르면 이 필터를 새 선반으로 저장해요
+That shelf changed meanwhile. Nothing was changed.	그 사이에 선반이 바뀌었어요. 아무것도 변경되지 않았어요.
+Your setup could not be saved. Check for free space, then try again.	초기 설정을 저장하지 못했어요. 남은 공간을 확인한 뒤 다시 시도하세요.
+Your setup is not saved. The next start asks for it again.	초기 설정이 저장되지 않았어요. 다음에 시작할 때 다시 물어봐요.
+The settings could not be reset. Check for free space. Nothing was changed.	설정을 초기화하지 못했어요. 남은 공간을 확인하세요. 아무것도 변경되지 않았어요.
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	일부 설정을 초기화하지 못했어요. 이 목록의 “초기화 전” 백업에 원래 설정이 있어요.
 Games can't start in this preview.	이 미리보기에서는 게임을 실행할 수 없어요.
 Updates are disabled on this system.	이 시스템에서는 업데이트가 꺼져 있어요.
 Ports can't start on this system. The game itself is fine.	이 시스템에서는 포트를 실행할 수 없어요. 게임 자체에는 문제가 없어요.

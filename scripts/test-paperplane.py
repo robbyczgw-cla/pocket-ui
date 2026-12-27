@@ -289,6 +289,7 @@ while True:
 [ "$BRICK_POWER_DEV:$BRICK_JACK_DEV" = /dev/input/event7:/dev/input/event9 ] || exit 37
 [ "$(cat "$XDG_RUNTIME_DIR/pocket-ui.pid")" = "$$" ] || exit 38
 [ -z "$POCKETUI_BRICK_CARD" ] || exit 39
+[ "$POCKETUI_SYSTEM_CFG" = "$ROOT/storage/.config/system/configs/system.cfg" ] || exit 40
 echo "ui $0" >>"$ROOT/events"
 echo "player $POCKETUI_HOST_BIN|$POCKETUI_CORES|$POCKET_CORE_BRICK_DIRECT|$POCKET_CORE_SOFTWARE|$BRICK_RUN" >>"$ROOT/events"
 if [ "$FAIL" = late ]; then touch "$ROOT/ready"; /bin/sleep 0.1; fi
@@ -376,6 +377,11 @@ esac
             self.call("start", timeout=1.5, GAME="hang")
         self.assertTrue((self.root / "playing").exists(), "it had started everything")
         self.assertEqual(left_behind([self.root]), {})
+
+    def test_start_names_the_file_of_runs_on(self):
+        self.put(self.app / "bin/pocket-ui", 'echo "cfg $POCKETUI_SYSTEM_CFG" >>"$ROOT/events"\n', True)
+        self.call("start", POCKETUI_SYSTEM_CFG="/elsewhere")
+        self.assertIn(f"cfg {self.root}/storage/.config/system/configs/system.cfg", self.events.read_text().splitlines())
 
     def test_start(self):
         meta = json.loads((PACKAGE / "frontend.json").read_text())
@@ -1014,7 +1020,7 @@ exit 17
         return self.call("pactl", "get-sink-volume", "@DEFAULT_SINK@").split("/")[1].strip()
 
     def speaker_level(self):
-        return int(self.events.read_text().split()[-1])
+        return int(re.findall(r"name=Line Out Playback Volume (\d+)$", self.events.read_text(), re.M)[-1])
 
     def test_headphone_volume(self):
         (self.root / "run/ppbt-audio").mkdir()
@@ -1142,6 +1148,203 @@ exit 17
         self.call("volume", "restore")
         self.assertEqual(len(self.events.read_text().splitlines()), 5)
 
+    # The level goes down before the amplifier, and Line Out stays on for the chip's clock.
+    SILENT = ["Line Out Playback Volume 0", "Speaker Switch off", "DAC Playback Volume 63", "DAC Playback Switch on",
+              "Line Out Playback Switch on"]
+
+    def chip(self, **state):
+        """A mixer that keeps its state: what each control is after every single write, from `state` on. A control in
+        $BROKEN refuses its writes."""
+        self.put("bin/amixer", '''
+line=${5#name=}=$6
+case ",$BROKEN," in *",${5#name=},"*) echo "refused $line" >>"$ROOT/events"; exit 1 ;; esac
+echo "$line" >>"$ROOT/events"
+''', True)
+        names = {"line_out": "Line Out Playback Switch", "speaker": "Speaker Switch", "level": "Line Out Playback Volume"}
+        now = {names[key]: value for key, value in state.items()}
+
+        def after(*args, **extra):
+            self.events.write_text("")
+            self.call("volume", *args, **extra)
+            steps = []
+            for line in self.events.read_text().splitlines():
+                if not line.startswith("refused "):
+                    name, value = line.split("=")
+                    now[name] = value
+                steps.append(tuple(now[names[key]] for key in ("line_out", "speaker", "level")))
+            return steps
+        return after
+
+    def test_silence_turns_the_amplifier_off_and_keeps_the_clock(self):
+        """0 %, mute and a restore at 0 %, with and without a jack: the amplifier ends off, and it never runs into a level
+        that is on its way down or up."""
+        for jack in ("0", "1"):
+            with self.subTest(jack=jack):
+                self.put("run/pocket-ui/headphones", jack)
+                volume = self.chip(line_out="on", speaker="on", level="31")
+                loud = "off" if jack == "1" else "on"
+                for silent, back in ((("0",), ("50",)), (("mute",), ("unmute",)), (("0",), ("60",))):
+                    steps = volume(*silent)
+                    self.assertEqual(steps[-1], ("on", "off", "0"), silent)
+                    self.assertTrue(all(line_out == "on" for line_out, _, _ in steps), steps)
+                    self.assertTrue(all(level == "0" for _, speaker, level in steps if speaker == "off"), steps)
+                    steps = volume(*back)
+                    self.assertEqual(steps[-1][:2], ("on", loud), back)
+                    self.assertGreater(int(steps[-1][2]), 0)
+                    self.assertEqual([level for _, speaker, level in steps if speaker == "off" and jack == "0" and level != "0"], [])
+                volume("0")
+                # What the codec comes up with after a cold start.
+                volume = self.chip(line_out="off", speaker="on", level="31")
+                self.assertEqual(volume("restore")[-1], ("on", "off", "0"))
+
+    def test_silence_comes_before_the_clock(self):
+        """A control that doesn't answer must not leave the speaker on: then Line Out goes off, and the call goes on."""
+        for broken in ("Speaker Switch", "Line Out Playback Volume"):
+            with self.subTest(broken=broken):
+                volume = self.chip(line_out="on", speaker="on", level="31")
+                self.assertEqual(volume("0", BROKEN=broken)[-1][0], "off")
+                # The sound comes back as soon as the chip answers again.
+                self.assertEqual(volume("50")[-1], ("on", "on", "16"))
+        volume = self.chip(line_out="on", speaker="on", level="31")
+        # The DAC and the clock make no noise: their failure is reported, and the rest is still set.
+        for broken in ("DAC Playback Volume", "DAC Playback Switch"):
+            volume = self.chip(line_out="off", speaker="on", level="31")
+            self.assertEqual(volume("0", BROKEN=broken, rc=1)[-1], ("on", "off", "0"), broken)
+        volume = self.chip(line_out="off", speaker="on", level="31")
+        self.assertEqual(volume("0", BROKEN="Line Out Playback Switch", rc=1)[-1], ("off", "off", "0"))
+        # Neither the speaker nor Line Out answers: the DAC is what is left.
+        volume("0", BROKEN="Speaker Switch,Line Out Playback Switch", rc=1)
+        self.assertIn("DAC Playback Switch=off", self.events.read_text().splitlines())
+
+    def test_silence_on_a_card_that_takes_no_writes(self):
+        """0 % is silent on a full and on a read-only card, and stays it until somebody turns the sound up."""
+        state = Path(self.env["BRICK_STATE"])
+        saved = state / "volume"
+        # The script keeps this process number, so its new file is /dev/full: every write says "No space left".
+        # Its messages go to a log on the same card.
+        self.put(self.bin / "full-card", 'ln -s /dev/full "$BRICK_STATE/volume.$$"\nexec volume "$@" 2>/dev/full\n', True)
+        # Permissions don't stop root.
+        for card in ("full", "read-only") if os.geteuid() else ("full",):
+            with self.subTest(card=card):
+                saved.write_text("50\n")
+                self.chip()
+
+                def volume(*args):
+                    self.events.write_text("")
+                    if card == "read-only":
+                        state.chmod(0o555)
+                    try:
+                        self.call("full-card" if card == "full" and args[0].isdigit() else "volume", *args)
+                    finally:
+                        state.chmod(0o755)
+                    self.assertEqual(saved.read_text(), "50\n")
+                    self.assertEqual([path.name for path in state.iterdir()], ["volume"], "nothing half written stays")
+                    now = dict(line.split("=") for line in self.events.read_text().splitlines())
+                    return now.get("Line Out Playback Switch"), now.get("Speaker Switch"), now.get("Line Out Playback Volume")
+
+                self.assertEqual(volume("0"), ("on", "off", "0"))
+                self.assertEqual(self.call("pactl", "get-sink-mute"), "Mute: yes")
+                for later in ("jack", "restore"):
+                    self.assertEqual(volume(later), ("on", "off", "0"), f"{later} reads the old level")
+                self.assertEqual(volume("20"), ("on", "on", "8"), "the sound comes back")
+                self.assertEqual(self.call("pactl", "get-sink-mute"), "Mute: no")
+                self.assertEqual(volume("90"), ("on", "on", "16"), "never louder than the level the card has")
+        # With room on the card again, the level is saved and the mark is gone.
+        self.call("full-card", "0")
+        self.call("volume", "30")
+        self.assertEqual((self.shown(), self.call("pactl", "get-sink-mute")), ("30%", "Mute: no"))
+
+    def test_silence_lasts_through_a_sleep(self):
+        """What src/sleep.rs asks and sets around a deep sleep, as real calls: no single write to the chip turns a silent
+        speaker on. 0 % the card can't take, 0 % it has, and mute; the card may get room again during the sleep."""
+        state = Path(self.env["BRICK_STATE"])
+        saved, mark = state / "volume", self.root / "run/pocket-ui/muted"
+        self.put("bin/volume-full", 'ln -s /dev/full "$BRICK_STATE/volume.$$"\nexec "$REAL_VOLUME" "$@" 2>/dev/full\n', True)
+        # Every call goes through here, also those from pactl and paperplane-suspend: a full card takes no new level.
+        real = (self.bin / "volume").rename(self.bin / "volume-real")
+        self.put(self.bin / "volume", 'case $1:$CARD in [0-9]*:full) exec volume-full "$@";; esac\nexec "$REAL_VOLUME" "$@"\n', True)
+        # Permissions don't stop root.
+        cards = ["full", "room", "room again", "full again"] + (["read-only"] if os.geteuid() else [])
+        for card, silent in [(card, silent) for card in cards for silent in ("0", "mute")]:
+            with self.subTest(card=card, silent=silent):
+                mark.unlink(missing_ok=True)
+                saved.write_text("50\n")
+                self.chip()
+                now = {}
+
+                def step(*args, asleep=False):
+                    kind = {"room again": "room" if asleep else "full", "full again": "full" if asleep else "room"}.get(card, card)
+                    self.events.write_text("")
+                    if kind == "read-only":
+                        state.chmod(0o555)
+                    try:
+                        out = self.call(*args, CARD=kind, REAL_VOLUME=str(real))
+                    finally:
+                        state.chmod(0o755)
+                    for line in self.events.read_text().splitlines():
+                        name, _, value = line.partition("=")
+                        now[name] = value
+                        # The first call is what makes it silent.
+                        if args != ("volume", silent):
+                            self.assertEqual((now["Speaker Switch"], now["Line Out Playback Volume"]), ("off", "0"), (args, line))
+                    self.assertEqual((now["Speaker Switch"], now["Line Out Playback Volume"]), ("off", "0"), args)
+                    return out
+
+                def sink(**when):
+                    volume = step("pactl", "get-sink-volume", "@DEFAULT_SINK@", **when)
+                    return int(volume.split("%")[0].split()[-1]), step("pactl", "get-sink-mute", "@DEFAULT_SINK@", **when) == "Mute: yes"
+
+                def set_volume(percent, muted, kick, **when):
+                    # sleep::set_volume with sleep::kick_to: 1 % is the step off 0 %.
+                    if kick:
+                        step("pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent - 1 if percent else 1}%", **when)
+                        # Headphones unplugged or a restart between the kick and the real level.
+                        step("volume", "jack", **when)
+                        if silent == "0":
+                            step("volume", "restore", **when)
+                    step("pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%", **when)
+                    step("pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0", **when)
+
+                step("volume", silent)
+                before = sink()
+                unsaved = silent == "0" and card not in ("room", "full again")
+                self.assertEqual(before, (50 if silent == "mute" else 0, silent == "mute" or unsaved))
+                set_volume(*before, kick=False)
+                step("systemctl", "suspend", asleep=True)
+                for _ in range(2):
+                    set_volume(*before, kick=True, asleep=True)
+                self.assertEqual(sink(asleep=True)[0], before[0])
+                step("volume", "jack", asleep=True)
+                if silent == "0":
+                    # The player or its frontend starts again: a 0 % is a level, only a mute ends there.
+                    step("volume", "restore", asleep=True)
+                    step("volume", "unmute", asleep=True)
+                    self.assertEqual(sink(asleep=True)[0], 0)
+                # A volume key brings the sound back.
+                self.events.write_text("")
+                self.call("volume", "20", CARD="room", REAL_VOLUME=str(real))
+                self.assertIn("Speaker Switch=on", self.events.read_text().splitlines())
+                self.assertFalse(mark.exists())
+
+    def test_start_with_a_broken_audio_chip(self):
+        """Whatever the chip refuses, the menu comes up, and the speaker is silent by then."""
+        dac = ["DAC Playback Volume", "DAC Playback Switch"]
+        everything = [*dac, "Line Out Playback Switch", "Speaker Switch", "Line Out Playback Volume"]
+        for saved, broken in [("0", [name]) for name in everything] + [("0", everything), ("50", dac), ("50", ["Speaker Switch"]), ("50", everything)]:
+            with self.subTest(saved=saved, broken=broken):
+                self.put("games/pocket-ui/storage/.config/pocket-ui/volume", saved + "\n")
+                self.put("storage/.config/pocket-ui/volume", saved + "\n")
+                self.chip()
+                self.events.write_text("")
+                self.call("start", rc=17, BROKEN=",".join(broken))
+                self.assertFalse((self.root / "run/paperplane/frontend_reason").exists())
+                lines = self.events.read_text().splitlines()
+                before = lines[:next(i for i, line in enumerate(lines) if line.startswith("ui "))]
+                now = dict(line.split("=") for line in before if line.startswith(("Line Out", "Speaker")))
+                if broken != everything:
+                    self.assertTrue(now.get("Line Out Playback Switch") == "off" or
+                                    (now.get("Speaker Switch"), now.get("Line Out Playback Volume")) == ("off", "0"), before)
+
     def test_mixer(self):
         for pct, level in [(0, 0), (1, 2), (50, 16), (100, 31)]:
             for jack in (0, 1):
@@ -1149,7 +1352,7 @@ exit 17
                 self.put("run/pocket-ui/headphones", str(jack))
                 self.call("volume", str(pct))
                 expected = ["DAC Playback Volume 63", "DAC Playback Switch on", "Line Out Playback Switch on",
-                            "Speaker Switch " + ("off" if jack else "on"), f"Line Out Playback Volume {level}"]
+                            "Speaker Switch " + ("off" if jack else "on"), f"Line Out Playback Volume {level}"] if pct else self.SILENT
                 self.assertEqual(self.events.read_text().splitlines(), ["-q -c Codec cset name="+s for s in expected])
         self.call("pactl", "set-sink-volume", "@DEFAULT_SINK@", "30%")
         self.assertIn("30%", self.call("pactl", "get-sink-volume", "@DEFAULT_SINK@"))

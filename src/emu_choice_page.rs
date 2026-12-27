@@ -820,7 +820,13 @@ impl EmuChoicePage {
                         }
                         self.reload();
                         self.mode = Mode::List;
-                        self.note = Some(note);
+                        // What was missing before stays saved, but the games still don't start with it.
+                        let gone = self.subject.phone.is_none() && !self.runner.emulator.is_empty() && !self.runner_installed();
+                        self.note = Some(if gone {
+                            format!("Saved, but {} isn't installed on this Pocket, so games can't start with it.", self.runner_label(&self.runner))
+                        } else {
+                            note
+                        });
                         return Action::Save { edits, clear_fallback };
                     }
                     _ => {}
@@ -967,7 +973,9 @@ impl EmuChoicePage {
                             .any(|(k, v)| RA_SETTINGS.iter().any(|s| s.key == *k && *v != emu_choice::console_value(&self.cfg, sys, s)));
                     }
                 }
-                let note = if unreadable {
+                let note = if unreadable && crate::card_host::without_rocknix() {
+                    "Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead."
+                } else if unreadable {
                     "Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead."
                 } else if own || (self.play_on_offered() && self.play_on != self.play_on_saved) {
                     "Saved for this game."
@@ -1319,6 +1327,51 @@ mod tests {
         assert!(try_save(&mut p, SaveChoice::Console).is_some());
     }
 
+    /// Saving again what was missing already is no loss, so it isn't refused, but "Saved for this console." alone promised
+    /// games that start. With an emulator that is here the old words stay.
+    #[test]
+    fn a_save_with_a_missing_core_says_that_games_cannot_start() {
+        let gone = |name: &str| format!("Saved, but {name} isn't installed on this Pocket, so games can't start with it.");
+        let chosen = format!("{SHIPPED}gba.emulator=retroarch\ngba.core=gpsp\n");
+        for (game, choice, plain) in [(None, SaveChoice::Console, "Saved for this console."), (Some("Zelda.gba"), SaveChoice::Console, "Saved for this console."),
+                                      (Some("Zelda.gba"), SaveChoice::Game, "Nothing differs from the console's settings: the game uses those.")] {
+            // The console's choice went.
+            let mut p = page(game, &chosen);
+            assert!(try_save(&mut p, choice).is_some(), "{game:?} {choice:?}");
+            assert_eq!(p.note.as_deref(), Some(gone("RetroArch · gpSP").as_str()), "{game:?} {choice:?}");
+            // Nobody chose, and the default itself is missing: also after Restore defaults.
+            for choice in [choice, SaveChoice::Defaults] {
+                let mut p = EmuChoicePage::new(subject(game), Cfg::parse(SHIPPED), Cfg::parse(SHIPPED), |r| r.core == "vbam");
+                assert!(try_save(&mut p, choice).is_some());
+                assert_eq!(p.note.as_deref(), Some(gone("pocket-core · mGBA").as_str()), "{game:?} {choice:?}");
+            }
+            // It is here.
+            let mut p = page(game, SHIPPED);
+            assert!(try_save(&mut p, choice).is_some());
+            assert_eq!(p.note.as_deref(), Some(plain));
+        }
+        // The game's own choice went.
+        let mut p = page(Some("Zelda.gba"), &format!("{SHIPPED}gba[\"Zelda.gba\"].emulator=retroarch\ngba[\"Zelda.gba\"].core=gpsp\n"));
+        assert_eq!(try_save(&mut p, SaveChoice::Game), Some(Vec::new()));
+        assert_eq!(p.note.as_deref(), Some(gone("RetroArch · gpSP").as_str()));
+    }
+
+    /// The words for a file name RetroArch settings can't be kept for name ROCKNIX only where it reads them.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn a_file_name_without_settings_names_rocknix_only_where_it_is() {
+        let odd = "Zelda \"2\".gba";
+        assert!(!emu_choice::findable(odd));
+        crate::paperplane::check_hosts(|h| {
+            let mut p = page(Some(odd), SHIPPED);
+            p.runner = Runner::new("retroarch", "mgba");
+            p.ra.insert("integerscale", "1".into());
+            let (_, _, note) = p.edits(SaveChoice::Game);
+            assert!(note.starts_with("Saved the emulator for this game.") && note.contains("RetroArch settings"), "{note}");
+            assert_eq!(note.contains("ROCKNIX"), h == "linux", "{h}: {note}");
+        });
+    }
+
     /// What the console's other games start with by default need not be the page's own: a console's choice they play by is
     /// neither taken for the default and dropped, nor reset, from whichever page.
     #[test]
@@ -1535,6 +1588,8 @@ mod tests {
                     assert!(default.contains(core) && default.contains(&note) && !default.contains("Default"), "{lang:?}: {default}");
                     let refused = tr_in(lang, &format!("Not saved: {kind} · {core} isn't installed on this Pocket, so games couldn't start with it."));
                     assert!(refused.contains(core) && !refused.contains("installed on this") && !refused.contains("{"), "{lang:?}: {refused}");
+                    let saved = tr_in(lang, &format!("Saved, but {kind} · {core} isn't installed on this Pocket, so games can't start with it."));
+                    assert!(saved.contains(core) && !saved.contains("installed on this") && !saved.contains("Saved") && !saved.contains("{"), "{lang:?}: {saved}");
                 }
             }
         }

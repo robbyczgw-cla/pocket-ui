@@ -144,6 +144,9 @@ thread_local! {
 pub struct Ctx {
     pub shared: Arc<Shared>,
     pub(super) accounts: super::accounts::Verifier,
+    pub(super) romm: Arc<Mutex<super::accounts::RommStatus>>,
+    pub(super) romm_available: bool,
+    pub(super) romm_net: fn() -> Box<dyn crate::romm_net::Net>,
     pub roots: Roots,
     pub tailnet: Box<dyn Tailnet>,
     /// The screen as it is now (`image::capture_screen`); tests stand in for it.
@@ -191,6 +194,9 @@ impl Ctx {
             shared,
             roots,
             accounts: super::accounts::Verifier::system(),
+            romm: Default::default(),
+            romm_available: !crate::device::darkos_port(),
+            romm_net: crate::romm_net::system,
             tailnet,
             screenshot: Box::new(|| crate::image::capture_screen(Duration::from_secs(3))),
             cache: Mutex::new(None),
@@ -509,6 +515,7 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     let r = match (m, path) {
         (_, "/api/status") => Ok(status(ctx)),
         ("GET" | "HEAD", "/api/accounts") => Ok(super::accounts::status(ctx)),
+        ("POST", "/api/accounts/romm" | "/api/accounts/romm/cancel" | "/api/accounts/romm/logout") => super::accounts::romm_change(ctx, req, body),
         ("POST", "/api/accounts/retroachievements" | "/api/accounts/retroachievements/logout"
             | "/api/accounts/screenscraper" | "/api/accounts/screenscraper/logout") => super::accounts::change(ctx, req, body),
         (_, "/api/table") => Ok(super::table::show(ctx, req)),

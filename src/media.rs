@@ -843,6 +843,16 @@ fn note_spine(m: Medium, title: &str, lines: &[String], px: u32) {
     }
 }
 
+/// What a front without a cover shows of its title, for tests/spine_names.rs: `POCKETUI_FRONT_LINES` names the file the
+/// fronts made go to (title, size, lines), appended to.
+pub(crate) fn note_front(title: &str, lines: &[String], px: u32) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("POCKETUI_FRONT_LINES") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{title}\t{px}\t{}", lines.join("|"));
+    }
+}
+
 /// The cut edge of a cardboard box: one template pixel all round in the same warm grey on every box, whatever its
 /// print. A box in the cover's colour has its edge in that colour otherwise, so a dark one melted into the dark page and
 /// looked smaller than a white one beside it ("same platform, different sizes?").

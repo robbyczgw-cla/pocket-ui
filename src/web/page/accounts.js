@@ -69,6 +69,123 @@ window.PocketAccounts = (() => {
     return form;
   }
 
+  function rommCard(state, mode = "view") {
+    const { h, api, post, t } = window.PocketWeb;
+    const info = h("div", {}, h("h3", {}, "RomM"));
+    const controls = h("div");
+    const form = h("form", { class: "account romm", "aria-label": "RomM", autocomplete: "off" }, info, controls);
+    const error = h("p", { class: "alert", role: "alert", hidden: true });
+    const button = (text, onclick) => h("button", { type: "button", onclick }, text);
+    const action = (...kids) => h("div", { class: "romm-actions" }, kids);
+    const replace = (next, edit) => form.replaceWith(rommCard(next, edit));
+    const showError = (text) => {
+      error.textContent = text;
+      error.hidden = false;
+    };
+    let busy = false;
+    async function send(path, data = {}) {
+      if (busy) return;
+      busy = true;
+      error.hidden = true;
+      for (const b of form.querySelectorAll("button")) b.disabled = true;
+      try {
+        const next = await post("/api/accounts/romm" + path, data);
+        // If a sync changed the count, show the new total and ask again.
+        replace(next.romm, path === "/logout" && next.romm.signed_in ? "logout" : "view");
+      } catch (e) {
+        busy = false;
+        for (const b of form.querySelectorAll("button")) b.disabled = false;
+        showError(e.playing ? t("A game is running. The lists wait until it ends.")
+          : e.status === 429 ? t("Another sign-in is in progress.")
+          : e.status === 400 ? t("Type the server's name or address, e.g. 192.0.2.10:8080.")
+          : e.status === 409 ? t("Could not save the account change.")
+          : t("Could not connect. Try again later."));
+      }
+    }
+    const warning = () => {
+      if (state.pending) info.append(h("p", { role: "status" },
+        t("Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.", { s: state.pending })));
+    };
+    const pair = state.pairing;
+    const legacy = ["old", "code"].includes(state.error);
+    if (pair || state.finishing) {
+      const progress = pair ? (pair.code ? t("Waiting for approval") : t("Connecting"))
+        : state.finishing === "cancelled" ? t("Pairing stopped.") : t("Saving…");
+      info.append(h("p", { role: "status" }, progress));
+      if (pair) {
+        info.append(h("p", { class: "quiet" }, pair.server));
+        if (pair.code) {
+          controls.append(h("strong", { class: "romm-code" }, pair.code),
+            h("a", { class: "button primary", href: pair.url, target: "_blank", rel: "noopener noreferrer" }, t("Open RomM to approve")));
+        }
+        controls.append(button(t("Cancel"), () => send("/cancel")));
+      }
+      // A new page owns its own poll. Leave the other cards and their focus alone.
+      async function poll() {
+        if (!form.isConnected) return;
+        try {
+          const next = (await api("/api/accounts")).romm;
+          if (!busy && JSON.stringify(next) !== JSON.stringify(state)) return replace(next);
+          if (!busy) error.hidden = true;
+        } catch (e) {
+          if (e.playing) return;
+          showError(t("The Pocket did not answer. Try again in a moment."));
+        }
+        setTimeout(poll, 1200);
+      }
+      setTimeout(poll, 800);
+    } else if (mode === "logout" && state.signed_in) {
+      info.append(h("p", {}, state.username || state.server),
+        h("p", { class: "quiet" }, t("Signing out clears the game list and unfinished downloads. Your games and saves stay here.")));
+      warning();
+      controls.append(action(button(t("Cancel"), () => replace(state)),
+        button(t("Confirm sign out"), () => send("/logout", { confirm: true, pending: state.pending || 0 }))));
+    } else if (state.signed_in && mode === "view" && !state.error) {
+      info.append(h("p", { class: "ok", role: "status" }, state.username ? t("Signed in as {s}", { s: state.username }) : t("Paired")),
+        h("p", { class: "quiet" }, state.server));
+      if (!state.saves) controls.append(h("p", { class: "quiet" }, t("Pair again by QR code to sync saves (RomM 5.0 and newer).")));
+      controls.append(action(button(t("Pair again"), () => replace(state, "pair")), button(t("Sign out"), () => replace(state, "logout"))));
+    } else {
+      if (state.signed_in) warning();
+      const address = h("input", { type: "text", inputmode: "url", required: true, autocomplete: "off", autocapitalize: "none",
+        spellcheck: "false", placeholder: "https://romm.example.com", value: state.attempt || state.server });
+      const code = h("input", { type: "text", required: true, pattern: "[a-zA-Z0-9]{8}", maxlength: "8", autocomplete: "one-time-code" });
+      if (legacy) {
+        info.append(h("p", { class: "quiet" }, state.attempt), h("p", {}, t("In RomM: your profile › Client API Tokens › Pair. Type the 8-digit code it shows.")),
+          h("p", { class: "quiet" }, t("This code only gives read access. To sync saves, pair with RomM 5.0 or later.")));
+        controls.append(h("label", {}, t("Pairing code"), code));
+      } else {
+        info.append(h("p", { class: "quiet" }, t("Enter your server address, then approve this Pocket in RomM.")));
+        controls.append(h("label", {}, t("RomM server"), address));
+      }
+      const submit = h("button", { class: "primary", type: "submit" }, legacy ? t("Pair with a code") : t("Pair with RomM"));
+      controls.append(action(submit, (state.signed_in || state.error) &&
+        button(t("Cancel"), () => state.error ? send("/cancel") : replace(state))));
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        send("", legacy ? { server: state.attempt, code: code.value } : { server: address.value.trim() });
+      });
+      if ((state.error && !legacy) || state.error === "code") {
+        const errors = {
+          denied: t("The pairing was declined in RomM."),
+          expired: t("The code ran out before it was approved. Try again."),
+          code: t("RomM didn't accept that code. Codes work once and for 5 minutes: make a new one."),
+          address: t("That address answers, but not as a RomM server. Check the address."),
+          unreachable: t("Can't reach your RomM server. Check Wi-Fi and that the server is on."),
+          owner: t("Can't verify the account. Sync pending saves first, or sign out to keep them only here."),
+          access: t("Your RomM account may not do this. Ask the server's owner for access."),
+          save: t("Could not save the account change."),
+        };
+        showError(errors[state.error] || t("Could not connect. Try again later."));
+        if (state.error === "owner" && state.signed_in) {
+          controls.append(button(t("Sign out"), () => replace(state, "logout")));
+        }
+      }
+    }
+    controls.append(error);
+    return form;
+  }
+
   async function accounts() {
     const { h, api, t } = window.PocketWeb;
     const data = await api("/api/accounts");
@@ -76,6 +193,7 @@ window.PocketAccounts = (() => {
       h("h2", {}, t("Accounts")),
       h("p", { class: "quiet" }, t("Wi-Fi sign-ins are unencrypted. Only use a network you trust.")),
       h("div", { class: "account-grid" },
+        data.romm?.available && rommCard(data.romm),
         card("retroachievements", "RetroAchievements", data.retroachievements),
         data.screenscraper.available && card("screenscraper", "ScreenScraper", data.screenscraper)));
   }

@@ -1,0 +1,3 @@
+• Large games from a folder you picked start again (files over 64 MB showed "Not in the handheld view")
+• One press of the D-pad is one step again on controllers that report it twice, on the shelf and in the pause menu
+• A second controller at rest no longer stops a held direction in the pause menu

@@ -33,8 +33,8 @@ name, a one-line summary, a preview image and where to find it in Settings.
 
 Here is every feature card in order, alongside what each first-start profile sets. **The shelf matches pocket-ui's
 out-of-the-box defaults** (the same result as pressing START to skip during first start). Running it again later resets
-those switches, including On start and Screen frames. By default, Lens & smart shelves, Similar games, Versions, Similar games beyond this
-device, Pixel Path, Screen frames and "Continue your last game" start Off.
+those switches, including On start and Screen frames. By default, Similar games, Versions, Similar games beyond this device, Pixel Path, Screen
+frames and "Continue your last game" start Off.
 
 | Card | The shelf | Enthusiast | Changed in |
 |---|---|---|---|
@@ -57,7 +57,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Similar games beyond this device** | Off | On | Settings → Games → Curator ("Games not on this device in Similar games") |
 | **Pixel Path** | Off | On | Settings → Games → Curator ("Pixel Path in the pause menu") |
 | **Pixel Path over every game** | As it is | As it is | Settings → System → Advanced → [Over the game](settings-playing.md#over-the-game) set to Pixel Path ([Pixel Path over the game](pause-menu.md#pixel-path-over-the-game)), enabling Pixel Path in the pause menu too; Off clears only the overlay |
-| **Lens & smart shelves** | Off | On | Settings → Games → Curator |
+| **Lens & smart shelves** | On | On | Settings → Games → Curator. The shelf has [Lens](curator.md#lens) next to Just Play on Home, Enthusiast has the whole Curator row |
 | **Trophies on the shelf** | As it is | As it is | Settings → Look → Cozy extras → [Trophies](achievements.md#trophies-on-the-shelf) (Off until you switch it on): your RetroAchievements as bronze, silver and gold cups in the Cabinet and the Shelf look |
 | **Real box pictures** | As it is | As it is | Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper) (Off until you switch it on). After updating to 0.8.0 this card lists the four kinds of picture with a real example each: A ticks one, START turns ScreenScraper on with the ones ticked, B (Not now) leaves it off |
 | **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |

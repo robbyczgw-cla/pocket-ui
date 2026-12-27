@@ -4233,10 +4233,13 @@ fn main() {
     // then drain any GL work from unload/deinit, destroy GL/EGL before its native window, and
     // close the sound stream. If the core's GL context could not be activated above, flush SRAM
     // without running core unload/deinit against a missing or wrong GL context.
+    // A window that never resumed may still have an audio opener on another thread.
+    let audio_ready = app.audio_opening.is_none();
     let (window, gfx, audio) = (app.window.take(), app.gfx.take(), app.audio.take());
     #[cfg(feature = "brick")]
     let brick_gles = app.brick_gles.take();
     struct LiveTeardown {
+        gl_released: bool,
         app: Option<App>,
         gfx: Option<Gfx>,
         window: Option<Window>,
@@ -4250,7 +4253,7 @@ fn main() {
         }
         fn final_hw_finish(&mut self) {
             if let Some(Gfx { surface, hw: Some(hw), .. }) = self.gfx.as_ref() {
-                hw.finish(surface);
+                self.gl_released = hw.finish(surface);
             }
         }
         fn flush_sram_without_unload(&mut self) {
@@ -4262,7 +4265,15 @@ fn main() {
         fn drop_gl(&mut self) {
             #[cfg(feature = "brick")]
             drop(self.brick_gles.take());
-            drop(self.gfx.take());
+            if let Some(gfx) = self.gfx.take() {
+                // Both glutin contexts share the same display and API. Release whichever is current
+                // on this thread (EGL_NO_SURFACE, EGL_NO_CONTEXT) before destroying either or the window.
+                if let Err(e) = gfx.context.make_not_current_in_place() {
+                    eprintln!("game: could not release the graphics context: {e}");
+                    self.gl_released = false;
+                }
+                drop(gfx);
+            }
         }
         fn drop_window(&mut self) {
             drop(self.window.take());
@@ -4270,6 +4281,7 @@ fn main() {
         }
     }
     let mut teardown = LiveTeardown {
+        gl_released: true,
         app: Some(app),
         gfx,
         window,
@@ -4277,7 +4289,7 @@ fn main() {
         brick_gles,
     };
     finish_teardown_after_destroy(hw_context_ok, &mut teardown);
-    drop(audio);
+    let sound_closed = audio.is_none_or(Audio::close) && audio_ready;
     pocket_ui::fast_switch::mark("torn down");
     PROGRESS.stop();
     if !hw_context_ok {
@@ -4286,8 +4298,16 @@ fn main() {
         std::mem::forget(teardown);
         unsafe { libc::_exit(0) };
     }
+    let gl_released = teardown.gl_released;
     drop(teardown);
-    end_after_teardown();
+    end_after_teardown(gl_released, sound_closed);
+}
+
+/// Whether pocket-ui may take this game for ended before its process has: the core was unloaded with its GL context there,
+/// the sound device is closed (pocket-ui opens it next), and the exit save's receipt says it is on the card. Anything else
+/// (a lost context, a hanging sound server, a save that failed, an end without an exit save) ends with the process.
+fn may_announce_closed(hw_context_ok: bool, sound_closed: bool, receipt: Option<exit_receipt::Receipt>) -> bool {
+    hw_context_ok && sound_closed && receipt.is_some_and(|r| r.saved() && !r.alive)
 }
 
 /// Ends the process once the teardown above is done, without the C library's exit handlers. The Wayland connection
@@ -4295,14 +4315,16 @@ fn main() {
 /// EGL there (`eglTerminate` → `wl_proxy_destroy`) and wrote into the freed display, a crash on quitting Mario Kart DS
 /// with a save (02.12.2026; the save was already on the card). Everything of ours is closed and written by now; printed
 /// lines are flushed first.
-fn end_after_teardown() -> ! {
+fn end_after_teardown(gl_released: bool, sound_closed: bool) -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    unsafe {
-        libc::fflush(std::ptr::null_mut());
-        libc::_exit(0)
+    // A core can leave buffered writes behind at unload. Never release the shelf before they finish.
+    let flushed = unsafe { libc::fflush(std::ptr::null_mut()) } == 0;
+    if flushed && may_announce_closed(gl_released, sound_closed, exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid())) {
+        pocket_ui::fast_switch::announce_closed();
     }
+    unsafe { libc::_exit(0) }
 }
 
 /// Drains the frontend's GL context (which samples the core's shared texture and draws the final
@@ -4655,6 +4677,19 @@ mod teardown_tests {
         assert!(!ok);
         finish_teardown_after_destroy(ok, &mut rec);
         assert_eq!(rec.0, ["frontend_finish", "hw_destroy_failed", "flush_sram", "drop_gl", "drop_window"]);
+    }
+
+    #[test]
+    fn closed_goes_out_only_after_a_whole_teardown_with_a_confirmed_save() {
+        use super::exit_receipt::{Receipt, Verdict};
+        let receipt = |verdict, alive| Some(Receipt { pgid: 7, verdict, alive });
+        assert!(super::may_announce_closed(true, true, receipt(Verdict::Saved, false)));
+        assert!(!super::may_announce_closed(false, true, receipt(Verdict::Saved, false)), "lost GL context: the core was not unloaded");
+        assert!(!super::may_announce_closed(true, false, receipt(Verdict::Saved, false)), "a hanging sound server still holds the device");
+        assert!(!super::may_announce_closed(true, true, None), "no exit save ran");
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Failed(None), false)), "the save is not on the card");
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Frozen, false)));
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Saved, true)), "a game that was kept");
     }
 
     #[test]

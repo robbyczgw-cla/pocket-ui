@@ -1364,6 +1364,359 @@ mod fifo {
         assert_eq!(hint(&nav_record(&mut ui)), None);
     }
 
+    /// A string on the Lens: its middle in pixels, and what it says.
+    type LensRow = ((f32, f32), String);
+
+    /// The strings of one of the Lens's columns, top to bottom; and the string on the focus mark, empty when it is in the other.
+    fn lens_rows(record: &str, left: bool) -> (Vec<LensRow>, String) {
+        let (mut rows, mut focus) = (Vec::<LensRow>::new(), None);
+        for l in record.lines().filter(|l| !l.starts_with('@')) {
+            let v: Vec<&str> = l.splitn(5, '\t').collect();
+            let n: Vec<f32> = v.iter().take(4).filter_map(|x| x.parse().ok()).collect();
+            let (&[x0, y0, x1, y1], Some(&text)) = (&n[..], v.get(4)) else { continue };
+            if text == pocket_ui::nav_probe::FOCUS {
+                focus = Some((y0, y1, x0, x1));
+            } else if !text.starts_with('‹') && y0 > 230.0 && y1 < 1000.0 && (x0 < 400.0) == left && text.parse::<u32>().is_err() {
+                rows.push((((x0 + x1) / 2.0, (y0 + y1) / 2.0), text.to_string()));
+            }
+        }
+        rows.sort_by(|a, b| a.0 .1.total_cmp(&b.0 .1));
+        let on = focus.and_then(|(y0, y1, x0, x1)| rows.iter().find(|((x, y), _)| (y0..y1).contains(y) && (x0..x1).contains(x)));
+        let on = on.map_or(String::new(), |r| r.1.clone());
+        (rows, on)
+    }
+
+    /// The Lens lists what has no games last, and a finger selects the row it touches there, not the one that stood in its
+    /// place before: Sega CD's one unknown game leaves Family without any.
+    #[test]
+    fn a_tap_on_a_lens_row_selects_what_is_listed_there_after_a_pick_moved_it() {
+        let mut ui = lens_card("lens-rows-touch");
+        let read = lens_rows;
+        let names = |rows: &[LensRow]| rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>();
+        let (before, on) = read(&nav_record(&mut ui), true);
+        assert_eq!((names(&before)[..2].join(" ").as_str(), on.as_str()), ("System Family", "System"));
+        ui.send("right\ndown\na\nleft");
+        ui.wait_frame(|f| lens_picks(f) != NO_PICKS);
+        let (after, on) = read(&nav_record(&mut ui), true);
+        assert_eq!((names(&after)[0].as_str(), on.as_str()), ("System", "System"));
+        let family = names(&after).iter().position(|n| n == "Family").unwrap_or_else(|| panic!("no Family: {after:?}"));
+        let status = names(&after).iter().position(|n| n == "Status").unwrap_or_else(|| panic!("no Status: {after:?}"));
+        assert!(status < family, "what has games comes first: {after:?}");
+        // A finger where the frame shows `name` now (a list scrolls with its selection), then the row the focus is on.
+        let tap = |ui: &mut Driver, name: &str, left: bool| {
+            let (rows, _) = read(&nav_record(ui), left);
+            let ((x, y), _) = rows.iter().find(|r| r.1 == name).unwrap_or_else(|| panic!("no {name}: {rows:?}"));
+            ui.send(&format!("tap {:.4} {:.4}", x / 1240.0, y / 1080.0));
+        };
+        for name in ["Family", "Status", "System", "Status"] {
+            tap(&mut ui, name, true);
+            ui.wait(|d| read(&nav_record(d), true).1 == name);
+        }
+        // A second tap opens its values, a tap on one of them ticks the one listed there.
+        tap(&mut ui, "Status", true);
+        ui.wait(|d| read(&nav_record(d), false).1 == "Not started");
+        let one = lens_picks(&ui.frame());
+        tap(&mut ui, "Not started", false);
+        ui.wait_frame(|f| lens_picks(f) == format!("{one} · not started"));
+    }
+
+    /// The Lens of `lens_card` with a status on every game and the system of the one Sega CD game picked: Status lists
+    /// "Not started" (that game), then "Playing now" and "Completed", which only the Game Boy has.
+    fn lens_on_sega_cd(name: &str) -> Driver {
+        let mut ui = lens_card(name);
+        set_status(&mut ui, "playing", "gb/Super Mario Land (World).gb");
+        set_status(&mut ui, "completed", "gb/Tetris (World).gb");
+        ui.send("right\ndown\na\nleft");
+        ui.wait_frame(|f| lens_picks(f) == "Mega-CD");
+        ui
+    }
+
+    /// The driver's line for a status set in the browser, with the index made anew.
+    fn status_line(ui: &Driver, status: &str, file: &str) -> String {
+        format!("page status:{status}:{}", ui.card.tmp.join(file).display())
+    }
+
+    fn set_status(ui: &mut Driver, status: &str, file: &str) {
+        let line = status_line(ui, status, file);
+        ui.send(&line);
+    }
+
+    /// A finger and a new index: the index comes while the finger is down, and it goes up before the new rows are painted or
+    /// after; or the whole tap comes before they are.
+    const FINGER_AND_INDEX: [&str; 3] = ["down index up", "down index paint up", "index down up"];
+
+    /// Sends the steps in one go: the finger's halves at `at`, "paint", and what the others stand for. The finger is down for
+    /// 200 ms of its own clock (`UserEvent::TestFinger`), so it is a tap however long the host takes for what comes between.
+    fn finger_steps(ui: &mut Driver, steps: &str, at: &str, others: &[(&str, &str)]) {
+        let line = |step| match step {
+            "paint" => "present".to_string(),
+            "down" => format!("finger down {at} 0"),
+            "up" => format!("finger up {at} 200"),
+            other => others.iter().find(|o| o.0 == other).unwrap_or_else(|| panic!("{steps}: what is {other}?")).1.to_string(),
+        };
+        let lines = steps.split(' ').map(line).collect::<Vec<_>>().join("\n");
+        ui.send(&lines);
+    }
+
+    /// The same steps without the new index have to be a tap that counts: else the finger that picks nothing proves nothing.
+    fn finger_without_index(ui: &mut Driver, order: &str, at: &str) {
+        let steps = order.split(' ').filter(|s| *s != "index").collect::<Vec<_>>().join(" ");
+        finger_steps(ui, &steps, at, &[]);
+    }
+
+    const CD: &str = "segacd/Pocket CD Demo (USA).cue";
+
+    /// What the Lens shows once everything sent so far is done: its picks, the facet or value the selection is on, and
+    /// whether that is one of the values.
+    fn lens_stands(ui: &mut Driver) -> (String, String, bool) {
+        let record = nav_record(ui);
+        let text: Vec<&str> = record.lines().filter(|l| !l.starts_with('@')).filter_map(|l| l.split('\t').nth(4)).collect();
+        let picks = lens_picks(&text.join("\n"));
+        let (facet, value) = (lens_rows(&record, true).1, lens_rows(&record, false).1);
+        let in_values = !value.is_empty();
+        (picks, if in_values { value } else { facet }, in_values)
+    }
+
+    /// The driver's place of a row of the Lens as it is painted now.
+    fn lens_place(ui: &mut Driver, name: &str, left: bool) -> String {
+        let (rows, _) = lens_rows(&nav_record(ui), left);
+        let ((x, y), _) = rows.iter().find(|r| r.1 == name).unwrap_or_else(|| panic!("no {name}: {rows:?}"));
+        format!("{:.4} {:.4}", x / 1240.0, y / 1080.0)
+    }
+
+    /// Down on the Lens's facets until the selection is on `facet`.
+    fn lens_walk_to(ui: &mut Driver, facet: &str) {
+        for _ in 0..22 {
+            if lens_stands(ui).1 == facet {
+                return;
+            }
+            ui.send("down");
+        }
+        panic!("no {facet} on the Lens");
+    }
+
+    /// A finger is on a value while the index changes (a status set in the browser) and the values change places under it: it
+    /// picks nothing (`FINGER_AND_INDEX`). The next tap counts again.
+    #[test]
+    fn a_finger_on_a_lens_value_picks_nothing_when_the_list_changes_under_it() {
+        let mut ui = lens_on_sega_cd("lens-finger-value");
+        lens_walk_to(&mut ui, "Status");
+        ui.send("right");
+        for order in FINGER_AND_INDEX {
+            set_status(&mut ui, "not_started", CD);
+            let at = lens_place(&mut ui, "Playing now", false);
+            finger_without_index(&mut ui, order, &at);
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Playing now".into(), true), "{order}: a tap");
+            ui.send("up");
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Not started".into(), true));
+            // "Playing now" goes to the top; "Not started", selected, takes the row under the finger.
+            let change = status_line(&ui, "playing", CD);
+            finger_steps(&mut ui, order, &at, &[("index", &change)]);
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Not started".into(), true), "{order}");
+            let names: Vec<String> = lens_rows(&nav_record(&mut ui), false).0.into_iter().map(|r| r.1).collect();
+            assert_eq!(names, ["Playing now", "Not started", "Completed"]);
+        }
+        // The next tap goes where it says, and a second one there ticks it.
+        let at = lens_place(&mut ui, "Playing now", false);
+        ui.send(&format!("tap {at}"));
+        assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Playing now".into(), true));
+        ui.send(&format!("tap {at}"));
+        assert_eq!(lens_stands(&mut ui), ("Mega-CD · playing now".into(), "Playing now".into(), true));
+    }
+
+    /// The value under the finger goes with the index, and another one takes the selection: the finger does not tick that one.
+    #[test]
+    fn a_finger_on_a_lens_value_that_goes_does_not_pick_its_neighbour() {
+        let mut ui = lens_on_sega_cd("lens-finger-gone");
+        lens_walk_to(&mut ui, "Status");
+        ui.send("right\ndown");
+        assert_eq!(lens_stands(&mut ui).1, "Playing now");
+        for order in FINGER_AND_INDEX {
+            set_status(&mut ui, "playing", "gb/Super Mario Land (World).gb");
+            ui.send("up\nup\ndown");
+            let at = lens_place(&mut ui, "Playing now", false);
+            finger_without_index(&mut ui, order, &at);
+            assert_eq!(lens_stands(&mut ui).0, "Mega-CD · playing now", "{order}: a tap");
+            ui.send("a");
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Playing now".into(), true));
+            let change = status_line(&ui, "completed", "gb/Super Mario Land (World).gb");
+            finger_steps(&mut ui, order, &at, &[("index", &change)]);
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Completed".into(), true), "{order}");
+        }
+        let at = lens_place(&mut ui, "Completed", false);
+        ui.send(&format!("tap {at}"));
+        assert_eq!(lens_stands(&mut ui).0, "Mega-CD · completed");
+    }
+
+    /// The same on the left: a facet that gets games again moves the ones below it while a finger is on one of them.
+    #[test]
+    fn a_finger_on_a_lens_facet_moves_nothing_when_the_facets_change_places() {
+        let mut ui = lens_card("lens-finger-facet");
+        set_status(&mut ui, "playing", CD);
+        set_status(&mut ui, "completed", "gb/Tetris (World).gb");
+        lens_walk_to(&mut ui, "Status");
+        // Playing now: only the Sega CD game, which has no family.
+        ui.send("right\ndown\na\nleft");
+        ui.wait_frame(|f| lens_picks(f) == "Playing now");
+        let names = |ui: &mut Driver| lens_rows(&nav_record(ui), true).0.into_iter().map(|r| r.1).collect::<Vec<_>>();
+        let before = names(&mut ui);
+        let row = |names: &[String], name: &str| names.iter().position(|n| n == name);
+        let status = row(&before, "Status").unwrap();
+        assert!(row(&before, "Family").is_none_or(|f| f > status), "{before:?}");
+        let below = before[status + 1].clone();
+        for order in FINGER_AND_INDEX {
+            set_status(&mut ui, "not_started", "gb/Tetris (World).gb");
+            assert_eq!(names(&mut ui), before);
+            let at = lens_place(&mut ui, &below, true);
+            finger_without_index(&mut ui, order, &at);
+            assert_eq!(lens_stands(&mut ui), ("Playing now".into(), below.clone(), false), "{order}: a tap");
+            ui.send("up");
+            assert_eq!(lens_stands(&mut ui), ("Playing now".into(), "Status".into(), false));
+            let change = status_line(&ui, "playing", "gb/Tetris (World).gb");
+            finger_steps(&mut ui, order, &at, &[("index", &change)]);
+            assert_eq!(lens_stands(&mut ui), ("Playing now".into(), "Status".into(), false), "{order}");
+            // (The list scrolls with its selection: what came above it may be out of sight.)
+            let after = names(&mut ui);
+            assert_ne!(after, before, "the facets changed places");
+            assert_ne!(after.get(status + 1), Some(&below), "another one under the finger");
+        }
+        let at = lens_place(&mut ui, &below, true);
+        ui.send(&format!("tap {at}"));
+        assert_eq!(lens_stands(&mut ui), ("Playing now".into(), below, false));
+    }
+
+    /// The index changes while SELECT's orders or X's keyboard is over the Lens: back on it, the selection stands where it
+    /// shows, and a button that does nothing there is silent.
+    #[test]
+    fn the_lens_stands_where_it_shows_after_an_index_made_under_its_sheet() {
+        for (name, open, back) in [("order", "select", "b"), ("chosen", "select", "down\na"), ("saved", "x", "start")] {
+            let mut ui = lens_on_sega_cd(&format!("lens-back-{name}"));
+            lens_walk_to(&mut ui, "Status");
+            ui.send("right");
+            assert_eq!(lens_stands(&mut ui).1, "Not started");
+            ui.send(open);
+            ui.wait(|d| !status_of(d).contains("\tplace=curator:Lens\t"));
+            // "Not started" goes from the first row to the second.
+            set_status(&mut ui, "playing", CD);
+            ui.send(back);
+            ui.wait(|d| status_of(d).contains("\tplace=curator:Lens\t"));
+            assert_eq!(lens_stands(&mut ui).1, "Not started", "{name}");
+            sounds(&mut ui);
+            // Right among the values does nothing.
+            ui.send("right");
+            assert_eq!(sounds(&mut ui), Vec::<String>::new(), "{name}");
+            assert_eq!(lens_stands(&mut ui).1, "Not started", "{name}");
+            ui.send("up");
+            assert_eq!(sounds(&mut ui), ["sound:Nav"], "{name}");
+            assert_eq!(lens_stands(&mut ui).1, "Playing now", "{name}");
+        }
+    }
+
+    /// The driver's finger keeps its own time: with the host slower than a tap may last (`TAP_MAX`) it is still a tap, and one
+    /// that stays longer by its clock is none.
+    #[test]
+    fn the_driver_s_finger_is_a_tap_by_its_own_clock() {
+        let mut ui = lens_on_sega_cd("lens-finger-clock");
+        lens_walk_to(&mut ui, "Status");
+        ui.send("right");
+        let at = lens_place(&mut ui, "Playing now", false);
+        assert_eq!(lens_stands(&mut ui).1, "Not started");
+        let long = pocket_ui::touch::TAP_MAX + Duration::from_millis(1);
+        ui.send(&format!("finger down {at} 0\nfinger up {at} {}", long.as_millis()));
+        assert_eq!(lens_stands(&mut ui).1, "Not started", "a finger that rests");
+        finger_steps(&mut ui, "down paint", &at, &[]);
+        std::thread::sleep(long * 2);
+        finger_steps(&mut ui, "up", &at, &[]);
+        assert_eq!(lens_stands(&mut ui).1, "Playing now", "a tap on a slow host");
+    }
+
+    /// The middle of `text` where the frame shows it now, for the driver's finger.
+    fn text_place(ui: &mut Driver, text: &str) -> String {
+        let record = nav_record(ui);
+        let place = record.lines().filter(|l| !l.starts_with('@')).find_map(|l| {
+            let v: Vec<&str> = l.splitn(5, '\t').collect();
+            let n: Vec<f32> = v.iter().take(4).filter_map(|x| x.parse().ok()).collect();
+            let &[x0, y0, x1, y1] = &n[..] else { return None };
+            (v.get(4) == Some(&text)).then(|| format!("{:.4} {:.4}", (x0 + x1) / 2.0 / 1240.0, (y0 + y1) / 2.0 / 1080.0))
+        });
+        place.unwrap_or_else(|| panic!("no {text}:\n{record}"))
+    }
+
+    /// What the sheet or the keyboard over the Lens shows, with its focus; not the notices over it, which come and go by
+    /// themselves (a tip in the strip at the top, the shelf saved just before).
+    fn sheet_stands(ui: &mut Driver) -> Vec<String> {
+        let notice = |l: &str| l.contains("Saved “") || l.split('\t').nth(3).and_then(|y1| y1.parse::<f32>().ok()).is_some_and(|y1| y1 < 100.0);
+        nav_record(ui).lines().filter(|l| !l.starts_with('@') && !notice(l)).map(String::from).collect()
+    }
+
+    /// A finger goes down on the Lens or on what SELECT and X open over it, buttons change between the two, and it goes up on
+    /// the other one: it picks nothing on either, also when a new index moved the Lens's rows meanwhile, and also when the
+    /// whole tap comes before the other one is painted. The next tap counts again on both.
+    #[test]
+    fn a_finger_picks_nothing_when_the_lens_and_its_sheet_change_places_under_it() {
+        // What opens it, what leaves it, a place on it that a tap changes something at.
+        for (name, open, back, on_it) in [("order", "select", "b", "Most played first"), ("name", "x", "start", "g")] {
+            let mut ui = lens_on_sega_cd(&format!("lens-finger-{name}"));
+            lens_walk_to(&mut ui, "Status");
+            ui.send("right");
+            let here = |ui: &Driver| status_of(ui).contains("\tplace=curator:Lens\t");
+            // Once there and back: X saves the shelf, and the Lens goes on as that shelf's from here on.
+            ui.send(open);
+            ui.wait(|d| !here(d));
+            let sheet_at = text_place(&mut ui, on_it);
+            ui.send(back);
+            ui.wait(|d| here(d));
+
+            let playing = status_line(&ui, "playing", CD);
+            let others = [("open", open), ("back", back), ("index", playing.as_str())];
+            // Up again on the Lens.
+            for steps in [
+                "down open index back paint up",
+                "down open paint index back paint up",
+                "down open index paint back up",
+                "open down index back paint up",
+                "open paint down index back paint up",
+                "open paint index back down up",
+            ] {
+                set_status(&mut ui, "not_started", CD);
+                let row = lens_place(&mut ui, "Playing now", false);
+                for at in [&row, &sheet_at] {
+                    set_status(&mut ui, "not_started", CD);
+                    assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Not started".into(), true));
+                    finger_steps(&mut ui, steps, at, &others);
+                    assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Not started".into(), true), "{name}, {steps}, at {at}");
+                    assert!(here(&ui), "{name}, {steps}, at {at}");
+                }
+            }
+            // Up on the sheet or the keyboard: it stands as it opened.
+            set_status(&mut ui, "not_started", CD);
+            let row = lens_place(&mut ui, "Playing now", false);
+            ui.send(open);
+            ui.wait(|d| !here(d));
+            let sheet = sheet_stands(&mut ui);
+            ui.send(back);
+            ui.wait(|d| here(d));
+            for steps in ["down open paint up", "down open up", "open down up"] {
+                for at in [&row, &sheet_at] {
+                    finger_steps(&mut ui, steps, at, &others);
+                    assert_eq!(sheet_stands(&mut ui), sheet, "{name}, {steps}, at {at}");
+                    ui.send(back);
+                    ui.wait(|d| here(d));
+                    assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Not started".into(), true), "{name}, {steps}, at {at}");
+                }
+            }
+            // The next tap counts on both, once each is painted.
+            finger_steps(&mut ui, "open paint down up", &sheet_at, &others);
+            assert_ne!(sheet_stands(&mut ui), sheet, "{name}: a tap on it");
+            ui.send(back);
+            ui.wait(|d| here(d));
+            finger_steps(&mut ui, "paint down up", &row, &others);
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD".into(), "Playing now".into(), true), "{name}");
+            finger_steps(&mut ui, "down up", &row, &others);
+            assert_eq!(lens_stands(&mut ui), ("Mega-CD · playing now".into(), "Playing now".into(), true), "{name}");
+        }
+    }
+
     /// The driver's `POCKETUI_POWEROFF_CMD`: records immediately whether `run-game.quit` already existed at the moment
     /// poweroff was invoked (into `power.quit-before`, before any delay so the write guard can never hide an early
     /// poweroff), then creates `power.log` and writes its line 0.2 s later so any test reading `power.log` before a
@@ -4418,6 +4771,65 @@ esac
         assert!(requests.contains("/api/saves/9/content?device_id=dev-a"), "{requests}");
     }
 
+    /// The start's look for newer saves begins by itself once RomM's state was read: Home paints and answers before that,
+    /// and nothing is asked of the server.
+    #[test]
+    fn the_start_syncs_waiting_romm_saves_once_romm_was_read() {
+        let mut d = Driver::start("romm-start-wake", true, move |tmp, cmd| {
+            let data = tmp.join("data");
+            std::fs::write(data.join("curator.json"), r#"{"lens":false}"#).unwrap();
+            let romm = data.join("romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam","saves":true}"#).unwrap();
+            std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            std::fs::write(
+                romm.join("catalog.json"),
+                r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":7,"system":"gb","file":"Homebrew Racer.gb","name":"Homebrew Racer","size":9}]}"#,
+            )
+            .unwrap();
+            pocket_ui::romm_saves::update_book(&data, |b| b.games.entry(7).or_default().waiting = true);
+            for (rel, bytes) in [("gb/Homebrew Racer.gb", "RACER-ROM"), ("saves/gb/Homebrew Racer.srm", "earned offline")] {
+                std::fs::create_dir_all(tmp.join(rel).parent().unwrap()).unwrap();
+                std::fs::write(tmp.join(rel), bytes).unwrap();
+            }
+            std::fs::create_dir_all(tmp.join("go")).unwrap();
+            for f in ["achievements", "bluetooth", "sync", "tailscale", "web", "owned"] {
+                std::fs::write(tmp.join("go").join(f), "").unwrap();
+            }
+            std::fs::create_dir_all(tmp.join("bin")).unwrap();
+            // A RomM without a save of the game.
+            let script = r#"#!/bin/sh
+req=$(cat)
+printf '%s\n--\n' "$req" >> "$0.requests"
+case "$req" in
+*'form = '*) printf '{"id": 10}\n200' ;;
+*'/api/saves?rom_id=7'*) printf '[]\n200' ;;
+*'/api/roms/7'*) printf '{"id":7,"fs_name":"Homebrew Racer.gb"}\n200' ;;
+*) printf '{}\n404' ;;
+esac
+"#;
+            executable(&tmp.join("bin/curl"), script);
+            cmd.env("PATH", format!("{}:{}", tmp.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_TEST_LATER", format!("until:{}", tmp.join("go").display()))
+                .env("POCKET_CORE_SAVE_DIR", tmp.join("saves"))
+                .env("POCKETUI_STATES", tmp.join("states"));
+        });
+        d.sees("Game Boy");
+        for keys in ["right", "left"] {
+            d.send(keys);
+            d.frame();
+        }
+        let requests = d.card.tmp.join("bin/curl.requests");
+        assert!(!requests.exists(), "nothing before RomM was read: {}", d.log());
+        std::fs::write(d.card.tmp.join("go/romm"), "").unwrap();
+        d.wait(|d| {
+            d.frame();
+            d.log().contains("romm: save of Homebrew Racer.srm (game 7)")
+        });
+        let asked = std::fs::read_to_string(&requests).unwrap();
+        assert!(asked.contains("form = ") && asked.contains("rom_id=7"), "the waiting save goes up: {asked}");
+    }
+
     /// RomM save sync at a game's very first start on this Pocket (kubrick89, 0.9.0): the game isn't on the card yet, so the
     /// start downloads it, and the save another Pocket left on RomM must come down before the game starts, as on every
     /// later start. RomM's checksum of the file is not the file's own here (a zipped game's is of the ROM inside), so only
@@ -4741,6 +5153,282 @@ raise SystemExit(1)
             let requested = log.lines().filter(|l| l.starts_with("launch ") && l.contains("(emulator")).nth(if retry { 2 } else { 1 }).unwrap();
             assert!(requested.contains("(emulator pocket-core"), "{requested}");
         }
+    }
+
+    /// A pocket-core game on `system`: "pcengine", whose core doesn't hand over, "gb", whose core does, or "snes" with HD Mode 7, played by a stand-in that answers on the real pipe
+    /// and the real command FIFO. On Quit it does what `mode` says: `closed` (the line, then it lives until `let-go`),
+    /// `hang` (the line, then it ignores SIGTERM), `killed` (SIGKILL before the line). With `by-itself` in the card's
+    /// folder it closes without any Quit. Every start notes its pid, and whether the one before was still there.
+    fn closing_game(name: &str, mode: &str, system: &str) -> Driver {
+        let title = match system { "gb" => "Game Boy", "snes" => "Super Nintendo", _ => "PC Engine" };
+        let mut d = Driver::start(name, true, |tmp, cmd| {
+            std::fs::write(tmp.join("es_systems.cfg"), "<?xml version=\"1.0\"?>\n<systemList>\n</systemList>").unwrap();
+            let _ = std::fs::remove_dir_all(tmp.join(system));
+            if system == "snes" {
+                add_system(tmp, system, title, ".sfc", &["Test game.sfc", "Zebra game.sfc"]);
+                let cores = tmp.join("cores");
+                std::fs::create_dir_all(&cores).unwrap();
+                std::fs::write(cores.join("bsnes_hd_beta_libretro.so"), "x").unwrap();
+                std::fs::create_dir_all(tmp.join("data/game-settings")).unwrap();
+                std::fs::write(tmp.join("data/game-settings/snes.json"), r#"{"mode7":"hd"}"#).unwrap();
+                cmd.env("POCKETUI_DEVICE", "miniv2").env("POCKETUI_CORES", cores);
+            } else {
+                add_system(tmp, system, title, ".rom", if system == "gb" { &["Test game.rom", "Zebra game.rom"] } else { &["Test game.rom"] });
+            }
+            std::fs::write(tmp.join("host"), "").unwrap();
+            std::fs::write(tmp.join("mode"), mode).unwrap();
+            if system == "gb" {
+                // Settings > Continue where I quit off: Quit leaves the moment out (`quit nosave`), so this core closes too.
+                std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"shelf","motion":"off","art":"off","forget_where_quit":true}"#).unwrap();
+            }
+            std::fs::write(tmp.join("data/controls-card-seen"), format!("{system}\n")).unwrap();
+            cmd.env("POCKETUI_HOST_BIN", tmp.join("host")).env("POCKETUI_STATES", tmp.join("states"))
+                .env("POCKET_CORE_TEST", "1").env("TMPDIR", tmp).env("POCKETUI_TRACE", tmp.join("trace"));
+            executable(&tmp.join("run-game"), r#"#!/usr/bin/env python3
+import os, pathlib, select, signal, sys, time
+d = pathlib.Path(__file__).parent
+starts = d / 'starts'
+before = starts.read_text().split() if starts.exists() else []
+def alive(pid):
+    try: return open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[0] != 'Z'
+    except OSError: return False
+if any(alive(p) for p in before): (d / 'overlapped').touch()
+mode = (d / 'mode').read_text()
+save = pathlib.Path(sys.argv[1]).with_suffix('.srm')
+if before and save.exists(): (d / 'resumed').write_bytes(save.read_bytes())
+if mode in ('hang', 'early'): signal.signal(signal.SIGTERM, lambda *_: (d / 'term').touch())
+fifo = d / 'pocket-core.cmd'
+if not fifo.exists(): os.mkfifo(fifo)
+cmds = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+pipe = int(os.environ['POCKET_HANDOFF_FD'])
+say = lambda line: os.write(pipe, line.encode() + b'\n')
+for line in ('starting', 'presenting', 'frame'): say(line)
+with starts.open('a') as f: f.write(f'{os.getpid()}\n')
+end = time.monotonic() + 120
+def closed():
+    receipt = d / 'pocket-core.exit'
+    marker = d / 'pocket-core.saving'
+    if mode == 'early':
+        start = pathlib.Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+        marker.write_text(f'{os.getpid()} {start}')
+        # Even a plausible receipt cannot release a writer that is still active.
+        receipt.write_text(f'{os.getpgrp()} saved - ended\n')
+    elif mode == 'missing':
+        pass
+    elif mode in ('failed', 'alive', 'foreign'):
+        receipt.write_text({'failed': f'{os.getpgrp()} failed full ended\n',
+                            'alive': f'{os.getpgrp()} saved - alive\n',
+                            'foreign': f'{os.getpgrp()+1} saved - ended\n'}[mode])
+    else:
+        if mode == 'hang': save.write_bytes(b'last good save')
+        receipt.write_text(f'{os.getpgrp()} saved - ended\n')
+    say('closed'); os.close(pipe)
+    (d / 'said').touch()
+    while time.monotonic() < end and (mode == 'hang' or not (d / 'let-go').exists()): time.sleep(0.01)
+    if mode == 'early':
+        save.write_bytes(b'completed after closed')
+        marker.unlink()
+        receipt.write_text(f'{os.getpgrp()} saved - ended\n')
+    os._exit(0)
+while time.monotonic() < end:
+    if (d / 'by-itself').exists(): closed()
+    if not select.select([cmds], [], [], 0.02)[0]: continue
+    for line in os.read(cmds, 4096).decode().splitlines():
+        if line == 'pause': say('paused')
+        if line.startswith('quit'):
+            with (d / 'quits').open('a') as f: f.write(line + '\n')
+            if mode == 'killed': os.kill(os.getpid(), signal.SIGKILL)
+            closed()
+"#);
+        });
+        d.sees(title);
+        d.send("a");
+        d.sees("Test game");
+        d.send("a");
+        d.wait(|d| starts_of(d).len() == 1);
+        // Long enough for a session that counts seconds.
+        std::thread::sleep(Duration::from_millis(1300));
+        d
+    }
+
+    fn starts_of(d: &Driver) -> Vec<i32> {
+        std::fs::read_to_string(d.card.tmp.join("starts")).unwrap_or_default().split_inclusive('\n').filter_map(|l| l.strip_suffix('\n')?.parse().ok()).collect()
+    }
+
+    fn lives(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| !r.trim_start().starts_with('Z')))
+    }
+
+    /// Quit in the pause menu.
+    fn quit_the_game(d: &mut Driver) {
+        d.send("home");
+        d.sees("Continue");
+        d.send("up\na");
+    }
+
+    /// What the game's session came to: the ends pocket-ui handled, its time in the recent games and in the library.
+    fn session_of(d: &Driver) -> (usize, Vec<u64>, String) {
+        let library = std::fs::read_to_string(d.card.tmp.join("data/library.json")).unwrap_or_default();
+        (d.log().matches("game exited after").count(), pocket_ui::recents::Recents::load(&d.card.tmp.join("data")).list.iter().map(|r| r.play_secs).collect(), library)
+    }
+
+    /// A core that doesn't hand over (armGBA on the Brick, every 3D core) held the shelf back until the kernel had ended its
+    /// process, 77 to 111 ms after everything was closed. The shelf is back on `closed`, with the process still there; the
+    /// game counts once, also when the process ends; and the same game doesn't start before that.
+    #[test]
+    fn the_shelf_is_back_once_the_game_has_closed_and_the_same_game_waits_for_its_process() {
+        let mut d = closing_game("closed-shelf", "closed", "pcengine");
+        quit_the_game(&mut d);
+        let shelf = d.wait_frame(|f| f.contains("Test game") && !f.contains("Continue") && !f.contains("Quit"));
+        assert!(!shelf.contains("closed before its save"), "{shelf}");
+        let old = starts_of(&d)[0];
+        assert!(lives(old), "the shelf came back before the process ended\n{}", d.log());
+        assert_eq!(std::fs::read_to_string(d.card.tmp.join("quits")).unwrap(), "quit\n", "this core gets no hand-over");
+        d.wait(|d| { let (ends, recents, library) = session_of(d); ends == 1 && recents.len() == 1 && library.contains("secs") });
+        let counted = session_of(&d);
+        assert!(counted.1[0] >= 1, "{counted:?}");
+        // The same game again, with the old process still there: asked for, not started.
+        d.send("a");
+        d.wait(|d| std::fs::read_to_string(d.card.tmp.join("trace")).unwrap_or_default().matches("launch preparation queued").count() == 2);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(starts_of(&d).len(), 1, "the same game waits for the old process\n{}", d.log());
+        assert!(lives(old));
+        std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+        d.wait(|d| starts_of(d).len() == 2);
+        assert!(!d.card.tmp.join("overlapped").exists(), "two processes on the same saves");
+        d.wait(|d| d.log().contains("old game's process ended"));
+        assert_eq!(session_of(&d), counted, "the process's own end counts nothing again\n{}", d.log());
+    }
+
+    /// After `closed` the process is still watched: one that never ends is stopped as after any Quit, and that is no second
+    /// end of the game.
+    #[test]
+    fn a_game_that_hangs_after_it_closed_is_stopped_and_counts_once() {
+        let mut d = closing_game("closed-hang", "hang", "pcengine");
+        quit_the_game(&mut d);
+        d.wait_frame(|f| f.contains("Test game") && !f.contains("Continue") && !f.contains("Quit"));
+        let old = starts_of(&d)[0];
+        assert!(lives(old), "the shelf came back before the process ended\n{}", d.log());
+        d.wait(|d| { let (ends, recents, library) = session_of(d); ends == 1 && recents.len() == 1 && library.contains("secs") });
+        let counted = session_of(&d);
+        d.wait(|_| !lives(old));
+        assert!(d.card.tmp.join("term").exists(), "SIGTERM first, then SIGKILL\n{}", d.log());
+        d.wait(|d| d.log().contains("old game's process ended"));
+        let shelf = d.frame();
+        assert!(shelf.contains("Test game") && !shelf.contains("didn't start"), "{shelf}");
+        assert_eq!(session_of(&d), counted, "{}", d.log());
+    }
+
+    #[test]
+    fn relaunch_after_a_hung_quit_reads_the_whole_save_after_the_old_process_ends() {
+        let mut d = closing_game("closed-relaunch", "hang", "pcengine");
+        quit_the_game(&mut d);
+        d.wait_frame(|f| f.contains("Test game") && !f.contains("Continue") && !f.contains("Quit"));
+        let old = starts_of(&d)[0];
+        assert!(lives(old));
+        d.send("a");
+        d.wait(|d| starts_of(d).len() == 2);
+        assert!(!lives(old) && !d.card.tmp.join("overlapped").exists(), "parallel save access\n{}", d.log());
+        assert_eq!(std::fs::read(d.card.tmp.join("resumed")).unwrap(), b"last good save");
+        assert_eq!(std::fs::read(d.card.tmp.join("pcengine/Test game.srm")).unwrap(), b"last good save");
+        d.wait(|d| d.log().contains("old game's process ended"));
+        assert_eq!(session_of(&d).0, 1);
+    }
+
+    #[test]
+    fn closed_requires_a_successful_final_receipt_for_this_game() {
+        for mode in ["missing", "failed", "alive", "foreign"] {
+            let mut d = closing_game(&format!("closed-{mode}"), mode, "pcengine");
+            quit_the_game(&mut d);
+            d.wait(|d| d.card.tmp.join("said").exists());
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(session_of(&d).0, 0, "{mode}: {}", d.log());
+            std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+            d.wait(|d| session_of(d).0 == 1);
+            assert!(!d.log().contains("hand-over received (closed)"), "{mode}: {}", d.log());
+        }
+    }
+
+    #[test]
+    fn premature_closed_keeps_the_writer_alive_past_both_quit_deadlines() {
+        let mut d = closing_game("early-closed", "early", "pcengine");
+        quit_the_game(&mut d);
+        d.wait(|d| d.card.tmp.join("said").exists());
+        let old = starts_of(&d)[0];
+        std::thread::sleep(pocket_ui::quit::WINDOW_GRACE + pocket_ui::quit::KILL_AFTER + Duration::from_secs(1));
+        assert_eq!(session_of(&d).0, 0, "still writing the save\n{}", d.log());
+        assert!(lives(old) && !d.card.tmp.join("term").exists(), "writer interrupted\n{}", d.log());
+        std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+        d.wait(|d| session_of(d).0 == 1);
+        assert_eq!(std::fs::read(d.card.tmp.join("pcengine/Test game.srm")).unwrap(), b"completed after closed");
+    }
+
+    #[test]
+    fn changing_mode7_does_not_let_another_game_overlap_the_running_hd_core() {
+        let mut d = closing_game("closed-mode7", "closed", "snes");
+        // The next launch will use Snes9x. The current game is still using bsnes-hd.
+        std::fs::write(d.card.tmp.join("data/game-settings/snes.json"), r#"{"mode7":"original"}"#).unwrap();
+        quit_the_game(&mut d);
+        d.wait_frame(|f| f.contains("Test game") && !f.contains("Continue") && !f.contains("Quit"));
+        assert_eq!(std::fs::read_to_string(d.card.tmp.join("quits")).unwrap(), "quit\n", "{}", d.log());
+        d.send("right");
+        d.sees("Zebra game");
+        d.send("a");
+        d.wait(|d| std::fs::read_to_string(d.card.tmp.join("trace")).unwrap_or_default().matches("launch preparation queued").count() == 2);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(starts_of(&d).len(), 1);
+        std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+        d.wait(|d| starts_of(d).len() == 2);
+        assert!(!d.card.tmp.join("overlapped").exists(), "the HD core must finish first");
+    }
+
+    /// Quit without saving the moment, then another game at once: this core may still end beside it, and its end is not the
+    /// new game's.
+    #[test]
+    fn the_end_of_a_closed_game_never_ends_the_next_one() {
+        let mut d = closing_game("closed-next", "closed", "gb");
+        quit_the_game(&mut d);
+        d.wait_frame(|f| f.contains("Test game") && !f.contains("Continue") && !f.contains("Quit"));
+        assert_eq!(std::fs::read_to_string(d.card.tmp.join("quits")).unwrap(), "quit nosave\n");
+        let old = starts_of(&d)[0];
+        assert!(lives(old), "the shelf came back before the process ended\n{}", d.log());
+        d.send("right");
+        d.sees("Zebra game");
+        d.send("a");
+        d.wait(|d| starts_of(d).len() == 2);
+        assert!(d.card.tmp.join("overlapped").exists(), "both processes at once");
+        let next = starts_of(&d)[1];
+        d.wait(|d| session_of(d).0 == 1);
+        std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+        d.wait(|d| !lives(old) && d.log().contains("old game's process ended"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(lives(next));
+        assert_eq!(session_of(&d).0, 1, "one game has ended, the other plays on\n{}", d.log());
+        d.send("home");
+        let menu = d.sees("Continue");
+        assert!(menu.contains("Zebra game"), "the pause menu of the game that runs: {menu}");
+    }
+
+    /// `closed` from a game nobody asked to quit (SELECT + START in the game) and a game killed before the line: both end with
+    /// their process, once.
+    #[test]
+    fn a_game_we_did_not_quit_or_that_died_before_its_line_ends_with_its_process() {
+        let mut d = closing_game("closed-unasked", "closed", "pcengine");
+        std::fs::write(d.card.tmp.join("by-itself"), "").unwrap();
+        d.wait(|d| d.card.tmp.join("said").exists());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(lives(starts_of(&d)[0]));
+        assert_eq!(session_of(&d).0, 0, "not our Quit: the game runs until its process ends\n{}", d.log());
+        std::fs::write(d.card.tmp.join("let-go"), "").unwrap();
+        d.wait(|d| session_of(d).0 == 1);
+        assert!(!d.log().contains("hand-over received"), "{}", d.log());
+
+        let mut d = closing_game("closed-killed", "killed", "pcengine");
+        quit_the_game(&mut d);
+        d.wait(|d| session_of(d).0 == 1);
+        assert!(!lives(starts_of(&d)[0]) && !d.log().contains("hand-over received"), "{}", d.log());
+        d.wait_frame(|f| f.contains("Test game") && !f.contains("Quit"));
+        assert_eq!(session_of(&d).0, 1);
     }
 
     /// New-player walk 2026-11-02: HOME did nothing in Settings. It now leaves for Home from the plain pages, and keeps
@@ -8069,6 +8757,597 @@ raise SystemExit(1)
         ui.send("up");
         let home = ui.sees("Just Play");
         assert!(home.contains("Less browsing. More playing."), "Just Play without the Lens: {home}");
+    }
+
+    /// The Lens by itself on Home (`Prefs::lens_alone`): its line, which no other row has.
+    const LENS_LINE: &str = "Pick by mood, time or how you like to play";
+    /// Curator's start settings on a new Pocket, as its first start leaves them.
+    const NEW_POCKET: &str = r#"{"lens":true,"lens_row":true,"just_play":true,"echoes":false,"merge_versions":false}"#;
+
+    /// A card with a game played last, in `look`, with this `curator.json` (None: none).
+    fn lens_home(name: &str, look: &str, curator: Option<&str>) -> Driver {
+        Driver::start(name, true, |tmp, _| {
+            let game = tmp.join("gb/Tobu Tobu Girl (World).gb");
+            std::fs::write(tmp.join("data/recents.json"), serde_json::json!([{"system": "gb", "name": "Tobu Tobu Girl", "path": game, "last_played": 1_700_000_000, "play_secs": 600}]).to_string()).unwrap();
+            std::fs::write(tmp.join("data/settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"{look}"}}"#)).unwrap();
+            if let Some(json) = curator {
+                std::fs::write(tmp.join("data/curator.json"), json).unwrap();
+            }
+        })
+    }
+
+    fn curator_prefs(d: &Driver) -> pocket_ui::curator::prefs::Prefs {
+        pocket_ui::curator::prefs::Prefs::load(&d.card.tmp.join("data"))
+    }
+
+    fn lens_open(d: &Driver) -> bool {
+        status_of(d).contains("\tplace=curator:Lens\t")
+    }
+
+    /// The first start of a new Pocket and the starts after it show the same Home: the Lens by itself above Just Play, one A
+    /// away, and nothing of Curator the player did not switch on. The second start used to bring the Curator row, Similar
+    /// games and merged versions by itself.
+    #[test]
+    fn a_new_pocket_has_the_lens_on_home_and_the_next_start_changes_nothing() {
+        let mut ui = Driver::new("lens-new-pocket", false);
+        ui.sees("Welcome to your Pocket");
+        ui.first_start_to_games("Found ");
+        ui.send("a");
+        ui.sees("How your games stand");
+        ui.send("a");
+        ui.sees("How cozy should it be?");
+        ui.send("a");
+        ui.sees("Your 4 buttons");
+        ui.send("a");
+        ui.sees("Game Boy");
+        ui.wait(|d| settings_json(d)["onboarded"] == true);
+        for start in ["first", "second"] {
+            let home = ui.sees("Game Boy");
+            assert!(!home.contains(LENS_LINE), "{start} start: Home opens below the Lens: {home}");
+            // The Cabinet, as a new Pocket has it: up to the Continue shelf's Just Play, the Lens left of it.
+            ui.send("up");
+            ui.sees("Less browsing. More playing.");
+            ui.send("left");
+            let row = ui.sees(LENS_LINE);
+            assert!(!row.contains("Curator"), "{start} start: no Curator beside it: {row}");
+            ui.send("a");
+            ui.wait(|d| lens_open(d));
+            ui.send("b");
+            ui.sees(LENS_LINE);
+            let p = curator_prefs(&ui);
+            assert!(p.lens_alone() && p.just_play && !p.echoes && !p.merge_versions, "{start} start: {p:?}");
+            if start == "first" {
+                ui.restart(|_, _| {});
+            }
+        }
+    }
+
+    /// A Pocket set up by an older version that never saved a `curator.json` keeps its Curator row, and the Lens stays the
+    /// first thing in it: A, A. Never a second row for it.
+    #[test]
+    fn an_updated_pocket_keeps_its_curator_row_with_the_lens_first_in_it() {
+        let mut ui = lens_home("lens-updated", "split", None);
+        let home = ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+        assert!(!home.contains("Find a game"), "one way in, not two: {home}");
+        ui.wait(|d| d.log().contains("games, catalog"));
+        ui.send("up\nup\nup\na");
+        ui.wait(|d| status_of(d).contains("\tplace=shelf:Curator\t"));
+        ui.send("a");
+        ui.wait(|d| lens_open(d));
+        let p = curator_prefs(&ui);
+        assert!(p.echoes && p.merge_versions, "{p:?}");
+    }
+
+    /// Home still opens on the game played last with the Lens there, in the list looks and in the Cabinet, and Just Play stays
+    /// next to it.
+    #[test]
+    fn home_opens_on_continue_with_the_lens_beside_just_play() {
+        for look in ["shelf", "split", "cabinet"] {
+            let mut ui = lens_home(&format!("lens-focus-{look}"), look, Some(NEW_POCKET));
+            let back = if look == "cabinet" { "left" } else { "up" };
+            let home = ui.sees("Tobu Tobu Girl");
+            assert!(!home.contains(LENS_LINE) && !home.contains("Less browsing"), "{look}: opens on Continue: {home}");
+            ui.send(back);
+            ui.sees("Less browsing. More playing.");
+            ui.send(back);
+            ui.sees(LENS_LINE);
+            ui.send("a");
+            ui.wait(|d| lens_open(d));
+        }
+    }
+
+    /// Settings › Games › Curator › Lens & smart shelves off takes the Lens off Home, for good, and Home stays on its game.
+    #[test]
+    fn the_lens_switched_off_is_gone_from_home_and_stays_gone() {
+        let mut ui = lens_home("lens-off", "split", Some(NEW_POCKET));
+        ui.sees("Find a game");
+        ui.send("start");
+        ui.wait(|d| status_of(d).contains("place=settings:"));
+        for _ in 0..8 {
+            if ui.frame().contains("Box art & downloads") {
+                break;
+            }
+            ui.send("r1");
+        }
+        ui.sees("Box art & downloads");
+        // The Curator row, wherever it stands on the page: its line is under the list while it is chosen.
+        for _ in 0..20 {
+            if ui.frame().contains("Lens, smart shelves") {
+                break;
+            }
+            ui.send("down");
+        }
+        ui.send("a");
+        ui.sees("Just Play on Home");
+        ui.send("a");
+        ui.wait(|d| !curator_prefs(d).lens);
+        for _ in 0..4 {
+            if status_of(&ui).contains("place=shelf:") {
+                break;
+            }
+            ui.send("b");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let gone = |ui: &mut Driver| {
+            let home = ui.wait_frame(|t| t.contains("Tobu Tobu Girl") && t.contains("Just Play"));
+            assert!(!home.contains("Find a game") && !home.contains("Curator"), "{home}");
+            home
+        };
+        let home = gone(&mut ui);
+        assert!(home.contains("Continue") || home.contains("played"), "still on the game played last: {home}");
+        ui.restart(|_, _| {});
+        gone(&mut ui);
+        assert!(!curator_prefs(&ui).lens && curator_prefs(&ui).just_play);
+    }
+
+    /// A `curator.json` with the Lens off, whatever wrote it, never gets the new row.
+    #[test]
+    fn a_saved_lens_off_never_shows_the_lens_on_home() {
+        for (n, json) in [r#"{"lens":false}"#, r#"{"lens":false,"just_play":true}"#, r#"{"lens":false,"lens_row":true,"just_play":true}"#].iter().enumerate() {
+            let mut ui = lens_home(&format!("lens-saved-off-{n}"), "split", Some(json));
+            let home = ui.sees("Tobu Tobu Girl");
+            assert!(!home.contains("Find a game") && !home.contains("Curator"), "{json}: {home}");
+        }
+    }
+
+    /// The first smart shelf saved from Home's Lens: the Curator row takes the Lens's place, B lands on it, and the shelf stands
+    /// on Home. The next start is the same.
+    #[test]
+    fn the_first_smart_shelf_puts_the_curator_row_in_the_place_of_the_lens() {
+        let mut ui = lens_home("lens-first-shelf", "split", Some(NEW_POCKET));
+        ui.sees("Find a game");
+        ui.wait(|d| d.log().contains("games, catalog"));
+        ui.send("up\nup");
+        ui.sees(LENS_LINE);
+        ui.send("a");
+        ui.wait(|d| lens_open(d));
+        ui.send("right\na\nx");
+        ui.sees("Name the shelf");
+        ui.send("start");
+        ui.wait(|d| curator_prefs(d).shelves.len() == 1);
+        ui.wait(|d| lens_open(d));
+        ui.send("b");
+        let shelf = curator_prefs(&ui).shelves[0].name.clone();
+        let home = ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+        assert!(!home.contains("Find a game") && home.contains(&shelf), "{shelf} on Home: {home}");
+        ui.send("a");
+        ui.wait(|d| status_of(d).contains("\tplace=shelf:Curator\t"));
+        ui.restart(|_, _| {});
+        let home = ui.wait_frame(|t| t.contains("Curator") && t.contains(&shelf));
+        assert!(!home.contains("Find a game"), "{home}");
+    }
+
+    /// Alpha, Beta and Gamma: every game, the Game Boy's, the Sega CD's.
+    const THREE_SHELVES: &str = r#"{"lens":true,"just_play":true,"echoes":true,"merge_versions":false,"shelves":[
+        {"name":"Alpha","lens":{"picks":{}},"pinned":true},
+        {"name":"Beta","lens":{"picks":{"system":["gb"]}},"pinned":true},
+        {"name":"Gamma","lens":{"picks":{"system":["segacd"]}},"pinned":true}]}"#;
+
+    fn at_place(d: &Driver, place: &str) -> bool {
+        status_of(d).contains(&format!("\tplace={place}\t"))
+    }
+
+    /// The smart shelves on the card: each one's name and filters.
+    fn shelves_on_card(d: &Driver) -> Vec<(String, String)> {
+        curator_prefs(d).shelves.into_iter().map(|s| (s.name, serde_json::to_string(&s.lens.picks).unwrap())).collect()
+    }
+
+    /// From Home to Curator's list: its row is the first (Up stops there).
+    fn open_curator(d: &mut Driver) {
+        d.send("up\nup\nup\nup\nup\nup\na");
+        d.wait(|d| at_place(d, "shelf:Curator"));
+    }
+
+    /// Presses `key` until the frame has `line` in it.
+    fn press_until(d: &mut Driver, key: &str, line: &str) {
+        for _ in 0..24 {
+            if d.frame().contains(line) {
+                return;
+            }
+            d.send(key);
+        }
+        panic!("no {line:?} after 24 times {key}: {}", d.frame());
+    }
+
+    /// From Home to Settings › Help & tools › How you like to play.
+    fn open_the_profiles(d: &mut Driver) {
+        d.send("start");
+        d.wait(|d| status_of(d).contains("place=settings:"));
+        press_until(d, "l1", "How you like to play");
+        d.send("down\ndown\ndown\na");
+        d.sees("Clean shelf, ready out of the box.");
+    }
+
+    /// The shelf taken on that page, and back on Home.
+    fn take_the_shelf_profile(d: &mut Driver) {
+        d.send("up\nup\nup\na");
+        d.wait(|d| !curator_prefs(d).echoes);
+        for _ in 0..6 {
+            d.frame();
+            if at_place(d, "shelf:Home") {
+                return;
+            }
+            d.send("b");
+        }
+        panic!("not back on Home: {}", status_of(d));
+    }
+
+    /// "The shelf" taken again over a Pocket with a smart shelf, then its last smart shelf deleted, here or in the browser, in
+    /// the same run or the next: the Curator row stays, for good. It used to go, with the Lens by itself in its place.
+    #[test]
+    fn the_shelf_profile_and_the_last_shelf_deleted_leave_the_curator_row() {
+        for (web, restart) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{}{}", if web { "web" } else { "here" }, if restart { "-restart" } else { "" });
+            let mut ui = lens_home(&format!("profile-{case}"), "split", Some(&NEW_POCKET.replace(r#""echoes":false"#, r#""echoes":true"#)));
+            ui.sees("Find a game");
+            ui.wait(|d| d.log().contains("games, catalog"));
+            ui.send("up\nup");
+            ui.sees(LENS_LINE);
+            ui.send("a");
+            ui.wait(|d| lens_open(d));
+            ui.send("right\na\nx");
+            ui.sees("Name the shelf");
+            ui.send("start");
+            ui.wait(|d| curator_prefs(d).shelves.len() == 1);
+            ui.wait(|d| lens_open(d));
+            ui.send("b");
+            ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+            open_the_profiles(&mut ui);
+            take_the_shelf_profile(&mut ui);
+            let kept = |ui: &mut Driver, when: &str| {
+                let home = ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+                assert!(!home.contains("Find a game"), "{case}, {when}: {home}");
+            };
+            kept(&mut ui, "after the profile");
+            if restart {
+                ui.restart(|_, _| {});
+                kept(&mut ui, "after the profile, started again");
+                ui.wait(|d| d.log().contains("games, catalog"));
+            }
+            let name = curator_prefs(&ui).shelves[0].name.clone();
+            if web {
+                ui.send(&format!("page web-shelf-gone:0:{name}"));
+            } else {
+                open_curator(&mut ui);
+                ui.send("down\nx");
+                ui.sees("Change the filters");
+                press_until_deleted(&mut ui);
+            }
+            ui.wait(|d| curator_prefs(d).shelves.is_empty());
+            if !web {
+                ui.send("b");
+                ui.wait(|d| { d.frame(); at_place(d, "shelf:Home") });
+            }
+            kept(&mut ui, "the last shelf deleted");
+            let p = curator_prefs(&ui);
+            assert!(p.lens && !p.lens_alone(), "{case}: {p:?}");
+            ui.restart(|_, _| {});
+            kept(&mut ui, "started again without a shelf");
+        }
+    }
+
+    /// A shelf deleted in the browser while the profiles are open stays deleted: a profile sets switches, never the shelves.
+    #[test]
+    fn a_profile_brings_no_shelf_back_that_the_browser_deleted_meanwhile() {
+        let mut ui = lens_home("profile-web-gone", "split", Some(THREE_SHELVES));
+        ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+        let was = shelves_on_card(&ui);
+        open_the_profiles(&mut ui);
+        ui.send("page web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        take_the_shelf_profile(&mut ui);
+        assert_eq!(shelves_on_card(&ui), was[1..]);
+        let home = ui.wait_frame(|t| t.contains("Curator") && t.contains("Beta"));
+        assert!(!home.contains("Alpha"), "{home}");
+    }
+
+    /// The card refuses what the browser changed: the browser hears it, and the Pocket shows its shelves as they are saved.
+    #[test]
+    fn a_shelf_deleted_in_the_browser_stays_when_the_card_refuses_it() {
+        let mut ui = lens_home("web-gone-refused", "split", Some(THREE_SHELVES));
+        ui.wait_frame(|t| t.contains("Alpha") && t.contains("Tobu Tobu Girl"));
+        let file = ui.card.tmp.join("data/curator.json");
+        std::fs::rename(&file, ui.card.tmp.join("kept.json")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("note"), "mine").unwrap();
+        ui.send("page web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: "));
+        assert!(ui.log().contains("test web edit: Err("), "{}", ui.log());
+        for name in ["Alpha", "Beta", "Gamma"] {
+            ui.sees(name);
+        }
+        // The card works again: the same edit goes through.
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::rename(ui.card.tmp.join("kept.json"), &file).unwrap();
+        ui.send("page web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        ui.wait_frame(|t| t.contains("Beta") && !t.contains("Alpha"));
+        assert_eq!(shelves_on_card(&ui).len(), 2);
+    }
+
+    /// The options of a smart shelf are open: its Delete, the last of them.
+    fn press_until_deleted(d: &mut Driver) {
+        d.send("down\ndown\ndown\ndown\na");
+        d.wait(|d| curator_prefs(d).shelves.is_empty());
+    }
+
+    /// On Curator's list with Beta chosen (the Lens, Alpha, Beta).
+    fn on_beta(name: &str) -> Driver {
+        let mut ui = lens_home(name, "split", Some(THREE_SHELVES));
+        ui.wait_frame(|t| t.contains("Curator") && t.contains("Tobu Tobu Girl"));
+        ui.wait(|d| d.log().contains("games, catalog"));
+        open_curator(&mut ui);
+        ui.send("down\ndown");
+        ui
+    }
+
+    /// Alpha deleted in the browser while Beta is chosen, open, or on Home: the player stays on Beta.
+    #[test]
+    fn a_shelf_deleted_in_the_browser_leaves_the_player_on_the_one_chosen() {
+        let mut ui = on_beta("web-gone-chosen");
+        let was = shelves_on_card(&ui);
+        ui.send("page web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        assert_eq!(shelves_on_card(&ui), was[1..], "Beta and Gamma as they were");
+        ui.send("a");
+        ui.wait(|d| { d.frame(); status_of(d).contains("\tplace=shelf:Shelf(") });
+        assert!(at_place(&ui, "shelf:Shelf(0)"), "Beta, now the first: {}", status_of(&ui));
+        ui.sees("Tobu Tobu Girl");
+        // The open one itself deleted: back on Curator's list, and it says what went.
+        ui.send("page web-shelf-gone:0:Beta");
+        ui.wait(|d| { d.frame(); at_place(d, "shelf:Curator") });
+        ui.sees("Deleted");
+        assert_eq!(shelves_on_card(&ui), was[2..], "Gamma as it was");
+        // A console chosen on Home, with the shelves in front of it: A still opens that console.
+        let mut ui = lens_home("web-gone-home", "split", Some(THREE_SHELVES));
+        ui.wait_frame(|t| t.contains("Gamma") && t.contains("Tobu Tobu Girl"));
+        ui.wait(|d| d.log().contains("games, catalog"));
+        // Continue, the three shelves, then the first console.
+        ui.send("down\ndown\ndown\ndown\npage web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        ui.send("a");
+        ui.wait(|d| { d.frame(); !at_place(d, "shelf:Home") });
+        assert!(at_place(&ui, "shelf:Games(0)"), "{}", status_of(&ui));
+    }
+
+    /// The name of a shelf being saved is on the keyboard when the browser deletes or renames shelves: what is saved goes over
+    /// the shelf it was opened on, and over no other. With that one gone, the filters are still there for a new shelf.
+    #[test]
+    fn saving_a_shelf_never_goes_over_another_one_the_browser_moved_there() {
+        let save_beta = |name: &str| {
+            let mut ui = on_beta(name);
+            ui.send("x");
+            ui.sees("Change the filters");
+            ui.send("a");
+            ui.wait(|d| lens_open(d));
+            ui.send("x");
+            ui.sees("Save the shelf");
+            ui
+        };
+        let edited = |ui: &mut Driver, page: &str| {
+            ui.send(page);
+            ui.wait(|d| d.log().contains("test web edit: Ok"));
+        };
+        // Alpha before it deleted: saved over Beta, at its new place.
+        let mut ui = save_beta("web-gone-saving");
+        let was = shelves_on_card(&ui);
+        edited(&mut ui, "page web-shelf-gone:0:Alpha");
+        assert_eq!(shelves_on_card(&ui), was[1..]);
+        ui.sees("Save the shelf");
+        ui.send("start");
+        ui.wait(|d| { d.frame(); lens_open(d) });
+        assert_eq!(shelves_on_card(&ui), was[1..], "Beta saved over Beta, Gamma untouched");
+        // Beta renamed in the browser: still the same shelf, with the name on the keyboard.
+        let mut ui = save_beta("web-renamed-saving");
+        edited(&mut ui, "page web-shelf-name:1:Beta:Handheld");
+        assert_eq!(shelves_on_card(&ui)[1].0, "Handheld");
+        ui.send("start");
+        ui.wait(|d| shelves_on_card(d)[1].0 == "Beta");
+        assert_eq!(shelves_on_card(&ui), was, "no shelf more, no other one changed");
+        // Beta itself deleted: the Lens with its filters, and a message; X makes a new shelf of them.
+        let mut ui = save_beta("web-gone-itself");
+        edited(&mut ui, "page web-shelf-gone:1:Beta");
+        let said = ui.sees("was deleted.");
+        assert!(said.contains("X saves these filters as a new shelf") && !said.contains("Save the shelf"), "{said}");
+        assert_eq!(shelves_on_card(&ui), [was[0].clone(), was[2].clone()]);
+        ui.send("a");
+        ui.wait_frame(|t| !t.contains("was deleted."));
+        ui.send("x");
+        ui.sees("Name the shelf");
+        ui.send("start");
+        ui.wait(|d| curator_prefs(d).shelves.len() == 3);
+        let now = shelves_on_card(&ui);
+        assert_eq!(now[..2], [was[0].clone(), was[2].clone()], "Alpha and Gamma as they were");
+        assert_eq!(now[2].1, was[1].1, "Beta's filters");
+    }
+
+    /// The rename of a shelf is open when the browser deletes one before it, or the shelf itself.
+    #[test]
+    fn renaming_a_shelf_never_renames_another_one_the_browser_moved_there() {
+        let rename_beta = |name: &str| {
+            let mut ui = on_beta(name);
+            ui.send("x");
+            ui.sees("Change the filters");
+            ui.send("down\ndown\na");
+            ui.sees("Rename the shelf");
+            ui
+        };
+        let mut ui = rename_beta("web-gone-renaming");
+        let was = shelves_on_card(&ui);
+        ui.send("page web-shelf-gone:0:Alpha");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        // The last letter taken off, then done.
+        ui.send("b\nstart");
+        ui.wait(|d| shelves_on_card(d)[0].0 != "Beta");
+        let now = shelves_on_card(&ui);
+        assert_eq!((now[0].0.as_str(), &now[0].1, &now[1]), ("Bet", &was[1].1, &was[2]));
+        let mut ui = rename_beta("web-gone-renaming-itself");
+        ui.send("page web-shelf-gone:1:Beta");
+        ui.wait(|d| d.log().contains("test web edit: Ok"));
+        ui.wait(|d| { d.frame(); at_place(d, "shelf:Curator") });
+        assert_eq!(shelves_on_card(&ui), [was[0].clone(), was[2].clone()]);
+    }
+
+    /// The first smart shelf comes from another Pocket while the Lens by itself, or a console, is chosen on Home: the Curator
+    /// row takes the Lens's place, and A opens what was chosen.
+    #[test]
+    fn the_first_shelf_from_another_pocket_leaves_the_player_where_they_were() {
+        // Search, the Lens, Just Play, Continue, then the consoles.
+        for (name, keys, opens) in [("lens", "up\nup", "shelf:Curator"), ("console", "down", "shelf:Games(0)")] {
+            let mut ui = lens_home(&format!("sync-first-{name}"), "split", Some(NEW_POCKET));
+            ui.sees("Find a game");
+            ui.wait(|d| d.log().contains("games, catalog"));
+            ui.send(keys);
+            ui.frame();
+            ui.send("page sync-shelf:Racing");
+            ui.wait(|d| d.log().contains("library sync: 1 applied"));
+            let home = ui.wait_frame(|t| t.contains("Curator") && t.contains("Racing"));
+            assert!(!home.contains("Find a game"), "{name}: {home}");
+            assert_eq!(shelves_on_card(&ui).len(), 1);
+            ui.send("a");
+            ui.wait(|d| { d.frame(); !at_place(d, "shelf:Home") });
+            assert!(at_place(&ui, opens), "{name}: {}", status_of(&ui));
+        }
+    }
+
+    /// The first start up to its last page.
+    fn first_start_to_its_last_page(ui: &mut Driver) {
+        ui.sees("Welcome to your Pocket");
+        ui.first_start_to_games("Found ");
+        ui.send("a");
+        ui.sees("How your games stand");
+        ui.send("a");
+        ui.sees("How cozy should it be?");
+        ui.send("a");
+        ui.sees("Your 4 buttons");
+    }
+
+    const NOT_SAVED: &str = "Your setup could not be saved.";
+
+    /// The end of the first start on a card that refuses the first file, or the second, or has something else under the first
+    /// one's name: it says so and stays, the card never says the first start ran, and the next try goes through. The start
+    /// after that has the same settings.
+    #[test]
+    fn a_first_start_the_card_refuses_says_so_stays_and_can_be_tried_again() {
+        for case in ["curator-folder", "curator-link", "settings", "settings-copy"] {
+            let mut ui = Driver::new(&format!("first-refused-{case}"), false);
+            first_start_to_its_last_page(&mut ui);
+            let data = ui.card.tmp.join("data");
+            // A folder with something in it can't be written over: the file is refused as on a full card.
+            let block = |file: &str| {
+                let _ = std::fs::remove_file(data.join(file));
+                std::fs::create_dir(data.join(file)).unwrap();
+                std::fs::write(data.join(file).join("note"), "mine").unwrap();
+            };
+            let blocked = if case.starts_with("settings") {
+                // The first start alone, with nothing saved on the way, and one whose welcome had saved a choice.
+                if case == "settings-copy" {
+                    std::fs::write(data.join("settings.json.bak"), r#"{"onboarded":false}"#).unwrap();
+                }
+                assert_eq!(data.join("settings.json.bak").exists(), case == "settings-copy", "{case}");
+                block("settings.json");
+                data.join("settings.json")
+            } else if case == "curator-folder" {
+                block("curator.json");
+                data.join("curator.json")
+            } else {
+                std::os::unix::fs::symlink(data.join("gone.json"), data.join("curator.json")).unwrap();
+                data.join("curator.json")
+            };
+            ui.send("a");
+            ui.sees(NOT_SAVED);
+            assert!(!pocket_ui::settings::Settings::load(&data).onboarded, "{case}: the card doesn't say the first start ran");
+            assert_eq!(data.join("curator.json").is_file(), case.starts_with("settings"), "{case}");
+            // Closed, the page is still there; started again as well.
+            ui.send("a");
+            ui.wait_frame(|t| t.contains("Your 4 buttons") && !t.contains(NOT_SAVED));
+            if case != "curator-link" {
+                ui.restart(|_, _| {});
+                // The welcome is answered: it goes on where a look is picked.
+                ui.sees("How your games stand");
+                ui.send("a");
+                ui.sees("How cozy should it be?");
+                ui.send("a");
+                ui.sees("Your 4 buttons");
+            }
+            if case == "curator-link" { std::fs::remove_file(&blocked).unwrap() } else { std::fs::remove_dir_all(&blocked).unwrap() }
+            ui.send("a");
+            ui.wait(|d| pocket_ui::settings::Settings::load(&d.card.tmp.join("data")).onboarded);
+            ui.wait(|d| { d.frame(); status_of(d).contains("\tplace=shelf:") });
+            let new = pocket_ui::curator::prefs::Prefs::default();
+            assert_eq!(curator_prefs(&ui), new, "{case}");
+            ui.restart(|_, _| {});
+            ui.wait(|d| { d.frame(); status_of(d).contains("\tplace=shelf:") });
+            assert_eq!(curator_prefs(&ui), new, "{case}: the next start");
+            ui.send("up");
+            ui.sees("Less browsing. More playing.");
+            ui.send("left");
+            let row = ui.sees(LENS_LINE);
+            assert!(!row.contains("Curator"), "{case}: {row}");
+        }
+    }
+
+    /// A card that refuses twice locks nobody out: the games are there to play, and the next start asks again.
+    #[test]
+    fn a_first_start_refused_twice_opens_the_games_and_asks_again_next_time() {
+        let mut ui = Driver::new("first-refused-twice", false);
+        first_start_to_its_last_page(&mut ui);
+        let blocked = ui.card.tmp.join("data/curator.json");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("note"), "mine").unwrap();
+        ui.send("a");
+        ui.sees(NOT_SAVED);
+        ui.send("a");
+        ui.wait_frame(|t| !t.contains(NOT_SAVED));
+        ui.send("a");
+        ui.sees("Your setup is not saved.");
+        ui.send("a");
+        ui.wait_frame(|t| t.contains("Game Boy") && !t.contains("not saved"));
+        assert!(!pocket_ui::settings::Settings::load(&ui.card.tmp.join("data")).onboarded);
+        ui.restart(|_, _| {});
+        ui.wait(|d| { d.frame(); status_of(d).contains("\tplace=setup:") });
+    }
+
+    /// Easy and Kids Mode keep their own Home, and a card without games offers nothing to find.
+    #[test]
+    fn the_lens_is_not_on_easy_nor_in_kids_mode_nor_on_an_empty_card() {
+        let mut easy = lens_home("lens-easy", "big", Some(NEW_POCKET));
+        easy.sees("Tobu Tobu Girl");
+        for key in ["left", "right", "right"] {
+            easy.send(key);
+            let f = easy.frame();
+            assert!(!f.contains("Find a game") && !f.contains(LENS_LINE), "Easy: {f}");
+        }
+        let mut kids = kids_card_with_failing_game("lens-kids", |tmp| std::fs::write(tmp.join("data/curator.json"), NEW_POCKET).unwrap());
+        let f = kids.sees("Tobu Tobu Girl");
+        assert!(!f.contains("Find a game") && !f.contains(LENS_LINE), "Kids Mode: {f}");
+        let mut empty = empty_card("lens-empty", "split");
+        let first = empty.wait_frame(|t| !t.trim().is_empty());
+        empty.send("b");
+        std::thread::sleep(Duration::from_millis(300));
+        for f in [first, empty.frame()] {
+            assert!(!f.contains("Find a game") && !f.contains(LENS_LINE), "no games: {f}");
+        }
     }
 
     /// X on Just Play shows the game A would start, with the reason, and starts nothing; Right brings another; A plays it.

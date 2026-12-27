@@ -428,14 +428,14 @@ impl HwContext {
 
     /// Drains pending GPU work on the core's context (e.g. after `retro_unload_game` /
     /// `retro_deinit` and immediately before EGL teardown), unless the context was already lost.
-    pub fn finish(&self, surface: &Surface<WindowSurface>) {
+    pub fn finish(&self, surface: &Surface<WindowSurface>) -> bool {
         if self.context_lost {
-            return;
+            return false;
         }
         finish_context(
             || self.context.make_current(surface).map_err(|e| e.to_string()),
             &self.gl,
-        );
+        )
     }
 }
 
@@ -470,13 +470,14 @@ fn teardown_context(
     true
 }
 
-fn finish_context(make_current: impl FnOnce() -> Result<(), String>, gl: &glow::Context) {
+fn finish_context(make_current: impl FnOnce() -> Result<(), String>, gl: &glow::Context) -> bool {
     if let Err(e) = make_current() {
         eprintln!("[hw] core context: {e}");
-        return;
+        return false;
     }
     // SAFETY: `make_current` succeeded, so the core's GL context is current on this thread.
     unsafe { gl.finish() };
+    true
 }
 
 /// Reads the core options RetroArch would use for this core, so pocket-core runs it with the same
@@ -836,9 +837,9 @@ mod tests {
             assert!(take().is_empty(), "{label}: a second teardown call must be a no-op");
 
             // Post-unload final drain before EGL teardown.
-            finish_context(|| { record("make_current"); Ok(()) }, &gl);
+            assert!(finish_context(|| { record("make_current"); Ok(()) }, &gl));
             assert_eq!(take(), ["make_current", "glFinish"], "{label}");
-            finish_context(|| { record("make_current"); Err("context lost".into()) }, &gl);
+            assert!(!finish_context(|| { record("make_current"); Err("context lost".into()) }, &gl));
             assert_eq!(take(), ["make_current"], "{label}");
 
             // Core without `context_destroy`: GPU work is still drained before unloading/closing DRM.

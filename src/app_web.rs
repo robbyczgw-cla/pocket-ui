@@ -91,6 +91,7 @@ pub(crate) fn take_edit(edit: Edit, reply: &web::EditReply, apply: impl FnOnce(E
 }
 
 enum AccountEffect {
+    Romm(Option<pocket_ui::romm_pairing::Verified>),
     Achievements,
     Pictures { signed_in: bool },
 }
@@ -110,6 +111,7 @@ fn apply_account(
         }
     }
     match change.save(data, App::remove_achievements_account)? {
+        Change::Romm(edit) => Ok(AccountEffect::Romm(edit.verified)),
         Change::RetroAchievements(account) => {
             achievements.web_account(account);
             Ok(AccountEffect::Achievements)
@@ -517,20 +519,8 @@ impl App {
         }
     }
 
-    /// A browser's shelf change saved; when the card refuses it, the shelves are as before (the file has them so), and
-    /// the browser hears so.
-    fn web_shelves_saved(&mut self, before: Vec<pocket_ui::curator::prefs::SmartShelf>) -> Result<(), String> {
-        let saved = self.curator_prefs_changed();
-        if saved.is_err() {
-            self.curator.prefs.shelves = before;
-            self.curator_counts();
-            self.rebuild();
-        }
-        saved
-    }
-
     /// A browser's change, done as the Pocket's own button would do it.
-    fn web_apply(&mut self, e: Edit) -> Result<(), String> {
+    pub(crate) fn web_apply(&mut self, e: Edit) -> Result<(), String> {
         let io = |r: std::io::Result<()>| r.map_err(|e| format!("The Pocket could not save it: {e}"));
         match e {
             Edit::Favorite { system, name, path, on } => {
@@ -578,13 +568,13 @@ impl App {
                 }
                 let before = self.curator.prefs.shelves.clone();
                 self.curator.prefs.shelves[index].name = name;
-                self.web_shelves_saved(before)
+                self.curator_prefs_changed(before)
             }
             Edit::DeleteShelf { index, was } => {
                 let index = shelf_named(&self.curator.prefs, index, &was)?;
                 let before = self.curator.prefs.shelves.clone();
                 self.curator.prefs.shelves.remove(index);
-                self.web_shelves_saved(before)
+                self.curator_prefs_changed(before)
             }
             Edit::Preferred { work, path } => {
                 io(self.library.set_preferred(&work, &path))?;
@@ -665,6 +655,7 @@ impl App {
                 }
                 let permission = self.web.get().shared.as_ref().and_then(|s| s.screenscraper_permission());
                 match apply_account(*change, &self.data_dir, self.achievements.get_mut(), &mut self.screenscraper, permission)? {
+                    AccountEffect::Romm(verified) => self.romm_account_changed(verified),
                     AccountEffect::Achievements => {
                         self.frozen_refresh();
                         self.second_redraw();
@@ -1499,6 +1490,40 @@ mod tests {
         pictures.row.on = false;
         assert!(apply_account(Change::ScreenScraper(None), data, &mut achievements, &mut pictures, None).is_ok());
         assert!(!data.join("screenscraper/login").exists());
+    }
+
+    #[test]
+    fn web_romm_logout_clears_the_live_login_without_waiting_for_a_sync() {
+        use pocket_ui::{romm, romm_saves};
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        romm::save_account(data, &romm::Account { server: "https://games.test".into(), ..Default::default() }, "sample").unwrap();
+        romm_saves::update_book(data, |b| b.games.entry(17).or_default().waiting = true);
+        let mut live = crate::app_romm::RommUi::load(data);
+        assert!(live.account.is_some() && live.token.is_some());
+        assert_eq!(live.book.waiting(), [17]);
+        let shared = web::Shared::new(data.into(), Default::default(), Default::default());
+        let ctx = web::api::Ctx::new(shared, Default::default(), Box::new(web::net::LocalApi::default()));
+        let edit = web::accounts::Change::Romm(web::accounts::RommEdit::new(&ctx));
+        let mut achievements = crate::app_achievements::AchievementsUi::load(data);
+        let mut pictures = crate::app_screenscraper::ScreenScraperUi::default();
+        std::thread::scope(|scope| {
+            let (ready, held) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                romm_saves::update_book(data, |_| {
+                    ready.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(3));
+                });
+            });
+            held.recv().unwrap();
+            let effect = apply_account(edit, data, &mut achievements, &mut pictures, None).unwrap();
+            let AccountEffect::Romm(verified) = effect else { panic!("wrong account changed") };
+            live.account_changed(data, verified);
+            assert!(live.account.is_none() && live.token.is_none() && live.book.waiting().is_empty());
+            assert!(romm::token(data).is_none());
+            release.send(()).expect("the event loop waited for the sync");
+        });
     }
 
     #[test]

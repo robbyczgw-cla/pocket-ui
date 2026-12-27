@@ -513,6 +513,14 @@ impl Device {
         self.model.filter(|m| m.experimental()).map(|m| format!("{} (experimental)", m.name()))
     }
 
+    /// The handheld's name for About in the `brick` build: its model; the TrimUI Brick where nothing says (a computer), and no
+    /// name for an unknown handheld on a host that isn't a TrimUI's (BaseOS, PaperPlaneOS, dArkOS).
+    #[cfg(feature = "brick")]
+    pub fn name_or_brick(&self) -> Option<&'static str> {
+        let other = || crate::card_host::here() || crate::darkos::host();
+        self.model.map(Model::name).or_else(|| (!other()).then(|| crate::brick_profile::Board::Brick.name()))
+    }
+
     /// The lowest running PWM Smooth fan starts from (`fan_curve`, docs/FAN-CURVE.md): the Mini V2's measured 40
     /// there and on an unknown device (today's behaviour); on the experimental ones the kernel's own lowest cooling
     /// level, 51, which ROCKNIX runs every one of these fans at: the same fan driver and cooling device tree, but a

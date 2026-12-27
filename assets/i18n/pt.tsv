@@ -223,7 +223,7 @@ Preferred	Preferida
 Off >	Desligado >
 On >	Ligado >
 Lens & smart shelves	Lens e estantes inteligentes
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	A linha Curator na Home: combine filtros e guarde um filtro como estante inteligente que se atualiza sozinha.
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	Na Home: encontre um jogo por clima, tempo ou jeito de jogar e guarde sua escolha como estante inteligente que se atualiza sozinha.
 Just Play on Home	Jogar já na Home
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	Uma linha na Home: A inicia um jogo que combina com você agora, X mostra antes, com o motivo, e Direita nessa ficha traz outro.
 Similar games on the game card	Jogos parecidos na ficha do jogo
@@ -263,7 +263,7 @@ Nothing in your library matches these filters right now.	Nada na sua biblioteca 
 1 label	1 etiqueta
 {n} labels	{n} etiquetas
 Lens, smart shelves and labels	Lens, estantes inteligentes e etiquetas
-Combine filters; the count follows as you pick	Combine filtros; a contagem acompanha enquanto você escolhe
+Pick by mood, time or how you like to play	Escolha por clima, tempo ou jeito de jogar
 Smart shelf, on Home. It updates itself	Estante inteligente, na Home. Atualiza sozinha
 Smart shelf. It updates itself	Estante inteligente. Atualiza sozinha
 Label, on Home	Etiqueta, na Home
@@ -1011,6 +1011,7 @@ not known for grinding	sem fama de grinding
 little reading	pouca leitura
 some story	alguma história
 Fan translation	Tradução de fãs
+Two or more	Dois ou mais
 System	Sistema
 Sub-genre	Subgênero
 Mechanics	Mecânicas
@@ -1094,6 +1095,7 @@ Which emulator plays this game. Save states don't carry over to another one.	Qua
 Which emulator plays this console's games. Save states don't carry over to another one.	Qual emulador roda os jogos deste console. Os save states não passam para outro.
 Not installed on this Pocket, so it can't start. {t}	Não instalado neste Pocket, então não consegue iniciar. {t}
 Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Não salvo: {t} não está instalado neste Pocket, então os jogos não conseguiriam iniciar.
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	Salvo, mas {t} não está instalado neste Pocket, então os jogos não conseguem iniciar.
 No presets found yet.	Nenhum preset ainda.
 RetroArch reads it the next time the game starts.	O RetroArch lê na próxima vez que o jogo iniciar.
 Keeps these choices for this console or this game.	Mantém essas escolhas para este console ou este jogo.
@@ -1104,6 +1106,7 @@ Using the defaults.	Usando os padrões.
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	Atalhos do RetroArch: HOME + R1 salva, HOME + L1 carrega, HOME + R2 avanço rápido, segure HOME + L2 para rebobinar (com Rebobinar ligado).
 Saved for this console.	Salvo para este console.
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	Emulador salvo para este jogo. O ROCKNIX não consegue ler as configurações do RetroArch para este nome de arquivo; salve-as para o console.
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	Emulador salvo para este jogo. Com este nome de arquivo não dá para salvar configurações do RetroArch; salve-as para o console.
 Saved for this game.	Salvo para este jogo.
 Nothing differs from the console's settings: the game uses those.	Nada difere das configurações do console: o jogo usa essas.
 For this console	Para este console
@@ -5382,7 +5385,9 @@ The download server isn't answering right now. Try again later.	O servidor de do
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} ainda não pode iniciar. {s2} precisa de um arquivo do seu próprio console que não está no cartão SD: {s3} ou {s4}. Copie um deles para roms/bios e tente de novo.
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} ainda não pode iniciar. {s2} precisa de um arquivo do seu próprio console que não está no cartão SD: {s3}. Copie para roms/bios e tente de novo.
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} não pode iniciar: falta o emulador ({s2}). O jogo em si está bem. Procure uma atualização em Configurações › Sistema › Atualizações.
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} não pode iniciar: falta o emulador ({s2}). O jogo em si está bem. Copie o emulador para {s3} no seu cartão.
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} não pode iniciar: falta o emulador deste sistema. O jogo em si está bem. Procure uma atualização em Configurações › Sistema › Atualizações.
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} não pode iniciar: falta o emulador deste sistema. O jogo em si está bem. Copie o emulador para {s2} no seu cartão.
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} não pode iniciar. O arquivo do jogo pode estar danificado. Copie de novo para o cartão SD.
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} não pode iniciar: o emulador fechou inesperadamente ao carregar o jogo. Tente de novo; se acontecer outra vez, copie o jogo de novo para o cartão SD.
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} não pode iniciar. O arquivo do jogo pode estar danificado, ou o sistema precisa de um arquivo do seu próprio console. Copie o jogo de novo para o cartão SD ou adicione o arquivo em Configurações › Jogos › Adicionar jogos.
@@ -7986,6 +7991,12 @@ Card Lv. {n}	Cartão Nv. {n}
 Cleared	Concluído
 {n} of {m} super emeralds	{n} de {m} Super Esmeraldas
 {n} of {m} emeralds	{n} de {m} esmeraldas
+{n} of {m} CDs	{n} de {m} CDs
+{n} caught	Capturados: {n}
+{n} seen	Vistos: {n}
+Team: {s}	Equipe: {s}
+Final Zone	Final Zone
+Moon Zone	Moon Zone
 Zone {n}	Zona {n}
 {n} of {m} stages	{n} de {m} fases
 1 perfect stage	1 fase perfeita
@@ -8106,6 +8117,19 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	O login por Wi-Fi 
 ScreenScraper is off.	O ScreenScraper está desativado.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	O ScreenScraper está desativado. Para ativá-lo, abra {s} no seu portátil.
 Another sign-in is in progress.	Já há outro login em andamento.
+Open RomM to approve	Abrir o RomM para autorizar
+Enter your server address, then approve this Pocket in RomM.	Digite o endereço do seu servidor e autorize este Pocket no RomM.
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	Este código só permite leitura. Para sincronizar seus jogos salvos, faça o pareamento com o RomM 5.0 ou mais recente.
+Confirm sign out	Confirmar saída
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	Ao sair, a lista de jogos e os downloads incompletos serão apagados. Seus jogos e arquivos salvos ficam aqui.
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	Envios pendentes: {s}. Se você sair ou trocar de conta, esses arquivos salvos ficarão só neste Pocket.
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	Não foi possível verificar a conta. Sincronize os arquivos salvos pendentes ou saia para mantê-los só aqui.
+“{s}” was deleted. X saves these filters as a new shelf	“{s}” foi excluído. X salva estes filtros como nova estante
+That shelf changed meanwhile. Nothing was changed.	Essa estante mudou enquanto isso. Nada foi alterado.
+Your setup could not be saved. Check for free space, then try again.	Não foi possível salvar sua configuração. Verifique o espaço livre e tente de novo.
+Your setup is not saved. The next start asks for it again.	Sua configuração não está salva. A próxima inicialização vai pedir de novo.
+The settings could not be reset. Check for free space. Nothing was changed.	Não foi possível redefinir as configurações. Verifique o espaço livre. Nada foi alterado.
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	Nem todas as configurações puderam ser redefinidas. O backup “Antes de redefinir” desta lista tem tudo como estava.
 Games can't start in this preview.	Esta prévia ainda não inicia jogos.
 Updates are disabled on this system.	As atualizações estão desativadas neste sistema.
 Ports can't start on this system. The game itself is fine.	Os ports não podem ser iniciados neste sistema. O jogo em si está bem.

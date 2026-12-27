@@ -294,6 +294,15 @@ fn split_panel_h(h: i32) -> i32 {
     if h >= 960 { 420 - (1080 - h).max(0) } else { 300 * h / 960 }
 }
 
+/// Split's picture panel for a game, `room` lines from its top to the page's bottom: its cover is the picture, so the
+/// panel keeps 1080's share of the height on every shorter screen (a cover a third of it). The name in up to three lines
+/// and the line under them stay over the hints: where larger type needs the room, the panel gives it. A system's panel
+/// stays `split_panel_h`, its facts need the lines under it.
+fn split_cover_h(h: i32, room: i32, text: &Text) -> i32 {
+    let words = 136 + 2 * pocket_ui::title_block::step(text, 50) + pocket_ui::type_scale::px(28) as i32 * 3 / 10;
+    (420 * h.min(1080) / 1080).min(room - words).max(split_panel_h(h))
+}
+
 /// Inside Split's picture panel for a system: `(art_top, art_h, big_offset, big_sizes)` — top pad, console room height,
 /// distance from panel top to the game count's baseline, and the count's candidate font sizes. Under 960 lines
 /// (`split_panel_h`) each keeps 960's share of the height so the console never loses room to a fixed 110-line count band
@@ -372,6 +381,18 @@ mod saving_wait_tests {
         }
         assert_eq!(saving_wait_word(SAVE_WAIT_SHOWN, false), "Still saving…");
         assert_eq!(saving_wait_word(SAVE_WAIT_SLOW, false), "This one takes a while. Still saving, don't switch off.");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_wait_cannot_release_a_live_game() {
+        use std::process::{Command, Stdio};
+        let mut game = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let input = game.stdin.take().unwrap();
+        assert!(!game_exit_confirmed(&mut game));
+        drop(input);
+        game.wait().unwrap();
+        assert!(game_exit_confirmed(&mut game));
     }
 }
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
@@ -587,6 +608,9 @@ enum UserEvent {
     /// pocket-core `pgid` has written its exit save and may be replaced (`pocket_ui::fast_switch`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     GameSaved { pgid: i32 },
+    /// pocket-core `pgid` has saved and closed everything; only the end of its process is left (`pocket_ui::fast_switch`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    GameClosed { pgid: i32 },
     /// Wired or wireless headphones disconnected during play: pause and mute immediately (`audio_route::DisconnectWatch`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     HeadphonesDisconnected,
@@ -644,6 +668,9 @@ enum UserEvent {
     TestFrame(bool),
     /// Opens a real page against the test card, without synthetic snapshot rows.
     TestPage(String),
+    /// Mock-only: one half of a finger's tap, and when it happened. The time between the two is the journey's, not how long
+    /// a busy host took for what came between them.
+    TestFinger(touch::TouchEvent, Instant),
     /// Mock-only presentation for launch progress; never publishes a capture or consumes its feedback.
     TestPresent,
     /// Mock-only: press and release a key, then paint its immediate result in the
@@ -2434,6 +2461,8 @@ struct App {
     /// The game (system, file) Android's photo picker is choosing a cover for (`app_cover_pick`).
     cover_pick: Option<(String, PathBuf)>,
     touch_rec: touch::Recognizer,
+    /// The time of the `TestFinger` being handled.
+    test_finger_at: Option<Instant>,
     touch_pointer: touch::PrimaryPointer,
     /// where it is in window pixels, whether its left button is down, and the wheel's fraction (`app_touch`).
     cursor: Option<(f64, f64)>,
@@ -2749,6 +2778,8 @@ impl App {
         let home = Item::with_curator(home, self.curator_home_rows(), self.theme != Theme::Cabinet);
         // "Search" above Continue in the list looks (`app_search`); the cabinet opens it with Up on its top shelf.
         let home = Item::with_search(home, self.theme != Theme::Cabinet && self.systems.iter().any(|s| !s.games.is_empty()));
+        // The Lens by itself, above Just Play, while there is no Curator row (`app_curator`).
+        let home = Item::with_lens(home, self.lens_on_home());
         // "Just Play" right above Continue (`app_curator`: with the Curator's switch, not in Kids Mode).
         let home = Item::with_just_play(home, self.just_play_on());
         // By series (Settings › Look › Layout › Order): the series' shelves in place of the systems (`app_series`).
@@ -6319,12 +6350,10 @@ impl App {
                 // On one of the Mini V2's untested siblings: which one, and that it is experimental (docs/DEVICES.md).
                 // The Mini V2 and an unknown device show no such row.
                 let device = pocket_ui::device::current().about_line();
-                // A dev version and commit leave no room for the Brick's model in the Version row.
+                // A dev version and commit leave no room for the handheld's name in the Version row.
                 // Keep its identity visible in a separate row, as on the experimental devices.
                 #[cfg(feature = "brick")]
-                let device = device.or_else(|| (!update::release_build()).then(|| {
-                    pocket_ui::brick_profile::board().unwrap_or(pocket_ui::brick_profile::Board::Brick).name().to_string()
-                }));
+                let device = device.or_else(|| pocket_ui::device::current().name_or_brick().filter(|_| !update::release_build()).map(String::from));
                 if let Some(device) = device {
                     lines.insert(1, ("Device", device));
                 }
@@ -6607,7 +6636,8 @@ impl App {
         }
     }
 
-    fn save_settings(&self) {
+    /// Whether the settings are on the card now (a refusal is in the log).
+    fn save_settings(&self) -> bool {
         let handheld = self.dock_saved_handheld();
         Settings {
             theme: handheld.theme,
@@ -6679,7 +6709,7 @@ impl App {
             retired_look: false,
             damaged: false,
         }
-        .save(&self.data_dir);
+        .save(&self.data_dir)
     }
 
     /// Reloads all allowlisted stores and `settings.json` into live memory + process globals after
@@ -6690,6 +6720,7 @@ impl App {
     /// strictly, without ever silently falling back to `settings.json.bak` or default values.
     pub(crate) fn reload_after_migration_bundle(&mut self) -> Result<(), String> {
         let reloaded_settings = Settings::load_strict(&self.data_dir)?;
+        let shelves = self.curator.prefs.shelves.clone();
 
         self.favorites = pocket_ui::favorites::Favorites::load(&self.data_dir);
         self.library = pocket_ui::library_meta::LibraryMeta::load(&self.data_dir);
@@ -6711,7 +6742,7 @@ impl App {
             self.apply_reloaded_settings(&settings);
         }
         self.cases_look_changed();
-        self.rebuild();
+        self.curator_follow_shelves(&shelves);
         // A game hidden on the old device leaves the lists here.
         self.library_read_shown_again();
         Ok(())
@@ -7336,19 +7367,43 @@ impl App {
         self.nu_hints(c, hints);
     }
 
-    fn finish_setup(&mut self) {
-        self.setup = None;
-        // The first start saw this version: "New in this version" begins with the next one (`app_tour`).
-        if !self.onboarded {
-            self.tour.seen_version = Some(self.tour_current_version());
-            // Games sent during it are no news: no "new games" toast on the first shelf.
-            self.game_check_after_first_start();
+    /// Writes what says that the first start ran, and counts it as done only once both files are on the card. curator.json
+    /// first: with settings.json alone the next start would take this Pocket for one set up by an older version, and switch
+    /// on what the player never saw (`Prefs::load`).
+    fn first_start_saved(&mut self) -> bool {
+        if !self.curator.prefs.keep_first(&self.data_dir) {
+            return false;
         }
+        // The first start saw this version: "New in this version" begins with the next one (`app_tour`).
+        let version = self.tour_current_version();
+        let seen_before = self.tour.seen_version.replace(version);
         self.onboarded = true;
+        if self.save_settings() {
+            return true;
+        }
+        self.onboarded = false;
+        self.tour.seen_version = seen_before;
+        false
+    }
+
+    fn finish_setup(&mut self) {
         if self.dock_active() {
             let _ = self.dock.edit_theme(&mut self.dock_cfg, self.theme);
         }
-        self.save_settings();
+        if self.onboarded {
+            self.save_settings();
+        } else if self.first_start_saved() {
+            // Games sent during it are no news: no "new games" toast on the first shelf.
+            self.game_check_after_first_start();
+        } else if self.setup.as_mut().is_some_and(|s| s.not_saved()) {
+            // The page stays, and its A tries again.
+            self.warn("Your setup could not be saved. Check for free space, then try again.");
+            return;
+        } else {
+            // Twice refused (a card that only reads): the games are there to be played, and the next start asks again.
+            self.warn("Your setup is not saved. The next start asks for it again.");
+        }
+        self.setup = None;
         // The zone the first start left is the owner's from now on: a later run of it from Settings re-guesses nothing.
         let hw = self.sys.shared_hw();
         std::thread::spawn(move || hw.keep_zone_as_chosen());
@@ -7817,7 +7872,7 @@ impl App {
             app.paint_tv_sheet(c);
         });
         let now = Instant::now();
-        self.paint_loading(c);
+        if !self.paint_romm_wait(c) { self.paint_loading(c); }
         if self.launch_at.is_some()
             || self.android_files_ask
             || self.notice_painted
@@ -8454,9 +8509,12 @@ impl App {
         let (title, system, side, meta) = self.describe(item);
         let (px, pw) = (48 + list_w + 40, c.w - (48 + list_w + 40) - 48);
         let color = stripe(&system);
-        // The panel is 420 tall on 1080 lines and gives up what a shorter screen lacks down to 960 (`split_panel_h`);
-        // `short` is what it gave up, and the name and the facts under it move up by as much.
-        let short = 420 - split_panel_h(c.h);
+        // The panel is 420 tall on 1080 lines; on a shorter screen a game's keeps its share of the height
+        // (`split_cover_h`), any other row's gives up what the screen lacks (`split_panel_h`). `short` is what it gave
+        // up, and the name and the facts under it move up by as much.
+        let game = matches!(item, Item::Game(..) | Item::Recent(_) | Item::OffShelf(..));
+        let panel_h = if game { split_cover_h(c.h, pocket_ui::kit::content_bottom(c.h) - top, &self.text) } else { split_panel_h(c.h) };
+        let short = 420 - panel_h;
         pocket_ui::retro::window(c, px, top, pw, 420 - short, 18, mix(color, bg, 90));
         SPLIT_SEEN.set([px, top, pw, 420 - short, 0, 0, 0, 0, c.w, c.h]);
         // Systems show their game count on the panel, games show their system.
@@ -8477,6 +8535,9 @@ impl App {
         if !shown && !self.paint_preview(c, item, preview, mix(color, bg, 90)) && !self.paint_homemade_preview(c, item, preview) {
             // A system card shows its console above the game count.
             let (art_top, art_h, big_offset, big_sizes) = split_panel_system(c.h);
+            // A game without a picture shows its console in its own, taller panel.
+            let taller = panel_h - split_panel_h(c.h);
+            let (art_h, big_offset) = (art_h + taller, big_offset + taller);
             if let Some(art) = self.system_art(item, pw - 48, art_h) {
                 let (aw, ah) = (art.w as i32, art.h as i32);
                 let ay = top + art_top + (art_h - ah) / 2;
@@ -9348,7 +9409,7 @@ fn snapshot(app: &mut App, args: &[String]) {
     }
     // "notice:<several|password|packing|checksum|incomplete|empty|none>": Home with the card a zip pocket-core refused leaves
     // (`archive::message`), "notice:bios" the card for a game that didn't start (`fallback::not_started_notice`; "bios-segacd"
-    // for one whose missing BIOS is known),
+    // for one whose missing BIOS is known, "core-missing" for one whose emulator isn't there),
     // "notice:update" the hint that a newer pocket-ui is ready (`app_update_hint`), "notice:card-update" an update file found on the card (`app_card_update`), "notice:twin" RetroArch's start of a game sharing its file name (`frozen::SHARED`), "notice:controls-reset" Saturn's saved controls set aside for this controller (`stale_controls`), "notice:saturn-bios" Saturn without its BIOS on YabaSanshiro (`swap_note`), "notice:card-full" / "notice:card-unwritable" settings or lists the card refused to save (`save_trouble::CardRefusals`), "notice:power-stayed-on" / "notice:power-did-not-restart" / "notice:exit-unconfirmed" a power off or Quit whose game's save isn't confirmed (`app_save_trouble`, `exit_receipt`), "notice:switched-off" the start after a switch-off after sleeping (`app_auto_off`), "notice:clock" the clock that looks wrong (`app_clock`), "notice:clock-first" the question before a game that goes by the clock (`app_clock::clock_first`), "notice:battery-empty" the start after the switch-off at an empty battery (`low_battery::EmptyNote`), "notice:card-read-only" a card that turned read-only (`app_storage`), "notice:card-back" the games card back after it came out (`app_games_card`), "notice:last-restart" Help & tools › Last restart's words (`restart_code`), "notice:patch-<version|damaged|
     // big|kind>" a patch next to the game that pocket-core refused (`softpatch::message`).
     if let Some(kind) = state.strip_prefix("notice:") {
@@ -9365,6 +9426,7 @@ fn snapshot(app: &mut App, args: &[String]) {
                 "Pocket CD Demo",
                 Some("Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin"),
             ),
+            "core-missing" => pocket_ui::fallback::core_missing_here("Final Quest", "swanstation"),
             "switched-off" => pocket_ui::auto_off::Note::after(180, None).text(),
             "twin" => pocket_ui::frozen::SHARED.to_string(),
             "controls-reset" => pocket_ui::stale_controls::reset_line("saturn"),
@@ -9405,6 +9467,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             let lead = |n, name: &str, system: &str, file: &str| pocket_ui::start_failed::lead_on(n, name, system, &std::path::Path::new("/storage/roms").join(system).join(file));
             app.notice = Some(match kind {
                 "bios" => lead(n, "Final Quest", "psx", "Final Quest.cue"),
+                "core-missing" => lead(n, "Final Quest", "psx", "Final Quest.cue"),
                 "bios-segacd" => lead(n, "Pocket CD Demo", "segacd", "Pocket CD Demo.cue"),
                 "several" | "password" | "packing" | "checksum" | "incomplete" | "empty" | "none" => lead(n, "Sonic The Hedgehog", "megadrive", "Sonic The Hedgehog (USA, Europe).zip"),
                 "card-full" => pocket_ui::save_trouble::Trouble::Full.lead_on(n),
@@ -11045,6 +11108,16 @@ pub(crate) fn baseos_pico8_forced_hosted_runner(
     }
 }
 
+/// With SIGCHLD ignored the kernel reaps the game and wait returns ECHILD. Only ESRCH
+/// confirms the pid is gone. Otherwise retry the reap in case the wait failed transiently.
+#[cfg(target_os = "linux")]
+fn game_exit_confirmed(child: &mut std::process::Child) -> bool {
+    // SAFETY: signal zero checks the child pid without sending a signal.
+    let gone = unsafe { libc::kill(child.id() as i32, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    gone || matches!(child.try_wait(), Ok(Some(_)))
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)]) -> Option<i32> {
     use std::os::unix::process::CommandExt;
@@ -11174,10 +11247,13 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         println!("both screens: {} plays {system} over the two screens", run.player.name());
         control::game_on_both_screens(g);
     }
+    if let Some(g) = pgid {
+        pocket_ui::fast_switch::note_started(g);
+    }
     let observation = if let (Some(h), Some(g)) = (handoff, pgid) {
         let proxy = proxy.clone();
-        Some(h.watch(g, move || {
-            let _ = proxy.send_event(UserEvent::GameSaved { pgid: g });
+        Some(h.watch(g, move |line| {
+            let _ = proxy.send_event(if line == pocket_ui::fast_switch::Ending::Closed { UserEvent::GameClosed { pgid: g } } else { UserEvent::GameSaved { pgid: g } });
         }))
     } else { None };
     let hosted = run.player == Player::Hosted;
@@ -11187,7 +11263,22 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         .unwrap_or_else(|| pocket_ui::softpatch::find(path));
     let moment_base = pocket_ui::slots::base_for_core_patched(system, path, &run.core, &moment_patches);
     std::thread::spawn(move || {
-        let status = child.ok().and_then(|mut c| c.wait().ok());
+        let status = match child {
+            Err(_) => None,
+            Ok(mut c) => match c.wait() {
+                Ok(status) => Some(status),
+                Err(e) => {
+                    eprintln!("game: wait for {} failed: {e}", c.id());
+                    // Cap the delay. A timeout alone must never release shared saves.
+                    let mut delay = Duration::from_millis(10);
+                    while !game_exit_confirmed(&mut c) {
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_millis(250));
+                    }
+                    None
+                }
+            },
+        };
         let ok = status.is_some_and(|s| s.success());
         // Drain the launch evidence on the waiter thread, before publishing GameExited. A delayed/broken pipe
         // is Unknown and cannot trigger fallback. A FRAME already in the pipe survives even SIGKILL.
@@ -11311,6 +11402,7 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
     // it; a command written in that gap was lost (the journey tests hung) or the writer got "Broken pipe".
     let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&fifo) else { return };
     std::thread::spawn(move || {
+        let finger_clock = Instant::now();
         for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
             // "tap <x> <y>": a finger down and up at that place, in fractions of the screen (0.5 0.5 is the middle),
             // as the touch screen sends it (`app_touch`), for the touch journeys.
@@ -11343,6 +11435,17 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 continue;
             }
             if test_driver_dir().is_some() {
+                // "finger <down|up> <x> <y> <ms>": one half of a tap, for what happens while the finger is on the screen. `ms` is
+                // its time on the fingers' own clock (`UserEvent::TestFinger`).
+                if let ["finger", phase @ ("down" | "up"), x, y, ms] = line.split_whitespace().collect::<Vec<_>>()[..] {
+                    use pocket_ui::touch::{Phase, TouchEvent};
+                    if let (Ok(x), Ok(y), Ok(ms)) = (x.parse(), y.parse(), ms.parse()) {
+                        let phase = if phase == "down" { Phase::Down } else { Phase::Up };
+                        let at = finger_clock + Duration::from_millis(ms);
+                        let _ = proxy.send_event(UserEvent::TestFinger(TouchEvent { phase, x, y }, at));
+                    }
+                    continue;
+                }
                 if line.trim() == "folders-read" {
                     let _ = proxy.send_event(UserEvent::FoldersRead(Vec::new()));
                     continue;
@@ -11392,6 +11495,11 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
             let button = match capture_key.unwrap_or(line.trim()) {
                 "frame" if test_driver_dir().is_some() => {
                     let _ = proxy.send_event(UserEvent::TestFrame(true));
+                    continue;
+                }
+                // A frame as the window would show it, without a record: for what happens between two frames.
+                "present" if test_driver_dir().is_some() => {
+                    let _ = proxy.send_event(UserEvent::TestPresent);
                     continue;
                 }
                 // The navigation explorer's record of the frame without its picture (`app_nav_probe`, tests/nav_explorer.rs).
@@ -11758,7 +11866,7 @@ impl App {
         pocket_ui::mark!("event", "{:?}", std::mem::discriminant(&ev));
         // Downloads take B before the launch skip or any page beneath them.
         if let UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) = &ev {
-            if self.download_press(*button) { return; }
+            if self.skip_romm_wait(*button) || self.download_press(*button) { return; }
         }
         // A start's skip comes before quick settings, notices and volume keys consume their input. HOME and volume
         // never become a game button in pocket-core, so the UI must deliver their skip itself.
@@ -11887,6 +11995,34 @@ impl App {
                         }
                         return;
                     }
+                    // "status:<status>:<file>": a game's status as the web companion sets it, and Curator's new index in this
+                    // same step instead of from its thread, so a journey knows what comes before and after it.
+                    if let Some((status, file)) = page.strip_prefix("status:").and_then(|r| r.split_once(':')) {
+                        let status = serde_json::from_value(status.into()).unwrap_or_else(|e| panic!("status {status}: {e}"));
+                        self.web_apply(pocket_ui::web::Edit::Status { path: file.into(), status }).unwrap();
+                        self.curator_build(false, true);
+                        self.request_redraw();
+                        return;
+                    }
+                    // "web-shelf-gone:<place>:<name>" and "web-shelf-name:<place>:<name>:<new name>": a smart shelf deleted or
+                    // renamed the way the web companion does it, and nothing else.
+                    if let Some((at, was)) = page.strip_prefix("web-shelf-gone:").and_then(|r| r.split_once(':')) {
+                        let edit = pocket_ui::web::Edit::DeleteShelf { index: at.parse().expect("a shelf's place"), was: was.into() };
+                        println!("test web edit: {:?}", self.web_apply(edit));
+                        self.request_redraw();
+                        return;
+                    }
+                    if let Some([at, was, name]) = page.strip_prefix("web-shelf-name:").map(|r| r.split(':').collect::<Vec<_>>()).as_deref() {
+                        let edit = pocket_ui::web::Edit::RenameShelf { index: at.parse().expect("a shelf's place"), was: was.to_string(), name: name.to_string() };
+                        println!("test web edit: {:?}", self.web_apply(edit));
+                        self.request_redraw();
+                        return;
+                    }
+                    // "sync-shelf:<name>": a smart shelf of every game that another Pocket has, as a sync pass brings it.
+                    if let Some(name) = page.strip_prefix("sync-shelf:") {
+                        self.library_merged(Box::new(pocket_ui::library_sync::Outcome { changes: vec![pocket_ui::library_sync::Change::new_shelf(name)], ..Default::default() }));
+                        return;
+                    }
                     // TV mode's sheet, as a remote's held OK opens it (`app_tv`).
                     if page == "tv-sheet" {
                         self.open_tv_sheet();
@@ -11922,6 +12058,13 @@ impl App {
                         self.user_event(el, UserEvent::Pad(PadEvent::Button { source: usize::MAX, button, pressed }));
                     }
                     self.user_event_inner(el, UserEvent::TestFrame(false));
+                }
+            }
+            UserEvent::TestFinger(touch, at) => {
+                if test_driver_dir().is_some() {
+                    self.test_finger_at = Some(at);
+                    self.user_event(el, UserEvent::Touch(touch));
+                    self.test_finger_at = None;
                 }
             }
             UserEvent::TestPresent => {
@@ -12029,6 +12172,7 @@ impl App {
                 }
             }
             UserEvent::GameSaved { pgid } => self.game_saved(pgid),
+            UserEvent::GameClosed { pgid } => self.game_closed(pgid),
             UserEvent::MenuShot { seq, image } => self.menu_shot_arrived(seq, image),
             UserEvent::OptionsSaved(saved) => self.options_saved(saved),
             UserEvent::LoadBlocked(id) => {
@@ -12524,7 +12668,10 @@ impl App {
         pocket_ui::startup::mark("window");
         // Android: back in front, after a game too (`app_android`).
         #[cfg(all(target_os = "android", feature = "handheld"))]
-        self.android_resumed();
+        {
+            if self.start_work.jobs_done() { self.romm_woke(); }
+            self.android_resumed();
+        }
         self.request_redraw();
     }
 }
@@ -12555,6 +12702,7 @@ impl ApplicationHandler<UserEvent> for App {
     // Android takes the window away in the background (`app_android`).
     #[cfg(all(target_os = "android", feature = "handheld"))]
     fn suspended(&mut self, _el: &ActiveEventLoop) {
+        if let Some(r) = self.romm.loaded() { r.gate.cancel_wake(); }
         self.android_suspended();
     }
 
@@ -13066,6 +13214,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.request_redraw();
             // Pocket-to-Pocket sync: what the other Pockets saved while this one slept comes now.
             self.pocket_sync_woke();
+            self.romm_woke();
         }
         // Frames asked for while nobody could see them: one, now that the screen shows something again, however it came back
         // (a wake, a power off that was refused).
@@ -13239,6 +13388,7 @@ impl ApplicationHandler<UserEvent> for App {
         // never keeps the box turning or wakes the loop while dark.
         if self.sleep.state() != pocket_ui::sleep::State::Awake {
             self.release_spin_for_sleep();
+            if let Some(r) = self.romm.loaded() { r.gate.cancel_wake(); }
         }
         // Split's preview changes picture now and then (`app_pictures`).
         if let Some(t) = self.pictures_tick(now) {
@@ -13888,6 +14038,10 @@ impl App {
                 // From here on RomM's news goes straight in; what came before goes first, in the order it came.
                 for news in self.romm_early.open() {
                     self.romm_news(news);
+                }
+                // The start counts as a wake: the latest saves come now. Behind (Android), `resumed` sees to it.
+                if !app_web::view_behind() {
+                    self.romm_woke();
                 }
                 if pocket_ui::romm_shelf::ART_WAITED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     self.auto_covers("RomM read");
@@ -14748,6 +14902,7 @@ fn main() {
         setup_launch: None,
         cover_pick: None,
         touch_rec: Default::default(),
+        test_finger_at: None,
         touch_pointer: Default::default(),
         cursor: None,
         mouse_down: false,

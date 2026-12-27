@@ -472,7 +472,10 @@ fn prepare_with_external_check(
     for pgid in drains {
         if !pocket_ui::fast_switch::wait_ended(pgid, pocket_ui::quit::WINDOW_GRACE) {
             control::terminate_game(pgid, true);
-            pocket_ui::fast_switch::wait_ended(pgid, Duration::from_secs(1));
+            // SIGKILL can still be pending in the kernel. Only the waiter releases these saves.
+            if !pocket_ui::fast_switch::wait_ended(pgid, Duration::from_secs(1)) {
+                return (Outcome::Cancelled(pocket_ui::i18n::tr("Closing the game…")), fan(false));
+            }
         }
     }
     pocket_ui::trace::step("launch drain ready");
@@ -999,5 +1002,97 @@ mod baseos_pico8_prepare_fallback_tests {
             matches!(hosted_out, Outcome::Ready { .. }),
             "hosted fake08 retry preparation must succeed with Outcome::Ready"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod drain_tests {
+    use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    #[test]
+    fn ignored_sigchld_releases_the_next_launch_only_after_the_game_exits() {
+        use pocket_ui::fast_switch::wait_ended;
+        use std::process::Command;
+        use winit::event_loop::{ActiveEventLoop, EventLoop};
+        use winit::platform::{pump_events::EventLoopExtPumpEvents, wayland::EventLoopBuilderExtWayland};
+
+        // Signal disposition is process-wide. Give this test its own process and event loop.
+        const CHILD: &str = "POCKETUI_TEST_AUTO_REAP";
+        let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, tmp.path()).env("WAYLAND_DISPLAY", tmp.path().join("wl"))
+                .env("POCKETUI_MOCK", "1").env("POCKETUI_STATES", tmp.path())
+                .env("POCKETUI_HOST_BIN", "python3").env("POCKETUI_CORES", tmp.path())
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+
+        struct Exits(Vec<(Option<i32>, bool)>);
+        impl winit::application::ApplicationHandler<UserEvent> for Exits {
+            fn resumed(&mut self, _: &ActiveEventLoop) {}
+            fn window_event(&mut self, _: &ActiveEventLoop, _: winit::window::WindowId, _: winit::event::WindowEvent) {}
+            fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+                if let UserEvent::GameExited { pgid, ok, .. } = event {
+                    self.0.push((pgid, ok));
+                }
+            }
+        }
+
+        let socket = dir.join("wl");
+        let mut stub = Command::new("python3");
+        stub.args(["-I", "scripts/wayland-stub.py"]).arg(&socket);
+        let _display = control::die_with_parent(&mut stub).spawn().unwrap();
+        crate::test_clock::wait_for(|| socket.exists(), Duration::from_secs(5), "Wayland stub");
+        let mut events = EventLoop::with_user_event().with_any_thread(true).build().unwrap();
+        let mut exits = Exits(Vec::new());
+        let run = Run {
+            name: "Test".into(), system: "gb".into(), player: Player::Hosted,
+            path: dir.join("Test.gb"), core: "wait_test".into(),
+        };
+        std::fs::write(dir.join("wait_test_libretro.so"), r#"import pathlib, sys, time
+game = pathlib.Path(sys.argv[1])
+game.touch()
+while game.exists(): time.sleep(0.01)
+"#).unwrap();
+        // SAFETY: this process runs only this test. The kernel will reap the game on exit.
+        assert_ne!(unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) }, libc::SIG_ERR);
+        let pid = crate::spawn_game(events.create_proxy(), &run, &[]).unwrap();
+        crate::test_clock::wait_for(|| run.path.exists(), Duration::from_secs(5), "game running");
+        assert!(!wait_ended(pid, Duration::from_millis(100)));
+        events.pump_app_events(Some(Duration::ZERO), &mut exits);
+        assert!(exits.0.is_empty(), "GameExited while the game was running");
+        std::fs::remove_file(&run.path).unwrap();
+        assert!(wait_ended(pid, crate::test_clock::timeout(Duration::from_secs(5))), "the next launch is still blocked");
+        crate::test_clock::wait_for(|| {
+            events.pump_app_events(Some(Duration::from_millis(10)), &mut exits);
+            !exits.0.is_empty()
+        }, Duration::from_secs(5), "GameExited");
+        assert_eq!(exits.0, [(Some(pid), false)], "the kernel supplied no exit status");
+    }
+
+    #[test]
+    fn a_kill_without_an_exit_confirmation_cancels_the_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Test.gb");
+        std::fs::write(&path, [1; 32]).unwrap();
+        let game = frozen::Game {
+            system: "gb".into(), path, emulator: "pocket-core".into(), core: "gambatte".into(),
+            mark: None, patches: Vec::new(),
+        };
+        // A real process group, but no waiter publishes its exit until preparation returns.
+        let mut old = std::process::Command::new("sleep").arg("20").process_group(0).spawn().unwrap();
+        let pgid = old.id() as i32;
+        let launch = || prepare("Test", &game, dir.path(), false, false, false, false, vec![pgid],
+            None, None, (pocket_ui::emu_choice::From::Default, None), |_| pocket_ui::perf_fan::FanKeeper::system()).0;
+        let first = launch();
+        assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert!(matches!(first, Outcome::Cancelled(_)), "SIGKILL alone must never release the saves");
+        pocket_ui::fast_switch::note_ended(pgid);
+        assert!(matches!(launch(), Outcome::Ready { .. }), "the reaped process no longer blocks the game");
     }
 }

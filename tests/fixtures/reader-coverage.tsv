@@ -96,7 +96,7 @@ src/app_pocket_tv.rs	1	UNASSIGNED
 src/app_ports.rs	1	UNASSIGNED
 src/app_quick_quit.rs	1	UNASSIGNED
 src/app_rescue.rs	2	UNASSIGNED
-src/app_romm.rs	5	bin-unit:file_source_rule_romm_server_file
+src/app_romm.rs	7	bin-unit:file_source_rule_romm_server_file
 src/app_runs_on_android.rs	4	UNASSIGNED
 src/app_screenshot.rs	1	UNASSIGNED
 src/app_search.rs	1	UNASSIGNED
@@ -114,7 +114,8 @@ src/armgba.rs	7	UNASSIGNED
 src/armsx2_launch.rs	1	UNASSIGNED
 src/audio.rs	19	UNASSIGNED
 src/audio_pw_stats.rs	1	UNASSIGNED
-src/audio_route.rs	14	unit:wired_jack_sysfs_faults_and_states
+src/audio_route.rs	15	unit:wired_jack_sysfs_faults_and_states
+src/audio_target.rs	3	UNASSIGNED
 src/auto_off.rs	5	auto-off
 src/background_io.rs	20	unit:file_source_rule_background_reads_have_the_same_bytes_and_errors,unit:r36s_readers_a_cancelled_job_cannot_read_seek_walk_or_stat
 src/backup.rs	12	backup
@@ -125,7 +126,7 @@ src/battery_curve.rs	1	battery-curve
 src/battery_games.rs	1	battery-games
 src/battery_history.rs	9	battery-history
 src/bezel.rs	9	frame-pack
-src/bin/brick_egl.rs	8	UNASSIGNED
+src/bin/brick_egl.rs	9	UNASSIGNED
 src/bin/pocket_core.rs	10	UNASSIGNED
 src/bin/pocket_core/core_contract.rs	10	UNASSIGNED
 src/bin/pocket_core/quit_regression.rs	2	UNASSIGNED
@@ -137,7 +138,7 @@ src/bin/pocket_splash.rs	9	UNASSIGNED
 src/bin/store_tool.rs	14	UNASSIGNED
 src/bluetooth.rs	5	UNASSIGNED
 src/boot_screen.rs	3	boot-rom-header,boot-gbc-bios
-src/brick_gbm.rs	1	UNASSIGNED
+src/brick_gbm.rs	5	UNASSIGNED
 src/brick_gl.rs	3	UNASSIGNED
 src/brick_gles.rs	4	UNASSIGNED
 src/brick_hw.rs	5	brick-fkeys,brick-lights,brick-slider
@@ -164,7 +165,7 @@ src/core_prewarm.rs	11	unit:file_source_rule_private_prefetch_elf
 src/covers.rs	3	cover,cover-missing,unit:a_github_symlink_is_followed_to_the_picture_beside_it
 src/covers/custom.rs	4	unit:covers_are_per_game_and_refuse_links_out_of_the_cover_folder
 src/crash.rs	4	crash-marker,crash-log
-src/curator/prefs.rs	4	curator
+src/curator/prefs.rs	6	curator
 src/custom_theme.rs	9	UNASSIGNED
 src/desk_dock.rs	1	UNASSIGNED
 src/device.rs	9	UNASSIGNED
@@ -182,7 +183,7 @@ src/dpad_stick_rocknix.rs	3	dpad-remap,unit:file_source_rule_standalone_dpad_set
 src/ds.rs	4	UNASSIGNED
 src/dsv.rs	1	dsv
 src/eject.rs	1	eject-note
-src/emu_choice.rs	6	emu-choice
+src/emu_choice.rs	4	emu-choice
 src/emu_menu.rs	1	UNASSIGNED
 src/emu_settings.rs	32	emu-dolphin-gfx,emu-dolphin-main,emu-dolphin-game,emu-gc-custom,emu-gc-stock,emu-wii-custom,emu-wii-stock,emu-azahar,emu-pcsx2,emu-pcsx2-game,emu-system
 src/exit_receipt.rs	2	UNASSIGNED
@@ -198,7 +199,7 @@ src/frame_led.rs	1	UNASSIGNED
 src/freeze_guard.rs	4	UNASSIGNED
 src/frozen.rs	8	cue,gdi
 src/frozen_phone.rs	3	frozen-mark
-src/fsutil.rs	32	json-backup
+src/fsutil.rs	35	json-backup
 src/fuel_gauge.rs	9	unit:the_row_is_there_only_with_an_rk817_and_its_i2c_device,unit:the_next_start_says_what_to_do_once,unit:a_chip_that_does_not_keep_the_reset_is_an_error_and_no_switch_off
 src/gallery.rs	4	gallery
 src/game_check.rs	14	check-zip,check-rom
@@ -244,7 +245,7 @@ src/manual_pdf.rs	1	UNASSIGNED
 src/manual_time.rs	1	UNASSIGNED
 src/manual_view.rs	1	UNASSIGNED
 src/md5.rs	2	UNASSIGNED
-src/media.rs	1	UNASSIGNED
+src/media.rs	2	UNASSIGNED
 src/media_place.rs	27	UNASSIGNED
 src/migration.rs	2	UNASSIGNED
 src/migration_data.rs	4	UNASSIGNED
@@ -271,7 +272,7 @@ src/pixel_path.rs	1	pixel-report
 src/pixel_standalone.rs	4	pixel-standalone,pixel-disc-plain,pixel-disc-rvz,pixel-disc-wia,pixel-disc-ciso,pixel-disc-wbfs,pixel-disc-gcz-stored,pixel-disc-gcz-deflate
 src/platform/android_audio.rs	1	UNASSIGNED
 src/platform/android_content.rs	7	unit:file_source_rule_document_identity_cache
-src/platform/linux_audio.rs	2	UNASSIGNED
+src/platform/linux_audio.rs	4	UNASSIGNED
 src/play_evidence.rs	2	UNASSIGNED
 src/play_history.rs	2	UNASSIGNED
 src/play_log.rs	13	play-log
@@ -309,9 +310,10 @@ src/romm_bios.rs	4	UNASSIGNED
 src/romm_download.rs	1	UNASSIGNED
 src/romm_installs.rs	2	UNASSIGNED
 src/romm_net.rs	12	unit:file_source_rule_http_answers
-src/romm_saves.rs	15	UNASSIGNED
+src/romm_pairing.rs	2	UNASSIGNED
+src/romm_saves.rs	14	UNASSIGNED
 src/romm_shelf.rs	7	UNASSIGNED
-src/romm_states.rs	10	UNASSIGNED
+src/romm_states.rs	9	UNASSIGNED
 src/rtc.rs	3	UNASSIGNED
 src/rumble.rs	8	haptics,unit:haptics_goes_where_dark_os_has_nothing_to_vibrate
 src/run_ahead.rs	3	run-ahead-info
@@ -350,7 +352,7 @@ src/standalone.rs	46	unit:file_source_rule_standalone_game_headers,unit:file_sou
 src/standalone_profiles.rs	6	UNASSIGNED
 src/start_stage.rs	2	UNASSIGNED
 src/starter.rs	3	starter-zip
-src/startup.rs	4	unit:n64_wait_samples_survive_missing_and_damaged_proc_fields
+src/startup.rs	5	unit:n64_wait_samples_survive_missing_and_damaged_proc_fields
 src/state_file.rs	7	moments,core-resume-raw,core-resume-compressed
 src/state_writer.rs	1	UNASSIGNED
 src/states.rs	2	UNASSIGNED
@@ -397,7 +399,7 @@ src/update_hint.rs	2	update-hint
 src/vfs.rs	3	UNASSIGNED
 src/video_program.rs	3	unit:file_source_rule_shader_program_cache
 src/volume_steps.rs	1	unit:night_volume_file_faults_and_roundtrip
-src/web/accounts.rs	1	UNASSIGNED
+src/web/accounts.rs	3	UNASSIGNED
 src/web/api.rs	6	UNASSIGNED
 src/web/auth.rs	1	web-sessions
 src/web/cover_edit.rs	1	unit:cover_empty_state_and_edit_round_trip_with_backups

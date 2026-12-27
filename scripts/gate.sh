@@ -368,7 +368,7 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
     # its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
     fast_started=$(date +%s) fast_pids= fast_names=
     for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
-        test-i18n-extract.py kern-walk.py; do
+        test-i18n-extract.py kern-walk.py curator-audit.py test-curator-data.py test-build-curatordb.py; do
         [ -f "scripts/$fast_check" ] || continue
         case $fast_check in
         # The Kern walker's own numbers on made-up pictures (no shell suite reads it; gate-parts.py NOT_SHELL).
@@ -376,8 +376,10 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
         test-check-changelog.py) tool_changed '^scripts/(test-)?check-changelog\.py$|^scripts/changelog-published\.txt$' || continue ;;
         test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
         test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
+        # The Lens data: its errors always (under a second), the builders' fixtures when a builder or the data changed.
+        test-curator-data.py|test-build-curatordb.py) tool_changed '^scripts/(test-)?(curator[-_](audit|data)|build-(curatordb|gamedb))\.py$|^assets/(curatordb|gamedb)\.bin$|^assets/data/curator-' || continue ;;
         esac
-        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
+        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py|curator-audit.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
         # shellcheck disable=SC2086
         python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
         fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"

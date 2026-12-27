@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use pocket_ui::case_stickers::{self, CaseStickers, Kind as CaseKind};
 use pocket_ui::cabinet::ShelfKey;
-use pocket_ui::curator::prefs::Prefs;
+use pocket_ui::curator::prefs::{shelves_moved, Prefs, SmartShelf};
 use pocket_ui::curator::sort::Order;
 use pocket_ui::curator::surprise::Rng;
 use pocket_ui::curator::today::Today;
@@ -44,6 +44,8 @@ const STICKER_STRIPE: &str = "sticker";
 const INLINE: usize = 3;
 /// Games not on this device named under Echoes, when switched on.
 const ELSEWHERE: usize = 6;
+/// A shelf that is no longer where the page over it was opened: nothing was written.
+const SHELF_CHANGED: &str = "That shelf changed meanwhile. Nothing was changed.";
 /// News from the index thread.
 pub(crate) enum Event {
     Deferred,
@@ -94,9 +96,10 @@ pub(crate) enum Act {
 
 /// What a name typed on the keyboard is for.
 pub(crate) enum Purpose {
-    SaveShelf { lens: Lens, over: Option<usize>, order: Order },
+    /// `over`: the shelf it goes over, by its place and name (`App::shelf_still_at`); None makes a new one.
+    SaveShelf { lens: Lens, over: Option<(usize, String)>, order: Order },
     NewSticker(PathBuf),
-    RenameShelf(usize),
+    RenameShelf(usize, String),
     RenameSticker(u32),
 }
 
@@ -128,6 +131,59 @@ pub(crate) enum Page {
     Review(Box<pocket_ui::history_page::ReviewPage>),
     /// What to do with the games marked on the shelf, over it (`app_pick`).
     Pick { sheet: Sheet, step: super::app_pick::Step },
+}
+
+impl Page {
+    /// The Lens this page is, or goes back to.
+    fn lens_mut(&mut self) -> Option<&mut LensPage> {
+        match self {
+            Page::Lens(p) => Some(p),
+            Page::Order { back, .. } => back.as_deref_mut()?.lens_mut(),
+            Page::Name(n) => n.back.as_deref_mut()?.lens_mut(),
+            _ => None,
+        }
+    }
+
+    /// The smart shelf this page is about, by its place.
+    fn on_shelf(&self) -> Option<usize> {
+        match self {
+            Page::Options { item: Item::SmartShelf(i), .. } | Page::Order { back: None, shelf: Some(i), .. } => Some(*i),
+            Page::Lens(p) => p.shelf,
+            Page::Order { back: Some(b), .. } => b.on_shelf(),
+            Page::Name(n) => match &n.purpose {
+                Purpose::SaveShelf { over, .. } => over.as_ref().map(|(i, _)| *i),
+                Purpose::RenameShelf(i, _) => Some(*i),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The smart shelves changed place while this page was open: it goes on with the same shelf, wherever that is now and
+    /// whatever its name is. A Lens on one that is gone goes on without a shelf; any other page about it is the caller's.
+    fn follow_shelves(&mut self, moved: &[Option<usize>], shelves: &[SmartShelf]) {
+        let at = |i: usize| moved.get(i).copied().flatten();
+        if let Some(l) = self.lens_mut() {
+            l.shelf = l.shelf.and_then(at);
+        }
+        match self {
+            Page::Options { item: Item::SmartShelf(i), .. } | Page::Order { back: None, shelf: Some(i), .. } => *i = at(*i).unwrap_or(*i),
+            Page::Name(n) => {
+                if let Purpose::SaveShelf { over: Some((i, was)), .. } | Purpose::RenameShelf(i, was) = &mut n.purpose {
+                    if let Some(to) = at(*i) {
+                        (*i, *was) = (to, shelves[to].name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the Lens itself is in front (true) or something asked over it (false); `None` without a Lens.
+    fn lens_in_front(&mut self) -> Option<bool> {
+        self.lens_mut()?;
+        Some(matches!(self, Page::Lens(_)))
+    }
 }
 
 /// What the App keeps for Curator.
@@ -212,7 +268,7 @@ fn feel_source() -> Box<dyn curator::FeelSource + Send> {
 
 /// Settings → Curator's rows: the switch, its name, what it does.
 pub(crate) const SETTINGS_ROWS: [(&str, &str); 7] = [
-    ("Lens & smart shelves", "The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself."),
+    ("Lens & smart shelves", "On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself."),
     ("Just Play on Home", "A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another."),
     ("Similar games on the game card", "More like this: games you own that play alike, each with a short reason."),
     ("Merge versions in mixed lists", "A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer."),
@@ -245,6 +301,11 @@ pub(crate) fn switch(p: &mut Prefs, row: usize) -> &mut bool {
         5 => &mut p.pixel_path,
         _ => &mut p.history,
     }
+}
+
+/// `App::lens_on_home` for these settings and systems: a Lens with no game to find is no row.
+fn lens_to_offer(prefs: &Prefs, systems: &[pocket_ui::library::System]) -> bool {
+    prefs.lens_alone() && systems.iter().any(|s| !s.games.is_empty())
 }
 
 impl App {
@@ -352,6 +413,26 @@ impl App {
         });
     }
 
+    /// The rows of an open Lens may stand elsewhere in the new index. Its selection goes with them, also while the order or a
+    /// name is asked over it, so the page it comes back to stands where it shows (`curator_mark`). On the Lens itself a finger
+    /// already down touched a row of the old lists: that touch ends, and nothing takes one until the new lists are painted.
+    fn lens_index_changed(&mut self) {
+        let c = &mut self.curator;
+        let (Some(page), Some(ix)) = (c.page.as_mut(), c.index.as_ref()) else { return };
+        let in_front = page.lens_in_front();
+        let Some(p) = page.lens_mut() else { return };
+        p.clamp(ix);
+        if in_front == Some(true) {
+            self.end_lens_touch();
+        }
+    }
+
+    /// What a finger touched is no longer what is in front: its touch ends, and nothing takes one until the next frame.
+    fn end_lens_touch(&mut self) {
+        self.touch_rec.reset();
+        self.hits.clear();
+    }
+
     pub(crate) fn curator_event(&mut self, e: Event) {
         match e {
             Event::Deferred => {
@@ -387,11 +468,7 @@ impl App {
                 self.curator.today = today;
                 self.curator.today_hidden = today_hidden;
                 self.curator_counts();
-                if let Some(Page::Lens(p)) = self.curator.page.as_mut() {
-                    if let Some(ix) = self.curator.index.as_ref() {
-                        p.clamp(ix);
-                    }
-                }
+                self.lens_index_changed();
                 // An open card shows its rows from the new index (the Echoes row appears).
                 self.curator_card_refresh();
                 // And an open Credits & links its games by the console's makers (`app_console`).
@@ -484,7 +561,7 @@ impl App {
         let p = &self.curator.prefs;
         let mut keys = Vec::new();
         // The Curator shelf holds History and the review too, once something was played (`app_history`).
-        if p.lens || self.history_shown() {
+        if self.curator_row_on() || self.history_shown() {
             keys.push(ShelfKey::Curator);
         }
         let mut pinned: Vec<ShelfKey> = Vec::new();
@@ -556,15 +633,27 @@ impl App {
 
     // ---- Home, the Curator list and its lists ----------------------------------------------------------------
 
+    /// Whether Home has the Curator row (in the Cabinet its shelf) with the Lens in it: Lens & smart shelves on, but for a
+    /// new Pocket's Lens by itself (`Prefs::lens_alone`).
+    pub(crate) fn curator_row_on(&self) -> bool {
+        self.curator.prefs.lens && !self.curator.prefs.lens_alone()
+    }
+
+    /// Whether Home has the Lens as a row of its own (`Item::with_lens`; in the Cabinet a box beside Just Play), once there
+    /// is a game to find. Kids Mode and Easy have a Home of their own without it.
+    pub(crate) fn lens_on_home(&self) -> bool {
+        lens_to_offer(&self.curator.prefs, &self.systems)
+    }
+
     /// Home's Curator rows: the Curator row, then pinned shelves and stickers.
     pub(crate) fn curator_home_rows(&self) -> Vec<Item> {
         let p = &self.curator.prefs;
         let mut rows = Vec::new();
-        if p.lens {
+        if self.curator_row_on() {
             rows.push(Item::Curator);
             rows.extend(p.shelves.iter().enumerate().filter(|(_, s)| s.pinned).map(|(i, _)| Item::SmartShelf(i)));
         } else if self.history_on_home() {
-            // Without the Lens there is no Curator row: History stands on Home itself, once something was played.
+            // Without a Curator row History stands on Home itself, once something was played.
             rows.push(Item::History);
         }
         // From 15 December to 15 January the year's cards stand on Home (`app_year`).
@@ -574,7 +663,7 @@ impl App {
     /// The Curator list: the Lens, the smart shelves, History and the Year in review, the stickers.
     fn curator_hub_items(&self) -> Vec<Item> {
         let mut items = Vec::new();
-        if self.curator.prefs.lens {
+        if self.curator_row_on() {
             items.push(Item::Lens);
             items.extend((0..self.curator.prefs.shelves.len()).map(Item::SmartShelf));
         }
@@ -694,7 +783,9 @@ impl App {
                         games(ix.list(&ix.matches(&self.curator.lens), self.curator.prefs.merge_versions).len())
                     }
                 });
-                ("Lens".into(), CURATOR_STRIPE.into(), side, "Combine filters; the count follows as you pick".into())
+                // By itself on Home it says what it is for; on Curator's list its name is enough.
+                let title = if self.lens_on_home() { pocket_ui::shelf::LENS_ON_HOME } else { "Lens" };
+                (title.into(), CURATOR_STRIPE.into(), side, pocket_ui::shelf::LENS_LINE.into())
             }
             Item::SmartShelf(i) => {
                 let Some(s) = self.curator.prefs.shelves.get(i) else { return Default::default() };
@@ -873,17 +964,98 @@ impl App {
         saved
     }
 
-    /// The smart shelves changed from the web companion (`app_web.rs`): saved, counted and shown, without a toast.
-    pub(crate) fn curator_prefs_changed(&mut self) -> Result<(), String> {
-        self.cabinet.dirty = true;
-        let ok = self.curator.prefs.save(&self.data_dir);
-        self.curator_counts();
-        self.rebuild();
-        if ok {
-            Ok(())
-        } else {
-            Err("The Pocket could not save it.".into())
+    /// The smart shelves, `before` until now, changed from the web companion (`app_web.rs`) or another Pocket
+    /// (`app_library_sync`): saved, counted and shown. When the card refuses them they are as before (the file has them so),
+    /// and the caller hears so.
+    pub(crate) fn curator_prefs_changed(&mut self, before: Vec<SmartShelf>) -> Result<(), String> {
+        let lens_row = self.curator.prefs.lens_row;
+        self.curator.prefs.curator_stays();
+        if !self.curator.prefs.save(&self.data_dir) {
+            (self.curator.prefs.shelves, self.curator.prefs.lens_row) = (before, lens_row);
+            return Err("The Pocket could not save it.".into());
         }
+        self.curator_follow_shelves(&before);
+        Ok(())
+    }
+
+    /// The smart shelves are no longer `before`: everything that holds one by its place goes on with the same shelf (the
+    /// selection, the open list and the ways back, the page over them), and Home is made again.
+    pub(crate) fn curator_follow_shelves(&mut self, before: &[SmartShelf]) {
+        let shelves = self.curator.prefs.shelves.clone();
+        let moved = shelves_moved(before, &shelves);
+        let at = |i: usize| moved.get(i).copied().flatten();
+        self.cabinet.dirty = true;
+        // Home may get the Curator row for the Lens, above the selection.
+        let keep = super::app_library::KeepSelection::note(&self.items, self.sel, &self.systems).follow_shelves(&moved);
+        self.curator.back.retain(|(screen, _)| !matches!(screen, Screen::Shelf(i) if at(*i).is_none()));
+        for (screen, picked) in &mut self.curator.back {
+            if let Screen::Shelf(i) = *screen {
+                *screen = at(i).map_or(Screen::Curator, Screen::Shelf);
+            }
+            if let Picked::Other(Item::SmartShelf(i)) = *picked {
+                *picked = Picked::Other(at(i).map_or(Item::Lens, Item::SmartShelf));
+            }
+        }
+        self.connections_shelves_moved(&moved);
+        if let Some(Item::SmartShelf(i)) = self.home_item {
+            self.home_item = Some(at(i).map_or(Item::Curator, Item::SmartShelf));
+        }
+        if let Some((screen, _)) = &mut self.curator.released_list {
+            if let Screen::Shelf(i) = *screen {
+                *screen = at(i).map_or(Screen::Curator, Screen::Shelf);
+            }
+        }
+        // The page over the shelf. Its shelf may be gone: a Lens keeps what was picked, for a new one (also from under the name
+        // that was being typed); its options, order and rename close.
+        if let Some(mut page) = self.curator.page.take() {
+            let gone = page.on_shelf().filter(|i| at(*i).is_none()).and_then(|i| before.get(i));
+            page.follow_shelves(&moved, &shelves);
+            self.curator.page = match (gone, page) {
+                (None, page) => Some(page),
+                (_, Page::Name(n)) => n.back.map(|b| *b),
+                (_, mut page) => page.lens_mut().is_some().then_some(page),
+            };
+            if let Some(gone) = gone {
+                // A finger already down touched the page that was there.
+                self.end_lens_touch();
+                if self.curator.page.is_some() {
+                    self.warn(format!("“{}” was deleted. X saves these filters as a new shelf", gone.name));
+                } else {
+                    self.toast = Some((format!("Deleted “{}”", gone.name), Instant::now()));
+                }
+            }
+        }
+        self.curator_counts();
+        // The open list itself is gone: back the way it was opened, as B goes.
+        let open = match self.screen {
+            Screen::Shelf(i) => Some((i, at(i))),
+            _ => None,
+        };
+        match open {
+            Some((i, None)) => {
+                if let Some(gone) = before.get(i) {
+                    self.toast = Some((format!("Deleted “{}”", gone.name), Instant::now()));
+                }
+                if !self.back_to_curator_parent() {
+                    self.screen = Screen::Home;
+                    self.rebuild();
+                    self.sel = self.home_item.and_then(|item| self.items.iter().position(|i| *i == item)).unwrap_or_else(|| Item::first_row(&self.items));
+                    self.prev_sel = self.sel;
+                }
+            }
+            _ => {
+                if let Some((_, Some(i))) = open {
+                    self.screen = Screen::Shelf(i);
+                }
+                self.rebuild();
+                keep.restore(&self.items, &self.systems, &mut self.sel, &mut self.prev_sel);
+            }
+        }
+    }
+
+    /// Whether the shelf a page was opened on is still the one at its place: nothing is ever written over another one.
+    fn shelf_still_at(&self, at: usize, was: &str) -> bool {
+        self.curator.prefs.shelves.get(at).is_some_and(|s| s.name == was)
     }
 
     fn save_curator_prefs(&mut self, msg: &str) {
@@ -928,7 +1100,10 @@ impl App {
     /// A button of the pad while a Curator page is open. On the Lens Y waits for its release or its hold (`ClearKey`);
     /// everything else is a press at once (`curator_input`), and its release does nothing.
     pub(crate) fn curator_button(&mut self, b: Button, pressed: bool, source: usize) {
-        let spot = self.clear_spot();
+        // Where the page stands matters to a Y going down and to the release of one that waits; any other button ends a
+        // waiting Y wherever it is.
+        let y = b == Button::West && (pressed || self.curator.clear_key.wake().is_some());
+        let spot = if y { self.clear_spot() } else { None };
         if pressed {
             if !self.curator.clear_key.pressed(b, source, spot, Instant::now()) {
                 self.curator_input(b);
@@ -968,8 +1143,8 @@ impl App {
         match what {
             Clear::Facet => self.curator_input(Button::West),
             Clear::All => {
-                let Some(Page::Lens(p)) = self.curator.page.as_mut() else { return };
-                p.lens.clear_all();
+                let (Some(Page::Lens(p)), Some(ix)) = (self.curator.page.as_mut(), self.curator.index.as_ref()) else { return };
+                p.clear_all(ix);
                 self.toast = Some(("All filters cleared".to_string(), Instant::now()));
                 // Curator's pages paint their toast themselves (`paint_curator_toast`): not a second one over the hints.
                 self.toast_over_page = false;
@@ -982,7 +1157,8 @@ impl App {
     pub(crate) fn curator_input(&mut self, b: Button) {
         // Any button ends a sticker's landing or lift: it sits (or is gone) at once.
         self.end_sticker_press();
-        let Some(page) = self.curator.page.take() else { return };
+        let Some(mut page) = self.curator.page.take() else { return };
+        let lens_before = page.lens_in_front();
         self.curator.page = match page {
             Page::Lens(mut p) => {
                 let Some(ix) = self.curator.index.clone() else {
@@ -1018,11 +1194,9 @@ impl App {
                         None
                     }
                     LensOut::Save => {
-                        let name = match p.shelf.and_then(|i| self.curator.prefs.shelves.get(i)) {
-                            Some(s) => s.name.clone(),
-                            None => ix.suggest_name(&p.lens),
-                        };
-                        let purpose = Purpose::SaveShelf { lens: p.lens.clone(), over: p.shelf, order: p.order };
+                        let over = p.shelf.and_then(|i| Some((i, self.curator.prefs.shelves.get(i)?.name.clone())));
+                        let name = over.as_ref().map_or_else(|| ix.suggest_name(&p.lens), |(_, name)| name.clone());
+                        let purpose = Purpose::SaveShelf { lens: p.lens.clone(), over, order: p.order };
                         let title = if p.shelf.is_some() { "Save the shelf" } else { "Name the shelf" };
                         Some(name_page(title, &name, purpose, Some(Page::Lens(p))))
                     }
@@ -1134,7 +1308,7 @@ impl App {
             Page::Name(mut n) => {
                 let outcome = n.kb.press(b);
                 let max = match n.purpose {
-                    Purpose::SaveShelf { .. } | Purpose::RenameShelf(_) => curator::prefs::SHELF_NAME_MAX,
+                    Purpose::SaveShelf { .. } | Purpose::RenameShelf(..) => curator::prefs::SHELF_NAME_MAX,
                     _ => pocket_ui::library_meta::STICKER_MAX,
                 };
                 if n.kb.text.chars().count() > max {
@@ -1147,6 +1321,11 @@ impl App {
                 }
             }
         };
+        // The orders or the keyboard came over the Lens, or it is back from them: a finger already down touched the other one.
+        let lens_after = self.curator.page.as_mut().and_then(Page::lens_in_front);
+        if lens_before.zip(lens_after).is_some_and(|(before, after)| before != after) {
+            self.end_lens_touch();
+        }
     }
 
     /// A name was typed: save what it was for, and go back.
@@ -1154,8 +1333,12 @@ impl App {
         match n.purpose {
             Purpose::SaveShelf { lens, over, order } => {
                 let name = if name.is_empty() { "Shelf".to_string() } else { name };
-                let i = match over.filter(|i| *i < self.curator.prefs.shelves.len()) {
-                    Some(i) => {
+                let i = match over {
+                    Some((i, was)) if !self.shelf_still_at(i, &was) => {
+                        self.warn(SHELF_CHANGED);
+                        return n.back.map(|b| *b);
+                    }
+                    Some((i, _)) => {
                         // Every shelf's name is its own (a browser names a shelf by its place and name).
                         let name = self.curator.prefs.unique_shelf_name(&name, Some(i));
                         let s = &mut self.curator.prefs.shelves[i];
@@ -1167,7 +1350,13 @@ impl App {
                 };
                 self.curator.prefs.shelves[i].order = order;
                 let shown = self.curator.prefs.shelves[i].name.clone();
+                let on_lens = self.screen == Screen::Home && self.items.get(self.sel) == Some(&Item::Lens);
                 self.save_curator_prefs(&format!("Saved “{shown}”. It is on Home"));
+                // The first smart shelf puts the Curator row in the place of the Lens: B from the Lens lands there.
+                if on_lens {
+                    self.sel = find_picked(&Picked::Other(Item::Lens), &self.items, &self.systems).unwrap_or(0);
+                    self.prev_sel = self.sel;
+                }
                 n.back.map(|b| *b).map(|p| match p {
                     // The Lens goes on as that shelf's.
                     Page::Lens(mut l) => {
@@ -1197,8 +1386,12 @@ impl App {
                 self.curator.touch();
                 back
             }
-            Purpose::RenameShelf(i) => {
-                if !name.is_empty() && i < self.curator.prefs.shelves.len() {
+            Purpose::RenameShelf(i, was) => {
+                if !self.shelf_still_at(i, &was) {
+                    self.warn(SHELF_CHANGED);
+                    return None;
+                }
+                if !name.is_empty() {
                     // Every shelf's name is its own (a browser names a shelf by its place and name).
                     self.curator.prefs.shelves[i].name = self.curator.prefs.unique_shelf_name(&name, Some(i));
                 }
@@ -1235,7 +1428,7 @@ impl App {
             }
             (Item::SmartShelf(i), Act::Rename) => {
                 let name = self.curator.prefs.shelves.get(i)?.name.clone();
-                Some(name_page("Rename the shelf", &name, Purpose::RenameShelf(i), None))
+                Some(name_page("Rename the shelf", &name, Purpose::RenameShelf(i, name.clone()), None))
             }
             (Item::Sticker(id), Act::Rename) => {
                 let name = self.library.stickers().iter().find(|s| s.id == id)?.name.clone();
@@ -1753,7 +1946,9 @@ impl App {
             return;
         };
         let merge = self.curator.prefs.merge_versions;
-        let n = ix.count(&ix.matches(&p.lens), merge);
+        // The rows in the order the presses use; a finger's row is one of them.
+        let view = p.view(&ix);
+        let n = ix.count(&view.games, merge);
         let count = if n == 1 { "1 game".to_string() } else { format!("{n} games") };
         self.text.draw_right(c, Face::Title, 50, c.w - MARGIN, 160, pal().chalk, &count);
         let sub = if p.lens.is_empty() { "Nothing picked yet: every game".to_string() } else { ix.suggest_name(&p.lens) };
@@ -1765,7 +1960,7 @@ impl App {
         let sub = self.text.fit(Face::Body, 28, &sub, c.w - 2 * MARGIN);
         self.text.draw(c, Face::Body, 28, MARGIN, 208, pal().dust, &sub);
 
-        let facets = ix.shown_facets();
+        let facets = &view.facets;
         let (top, bottom, row, gap) = (246, pocket_ui::kit::content_bottom(c.h), pocket_ui::type_scale::row(64, 37), 8);
         let pitch = row + gap;
         let visible = ((bottom - top) / pitch).max(1) as usize;
@@ -1774,15 +1969,15 @@ impl App {
         let rw = c.w - MARGIN - rx;
         let col = p.column();
         // The facets.
-        let first = super::window_start(p.facet, visible, facets.len());
+        let first = super::window_start(view.facet, visible, facets.len());
         // Both columns scroll smoothly under their edges (`app_motion`); a selection changes at once.
         let band_end = top + visible as i32 * pitch - gap;
         let first_f = self.motion.scroll_at(1, 0, first, Instant::now());
         let mut band = c.rows(top, band_end);
         for (k, off) in super::app_motion::rows_in_view(first_f, visible, facets.len()) {
-            let (f, c) = (&facets[k], &mut band);
+            let ((f, live), c) = (&facets[k], &mut band);
             let y = (off * pitch as f32).round() as i32;
-            let selected = k == p.facet;
+            let selected = k == view.facet;
             let picks = p.lens.keys(*f).len();
             let paper = selected && col == Col::Facets;
             let stripe_colour = if picks > 0 { pal().chalk } else { pal().dust };
@@ -1792,7 +1987,7 @@ impl App {
                 c.rect(lx + STRIPE, y, lw - STRIPE, row, mix(pal().spine, pal().label, 40));
                 c.rect(lx, y, STRIPE, row, pal().chalk);
             }
-            self.text.draw(c, Face::Title, 37, lx + STRIPE + 24, y + row / 2 + pocket_ui::type_scale::base(13, 37), fg, f.label());
+            self.text.draw(c, Face::Title, 37, lx + STRIPE + 24, y + row / 2 + pocket_ui::type_scale::base(13, 37), if *live { fg } else { dim }, f.label());
             if picks > 0 {
                 self.text.draw_right(c, Face::Body, 28, lx + lw - 24, y + row / 2 + pocket_ui::type_scale::base(10, 28), dim, &picks.to_string());
             }
@@ -1804,20 +1999,21 @@ impl App {
         }
         scroll_bar(c, lx - 20, top, visible as i32 * pitch - gap, first, visible, facets.len());
         // The values of the selected facet, with what each would leave.
-        if let Some(f) = facets.get(p.facet).copied() {
+        if let Some(f) = view.selected_facet() {
             let fv = ix.facet(f);
-            let counts = ix.counts(&p.lens, f, merge);
-            let first = super::window_start(p.value, visible, fv.values.len());
-            let first_f = self.motion.scroll_at(2, p.facet as u64, first, Instant::now());
+            let counts = ix.counts_among(f, &view.others, merge);
+            let first = super::window_start(view.value, visible, view.values.len());
+            let first_f = self.motion.scroll_at(2, f.index() as u64, first, Instant::now());
             let mut band = c.rows(top, band_end);
-            for (k, off) in super::app_motion::rows_in_view(first_f, visible, fv.values.len()) {
-                let (v, c) = (&fv.values[k], &mut band);
+            for (k, off) in super::app_motion::rows_in_view(first_f, visible, view.values.len()) {
+                let at = view.values[k];
+                let (v, c) = (&fv.values[at], &mut band);
                 let y = (off * pitch as f32).round() as i32;
-                let paper = k == p.value && col == Col::Values;
+                let paper = k == view.value && col == Col::Values;
                 let stripe_colour = if f == Facet::System { stripe(&v.key) } else { pal().dust };
                 let (fg, dim) = self.row_back(c, (rx, y, rw, row), stripe_colour, paper);
                 let picked = p.lens.picked(f, &v.key);
-                let n = counts.get(k).copied().unwrap_or(0);
+                let n = counts.get(at).copied().unwrap_or(0);
                 let mark = if picked { Status::Completed } else { Status::NotStarted };
                 game_card::paint_mark(c, rx + STRIPE + 30, y + row / 2, mark, if picked { fg } else { dim });
                 let count = n.to_string();
@@ -1832,7 +2028,7 @@ impl App {
                     self.hits.button(Area::new(rx, top + y, rw, row), Button::Right);
                 }
             }
-            scroll_bar(c, c.w - MARGIN + 16, top, visible as i32 * pitch - gap, first, visible, fv.values.len());
+            scroll_bar(c, c.w - MARGIN + 16, top, visible as i32 * pitch - gap, first, visible, view.values.len());
             // What the values mean, where that needs saying (Length is a rough guide …), under them when there's room.
             if let Some(note) = f.note().filter(|_| fv.values.len() < visible) {
                 let mut ny = top + fv.values.len() as i32 * pitch + 32;
@@ -1846,12 +2042,12 @@ impl App {
                 }
             }
             match col {
-                Col::Facets => self.hits.list(p.facet, facets.len(), 0.0, pitch as f32),
-                Col::Values => self.hits.list(p.value, fv.values.len(), 0.0, pitch as f32),
+                Col::Facets => self.hits.list(view.facet, facets.len(), 0.0, pitch as f32),
+                Col::Values => self.hits.list(view.value, view.values.len(), 0.0, pitch as f32),
             }
         }
         if hints {
-            self.paint_hint_row(c, &p.hints_at(&ix));
+            self.paint_hint_row(c, &p.hints_at(view.selected_facet()));
         }
     }
 
@@ -2083,6 +2279,8 @@ impl App {
             b if b == CANCEL => return Some(SettingsPage::List(super::settings_row(SETTINGS_NAME))),
             b if b == CONFIRM || b == Button::Left || b == Button::Right => {
                 let row = shown[(*sel).min(n - 1)];
+                // Rows above the selection come and go with these switches: Home under Settings stays on its game.
+                let keep = super::app_library::KeepSelection::note(&self.items, self.sel, &self.systems);
                 let s = switch(&mut self.curator.prefs, row);
                 *s = !*s;
                 if !self.curator.prefs.save(&self.data_dir) {
@@ -2097,6 +2295,7 @@ impl App {
                 }
                 self.curator_counts();
                 self.rebuild();
+                keep.restore(&self.items, &self.systems, &mut self.sel, &mut self.prev_sel);
             }
             _ => {}
         }
@@ -2225,13 +2424,20 @@ impl App {
         self.pictures.sync = true;
         match what {
             // "home[:<look>[:<row>]]": Home in a look on the Curator row, or on `favorites`, `justplay`, the first pinned `shelf` or
-            // `sticker`, or `nofavs` (Favorites whose games are all gone: the row as it would be with none).
+            // `sticker`, `nofavs` (Favorites whose games are all gone: the row as it would be with none), or `lens` (Home as a
+            // new Pocket has it, on the Lens by itself; `newcontinue`: the same Home as it opens).
             "home" => {
                 if let Some(look) = parts.get(1) {
                     self.theme = look_named(look);
                     self.rebuild();
                 }
                 let row = parts.get(2).copied().unwrap_or("curator");
+                if matches!(row, "lens" | "newcontinue") {
+                    self.curator.prefs = Prefs::default();
+                    self.rebuild();
+                    self.sel = Item::first_row(&self.items);
+                    self.prev_sel = self.sel;
+                }
                 if row == "nofavs" {
                     self.favorites.list.clear();
                     self.rebuild();
@@ -2243,6 +2449,8 @@ impl App {
                     "shelf" => matches!(i, Item::SmartShelf(_)),
                     "sticker" => matches!(i, Item::Sticker(_)),
                     "justplay" => *i == Item::JustPlay,
+                    "lens" => *i == Item::Lens,
+                    "newcontinue" => false,
                     _ => *i == Item::Curator,
                 };
                 if let Some(i) = self.items.iter().position(want) {
@@ -2583,5 +2791,35 @@ mod shown_rows_tests {
         assert_eq!(android.len(), SETTINGS_ROWS.len() - 1);
         assert!(android.windows(2).all(|w| w[0] < w[1]), "the rows keep their order");
         assert!(pocket_ui::device::hides_in("pixel_path", true, false, true), "Android hides Pixel Path");
+    }
+}
+
+#[cfg(test)]
+mod lens_home_tests {
+    use super::*;
+    use pocket_ui::library::{Game, System};
+
+    fn console(games: usize) -> System {
+        System {
+            name: "gb".into(),
+            fullname: "Game Boy".into(),
+            emulator: None,
+            core: None,
+            emulators: vec![],
+            games: (0..games).map(|g| Game { name: format!("Game {g}"), path: format!("/roms/gb/{g}.gb").into() }).collect(),
+            parts: Vec::new(),
+        }
+    }
+
+    /// Home's own list, with no other page over it: the Lens stands there from the first game on, and not before, whatever
+    /// else (an app, a console without games) is on Home.
+    #[test]
+    fn the_lens_is_in_homes_list_from_the_first_game_on() {
+        let prefs = Prefs::default();
+        assert!(prefs.lens_row && prefs.lens_alone(), "a new Pocket has the Lens by itself");
+        let home = |systems: &[System]| Item::with_lens(Item::with_apps(Item::home(std::iter::empty(), false, 0..systems.len()), true), lens_to_offer(&prefs, systems));
+        assert_eq!(home(&[]), [Item::Streaming], "no console");
+        assert_eq!(home(&[console(0)]), [Item::Streaming, Item::System(0)], "a console without a game");
+        assert_eq!(home(&[console(0), console(1)]), [Item::Lens, Item::Streaming, Item::System(0), Item::System(1)], "one game");
     }
 }

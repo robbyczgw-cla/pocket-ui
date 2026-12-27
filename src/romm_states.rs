@@ -230,12 +230,12 @@ impl Book {
 
     /// An unreadable book is an empty one: nothing waits, nothing was agreed (a moment then goes up once more).
     pub fn load(data_dir: &Path) -> Book {
-        std::fs::read(Self::path(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        crate::romm_pairing::load_book(data_dir, &Self::path(data_dir))
     }
 
     fn save(&self, data_dir: &Path) {
         if std::fs::create_dir_all(crate::romm::dir(data_dir)).is_ok() {
-            if let Ok(json) = serde_json::to_vec(self) {
+            if let Ok(json) = crate::romm_pairing::book_bytes(data_dir, self) {
                 let _ = crate::fsutil::write_atomic(&Self::path(data_dir), &json);
             }
         }
@@ -248,7 +248,7 @@ impl Book {
 }
 
 /// One Continue sync at a time in the whole program; the book changes only under it.
-static ONE: Mutex<()> = Mutex::new(());
+pub(crate) static ONE: Mutex<()> = Mutex::new(());
 
 fn update_book(data_dir: &Path, f: impl FnOnce(&mut Book)) {
     let mut book = Book::load(data_dir);
@@ -258,7 +258,11 @@ fn update_book(data_dir: &Path, f: impl FnOnce(&mut Book)) {
 
 /// Unpaired: the book and the work folder go with the account.
 pub fn forget(data_dir: &Path) {
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    forget_locked(data_dir, &one);
+}
+
+pub(crate) fn forget_locked(data_dir: &Path, _one: &std::sync::MutexGuard<'_, ()>) {
     let _ = std::fs::remove_file(Book::path(data_dir));
     let _ = std::fs::remove_dir_all(crate::romm::dir(data_dir).join(WORK_DIR));
 }
