@@ -36,8 +36,8 @@ Free and [open source](LICENSE). No ads, no account. Bring your own games and an
 > **Looking for the Android APK on GitHub Releases?** GitHub's **Latest** release points to Linux (`v1.0.2`). Android APKs ship under their own tag right alongside it: **[v1.0.2-android.2](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v1.0.2-android.2)**.
 
 <p align="center">
-  <img src="docs/media/real-family.webp" width="600" alt="Five handhelds running pocket-ui side by side: Retroid Pocket Mini V2, Anbernic RG35XX Plus, a dual-screen Android handheld, Miyoo Mini Flip and Anbernic RG35XX SP."><br>
-  <sub>Tested on real handhelds: Retroid Pocket Mini V2, Anbernic RG35XX Plus, a dual-screen Android handheld, Miyoo Mini Flip and Anbernic RG35XX SP.</sub>
+  <img src="docs/media/real-family.webp" width="600" alt="Five handhelds running pocket-ui side by side: Retroid Pocket Mini V2, Anbernic RG35XX Plus, Retroid Pocket Duo, Miyoo Mini Flip and Anbernic RG35XX SP."><br>
+  <sub>Tested on real handhelds: Retroid Pocket Mini V2, Anbernic RG35XX Plus, Retroid Pocket Duo, Miyoo Mini Flip and Anbernic RG35XX SP.</sub>
 </p>
 
 ## Install notes
